@@ -523,7 +523,8 @@ pub fn default_check(code: &str, phase: &str) -> String {
         "INVALID_INTERVAL" => "data.rate_validity".into(),
         "LOOKUP_AMBIGUOUS" => "lookup.cardinality".into(),
         "LOOKUP_UNMATCHED" => "lookup.coverage".into(),
-        "ORPHAN_DETAIL" => "detail.parent".into(),
+        "DETAIL_MULTIPLE_PARENTS" if phase == "aggregate" => "aggregate.detail_parent".into(),
+        "ORPHAN_DETAIL" | "DETAIL_MULTIPLE_PARENTS" => "detail.parent".into(),
         "MIXED_CURRENCY" => "aggregate.currency".into(),
         "ALLOCATION_NULL_WEIGHT" | "ALLOCATION_NEGATIVE_WEIGHT" => "allocation.weights".into(),
         "ALLOCATION_ZERO_WEIGHT" | "ALLOCATION_NO_RECIPIENTS" => "allocation.partitions".into(),
@@ -573,6 +574,9 @@ pub fn default_remediation(code: &str) -> &'static str {
         }
         "LOOKUP_UNMATCHED" => {
             "Add the missing lookup records or correct the key values; affected lines keep null dependent values."
+        }
+        "DETAIL_MULTIPLE_PARENTS" => {
+            "Inspect the parent keys and assign each contributing detail record to a single parent."
         }
         "ORPHAN_DETAIL" => "Correct the detail parent keys or supply the missing parent lines.",
         "MIXED_CURRENCY" => {

@@ -309,11 +309,38 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
     l.add_column("cost", detail("line_components", "sum", Some("amount")));
     let report = l.run();
     assert_eq!(report.status, "failed");
+    let error = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "DETAIL_MULTIPLE_PARENTS" && d.severity == "error")
+        .unwrap();
+    assert_eq!(error.check.as_deref(), Some("aggregate.detail_parent"));
+    assert_eq!(error.count_status, "unknown");
+    assert_eq!(error.affected_count, None);
+    assert_eq!(error.samples.len(), 1);
     assert!(
-        report
+        report.manifest["check_results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "aggregate.detail_parent" && c["status"] == "failed")
+    );
+
+    l.policy.limits.target_bytes = Limits::default().target_bytes;
+    let columns = l.output()["columns"].as_array_mut().unwrap();
+    columns.last_mut().unwrap()["expr"]["filter"] =
+        json!({"op":"less","left":field("components","amount"),"right":dec("100",18,2)});
+    let filtered = l.succeeded();
+    assert!(
+        filtered
             .diagnostics
             .iter()
-            .any(|d| { d.code == "DETAIL_MULTIPLE_PARENTS" && d.severity == "error" })
+            .any(|d| d.code == "DETAIL_MULTIPLE_PARENTS" && d.severity == "warning")
+    );
+    assert!(
+        filtered.tables["review"]
+            .iter()
+            .all(|row| row["cost"] == Value::Null)
     );
 }
 
