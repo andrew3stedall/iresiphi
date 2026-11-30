@@ -1952,7 +1952,11 @@ impl ReviewTotals {
             totals.columns.retain(|name, _| kinds.contains_key(name));
             all.insert(currency, currency_json(&totals, &kinds)?);
         }
-        Ok(serde_json::json!({"by_output":by_output,"combined":all}))
+        let mut totals = serde_json::json!({"by_output":by_output,"combined":all});
+        if !self.disjoint_anchors {
+            totals["combined_withheld_reason"] = "shared_output_anchor".into();
+        }
+        Ok(totals)
     }
 }
 
