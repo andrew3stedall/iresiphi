@@ -1,7 +1,7 @@
-//! Slice 7 phases 4 to 6: relationship targets over `limits.target_bytes`,
-//! lookup targets and one-to-many details alike, hold their key records and
-//! read the records a batch of anchor lines or population members reaches
-//! (docs/spec/slice-7.md).
+//! Slice 7 phases 4 to 7: relationship targets and population recipients over
+//! `limits.target_bytes` hold their key records and read the records a batch
+//! of anchor lines or population members reaches, and members are derived
+//! from their recipient and period (docs/spec/slice-7.md).
 #[path = "support/customer_month.rs"]
 mod customer_month;
 #[path = "support/invoice.rs"]
@@ -770,7 +770,8 @@ fn run_fixture(fixture: &customer_month::Fixture, policy: &Policy) -> RunReport 
 
 /// A population's activity spills over the budget (docs/spec/slice-7.md,
 /// phase 6): members read their transactions in batches and allocation runs
-/// in batches of members. Recipients and the allocation quantity stay held.
+/// in batches of members. Recipients spill too (phase 7); the allocation
+/// quantity stays held.
 #[test]
 fn population_activity_spills_and_allocation_runs_in_batches() {
     let fixture = customer_month_with_strays();
@@ -791,9 +792,11 @@ fn population_activity_spills_and_allocation_runs_in_batches() {
             sources["transactions"]["spilled"]["kept_fields"],
             json!(["booked_at", "buyer_ref", "receipt_id"])
         );
-        for id in ["customers", "targets"] {
-            assert!(sources[id].get("spilled").is_none(), "{id}");
-        }
+        assert_eq!(
+            sources["customers"]["spilled"]["kept_fields"],
+            json!(["CustNo", "SalesArea"])
+        );
+        assert!(sources["targets"].get("spilled").is_none());
         let activity = &report.manifest["populations"]["customer_targets"]["activity"]["sales"];
         assert_eq!(activity["unmatched_records"], 2);
     }
@@ -881,6 +884,10 @@ fn allocation_weights_read_spilled_lookups() {
             report.manifest["sources"]["weights"]["spilled"]["kept_fields"],
             json!(["Cust"])
         );
+        assert_eq!(
+            report.manifest["sources"]["customers"]["spilled"]["kept_fields"],
+            json!(["CustNo", "SalesArea"])
+        );
     }
 }
 
@@ -907,7 +914,8 @@ fn allocation_entries_count_toward_retained_bytes() {
             &AtomicBool::new(false),
         )
     };
-    // The smallest budget that holds every source record and member.
+    // The smallest budget that holds every source record; members are
+    // derived and add nothing (phase 7).
     let mut limited_before_allocation = |fixture: &customer_month::Fixture| {
         let report = run(fixture);
         report.status == "failed"
@@ -1003,4 +1011,178 @@ fn row_limits_apply_to_a_spilled_detail_as_to_a_held_one() {
         serde_json::to_value(&spilled.diagnostics).unwrap(),
         serde_json::to_value(&held.diagnostics).unwrap()
     );
+}
+
+// --- Phase 7: derived members and spilled recipients ---------------------------
+
+/// The customer/month fixture with stray transactions, a population that
+/// leaves out customers whose share is 3 (B), and an output anchored at the
+/// customers themselves. The filter and that output read `Share`, which a
+/// spilled recipient source does not keep: the filter runs on the first
+/// read's full records, and the output reads its records back in batches.
+fn filtered_customer_month() -> customer_month::Fixture {
+    let mut fixture = customer_month_with_strays();
+    fixture.doc["populations"][0]["filter"] = not(equal(
+        field("customers", "Share"),
+        json!({"op": "literal", "value": {"kind": "int64", "value": "3"}}),
+    ));
+    fixture.doc["outputs"].as_array_mut().unwrap().push(json!({
+        "id": "customer_list", "anchor": "customers",
+        "columns": [named("CustNo", field("customers", "CustNo")),
+            named("Share", field("customers", "Share"))]}));
+    fixture
+}
+
+/// A population's recipient source over the budget spills like a lookup
+/// target, and members are derived from their recipient and period whatever
+/// the batch size, including batches that split a recipient's periods
+/// (docs/spec/slice-7.md, phase 7).
+#[test]
+fn recipients_spill_and_members_are_derived() {
+    let fixture = filtered_customer_month();
+    let held = fixture.succeeded();
+    let population = &held.manifest["populations"]["customer_targets"];
+    assert_eq!(population["recipient_records"], 3, "{population}");
+    assert_eq!(population["recipients"], 2, "{population}");
+    assert_eq!(population["members"], 4, "{population}");
+    assert_eq!(population["derived"]["stored"], false, "{population}");
+    assert!(
+        held.manifest["sources"]["customers"]
+            .get("spilled")
+            .is_none()
+    );
+    assert_eq!(held.tables["customer_list"].len(), 3);
+    for batch_rows in [8192, 3, 1] {
+        let mut policy = fixture.policy.clone();
+        policy.limits.target_bytes = 0;
+        policy.limits.batch_rows = batch_rows;
+        let report = run_fixture(&fixture, &policy);
+        same_population_results(&report, &held);
+        let customers = &report.manifest["sources"]["customers"];
+        assert_eq!(
+            customers["spilled"]["kept_fields"],
+            json!(["CustNo", "SalesArea"]),
+            "{batch_rows}"
+        );
+        assert_eq!(customers["spilled"]["records"], 3, "{batch_rows}");
+        assert!(
+            report.manifest["sources"]["targets"]
+                .get("spilled")
+                .is_none()
+        );
+    }
+    // Bundles match byte for byte.
+    let held_bundle = fixture.dir.path().join("held");
+    let report = ExecutionContext::default().run_bundle(
+        &fixture.recipe(),
+        &fixture.bindings,
+        &fixture.policy,
+        &held_bundle,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(report.status, held.status, "{:?}", report.diagnostics);
+    let mut policy = fixture.policy.clone();
+    policy.limits.target_bytes = 0;
+    policy.limits.batch_rows = 3;
+    let spilled_bundle = fixture.dir.path().join("spilled");
+    let report = ExecutionContext::default().run_bundle(
+        &fixture.recipe(),
+        &fixture.bindings,
+        &policy,
+        &spilled_bundle,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(report.status, held.status, "{:?}", report.diagnostics);
+    assert_eq!(bundle_files(&spilled_bundle), bundle_files(&held_bundle));
+}
+
+/// Customers carry a wide note that only an output column reads. Held, they
+/// pass `limits.retained_bytes`; spilled, only their key records count, and
+/// each member still reads its recipient's note (phase 7, clauses 2 and 4).
+#[test]
+fn a_recipient_source_larger_than_the_retained_budget_runs_when_spilled() {
+    let mut fixture = customer_month::sales_fixture();
+    fixture.doc["sources"][0]["projection"]["fields"]["Note"] =
+        json!({"path": "Note", "data_type": {"kind": "string"}});
+    let note = "w".repeat(4096);
+    let customers: String = ["A,North,1", "B,North,3", "C,South,1"]
+        .iter()
+        .map(|record| format!("{record},{note}\n"))
+        .collect();
+    fixture.write(
+        "customers",
+        &format!("CustNo,SalesArea,Share,Note\n{customers}"),
+    );
+    fixture.output()["columns"]
+        .as_array_mut()
+        .unwrap()
+        .push(named("note", field("customer_month", "Note")));
+    fixture.policy.limits.retained_bytes = 8192;
+    let run = |fixture: &customer_month::Fixture, name: &str| {
+        let destination = fixture.dir.path().join(name);
+        let report = ExecutionContext::default().run_bundle(
+            &fixture.recipe(),
+            &fixture.bindings,
+            &fixture.policy,
+            &destination,
+            &AtomicBool::new(false),
+        );
+        (report, destination)
+    };
+    let (held, _) = run(&fixture, "held");
+    assert_eq!(held.status, "failed");
+    assert_eq!(held.diagnostics[0].code, "RESOURCE_LIMIT");
+
+    fixture.policy.limits.target_bytes = 4096;
+    fixture.policy.limits.batch_rows = 3;
+    let (report, destination) = run(&fixture, "spilled");
+    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.manifest["sources"]["customers"]["spilled"]["kept_fields"],
+        json!(["CustNo"])
+    );
+    let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+    let rows = &tables["customer_sales"];
+    assert_eq!(rows.len(), 6);
+    for row in rows {
+        assert_eq!(
+            customer_month::value_text(&row["note"]),
+            Some(note.as_str()),
+            "{row:?}"
+        );
+    }
+}
+
+/// A detail output anchored at the transactions takes its parent lines from
+/// the population: each parent is a member, derived when it is read, and its
+/// identity and reference are those of a stored member (phase 7, clause 1).
+#[test]
+fn a_detail_output_takes_derived_members_as_parents() {
+    let mut fixture = customer_month_with_strays();
+    fixture.doc["outputs"].as_array_mut().unwrap().push(json!({
+        "id": "sales_detail", "anchor": "transactions", "detail": true,
+        "columns": [named("receipt_id", field("transactions", "receipt_id")),
+            named("gross", field("transactions", "gross"))]}));
+    let held = fixture.succeeded();
+    let parents: Vec<&Json> = held
+        .evidence
+        .iter()
+        .filter(|record| record["output"] == "sales_detail")
+        .map(|record| &record["parent"])
+        .collect();
+    assert_eq!(parents.len(), 7, "{parents:?}");
+    assert_eq!(
+        parents
+            .iter()
+            .filter(|parent| parent["source"] == "customer_month")
+            .count(),
+        5,
+        "{parents:?}"
+    );
+    for batch_rows in [8192, 1] {
+        let mut policy = fixture.policy.clone();
+        policy.limits.target_bytes = 0;
+        policy.limits.batch_rows = batch_rows;
+        same_population_results(&run_fixture(&fixture, &policy), &held);
+    }
 }

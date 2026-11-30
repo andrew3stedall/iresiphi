@@ -237,8 +237,12 @@ fn population_size_counts_toward_anchor_rows_before_materialization() {
     assert_eq!(f.succeeded().tables["customer_sales"].len(), 6);
 }
 
+/// Members are derived from their recipient and period, not stored, so they
+/// add nothing to `limits.retained_bytes` (docs/spec/slice-7.md, phase 7): the
+/// smallest budget that holds the sources runs the population. A bundle run
+/// keeps no results, so only sources count.
 #[test]
-fn population_members_count_toward_retained_bytes_as_they_are_created() {
+fn population_members_are_derived_and_add_no_retained_bytes() {
     let mut f = sales_fixture();
     let source_limited = |f: &Fixture| {
         let report = f.run();
@@ -261,16 +265,26 @@ fn population_members_count_toward_retained_bytes_as_they_are_created() {
         }
     }
     f.policy.limits.retained_bytes = high;
-    let report = f.run();
-    let error = failure(&report);
-    assert_eq!(error.code, "RESOURCE_LIMIT");
-    assert_eq!(error.subject.as_deref(), Some("population:customer_month"));
-    assert!(
-        error.message.contains("limits.retained_bytes"),
-        "{}",
-        error.message
+    let destination = f.dir.path().join("bundle");
+    let report = ExecutionContext::default().run_bundle(
+        &f.recipe(),
+        &f.bindings,
+        &f.policy,
+        &destination,
+        &AtomicBool::new(false),
     );
-    assert!(report.tables.is_empty(), "nothing is published");
+    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+    assert_eq!(tables["customer_sales"].len(), 6);
+    let population = &report.manifest["populations"]["customer_sales"];
+    assert_eq!(population["members"], 6);
+    assert_eq!(population["derived"]["stored"], false, "{population}");
+    assert!(
+        population["derived"]["statement"]
+            .as_str()
+            .is_some_and(|s| s.contains("not stored")),
+        "{population}"
+    );
 }
 
 #[test]
