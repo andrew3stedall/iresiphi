@@ -45,5 +45,7 @@ spilled = manifest['sources']['transactions'].get('spilled')
 assert spilled and spilled['records'] == int(expected['transactions']), manifest['sources']['transactions']
 summary = manifest['allocations']['customer_targets']['allocated_target']
 assert summary['entries'] == expected['members'] and summary['entry_bytes'] > 0, summary
+# Phase 7: members are derived from their recipient and period, not stored.
+assert population['derived']['stored'] is False, population
 print(json.dumps({'peak_rss_after_delivery_bytes': report['peak_rss_after_delivery_bytes'], 'run_bundle_wall_us': report['run_bundle_wall_us']}))
 PY

@@ -198,8 +198,23 @@ from 4.7 s to 6.5 s (see the
 [verified run](measurements/ci-x86.md#slice-7-phase-6-verified-on-both-architectures)).
 
 Phase 7 derives members from their recipient and period instead of storing
-them, and spills a recipient source over the budget. An allocation's quantity
-source stays held, and allocation keeps one entry per member.
+them. A population keeps the positions of its eligible recipients and its
+periods; member `n` is recipient `n / P` in period `n mod P`. Each batch of
+member lines and each allocation batch builds the members it reads, after
+reading their recipients' records when the recipient source spilled. Each
+relationship from a population builds its members' keys for the join and
+drops them afterwards. A recipient source over `limits.target_bytes` spills
+like a lookup target unless an allocation takes a quantity from it: its first
+read evaluates the population filter on every full record, and its key
+records also keep the fields that relationships from the population key on.
+Members no longer count toward `limits.retained_bytes`, and each population
+record in the manifest says they are derived. An allocation's quantity
+source stays held, and allocation keeps one entry per member. Cases are in
+`tests/spill.rs` and `tests/population.rs`. On hosted x86 the workload's
+results matched phase 6 and its peak fell from 0.93 GB to 0.72 GB at
+`8d01cfd`, while `run_bundle` rose from 6.5 s to 7.5 s (see the
+[verified run](measurements/ci-x86.md#slice-7-phase-7-verified-on-both-architectures)).
+Its customers stay under the default budget and are held.
 
 ## Remaining scope
 
