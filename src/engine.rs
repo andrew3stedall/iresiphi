@@ -249,7 +249,11 @@ fn batch(
     RecordBatch::try_new(schema, arrays).map_err(engine_error)
 }
 
-type Matches = BTreeMap<String, Vec<Vec<usize>>>;
+#[derive(Default)]
+struct Matches {
+    candidates: BTreeMap<String, Vec<Vec<usize>>>,
+    shared_detail: BTreeMap<String, std::collections::BTreeSet<usize>>,
+}
 
 /// Sources read only as the anchor of line or grouped outputs
 /// (docs/spec/slice-7.md, phase 3). The executor holds their key records:
@@ -505,7 +509,7 @@ fn fetch_batch(
     let mut next: Vec<(&str, Vec<usize>)> = vec![(anchor, lines)];
     while let Some((source, positions)) = next.pop() {
         for rel in recipe.relationships.iter().filter(|r| r.from == source) {
-            let Some(found) = matches.get(&rel.id) else {
+            let Some(found) = matches.candidates.get(&rel.id) else {
                 continue;
             };
             let reached = wanted.entry(rel.to.as_str()).or_default();
@@ -804,7 +808,7 @@ fn detail_parents<'a>(
         .iter()
         .filter(|r| r.to == detail && r.cardinality == Cardinality::OneToMany)
     {
-        for (parent, found) in matches[&rel.id].iter().enumerate() {
+        for (parent, found) in matches.candidates[&rel.id].iter().enumerate() {
             for &child in found {
                 parents[child].push((rel, parent));
             }
@@ -966,7 +970,7 @@ fn execute(
         .enable_all()
         .build()
         .map_err(engine_error)?;
-    let mut matches = Matches::new();
+    let mut matches = Matches::default();
     let mut outcomes = Outcomes::new();
     let mut diagnostics = vec![];
     let mut total = 0;
@@ -1034,7 +1038,7 @@ fn execute(
                 for (i, row) in effective_left.to_mut().iter_mut().enumerate() {
                     let outcome = &outcomes[dependency][i];
                     let value = if outcome.status == "matched" {
-                        prior_targets[matches[dependency][i][0]]
+                        prior_targets[matches.candidates[dependency][i][0]]
                             .fields
                             .get(field)
                             .cloned()
@@ -1292,7 +1296,17 @@ fn execute(
                 .with_values(policy.diagnostic_values, sample_values(&violating)),
             );
         }
-        matches.insert(rel.id.clone(), found);
+        if !to_one && !violating.is_empty() {
+            let shared_children = uses
+                .iter()
+                .enumerate()
+                .filter_map(|(child, &count)| (count > 1).then_some(child))
+                .collect();
+            matches
+                .shared_detail
+                .insert(rel.id.clone(), shared_children);
+        }
+        matches.candidates.insert(rel.id.clone(), found);
         outcomes.insert(rel.id.clone(), results);
     }
     progress.pass(
@@ -1627,7 +1641,7 @@ fn execute(
                 .iter()
                 .filter(|r| record_line && r.from == output.anchor)
             {
-                let found = &matches[&rel.id][row_index];
+                let found = &matches.candidates[&rel.id][row_index];
                 let outcome = &outcomes[&rel.id][row_index];
                 let to_one = rel.cardinality != Cardinality::OneToMany;
                 let references = |ids: &[usize]| {
@@ -2379,7 +2393,7 @@ fn orphan_details(
         let seen = attached
             .entry(rel.to.as_str())
             .or_insert_with(|| vec![false; populations.count(sources, &rel.to)]);
-        for &child in matches[&rel.id].iter().flatten() {
+        for &child in matches.candidates[&rel.id].iter().flatten() {
             seen[child] = true;
         }
     }
@@ -2840,7 +2854,7 @@ fn prepare<'a>(
                             .unwrap_or(Value::Null),
                     );
                 }
-                for candidate in &matches[&relationship][row_index] {
+                for candidate in &matches.candidates[&relationship][row_index] {
                     let row = sources.row(&rel.to, *candidate);
                     if let Some(p) = &filter {
                         let v = crate::eval::eval(p, recipe, &mut |source, f, path| {
@@ -2856,6 +2870,20 @@ fn prepare<'a>(
                         if v != (Value::Boolean { value: true }) {
                             continue;
                         }
+                    }
+                    if matches
+                        .shared_detail
+                        .get(&relationship)
+                        .is_some_and(|children| children.contains(candidate))
+                    {
+                        return Err(Error::new(
+                            "DETAIL_MULTIPLE_PARENTS",
+                            "aggregate",
+                            "cannot aggregate a detail record claimed by multiple parents",
+                        )
+                        .with_subject(format!("relationship:{relationship}"))
+                        .with_check("detail.parent")
+                        .with_affected(1, std::iter::once(&row.reference)));
                     }
                     let value = field
                         .as_ref()
@@ -3173,11 +3201,11 @@ fn resolve_path(
             return Err(Error::new("INVALID_PATH", "execution", rel.id.clone()));
         }
         let outcome = &outcomes[&rel.id][position];
-        if outcome.status != "matched" || matches[&rel.id][position].len() != 1 {
+        if outcome.status != "matched" || matches.candidates[&rel.id][position].len() != 1 {
             reasons.push(outcome.clone());
             return Ok(Value::Null);
         }
-        position = matches[&rel.id][position][0];
+        position = matches.candidates[&rel.id][position][0];
         current = &rel.to;
     }
     if current != source {
@@ -3349,8 +3377,8 @@ fn allocation_member(
     };
     reasons.retain(|o| o.status != "matched");
     let outcome = &outcomes[&a.via][index];
-    let partition = (outcome.status == "matched" && matches[&a.via][index].len() == 1)
-        .then(|| matches[&a.via][index][0]);
+    let partition = (outcome.status == "matched" && matches.candidates[&a.via][index].len() == 1)
+        .then(|| matches.candidates[&a.via][index][0]);
     let member = crate::allocation::Member {
         reference: row.reference.clone(),
         identity: identity
@@ -3385,7 +3413,7 @@ fn population_activity(
     for rel in crate::validation::activity(recipe, output) {
         let records = populations.every(sources, &rel.to);
         let mut attached = vec![false; records.len()];
-        for &child in matches[&rel.id].iter().flatten() {
+        for &child in matches.candidates[&rel.id].iter().flatten() {
             attached[child] = true;
         }
         let unmatched: Vec<&SourceReference> = attached
@@ -3394,7 +3422,10 @@ fn population_activity(
             .filter(|(_, a)| !**a)
             .map(|(i, _)| &records[i].reference)
             .collect();
-        let empty = matches[&rel.id].iter().filter(|m| m.is_empty()).count();
+        let empty = matches.candidates[&rel.id]
+            .iter()
+            .filter(|m| m.is_empty())
+            .count();
         let (rule, statement) = crate::validation::completeness_rule(recipe, output, rel);
         activity.insert(
             rel.id.clone(),

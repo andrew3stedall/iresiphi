@@ -300,6 +300,24 @@ fn equal_billed_lines_with_unequal_component_counts_neither_fan_out_nor_deduplic
 }
 
 #[test]
+fn detail_measure_rejects_a_child_claimed_by_two_parents() {
+    let mut l = ledger();
+    l.doc["relationships"][1]["from_keys"] = json!(["customer"]);
+    l.write("components", "id,line,amount\nk1,C1,100\n");
+    l.policy.limits.batch_rows = 1;
+    l.policy.limits.target_bytes = 0;
+    l.add_column("cost", detail("line_components", "sum", Some("amount")));
+    let report = l.run();
+    assert_eq!(report.status, "failed");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| { d.code == "DETAIL_MULTIPLE_PARENTS" && d.severity == "error" })
+    );
+}
+
+#[test]
 fn independent_detail_collections_aggregate_separately_before_combining() {
     let mut l = ledger();
     for (name, relationship, function, field) in [
