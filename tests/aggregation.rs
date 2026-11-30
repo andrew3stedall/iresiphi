@@ -303,7 +303,9 @@ fn equal_billed_lines_with_unequal_component_counts_neither_fan_out_nor_deduplic
 fn detail_measure_rejects_a_child_claimed_by_two_parents() {
     let mut l = ledger();
     l.doc["relationships"][1]["from_keys"] = json!(["customer"]);
-    l.write("components", "id,line,amount\nk1,C1,100\n");
+    l.write("lines", &format!("{LINES}L5,C3,AUD,2026-04,7,1\n"));
+    l.write("customers", &format!("{CUSTOMERS}C3,700\n"));
+    l.write("components", "id,line,amount\nk1,C1,100\nk2,C3,40\n");
     l.policy.limits.batch_rows = 1;
     l.policy.limits.target_bytes = 0;
     l.add_column("cost", detail("line_components", "sum", Some("amount")));
@@ -318,6 +320,8 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
     assert_eq!(error.count_status, "unknown");
     assert_eq!(error.affected_count, None);
     assert_eq!(error.samples.len(), 1);
+    assert_eq!(error.samples[0].source.as_ref(), "components");
+    assert_eq!(error.samples[0].location, "record:2");
     assert!(
         report.manifest["check_results"]
             .as_array()
@@ -337,9 +341,14 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
             .iter()
             .any(|d| d.code == "DETAIL_MULTIPLE_PARENTS" && d.severity == "warning")
     );
+    assert_eq!(
+        text(&row(&filtered.tables["review"], &[("id", "L5")])["cost"]),
+        "40.00"
+    );
     assert!(
         filtered.tables["review"]
             .iter()
+            .filter(|r| text(&r["id"]) != "L5")
             .all(|row| row["cost"] == Value::Null)
     );
 }
@@ -1175,6 +1184,10 @@ fn line_grain_comparison_of_amounts_in_different_currencies_fails() {
     assert_eq!(d.subject.as_deref(), Some("expression:review.headroom"));
     assert_eq!(d.affected_count, Some(1));
     assert_eq!(d.samples[0].location, "record:4");
+    l.doc["sources"][1]["projection"]["fields"]["currency"]["nullable"] = json!(true);
+    l.write("customers", "id,budget,currency\nC1,1000,\\N\nC2,500,USD\n");
+    assert_eq!(failure(&l.run()), "MIXED_CURRENCY");
+    l.write("customers", "id,budget,currency\nC1,1000,AUD\nC2,500,USD\n");
     // Matching currencies compare normally.
     l.write("lines", &LINES.replace("L3,C2,AUD", "L3,C2,USD"));
     let report = l.succeeded();
