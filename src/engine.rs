@@ -1774,6 +1774,7 @@ struct OutputTotals {
 /// column, by currency, per output and combined across the primary outputs. Rows
 /// are added as they are produced, so no output table is needed to total it.
 struct ReviewTotals {
+    disjoint_anchors: bool,
     outputs: BTreeMap<String, OutputTotals>,
     combined: BTreeMap<String, CurrencyTotals>,
     combined_kinds: BTreeMap<String, Option<Numeric>>,
@@ -1782,6 +1783,8 @@ impl ReviewTotals {
     /// Every line-grain output that is not a detail output is totalled.
     fn new(recipe: &Recipe) -> Self {
         let mut outputs = BTreeMap::new();
+        let mut anchors = std::collections::BTreeSet::new();
+        let mut disjoint_anchors = true;
         let mut combined_kinds: BTreeMap<String, Option<Numeric>> = BTreeMap::new();
         for output in recipe
             .outputs
@@ -1792,6 +1795,9 @@ impl ReviewTotals {
             // measures and allocated columns. Broadcast context is excluded, and
             // population outputs stay out of the combined review totals.
             let members = crate::validation::population_output(recipe, output);
+            if !members && !anchors.insert(&output.anchor) {
+                disjoint_anchors = false;
+            }
             let mut excluded = serde_json::Map::new();
             let mut kinds = BTreeMap::new();
             for column in &output.columns {
@@ -1841,6 +1847,7 @@ impl ReviewTotals {
         }
         Self {
             outputs,
+            disjoint_anchors,
             combined: BTreeMap::new(),
             combined_kinds,
         }
@@ -1857,7 +1864,7 @@ impl ReviewTotals {
             return Ok(());
         };
         let mut targets = vec![totals.per_currency.entry(currency.to_owned()).or_default()];
-        if !totals.members {
+        if self.disjoint_anchors && !totals.members {
             targets.push(self.combined.entry(currency.to_owned()).or_default());
         }
         for target in targets {
