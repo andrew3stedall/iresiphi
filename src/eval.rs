@@ -346,11 +346,14 @@ where
                 && resolver(source, field, path)? != Value::Null
             {
                 let currency = resolver(source, "currency", path)?;
-                return Ok(if currency == Value::Null {
-                    vec![]
-                } else {
-                    vec![currency]
-                });
+                if currency == Value::Null {
+                    return Err(fail(
+                        "MIXED_CURRENCY",
+                        "a non-null monetary operand has no currency code",
+                    )
+                    .with_check("expression.currency"));
+                }
+                return Ok(vec![currency]);
             }
             vec![]
         }
