@@ -1296,15 +1296,16 @@ fn execute(
                 values.insert(
                     column.name.clone(),
                     crate::eval::eval(
-                        &prepare(
-                            &column.expr,
+                        prepare(
+                            Cow::Borrowed(&column.expr),
                             recipe,
                             &view,
                             &matches,
                             &output.anchor,
                             row_index,
                             &output.complete,
-                        )?,
+                        )?
+                        .as_ref(),
                         recipe,
                         &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
                     )
@@ -2480,7 +2481,7 @@ fn bind_line(
             }))
     })?;
     prepare(
-        &bound,
+        Cow::Owned(bound),
         recipe,
         sources,
         matches,
@@ -2488,6 +2489,7 @@ fn bind_line(
         row_index,
         &output.complete,
     )
+    .map(Cow::into_owned)
 }
 fn reduce(values: &[Value], function: &str) -> Result<Value> {
     if function == "count_records" {
@@ -2594,19 +2596,19 @@ fn reduce(values: &[Value], function: &str) -> Result<Value> {
         )),
     }
 }
-fn prepare(
-    expr: &Expr,
+fn prepare<'a>(
+    expr: Cow<'a, Expr>,
     recipe: &Recipe,
     sources: &View<'_>,
     matches: &Matches,
     anchor: &str,
     row_index: usize,
     complete: &[String],
-) -> Result<Expr> {
-    if matches!(expr, Expr::Field { .. } | Expr::Literal { .. }) {
-        return Ok(expr.clone());
+) -> Result<Cow<'a, Expr>> {
+    if matches!(expr.as_ref(), Expr::Field { .. } | Expr::Literal { .. }) {
+        return Ok(expr);
     }
-    let mut value = serde_json::to_value(expr).map_err(engine_error)?;
+    let mut value = serde_json::to_value(expr.as_ref()).map_err(engine_error)?;
     fn visit(
         value: &mut serde_json::Value,
         recipe: &Recipe,
@@ -2758,7 +2760,9 @@ fn prepare(
     visit(
         &mut value, recipe, sources, matches, anchor, row_index, complete,
     )?;
-    serde_json::from_value(value).map_err(engine_error)
+    serde_json::from_value(value)
+        .map(Cow::Owned)
+        .map_err(engine_error)
 }
 
 // ---------------------------------------------------------------------------
@@ -3111,27 +3115,19 @@ fn allocation_members<'a>(
     let mut members = Vec::with_capacity(rows.len());
     let mut weight_reasons = Vec::with_capacity(rows.len());
     let mut entry_bytes = 0usize;
-    let local_weight = matches!(&a.weight, Expr::Field { source, path, .. }
-        if source == &output.anchor && path.is_empty());
-    let needs_fetch = a.recipient_filter.is_some() || !local_weight;
     let size = policy.limits.batch_rows.max(1);
     let mut first = 0;
     while first < rows.len() {
-        check(cancel)?;
         let end = rows.len().min(first + size);
-        let fetched = if needs_fetch {
-            fetch_spilled(
-                recipe,
-                sources,
-                matches,
-                streams,
-                &output.anchor,
-                first..end,
-                cancel,
-            )?
-        } else {
-            Fetched::new()
-        };
+        let fetched = fetch_spilled(
+            recipe,
+            sources,
+            matches,
+            streams,
+            &output.anchor,
+            first..end,
+            cancel,
+        )?;
         let view = View {
             held: sources,
             batch: None,
@@ -3206,7 +3202,7 @@ fn allocation_member<'a>(
 ) -> Result<(crate::allocation::Member<'a>, Vec<Outcome>)> {
     let evaluate = |expr: &Expr, reasons: &mut Vec<Outcome>| -> Result<Value> {
         let prepared = prepare(
-            expr,
+            Cow::Borrowed(expr),
             recipe,
             view,
             matches,
