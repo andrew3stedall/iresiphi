@@ -280,20 +280,20 @@ fn streamed_anchors(recipe: &Recipe) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Relationship targets that may be spilled when they exceed
-/// `limits.target_bytes` (docs/spec/slice-7.md, phases 4 to 6): to-one lookup
-/// targets and one-to-many details. Every output reads such a source only
-/// within a batch of its anchor lines, including an output anchored at it,
-/// and an allocation only within a batch of population members. A
-/// population's recipients and an allocation quantity are held.
+/// Sources that may be spilled when they exceed `limits.target_bytes`
+/// (docs/spec/slice-7.md, phases 4 to 7): to-one lookup targets, one-to-many
+/// details and a population's recipients. Every output reads such a source
+/// only within a batch of its anchor lines, including an output anchored at
+/// it, and an allocation only within a batch of population members, which
+/// read their recipients' records first. An allocation quantity is held.
 fn spillable_targets(recipe: &Recipe) -> std::collections::BTreeSet<String> {
     recipe
         .sources
         .iter()
         .map(|s| s.id.as_str())
         .filter(|id| {
-            recipe.relationships.iter().any(|r| r.to == *id)
-                && !recipe.populations.iter().any(|p| p.recipients == *id)
+            (recipe.relationships.iter().any(|r| r.to == *id)
+                || recipe.populations.iter().any(|p| p.recipients == *id))
                 && !recipe
                     .outputs
                     .iter()
@@ -331,26 +331,172 @@ fn period_sources(recipe: &Recipe) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Records of spilled sources that one batch of anchor lines reads, by source
-/// and position.
+/// Records that one batch of anchor lines reads and the executor does not
+/// hold: those of spilled sources and population members, by source and
+/// position.
 type Fetched = BTreeMap<String, BTreeMap<usize, Row>>;
 
-/// Read the records of spilled sources that anchor lines `lines` of `anchor`
-/// read (docs/spec/slice-7.md, phases 4 and 5): the lines' own records when
-/// the anchor spilled, and those the lines reach through any chain of
-/// relationships, one-to-many details included. Outputs, evidence and
-/// aggregates read other records only along those chains.
-fn fetch_spilled(
+/// Members of one explicit population, derived rather than stored
+/// (docs/spec/slice-7.md, phase 7). Member `n` is eligible recipient
+/// `n / P` in period `n mod P`, where `P` is the number of periods:
+/// recipients in read order, periods in the population's order.
+struct Members {
+    /// The population, which every member's reference names.
+    id: Arc<str>,
+    recipients: String,
+    /// Positions of the eligible recipients in the recipient source.
+    eligible: Vec<usize>,
+    periods: Vec<String>,
+    /// The period field each member adds to its recipient's fields.
+    field: String,
+}
+impl Members {
+    fn len(&self) -> usize {
+        self.eligible.len() * self.periods.len()
+    }
+    /// Position of member `n`'s recipient in the recipient source.
+    fn recipient(&self, n: usize) -> usize {
+        self.eligible[n / self.periods.len()]
+    }
+    /// Member `n`'s fields and reference, from its recipient's record: a held
+    /// record, or a key record when the recipient source spilled.
+    fn key(&self, n: usize, recipient: &Row) -> Row {
+        let period = &self.periods[n % self.periods.len()];
+        let mut fields = recipient.fields.clone();
+        fields.insert(
+            self.field.clone(),
+            Value::String {
+                value: period.clone(),
+            },
+        );
+        Row {
+            fields,
+            reference: SourceReference {
+                source: self.id.clone(),
+                binding: recipient.reference.binding.clone(),
+                fingerprint: recipient.reference.fingerprint.clone(),
+                location: format!("{} {}={period}", recipient.reference.location, self.field),
+            },
+            raw: crate::record::FieldMap::new(),
+        }
+    }
+    /// Member `n` with its original values (its recipient's reference and
+    /// original values, and its period), from its recipient's full record.
+    fn build(&self, n: usize, recipient: &Row) -> Row {
+        let mut member = self.key(n, recipient);
+        member.raw = BTreeMap::from([
+            (
+                "recipient".to_string(),
+                serde_json::json!(recipient.reference),
+            ),
+            (
+                "recipient_original".to_string(),
+                serde_json::json!(recipient.raw),
+            ),
+            (
+                self.field.clone(),
+                serde_json::json!(self.periods[n % self.periods.len()]),
+            ),
+        ])
+        .into();
+        member
+    }
+}
+
+/// The members of every explicit population of a run, by population.
+#[derive(Default)]
+struct Populations(BTreeMap<String, Members>);
+impl Populations {
+    fn get(&self, id: &str) -> Option<&Members> {
+        self.0.get(id)
+    }
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// The number of records of `id`, or of members when it is a population.
+    fn count(&self, sources: &BTreeMap<String, Vec<Row>>, id: &str) -> usize {
+        match self.get(id) {
+            Some(members) => members.len(),
+            None => sources[id].len(),
+        }
+    }
+    /// Every record of `id` as checks over all of them read it: held or key
+    /// records, or a population's members, built for the occasion with their
+    /// fields and references and kept by no one.
+    fn every<'s>(&self, sources: &'s BTreeMap<String, Vec<Row>>, id: &str) -> Cow<'s, [Row]> {
+        match self.get(id) {
+            None => Cow::Borrowed(sources[id].as_slice()),
+            Some(members) => {
+                let recipients = &sources[&members.recipients];
+                Cow::Owned(
+                    (0..members.len())
+                        .map(|n| members.key(n, &recipients[members.recipient(n)]))
+                        .collect(),
+                )
+            }
+        }
+    }
+    /// Record `index` of `id`, as [`Populations::every`] gives it.
+    fn record<'s>(
+        &self,
+        sources: &'s BTreeMap<String, Vec<Row>>,
+        id: &str,
+        index: usize,
+    ) -> Cow<'s, Row> {
+        match self.get(id) {
+            None => Cow::Borrowed(&sources[id][index]),
+            Some(members) => Cow::Owned(members.key(
+                index,
+                &sources[&members.recipients][members.recipient(index)],
+            )),
+        }
+    }
+}
+
+/// Whether recipient record `row` passes population `p`'s filter; false and
+/// unknown leave it out.
+pub(crate) fn recipient_eligible(recipe: &Recipe, p: &Population, row: &Row) -> Result<bool> {
+    let Some(filter) = &p.filter else {
+        return Ok(true);
+    };
+    Ok(matches!(
+        crate::eval::eval(
+            filter,
+            recipe,
+            &mut |source: &str, field: &str, path: &[String]| {
+                if source != p.recipients || !path.is_empty() {
+                    return Err(Error::new(
+                        "INVALID_PATH",
+                        "execution",
+                        "a population filter reads recipient fields only",
+                    ));
+                }
+                Ok(row.fields.get(field).cloned().unwrap_or(Value::Null))
+            }
+        )?,
+        Value::Boolean { value: true }
+    ))
+}
+
+/// Read the records that anchor lines `lines` of `anchor` read and the
+/// executor does not hold (docs/spec/slice-7.md, phases 4 to 7): the lines'
+/// own records when the anchor spilled or is a population, and those the
+/// lines reach through any chain of relationships, one-to-many details
+/// included. A member is built from its recipient's record, which a spilled
+/// recipient source reads first. Outputs, evidence and aggregates read other
+/// records only along those chains.
+fn fetch_batch(
     recipe: &Recipe,
     sources: &BTreeMap<String, Vec<Row>>,
     matches: &Matches,
     streams: &crate::adapters::Streams,
+    populations: &Populations,
     anchor: &str,
     lines: std::ops::Range<usize>,
     cancel: &AtomicBool,
 ) -> Result<Fetched> {
     let mut fetched = Fetched::new();
-    if !streams.spills() {
+    if !streams.spills() && populations.is_empty() {
         return Ok(fetched);
     }
     let lines: Vec<usize> = lines.collect();
@@ -373,6 +519,24 @@ fn fetch_spilled(
             }
         }
     }
+    // Members reached, and the records of their recipients that a spilled
+    // recipient source reads again.
+    let members: Vec<(&Members, Vec<usize>)> = wanted
+        .iter()
+        .filter_map(|(source, positions)| {
+            populations
+                .get(source)
+                .map(|found| (found, positions.iter().copied().collect()))
+        })
+        .collect();
+    for (found, positions) in &members {
+        if streams.spilled(&found.recipients) {
+            wanted
+                .entry(found.recipients.as_str())
+                .or_default()
+                .extend(positions.iter().map(|&n| found.recipient(n)));
+        }
+    }
     for (source, positions) in wanted {
         if !streams.spilled(source) || positions.is_empty() {
             continue;
@@ -389,6 +553,22 @@ fn fetch_spilled(
                 }
             })?;
         fetched.insert(source.to_owned(), positions.into_iter().zip(rows).collect());
+    }
+    for (found, positions) in members {
+        let held = &sources[&found.recipients];
+        let spilled = fetched.get(&found.recipients);
+        let built: BTreeMap<usize, Row> = positions
+            .into_iter()
+            .map(|n| {
+                let at = found.recipient(n);
+                let recipient = match spilled {
+                    Some(rows) => &rows[&at],
+                    None => &held[at],
+                };
+                (n, found.build(n, recipient))
+            })
+            .collect();
+        fetched.insert(found.id.to_string(), built);
     }
     Ok(fetched)
 }
@@ -654,7 +834,7 @@ fn execute(
         .intersection(&spillable_targets(recipe))
         .cloned()
         .collect();
-    let (mut sources, reads, streams) = crate::adapters::read_for_run(
+    let (sources, reads, streams) = crate::adapters::read_for_run(
         declared,
         bindings,
         policy,
@@ -747,17 +927,17 @@ fn execute(
     );
     progress.time("data_validation", validating);
     progress.timings.insert("read", phase.elapsed().as_millis());
-    // Source and member bytes retained so far; allocation entries count on top.
-    let (population_info, population_retained) =
-        materialize_populations(recipe, &mut sources, &streams, policy, cancel, progress)?;
+    // Source bytes retained so far; allocation entries count on top. Members
+    // are derived, not stored (phase 7).
+    let (population_info, population_retained, populations) =
+        materialize_populations(recipe, &sources, &streams, policy, cancel, progress)?;
     let phase = Instant::now();
     let validating = Instant::now();
     let mut validated = 0;
-    for rel in &recipe.relationships {
-        check_intervals(rel, &sources[&rel.to], policy)?;
-        if rel.validity.is_some() {
-            validated += sources[&rel.to].len();
-        }
+    for rel in recipe.relationships.iter().filter(|r| r.validity.is_some()) {
+        let targets = populations.every(&sources, &rel.to);
+        check_intervals(rel, &targets, policy)?;
+        validated += targets.len();
     }
     progress.pass(
         "data.rate_validity",
@@ -827,19 +1007,21 @@ fn execute(
         // against the calendar period of the target's date.
         let extended;
         let period_rows;
-        let (rel, right): (&Relationship, &Vec<Row>) = match &rel.period {
+        // Members on either side are built for this join only (phase 7).
+        let targets = populations.every(&sources, &rel.to);
+        let (rel, right): (&Relationship, &[Row]) = match &rel.period {
             Some(pm) => {
                 extended = Relationship {
                     from_keys: [rel.from_keys.clone(), vec![pm.key.clone()]].concat(),
                     to_keys: [rel.to_keys.clone(), vec![DERIVED_PERIOD.into()]].concat(),
                     ..rel.clone()
                 };
-                period_rows = with_periods(&sources[&rel.to], &pm.date);
-                (&extended, &period_rows)
+                period_rows = with_periods(&targets, &pm.date);
+                (&extended, &period_rows[..])
             }
-            None => (rel, &sources[&rel.to]),
+            None => (rel, &targets[..]),
         };
-        let mut effective_left = Cow::Borrowed(sources[&rel.from].as_slice());
+        let mut effective_left = populations.every(&sources, &rel.from);
         let mut blocked: Vec<Option<Outcome>> = vec![None; effective_left.len()];
         for key_name in &rel.from_keys {
             if let Some((dependency, field)) = key_name.split_once('.') {
@@ -848,10 +1030,11 @@ fn execute(
                     .iter()
                     .find(|r| r.id == dependency)
                     .ok_or_else(|| Error::new("UNKNOWN_PATH", "execution", dependency))?;
+                let prior_targets = populations.every(&sources, &prior.to);
                 for (i, row) in effective_left.to_mut().iter_mut().enumerate() {
                     let outcome = &outcomes[dependency][i];
                     let value = if outcome.status == "matched" {
-                        sources[&prior.to][matches[dependency][i][0]]
+                        prior_targets[matches[dependency][i][0]]
                             .fields
                             .get(field)
                             .cloned()
@@ -1124,7 +1307,7 @@ fn execute(
         "lookup.coverage",
         format!("full: every anchor record of every lookup; {unmatched_anchors} anchor records unmatched{lookup_note}"),
     );
-    diagnostics.extend(orphan_details(recipe, &sources, &matches));
+    diagnostics.extend(orphan_details(recipe, &sources, &populations, &matches));
     progress.pass(
         "detail.parent",
         "full: every detail record checked for a parent line",
@@ -1158,8 +1341,9 @@ fn execute(
         let parents = output
             .detail
             .then(|| detail_parents(recipe, &sources, &matches, &output.anchor));
-        // A streamed anchor's key records stand one for one for its records.
-        let anchor_records = sources[&output.anchor].len();
+        // A streamed anchor's key records stand one for one for its records,
+        // and a population counts its members.
+        let anchor_records = populations.count(&sources, &output.anchor);
         // Under a pushed eligibility the source holds more records than were scanned.
         let anchor_source_rows = progress
             .reads
@@ -1187,10 +1371,9 @@ fn execute(
             check(cancel)?;
             let (members, weight_reasons, entry_bytes) = allocation_members(
                 recipe,
-                &sources,
+                (&sources, &streams, &populations),
                 &matches,
                 &outcomes,
-                &streams,
                 (output, a),
                 policy,
                 &mut retained,
@@ -1347,10 +1530,10 @@ fn execute(
                 let parent = match found.as_slice() {
                     [(rel, index)] => {
                         let parent_source = recipe.sources.iter().find(|s| s.id == rel.from);
-                        let row = &sources[&rel.from][*index];
+                        let row = populations.record(&sources, &rel.from, *index);
                         parent_reference = Some(row.reference.clone());
                         let identity = parent_source
-                            .map(|s| key_values(row, &s.identity))
+                            .map(|s| key_values(&row, &s.identity))
                             .unwrap_or_default();
                         Value::String {
                             value: serde_json::json!({"relationship":rel.id,"source":rel.from,"identity":identity}).to_string(),
@@ -1535,18 +1718,20 @@ fn execute(
             Ok(())
         };
         // Lines run in batches of limits.batch_rows; each batch first fetches
-        // the spilled records its lines read (phases 4 and 5).
+        // the spilled records and builds the members its lines read (phases 4
+        // to 7).
         if streams.contains(&output.anchor) {
             streams.read(
                 &output.anchor,
                 policy.limits.batch_rows,
                 cancel,
                 &mut |first: usize, rows: &[Row]| -> Result<()> {
-                    let fetched = fetch_spilled(
+                    let fetched = fetch_batch(
                         recipe,
                         &sources,
                         &matches,
                         &streams,
+                        &populations,
                         &output.anchor,
                         first..first + rows.len(),
                         cancel,
@@ -1562,11 +1747,12 @@ fn execute(
             let mut first = 0;
             while first < anchor_records {
                 let end = anchor_records.min(first + size);
-                let fetched = fetch_spilled(
+                let fetched = fetch_batch(
                     recipe,
                     &sources,
                     &matches,
                     &streams,
+                    &populations,
                     &output.anchor,
                     first..end,
                     cancel,
@@ -1624,7 +1810,8 @@ fn execute(
         counts.insert(output.id.clone(), count);
         if let Some(p) = crate::validation::population(recipe, &output.anchor) {
             let mut report = population_info[&p.id].clone();
-            report["activity"] = population_activity(recipe, output, &sources, &matches);
+            report["activity"] =
+                population_activity(recipe, output, &sources, &populations, &matches);
             population_reports.insert(output.id.clone(), report);
         }
     }
@@ -2169,6 +2356,7 @@ fn check_population(
 fn orphan_details(
     recipe: &Recipe,
     sources: &BTreeMap<String, Vec<Row>>,
+    populations: &Populations,
     matches: &Matches,
 ) -> Vec<Error> {
     let mut attached: BTreeMap<&str, Vec<bool>> = BTreeMap::new();
@@ -2178,7 +2366,7 @@ fn orphan_details(
         }
         let seen = attached
             .entry(rel.to.as_str())
-            .or_insert_with(|| vec![false; sources[&rel.to].len()]);
+            .or_insert_with(|| vec![false; populations.count(sources, &rel.to)]);
         for &child in matches[&rel.id].iter().flatten() {
             seen[child] = true;
         }
@@ -2186,11 +2374,12 @@ fn orphan_details(
     attached
         .into_iter()
         .filter_map(|(detail, seen)| {
+            let records = populations.every(sources, detail);
             let orphans: Vec<_> = seen
                 .iter()
                 .enumerate()
                 .filter(|(_, attached)| !**attached)
-                .map(|(i, _)| &sources[detail][i].reference)
+                .map(|(i, _)| &records[i].reference)
                 .collect();
             if orphans.is_empty() {
                 return None;
@@ -2792,65 +2981,55 @@ fn check_partitions(recipe: &Recipe, sources: &BTreeMap<String, Vec<Row>>) -> Re
     Ok(())
 }
 
-/// Build every declared population: recipient records that pass the filter,
-/// crossed with the declared periods. The member count is checked against
-/// `limits.anchor_rows` before any member is created.
+/// Declare every population's members: recipient records that pass the
+/// filter, crossed with the declared periods. The member count is checked
+/// against `limits.anchor_rows` before any member is read. Members are
+/// derived, not stored (docs/spec/slice-7.md, phase 7): each batch builds the
+/// ones it reads. Also returns the bytes of the retained source records,
+/// which allocation entries count on top of.
 fn materialize_populations(
     recipe: &Recipe,
-    sources: &mut BTreeMap<String, Vec<Row>>,
+    sources: &BTreeMap<String, Vec<Row>>,
     streams: &crate::adapters::Streams,
     policy: &Policy,
     cancel: &RunControl<'_>,
     progress: &mut Progress,
-) -> Result<(BTreeMap<String, serde_json::Value>, usize)> {
+) -> Result<(BTreeMap<String, serde_json::Value>, usize, Populations)> {
     let mut info = BTreeMap::new();
+    let mut populations = Populations::default();
     let mut total = 0usize;
-    // Members are retained like source records, so they continue the sources'
-    // `retained_bytes` count, measured the same way (serialized record size).
-    let size = |row: &Row| {
-        crate::admission::serialized_size(row)
-            .map_err(|e| Error::new("SOURCE_ACCESS", "execution", e.to_string()))
-    };
+    // Allocation entries continue the sources' `retained_bytes` count,
+    // measured the same way (serialized record size).
     let mut retained = 0usize;
-    if !recipe.populations.is_empty() {
+    if recipe.outputs.iter().any(|o| !o.allocations.is_empty()) {
         for (index, row) in sources.values().flatten().enumerate() {
             if index % 1024 == 0 {
                 check(cancel)?;
             }
-            retained = retained.saturating_add(size(row)?);
+            retained = retained.saturating_add(
+                crate::admission::serialized_size(row)
+                    .map_err(|e| Error::new("SOURCE_ACCESS", "execution", e.to_string()))?,
+            );
         }
     }
-    let source_bytes = retained;
     for p in &recipe.populations {
         check(cancel)?;
         let subject = format!("population:{}", p.id);
         let recipients = &sources[&p.recipients];
-        let mut eligible = vec![];
-        for row in recipients {
-            let keep = match &p.filter {
-                None => true,
-                Some(filter) => matches!(
-                    crate::eval::eval(
-                        filter,
-                        recipe,
-                        &mut |source: &str, field: &str, path: &[String]| {
-                            if source != p.recipients || !path.is_empty() {
-                                return Err(Error::new(
-                                    "INVALID_PATH",
-                                    "execution",
-                                    "a population filter reads recipient fields only",
-                                ));
-                            }
-                            Ok(row.fields.get(field).cloned().unwrap_or(Value::Null))
-                        }
-                    )?,
-                    Value::Boolean { value: true }
-                ),
-            };
-            if keep {
-                eligible.push(row);
+        // A recipient source read as a possible spill evaluated the filter on
+        // every full record in its first read (phase 7).
+        let eligible = match streams.eligible(&p.id) {
+            Some(found) => found.clone()?,
+            None => {
+                let mut eligible = vec![];
+                for (position, row) in recipients.iter().enumerate() {
+                    if recipient_eligible(recipe, p, row)? {
+                        eligible.push(position);
+                    }
+                }
+                eligible
             }
-        }
+        };
         let (periods, period_source) = match (&p.period.values, &p.period.from) {
             (Some(values), _) => (values.clone(), "listed".to_string()),
             (_, Some(from)) => {
@@ -2896,7 +3075,7 @@ fn materialize_populations(
                     "RESOURCE_LIMIT",
                     "execution",
                     format!(
-                        "population {} has {} recipients × {} periods = {} members, more than limits.anchor_rows ({}); counted before any member was created",
+                        "population {} has {} recipients × {} periods = {} members, more than limits.anchor_rows ({}); counted before any member was read",
                         p.id,
                         eligible.len(),
                         periods.len(),
@@ -2907,59 +3086,6 @@ fn materialize_populations(
                 .with_subject(subject.clone())
                 .with_check("budget")
             })?;
-        let mut rows = Vec::with_capacity(members);
-        for recipient in &eligible {
-            check(cancel)?;
-            for period in &periods {
-                let mut fields = recipient.fields.clone();
-                fields.insert(
-                    p.period.field.clone(),
-                    Value::String {
-                        value: period.clone(),
-                    },
-                );
-                let member = Row {
-                    fields,
-                    reference: SourceReference {
-                        source: p.id.as_str().into(),
-                        binding: recipient.reference.binding.clone(),
-                        fingerprint: recipient.reference.fingerprint.clone(),
-                        location: format!(
-                            "{} {}={period}",
-                            recipient.reference.location, p.period.field
-                        ),
-                    },
-                    raw: BTreeMap::from([
-                        (
-                            "recipient".to_string(),
-                            serde_json::json!(recipient.reference),
-                        ),
-                        (
-                            "recipient_original".to_string(),
-                            serde_json::json!(recipient.raw),
-                        ),
-                        (p.period.field.clone(), serde_json::json!(period)),
-                    ])
-                    .into(),
-                };
-                retained = retained.saturating_add(size(&member)?);
-                if retained > policy.limits.retained_bytes {
-                    return Err(Error::new(
-                        "RESOURCE_LIMIT",
-                        "execution",
-                        format!(
-                            "members of population {} bring retained source and member bytes to {retained}, more than limits.retained_bytes ({}); {} members were created",
-                            p.id,
-                            policy.limits.retained_bytes,
-                            rows.len()
-                        ),
-                    )
-                    .with_subject(subject.clone())
-                    .with_check("budget"));
-                }
-                rows.push(member);
-            }
-        }
         total += members;
         info.insert(
             p.id.clone(),
@@ -2974,24 +3100,36 @@ fn materialize_populations(
                 "period_source": period_source,
                 "members": members,
                 "limit": {"name": "anchor_rows", "value": policy.limits.anchor_rows,
-                    "counted": "before materialization"},
+                    "counted": "before any member is read"},
+                "derived": {
+                    "stored": false,
+                    "statement": "Members are derived, not stored: member n is eligible recipient n / P in period n mod P, where P is the number of periods, recipients in read order and periods in the order listed here. Each batch of lines or allocation entries builds the members it reads from their recipients' records. Members add nothing to limits.retained_bytes.",
+                },
                 "inference": "none: the declared recipients crossed with the declared periods",
             }),
         );
-        sources.insert(p.id.clone(), rows);
+        populations.0.insert(
+            p.id.clone(),
+            Members {
+                id: p.id.as_str().into(),
+                recipients: p.recipients.clone(),
+                eligible,
+                periods,
+                field: p.period.field.clone(),
+            },
+        );
         progress.nodes.push(subject);
     }
     if !recipe.populations.is_empty() {
         progress.pass(
             "population.members",
             format!(
-                "full: {total} members across {} populations, each population counted against limits.anchor_rows before materialization and {} member bytes against limits.retained_bytes; no member inferred from activity",
+                "full: {total} members across {} populations, each population counted against limits.anchor_rows before any member is read; members are derived from their recipient and period, never stored, and no member is inferred from activity",
                 recipe.populations.len(),
-                retained - source_bytes
             ),
         );
     }
-    Ok((info, retained))
+    Ok((info, retained, populations))
 }
 
 /// Value of `source.field` reached from anchor record `row` along the named
@@ -3040,20 +3178,23 @@ fn resolve_path(
 /// lookups its weight read that did not resolve; they become part of a
 /// recipient's row status. Members are read in batches of `limits.batch_rows`,
 /// each first reading the spilled records it reaches (docs/spec/slice-7.md,
-/// phase 6). Each entry's serialized bytes are added to `retained` and
-/// returned in total.
-fn allocation_members<'a>(
+/// phase 6) and building its members (phase 7). Each entry's serialized bytes
+/// are added to `retained` and returned in total.
+fn allocation_members(
     recipe: &Recipe,
-    sources: &'a BTreeMap<String, Vec<Row>>,
+    (sources, streams, populations): (
+        &BTreeMap<String, Vec<Row>>,
+        &crate::adapters::Streams,
+        &Populations,
+    ),
     matches: &Matches,
     outcomes: &Outcomes,
-    streams: &crate::adapters::Streams,
     (output, a): (&Output, &Allocation),
     policy: &Policy,
     retained: &mut usize,
     cancel: &AtomicBool,
-) -> Result<(Vec<crate::allocation::Member<'a>>, Vec<Vec<Outcome>>, usize)> {
-    let rows = &sources[&output.anchor];
+) -> Result<(Vec<crate::allocation::Member>, Vec<Vec<Outcome>>, usize)> {
+    let count = populations.count(sources, &output.anchor);
     let identity = recipe
         .sources
         .iter()
@@ -3065,18 +3206,19 @@ fn allocation_members<'a>(
         .iter()
         .find(|s| s.id == output.anchor)
         .is_some_and(|s| s.projection.fields.contains_key("currency"));
-    let mut members = Vec::with_capacity(rows.len());
-    let mut weight_reasons = Vec::with_capacity(rows.len());
+    let mut members = Vec::with_capacity(count);
+    let mut weight_reasons = Vec::with_capacity(count);
     let mut entry_bytes = 0usize;
     let size = policy.limits.batch_rows.max(1);
     let mut first = 0;
-    while first < rows.len() {
-        let end = rows.len().min(first + size);
-        let fetched = fetch_spilled(
+    while first < count {
+        let end = count.min(first + size);
+        let fetched = fetch_batch(
             recipe,
             sources,
             matches,
             streams,
+            populations,
             &output.anchor,
             first..end,
             cancel,
@@ -3086,10 +3228,11 @@ fn allocation_members<'a>(
             batch: None,
             fetched: &fetched,
         };
-        for (index, row) in rows.iter().enumerate().take(end).skip(first) {
+        for index in first..end {
             if index % 1024 == 0 {
                 check(cancel)?;
             }
+            let row = view.row(&output.anchor, index);
             let (member, reasons) = allocation_member(
                 recipe,
                 &view,
@@ -3107,7 +3250,7 @@ fn allocation_members<'a>(
                     "RESOURCE_LIMIT",
                     "execution",
                     format!(
-                        "entries of allocation {} bring retained source, member and allocation bytes to {}, more than limits.retained_bytes ({}); {} entries were created",
+                        "entries of allocation {} bring retained source and allocation bytes to {}, more than limits.retained_bytes ({}); {} entries were created",
                         a.name,
                         *retained,
                         policy.limits.retained_bytes,
@@ -3127,7 +3270,7 @@ fn allocation_members<'a>(
 
 /// The serialized bytes of one allocation entry: what allocation keeps of a
 /// member until every partition is assigned (docs/spec/slice-7.md, phase 6).
-fn entry_size(member: &crate::allocation::Member<'_>, reasons: &[Outcome]) -> Result<usize> {
+fn entry_size(member: &crate::allocation::Member, reasons: &[Outcome]) -> Result<usize> {
     let reasons: Vec<(&str, &Option<String>)> =
         reasons.iter().map(|o| (o.status, &o.reason)).collect();
     crate::admission::serialized_size(&(
@@ -3144,15 +3287,15 @@ fn entry_size(member: &crate::allocation::Member<'_>, reasons: &[Outcome]) -> Re
 
 /// One member as allocation `a` sees it, and the lookups its weight read that
 /// did not resolve.
-fn allocation_member<'a>(
+fn allocation_member(
     recipe: &Recipe,
     view: &View<'_>,
     matches: &Matches,
     outcomes: &Outcomes,
     (output, a): (&Output, &Allocation),
-    (index, row): (usize, &'a Row),
+    (index, row): (usize, &Row),
     (identity, currency): (&[String], bool),
-) -> Result<(crate::allocation::Member<'a>, Vec<Outcome>)> {
+) -> Result<(crate::allocation::Member, Vec<Outcome>)> {
     let evaluate = |expr: &Expr, reasons: &mut Vec<Outcome>| -> Result<Value> {
         let prepared = prepare(
             expr,
@@ -3191,7 +3334,7 @@ fn allocation_member<'a>(
     let partition = (outcome.status == "matched" && matches[&a.via][index].len() == 1)
         .then(|| matches[&a.via][index][0]);
     let member = crate::allocation::Member {
-        reference: &row.reference,
+        reference: row.reference.clone(),
         identity: identity
             .iter()
             .map(|k| row.fields.get(k).cloned().unwrap_or(Value::Null))
@@ -3217,11 +3360,12 @@ fn population_activity(
     recipe: &Recipe,
     output: &Output,
     sources: &BTreeMap<String, Vec<Row>>,
+    populations: &Populations,
     matches: &Matches,
 ) -> serde_json::Value {
     let mut activity = serde_json::Map::new();
     for rel in crate::validation::activity(recipe, output) {
-        let records = &sources[&rel.to];
+        let records = populations.every(sources, &rel.to);
         let mut attached = vec![false; records.len()];
         for &child in matches[&rel.id].iter().flatten() {
             attached[child] = true;

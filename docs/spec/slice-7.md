@@ -23,7 +23,7 @@ Each phase ships on its own, keeps every result, diagnostic, evidence record and
 4. **Targets larger than memory** (done). A lookup target over `limits.target_bytes` keeps only its key records. Each batch of anchor lines reads the target records it reaches, from a temporary file or, for a SQLite target where placement allows, from the source's snapshot.
 5. **Detail sources larger than memory** (done). The phase 4 budget and stores apply to one-to-many detail sources too, and to a relationship target that outputs also anchor at. Each output reads its own anchor records, when they spilled, in the same batches.
 6. **Bounded population activity** (done). A customer/month workload lands first and records the baseline. Allocation and activity coverage then run in batches of population members, so sources that population and allocating outputs reach can spill. A period source keeps only its distinct periods.
-7. **Derived members and bounded recipients** (specified). Population members are derived from their recipient and period instead of stored, and a recipient source over the budget spills.
+7. **Derived members and bounded recipients** (done). Population members are derived from their recipient and period instead of stored, and a recipient source over the budget spills.
 
 ## Contract for phase 1
 

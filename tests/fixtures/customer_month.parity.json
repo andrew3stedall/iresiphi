@@ -201,9 +201,13 @@
             "unmatched_samples_truncated": false
           }
         },
+        "derived": {
+          "statement": "Members are derived, not stored: member n is eligible recipient n / P in period n mod P, where P is the number of periods, recipients in read order and periods in the order listed here. Each batch of lines or allocation entries builds the members it reads from their recipients' records. Members add nothing to limits.retained_bytes.",
+          "stored": false
+        },
         "inference": "none: the declared recipients crossed with the declared periods",
         "limit": {
-          "counted": "before materialization",
+          "counted": "before any member is read",
           "name": "anchor_rows",
           "value": 100000
         },
@@ -925,9 +929,13 @@
               "unmatched_samples_truncated": false
             }
           },
+          "derived": {
+            "statement": "Members are derived, not stored: member n is eligible recipient n / P in period n mod P, where P is the number of periods, recipients in read order and periods in the order listed here. Each batch of lines or allocation entries builds the members it reads from their recipients' records. Members add nothing to limits.retained_bytes.",
+            "stored": false
+          },
           "inference": "none: the declared recipients crossed with the declared periods",
           "limit": {
-            "counted": "before materialization",
+            "counted": "before any member is read",
             "name": "anchor_rows",
             "value": 100000
           },
@@ -1659,9 +1667,13 @@
               "unmatched_samples_truncated": false
             }
           },
+          "derived": {
+            "statement": "Members are derived, not stored: member n is eligible recipient n / P in period n mod P, where P is the number of periods, recipients in read order and periods in the order listed here. Each batch of lines or allocation entries builds the members it reads from their recipients' records. Members add nothing to limits.retained_bytes.",
+            "stored": false
+          },
           "inference": "none: the declared recipients crossed with the declared periods",
           "limit": {
-            "counted": "before materialization",
+            "counted": "before any member is read",
             "name": "anchor_rows",
             "value": 100000
           },
@@ -2392,9 +2404,13 @@
               "unmatched_samples_truncated": false
             }
           },
+          "derived": {
+            "statement": "Members are derived, not stored: member n is eligible recipient n / P in period n mod P, where P is the number of periods, recipients in read order and periods in the order listed here. Each batch of lines or allocation entries builds the members it reads from their recipients' records. Members add nothing to limits.retained_bytes.",
+            "stored": false
+          },
           "inference": "none: the declared recipients crossed with the declared periods",
           "limit": {
-            "counted": "before materialization",
+            "counted": "before any member is read",
             "name": "anchor_rows",
             "value": 100000
           },

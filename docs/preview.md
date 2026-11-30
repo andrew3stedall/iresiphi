@@ -108,11 +108,15 @@ snapshot by rowid instead. The read record says so under `spilled`. Outputs
 anchored at an explicit population read spilled sources the same way, and
 allocation reads its members in the same batches. A source read only for a
 population's periods keeps only its distinct periods, and its read record
-counts them under `periods`. Population recipients and allocation quantities are
-still held whole, and so are population members. See slice 7,
+counts them under `periods`. Population members are not stored: each batch
+builds the members it reads from their recipient and period. A population's
+recipient source spills over the same budget unless an allocation takes a
+quantity from it; its first read evaluates the population filter on every
+full record. Allocation quantities are still held whole. See slice 7,
 [phase 4](spec/slice-7.md#contract-for-phase-4),
-[phase 5](spec/slice-7.md#contract-for-phase-5) and
-[phase 6](spec/slice-7.md#contract-for-phase-6).
+[phase 5](spec/slice-7.md#contract-for-phase-5),
+[phase 6](spec/slice-7.md#contract-for-phase-6) and
+[phase 7](spec/slice-7.md#contract-for-phase-7).
 
 ## Resource profile
 
