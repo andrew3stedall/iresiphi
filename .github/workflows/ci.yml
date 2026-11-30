@@ -20,22 +20,26 @@ jobs:
           rustc -Vv > "$RUNNER_TEMP/results/rust.txt"
           for revision in 9cdf1ec f51f6d0; do
             git checkout --detach "$revision"
+            git rev-parse HEAD >> "$RUNNER_TEMP/results/revisions.txt"
             cargo build --release --locked --example workload
             cp target/release/examples/workload "$RUNNER_TEMP/$revision"
+            sha256sum "$RUNNER_TEMP/$revision" Cargo.lock >> "$RUNNER_TEMP/results/build-hashes.txt"
           done
           cd "$RUNNER_TEMP"
           for fixture in invoice customer; do
             options=(--lines 100000)
             if [[ "$fixture" == customer ]]; then options=(--workload customer-month); fi
             python3 "$GITHUB_WORKSPACE/scripts/generate_fixture.py" "$RUNNER_TEMP/$fixture" "${options[@]}" > "results/$fixture-fixture.json"
+            destination="$RUNNER_TEMP/$fixture/bundle"
             for pair in {0..6}; do
               revisions=(9cdf1ec f51f6d0)
               if (( pair % 2 )); then revisions=(f51f6d0 9cdf1ec); fi
               for revision in "${revisions[@]}"; do
                 report="results/$fixture-$pair-$revision"
-                "./$revision" "$fixture/recipe.iresiphi" "$fixture/bindings.json" "$fixture/policy.json" bundle > "$report.json"
-                (cd bundle && find . -type f ! -name manifest.json -print0 | sort -z | xargs -0 sha256sum) > "$report.sha256"
-                rm -r bundle
+                "./$revision" "$fixture/recipe.iresiphi" "$fixture/bindings.json" "$fixture/policy.json" "$destination" > "$report.json"
+                (cd "$destination" && find . -type f ! -name manifest.json -print0 | sort -z | xargs -0 sha256sum) > "$report.sha256"
+                cp "$destination/manifest.json" "$report-manifest.json"
+                rm -r "$destination"
               done
               diff "results/$fixture-$pair-9cdf1ec.sha256" "results/$fixture-$pair-f51f6d0.sha256"
             done
