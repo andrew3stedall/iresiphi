@@ -2876,14 +2876,15 @@ fn prepare<'a>(
                         .get(&relationship)
                         .is_some_and(|children| children.contains(candidate))
                     {
-                        return Err(Error::new(
+                        let mut error = Error::new(
                             "DETAIL_MULTIPLE_PARENTS",
                             "aggregate",
                             "cannot aggregate a detail record claimed by multiple parents",
                         )
                         .with_subject(format!("relationship:{relationship}"))
-                        .with_check("detail.parent")
-                        .with_affected(1, std::iter::once(&row.reference)));
+                        .with_check("aggregate.detail_parent");
+                        error.samples.push(row.reference.clone());
+                        return Err(error);
                     }
                     let value = field
                         .as_ref()
