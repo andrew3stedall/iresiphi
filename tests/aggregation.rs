@@ -1184,12 +1184,18 @@ fn line_grain_comparison_of_amounts_in_different_currencies_fails() {
     assert_eq!(d.subject.as_deref(), Some("expression:review.headroom"));
     assert_eq!(d.affected_count, Some(1));
     assert_eq!(d.samples[0].location, "record:4");
+    l.write("lines", &LINES.replace("L3,C2,AUD", "L3,C2,USD"));
     l.doc["sources"][1]["projection"]["fields"]["currency"]["nullable"] = json!(true);
     l.write("customers", "id,budget,currency\nC1,1000,\\N\nC2,500,USD\n");
-    assert_eq!(failure(&l.run()), "MIXED_CURRENCY");
+    let missing = l.run();
+    assert_eq!(failure(&missing), "MIXED_CURRENCY");
+    assert_eq!(
+        missing.diagnostics[0].check.as_deref(),
+        Some("expression.currency")
+    );
+    assert_eq!(missing.diagnostics[0].samples[0].location, "record:2");
     l.write("customers", "id,budget,currency\nC1,1000,AUD\nC2,500,USD\n");
     // Matching currencies compare normally.
-    l.write("lines", &LINES.replace("L3,C2,AUD", "L3,C2,USD"));
     let report = l.succeeded();
     assert_eq!(
         text(&row(&report.tables["review"], &[("id", "L1")])["headroom"]),
