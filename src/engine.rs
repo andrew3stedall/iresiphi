@@ -2603,6 +2603,9 @@ fn prepare(
     row_index: usize,
     complete: &[String],
 ) -> Result<Expr> {
+    if matches!(expr, Expr::Field { .. } | Expr::Literal { .. }) {
+        return Ok(expr.clone());
+    }
     let mut value = serde_json::to_value(expr).map_err(engine_error)?;
     fn visit(
         value: &mut serde_json::Value,
@@ -3108,19 +3111,27 @@ fn allocation_members<'a>(
     let mut members = Vec::with_capacity(rows.len());
     let mut weight_reasons = Vec::with_capacity(rows.len());
     let mut entry_bytes = 0usize;
+    let local_weight = matches!(&a.weight, Expr::Field { source, path, .. }
+        if source == &output.anchor && path.is_empty());
+    let needs_fetch = a.recipient_filter.is_some() || !local_weight;
     let size = policy.limits.batch_rows.max(1);
     let mut first = 0;
     while first < rows.len() {
+        check(cancel)?;
         let end = rows.len().min(first + size);
-        let fetched = fetch_spilled(
-            recipe,
-            sources,
-            matches,
-            streams,
-            &output.anchor,
-            first..end,
-            cancel,
-        )?;
+        let fetched = if needs_fetch {
+            fetch_spilled(
+                recipe,
+                sources,
+                matches,
+                streams,
+                &output.anchor,
+                first..end,
+                cancel,
+            )?
+        } else {
+            Fetched::new()
+        };
         let view = View {
             held: sources,
             batch: None,
