@@ -210,8 +210,11 @@ records also keep the fields that relationships from the population key on.
 Members no longer count toward `limits.retained_bytes`, and each population
 record in the manifest says they are derived. An allocation's quantity
 source stays held, and allocation keeps one entry per member. Cases are in
-`tests/spill.rs` and `tests/population.rs`; the hosted measurement is
-recorded once CI has run.
+`tests/spill.rs` and `tests/population.rs`. On hosted x86 the workload's
+results matched phase 6 and its peak fell from 0.93 GB to 0.72 GB at
+`8d01cfd`, while `run_bundle` rose from 6.5 s to 7.5 s (see the
+[verified run](measurements/ci-x86.md#slice-7-phase-7-verified-on-both-architectures)).
+Its customers stay under the default budget and are held.
 
 ## Remaining scope
 
