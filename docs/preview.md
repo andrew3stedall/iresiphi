@@ -210,7 +210,7 @@ Line outputs have per-output totals. The combined summary is empty when two prim
 
 Totals are reported three ways for each currency: the full population, the comparable (resolved) subset, and the unresolved remainder. For the agreed two-supplier fixture that is billed 180 in total, 160 comparable against 145 expected (variance 15), and 20 unresolved. A total over a column with any null value is itself null, so a sum that skipped unresolved lines is never presented as complete. The manifest's `reconciliation.status` is `complete`, `partial` or `empty`, and a partial run says how many lines it covers.
 
-Mixed currencies are rejected. A grouped output must group by the anchor's currency. A per-line aggregate fails if its detail rows and the line carry different currencies. A line expression that adds, subtracts or compares amounts with different currencies fails with `MIXED_CURRENCY`. A grouped output whose anchor declares no currency cannot sum amounts from a source that declares one.
+Mixed currencies are rejected. A grouped output must group by the anchor's currency. A per-line aggregate fails if its detail rows and the line carry different currencies. A non-null monetary operand in scalar addition, subtraction or comparison requires a known currency code. A line expression that adds, subtracts or compares amounts with different currencies fails with `MIXED_CURRENCY`. A grouped output whose anchor declares no currency cannot sum amounts from a source that declares one.
 
 ## Cleanup behaviour
 

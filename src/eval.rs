@@ -351,6 +351,7 @@ where
                         "MIXED_CURRENCY",
                         "a non-null monetary operand has no currency code",
                     )
+                    .with_remediation("Supply the missing currency code for the amount.")
                     .with_check("expression.currency"));
                 }
                 return Ok(vec![currency]);
