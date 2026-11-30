@@ -16,9 +16,8 @@ npm run typecheck
 
 This builds the development-profile napi-rs addon. Its standalone Cargo.lock
 pins the addon dependency graph; no Cargo workspace is added. The root crate's
-lockfile, Python wheel build and sdist include list are unchanged. Local ARM
-builds are development evidence; hosted CI tests both architectures at the same
-commit. See [CI rules](ci.md).
+lockfile, Python wheel build and sdist include list are unchanged. Local x86 CI
+builds and tests the addon on Node 22 and 24. See [CI rules](ci.md).
 
 Run this example from `bindings/node` after building (the fixture is included):
 

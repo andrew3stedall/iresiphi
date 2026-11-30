@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run only inside the pinned x86 manylinux builder in GitHub Actions.
+# Run only inside the pinned x86 manylinux builder (scripts/ci/local.sh or the
+# manual hosted workflow).
 set -euo pipefail
 [[ "$(uname -m)" == x86_64 ]]
 mkdir -p /io/ci-artifacts/{dist,audit,inventory}
