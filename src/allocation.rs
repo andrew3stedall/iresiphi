@@ -174,8 +174,8 @@ pub(crate) fn exact_share(
 }
 
 /// One member of the population as the allocation sees it.
-pub(crate) struct Member<'a> {
-    pub reference: &'a SourceReference,
+pub(crate) struct Member {
+    pub reference: SourceReference,
     /// Identity values, for ascending tie-breaks.
     pub identity: Vec<Value>,
     pub recipient: bool,
@@ -238,7 +238,7 @@ pub(crate) fn allocate(
     output: &Output,
     allocation: &Allocation,
     quantities: &[Row],
-    members: &[Member<'_>],
+    members: &[Member],
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<Outcome> {
@@ -265,7 +265,7 @@ pub(crate) fn allocate(
         }
         let weight = match &m.weight {
             Value::Null => {
-                null.push(m.reference);
+                null.push(&m.reference);
                 Some((BigInt::zero(), 0))
             }
             other => {
@@ -274,7 +274,7 @@ pub(crate) fn allocate(
                         .with_subject(subject.clone())
                 })?;
                 if w.0.is_negative() {
-                    negative.push(m.reference);
+                    negative.push(&m.reference);
                 }
                 Some(w)
             }
@@ -314,7 +314,7 @@ pub(crate) fn allocate(
         if let (Some(p), Some(currency)) = (m.partition, &m.currency) {
             if let Some(q) = quantities[p].fields.get("currency") {
                 if q != currency {
-                    mixed.push(m.reference);
+                    mixed.push(&m.reference);
                 }
             }
         }
@@ -474,7 +474,7 @@ pub(crate) fn allocate(
                     ),
                 )
                 .with_subject(subject.clone())
-                .with_affected(1, [members[i].reference]));
+                .with_affected(1, [&members[i].reference]));
             }
             assigned[i] = Some(result.assigned[k].clone());
             shares[i] = Some(exact_share(
@@ -529,7 +529,7 @@ pub(crate) fn allocate(
         .iter()
         .zip(&member_status)
         .filter(|(_, s)| **s == "missing_quantity")
-        .map(|(m, _)| m.reference)
+        .map(|(m, _)| &m.reference)
         .collect();
     let mut warnings = vec![];
     if !missing.is_empty() {

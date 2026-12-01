@@ -7,7 +7,7 @@ manylinux_2_28 wheels have passed workflow build, audit and clean-install checks
 see the [commit-specific evidence](measurements/ci-x86.md). Each subsequent code
 change must pass those gates again before it is treated as verified.
 
-Every acceptance and release check must pass on both ARM (aarch64) and x86 (x86_64) at the same commit. ARM passes run on native ARM locally or in GitHub Actions; x86 passes run in GitHub Actions. See [Required passes](ci.md#required-passes-arm-and-x86).
+Every acceptance and release check must pass on x86 (x86_64) at the commit under review, through the local CI run. ARM is no longer supported. See [Required pass](ci.md#required-pass).
 
 ## Lookup keys through bridges
 
@@ -114,11 +114,15 @@ snapshot by rowid instead. The read record says so under `spilled`. Outputs
 anchored at an explicit population read spilled sources the same way, and
 allocation reads its members in the same batches. A source read only for a
 population's periods keeps only its distinct periods, and its read record
-counts them under `periods`. Population recipients and allocation quantities are
-still held whole, and so are population members. See slice 7,
+counts them under `periods`. Population members are not stored: each batch
+builds the members it reads from their recipient and period. A population's
+recipient source spills over the same budget unless an allocation takes a
+quantity from it; its first read evaluates the population filter on every
+full record. Allocation quantities are still held whole. See slice 7,
 [phase 4](spec/slice-7.md#contract-for-phase-4),
-[phase 5](spec/slice-7.md#contract-for-phase-5) and
-[phase 6](spec/slice-7.md#contract-for-phase-6).
+[phase 5](spec/slice-7.md#contract-for-phase-5),
+[phase 6](spec/slice-7.md#contract-for-phase-6) and
+[phase 7](spec/slice-7.md#contract-for-phase-7).
 
 ## Resource profile
 

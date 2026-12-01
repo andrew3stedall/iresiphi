@@ -1,39 +1,45 @@
 # CI and processor architecture
 
-[CI](../.github/workflows/ci.yml) runs on pushes, pull requests (including forks),
-and manual dispatch. The `x86 CI` job uses a GitHub-hosted Linux x86 machine and
-checks `uname -m` before running tools. ARM development machines do not need to
-emulate x86 to run this job. GitHub documents `ubuntu-24.04` as an x64 runner in
-its [runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+CI runs locally on an x86_64 Linux machine. ARM is no longer a supported or
+tested architecture.
 
-All builds must run through GitHub Actions on the matching GitHub-hosted runner,
-including ARM-compatible builds. Do not build locally on ARM. This includes the
-preview's Linux x86_64 wheels, ARM artifacts, native dependency audits, and
-minimum-glibc container tests. A local x86 emulator is not a substitute for the
-required workflow evidence.
+```sh
+scripts/ci/local.sh --report                    # test HEAD, post the result
+scripts/ci/local.sh --report --ref <sha|branch> # test another commit
+scripts/ci/local.sh rust node                   # run only some jobs
+```
 
-## Required passes: ARM and x86
+The script checks out the commit into a clean, detached worktree and runs the
+jobs the hosted x86 workflow ran:
 
-A change is accepted, and a release gate is met, only when it passes on both architectures at the same commit:
+- **terraform:** `terraform fmt -check`, `init -backend=false` and `validate` in
+  the `hashicorp/terraform:1.17.2` container.
+- **rust:** `cargo fmt --check`, `cargo test --locked --all-targets`, the
+  dependency-notice diff, the 100,000-line workload with cancellation, and the
+  customer/month workload. The toolchain comes from `rust-toolchain.toml`.
+- **wheels:** cp312 and cp313 wheels built from the sdist and audited inside the
+  pinned manylinux_2_28 image, then installed and tested offline on glibc 2.28.
+- **node:** the napi-rs addon built and tested, with the strict TypeScript check,
+  on Node 22.16.0 and 24.11.1. The script downloads each Node release once and
+  verifies its checksum.
 
-- **ARM (aarch64):** the full Rust suite (`cargo test --locked`), the Python suites on CPython 3.12 and 3.13 against installed wheels, the Rust/Python parity golden, and the 100,000-line workload. These run on the native `ubuntu-24.04-arm` GitHub runner.
-- **Node:** build the napi-rs addon and run the Node and strict TypeScript suites on Node 22 and 24 on each architecture, at the same commit.
-- **x86 (x86_64):** the same suites and workload, plus the manylinux_2_28 wheel build, `auditwheel`, and clean-image installs. These run in the GitHub Actions x86 job.
+It needs rustup, python3, git, curl and Docker. The user running it must be in
+the `docker` group. Build caches and Node releases live in
+`~/.cache/iresiphi-ci`. Logs, workload evidence and wheels go to
+`ci-artifacts/local/<sha>/`.
 
-A pass on one architecture does not stand in for the other. Record each pass with its commit; evidence for an earlier commit does not carry forward. PR workflows check out the PR head SHA explicitly, so local ARM and x86 jobs test the same commit rather than different synthetic merge commits.
+## Required pass
 
-The ARM runner provides the verification path for ARM workloads. Native ARM CI
-records the same fixture, explicit limits and result assertions as x86 CI. ARM wheels remain development artifacts, without a
-manylinux audit or ARM release-support claim. GitHub documents the native runner
-in its [runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+A change is accepted, and a release gate is met, only when the full local run
+passes at the PR's head commit. `--report` posts the result to GitHub as the
+`local x86 CI` commit status, so the PR shows which commit passed. Evidence for
+an earlier commit does not carry forward. Rerun after every push.
 
-The repository includes the Rust/Python invoice-review preview. CI validates
-Terraform and runs the Rust suite, Python packaging checks and workload evidence
-on x86. Node addon checks run on both architectures for Node 22 and 24 (see [Node bindings](node.md)). ARM Python release wheels remain deferred by the preview scope.
-
-The [x86 evidence record](measurements/ci-x86.md) identifies verified runs,
-artifact contents and the immutable manylinux image. Workflow artifacts are
-specific to a commit; a job definition alone does not establish a passing result.
+The hosted workflow in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+now runs only on manual dispatch. It runs the same x86 jobs on a GitHub-hosted
+`ubuntu-24.04` runner. Use it when a clean-machine check is needed. The
+[x86 evidence record](measurements/ci-x86.md) and earlier measurements record
+hosted runs, some of them on both architectures. Those records stay as history.
 
 ## Terraform-managed settings
 

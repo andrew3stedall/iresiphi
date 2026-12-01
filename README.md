@@ -78,12 +78,14 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 
 ## Continuous integration
 
-[CI and processor architecture](docs/ci.md) describes the GitHub-hosted ARM and x86 jobs and Terraform-managed repository settings. Run all builds on the matching GitHub Actions runner. Every change
-and release gate needs a pass on both ARM and x86 at the same commit; see
-[Required passes](docs/ci.md#required-passes-arm-and-x86).
+CI runs locally on x86_64 with `scripts/ci/local.sh`. Every change and release
+gate needs a full local pass at the PR's head commit, posted to GitHub as the
+`local x86 CI` status. ARM is no longer supported or tested. See
+[CI and processor architecture](docs/ci.md) for the jobs, the evidence rules and
+the Terraform-managed repository settings.
 
 ## License
 
 Iresiphi's code and documentation are licensed under the [Apache License 2.0](LICENSE). The Rust crates it depends on keep their own licenses; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists them and reproduces their NOTICE files.
 
-The agent skills vendored under `.claude/skills` and `.agents/skills` are third-party material under their own MIT licenses (`MATT-POCOCK-LICENSE`, and `unslop/LICENSE` with `unslop/NOTICE.md`). Apache-2.0 does not apply to them, and they are not part of the crate or the Python distributions.
+The `council` and `ux-council` skills under `.claude/skills` and `.agents/skills` are this project's own. The other agent skills vendored there are third-party material under their own MIT licenses (`MATT-POCOCK-LICENSE`, and `unslop/LICENSE` with `unslop/NOTICE.md`). Apache-2.0 does not apply to them, and they are not part of the crate or the Python distributions.

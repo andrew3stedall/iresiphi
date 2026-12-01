@@ -411,3 +411,45 @@ bytes on ARM.
 
 GitHub reports an expiry of 2027-02-16 for these artifacts. Evidence for this
 commit does not certify later heads; their own PR checks remain authoritative.
+
+## Slice 7 phase 7: verified on both architectures
+
+[PR #47](https://github.com/andrew3stedall/iresiphi/pull/47), commit
+`8d01cfdf9ee0b05d2395e161e339cd3f9f5fbb45`, passed all eight jobs in
+[run 46423215096](https://github.com/andrew3stedall/iresiphi/actions/runs/46423215096)
+on 2026-11-30, including the new derived-member and recipient cases in
+`tests/spill.rs` and `tests/population.rs`. This was the first build of phase
+7; nothing was compiled locally.
+
+On the customer/month workload (the same fixture, `e723f04e…2cd2e0`), the
+96,000 members were derived from 8,000 customers and 12 months, and the
+population record says they are not stored. The customers stayed held: their
+records are well under the default `limits.target_bytes`. The transactions
+spilled as in phase 6, writing 181,141,690 bytes. Results match phase 6:
+serialized results are unchanged at 45,840,368 bytes, with no diagnostics,
+every member resolved, sales of 71,748,250.00 and an allocated target that
+conserved 4,874,640.00 across 48 partitions. The allocation kept 96,000 entries
+of 11,884,000 bytes, as in phase 6. The bundle wrote 5,265,083 bytes on both
+architectures, about 400 more than phase 6 because `manifest.json` gains the
+population record's `derived` statement.
+
+Process peak RSS fell from 930,844,672 to 716,689,408 bytes on x86 (23%) and
+from 923,430,912 to 710,262,784 bytes on ARM. Against the baseline of
+1,184,505,856 bytes on x86, phases 6 and 7 together cut the peak by 39%.
+`run_bundle` took 7.5 s on x86 and 8.9 s on ARM, against 6.5 s and 8.6 s in
+phase 6: each relationship from the population builds its members' keys for
+the join, and each batch builds its members again. Execution took 5.2 s of the
+x86 run, against 4.1 s.
+
+The 100,000-line workload, which has no population, is unchanged: its results
+are 52,133,436 bytes and its peak was 415,096,832 bytes on x86 and 407,248,896
+bytes on ARM.
+
+| Artifact | ID | SHA-256 digest |
+| --- | --- | --- |
+| x86-distributions | 15380951324 | `c7a354785f547ba3500cc8c6e76958d024d2f10f56ec5e713dc50c3ce37dca5a` |
+| x86-workload (including customer/month) | 15381326402 | `2aacc8562893b2cb856cd6c8b4d47bd1a1d9ecd52d75b357c2beda774e6e7386` |
+| arm-workload (including customer/month and installed ARM wheels) | 15381627815 | `bd34d98e776e957c9ddc6e294ddcf5ea0fcbf66acad496b18f222c2aae923d2a` |
+
+GitHub reports an expiry of 2027-02-28 for these artifacts. Evidence for this
+commit does not certify later heads; their own PR checks remain authoritative.

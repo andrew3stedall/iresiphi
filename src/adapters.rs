@@ -269,6 +269,7 @@ fn materialize_sources(
     let mut targets = BTreeMap::new();
     let mut periods = BTreeMap::new();
     let mut period_records = 0usize;
+    let mut eligible = BTreeMap::new();
     let mut total = 0;
     let mut expanded = 0;
     let mut retained = 0usize;
@@ -511,8 +512,9 @@ fn materialize_sources(
         let (mut rows, conversion_us) = match (keyed, target) {
             (Some(keyed), _) => keyed.finish().map_err(subject)?,
             (None, Some(target)) => {
-                let (rows, conversion_us, store) = target.finish().map_err(subject)?;
+                let (rows, conversion_us, store, kept) = target.finish().map_err(subject)?;
                 spill = store;
+                eligible.extend(kept);
                 (rows, conversion_us)
             }
             (None, None) => (held.rows, 0),
@@ -721,6 +723,7 @@ fn materialize_sources(
             snapshots,
             periods,
             period_records,
+            eligible,
         },
     ))
 }
@@ -953,14 +956,36 @@ impl RowSink for RowCollector<'_> {
     }
 }
 
+/// Source `id` and the populations that take their recipients from it. A
+/// member carries its recipient's fields, so the recipient source keeps the
+/// fields that relationships from or to such a population key on
+/// (docs/spec/slice-7.md, phase 7).
+fn with_populations<'r>(recipe: &'r Recipe, id: &'r str) -> Vec<&'r str> {
+    std::iter::once(id)
+        .chain(
+            recipe
+                .populations
+                .iter()
+                .filter(|p| p.recipients == id)
+                .map(|p| p.id.as_str()),
+        )
+        .collect()
+}
+
 /// Fields a streamed anchor keeps of each record: its identity, the fields
-/// its relationships key on (docs/spec/slice-7.md, phase 3) and the fields a
+/// its relationships key on (docs/spec/slice-7.md, phase 3), including those
+/// of the populations it gives recipients to (phase 7), and the fields a
 /// population takes its periods from (phase 6). Lookups, transfers, identity
 /// checks, detail parents and period sets read nothing else of an anchor
 /// record.
 pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::FieldNames {
     let mut names: BTreeSet<&String> = source.identity.iter().collect();
-    for rel in recipe.relationships.iter().filter(|r| r.from == source.id) {
+    let ids = with_populations(recipe, &source.id);
+    for rel in recipe
+        .relationships
+        .iter()
+        .filter(|r| ids.contains(&r.from.as_str()))
+    {
         names.extend(rel.from_keys.iter());
         names.extend(rel.validity.as_ref().map(|v| &v.date));
         names.extend(rel.period.as_ref().map(|p| &p.key));
@@ -1036,11 +1061,17 @@ impl Periods {
 /// (identity and the keys of its own relationships, so a spilled detail can be
 /// a parent), the fields relationships into it key on (`to_keys`, validity
 /// interval, period date) and the fields a dotted key of a later relationship
-/// reads from it. Matching, cardinality, interval, identity and detail parent
+/// reads from it, counting a population it gives recipients to as itself
+/// (phase 7). Matching, cardinality, interval, identity and detail parent
 /// checks read nothing else of it.
 pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::record::FieldNames {
     let mut names: BTreeSet<String> = key_fields(recipe, source).iter().cloned().collect();
-    for rel in recipe.relationships.iter().filter(|r| r.to == source.id) {
+    let ids = with_populations(recipe, &source.id);
+    for rel in recipe
+        .relationships
+        .iter()
+        .filter(|r| ids.contains(&r.to.as_str()))
+    {
         names.extend(rel.to_keys.iter().cloned());
         if let Some(v) = &rel.validity {
             names.insert(v.valid_from.clone());
@@ -1055,7 +1086,7 @@ pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::reco
                 if recipe
                     .relationships
                     .iter()
-                    .any(|prior| prior.id == dependency && prior.to == source.id)
+                    .any(|prior| prior.id == dependency && ids.contains(&prior.to.as_str()))
                 {
                     names.insert(field.to_owned());
                 }
@@ -1076,9 +1107,17 @@ pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::reco
 /// including those already held, goes to the spill store (a temporary file,
 /// or nothing when the SQLite snapshot is queried again), crosses the
 /// typed-batch boundary in batches, and only its key record is kept.
-/// `limits.retained_bytes` counts what is kept.
+/// `limits.retained_bytes` counts what is kept. A population's recipient
+/// source evaluates the population's filter on every full record and keeps
+/// the positions of the eligible ones (phase 7).
 struct TargetCollector<'a> {
     policy: &'a Policy,
+    recipe: &'a Recipe,
+    /// Populations that take their recipients from this source, and the
+    /// positions of the records their filter keeps.
+    populations: Vec<(&'a Population, Eligible)>,
+    /// Position of the next record.
+    position: usize,
     fields: Vec<(String, Field)>,
     keep: crate::record::FieldNames,
     at_source: bool,
@@ -1096,9 +1135,17 @@ struct TargetCollector<'a> {
     conversion_us: u64,
 }
 impl<'a> TargetCollector<'a> {
-    fn new(recipe: &Recipe, source: &Source, policy: &'a Policy, at_source: bool) -> Self {
+    fn new(recipe: &'a Recipe, source: &Source, policy: &'a Policy, at_source: bool) -> Self {
         Self {
             policy,
+            recipe,
+            populations: recipe
+                .populations
+                .iter()
+                .filter(|p| p.recipients == source.id)
+                .map(|p| (p, Ok(Vec::new())))
+                .collect(),
+            position: 0,
             fields: source
                 .projection
                 .fields
@@ -1163,12 +1210,18 @@ impl<'a> TargetCollector<'a> {
         self.conversion_us = self.conversion_us.saturating_add(micros(converted));
         Ok(())
     }
-    /// The held records, or the key records and the spill store, and the time
-    /// spent converting (held records are converted by the caller).
-    fn finish(mut self) -> Result<(Vec<Row>, u64, Option<Store>)> {
+    /// The held records, or the key records and the spill store, the time
+    /// spent converting (held records are converted by the caller), and the
+    /// eligible recipients of each population.
+    fn finish(mut self) -> Result<Collected> {
         self.convert()?;
+        let eligible = self
+            .populations
+            .into_iter()
+            .map(|(p, eligible)| (p.id.clone(), eligible))
+            .collect();
         if !self.spilling {
-            return Ok((self.rows, 0, None));
+            return Ok((self.rows, 0, None, eligible));
         }
         let store = match self.file {
             Some(writer) => Store::File {
@@ -1177,15 +1230,35 @@ impl<'a> TargetCollector<'a> {
             },
             None => Store::Snapshot,
         };
-        Ok((self.rows, self.conversion_us, Some(store)))
+        Ok((self.rows, self.conversion_us, Some(store), eligible))
     }
 }
+
+/// What a [`TargetCollector`] leaves: held or key records, conversion time,
+/// the spill store, and the eligible recipients of each population by id.
+type Collected = (Vec<Row>, u64, Option<Store>, BTreeMap<String, Eligible>);
+
+/// Positions of the recipient records a population's filter keeps, in read
+/// order, or the error its first failing evaluation raised.
+pub(crate) type Eligible = std::result::Result<Vec<usize>, Error>;
+
 impl RowSink for TargetCollector<'_> {
     fn push(&mut self, row: Row) -> Result<()> {
         limit(
             self.rows.len() < self.policy.limits.lookup_rows,
             "source row count",
         )?;
+        let position = self.position;
+        self.position += 1;
+        for (population, eligible) in &mut self.populations {
+            if let Ok(positions) = eligible {
+                match crate::engine::recipient_eligible(self.recipe, *population, &row) {
+                    Ok(true) => positions.push(position),
+                    Ok(false) => {}
+                    Err(e) => *eligible = Err(e),
+                }
+            }
+        }
         let size = crate::admission::serialized_size(&row).map_err(io_error)?;
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
@@ -1426,8 +1499,16 @@ pub(crate) struct Streams {
     periods: BTreeMap<(String, String), Periods>,
     /// Records of sources read only for periods, which are not kept.
     period_records: usize,
+    /// Eligible recipients of each population whose recipient source was
+    /// read as a possible spill, by population (phase 7).
+    eligible: BTreeMap<String, Eligible>,
 }
 impl Streams {
+    /// The eligible recipients of population `id`, when its recipient
+    /// source's first read evaluated the population's filter.
+    pub(crate) fn eligible(&self, id: &str) -> Option<&Eligible> {
+        self.eligible.get(id)
+    }
     /// The period set field `field` of source `source` gave its first read.
     pub(crate) fn periods(&self, source: &str, field: &str) -> Option<&Periods> {
         self.periods.get(&(source.to_owned(), field.to_owned()))
