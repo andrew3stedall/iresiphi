@@ -6,6 +6,37 @@ Engineers often receive datasets with unique schemas and different levels of det
 
 Iresiphi aims to let engineers preserve source structures and define reusable instructions for relationships, feature transformations, granularity changes, and requested outputs.
 
+## Current intent
+
+The decisions below were settled on 1 December 2026, after a review of the preview against these notes. They take precedence over the broader requirements later in this file. Those requirements remain the long-term direction.
+
+**Core promise.** Iresiphi is a reconciliation tool before it is an integration engine. An engineer must be able to trace every output line to the source records and relationships behind it, and every exception must name its cause. Cross-source composition and execution placement are later expansions, and they must keep that guarantee.
+
+**Anchor workflow.** Freight invoice reconciliation drives what is built next. Supplier invoices stay in their native schema, bridge keys map products to rate classes, and charges are checked against dated rate sheets. Features that do not serve this workflow wait.
+
+**Recipes are data.** A recipe is a saved `.iresiphi` document that can be reviewed, compared, and reused from any binding. Python and TypeScript builders may generate these documents later. They do not replace them.
+
+**Evidence.** The default records full evidence for unresolved and ambiguous lines and counts matched lines. Full per-line evidence is opt-in. New evidence work starts only when a reviewer cannot trace a wrong value with the evidence available.
+
+**Performance.** Bridge lookup memory at real freight delivery volume is the one open measurement. Other optimisation waits for a measured problem or for the baseline comparison below.
+
+### Alignment gate
+
+The original problem counts as solved only after a supervised pilot:
+
+- **Scope.** One supplier, preferably the one with the most ambiguous product mappings, multi-hop bridges, and manual correction today. One operator runs the pilot from a locally built wheel. Nothing is published to PyPI or npm before the gate passes.
+- **Baseline.** The operator's current freight process, whether a script, a spreadsheet, or a manual check. The comparison uses the same three deliveries for both. No script is written only for the comparison.
+- **Pass.** Both conditions must hold:
+  - Accuracy: across all three deliveries, every output line matches an independent ledger and every exception is named.
+  - Effort: by the third delivery, hands-on time is lower than the baseline, and changes are limited to bindings and rate sheets. Recipe logic is not edited.
+- **Failure.** If accuracy fails, fix correctness before anything else. If accuracy holds and effort does not fall, investigate how recipes are authored before adding features.
+
+The evaluation method is described in [Evaluating Iresiphi against its original intent](docs/research/library-evaluation.md).
+
+### Deferred
+
+The source families, hybrid execution, and planning requirements under [Source and execution requirements](#source-and-execution-requirements) are deferred goals, not current requirements. The pilot's data chooses the next adapter.
+
 ## Vocabulary
 
 The shared terminology lives in [CONTEXT.md](CONTEXT.md).
