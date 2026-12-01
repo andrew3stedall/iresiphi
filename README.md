@@ -70,7 +70,7 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 - [Implementation status](docs/status.md) records completed work, verification gates and remaining scope.
 - [Engine and bindings evidence](docs/research/preview-engine-bindings.md) records primary-source findings and implementation acceptance gates.
 
-- [Initial design notes](DESIGN.md) record the vocabulary and open design questions.
+- [Initial design notes](DESIGN.md) record the current intent, the pilot gate that tests it, and the original design questions.
 - [Shared terminology](CONTEXT.md) defines the domain language.
 - [Sources and execution](docs/design/sources-and-execution.md) captures format/location independence, cross-source composition, and proposed execution strategies.
 - [Domain grounding](docs/research/domain-grounding.md) examines related systems, documented tradeoffs, correctness pitfalls, lineage, and execution options. It includes a worked example and distinguishes evidence from hypotheses for Iresiphi.
