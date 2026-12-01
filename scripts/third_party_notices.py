@@ -3,7 +3,7 @@
 
 Usage: python scripts/third_party_notices.py [--output THIRD_PARTY_NOTICES.md]
 
-Runs `cargo metadata --locked` for the Linux x86_64 and aarch64 targets, once for
+Runs `cargo metadata --locked` for the Linux x86_64 target, once for
 the Rust crate (default features) and once for the Python wheel (`python`
 feature), walks the resolved graph from `iresiphi` through normal and build
 dependencies (never dev-dependencies), and records each crate's declared SPDX
@@ -18,7 +18,7 @@ import json
 import subprocess
 from pathlib import Path
 
-TARGETS = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+TARGETS = ["x86_64-unknown-linux-gnu"]
 VARIANTS = {"rust crate (default features)": [], "python wheel (feature python)": ["--features", "python"]}
 
 
