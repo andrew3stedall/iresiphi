@@ -9,6 +9,12 @@ change must pass those gates again before it is treated as verified.
 
 Checks run on x86_64 through the local script; ARM is not supported. See [Local checks](ci.md).
 
+## Lookup keys through bridges
+
+A rate-card relationship can use `city_map.product.class` in its `from_keys`. Starting from the invoice line, follow the named to-one relationship `city_map`, then follow `product` from the selected city record, and read `class` from the selected product. An ambiguous or missing hop leaves the rate unresolved. Independent fields such as the original billed amount remain available.
+
+An exact projected field name on the starting source takes precedence, including a name that contains dots. Choose distinct projected names when the recipe needs both a literal field and a relationship path.
+
 ## Walkthrough: save, reopen, rebind, validate, explain and run
 
 `examples/run.rs` and `examples/run.py` run the same steps through the public API:

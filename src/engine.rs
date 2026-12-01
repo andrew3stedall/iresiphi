@@ -978,13 +978,14 @@ fn execute(
     let mut unmatched_anchors = 0;
     let mut ordered = vec![];
     let mut pending: Vec<_> = recipe.relationships.iter().collect();
+    pending.sort_by_key(|r| &r.id);
     while !pending.is_empty() {
         let before = pending.len();
         pending.retain(|rel| {
             let ready = rel
                 .from_keys
                 .iter()
-                .filter_map(|k| k.split_once('.').map(|(id, _)| id))
+                .flat_map(|k| crate::validation::key_path(recipe, &rel.from, k).0)
                 .all(|id| ordered.iter().any(|r: &&Relationship| r.id == id));
             if ready {
                 ordered.push(*rel);
@@ -1028,24 +1029,28 @@ fn execute(
         let mut effective_left = populations.every(&sources, &rel.from);
         let mut blocked: Vec<Option<Outcome>> = vec![None; effective_left.len()];
         for key_name in &rel.from_keys {
-            if let Some((dependency, field)) = key_name.split_once('.') {
-                let prior = recipe
-                    .relationships
+            let (path, field) = crate::validation::key_path(recipe, &rel.from, key_name);
+            if !path.is_empty() {
+                let hops: Vec<_> = path
                     .iter()
-                    .find(|r| r.id == dependency)
-                    .ok_or_else(|| Error::new("UNKNOWN_PATH", "execution", dependency))?;
-                let prior_targets = populations.every(&sources, &prior.to);
+                    .map(|id| {
+                        recipe
+                            .relationships
+                            .iter()
+                            .find(|r| r.id == *id)
+                            .expect("validated key path")
+                    })
+                    .collect();
+                let last_targets =
+                    populations.every(&sources, &hops.last().expect("non-empty path").to);
                 for (i, row) in effective_left.to_mut().iter_mut().enumerate() {
-                    let outcome = &outcomes[dependency][i];
-                    let value = if outcome.status == "matched" {
-                        prior_targets[matches.candidates[dependency][i][0]]
-                            .fields
-                            .get(field)
-                            .cloned()
-                            .unwrap_or(Value::Null)
-                    } else {
-                        if blocked[i].is_none() {
-                            blocked[i] = Some(Outcome {
+                    let mut position = i;
+                    let mut value = Value::Null;
+                    for (step, prior) in hops.iter().enumerate() {
+                        let dependency = &prior.id;
+                        let outcome = &outcomes[dependency][position];
+                        if outcome.status != "matched" {
+                            blocked[i].get_or_insert_with(|| Outcome {
                                 status: outcome.status,
                                 reason: Some(format!(
                                     "{} {}: requires {dependency} ({})",
@@ -1055,9 +1060,17 @@ fn execute(
                                 )),
                                 inherited: true,
                             });
+                            break;
                         }
-                        Value::Null
-                    };
+                        position = matches.candidates[dependency][position][0];
+                        if step + 1 == hops.len() {
+                            value = last_targets[position]
+                                .fields
+                                .get(field)
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                        }
+                    }
                     row.fields.insert(key_name.clone(), value);
                 }
             }
@@ -1636,13 +1649,37 @@ fn execute(
             // for full evidence (docs/spec/slice-6.md).
             let record_line = full_evidence || status != "matched";
             let mut lookups = vec![];
-            for rel in recipe
+            let mut steps: Vec<_> = recipe
                 .relationships
                 .iter()
-                .filter(|r| record_line && r.from == output.anchor)
-            {
-                let found = &matches.candidates[&rel.id][row_index];
-                let outcome = &outcomes[&rel.id][row_index];
+                .filter(|rel| record_line && rel.from == output.anchor)
+                .map(|rel| (rel, row_index))
+                .collect();
+            let mut recorded = std::collections::BTreeSet::new();
+            let mut step = 0;
+            while step < steps.len() {
+                let (rel, position) = steps[step];
+                step += 1;
+                if !recorded.insert((&rel.id, position)) {
+                    continue;
+                }
+                for key in &rel.from_keys {
+                    let mut source_row = position;
+                    for id in crate::validation::key_path(recipe, &rel.from, key).0 {
+                        let hop = recipe
+                            .relationships
+                            .iter()
+                            .find(|r| r.id == id)
+                            .expect("validated key path");
+                        steps.push((hop, source_row));
+                        if outcomes[id][source_row].status != "matched" {
+                            break;
+                        }
+                        source_row = matches.candidates[id][source_row][0];
+                    }
+                }
+                let found = &matches.candidates[&rel.id][position];
+                let outcome = &outcomes[&rel.id][position];
                 let to_one = rel.cardinality != Cardinality::OneToMany;
                 let references = |ids: &[usize]| {
                     ids.iter()
@@ -2275,7 +2312,7 @@ fn success_manifest(
     } else if run.unresolved == 0 {
         serde_json::json!({"status":"complete","statement":"Every selected line resolved; comparable and full-population totals coincide."})
     } else {
-        serde_json::json!({"status":"partial","statement":format!("Comparable totals cover {} resolved lines only; {} unresolved lines keep null expected values and are not reconciled.", run.resolved, run.unresolved)})
+        serde_json::json!({"status":"partial","statement":format!("Comparable totals cover {} resolved lines only; {} unresolved lines are reported separately.", run.resolved, run.unresolved)})
     };
     let mut reconciliation = reconciliation;
     reconciliation["resolved_rows"] = run.resolved.into();

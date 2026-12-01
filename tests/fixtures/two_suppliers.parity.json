@@ -37,7 +37,7 @@
     },
     "reconciliation": {
       "resolved_rows": 2,
-      "statement": "Comparable totals cover 2 resolved lines only; 1 unresolved lines keep null expected values and are not reconciled.",
+      "statement": "Comparable totals cover 2 resolved lines only; 1 unresolved lines are reported separately.",
       "status": "partial",
       "unresolved_rows": 1
     },

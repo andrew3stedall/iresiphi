@@ -115,16 +115,19 @@ fn relationship<'a>(r: &'a Recipe, id: &str) -> Result<&'a Relationship> {
         .find(|x| x.id == id)
         .ok_or_else(|| error("MISSING_REFERENCE", format!("relationship {id}")))
 }
-fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field> {
-    if let Ok(value) = field(r, source_id, key) {
-        return Ok(value);
+/// Split a lookup key into relationship hops and its terminal projected field.
+pub(crate) fn key_path<'a>(r: &Recipe, source: &str, key: &'a str) -> (Vec<&'a str>, &'a str) {
+    if field(r, source, key).is_ok() {
+        return (Vec::new(), key);
     }
-    let mut parts = key.split('.').peekable();
+    let mut parts: Vec<_> = key.split('.').collect();
+    let terminal = parts.pop().unwrap_or(key);
+    (parts, terminal)
+}
+fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field> {
+    let (path, terminal) = key_path(r, source_id, key);
     let mut current = source_id;
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            return field(r, current, part);
-        }
+    for part in path {
         let rel = relationship(r, part)?;
         if rel.from != current || rel.cardinality == Cardinality::OneToMany {
             return Err(error(
@@ -134,7 +137,7 @@ fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field>
         }
         current = &rel.to;
     }
-    Err(error("INVALID_PATH", key))
+    field(r, current, terminal)
 }
 fn compatible(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
     match (a, b) {
@@ -1296,11 +1299,7 @@ fn check_relationships(r: &Recipe) -> Result<()> {
             return Err(error("CYCLIC_DEPENDENCY", &rel.id));
         }
         for key in &rel.from_keys {
-            if field(r, &rel.from, key).is_ok() {
-                continue;
-            }
-            let parts: Vec<_> = key.split('.').collect();
-            for id in parts.iter().take(parts.len().saturating_sub(1)) {
+            for id in key_path(r, &rel.from, key).0 {
                 visit_relationship(relationship(r, id)?, r, active, done)?;
             }
         }
@@ -1937,20 +1936,24 @@ pub fn explain(declared: &Recipe) -> Json {
     for rel in sorted(&r.relationships, |x| &x.id) {
         let mut depends_on =
             BTreeSet::from([format!("source:{}", rel.from), format!("source:{}", rel.to)]);
-        for key in &rel.from_keys {
-            if field(r, &rel.from, key).is_err() {
-                let parts: Vec<_> = key.split('.').collect();
-                for id in &parts[..parts.len().saturating_sub(1)] {
+        let keys: Vec<_> = rel
+            .from_keys
+            .iter()
+            .zip(&rel.to_keys)
+            .map(|(from, to)| {
+                let (via, terminal) = key_path(r, &rel.from, from);
+                for id in &via {
                     depends_on.insert(format!("relationship:{id}"));
                 }
-            }
-        }
+                json!({"from":from,"to":to,"via":via,"field":terminal})
+            })
+            .collect();
         nodes.push(json!({
             "id": format!("relationship:{}", rel.id),
             "kind": if rel.cardinality == Cardinality::OneToMany { "detail" } else { "checked_lookup" },
             "from": format!("source:{}", rel.from),
             "to": format!("source:{}", rel.to),
-            "keys": rel.from_keys.iter().zip(&rel.to_keys).map(|(a,b)| json!({"from":a,"to":b})).collect::<Vec<_>>(),
+            "keys": keys,
             "cardinality": rel.cardinality,
             "validity": rel.validity.as_ref().map(|v| json!({"date":v.date,"valid_from":v.valid_from,"valid_to":v.valid_to,"predicate":"valid_from <= date < valid_to; null valid_to is open-ended"})),
             "strict": rel.strict,

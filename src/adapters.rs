@@ -986,7 +986,7 @@ pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::Fie
         .iter()
         .filter(|r| ids.contains(&r.from.as_str()))
     {
-        names.extend(rel.from_keys.iter().filter(|k| !k.contains('.')));
+        names.extend(rel.from_keys.iter());
         names.extend(rel.validity.as_ref().map(|v| &v.date));
         names.extend(rel.period.as_ref().map(|p| &p.key));
     }
@@ -1081,7 +1081,8 @@ pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::reco
     }
     for rel in &recipe.relationships {
         for key in &rel.from_keys {
-            if let Some((dependency, field)) = key.split_once('.') {
+            let (path, field) = crate::validation::key_path(recipe, &rel.from, key);
+            if let Some(&dependency) = path.last() {
                 if recipe
                     .relationships
                     .iter()
