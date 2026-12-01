@@ -1,8 +1,8 @@
 # x86 CI evidence
 
-All x86 processing runs in [GitHub Actions](../../.github/workflows/ci.yml).
-Native ARM builds and tests remain useful for local development; only the x86
-workflow provides evidence for the preview distribution target.
+These are hosted x86 runs from a GitHub Actions workflow that has since been
+removed; checks now run on a local x86 machine. Their ARM figures are
+history: ARM is no longer supported. See [CI](../ci.md) for the current process.
 
 ## Complete passing preview run
 

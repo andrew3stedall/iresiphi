@@ -76,13 +76,11 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 - [Domain grounding](docs/research/domain-grounding.md) examines related systems, documented tradeoffs, correctness pitfalls, lineage, and execution options. It includes a worked example and distinguishes evidence from hypotheses for Iresiphi.
 - [Snowflake semantic views](docs/research/snowflake-semantic-views.md) studies reusable source mappings, relationship-aware metrics, level-of-detail calculations, and their implications for Iresiphi.
 
-## Continuous integration
+## Checks
 
-CI runs locally on x86_64 with `scripts/ci/local.sh`. Every change and release
-gate needs a full local pass at the PR's head commit, posted to GitHub as the
-`local x86 CI` status. ARM is no longer supported or tested. See
-[CI and processor architecture](docs/ci.md) for the jobs, the evidence rules and
-the Terraform-managed repository settings.
+There is no GitHub CI. `scripts/ci/local.sh` runs the formatting, Rust, workload,
+wheel and Node checks on an x86_64 Linux machine. A passing run is not required
+to merge. ARM is not supported or tested. See [Local checks](docs/ci.md).
 
 ## License
 

@@ -1,7 +1,7 @@
 # Node.js bindings
 
 The source-only `bindings/node` package supports Node **22 and 24** on Linux
-**glibc x86_64 and aarch64**. Nothing is published to npm. Browser, Deno, Bun,
+**glibc x86_64**. Nothing is published to npm. Browser, Deno, Bun,
 Windows and macOS are outside this contract.
 
 Install Rust 1.94.0, a C compiler, and Node 22 or 24. From the repository root:
