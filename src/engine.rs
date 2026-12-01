@@ -1465,15 +1465,16 @@ fn execute(
                 values.insert(
                     column.name.clone(),
                     crate::eval::eval(
-                        &prepare(
-                            &column.expr,
+                        prepare(
+                            Cow::Borrowed(&column.expr),
                             recipe,
                             &view,
                             &matches,
                             &output.anchor,
                             row_index,
                             &output.complete,
-                        )?,
+                        )?
+                        .as_ref(),
                         recipe,
                         &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
                     )
@@ -2644,7 +2645,7 @@ fn bind_line(
             }))
     })?;
     prepare(
-        &bound,
+        Cow::Owned(bound),
         recipe,
         sources,
         matches,
@@ -2652,6 +2653,7 @@ fn bind_line(
         row_index,
         &output.complete,
     )
+    .map(Cow::into_owned)
 }
 fn reduce(values: &[Value], function: &str) -> Result<Value> {
     if function == "count_records" {
@@ -2758,16 +2760,19 @@ fn reduce(values: &[Value], function: &str) -> Result<Value> {
         )),
     }
 }
-fn prepare(
-    expr: &Expr,
+fn prepare<'a>(
+    expr: Cow<'a, Expr>,
     recipe: &Recipe,
     sources: &View<'_>,
     matches: &Matches,
     anchor: &str,
     row_index: usize,
     complete: &[String],
-) -> Result<Expr> {
-    let mut value = serde_json::to_value(expr).map_err(engine_error)?;
+) -> Result<Cow<'a, Expr>> {
+    if matches!(expr.as_ref(), Expr::Field { .. } | Expr::Literal { .. }) {
+        return Ok(expr);
+    }
+    let mut value = serde_json::to_value(expr.as_ref()).map_err(engine_error)?;
     fn visit(
         value: &mut serde_json::Value,
         recipe: &Recipe,
@@ -2904,7 +2909,9 @@ fn prepare(
     visit(
         &mut value, recipe, sources, matches, anchor, row_index, complete,
     )?;
-    serde_json::from_value(value).map_err(engine_error)
+    serde_json::from_value(value)
+        .map(Cow::Owned)
+        .map_err(engine_error)
 }
 
 // ---------------------------------------------------------------------------
@@ -3298,7 +3305,7 @@ fn allocation_member(
 ) -> Result<(crate::allocation::Member, Vec<Outcome>)> {
     let evaluate = |expr: &Expr, reasons: &mut Vec<Outcome>| -> Result<Value> {
         let prepared = prepare(
-            expr,
+            Cow::Borrowed(expr),
             recipe,
             view,
             matches,
