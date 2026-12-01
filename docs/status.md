@@ -2,9 +2,8 @@
 
 All existing implementation and research branches were consolidated into `main`.
 The Rust/Python 0.1.0 invoice-review preview is implemented; no packages have been
-published. [CI](ci.md) runs locally on x86_64; ARM is no longer supported. A
-change counts as passing only when the full local run passes at its commit; see
-[Required pass](ci.md#required-pass).
+published. [Checks](ci.md) run locally on x86_64 and are not required to merge;
+ARM is not supported.
 
 ## Implementation tickets
 

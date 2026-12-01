@@ -1,30 +1,26 @@
 #!/usr/bin/env bash
-# Local x86 CI. Runs the same jobs the hosted x86 workflow ran, against a clean
-# detached checkout of one commit, and keeps the evidence under
-# ci-artifacts/local/<sha>/. See docs/ci.md.
+# Local x86 checks. Runs the jobs against a clean detached checkout of one
+# commit and keeps the evidence under ci-artifacts/local/<sha>/. See docs/ci.md.
 #
-# Usage: scripts/ci/local.sh [--report] [--ref REF] [JOB...]
-#   JOB      terraform | rust | wheels | node (default: all four, in that order)
-#   --ref    commit, branch or PR head to test (default: HEAD)
-#   --report post the result to GitHub as the "local x86 CI" commit status
+# Usage: scripts/ci/local.sh [--ref REF] [JOB...]
+#   JOB      rust | wheels | node (default: all three, in that order)
+#   --ref    commit or branch to test (default: HEAD)
 #
 # Needs: x86_64 Linux, rustup (the repo pins the toolchain), python3, curl,
-# git, and Docker for the terraform and wheels jobs.
+# git, and Docker for the wheels job.
 set -euo pipefail
 
-report=false
 ref=HEAD
 jobs=()
 while (($#)); do
   case "$1" in
-    --report) report=true ;;
     --ref) ref="$2"; shift ;;
-    terraform | rust | wheels | node) jobs+=("$1") ;;
+    rust | wheels | node) jobs+=("$1") ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
-((${#jobs[@]})) || jobs=(terraform rust wheels node)
+((${#jobs[@]})) || jobs=(rust wheels node)
 
 if [[ "$(uname -m)" != x86_64 ]]; then
   echo "local CI requires x86_64; this machine is $(uname -m)" >&2
@@ -40,18 +36,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="$cache/target"
 export IRESIPHI_EXPECTED_ARCH=x86_64
 
-terraform_version=1.17.2
 node_versions=(22.16.0 24.11.1)
 # Resolved from Quay on 2026-11-12; both build and clean test images are immutable.
 manylinux_image=quay.io/pypa/manylinux_2_28_x86_64@sha256:9555ba6c479fa69a2aa80ad1dc57154a60d562b19df159361d9379a02beb1e36
-
-status() {
-  $report || return 0
-  local slug
-  slug="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
-  gh api --silent "repos/$slug/statuses/$sha" \
-    -f state="$1" -f context="local x86 CI" -f description="$2"
-}
 
 cleanup() {
   # The wheels job writes as root inside its container; hand the files back.
@@ -70,15 +57,6 @@ git -C "$repo" worktree remove --force "$worktree" 2>/dev/null || true
 git -C "$repo" worktree add --quiet --detach "$worktree" "$sha"
 trap cleanup EXIT
 cd "$worktree"
-
-job_terraform() {
-  local tf=(docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp
-    -e TF_IN_AUTOMATION=true -e TF_INPUT=false
-    -v "$worktree:/work" -w /work "hashicorp/terraform:$terraform_version")
-  "${tf[@]}" fmt -check -recursive
-  "${tf[@]}" -chdir=infra/github init -backend=false -lockfile=readonly
-  "${tf[@]}" -chdir=infra/github validate
-}
 
 job_rust() {
   cargo fmt --all -- --check
@@ -137,7 +115,6 @@ job_node() {
   echo "jobs ${jobs[*]}"
   uname -a
 } > "$evidence/summary.txt"
-status pending "running: ${jobs[*]}"
 
 failed=()
 for job in "${jobs[@]}"; do
@@ -159,9 +136,7 @@ for job in "${jobs[@]}"; do
 done
 
 if ((${#failed[@]})); then
-  status failure "failed: ${failed[*]}"
-  echo "local x86 CI failed at $sha: ${failed[*]} (evidence: $evidence)" >&2
+  echo "local x86 checks failed at $sha: ${failed[*]} (evidence: $evidence)" >&2
   exit 1
 fi
-status success "passed: ${jobs[*]}"
-echo "local x86 CI passed at $sha (evidence: $evidence)"
+echo "local x86 checks passed at $sha (evidence: $evidence)"

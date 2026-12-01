@@ -4,5 +4,6 @@ Repo-local skills are available under `.claude/skills/`. Use a skill when its de
 
 Use `unslop` when asked to revise prose or documentation to remove AI writing patterns.
 
-Follow the execution architecture policy in [AGENTS.md](AGENTS.md): CI runs
-locally on x86_64 through `scripts/ci/local.sh`, and ARM is no longer supported.
+Follow the execution architecture policy in [AGENTS.md](AGENTS.md): there is no
+GitHub CI, checks run locally on x86_64 through `scripts/ci/local.sh` and are not
+required to merge, and ARM is not supported.

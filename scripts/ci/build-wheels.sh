@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Run only inside the pinned x86 manylinux builder (scripts/ci/local.sh or the
-# manual hosted workflow).
+# Run only inside the pinned x86 manylinux builder (scripts/ci/local.sh).
 set -euo pipefail
 [[ "$(uname -m)" == x86_64 ]]
 mkdir -p /io/ci-artifacts/{dist,audit,inventory}

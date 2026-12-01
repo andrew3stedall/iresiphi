@@ -7,7 +7,7 @@ manylinux_2_28 wheels have passed workflow build, audit and clean-install checks
 see the [commit-specific evidence](measurements/ci-x86.md). Each subsequent code
 change must pass those gates again before it is treated as verified.
 
-Every acceptance and release check must pass on x86 (x86_64) at the commit under review, through the local CI run. ARM is no longer supported. See [Required pass](ci.md#required-pass).
+Checks run on x86_64 through the local script; ARM is not supported. See [Local checks](ci.md).
 
 ## Walkthrough: save, reopen, rebind, validate, explain and run
 
@@ -69,7 +69,7 @@ Node.js 22/24 source bindings: [build and use the Node package](node.md).
 | Area | In this preview | Deferred |
 | --- | --- | --- |
 | Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 and 3.13; source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; abi3, free-threaded CPython, PyPy |
-| Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Node addon: Linux glibc x86_64/aarch64, subject to CI evidence | macOS, Windows and ARM Python release wheels |
+| Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Node addon: Linux glibc x86_64, subject to CI evidence | macOS, Windows and ARM, for Python and Node |
 | Inputs | Local UTF-8 JSON with one declared array and header fields; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)) | Dataframes, SQL text, database servers, Snowflake, Spark, NDJSON, XML, arbitrary text, Parquet, remote stores, network reads |
 | Execution | One local executor; DataFusion 55.2.0 produces lookup candidate pairs; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy ([sqlite.md](sqlite.md)) | Other pushdown, remote staging, transfers, spill to disk |
 | Scalars | Boolean, Int64, UTF-8 string, Decimal128 (precision 1 to 38), calendar date | Floating point, timestamps and time zones |
@@ -231,10 +231,10 @@ A bundle run stages its files in a sibling directory of the destination, named `
 - Wheels are built separately for CPython 3.12 and 3.13 (`cp312`, `cp313`) with the `python` feature, which links PyO3 0.30.1.
 
 The release target is Linux x86_64 manylinux_2_28 wheels built in a pinned build
-image and audited with auditwheel. Those tasks run through GitHub Actions; ARM
-development builds remain local. The [x86 evidence](measurements/ci-x86.md) and
-[earlier ARM packaging record](measurements/packaging.md) distinguish what was
-actually tested on each platform.
+image and audited with auditwheel. The local x86 checks build and test them;
+ARM is not supported. The [x86 evidence](measurements/ci-x86.md) records what
+was tested. The [ARM packaging record](measurements/packaging.md) is history
+from before ARM support was dropped.
 
 Third-party crate licenses and NOTICE texts are listed in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md), which `scripts/third_party_notices.py` generates from `Cargo.lock`.
 

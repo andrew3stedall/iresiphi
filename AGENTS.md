@@ -6,9 +6,8 @@ The Matt Pocock engineering skills and their license are included in those direc
 
 ## Execution architecture
 
-CI runs locally on this x86_64 machine through `scripts/ci/local.sh`. Builds,
-tests and workloads may run locally. Do not wait on GitHub Actions for PR
-checks: run `scripts/ci/local.sh --report --ref <PR head>` and merge only when
-that run passes at the PR's head commit. ARM is no longer supported or tested.
-Follow [CI and processor architecture](docs/ci.md) for the jobs and evidence
-rules.
+There is no GitHub CI. Builds, tests and workloads run on this x86_64 machine,
+and `scripts/ci/local.sh` runs the full set of checks against one commit. A
+passing run is not required to merge; run it, or the jobs a change touches, when
+you want the evidence. ARM is not supported or tested. See
+[Local checks](docs/ci.md) for the jobs.
