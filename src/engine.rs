@@ -1465,13 +1465,37 @@ fn execute(
             // for full evidence (docs/spec/slice-6.md).
             let record_line = full_evidence || status != "matched";
             let mut lookups = vec![];
-            for rel in recipe
+            let mut steps: Vec<_> = recipe
                 .relationships
                 .iter()
-                .filter(|r| record_line && r.from == output.anchor)
-            {
-                let found = &matches.candidates[&rel.id][row_index];
-                let outcome = &outcomes[&rel.id][row_index];
+                .filter(|rel| record_line && rel.from == output.anchor)
+                .map(|rel| (rel, row_index))
+                .collect();
+            let mut recorded = std::collections::BTreeSet::new();
+            let mut step = 0;
+            while step < steps.len() {
+                let (rel, position) = steps[step];
+                step += 1;
+                if !recorded.insert((&rel.id, position)) {
+                    continue;
+                }
+                for key in &rel.from_keys {
+                    let mut source_row = position;
+                    for id in crate::validation::key_path(recipe, &rel.from, key).0 {
+                        let hop = recipe
+                            .relationships
+                            .iter()
+                            .find(|r| r.id == id)
+                            .expect("validated key path");
+                        steps.push((hop, source_row));
+                        if outcomes[id][source_row].status != "matched" {
+                            break;
+                        }
+                        source_row = matches.candidates[id][source_row][0];
+                    }
+                }
+                let found = &matches.candidates[&rel.id][position];
+                let outcome = &outcomes[&rel.id][position];
                 let to_one = rel.cardinality != Cardinality::OneToMany;
                 let references = |ids: &[usize]| {
                     ids.iter()

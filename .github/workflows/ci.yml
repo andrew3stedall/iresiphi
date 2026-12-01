@@ -146,6 +146,7 @@ jobs:
           docker image inspect "$MANYLINUX_IMAGE" > ci-artifacts/build-image.json
           docker run --rm -v "$PWD:/io" "$MANYLINUX_IMAGE" bash /io/scripts/ci/build-wheels.sh
       - name: Install and test each wheel offline on glibc 2.28
+        shell: bash
         run: |
           for abi in cp312-cp312 cp313-cp313; do
             docker run --rm --network none \
