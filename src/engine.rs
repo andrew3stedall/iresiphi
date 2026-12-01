@@ -798,13 +798,14 @@ fn execute(
     let mut unmatched_anchors = 0;
     let mut ordered = vec![];
     let mut pending: Vec<_> = recipe.relationships.iter().collect();
+    pending.sort_by_key(|r| &r.id);
     while !pending.is_empty() {
         let before = pending.len();
         pending.retain(|rel| {
             let ready = rel
                 .from_keys
                 .iter()
-                .filter_map(|k| k.split_once('.').map(|(id, _)| id))
+                .flat_map(|k| crate::validation::key_path(recipe, &rel.from, k).0)
                 .all(|id| ordered.iter().any(|r: &&Relationship| r.id == id));
             if ready {
                 ordered.push(*rel);
@@ -846,23 +847,26 @@ fn execute(
         let mut effective_left = Cow::Borrowed(sources[&rel.from].as_slice());
         let mut blocked: Vec<Option<Outcome>> = vec![None; effective_left.len()];
         for key_name in &rel.from_keys {
-            if let Some((dependency, field)) = key_name.split_once('.') {
-                let prior = recipe
-                    .relationships
+            let (path, field) = crate::validation::key_path(recipe, &rel.from, key_name);
+            if !path.is_empty() {
+                let hops: Vec<_> = path
                     .iter()
-                    .find(|r| r.id == dependency)
-                    .ok_or_else(|| Error::new("UNKNOWN_PATH", "execution", dependency))?;
+                    .map(|id| {
+                        recipe
+                            .relationships
+                            .iter()
+                            .find(|r| r.id == *id)
+                            .expect("validated key path")
+                    })
+                    .collect();
                 for (i, row) in effective_left.to_mut().iter_mut().enumerate() {
-                    let outcome = &outcomes[dependency][i];
-                    let value = if outcome.status == "matched" {
-                        sources[&prior.to][matches.candidates[dependency][i][0]]
-                            .fields
-                            .get(field)
-                            .cloned()
-                            .unwrap_or(Value::Null)
-                    } else {
-                        if blocked[i].is_none() {
-                            blocked[i] = Some(Outcome {
+                    let mut position = i;
+                    let mut value = Value::Null;
+                    for (step, prior) in hops.iter().enumerate() {
+                        let dependency = &prior.id;
+                        let outcome = &outcomes[dependency][position];
+                        if outcome.status != "matched" {
+                            blocked[i].get_or_insert_with(|| Outcome {
                                 status: outcome.status,
                                 reason: Some(format!(
                                     "{} {}: requires {dependency} ({})",
@@ -872,9 +876,17 @@ fn execute(
                                 )),
                                 inherited: true,
                             });
+                            break;
                         }
-                        Value::Null
-                    };
+                        position = matches.candidates[dependency][position][0];
+                        if step + 1 == hops.len() {
+                            value = sources[&prior.to][position]
+                                .fields
+                                .get(field)
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                        }
+                    }
                     row.fields.insert(key_name.clone(), value);
                 }
             }
@@ -2088,7 +2100,7 @@ fn success_manifest(
     } else if run.unresolved == 0 {
         serde_json::json!({"status":"complete","statement":"Every selected line resolved; comparable and full-population totals coincide."})
     } else {
-        serde_json::json!({"status":"partial","statement":format!("Comparable totals cover {} resolved lines only; {} unresolved lines keep null expected values and are not reconciled.", run.resolved, run.unresolved)})
+        serde_json::json!({"status":"partial","statement":format!("Comparable totals cover {} resolved lines only; {} unresolved lines are reported separately.", run.resolved, run.unresolved)})
     };
     let mut reconciliation = reconciliation;
     reconciliation["resolved_rows"] = run.resolved.into();

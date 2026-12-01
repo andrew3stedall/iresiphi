@@ -115,16 +115,19 @@ fn relationship<'a>(r: &'a Recipe, id: &str) -> Result<&'a Relationship> {
         .find(|x| x.id == id)
         .ok_or_else(|| error("MISSING_REFERENCE", format!("relationship {id}")))
 }
-fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field> {
-    if let Ok(value) = field(r, source_id, key) {
-        return Ok(value);
+/// Split a lookup key into relationship hops and its terminal projected field.
+pub(crate) fn key_path<'a>(r: &Recipe, source: &str, key: &'a str) -> (Vec<&'a str>, &'a str) {
+    if field(r, source, key).is_ok() {
+        return (Vec::new(), key);
     }
-    let mut parts = key.split('.').peekable();
+    let mut parts: Vec<_> = key.split('.').collect();
+    let terminal = parts.pop().unwrap_or(key);
+    (parts, terminal)
+}
+fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field> {
+    let (path, terminal) = key_path(r, source_id, key);
     let mut current = source_id;
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            return field(r, current, part);
-        }
+    for part in path {
         let rel = relationship(r, part)?;
         if rel.from != current || rel.cardinality == Cardinality::OneToMany {
             return Err(error(
@@ -134,7 +137,7 @@ fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field>
         }
         current = &rel.to;
     }
-    Err(error("INVALID_PATH", key))
+    field(r, current, terminal)
 }
 fn compatible(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
     match (a, b) {

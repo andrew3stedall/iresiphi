@@ -1050,7 +1050,8 @@ pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::reco
     }
     for rel in &recipe.relationships {
         for key in &rel.from_keys {
-            if let Some((dependency, field)) = key.split_once('.') {
+            let (path, field) = crate::validation::key_path(recipe, &rel.from, key);
+            if let Some(&dependency) = path.last() {
                 if recipe
                     .relationships
                     .iter()
