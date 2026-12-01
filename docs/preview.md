@@ -208,9 +208,13 @@ Every invoice line stays in the primary output. Each to-one lookup (mapping, rat
 
 A line's `_status` is `ambiguous` if any lookup it depends on is ambiguous, `unmatched` if any is unmatched, and `matched` otherwise. `_reason` names each lookup that failed and why. Values that depend on an unresolved lookup, such as expected charge and variance, are null. They are never zero or estimated. Such a run ends `succeeded_with_unresolved`, and the diagnostics count the affected lines (`LOOKUP_UNMATCHED`, `LOOKUP_AMBIGUOUS`).
 
+When two parents claim a child through the same one-to-many relationship, detail inspection reports ambiguous ownership. If an aggregate selects that child after its input filter, the run fails the `aggregate.detail_parent` check and samples the disputed child.
+
+Line outputs have per-output totals. The combined summary is empty when two primary outputs share an anchor, since the same line can appear in both. In that case the manifest sets `totals.combined_withheld_reason` to `shared_output_anchor`. Different logical anchors may still refer to overlapping physical data.
+
 Totals are reported three ways for each currency: the full population, the comparable (resolved) subset, and the unresolved remainder. For the agreed two-supplier fixture that is billed 180 in total, 160 comparable against 145 expected (variance 15), and 20 unresolved. A total over a column with any null value is itself null, so a sum that skipped unresolved lines is never presented as complete. The manifest's `reconciliation.status` is `complete`, `partial` or `empty`, and a partial run says how many lines it covers.
 
-Mixed currencies are rejected. A grouped output must group by the anchor's currency. A per-line aggregate fails if its detail rows and the line carry different currencies. A line expression that adds, subtracts or compares amounts with different currencies fails with `MIXED_CURRENCY`. A grouped output whose anchor declares no currency cannot sum amounts from a source that declares one.
+Mixed currencies are rejected. A grouped output must group by the anchor's currency. A per-line aggregate fails if its detail rows and the line carry different currencies. A non-null monetary operand in scalar addition, subtraction or comparison requires a known currency code. A line expression that adds, subtracts or compares amounts with different currencies fails with `MIXED_CURRENCY`. A grouped output whose anchor declares no currency cannot sum amounts from a source that declares one.
 
 ## Cleanup behaviour
 

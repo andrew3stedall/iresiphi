@@ -76,6 +76,30 @@ fn report_keeps_comparable_totals_distinct_from_the_full_population() {
 }
 
 #[test]
+fn overlapping_review_outputs_keep_only_per_output_totals() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut recipe, bindings, policy) = fixture(root.path());
+    let mut copy = recipe
+        .outputs
+        .iter()
+        .find(|o| o.id == "a_review")
+        .unwrap()
+        .clone();
+    copy.id = "second_review".into();
+    recipe.outputs.push(copy);
+    let report = run(&recipe, &bindings, &policy);
+    let totals = &report.manifest["totals"];
+    assert_eq!(totals["combined"], json!({}));
+    assert_eq!(totals["combined_withheld_reason"], "shared_output_anchor");
+    for id in ["a_review", "second_review"] {
+        assert_eq!(
+            totals["by_output"][id]["AUD"]["columns"]["billed"]["population"],
+            "130.00"
+        );
+    }
+}
+
+#[test]
 fn unresolved_lines_carry_a_status_and_a_reason_naming_the_lookup() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, bindings, policy) = fixture(root.path());
