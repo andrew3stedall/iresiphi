@@ -961,7 +961,7 @@ impl RowSink for RowCollector<'_> {
 pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::FieldNames {
     let mut names: BTreeSet<&String> = source.identity.iter().collect();
     for rel in recipe.relationships.iter().filter(|r| r.from == source.id) {
-        names.extend(rel.from_keys.iter().filter(|k| !k.contains('.')));
+        names.extend(rel.from_keys.iter());
         names.extend(rel.validity.as_ref().map(|v| &v.date));
         names.extend(rel.period.as_ref().map(|p| &p.key));
     }

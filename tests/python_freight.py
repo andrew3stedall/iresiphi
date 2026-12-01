@@ -12,7 +12,7 @@ class FreightBridge(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             data = {
-                "lines": "id,city\nL1,MEL\n",
+                "lines": "id,city,direct.code\nL1,MEL,DECOY\n",
                 "cities": "id,city,sku,shadow\nC1,MEL,S1,DECOY\n",
                 "products": "id,sku,class\nP1,S1,REAL\n",
                 "rates": "id,class,rate\nR1,REAL,50\nR2,DECOY,99\n",
@@ -24,22 +24,28 @@ class FreightBridge(unittest.TestCase):
                 fields = {key: b.field(key, b.string_type())
                           for key in contents.splitlines()[0].split(",")}
                 if name == "cities":
-                    fields["product.class"] = b.field("shadow", b.string_type())
+                    fields["z_product.class"] = b.field("shadow", b.string_type())
                 sources.append(b.source(name, fields, ["id"]))
                 bindings[name] = b.binding(path, "csv")
             def lookup(name, left, right, key, target):
                 return b.relationship(name, left, right, [key], [target], "many_to_one")
             joins = [
-                lookup("rate", "lines", "rates", "city_map.product.class", "class"),
-                lookup("product", "cities", "products", "sku", "sku"),
+                lookup("direct", "lines", "rates", "direct.code", "class"),
+                lookup("rate", "lines", "rates", "city_map.z_product.class", "class"),
+                lookup("z_product", "cities", "products", "sku", "sku"),
                 lookup("city_map", "lines", "cities", "city", "city"),
             ]
             review = b.output("review", "lines", [
                 b.column("id", b.ref("lines", "id")),
+                b.column("original_charge", b.ref("rates", "rate", ["direct"])),
                 b.column("charge", b.ref("rates", "rate", ["rate"])),
             ])
             policy = b.policy([root], [root])
             with iresiphi.Recipe(b.recipe("freight", sources, [review], joins)) as recipe:
-                with iresiphi.run(recipe, bindings, policy) as result:
-                    row = result.batch("review")[0]
-                    self.assertEqual((row["_status"], row["charge"]), ("matched", "50"))
+                for budget in (0, 16 << 20):
+                    policy.setdefault("limits", {})["target_bytes"] = budget
+                    with self.subTest(target_bytes=budget), iresiphi.run(recipe, bindings, policy) as result:
+                        row = result.batch("review")[0]
+                        self.assertEqual(row["_status"], "matched")
+                        self.assertEqual(row["original_charge"], "99")
+                        self.assertEqual(row["charge"], "50")

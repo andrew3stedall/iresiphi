@@ -23,7 +23,6 @@ for minor in 12 13; do
   "$interpreter" -m venv "$environment"
   "$environment/bin/python" -m pip install --no-index --no-deps \
     "$evidence"/wheels/*cp3"$minor"*.whl
-  (cd tests && "$environment/bin/python" -m unittest -v \
-    python_acceptance python_handles python_cancellation python_sqlite) \
+  (cd tests && "$environment/bin/python" -m unittest discover -s . -p "python_*.py" -v) \
     2>&1 | tee "$evidence/cp3$minor-tests.log"
 done

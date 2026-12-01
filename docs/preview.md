@@ -9,6 +9,12 @@ change must pass those gates again before it is treated as verified.
 
 Every acceptance and release check must pass on both ARM (aarch64) and x86 (x86_64) at the same commit. ARM passes run on native ARM locally or in GitHub Actions; x86 passes run in GitHub Actions. See [Required passes](ci.md#required-passes-arm-and-x86).
 
+## Lookup keys through bridges
+
+A rate-card relationship can use `city_map.product.class` in its `from_keys`. Starting from the invoice line, follow the named to-one relationship `city_map`, then follow `product` from the selected city record, and read `class` from the selected product. An ambiguous or missing hop leaves the rate unresolved. Independent fields such as the original billed amount remain available.
+
+An exact projected field name on the starting source takes precedence, including a name that contains dots. Choose distinct projected names when the recipe needs both a literal field and a relationship path.
+
 ## Walkthrough: save, reopen, rebind, validate, explain and run
 
 `examples/run.rs` and `examples/run.py` run the same steps through the public API:
