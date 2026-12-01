@@ -6,7 +6,7 @@ set -euo pipefail
 mkdir -p /io/ci-artifacts/{dist,audit,inventory}
 exec > >(tee /io/ci-artifacts/build-wheels.log) 2>&1
 export PATH="/root/.cargo/bin:/opt/python/cp312-cp312/bin:$PATH"
-export CARGO_BUILD_JOBS=2
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export CARGO_TARGET_DIR=/tmp/iresiphi-target
 curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
 sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.94.0

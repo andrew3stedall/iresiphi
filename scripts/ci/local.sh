@@ -93,7 +93,7 @@ job_wheels() {
   mkdir -p ci-artifacts
   docker pull --quiet "$manylinux_image"
   docker image inspect "$manylinux_image" > ci-artifacts/build-image.json
-  docker run --rm -v "$worktree:/io" "$manylinux_image" bash /io/scripts/ci/build-wheels.sh
+  docker run --rm -e CARGO_BUILD_JOBS="$(nproc)" -v "$worktree:/io" "$manylinux_image" bash /io/scripts/ci/build-wheels.sh
   for abi in cp312-cp312 cp313-cp313; do
     docker run --rm --network none \
       -v "$worktree/ci-artifacts/dist:/dist:ro" \
