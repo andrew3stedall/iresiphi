@@ -6,7 +6,9 @@ The Matt Pocock engineering skills and their license are included in those direc
 
 ## Execution architecture
 
-Run all builds through GitHub Actions, including ARM-compatible builds. Run
-architecture-specific workloads on the matching GitHub-hosted runner. Do not
-build locally on ARM. Follow [CI and processor architecture](docs/ci.md) for
-the workflow and evidence rules.
+CI runs locally on this x86_64 machine through `scripts/ci/local.sh`. Builds,
+tests and workloads may run locally. Do not wait on GitHub Actions for PR
+checks: run `scripts/ci/local.sh --report --ref <PR head>` and merge only when
+that run passes at the PR's head commit. ARM is no longer supported or tested.
+Follow [CI and processor architecture](docs/ci.md) for the jobs and evidence
+rules.

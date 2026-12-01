@@ -78,12 +78,11 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 
 ## Continuous integration
 
-[CI and processor architecture](docs/ci.md) describes the GitHub-hosted x86 job,
-Terraform-managed repository settings, and where to add ARM-incompatible workloads
-as implementation proceeds. Work requiring x86 must run through GitHub Actions;
-ARM-compatible builds, tests and processing may run locally on ARM. Every change
-and release gate needs a pass on both ARM and x86 at the same commit; see
-[Required passes](docs/ci.md#required-passes-arm-and-x86).
+CI runs locally on x86_64 with `scripts/ci/local.sh`. Every change and release
+gate needs a full local pass at the PR's head commit, posted to GitHub as the
+`local x86 CI` status. ARM is no longer supported or tested. See
+[CI and processor architecture](docs/ci.md) for the jobs, the evidence rules and
+the Terraform-managed repository settings.
 
 ## License
 

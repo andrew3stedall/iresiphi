@@ -17,7 +17,10 @@ import iresiphi
 
 import python_support as support
 
-LONG_LINES = 2000
+# Every long run is cancelled 0.5 to 1 s in, so it must outlast that on any
+# runner. 2,000 lines took 0.28 s on a 12-core x86 machine and let the run
+# finish first; 50,000 lines take about 5.6 s there.
+LONG_LINES = 50000
 
 
 def note(message):
