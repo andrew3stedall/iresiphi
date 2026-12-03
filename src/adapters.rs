@@ -980,6 +980,7 @@ fn with_populations<'r>(recipe: &'r Recipe, id: &'r str) -> Vec<&'r str> {
 /// record.
 pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::FieldNames {
     let mut names: BTreeSet<&String> = source.identity.iter().collect();
+    names.extend(source.unique.iter().flat_map(|u| u.keys.iter()));
     let ids = with_populations(recipe, &source.id);
     for rel in recipe
         .relationships

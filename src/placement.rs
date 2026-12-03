@@ -281,6 +281,14 @@ fn kind(data_type: &Type) -> Reasoned<Kind> {
 
 /// Another use of `source` that needs the rows a pushed filter would drop.
 fn other_use(recipe: &Recipe, source: &str, output: &str) -> Option<String> {
+    if recipe
+        .sources
+        .iter()
+        .find(|s| s.id == source)
+        .is_some_and(|s| !s.unique.is_empty())
+    {
+        return Some("source declares uniqueness checks that need every record".into());
+    }
     if let Some(o) = recipe
         .outputs
         .iter()
@@ -567,6 +575,8 @@ fn reduction_reason(
             .any(|a| a.quantity.source == r.to)
     {
         Some("the target source has another use that needs every record".into())
+    } else if !to.unique.is_empty() {
+        Some("the target source declares uniqueness checks that need every record".into())
     } else if r.from_keys.iter().any(|k| decimal(from, k))
         || r.to_keys.iter().any(|k| decimal(to, k))
     {

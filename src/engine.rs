@@ -492,7 +492,12 @@ fn period_sources(recipe: &Recipe) -> std::collections::BTreeSet<String> {
         .filter_map(|p| p.period.from.as_ref())
         .map(|from| from.source.as_str())
         .filter(|id| {
-            !recipe.outputs.iter().any(|o| o.anchor == *id)
+            recipe
+                .sources
+                .iter()
+                .find(|s| s.id == *id)
+                .is_none_or(|s| s.unique.is_empty())
+                && !recipe.outputs.iter().any(|o| o.anchor == *id)
                 && !recipe
                     .relationships
                     .iter()
@@ -1085,6 +1090,110 @@ fn detail_parents<'a>(
     parents
 }
 
+/// One clashing uniqueness check that a source record participates in.
+#[derive(Clone)]
+struct DuplicateClash {
+    check_id: String,
+    keys: Vec<String>,
+    /// All record positions in the clashing group, in source read order (`len >= 2`).
+    group: Arc<Vec<usize>>,
+}
+type Uniqueness = BTreeMap<String, Vec<Vec<DuplicateClash>>>;
+
+/// Check every declared business-key uniqueness rule on every source. Records
+/// sharing a non-null key tuple are collected into clashing groups and reported
+/// as warnings without failing the run; records with any null key component do
+/// not clash.
+fn check_uniqueness(
+    declared: &Recipe,
+    sources: &BTreeMap<String, Vec<Row>>,
+    policy: &Policy,
+    cancel: &AtomicBool,
+    progress: &mut Progress,
+    diagnostics: &mut Vec<Error>,
+) -> Result<Uniqueness> {
+    let mut uniqueness = Uniqueness::new();
+    let mut total_checks = 0usize;
+    let mut checked_rows = 0usize;
+    let mut clashing_records = 0usize;
+    for source in declared.sources.iter().filter(|s| !s.unique.is_empty()) {
+        let rows = &sources[&source.id];
+        checked_rows += rows.len();
+        let mut per_row: Vec<Vec<DuplicateClash>> = vec![vec![]; rows.len()];
+        let mut source_clashed = vec![false; rows.len()];
+        for u in &source.unique {
+            total_checks += 1;
+            let mut groups: std::collections::HashMap<String, Vec<usize>> =
+                std::collections::HashMap::new();
+            for (i, row) in rows.iter().enumerate() {
+                if i % 1024 == 0 {
+                    check(cancel)?;
+                }
+                if let Some(k) = key(row, &u.keys) {
+                    groups.entry(k).or_default().push(i);
+                }
+            }
+            let mut affected_flags = vec![false; rows.len()];
+            for indices in groups.into_values() {
+                if indices.len() <= 1 {
+                    continue;
+                }
+                let group = Arc::new(indices);
+                for &idx in group.iter() {
+                    affected_flags[idx] = true;
+                    source_clashed[idx] = true;
+                    per_row[idx].push(DuplicateClash {
+                        check_id: u.id.clone(),
+                        keys: u.keys.clone(),
+                        group: group.clone(),
+                    });
+                }
+            }
+            let affected: Vec<usize> = affected_flags
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &hit)| hit.then_some(i))
+                .collect();
+            if !affected.is_empty() {
+                let sample_values: Vec<serde_json::Value> = affected
+                    .iter()
+                    .take(Error::SAMPLE_CAP)
+                    .map(|&i| key_values(&rows[i], &u.keys))
+                    .collect();
+                diagnostics.push(
+                    Error::new(
+                        "DUPLICATE_BUSINESS_KEY",
+                        "source",
+                        format!(
+                            "{} {} records share duplicate values for declared unique key {} ({}); each affected anchor line is marked duplicate",
+                            affected.len(),
+                            source.id,
+                            u.id,
+                            u.keys.join(", ")
+                        ),
+                    )
+                    .warning()
+                    .with_subject(format!("source:{}/unique:{}", source.id, u.id))
+                    .with_check("source.uniqueness")
+                    .with_affected(affected.len(), affected.iter().map(|&i| &rows[i].reference))
+                    .with_values(policy.diagnostic_values, sample_values),
+                );
+            }
+        }
+        clashing_records += source_clashed.into_iter().filter(|&b| b).count();
+        uniqueness.insert(source.id.clone(), per_row);
+    }
+    if total_checks > 0 {
+        progress.pass(
+            "source.uniqueness",
+            format!(
+                "full: {total_checks} declared uniqueness checks across {checked_rows} source records; {clashing_records} records in clashing groups"
+            ),
+        );
+    }
+    Ok(uniqueness)
+}
+
 fn execute(
     declared: &Recipe,
     recipe: &Recipe,
@@ -1197,6 +1306,15 @@ fn execute(
         "data.identity",
         format!("full: declared identity of every record; {rows_read} source records"),
     );
+    let mut diagnostics = vec![];
+    let uniqueness = check_uniqueness(
+        declared,
+        &sources,
+        policy,
+        cancel,
+        progress,
+        &mut diagnostics,
+    )?;
     progress.time("data_validation", validating);
     progress.timings.insert("read", phase.elapsed().as_millis());
     // Source bytes retained so far; allocation entries count on top. Members
@@ -1252,7 +1370,6 @@ fn execute(
         .map_err(engine_error)?;
     let mut matches = Matches::default();
     let mut outcomes = Outcomes::new();
-    let mut diagnostics = vec![];
     let mut total = 0;
     let mut quarantined = 0;
     let mut unmatched_anchors = 0;
@@ -1982,8 +2099,30 @@ fn execute(
                     });
                 }
             }
+            let (dup_source_id, dup_row_index) = match populations.get(&output.anchor) {
+                Some(m) => (m.recipients.as_str(), m.recipient(row_index)),
+                None => (output.anchor.as_str(), row_index),
+            };
+            let clashes: &[DuplicateClash] = uniqueness
+                .get(dup_source_id)
+                .map(|rows| rows[dup_row_index].as_slice())
+                .unwrap_or(&[]);
+            for clash in clashes {
+                let others = clash.group.len() - 1;
+                let word = if others == 1 { "record" } else { "records" };
+                reasons.push(Outcome {
+                    status: "duplicate",
+                    reason: Some(format!(
+                        "{} duplicate: shares key with {others} other {word}",
+                        clash.check_id
+                    )),
+                    inherited: false,
+                });
+            }
             reasons.retain(|o| o.status != "matched");
-            let status = if reasons.iter().any(|o| o.status == "ambiguous") {
+            let status = if reasons.iter().any(|o| o.status == "duplicate") {
+                "duplicate"
+            } else if reasons.iter().any(|o| o.status == "ambiguous") {
                 "ambiguous"
             } else if reasons.is_empty() {
                 "matched"
@@ -2114,6 +2253,38 @@ fn execute(
             if record_line && output.detail {
                 record["parent"] = serde_json::json!(parent_reference);
             }
+            if record_line && !clashes.is_empty() {
+                let dup_source = declared.sources.iter().find(|s| s.id == dup_source_id);
+                let dup_rows = &sources[dup_source_id];
+                let dup_entries: Vec<serde_json::Value> = clashes
+                    .iter()
+                    .map(|clash| {
+                        let others: Vec<serde_json::Value> = clash
+                            .group
+                            .iter()
+                            .copied()
+                            .filter(|&idx| idx != dup_row_index)
+                            .map(|idx| {
+                                let sibling = &dup_rows[idx];
+                                let identity = dup_source
+                                    .map(|s| key_values(sibling, &s.identity))
+                                    .unwrap_or(serde_json::Value::Null);
+                                serde_json::json!({
+                                    "reference": sibling.reference,
+                                    "identity": identity,
+                                })
+                            })
+                            .collect();
+                        serde_json::json!({
+                            "check": clash.check_id,
+                            "keys": clash.keys,
+                            "group_size": clash.group.len(),
+                            "other_records": others,
+                        })
+                    })
+                    .collect();
+                record["duplicates"] = serde_json::json!(dup_entries);
+            }
             if let (true, Some(identity)) = (record_line, &member_identity) {
                 record["member"] = key_values(row, identity);
                 if !allocations.is_empty() {
@@ -2234,7 +2405,12 @@ fn execute(
         asserted_lines += selected;
 
         let tally = |s: &str| statuses.get(s).copied().unwrap_or(0);
-        let count = if grouped {
+        let anchor_dup_source = populations
+            .get(&output.anchor)
+            .map(|m| m.recipients.as_str())
+            .unwrap_or(output.anchor.as_str());
+        let has_unique = uniqueness.contains_key(anchor_dup_source);
+        let mut count = if grouped {
             let grouping = group(recipe, output, &members, policy)?;
             let output_rows = grouping.rows.len();
             for row in grouping.rows {
@@ -2262,6 +2438,9 @@ fn execute(
             }
             count
         };
+        if has_unique {
+            count["duplicate_rows"] = tally("duplicate").into();
+        }
         counts.insert(output.id.clone(), count);
         if let Some(p) = crate::validation::population(recipe, &output.anchor) {
             let mut report = population_info[&p.id].clone();
@@ -2736,7 +2915,9 @@ fn finalize(diagnostics: Vec<Error>, recipe: &Recipe) -> Vec<Error> {
         .map(|mut d| {
             if d.affected_outputs.is_empty() {
                 d.affected_outputs = match d.subject.as_deref().and_then(|s| s.split_once(':')) {
-                    Some(("source", id)) => outputs_reading(recipe, id),
+                    Some(("source", id)) => {
+                        outputs_reading(recipe, id.split('/').next().unwrap_or(id))
+                    }
                     Some(("relationship", id)) => recipe
                         .relationships
                         .iter()

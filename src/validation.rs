@@ -1461,6 +1461,17 @@ fn check_identifiers(r: &Recipe) -> Result<()> {
             return Err(error("DUPLICATE_ID", format!("declaration ID {id:?}")));
         }
     }
+    for s in &r.sources {
+        let mut unique_ids = BTreeSet::new();
+        for u in &s.unique {
+            if u.id.is_empty() || !unique_ids.insert(u.id.as_str()) {
+                return Err(error(
+                    "DUPLICATE_ID",
+                    format!("source {} unique check {:?}", s.id, u.id),
+                ));
+            }
+        }
+    }
     for out in &r.outputs {
         if [
             "_evidence",
@@ -1529,6 +1540,30 @@ fn check_sources(r: &Recipe) -> Result<()> {
         for key in &s.identity {
             if field(r, &s.id, key)?.nullable {
                 return Err(error("INVALID_IDENTITY", "identity cannot be nullable"));
+            }
+        }
+        for u in &s.unique {
+            if u.keys.is_empty() {
+                return Err(error(
+                    "INVALID_UNIQUE_KEY",
+                    format!(
+                        "source {} unique check {} requires at least one key field",
+                        s.id, u.id
+                    ),
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            for key in &u.keys {
+                if !seen.insert(key.as_str()) {
+                    return Err(error(
+                        "INVALID_UNIQUE_KEY",
+                        format!(
+                            "source {} unique check {} repeats key field {key:?}",
+                            s.id, u.id
+                        ),
+                    ));
+                }
+                field(r, &s.id, key)?;
             }
         }
     }
@@ -2283,7 +2318,7 @@ pub fn explain(declared: &Recipe) -> Json {
         if population(r, &s.id).is_some() {
             continue;
         }
-        nodes.push(json!({
+        let mut scan = json!({
             "id": format!("source:{}", s.id),
             "kind": "scan",
             "placement": "local",
@@ -2297,7 +2332,21 @@ pub fn explain(declared: &Recipe) -> Json {
             "identity": s.identity,
             "grain": s.grain,
             "estimates": {"rows":null,"bytes":null,"status":"unknown"},
-        }));
+        });
+        if !s.unique.is_empty() {
+            scan["unique"] = json!(
+                s.unique
+                    .iter()
+                    .map(|u| json!({
+                        "id": format!("source:{}/unique:{}", s.id, u.id),
+                        "name": u.id,
+                        "keys": u.keys,
+                        "null_policy": "nulls_distinct",
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        nodes.push(scan);
     }
     for p in sorted(&r.populations, |p| &p.id) {
         nodes.push(population_node(r, p, &mut unsupported));
@@ -2969,6 +3018,7 @@ pub(crate) fn expand(r: &Recipe) -> Recipe {
             },
             identity: extend(recipients.map(|s| &s.identity)),
             grain: extend(recipients.map(|s| &s.grain)),
+            unique: Vec::new(),
         });
     }
     expanded

@@ -228,3 +228,94 @@ class FreightBridge(unittest.TestCase):
                     self.assertIsNone(rows["L_overlap"]["expected"])
                     self.assertEqual(rows["L_gap"]["_status"], "unmatched")
                     self.assertIsNone(rows["L_gap"]["expected"])
+
+    def test_unique_business_key_flags_duplicate_billed_shipments_with_sibling_evidence(self):
+        from decimal import Decimal
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "invoice.csv").write_text(
+                "line_id,shipment_id,charge_type,rate_code,billed,currency\n"
+                "L1,SHP-100,FREIGHT,R1,120.00,AUD\n"
+                "L2,SHP-100,FUEL,R2,18.00,AUD\n"
+                "L3,SHP-200,FREIGHT,R1,120.00,AUD\n"
+                "L4,SHP-200,FREIGHT,R1,120.00,AUD\n"
+                "L5,\\N,ADMIN,R2,18.00,AUD\n"
+                "L6,\\N,ADMIN,R2,18.00,AUD\n",
+                encoding="utf-8",
+            )
+            (root / "rates.csv").write_text(
+                "code,rate,currency\n"
+                "R1,120.00,AUD\n"
+                "R2,18.00,AUD\n",
+                encoding="utf-8",
+            )
+            sources = [
+                b.source(
+                    "invoice",
+                    {
+                        "line_id": b.field("line_id", b.string_type(), role="identifier"),
+                        "shipment_id": b.field("shipment_id", b.string_type(), nullable=True, role="identifier"),
+                        "charge_type": b.field("charge_type", b.string_type()),
+                        "rate_code": b.field("rate_code", b.string_type()),
+                        "billed": b.field("billed", b.decimal_type(18, 2), role="amount"),
+                        "currency": b.field("currency", b.string_type()),
+                    },
+                    ["line_id"],
+                    unique=[b.unique_key("shipment_charge_once", ["shipment_id", "charge_type"])],
+                ),
+                b.source(
+                    "rates",
+                    {
+                        "code": b.field("code", b.string_type()),
+                        "rate": b.field("rate", b.decimal_type(18, 2), role="amount"),
+                        "currency": b.field("currency", b.string_type()),
+                    },
+                    ["code"],
+                ),
+            ]
+            joins = [b.relationship("inv_rate", "invoice", "rates", ["rate_code"], ["code"], "many_to_one")]
+            review = b.output(
+                "review",
+                "invoice",
+                [
+                    b.column("line_id", b.ref("invoice", "line_id")),
+                    b.column("shipment_id", b.ref("invoice", "shipment_id")),
+                    b.column("billed", b.ref("invoice", "billed")),
+                    b.column("expected", b.ref("rates", "rate", ["inv_rate"])),
+                ],
+            )
+            bindings = {
+                "invoice": b.binding(root / "invoice.csv", "csv"),
+                "rates": b.binding(root / "rates.csv", "csv"),
+            }
+            policy = b.policy([root], [root])
+            with iresiphi.Recipe(b.recipe("freight duplicates", sources, [review], joins)) as recipe:
+                with iresiphi.run(recipe, bindings, policy) as result:
+                    self.assertEqual(result.status, "succeeded_with_unresolved")
+                    rows = {r["line_id"]: r for r in result.batch("review")}
+                    self.assertEqual(rows["L1"]["_status"], "matched")
+                    self.assertEqual(rows["L2"]["_status"], "matched")
+                    self.assertEqual(rows["L5"]["_status"], "matched")
+                    self.assertEqual(rows["L6"]["_status"], "matched")
+                    for dup_id in ("L3", "L4"):
+                        self.assertEqual(rows[dup_id]["_status"], "duplicate")
+                        self.assertIn("shipment_charge_once duplicate", rows[dup_id]["_reason"])
+                        self.assertEqual(rows[dup_id]["expected"], Decimal("120.00"))
+                    ev = {e["source"]["location"]: e for e in result.evidence("primary")}
+                    self.assertEqual(set(ev), {"record:4", "record:5"})
+                    self.assertEqual(
+                        ev["record:4"]["duplicates"][0]["other_records"][0]["identity"],
+                        {"line_id": "L4"},
+                    )
+                    self.assertEqual(
+                        ev["record:5"]["duplicates"][0]["other_records"][0]["identity"],
+                        {"line_id": "L3"},
+                    )
+                    billed = result.manifest["totals"]["by_output"]["review"]["AUD"]["columns"]["billed"]
+                    self.assertEqual(billed["population"], "414.00")
+                    self.assertEqual(billed["comparable"], "174.00")
+                    self.assertEqual(billed["unresolved"], "240.00")
+                    self.assertEqual(result.manifest["counts"]["review"]["duplicate_rows"], 2)
+                    dup_diags = [d for d in result.diagnostics if d["code"] == "DUPLICATE_BUSINESS_KEY"]
+                    self.assertEqual(len(dup_diags), 1)
+                    self.assertEqual(dup_diags[0]["affected_count"], 2)

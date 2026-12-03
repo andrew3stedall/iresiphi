@@ -54,6 +54,16 @@ pub struct Recipe {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub populations: Vec<Population>,
 }
+/// A declared business-key uniqueness check on a [`Source`]. Every record
+/// sharing a non-null key tuple with another record of the same source is
+/// flagged per line with status `duplicate` and evidence listing the clashing
+/// siblings, without failing the run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UniqueKey {
+    pub id: String,
+    pub keys: Vec<String>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
@@ -61,6 +71,10 @@ pub struct Source {
     pub projection: Projection,
     pub identity: Vec<String>,
     pub grain: Vec<String>,
+    /// Declared business-key uniqueness checks. Omitted when empty so recipes
+    /// that declare none keep their canonical JSON and hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unique: Vec<UniqueKey>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -564,6 +578,7 @@ pub fn default_check(code: &str, phase: &str) -> String {
         | "FORMULA_CACHE_UNCERTAIN"
         | "ARITHMETIC_OVERFLOW" => "data.types".into(),
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => "data.identity".into(),
+        "DUPLICATE_BUSINESS_KEY" => "source.uniqueness".into(),
         "CARDINALITY_VIOLATION" => "data.relationships".into(),
         "INVALID_INTERVAL" => "data.rate_validity".into(),
         "LOOKUP_AMBIGUOUS" => "lookup.cardinality".into(),
@@ -607,6 +622,12 @@ pub fn default_remediation(code: &str) -> &'static str {
         }
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => {
             "Correct the source records so every declared identity is present and unique, or declare a different identity."
+        }
+        "DUPLICATE_BUSINESS_KEY" => {
+            "Inspect the duplicate evidence to find the clashing lines sharing the same business key; remove or correct duplicate lines and run again."
+        }
+        "INVALID_UNIQUE_KEY" => {
+            "Declare a non-empty list of distinct projected fields on the source for each unique check."
         }
         "INVALID_INTERVAL" => {
             "Correct the validity interval so valid_from is before valid_to, or leave valid_to null for an open upper bound."

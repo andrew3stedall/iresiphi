@@ -175,12 +175,24 @@ def field(path, data_type, nullable=False, header=False, role=None):
     return declared
 
 
-def source(id, fields, identity, grain=None, array=None):
+def unique_key(id, keys):
+    """A declared business-key uniqueness check on a source.
+
+    Every record sharing a non-null key tuple with another record of the same
+    source is flagged per line with status ``duplicate`` and evidence listing
+    the clashing siblings, without failing the run."""
+    return {"id": id, "keys": list(keys)}
+
+
+def source(id, fields, identity, grain=None, array=None, unique=()):
     projection = {"fields": dict(fields)}
     if array is not None:
         projection["array"] = array
-    return {"id": id, "projection": projection, "identity": list(identity),
-            "grain": list(identity if grain is None else grain)}
+    declared = {"id": id, "projection": projection, "identity": list(identity),
+                "grain": list(identity if grain is None else grain)}
+    if unique:
+        declared["unique"] = list(unique)
+    return declared
 
 
 def validity(date, valid_from, valid_to):
