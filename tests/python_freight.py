@@ -125,14 +125,17 @@ class FreightBridge(unittest.TestCase):
                     self.assertEqual(qty_cols["chargeable_kg"]["population"], "15.000")
                     self.assertEqual(qty_cols["chargeable_kg"]["comparable"], "10.500")
                     self.assertEqual(qty_cols["chargeable_kg"]["unresolved"], "4.500")
-            with (bundle / "_reconciliation.csv").open(encoding="utf-8", newline="") as handle:
-                rows = list(csv.DictReader(handle))
-            self.assertFalse(any(r["column"] == "order_ref" for r in rows))
-            kg_rows = [r for r in rows if r["column"] == "chargeable_kg"]
-            self.assertEqual(len(kg_rows), 2)
-            for row in kg_rows:
-                self.assertEqual(row["currency"], "\\N")
-                self.assertEqual(row["population_total"], "15.000")
+                import json
+                companion = json.loads((bundle / "schema.json").read_text(encoding="utf-8"))
+                recon_file = companion["csv"]["files"]["_reconciliation"]
+                with (bundle / recon_file).open(encoding="utf-8", newline="") as handle:
+                    rows = list(csv.DictReader(handle))
+                self.assertFalse(any(r["column"] == "order_ref" for r in rows))
+                kg_rows = [r for r in rows if r["column"] == "chargeable_kg"]
+                self.assertEqual(len(kg_rows), 2)
+                for row in kg_rows:
+                    self.assertEqual(row["currency"], "\\N")
+                    self.assertEqual(row["population_total"], "15.000")
 
     def test_range_keys_match_weight_breaks_and_quarantine_overlapping_bands(self):
         from decimal import Decimal
