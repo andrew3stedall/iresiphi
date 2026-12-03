@@ -1067,3 +1067,572 @@ fn rate_validity_is_inclusive_lower_exclusive_upper_and_open_ended() {
         Some("TYPE_MISMATCH")
     );
 }
+
+#[test]
+fn case_widens_decimal_branches_to_smallest_lossless_type() {
+    let min_charge = dec("50.0000", 14, 4);
+    let computed_small = mul(dec("2.5000", 12, 4), dec("10.0000", 20, 4)); // decimal(32, 8) = 25.00000000
+    let computed_large = mul(dec("2.5000", 12, 4), dec("30.0000", 20, 4)); // decimal(32, 8) = 75.00000000
+
+    let take_min = Expr::Case {
+        condition: b(lt(computed_small.clone(), min_charge.clone())),
+        then: b(min_charge.clone()),
+        otherwise: b(computed_small),
+    };
+    assert_eq!(static_code(take_min.clone()), None);
+    assert_eq!(
+        iresiphi::validation::expression_type(&take_min, &recipe()).unwrap(),
+        Some(decimal_type(32, 8))
+    );
+    assert_eq!(ok(&take_min), dv("50.00000000", 32, 8));
+
+    let take_computed = Expr::Case {
+        condition: b(lt(computed_large.clone(), min_charge.clone())),
+        then: b(min_charge),
+        otherwise: b(computed_large),
+    };
+    assert_eq!(ok(&take_computed), dv("75.00000000", 32, 8));
+
+    // Asymmetric widening: 8 integer digits (10,2) + 4 fractional digits (6,4) -> (12,4).
+    let wide_int = dec("-12345678.90", 10, 2);
+    let wide_frac = dec("0.0001", 6, 4);
+    let pick_int = Expr::Case {
+        condition: b(boolean(Some(true))),
+        then: b(wide_int.clone()),
+        otherwise: b(wide_frac.clone()),
+    };
+    assert_eq!(
+        iresiphi::validation::expression_type(&pick_int, &recipe()).unwrap(),
+        Some(decimal_type(12, 4))
+    );
+    assert_eq!(ok(&pick_int), dv("-12345678.9000", 12, 4));
+
+    let pick_frac = Expr::Case {
+        condition: b(boolean(Some(false))),
+        then: b(wide_int),
+        otherwise: b(wide_frac),
+    };
+    assert_eq!(ok(&pick_frac), dv("0.0001", 12, 4));
+
+    // Pure fractional decimals widen cleanly.
+    let pure_frac = Expr::Case {
+        condition: b(boolean(Some(true))),
+        then: b(dec("0.25", 2, 2)),
+        otherwise: b(dec("0.0001", 4, 4)),
+    };
+    assert_eq!(ok(&pure_frac), dv("0.2500", 4, 4));
+
+    // Exact precision-38 boundary succeeds without overflow.
+    let max_38 = Expr::Case {
+        condition: b(boolean(Some(true))),
+        then: b(dec("9999999999999999999999999999999999", 34, 0)),
+        otherwise: b(dec("0.0001", 10, 4)),
+    };
+    assert_eq!(
+        iresiphi::validation::expression_type(&max_38, &recipe()).unwrap(),
+        Some(decimal_type(38, 4))
+    );
+    assert_eq!(
+        ok(&max_38),
+        dv("9999999999999999999999999999999999.0000", 38, 4)
+    );
+
+    // Identical decimal branch types keep their exact type and value unchanged.
+    let matching = Expr::Case {
+        condition: b(boolean(Some(true))),
+        then: b(dec("12.3400", 14, 4)),
+        otherwise: b(dec("56.7800", 14, 4)),
+    };
+    assert_eq!(
+        iresiphi::validation::expression_type(&matching, &recipe()).unwrap(),
+        Some(decimal_type(14, 4))
+    );
+    assert_eq!(ok(&matching), dv("12.3400", 14, 4));
+
+    // Null branch preserves the non-null decimal branch type.
+    let with_null = Expr::Case {
+        condition: b(boolean(Some(true))),
+        then: b(null()),
+        otherwise: b(dec("50.0000", 14, 4)),
+    };
+    assert_eq!(
+        iresiphi::validation::expression_type(&with_null, &recipe()).unwrap(),
+        Some(decimal_type(14, 4))
+    );
+    assert_eq!(ok(&with_null), Value::Null);
+}
+
+#[test]
+fn coalesce_widens_decimal_branches_to_smallest_lossless_type() {
+    let min_charge = dec("50.0000", 14, 4);
+    let computed = mul(dec("2.5000", 12, 4), dec("10.0000", 20, 4)); // decimal(32, 8)
+    let first_wins = Expr::Coalesce {
+        values: vec![min_charge.clone(), computed.clone()],
+    };
+    assert_eq!(static_code(first_wins.clone()), None);
+    assert_eq!(
+        iresiphi::validation::expression_type(&first_wins, &recipe()).unwrap(),
+        Some(decimal_type(32, 8))
+    );
+    assert_eq!(ok(&first_wins), dv("50.00000000", 32, 8));
+
+    // Three distinct decimal types plus null: max int digits = max(8, 2, 12) = 12,
+    // max scale = max(2, 4, 0) = 4 -> decimal(16, 4).
+    let multi = Expr::Coalesce {
+        values: vec![
+            null(),
+            dec("12.34", 10, 2),
+            dec("0.0001", 6, 4),
+            dec("123456789012", 12, 0),
+        ],
+    };
+    assert_eq!(
+        iresiphi::validation::expression_type(&multi, &recipe()).unwrap(),
+        Some(decimal_type(16, 4))
+    );
+    assert_eq!(ok(&multi), dv("12.3400", 16, 4));
+
+    // Nested coalesce inside case widens through both levels.
+    let nested = Expr::Case {
+        condition: b(boolean(Some(true))),
+        then: b(Expr::Coalesce {
+            values: vec![null(), dec("1.5", 4, 1)],
+        }),
+        otherwise: b(dec("0.0005", 6, 4)),
+    };
+    // (4,1) has 3 int digits, (6,4) has 2 int digits, max scale 4 -> (7,4).
+    assert_eq!(
+        iresiphi::validation::expression_type(&nested, &recipe()).unwrap(),
+        Some(decimal_type(7, 4))
+    );
+    assert_eq!(ok(&nested), dv("1.5000", 7, 4));
+
+    // All-null coalesce still yields null with no type.
+    let all_null = Expr::Coalesce {
+        values: vec![null(), null()],
+    };
+    assert_eq!(
+        iresiphi::validation::expression_type(&all_null, &recipe()).unwrap(),
+        None
+    );
+    assert_eq!(ok(&all_null), Value::Null);
+}
+
+#[test]
+fn branch_widening_rejects_cross_kind_and_precision_overflow() {
+    for mixed in [
+        Expr::Case {
+            condition: b(boolean(Some(true))),
+            then: b(dec("50.0000", 14, 4)),
+            otherwise: b(s("50.0000")),
+        },
+        Expr::Case {
+            condition: b(boolean(Some(true))),
+            then: b(dec("50.0000", 14, 4)),
+            otherwise: b(int("50")),
+        },
+        Expr::Case {
+            condition: b(boolean(Some(true))),
+            then: b(dec("50.0000", 14, 4)),
+            otherwise: b(date("2026-01-01")),
+        },
+        Expr::Case {
+            condition: b(boolean(Some(true))),
+            then: b(dec("50.0000", 14, 4)),
+            otherwise: b(boolean(Some(true))),
+        },
+        Expr::Coalesce {
+            values: vec![dec("50.0000", 14, 4), s("50.0000")],
+        },
+        Expr::Coalesce {
+            values: vec![dec("50.0000", 14, 4), int("50")],
+        },
+        Expr::Coalesce {
+            values: vec![null(), dec("50.0000", 14, 4), s("fallback")],
+        },
+    ] {
+        assert_eq!(static_code(mixed.clone()).as_deref(), Some("TYPE_MISMATCH"));
+        assert_eq!(code(&mixed), "TYPE_MISMATCH");
+    }
+
+    // Widening past precision 38 fails statically and at eval with PRECISION_OVERFLOW,
+    // even when the wide branch is not selected.
+    for overflow in [
+        Expr::Case {
+            condition: b(boolean(Some(true))),
+            then: b(dec("1", 35, 0)),
+            otherwise: b(dec("0.0001", 10, 4)),
+        },
+        Expr::Case {
+            condition: b(boolean(Some(true))),
+            then: b(dec("0.0001", 10, 4)),
+            otherwise: b(dec("1", 35, 0)),
+        },
+        Expr::Case {
+            condition: b(boolean(Some(true))),
+            then: b(dec("1", 38, 0)),
+            otherwise: b(dec("0.1", 1, 1)),
+        },
+        Expr::Coalesce {
+            values: vec![dec("1", 35, 0), dec("0.0001", 10, 4)],
+        },
+        Expr::Coalesce {
+            values: vec![dec("1", 20, 0), dec("0.0001", 10, 4), dec("1", 35, 0)],
+        },
+    ] {
+        assert_eq!(
+            static_code(overflow.clone()).as_deref(),
+            Some("PRECISION_OVERFLOW")
+        );
+        assert_eq!(code(&overflow), "PRECISION_OVERFLOW");
+    }
+
+    // Comparing wide decimals that would not fit in one Decimal128 still works by value.
+    assert_eq!(
+        ok(&lt(dec("0.1", 1, 1), dec("1", 38, 0))),
+        bool_value(Some(true))
+    );
+}
+
+#[test]
+fn widened_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines_path = dir.path().join("lines.json");
+    let rates_path = dir.path().join("rates.json");
+    std::fs::write(
+        &lines_path,
+        r#"[
+            {"id":"L1","lane":"SYD-MEL","weight":"10.0000","floor":"50.0000","override":null,"currency":"AUD"},
+            {"id":"L2","lane":"SYD-MEL","weight":"30.0000","floor":"50.0000","override":"80.00","currency":"AUD"}
+        ]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &rates_path,
+        r#"[{"lane":"SYD-MEL","rate":"2.5000","min_charge":"50.0000","currency":"AUD"}]"#,
+    )
+    .unwrap();
+
+    let product = serde_json::json!({
+        "op": "multiply",
+        "left": {"op": "field", "source": "rates", "field": "rate", "path": ["lane_rate"]},
+        "right": {"op": "field", "source": "lines", "field": "weight"}
+    });
+    let min_charge = serde_json::json!({
+        "op": "field", "source": "rates", "field": "min_charge", "path": ["lane_rate"]
+    });
+    let expected = serde_json::json!({
+        "op": "case",
+        "condition": {"op": "less", "left": product, "right": min_charge},
+        "then": min_charge,
+        "otherwise": product
+    });
+    let floor = serde_json::json!({"op": "field", "source": "lines", "field": "floor"});
+    let owned_expected = serde_json::json!({
+        "op": "case",
+        "condition": {"op": "less", "left": product, "right": floor},
+        "then": floor,
+        "otherwise": product
+    });
+    let owned_effective = serde_json::json!({
+        "op": "coalesce",
+        "values": [
+            {"op": "field", "source": "lines", "field": "override"},
+            owned_expected
+        ]
+    });
+    let recipe_doc = serde_json::json!({
+        "format_version": "0.1",
+        "name": "freight-min-charge",
+        "sources": [
+            {
+                "id": "lines",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "array": "",
+                    "fields": {
+                        "id": {"path": "/id", "data_type": {"kind": "string"}},
+                        "lane": {"path": "/lane", "data_type": {"kind": "string"}},
+                        "weight": {"path": "/weight", "data_type": {"kind": "decimal", "precision": 12, "scale": 4}, "role": "quantity"},
+                        "floor": {"path": "/floor", "data_type": {"kind": "decimal", "precision": 14, "scale": 4}, "role": "amount"},
+                        "override": {"path": "/override", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}, "nullable": true, "role": "amount"},
+                        "currency": {"path": "/currency", "data_type": {"kind": "string"}}
+                    }
+                }
+            },
+            {
+                "id": "rates",
+                "identity": ["lane"],
+                "grain": ["lane"],
+                "projection": {
+                    "array": "",
+                    "fields": {
+                        "lane": {"path": "/lane", "data_type": {"kind": "string"}},
+                        "rate": {"path": "/rate", "data_type": {"kind": "decimal", "precision": 20, "scale": 4}, "role": "amount"},
+                        "min_charge": {"path": "/min_charge", "data_type": {"kind": "decimal", "precision": 14, "scale": 4}, "role": "amount"},
+                        "currency": {"path": "/currency", "data_type": {"kind": "string"}}
+                    }
+                }
+            }
+        ],
+        "relationships": [
+            {
+                "id": "lane_rate",
+                "from": "lines",
+                "to": "rates",
+                "from_keys": ["lane"],
+                "to_keys": ["lane"],
+                "cardinality": "many_to_one"
+            }
+        ],
+        "outputs": [
+            {
+                "id": "review",
+                "anchor": "lines",
+                "columns": [
+                    {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
+                    {"name": "expected", "expr": expected},
+                    {"name": "effective", "expr": owned_effective}
+                ]
+            },
+            {
+                "id": "by_currency",
+                "anchor": "lines",
+                "columns": [
+                    {"name": "currency", "expr": {"op": "field", "source": "lines", "field": "currency"}}
+                ],
+                "group_by": ["currency"],
+                "aggregates": [
+                    {"name": "expected_total", "function": "sum", "expr": owned_expected},
+                    {"name": "effective_total", "function": "sum", "expr": owned_effective}
+                ]
+            }
+        ]
+    });
+    let recipe: Recipe = serde_json::from_value(recipe_doc).unwrap();
+    assert!(validate(&recipe).valid, "{:?}", validate(&recipe));
+
+    let mut bindings = BTreeMap::new();
+    bindings.insert(
+        "lines".into(),
+        Binding {
+            path: lines_path,
+            adapter: "json".into(),
+            settings: BTreeMap::new(),
+        },
+    );
+    bindings.insert(
+        "rates".into(),
+        Binding {
+            path: rates_path,
+            adapter: "json".into(),
+            settings: BTreeMap::new(),
+        },
+    );
+    let policy = Policy {
+        allowed_read_roots: vec![dir.path().into()],
+        allowed_output_roots: vec![dir.path().into()],
+        limits: Limits::default(),
+        diagnostic_values: false,
+        placement: Default::default(),
+        transfers: Default::default(),
+        evidence: iresiphi::model::Evidence::Full,
+    };
+    let report =
+        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+
+    let review = &report.tables["review"];
+    let row = |id: &str| {
+        review
+            .iter()
+            .find(|r| r["id"] == sv(id))
+            .expect("row present")
+    };
+    // L1: 2.5 * 10 = 25 < min 50 -> 50.00000000 (widened to decimal(32,8)); override null -> 50.00000000
+    assert_eq!(row("L1")["expected"], dv("50.00000000", 32, 8));
+    assert_eq!(row("L1")["effective"], dv("50.00000000", 32, 8));
+    // L2: 2.5 * 30 = 75 >= min 50 -> 75.00000000; override 80.00 -> widened to 80.00000000
+    assert_eq!(row("L2")["expected"], dv("75.00000000", 32, 8));
+    assert_eq!(row("L2")["effective"], dv("80.00000000", 32, 8));
+
+    // Review totals sum coefficients at the widened scale (8).
+    let aud = &report.manifest["totals"]["by_output"]["review"]["AUD"]["columns"];
+    assert_eq!(aud["expected"]["population"], "125.00000000");
+    assert_eq!(aud["effective"]["population"], "130.00000000");
+
+    // Grouped sum succeeds with identical widened scale.
+    let grouped = &report.tables["by_currency"];
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(grouped[0]["expected_total"], dv("125.00000000", 38, 8));
+    assert_eq!(grouped[0]["effective_total"], dv("130.00000000", 38, 8));
+
+    // Bundle write + read_bundle roundtrip preserves decimal(32,8) schema and values.
+    let bundle_dir = dir.path().join("bundle");
+    let bundled = ExecutionContext::default().run_bundle(
+        &recipe,
+        &bindings,
+        &policy,
+        &bundle_dir,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(bundled.status, "succeeded", "{:?}", bundled.diagnostics);
+    let read_back = iresiphi::sink::read_bundle(&bundle_dir).unwrap();
+    let b_row = |id: &str| {
+        read_back["review"]
+            .iter()
+            .find(|r| r["id"] == sv(id))
+            .expect("bundle row present")
+    };
+    assert_eq!(b_row("L1")["expected"], dv("50.00000000", 32, 8));
+    assert_eq!(b_row("L2")["effective"], dv("80.00000000", 32, 8));
+}
+
+#[test]
+fn coalesce_over_empty_detail_aggregate_preserves_widened_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines_path = dir.path().join("lines.json");
+    let detail_path = dir.path().join("detail.json");
+    std::fs::write(
+        &lines_path,
+        r#"[
+            {"id":"L1","currency":"AUD"},
+            {"id":"L2","currency":"AUD"}
+        ]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &detail_path,
+        r#"[{"id":"D1","line_id":"L1","amount":"10.0000","currency":"AUD"}]"#,
+    )
+    .unwrap();
+
+    let min_detail = serde_json::json!({
+        "op": "aggregate",
+        "relationship": "line_detail",
+        "function": "min",
+        "field": "amount"
+    });
+    let fallback = serde_json::json!({
+        "op": "literal",
+        "value": {"kind": "decimal", "value": "5.00", "precision": 10, "scale": 2}
+    });
+    let charge = serde_json::json!({
+        "op": "coalesce",
+        "values": [min_detail, fallback]
+    });
+    let recipe_doc = serde_json::json!({
+        "format_version": "0.1",
+        "name": "detail-coalesce-widen",
+        "sources": [
+            {
+                "id": "lines",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "array": "",
+                    "fields": {
+                        "id": {"path": "/id", "data_type": {"kind": "string"}},
+                        "currency": {"path": "/currency", "data_type": {"kind": "string"}}
+                    }
+                }
+            },
+            {
+                "id": "detail",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "array": "",
+                    "fields": {
+                        "id": {"path": "/id", "data_type": {"kind": "string"}},
+                        "line_id": {"path": "/line_id", "data_type": {"kind": "string"}},
+                        "amount": {"path": "/amount", "data_type": {"kind": "decimal", "precision": 14, "scale": 4}, "role": "amount"},
+                        "currency": {"path": "/currency", "data_type": {"kind": "string"}}
+                    }
+                }
+            }
+        ],
+        "relationships": [
+            {
+                "id": "line_detail",
+                "from": "lines",
+                "to": "detail",
+                "from_keys": ["id"],
+                "to_keys": ["line_id"],
+                "cardinality": "one_to_many"
+            }
+        ],
+        "outputs": [
+            {
+                "id": "review",
+                "anchor": "lines",
+                "columns": [
+                    {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
+                    {"name": "charge", "expr": charge}
+                ]
+            },
+            {
+                "id": "totals",
+                "anchor": "lines",
+                "columns": [
+                    {"name": "currency", "expr": {"op": "field", "source": "lines", "field": "currency"}}
+                ],
+                "group_by": ["currency"],
+                "aggregates": [
+                    {"name": "charge_sum", "function": "sum", "expr": charge}
+                ]
+            }
+        ]
+    });
+    let recipe: Recipe = serde_json::from_value(recipe_doc).unwrap();
+    assert!(validate(&recipe).valid, "{:?}", validate(&recipe));
+
+    let mut bindings = BTreeMap::new();
+    bindings.insert(
+        "lines".into(),
+        Binding {
+            path: lines_path,
+            adapter: "json".into(),
+            settings: BTreeMap::new(),
+        },
+    );
+    bindings.insert(
+        "detail".into(),
+        Binding {
+            path: detail_path,
+            adapter: "json".into(),
+            settings: BTreeMap::new(),
+        },
+    );
+    let policy = Policy {
+        allowed_read_roots: vec![dir.path().into()],
+        allowed_output_roots: vec![dir.path().into()],
+        limits: Limits::default(),
+        diagnostic_values: false,
+        placement: Default::default(),
+        transfers: Default::default(),
+        evidence: iresiphi::model::Evidence::Full,
+    };
+    let report =
+        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+
+    let review = &report.tables["review"];
+    let row = |id: &str| {
+        review
+            .iter()
+            .find(|r| r["id"] == sv(id))
+            .expect("row present")
+    };
+    assert_eq!(row("L1")["charge"], dv("10.0000", 14, 4));
+    assert_eq!(row("L2")["charge"], dv("5.0000", 14, 4));
+
+    let aud = &report.manifest["totals"]["by_output"]["review"]["AUD"]["columns"];
+    assert_eq!(aud["charge"]["population"], "15.0000");
+
+    assert_eq!(
+        report.tables["totals"][0]["charge_sum"],
+        dv("15.0000", 38, 4)
+    );
+}

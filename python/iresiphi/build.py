@@ -129,10 +129,12 @@ def is_null(expr):
 
 
 def coalesce(*values):
+    """First non-null value; all-decimal branches widen to the smallest lossless decimal type."""
     return {"op": "coalesce", "values": list(values)}
 
 
 def case(condition, then, otherwise):
+    """Conditional branch; all-decimal branches widen to the smallest lossless decimal type."""
     return {"op": "case", "condition": condition, "then": then, "otherwise": otherwise}
 
 

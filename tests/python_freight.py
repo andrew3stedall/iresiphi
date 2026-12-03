@@ -522,3 +522,95 @@ class FreightBridge(unittest.TestCase):
                     iresiphi.run(recipe, {"parcels": b.binding(root / "overflow.csv", "csv")}, policy)
                 self.assertEqual(raised.exception.code, "ARITHMETIC_OVERFLOW")
                 self.assertEqual(raised.exception.report.status, "failed")
+
+    def test_case_and_coalesce_widen_decimal_branches_for_minimum_charge(self):
+        from decimal import Decimal
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "shipments.csv").write_text(
+                "id,lane,weight_kg,override,currency\n"
+                "S1,SYD-MEL,10.0000,\\N,AUD\n"
+                "S2,SYD-MEL,30.0000,80.00,AUD\n",
+                encoding="utf-8",
+            )
+            (root / "rates.csv").write_text(
+                "lane,rate,min_charge,currency\n"
+                "SYD-MEL,2.5000,50.0000,AUD\n",
+                encoding="utf-8",
+            )
+            sources = [
+                b.source(
+                    "shipments",
+                    {
+                        "id": b.field("id", b.string_type(), role="identifier"),
+                        "lane": b.field("lane", b.string_type()),
+                        "weight_kg": b.field("weight_kg", b.decimal_type(12, 4), role="quantity"),
+                        "override": b.field("override", b.decimal_type(10, 2), nullable=True, role="amount"),
+                        "currency": b.field("currency", b.string_type()),
+                    },
+                    ["id"],
+                ),
+                b.source(
+                    "rates",
+                    {
+                        "lane": b.field("lane", b.string_type()),
+                        "rate": b.field("rate", b.decimal_type(20, 4), role="amount"),
+                        "min_charge": b.field("min_charge", b.decimal_type(14, 4), role="amount"),
+                        "currency": b.field("currency", b.string_type()),
+                    },
+                    ["lane"],
+                ),
+            ]
+            joins = [b.relationship("lane_rate", "shipments", "rates", ["lane"], ["lane"], "many_to_one")]
+            product = b.multiply(b.ref("rates", "rate", ["lane_rate"]), b.ref("shipments", "weight_kg"))
+            min_charge = b.ref("rates", "min_charge", ["lane_rate"])
+            # min_charge is decimal(14,4) while rate * weight is decimal(32,8) -> widened to decimal(32,8)
+            expected = b.case(b.less(product, min_charge), min_charge, product)
+            effective = b.coalesce(b.ref("shipments", "override"), expected)
+            review = b.output(
+                "review",
+                "shipments",
+                [
+                    b.column("id", b.ref("shipments", "id")),
+                    b.column("expected", expected),
+                    b.column("effective", effective),
+                ],
+            )
+            bindings = {
+                "shipments": b.binding(root / "shipments.csv", "csv"),
+                "rates": b.binding(root / "rates.csv", "csv"),
+            }
+            policy = b.policy([root], [root])
+            with iresiphi.Recipe(b.recipe("freight min charge", sources, [review], joins)) as recipe:
+                with iresiphi.run(recipe, bindings, policy) as result:
+                    self.assertEqual(result.status, "succeeded")
+                    rows = {r["id"]: r for r in result.batch("review")}
+                    self.assertEqual(rows["S1"]["expected"], Decimal("50.00000000"))
+                    self.assertEqual(str(rows["S1"]["expected"]), "50.00000000")
+                    self.assertEqual(rows["S1"]["effective"], Decimal("50.00000000"))
+                    self.assertEqual(rows["S2"]["expected"], Decimal("75.00000000"))
+                    self.assertEqual(rows["S2"]["effective"], Decimal("80.00000000"))
+                    self.assertEqual(str(rows["S2"]["effective"]), "80.00000000")
+                    aud = result.manifest["totals"]["by_output"]["review"]["AUD"]["columns"]
+                    self.assertEqual(aud["expected"]["population"], "125.00000000")
+                    self.assertEqual(aud["effective"]["population"], "130.00000000")
+
+            # Cross-kind (decimal vs text) stays rejected with TYPE_MISMATCH.
+            for expr in (
+                b.case(b.lit(True), b.lit(Decimal("50.0000"), 14, 4), b.lit("50.0000")),
+                b.coalesce(b.lit(Decimal("50.0000"), 14, 4), b.lit("50.0000")),
+            ):
+                bad = b.output("review", "shipments", [b.column("bad", expr)])
+                with self.assertRaises(iresiphi.IresiphiError) as raised:
+                    iresiphi.Recipe(b.recipe("cross kind", sources, [bad], joins))
+                self.assertEqual(raised.exception.code, "TYPE_MISMATCH")
+
+            # Widening beyond precision 38 fails statically with PRECISION_OVERFLOW.
+            for expr in (
+                b.case(b.lit(True), b.lit(Decimal("1"), 35, 0), b.lit(Decimal("0.0001"), 10, 4)),
+                b.coalesce(b.lit(Decimal("1"), 35, 0), b.lit(Decimal("0.0001"), 10, 4)),
+            ):
+                wide = b.output("review", "shipments", [b.column("wide", expr)])
+                with self.assertRaises(iresiphi.IresiphiError) as raised:
+                    iresiphi.Recipe(b.recipe("too wide", sources, [wide], joins))
+                self.assertEqual(raised.exception.code, "PRECISION_OVERFLOW")

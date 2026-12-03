@@ -210,6 +210,16 @@ impl Decimal {
         let quotient = div_round(&coefficient, &divisor, rounding);
         Self::from_big(quotient, precision, scale)
     }
+
+    /// Losslessly widen a decimal to a type with at least as many integer and fractional digits.
+    pub fn widen(self, precision: u8, scale: u8) -> Result<Self, ScalarError> {
+        self.valid()?;
+        schema(precision, scale)?;
+        if scale < self.scale || precision - scale < self.precision - self.scale {
+            return Err(error("decimal target does not widen source"));
+        }
+        Self::exact_rescale(BigInt::from(self.coefficient), self.scale, precision, scale)
+    }
 }
 
 impl fmt::Display for Decimal {

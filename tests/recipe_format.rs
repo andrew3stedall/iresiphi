@@ -969,3 +969,65 @@ fn hash_is_independent_of_declaration_order_and_literal_spelling() {
         capabilities(json!(["local", "json"]))
     );
 }
+
+#[test]
+fn widened_decimal_branches_report_widened_type_and_preserve_matching_recipe_hash() {
+    let mut matching = document();
+    matching["outputs"][0]["columns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "name": "same_branch",
+            "expr": {
+                "op": "case",
+                "condition": {"op": "literal", "value": {"kind": "boolean", "value": true}},
+                "then": {"op": "literal", "value": {"kind": "decimal", "value": "10.00", "precision": 14, "scale": 2}},
+                "otherwise": {"op": "literal", "value": {"kind": "decimal", "value": "20.00", "precision": 14, "scale": 2}}
+            }
+        }));
+    let r_match = load(&matching).unwrap();
+    assert!(validate(&r_match).valid);
+    let canon = r_match.canonical_json().unwrap();
+    assert_eq!(
+        Recipe::from_json(&canon).unwrap().hash().unwrap(),
+        r_match.hash().unwrap()
+    );
+    let match_schema = iresiphi::validation::output_schema(&r_match);
+    let match_col = match_schema["review"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "same_branch")
+        .unwrap();
+    assert_eq!(
+        match_col["type"],
+        json!({"kind": "decimal", "precision": 14, "scale": 2})
+    );
+
+    let mut widened = document();
+    widened["outputs"][0]["columns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "name": "widened_branch",
+            "expr": {
+                "op": "case",
+                "condition": {"op": "literal", "value": {"kind": "boolean", "value": true}},
+                "then": {"op": "literal", "value": {"kind": "decimal", "value": "50.0000", "precision": 14, "scale": 4}},
+                "otherwise": {"op": "literal", "value": {"kind": "decimal", "value": "1.00000000", "precision": 32, "scale": 8}}
+            }
+        }));
+    let r_wide = load(&widened).unwrap();
+    assert!(validate(&r_wide).valid);
+    let wide_schema = iresiphi::validation::output_schema(&r_wide);
+    let wide_col = wide_schema["review"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "widened_branch")
+        .unwrap();
+    assert_eq!(
+        wide_col["type"],
+        json!({"kind": "decimal", "precision": 32, "scale": 8})
+    );
+}

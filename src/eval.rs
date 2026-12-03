@@ -27,6 +27,24 @@ fn dv(d: Decimal) -> Value {
         scale: d.scale,
     }
 }
+fn widen(value: Value, target: Option<Type>) -> Result<Value> {
+    match (&value, target) {
+        (
+            Value::Decimal {
+                precision: vp,
+                scale: vs,
+                ..
+            },
+            Some(Type::Decimal { precision, scale }),
+        ) if *vp != precision || *vs != scale => {
+            let widened = decimal(&value)?
+                .widen(precision, scale)
+                .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?;
+            Ok(dv(widened))
+        }
+        _ => Ok(value),
+    }
+}
 fn integer(v: &Value) -> Result<i64> {
     if let Value::Int64 { value } = v {
         value.parse().map_err(|_| fail("INVALID_VALUE", "Int64"))
@@ -286,7 +304,7 @@ where
             for e in values {
                 let value = next(e)?;
                 if value != Value::Null {
-                    return Ok(value);
+                    return widen(value, expression_type(expr, r)?);
                 }
             }
             Ok(Value::Null)
@@ -296,11 +314,12 @@ where
             then,
             otherwise,
         } => {
-            if truth(&next(condition)?)? == Some(true) {
-                next(then)
+            let value = if truth(&next(condition)?)? == Some(true) {
+                next(then)?
             } else {
-                next(otherwise)
-            }
+                next(otherwise)?
+            };
+            widen(value, expression_type(expr, r)?)
         }
         Cast { expr, data_type } => cast(next(expr)?, data_type),
         Quantize {

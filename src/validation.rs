@@ -184,6 +184,34 @@ fn compatible(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
         (None, b) => Ok(b),
         (a, None) => Ok(a),
         (Some(a), Some(b)) if a == b => Ok(Some(a)),
+        (
+            Some(Type::Decimal {
+                precision: p,
+                scale: s,
+            }),
+            Some(Type::Decimal {
+                precision: q,
+                scale: t,
+            }),
+        ) => {
+            let scale = s.max(t);
+            let precision =
+                u16::from(p.saturating_sub(s).max(q.saturating_sub(t))) + u16::from(scale);
+            if precision > 38 {
+                return Err(error(
+                    "PRECISION_OVERFLOW",
+                    format!(
+                        "inferred decimal({precision},{scale}) exceeds precision 38; quantize or narrow inputs explicitly"
+                    ),
+                ));
+            }
+            let ty = Type::Decimal {
+                precision: precision as u8,
+                scale,
+            };
+            check_type(&ty)?;
+            Ok(Some(ty))
+        }
         _ => Err(error("TYPE_MISMATCH", "explicit cast required")),
     }
 }
@@ -538,7 +566,7 @@ pub(crate) fn rewrite_output_refs(
     walk(&mut value, output, resolve)?;
     serde_json::from_value(value).map_err(|x| error("INVALID_RECIPE", x.to_string()))
 }
-fn typed_null(t: Option<Type>) -> Expr {
+pub(crate) fn typed_null(t: Option<Type>) -> Expr {
     let null = Expr::Literal { value: Value::Null };
     match t {
         Some(data_type) => Expr::Cast {

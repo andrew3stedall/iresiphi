@@ -3761,14 +3761,19 @@ fn bind_line(
     values: &BTreeMap<String, Value>,
 ) -> Result<Expr> {
     let bound = crate::validation::rewrite_output_refs(expr, &output.id, &mut |name| {
-        Ok(output
-            .columns
-            .iter()
-            .find(|column| column.name == name)
-            .map(|column| column.expr.clone())
-            .unwrap_or_else(|| Expr::Literal {
-                value: values.get(name).cloned().unwrap_or(Value::Null),
-            }))
+        if let Some(column) = output.columns.iter().find(|column| column.name == name) {
+            return Ok(column.expr.clone());
+        }
+        let value = values.get(name).cloned().unwrap_or(Value::Null);
+        if value == Value::Null {
+            if let Some(a) = output.allocations.iter().find(|a| a.name == name) {
+                return Ok(crate::validation::typed_null(Some(Type::Decimal {
+                    precision: a.precision,
+                    scale: a.scale,
+                })));
+            }
+        }
+        Ok(Expr::Literal { value })
     })?;
     prepare(
         Cow::Owned(bound),
@@ -3915,12 +3920,12 @@ fn prepare<'a>(
                 function,
                 field,
                 filter,
-            } = expr
+            } = &expr
             {
                 let rel = recipe
                     .relationships
                     .iter()
-                    .find(|r| r.id == relationship)
+                    .find(|r| r.id == *relationship)
                     .unwrap();
                 if rel.from != anchor {
                     return Err(Error::new(
@@ -3953,9 +3958,9 @@ fn prepare<'a>(
                             .unwrap_or(Value::Null),
                     );
                 }
-                for candidate in &matches.candidates[&relationship][row_index] {
+                for candidate in &matches.candidates[relationship][row_index] {
                     let row = sources.row(&rel.to, *candidate);
-                    if let Some(p) = &filter {
+                    if let Some(p) = filter {
                         let v = crate::eval::eval(p, recipe, &mut |source, f, path| {
                             if source != rel.to || !path.is_empty() {
                                 return Err(Error::new(
@@ -3972,7 +3977,7 @@ fn prepare<'a>(
                     }
                     if matches
                         .shared_detail
-                        .get(&relationship)
+                        .get(relationship)
                         .is_some_and(|children| children.contains(candidate))
                     {
                         let mut error = Error::new(
@@ -4014,13 +4019,19 @@ fn prepare<'a>(
                 // Declared-complete activity: a member with no records has
                 // observed nothing, so its sum is zero rather than unknown.
                 let reduced =
-                    if values.is_empty() && function == "sum" && complete.contains(&relationship) {
+                    if values.is_empty() && function == "sum" && complete.contains(relationship) {
                         zero_sum(recipe, rel, field.as_deref())
                     } else {
-                        reduce(&values, &function)?
+                        reduce(&values, function)?
                     };
-                *value =
-                    serde_json::to_value(Expr::Literal { value: reduced }).map_err(engine_error)?;
+                let replacement = if reduced == Value::Null {
+                    crate::validation::typed_null(crate::validation::expression_type(
+                        &expr, recipe,
+                    )?)
+                } else {
+                    Expr::Literal { value: reduced }
+                };
+                *value = serde_json::to_value(replacement).map_err(engine_error)?;
                 return Ok(());
             }
         }
