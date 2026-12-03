@@ -188,9 +188,7 @@ where
             if a == Value::Null || b == Value::Null {
                 return Ok(Value::Null);
             }
-            if !matches!(expr, Multiply { .. }) {
-                check_currencies(left, right, r, resolver, depth)?;
-            }
+            check_currencies(left, right, r, resolver, depth)?;
             match (&a, &b) {
                 (Value::Int64 { .. }, Value::Int64 { .. }) => {
                     let a = integer(&a)?;

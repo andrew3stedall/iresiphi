@@ -69,6 +69,16 @@ pub struct Projection {
     pub array: Option<String>,
     pub fields: BTreeMap<String, Field>,
 }
+/// Semantic role of a source field: distinguishes monetary amounts from physical
+/// quantities and numeric identifiers so reconciliation totals and currency rules
+/// apply to the right columns.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldRole {
+    Amount,
+    Quantity,
+    Identifier,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
@@ -78,6 +88,11 @@ pub struct Field {
     pub nullable: bool,
     #[serde(default)]
     pub header: bool,
+    /// Optional semantic role (`amount`, `quantity` or `identifier`). Omitted
+    /// when undeclared so recipes that do not set it keep their canonical JSON
+    /// and hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<FieldRole>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

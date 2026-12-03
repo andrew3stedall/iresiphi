@@ -96,6 +96,33 @@ fn check_type(t: &Type) -> Result<()> {
     }
     Ok(())
 }
+fn check_field_role(source_id: &str, name: &str, f: &Field) -> Result<()> {
+    let Some(role) = f.role else {
+        return Ok(());
+    };
+    let valid = match role {
+        FieldRole::Amount => matches!(f.data_type, Type::Decimal { .. }),
+        FieldRole::Quantity => matches!(f.data_type, Type::Decimal { .. } | Type::Int64),
+        FieldRole::Identifier => {
+            matches!(
+                f.data_type,
+                Type::Decimal { .. } | Type::Int64 | Type::String
+            )
+        }
+    };
+    if !valid {
+        let expected = match role {
+            FieldRole::Amount => "decimal",
+            FieldRole::Quantity => "decimal or Int64",
+            FieldRole::Identifier => "decimal, Int64 or string",
+        };
+        return Err(error(
+            "TYPE_MISMATCH",
+            format!("field {source_id}.{name} declares role {role:?}, which requires {expected}"),
+        ));
+    }
+    Ok(())
+}
 fn source<'a>(r: &'a Recipe, id: &str) -> Result<&'a Source> {
     r.sources
         .iter()
@@ -614,6 +641,246 @@ fn line_values(e: &Expr, r: &Recipe, output: &str, seen: &mut BTreeSet<String>) 
             .any(|child| line_values(child, r, output, seen)),
     }
 }
+/// Effective semantic role of an expression, derived from source field roles.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ValueRole {
+    /// Monetary amount, explicitly declared with `role: "amount"` (or derived from one).
+    Amount,
+    /// Undeclared decimal on a source that declares `currency`: treated as an
+    /// amount by default for backward compatibility with format 0.1 recipes.
+    DefaultAmount,
+    /// Physical quantity or count (`role: "quantity"`).
+    Quantity,
+    /// Numeric or string identifier (`role: "identifier"`).
+    Identifier,
+    /// No semantic role declared (literals, unannotated fields without source currency, counts).
+    Undeclared,
+}
+impl ValueRole {
+    pub(crate) fn explicit(self) -> Option<FieldRole> {
+        match self {
+            ValueRole::Amount => Some(FieldRole::Amount),
+            ValueRole::Quantity => Some(FieldRole::Quantity),
+            ValueRole::Identifier => Some(FieldRole::Identifier),
+            ValueRole::DefaultAmount | ValueRole::Undeclared => None,
+        }
+    }
+}
+fn field_role(r: &Recipe, source_id: &str, name: &str) -> Result<ValueRole> {
+    let f = field(r, source_id, name)?;
+    Ok(match f.role {
+        Some(FieldRole::Amount) => ValueRole::Amount,
+        Some(FieldRole::Quantity) => ValueRole::Quantity,
+        Some(FieldRole::Identifier) => ValueRole::Identifier,
+        None if matches!(f.data_type, Type::Decimal { .. }) && has_currency(r, source_id) => {
+            ValueRole::DefaultAmount
+        }
+        None => ValueRole::Undeclared,
+    })
+}
+fn same_role(a: ValueRole, b: ValueRole, message: &str) -> Result<ValueRole> {
+    use ValueRole::*;
+    match (a, b) {
+        (Undeclared, other) | (other, Undeclared) => Ok(other),
+        (Amount, Amount | DefaultAmount) | (DefaultAmount, Amount) => Ok(Amount),
+        (DefaultAmount, DefaultAmount) => Ok(DefaultAmount),
+        (Quantity, Quantity) => Ok(Quantity),
+        (Identifier, Identifier) => Ok(Identifier),
+        _ => Err(error("TYPE_MISMATCH", message)),
+    }
+}
+pub(crate) fn expression_role(e: &Expr, r: &Recipe) -> Result<ValueRole> {
+    expression_depth(e, r)?;
+    infer_role(e, r, &mut BTreeSet::new())
+}
+fn infer_role(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<ValueRole> {
+    use Expr::*;
+    use ValueRole::*;
+    match e {
+        Literal { .. } => Ok(Undeclared),
+        Field {
+            source: s,
+            field: f,
+            ..
+        } => field_role(r, s, f),
+        Feature { id } => {
+            if !visiting.insert(id.clone()) {
+                return Err(error("CYCLIC_DEPENDENCY", id));
+            }
+            let feature = r
+                .features
+                .iter()
+                .find(|f| f.id == *id)
+                .ok_or_else(|| error("MISSING_REFERENCE", format!("feature {id}")))?;
+            let result = infer_role(&feature.expr, r, visiting);
+            visiting.remove(id);
+            result
+        }
+        Add { left, right } | Subtract { left, right } => {
+            let a = infer_role(left, r, visiting)?;
+            let b = infer_role(right, r, visiting)?;
+            if a == Identifier || b == Identifier {
+                return Err(error(
+                    "TYPE_MISMATCH",
+                    "identifiers cannot be used in arithmetic; declare role amount or quantity for numeric values",
+                ));
+            }
+            same_role(a, b, "cannot add or subtract an amount and a quantity")
+        }
+        Multiply { left, right } => {
+            let a = infer_role(left, r, visiting)?;
+            let b = infer_role(right, r, visiting)?;
+            if a == Identifier || b == Identifier {
+                return Err(error(
+                    "TYPE_MISMATCH",
+                    "identifiers cannot be used in arithmetic; declare role amount or quantity for numeric values",
+                ));
+            }
+            match (a, b) {
+                (Amount, Amount | DefaultAmount) | (DefaultAmount, Amount) => Err(error(
+                    "TYPE_MISMATCH",
+                    "amounts cannot be multiplied together; multiply an amount by a quantity or scalar",
+                )),
+                (Amount | DefaultAmount, Quantity) | (Quantity, Amount | DefaultAmount) => {
+                    Ok(Amount)
+                }
+                (Amount, Undeclared) | (Undeclared, Amount) => Ok(Amount),
+                (DefaultAmount, DefaultAmount | Undeclared) | (Undeclared, DefaultAmount) => {
+                    Ok(DefaultAmount)
+                }
+                (Quantity, Quantity | Undeclared) | (Undeclared, Quantity) => Ok(Quantity),
+                (Undeclared, Undeclared) => Ok(Undeclared),
+                (Identifier, _) | (_, Identifier) => unreachable!(),
+            }
+        }
+        Equal { left, right } | Less { left, right } | LessEqual { left, right } => {
+            let a = infer_role(left, r, visiting)?;
+            let b = infer_role(right, r, visiting)?;
+            same_role(
+                a,
+                b,
+                "cannot compare values with incompatible roles (amount, quantity, identifier)",
+            )?;
+            Ok(Undeclared)
+        }
+        And { left, right } | Or { left, right } => {
+            infer_role(left, r, visiting)?;
+            infer_role(right, r, visiting)?;
+            Ok(Undeclared)
+        }
+        Not { expr } | IsNull { expr } => {
+            infer_role(expr, r, visiting)?;
+            Ok(Undeclared)
+        }
+        ValidOn {
+            date,
+            valid_from,
+            valid_to,
+        } => {
+            infer_role(date, r, visiting)?;
+            infer_role(valid_from, r, visiting)?;
+            infer_role(valid_to, r, visiting)?;
+            Ok(Undeclared)
+        }
+        Coalesce { values } => {
+            let mut acc = Undeclared;
+            for v in values {
+                acc = same_role(
+                    acc,
+                    infer_role(v, r, visiting)?,
+                    "coalesce values have incompatible roles",
+                )?;
+            }
+            Ok(acc)
+        }
+        Case {
+            condition,
+            then,
+            otherwise,
+        } => {
+            infer_role(condition, r, visiting)?;
+            same_role(
+                infer_role(then, r, visiting)?,
+                infer_role(otherwise, r, visiting)?,
+                "case branches have incompatible roles",
+            )
+        }
+        Cast { expr, data_type } => {
+            let role = infer_role(expr, r, visiting)?;
+            Ok(match data_type {
+                Type::Decimal { .. } => role,
+                Type::Int64 => match role {
+                    Quantity | Identifier => role,
+                    _ => Undeclared,
+                },
+                Type::String => {
+                    if role == Identifier {
+                        Identifier
+                    } else {
+                        Undeclared
+                    }
+                }
+                _ => Undeclared,
+            })
+        }
+        Quantize { expr, .. } => {
+            let role = infer_role(expr, r, visiting)?;
+            if role == Identifier {
+                return Err(error("TYPE_MISMATCH", "identifiers cannot be quantized"));
+            }
+            Ok(role)
+        }
+        Aggregate {
+            relationship: relationship_id,
+            function,
+            field: f,
+            filter,
+        } => {
+            if let Some(p) = filter {
+                infer_role(p, r, visiting)?;
+            }
+            let rel = relationship(r, relationship_id)?;
+            match function.as_str() {
+                "count_records" | "count_non_null" => Ok(Undeclared),
+                "sum" => {
+                    let name = f
+                        .as_deref()
+                        .ok_or_else(|| error("MISSING_REFERENCE", "aggregate field"))?;
+                    let role = field_role(r, &rel.to, name)?;
+                    if role == Identifier {
+                        return Err(error("TYPE_MISMATCH", "cannot sum an identifier field"));
+                    }
+                    Ok(role)
+                }
+                "min" | "max" => {
+                    let name = f
+                        .as_deref()
+                        .ok_or_else(|| error("MISSING_REFERENCE", "aggregate field"))?;
+                    field_role(r, &rel.to, name)
+                }
+                _ => Ok(Undeclared),
+            }
+        }
+        Divide { .. } => Ok(Undeclared),
+    }
+}
+pub(crate) fn aggregate_role(a: &GroupAggregate, r: &Recipe, out: &Output) -> Result<ValueRole> {
+    let input = expression_role(&line_scope(&a.expr, out, false)?, r)?;
+    match a.function.as_str() {
+        "count_records" | "count_non_null" => Ok(ValueRole::Undeclared),
+        "sum" => {
+            if input == ValueRole::Identifier {
+                return Err(error(
+                    "TYPE_MISMATCH",
+                    format!("measure {} cannot sum an identifier", a.name),
+                ));
+            }
+            Ok(input)
+        }
+        "min" | "max" => Ok(input),
+        _ => Ok(ValueRole::Undeclared),
+    }
+}
 /// Result type of a grouped measure.
 pub(crate) fn aggregate_type(a: &GroupAggregate, r: &Recipe, out: &Output) -> Result<Option<Type>> {
     let input = expression_type(&line_scope(&a.expr, out, false)?, r)?;
@@ -787,14 +1054,19 @@ fn has_currency(r: &Recipe, source: &str) -> bool {
         .find(|s| s.id == source)
         .is_some_and(|s| s.projection.fields.contains_key("currency"))
 }
-/// True when `source.field` is a decimal amount of a source that declares a currency.
+/// True when `source.field` is a monetary amount of a source that declares a currency.
+/// An undeclared decimal defaults to an amount for format 0.1 compatibility;
+/// fields declared with role `quantity` or `identifier` are not monetary.
 pub(crate) fn currency_amount(r: &Recipe, source: &str, field: &str) -> bool {
     has_currency(r, source)
         && r.sources
             .iter()
             .find(|s| s.id == source)
             .and_then(|s| s.projection.fields.get(field))
-            .is_some_and(|f| matches!(f.data_type, Type::Decimal { .. }))
+            .is_some_and(|f| {
+                matches!(f.data_type, Type::Decimal { .. })
+                    && matches!(f.role, None | Some(FieldRole::Amount))
+            })
 }
 /// A source declaring a currency whose amounts a grouped measure input reads.
 fn measure_currency_source(e: &Expr, r: &Recipe, seen: &mut BTreeSet<String>) -> Option<String> {
@@ -805,13 +1077,13 @@ fn measure_currency_source(e: &Expr, r: &Recipe, seen: &mut BTreeSet<String>) ->
         Expr::Aggregate {
             relationship,
             function,
-            field: Some(_),
+            field: Some(field),
             ..
         } if ["sum", "min", "max"].contains(&function.as_str()) => r
             .relationships
             .iter()
             .find(|rel| rel.id == *relationship)
-            .filter(|rel| has_currency(r, &rel.to))
+            .filter(|rel| currency_amount(r, &rel.to, field))
             .map(|rel| rel.to.clone()),
         Expr::Aggregate { .. } => None,
         Expr::Feature { id } => {
@@ -1234,8 +1506,9 @@ fn check_sources(r: &Recipe) -> Result<()> {
                 "identity and grain must be explicit",
             ));
         }
-        for f in s.projection.fields.values() {
+        for (name, f) in &s.projection.fields {
             check_type(&f.data_type)?;
+            check_field_role(&s.id, name, f)?;
         }
         for key in s.identity.iter().chain(&s.grain) {
             field(r, &s.id, key)?;
@@ -1339,14 +1612,17 @@ fn check_relationships(r: &Recipe) -> Result<()> {
 fn check_expressions(r: &Recipe) -> Result<()> {
     for f in &r.features {
         expression_type(&f.expr, r)?;
+        expression_role(&f.expr, r)?;
     }
     for out in &r.outputs {
         for c in &out.columns {
             expression_type(&c.expr, r)?;
+            expression_role(&c.expr, r)?;
         }
         check_allocation_types(r, out)?;
         if let Some(p) = &out.eligibility {
             boolean(expression_type(p, r)?)?;
+            expression_role(p, r)?;
         }
         for aggregate in &out.aggregates {
             if !AGGREGATES.contains(&aggregate.function.as_str()) {
@@ -1362,8 +1638,11 @@ fn check_expressions(r: &Recipe) -> Result<()> {
                 ));
             }
             aggregate_type(aggregate, r, out)?;
+            aggregate_role(aggregate, r, out)?;
             if let Some(p) = &aggregate.filter {
-                boolean(expression_type(&line_scope(p, out, false)?, r)?)?;
+                let scoped = line_scope(p, out, false)?;
+                boolean(expression_type(&scoped, r)?)?;
+                expression_role(&scoped, r)?;
             }
         }
         // The final predicate runs after grouping on grouped outputs, otherwise on
@@ -1375,6 +1654,7 @@ fn check_expressions(r: &Recipe) -> Result<()> {
                 group_scope(p, r, out, false)?
             };
             boolean(expression_type(&scoped, r)?)?;
+            expression_role(&scoped, r)?;
         }
     }
     Ok(())
@@ -1809,6 +2089,12 @@ fn output_columns(r: &Recipe, out: &Output) -> Json {
             "grain": grain,
             "origins": origins(&c.expr, r),
         });
+        if let Some(vr) = expression_role(&c.expr, r)
+            .ok()
+            .and_then(ValueRole::explicit)
+        {
+            column["value_role"] = json!(vr);
+        }
         if members {
             column["additive"] = json!(additive(r, out, c));
         }
@@ -1823,7 +2109,7 @@ fn output_columns(r: &Recipe, out: &Output) -> Json {
         }
         for a in &out.aggregates {
             let input = line_scope(&a.expr, out, true).unwrap_or_else(|_| a.expr.clone());
-            columns.push(json!({
+            let mut col = json!({
                 "name": a.name,
                 "type": aggregate_type(a, r, out).ok().flatten(),
                 "role": "aggregate",
@@ -1834,7 +2120,11 @@ fn output_columns(r: &Recipe, out: &Output) -> Json {
                 "grain": grain,
                 "input_grain": anchor_grain,
                 "origins": origins(&input, r),
-            }));
+            });
+            if let Some(vr) = aggregate_role(a, r, out).ok().and_then(ValueRole::explicit) {
+                col["value_role"] = json!(vr);
+            }
+            columns.push(col);
         }
     } else {
         for c in &out.columns {
@@ -1873,18 +2163,19 @@ fn output_columns(r: &Recipe, out: &Output) -> Json {
     }
     schema
 }
-/// A population-output column is additive when it is numeric and owned by the
-/// member; broadcast context and constants are excluded from totals.
+/// A population-output column is additive when it is numeric, not an identifier,
+/// and owned by the member; broadcast context and constants are excluded from totals.
 pub(crate) fn additive(r: &Recipe, out: &Output, c: &Column) -> bool {
     matches!(
         expression_type(&c.expr, r),
         Ok(Some(Type::Int64 | Type::Decimal { .. }))
-    ) && ownership(&c.expr, r, &out.anchor, &mut BTreeSet::new()) == Ownership::Owned
+    ) && !matches!(expression_role(&c.expr, r), Ok(ValueRole::Identifier))
+        && ownership(&c.expr, r, &out.anchor, &mut BTreeSet::new()) == Ownership::Owned
 }
 /// Schema of an allocated column: owned by the recipient through allocation,
 /// originating at the quantity source's partition grain.
 fn allocation_column(r: &Recipe, a: &Allocation, grain: &[String]) -> Json {
-    json!({
+    let mut column = json!({
         "name": a.name,
         "type": Type::Decimal { precision: a.precision, scale: a.scale },
         "role": "allocation",
@@ -1900,7 +2191,14 @@ fn allocation_column(r: &Recipe, a: &Allocation, grain: &[String]) -> Json {
             "origin_grain": r.sources.iter().find(|s| s.id == a.quantity.source).map(|s| &s.grain),
             "transition": "allocated",
         }],
-    })
+    });
+    if let Some(vr) = field(r, &a.quantity.source, &a.quantity.field)
+        .ok()
+        .and_then(|f| f.role)
+    {
+        column["value_role"] = json!(vr);
+    }
+    column
 }
 fn sorted<'a, T>(items: &'a [T], id: impl Fn(&T) -> &str) -> Vec<&'a T> {
     let mut items: Vec<_> = items.iter().collect();
@@ -1924,7 +2222,13 @@ pub fn explain(declared: &Recipe) -> Json {
             "id": format!("source:{}", s.id),
             "kind": "scan",
             "placement": "local",
-            "fields": s.projection.fields.iter().map(|(name, f)| json!({"id":format!("source:{}/field:{name}",s.id),"path":f.path,"type":f.data_type,"nullable":f.nullable})).collect::<Vec<_>>(),
+            "fields": s.projection.fields.iter().map(|(name, f)| {
+                let mut node = json!({"id":format!("source:{}/field:{name}",s.id),"path":f.path,"type":f.data_type,"nullable":f.nullable});
+                if let Some(role) = f.role {
+                    node["role"] = json!(role);
+                }
+                node
+            }).collect::<Vec<_>>(),
             "identity": s.identity,
             "grain": s.grain,
             "estimates": {"rows":null,"bytes":null,"status":"unknown"},
@@ -2534,6 +2838,7 @@ pub(crate) fn expand(r: &Recipe) -> Recipe {
                 data_type: Type::String,
                 nullable: false,
                 header: false,
+                role: None,
             },
         );
         let extend = |keys: Option<&Vec<String>>| {
@@ -2677,6 +2982,7 @@ fn check_populations(r: &Recipe) -> Result<()> {
         }
         if let Some(filter) = &p.filter {
             boolean(expression_type(filter, r)?)?;
+            expression_role(filter, r)?;
             recipient_predicate(filter, r, &p.recipients, &mut BTreeSet::new())?;
         }
     }
@@ -2739,6 +3045,15 @@ fn check_allocation_types(r: &Recipe, out: &Output) -> Result<()> {
                 ),
             ));
         }
+        if quantity.role == Some(FieldRole::Identifier) {
+            return Err(error(
+                "TYPE_MISMATCH",
+                format!(
+                    "allocation {} quantity {}.{} cannot have role identifier",
+                    a.name, a.quantity.source, a.quantity.field
+                ),
+            ));
+        }
         check_type(&Type::Decimal {
             precision: a.precision,
             scale: a.scale,
@@ -2752,6 +3067,12 @@ fn check_allocation_types(r: &Recipe, out: &Output) -> Result<()> {
                 format!("allocation {} weight must be Int64 or decimal", a.name),
             ));
         }
+        if expression_role(&a.weight, r)? == ValueRole::Identifier {
+            return Err(error(
+                "TYPE_MISMATCH",
+                format!("allocation {} weight cannot be an identifier", a.name),
+            ));
+        }
         if let Some(filter) = &a.recipient_filter {
             if expression_type(filter, r)? != Some(Type::Boolean) {
                 return Err(error(
@@ -2759,6 +3080,7 @@ fn check_allocation_types(r: &Recipe, out: &Output) -> Result<()> {
                     format!("recipient filter of allocation {} must be Boolean", a.name),
                 ));
             }
+            expression_role(filter, r)?;
         }
     }
     Ok(())
@@ -2841,9 +3163,11 @@ fn check_population_output(r: &Recipe, out: &Output) -> Result<()> {
         if let Some(filter) = &a.recipient_filter {
             check_output_paths(filter, r, &out.anchor, &mut BTreeSet::new())?;
         }
-        // Currency: a quantity that carries one goes only to recipients that carry
-        // one; amounts are compared per recipient at run time.
-        if has_currency(r, &coarse.id) && !anchor.projection.fields.contains_key("currency") {
+        // Currency: a monetary quantity that carries one goes only to recipients that
+        // carry one; amounts are compared per recipient at run time.
+        if currency_amount(r, &coarse.id, &a.quantity.field)
+            && !anchor.projection.fields.contains_key("currency")
+        {
             return Err(error(
                 "GRAIN_VIOLATION",
                 format!(

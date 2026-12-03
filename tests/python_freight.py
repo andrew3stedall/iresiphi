@@ -65,3 +65,71 @@ class FreightBridge(unittest.TestCase):
                                 self.assertEqual(spill["store"], "temporary_file")
                             else:
                                 self.assertIsNone(spill)
+
+    def test_field_roles_separate_amounts_quantities_and_identifiers_in_reconciliation(self):
+        import csv
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "invoice.csv").write_text(
+                "id,currency,order_ref,chargeable_kg,amount,code\n"
+                "L1,USD,1001,10.500,52.50,R1\n"
+                "L2,USD,1002,4.500,30.00,R2\n",
+                encoding="utf-8",
+            )
+            (root / "rates.csv").write_text(
+                "code,currency,rate\nR1,USD,5.000000\n",
+                encoding="utf-8",
+            )
+            sources = [
+                b.source("invoice", {
+                    "id": b.field("id", b.string_type()),
+                    "currency": b.field("currency", b.string_type()),
+                    "order_ref": b.field("order_ref", b.decimal_type(18, 0), role="identifier"),
+                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type(12, 3), role="quantity"),
+                    "amount": b.field("amount", b.decimal_type(18, 2), role="amount"),
+                    "code": b.field("code", b.string_type()),
+                }, ["id"]),
+                b.source("rates", {
+                    "code": b.field("code", b.string_type()),
+                    "currency": b.field("currency", b.string_type()),
+                    "rate": b.field("rate", b.decimal_type(14, 6), role="amount"),
+                }, ["code"]),
+            ]
+            joins = [b.relationship("invoice_rate", "invoice", "rates", ["code"], ["code"], "many_to_one")]
+            expected = b.quantize(
+                b.multiply(b.ref("invoice", "chargeable_kg"), b.ref("rates", "rate", ["invoice_rate"])),
+                18,
+                2,
+            )
+            review = b.output("review", "invoice", [
+                b.column("id", b.ref("invoice", "id")),
+                b.column("order_ref", b.ref("invoice", "order_ref")),
+                b.column("chargeable_kg", b.ref("invoice", "chargeable_kg")),
+                b.column("amount", b.ref("invoice", "amount")),
+                b.column("expected", expected),
+                b.column("variance", b.subtract(b.ref("invoice", "amount"), expected)),
+            ])
+            bindings = {
+                "invoice": b.binding(root / "invoice.csv", "csv"),
+                "rates": b.binding(root / "rates.csv", "csv"),
+            }
+            policy = b.policy([root], [root])
+            bundle = root / "bundle"
+            with iresiphi.Recipe(b.recipe("freight roles", sources, [review], joins)) as recipe:
+                with iresiphi.run(recipe, bindings, policy, destination=bundle) as result:
+                    self.assertEqual(result.status, "succeeded_with_unresolved")
+                    usd_cols = result.manifest["totals"]["by_output"]["review"]["USD"]["columns"]
+                    self.assertEqual(sorted(usd_cols), ["amount", "expected", "variance"])
+                    qty_cols = result.manifest["totals"]["quantities"]["by_output"]["review"]["columns"]
+                    self.assertEqual(sorted(qty_cols), ["chargeable_kg"])
+                    self.assertEqual(qty_cols["chargeable_kg"]["population"], "15.000")
+                    self.assertEqual(qty_cols["chargeable_kg"]["comparable"], "10.500")
+                    self.assertEqual(qty_cols["chargeable_kg"]["unresolved"], "4.500")
+            with (bundle / "_reconciliation.csv").open(encoding="utf-8", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertFalse(any(r["column"] == "order_ref" for r in rows))
+            kg_rows = [r for r in rows if r["column"] == "chargeable_kg"]
+            self.assertEqual(len(kg_rows), 2)
+            for row in kg_rows:
+                self.assertEqual(row["currency"], "\\N")
+                self.assertEqual(row["population_total"], "15.000")

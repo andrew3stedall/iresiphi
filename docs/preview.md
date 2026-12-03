@@ -82,7 +82,7 @@ Node.js 22/24 source bindings: [build and use the Node package](node.md).
 | Expressions | Literals, field and path references, casts, add, subtract, multiply, comparisons, AND/OR/NOT, is-null, coalesce, case, quantize (`half_even`, `toward_zero`), rate validity | Division, regex, user-defined functions, Python callbacks |
 | Relationships | Typed equality on composite keys; one-to-one, many-to-one, one-to-many; invoice-date validity (`valid_from <= date < valid_to`, null `valid_to` open) | Many-to-many, fuzzy or normalized matching, automatic as-of selection, general temporal joins |
 | Grain | `count_records`, `count_non_null`, `sum`, `min`, `max` at declared group keys; broadcast along a validated to-one path; context `min`/`max`; explicit populations of recipients crossed with calendar months; allocation onto a population ([allocation.md](allocation.md)) | Average, distinct count, windows, semi-additive measures, other calendars, allocation across several coarse sources |
-| Business rules | One explicit currency per amount; mixed currencies are rejected | Currency conversion, tax, tiered pricing, credits, discounts |
+| Business rules | One explicit currency per amount; mixed currencies are rejected; optional source field `role` (`amount`, `quantity`, `identifier`) scopes currency rules to amounts, totals quantities without a currency, and excludes identifiers from totals | Currency conversion, tax, tiered pricing, credits, discounts |
 | Outputs | Typed memory results; local directory bundles (CSV tables, `schema.json`, `manifest.json`) | Other sinks |
 | XLSX formulas | Stored cached values only | Formula evaluation |
 

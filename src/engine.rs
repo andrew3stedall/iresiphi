@@ -1406,11 +1406,14 @@ fn execute(
                 &mut retained,
                 cancel,
             )?;
+            let monetary =
+                crate::validation::currency_amount(recipe, &a.quantity.source, &a.quantity.field);
             let mut outcome = crate::allocation::allocate(
                 output,
                 a,
                 &sources[&a.quantity.source],
                 &members,
+                monetary,
                 policy,
                 cancel,
             )?;
@@ -2004,19 +2007,25 @@ fn currency_json(
 struct OutputTotals {
     /// A population output: totals only additive member-grain columns.
     members: bool,
+    /// Currency-scoped numeric columns (amounts and undeclared numeric columns).
     kinds: BTreeMap<String, Numeric>,
+    /// Physical quantity columns, totalled without a currency.
+    quantity_kinds: BTreeMap<String, Numeric>,
     excluded: serde_json::Map<String, serde_json::Value>,
     per_currency: BTreeMap<String, CurrencyTotals>,
+    quantities: CurrencyTotals,
 }
 
-/// Full-population, comparable (resolved) and unresolved totals of every numeric
-/// column, by currency, per output and combined across the primary outputs. Rows
-/// are added as they are produced, so no output table is needed to total it.
+/// Full-population, comparable (resolved) and unresolved totals of additive numeric
+/// columns: amounts per currency, quantities without a currency, and identifiers
+/// excluded. Rows are added as they are produced, so no output table is needed.
 struct ReviewTotals {
     disjoint_anchors: bool,
     outputs: BTreeMap<String, OutputTotals>,
     combined: BTreeMap<String, CurrencyTotals>,
     combined_kinds: BTreeMap<String, Option<Numeric>>,
+    combined_quantities: CurrencyTotals,
+    combined_quantity_kinds: BTreeMap<String, Option<Numeric>>,
 }
 impl ReviewTotals {
     /// Every line-grain output that is not a detail output is totalled.
@@ -2025,6 +2034,7 @@ impl ReviewTotals {
         let mut anchors = std::collections::BTreeSet::new();
         let mut disjoint_anchors = true;
         let mut combined_kinds: BTreeMap<String, Option<Numeric>> = BTreeMap::new();
+        let mut combined_quantity_kinds: BTreeMap<String, Option<Numeric>> = BTreeMap::new();
         for output in recipe
             .outputs
             .iter()
@@ -2039,39 +2049,72 @@ impl ReviewTotals {
             }
             let mut excluded = serde_json::Map::new();
             let mut kinds = BTreeMap::new();
+            let mut quantity_kinds = BTreeMap::new();
             for column in &output.columns {
                 let kind = match crate::validation::expression_type(&column.expr, recipe) {
                     Ok(Some(Type::Int64)) => Numeric::Int,
                     Ok(Some(Type::Decimal { scale, .. })) => Numeric::Decimal(scale),
                     _ => continue,
                 };
-                if members {
-                    if crate::validation::additive(recipe, output, column) {
-                        kinds.insert(column.name.clone(), kind);
-                    } else {
-                        let broadcast =
-                            matches!(&column.expr, Expr::Field { path, .. } if !path.is_empty());
-                        excluded.insert(
-                            column.name.clone(),
-                            serde_json::json!({
-                                "transition": if broadcast { "broadcast" } else { "not_owned" },
-                                "reason": "context repeated on each member; summing it would count one coarse value once per member",
-                            }),
-                        );
+                let role = crate::validation::expression_role(&column.expr, recipe)
+                    .unwrap_or(crate::validation::ValueRole::Undeclared);
+                if role == crate::validation::ValueRole::Identifier {
+                    excluded.insert(
+                        column.name.clone(),
+                        serde_json::json!({
+                            "role": "identifier",
+                            "reason": "identifier columns are not additive and are excluded from totals",
+                        }),
+                    );
+                    continue;
+                }
+                if members && !crate::validation::additive(recipe, output, column) {
+                    let broadcast =
+                        matches!(&column.expr, Expr::Field { path, .. } if !path.is_empty());
+                    excluded.insert(
+                        column.name.clone(),
+                        serde_json::json!({
+                            "transition": if broadcast { "broadcast" } else { "not_owned" },
+                            "reason": "context repeated on each member; summing it would count one coarse value once per member",
+                        }),
+                    );
+                    continue;
+                }
+                if role == crate::validation::ValueRole::Quantity {
+                    quantity_kinds.insert(column.name.clone(), kind);
+                    if !members {
+                        let entry = combined_quantity_kinds
+                            .entry(column.name.clone())
+                            .or_insert(Some(kind));
+                        if *entry != Some(kind) {
+                            *entry = None;
+                        }
                     }
                     continue;
                 }
                 kinds.insert(column.name.clone(), kind);
-                let entry = combined_kinds
-                    .entry(column.name.clone())
-                    .or_insert(Some(kind));
-                if *entry != Some(kind) {
-                    *entry = None;
+                if !members {
+                    let entry = combined_kinds
+                        .entry(column.name.clone())
+                        .or_insert(Some(kind));
+                    if *entry != Some(kind) {
+                        *entry = None;
+                    }
                 }
             }
             if members {
                 for a in &output.allocations {
-                    kinds.insert(a.name.clone(), Numeric::Decimal(a.scale));
+                    let is_quantity = recipe
+                        .sources
+                        .iter()
+                        .find(|s| s.id == a.quantity.source)
+                        .and_then(|s| s.projection.fields.get(&a.quantity.field))
+                        .is_some_and(|f| f.role == Some(FieldRole::Quantity));
+                    if is_quantity {
+                        quantity_kinds.insert(a.name.clone(), Numeric::Decimal(a.scale));
+                    } else {
+                        kinds.insert(a.name.clone(), Numeric::Decimal(a.scale));
+                    }
                 }
             }
             outputs.insert(
@@ -2079,8 +2122,10 @@ impl ReviewTotals {
                 OutputTotals {
                     members,
                     kinds,
+                    quantity_kinds,
                     excluded,
                     per_currency: BTreeMap::new(),
+                    quantities: CurrencyTotals::default(),
                 },
             );
         }
@@ -2089,6 +2134,8 @@ impl ReviewTotals {
             disjoint_anchors,
             combined: BTreeMap::new(),
             combined_kinds,
+            combined_quantities: CurrencyTotals::default(),
+            combined_quantity_kinds,
         }
     }
     /// Add one output row in `currency`; `matched` rows are comparable.
@@ -2102,14 +2149,12 @@ impl ReviewTotals {
         let Some(totals) = self.outputs.get_mut(output) else {
             return Ok(());
         };
-        let mut targets = vec![totals.per_currency.entry(currency.to_owned()).or_default()];
-        if self.disjoint_anchors && !totals.members {
-            targets.push(self.combined.entry(currency.to_owned()).or_default());
-        }
-        for target in targets {
+        let add_columns = |target: &mut CurrencyTotals,
+                           names: &BTreeMap<String, Numeric>|
+         -> Result<()> {
             target.rows[0] += 1;
             target.rows[if matched { 1 } else { 2 }] += 1;
-            for name in totals.kinds.keys() {
+            for name in names.keys() {
                 let value = match &row[name] {
                     Value::Null => None,
                     Value::Int64 { value } => Some(value.parse::<i128>().map_err(engine_error)?),
@@ -2135,6 +2180,23 @@ impl ReviewTotals {
                     value,
                 )?;
             }
+            Ok(())
+        };
+        add_columns(
+            totals.per_currency.entry(currency.to_owned()).or_default(),
+            &totals.kinds,
+        )?;
+        if self.disjoint_anchors && !totals.members {
+            add_columns(
+                self.combined.entry(currency.to_owned()).or_default(),
+                &totals.kinds,
+            )?;
+        }
+        if !totals.quantity_kinds.is_empty() {
+            add_columns(&mut totals.quantities, &totals.quantity_kinds)?;
+        }
+        if self.disjoint_anchors && !totals.members && !self.combined_quantity_kinds.is_empty() {
+            add_columns(&mut self.combined_quantities, &totals.quantity_kinds)?;
         }
         Ok(())
     }
@@ -2143,7 +2205,31 @@ impl ReviewTotals {
         recipe: &Recipe,
         allocations: &BTreeMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        let allocation_summary = |output: &Output, a: &Allocation, currency: Option<&str>| {
+            let summary = &allocations[&output.id][a.name.as_str()];
+            let figures = match currency {
+                Some(currency)
+                    if crate::validation::currency_amount(
+                        recipe,
+                        &a.quantity.source,
+                        &a.quantity.field,
+                    ) =>
+                {
+                    &summary["by_currency"][currency]
+                }
+                _ => summary,
+            };
+            serde_json::json!({
+                "source": summary["quantity"],
+                "source_total": figures["source_total"],
+                "assigned_total": figures["assigned_total"],
+                "residual_total": figures["residual_total"],
+                "conserved": figures["conserved"],
+                "scope": "every partition of the quantity source, including members the output filter removed",
+            })
+        };
         let mut by_output = serde_json::Map::new();
+        let mut quantities_by_output = serde_json::Map::new();
         for (id, totals) in &self.outputs {
             let output = recipe
                 .outputs
@@ -2153,33 +2239,32 @@ impl ReviewTotals {
             let mut currencies = serde_json::Map::new();
             for (currency, per_currency) in &totals.per_currency {
                 let mut json = currency_json(per_currency, &totals.kinds)?;
-                if totals.members {
+                if totals.members || !totals.excluded.is_empty() {
                     json["excluded"] = totals.excluded.clone().into();
+                }
+                if totals.members {
                     for a in &output.allocations {
-                        let summary = &allocations[&output.id][a.name.as_str()];
-                        // A quantity that carries a currency is totalled per currency.
-                        let figures = if crate::validation::currency_amount(
-                            recipe,
-                            &a.quantity.source,
-                            &a.quantity.field,
-                        ) {
-                            &summary["by_currency"][currency.as_str()]
-                        } else {
-                            summary
-                        };
-                        json["columns"][a.name.as_str()]["allocation"] = serde_json::json!({
-                            "source": summary["quantity"],
-                            "source_total": figures["source_total"],
-                            "assigned_total": figures["assigned_total"],
-                            "residual_total": figures["residual_total"],
-                            "conserved": figures["conserved"],
-                            "scope": "every partition of the quantity source, including members the output filter removed",
-                        });
+                        if totals.kinds.contains_key(&a.name) {
+                            json["columns"][a.name.as_str()]["allocation"] =
+                                allocation_summary(output, a, Some(currency.as_str()));
+                        }
                     }
                 }
                 currencies.insert(currency.clone(), json);
             }
             by_output.insert(id.clone(), currencies.into());
+            if !totals.quantity_kinds.is_empty() && totals.quantities.rows[0] > 0 {
+                let mut qjson = currency_json(&totals.quantities, &totals.quantity_kinds)?;
+                if totals.members {
+                    for a in &output.allocations {
+                        if totals.quantity_kinds.contains_key(&a.name) {
+                            qjson["columns"][a.name.as_str()]["allocation"] =
+                                allocation_summary(output, a, None);
+                        }
+                    }
+                }
+                quantities_by_output.insert(id.clone(), qjson);
+            }
         }
         let kinds: BTreeMap<String, Numeric> = self
             .combined_kinds
@@ -2192,6 +2277,29 @@ impl ReviewTotals {
             all.insert(currency, currency_json(&totals, &kinds)?);
         }
         let mut totals = serde_json::json!({"by_output":by_output,"combined":all});
+        if !quantities_by_output.is_empty() {
+            let qty_kinds: BTreeMap<String, Numeric> = self
+                .combined_quantity_kinds
+                .into_iter()
+                .filter_map(|(name, kind)| kind.map(|k| (name, k)))
+                .collect();
+            let combined_qty = if self.disjoint_anchors
+                && !qty_kinds.is_empty()
+                && self.combined_quantities.rows[0] > 0
+            {
+                let mut combined = self.combined_quantities;
+                combined
+                    .columns
+                    .retain(|name, _| qty_kinds.contains_key(name));
+                currency_json(&combined, &qty_kinds)?
+            } else {
+                serde_json::json!({})
+            };
+            totals["quantities"] = serde_json::json!({
+                "by_output": quantities_by_output,
+                "combined": combined_qty,
+            });
+        }
         if !self.disjoint_anchors {
             totals["combined_withheld_reason"] = "shared_output_anchor".into();
         }
@@ -2869,11 +2977,9 @@ fn prepare<'a>(
                 // Observations that contribute an amount, by currency where the
                 // detail declares one; the anchor's own currency joins the set.
                 let monetary = ["sum", "min", "max"].contains(&function.as_str())
-                    && recipe
-                        .sources
-                        .iter()
-                        .find(|s| s.id == rel.to)
-                        .is_some_and(|s| s.projection.fields.contains_key("currency"));
+                    && field
+                        .as_deref()
+                        .is_some_and(|f| crate::validation::currency_amount(recipe, &rel.to, f));
                 let mut currencies: Vec<Value> = vec![];
                 if monetary
                     && recipe
@@ -3285,11 +3391,13 @@ fn allocation_members(
         .find(|s| s.id == output.anchor)
         .map(|s| s.identity.clone())
         .unwrap_or_default();
-    let currency = recipe
-        .sources
-        .iter()
-        .find(|s| s.id == output.anchor)
-        .is_some_and(|s| s.projection.fields.contains_key("currency"));
+    let currency =
+        crate::validation::currency_amount(recipe, &a.quantity.source, &a.quantity.field)
+            && recipe
+                .sources
+                .iter()
+                .find(|s| s.id == output.anchor)
+                .is_some_and(|s| s.projection.fields.contains_key("currency"));
     let mut members = Vec::with_capacity(count);
     let mut weight_reasons = Vec::with_capacity(count);
     let mut entry_bytes = 0usize;

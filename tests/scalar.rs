@@ -321,6 +321,7 @@ fn decimal_type_bounds_are_1_to_38_with_scale_at_most_precision() {
                 data_type: decimal_type(precision, scale),
                 nullable: true,
                 header: false,
+                role: None,
             },
         );
         assert_eq!(first_error(&validate(&r)).as_deref(), Some("INVALID_TYPE"));

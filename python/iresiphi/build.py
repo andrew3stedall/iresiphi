@@ -161,13 +161,17 @@ def aggregate(relationship, function, field=None, filter=None):
 
 # -- declarations ----------------------------------------------------------------
 
-def field(path, data_type, nullable=False, header=False):
-    """A projected source field."""
+def field(path, data_type, nullable=False, header=False, role=None):
+    """A projected source field.
+
+    ``role`` is optionally ``"amount"``, ``"quantity"`` or ``"identifier"``."""
     declared = {"path": path, "data_type": data_type}
     if nullable:
         declared["nullable"] = True
     if header:
         declared["header"] = True
+    if role is not None:
+        declared["role"] = role
     return declared
 
 

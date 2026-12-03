@@ -239,6 +239,7 @@ pub(crate) fn allocate(
     allocation: &Allocation,
     quantities: &[Row],
     members: &[Member],
+    monetary: bool,
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<Outcome> {
@@ -308,28 +309,31 @@ pub(crate) fn allocate(
     let weight_scale = weights.iter().flatten().map(|w| w.1).max().unwrap_or(0);
     let scaled = |w: &(BigInt, u8)| &w.0 * ten(u32::from(weight_scale - w.1));
 
-    // Currency: a recipient that carries one must match its partition's quantity.
-    let mut mixed = vec![];
-    for m in members.iter().filter(|m| m.recipient) {
-        if let (Some(p), Some(currency)) = (m.partition, &m.currency) {
-            if let Some(q) = quantities[p].fields.get("currency") {
-                if q != currency {
-                    mixed.push(&m.reference);
+    // Currency: for a monetary allocation, a recipient that carries a currency
+    // must match its partition's quantity.
+    if monetary {
+        let mut mixed = vec![];
+        for m in members.iter().filter(|m| m.recipient) {
+            if let (Some(p), Some(currency)) = (m.partition, &m.currency) {
+                if let Some(q) = quantities[p].fields.get("currency") {
+                    if q != currency {
+                        mixed.push(&m.reference);
+                    }
                 }
             }
         }
-    }
-    if !mixed.is_empty() {
-        return Err(fail(
-            "MIXED_CURRENCY",
-            "allocation.currency",
-            format!(
-                "{} recipients of allocation {} carry a currency different from their partition's quantity; amounts in different currencies are never allocated across",
-                mixed.len(),
-                allocation.name
-            ),
-            mixed,
-        ));
+        if !mixed.is_empty() {
+            return Err(fail(
+                "MIXED_CURRENCY",
+                "allocation.currency",
+                format!(
+                    "{} recipients of allocation {} carry a currency different from their partition's quantity; amounts in different currencies are never allocated across",
+                    mixed.len(),
+                    allocation.name
+                ),
+                mixed,
+            ));
+        }
     }
 
     // Recipients of each partition, in member order.
@@ -357,9 +361,14 @@ pub(crate) fn allocate(
         (BigInt::zero(), BigInt::zero(), BigInt::zero());
     // Totals per quantity currency; amounts in different currencies are never added.
     let mut by_currency: BTreeMap<String, [BigInt; 3]> = BTreeMap::new();
-    let currency_of = |row: &Row| match row.fields.get("currency") {
-        Some(Value::String { value }) => value.clone(),
-        _ => "undeclared".to_string(),
+    let currency_of = |row: &Row| {
+        if !monetary {
+            return "undeclared".to_string();
+        }
+        match row.fields.get("currency") {
+            Some(Value::String { value }) => value.clone(),
+            _ => "undeclared".to_string(),
+        }
     };
     for (p, row) in quantities.iter().enumerate() {
         check(cancel, 0)?;
