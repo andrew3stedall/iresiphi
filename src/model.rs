@@ -111,6 +111,36 @@ pub struct Relationship {
     /// from a date of the target record. Only on relationships from a population.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<PeriodMatch>,
+    /// Numeric range keys (for example weight breaks and price bands). Omitted
+    /// when empty so recipes that declare none keep their canonical JSON and hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub range_keys: Vec<RangeKey>,
+}
+/// Bound inclusivity for a numeric [`RangeKey`].
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RangeBounds {
+    /// `lower <= value < upper` (default, matching [`Validity`]).
+    #[default]
+    HalfOpen,
+    /// `lower <= value <= upper`.
+    Inclusive,
+    /// `lower < value <= upper`.
+    UpperInclusive,
+    /// `lower < value < upper`.
+    Exclusive,
+}
+/// Numeric range qualification on a relationship: matches target rows whose
+/// `[lower, upper]` interval contains `value` under `bounds`. Null `lower` or
+/// `upper` on a target row is an open bound; null `value` never matches.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RangeKey {
+    pub value: String,
+    pub lower: String,
+    pub upper: String,
+    #[serde(default)]
+    pub bounds: RangeBounds,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

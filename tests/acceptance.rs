@@ -383,6 +383,7 @@ fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() 
         validity: None,
         strict: false,
         period: None,
+        range_keys: vec![],
     });
     for (name, relationship, function, field) in [
         ("components_sum", "a_components", "sum", Some("amount")),

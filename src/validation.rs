@@ -151,9 +151,14 @@ pub(crate) fn key_path<'a>(r: &Recipe, source: &str, key: &'a str) -> (Vec<&'a s
     let terminal = parts.pop().unwrap_or(key);
     (parts, terminal)
 }
-fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field> {
+fn key_target<'a, 'b>(
+    r: &'a Recipe,
+    source_id: &'b str,
+    key: &'b str,
+) -> Result<(&'a str, &'b str, &'a Field)> {
     let (path, terminal) = key_path(r, source_id, key);
-    let mut current = source_id;
+    let mut current: &str = source_id;
+    let mut resolved_source: Option<&'a str> = None;
     for part in path {
         let rel = relationship(r, part)?;
         if rel.from != current || rel.cardinality == Cardinality::OneToMany {
@@ -163,8 +168,16 @@ fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field>
             ));
         }
         current = &rel.to;
+        resolved_source = Some(&rel.to);
     }
-    field(r, current, terminal)
+    let src = match resolved_source {
+        Some(id) => id,
+        None => source(r, source_id)?.id.as_str(),
+    };
+    Ok((src, terminal, field(r, src, terminal)?))
+}
+pub(crate) fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field> {
+    key_target(r, source_id, key).map(|(_, _, f)| f)
 }
 fn compatible(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
     match (a, b) {
@@ -1526,7 +1539,9 @@ fn check_relationships(r: &Recipe) -> Result<()> {
         source(r, &rel.from)?;
         source(r, &rel.to)?;
         check_period_match(r, rel)?;
-        if rel.from_keys.is_empty() || rel.from_keys.len() != rel.to_keys.len() {
+        if (rel.from_keys.is_empty() && rel.range_keys.is_empty())
+            || rel.from_keys.len() != rel.to_keys.len()
+        {
             return Err(error(
                 "INVALID_RELATIONSHIP",
                 "keys must be nonempty and same length",
@@ -1539,6 +1554,52 @@ fn check_relationships(r: &Recipe) -> Result<()> {
                     "relationship keys require equal types",
                 ));
             }
+        }
+        for rk in &rel.range_keys {
+            let (val_src, val_name, val_field) = key_target(r, &rel.from, &rk.value)?;
+            let lo_field = field(r, &rel.to, &rk.lower)?;
+            let hi_field = field(r, &rel.to, &rk.upper)?;
+            let numeric_compatible = matches!(
+                (
+                    &val_field.data_type,
+                    &lo_field.data_type,
+                    &hi_field.data_type
+                ),
+                (Type::Int64, Type::Int64, Type::Int64)
+                    | (
+                        Type::Decimal { .. },
+                        Type::Decimal { .. },
+                        Type::Decimal { .. }
+                    )
+            );
+            if !numeric_compatible {
+                return Err(error(
+                    "TYPE_MISMATCH",
+                    "range keys require matching numeric types (Int64 or Decimal)",
+                ));
+            }
+            let val_role = field_role(r, val_src, val_name)?;
+            let lo_role = field_role(r, &rel.to, &rk.lower)?;
+            let hi_role = field_role(r, &rel.to, &rk.upper)?;
+            if val_role == ValueRole::Identifier
+                || lo_role == ValueRole::Identifier
+                || hi_role == ValueRole::Identifier
+            {
+                return Err(error(
+                    "TYPE_MISMATCH",
+                    "identifiers cannot be used in range keys",
+                ));
+            }
+            let acc = same_role(
+                val_role,
+                lo_role,
+                "range key fields have incompatible roles (amount, quantity)",
+            )?;
+            same_role(
+                acc,
+                hi_role,
+                "range key fields have incompatible roles (amount, quantity)",
+            )?;
         }
         if let Some(v) = &rel.validity {
             for (s, k) in [
@@ -1571,7 +1632,11 @@ fn check_relationships(r: &Recipe) -> Result<()> {
         if !active.insert(&rel.id) {
             return Err(error("CYCLIC_DEPENDENCY", &rel.id));
         }
-        for key in &rel.from_keys {
+        for key in rel
+            .from_keys
+            .iter()
+            .chain(rel.range_keys.iter().map(|rk| &rk.value))
+        {
             for id in key_path(r, &rel.from, key).0 {
                 visit_relationship(relationship(r, id)?, r, active, done)?;
             }
@@ -2252,6 +2317,51 @@ pub fn explain(declared: &Recipe) -> Json {
                 json!({"from":from,"to":to,"via":via,"field":terminal})
             })
             .collect();
+        let range_keys: Vec<_> = rel
+            .range_keys
+            .iter()
+            .map(|rk| {
+                let (via, terminal) = key_path(r, &rel.from, &rk.value);
+                for id in &via {
+                    depends_on.insert(format!("relationship:{id}"));
+                }
+                let predicate = match rk.bounds {
+                    RangeBounds::HalfOpen => {
+                        format!(
+                            "{} <= {} < {}; null bounds are open-ended",
+                            rk.lower, rk.value, rk.upper
+                        )
+                    }
+                    RangeBounds::Inclusive => {
+                        format!(
+                            "{} <= {} <= {}; null bounds are open-ended",
+                            rk.lower, rk.value, rk.upper
+                        )
+                    }
+                    RangeBounds::UpperInclusive => {
+                        format!(
+                            "{} < {} <= {}; null bounds are open-ended",
+                            rk.lower, rk.value, rk.upper
+                        )
+                    }
+                    RangeBounds::Exclusive => {
+                        format!(
+                            "{} < {} < {}; null bounds are open-ended",
+                            rk.lower, rk.value, rk.upper
+                        )
+                    }
+                };
+                json!({
+                    "value": rk.value,
+                    "via": via,
+                    "field": terminal,
+                    "lower": rk.lower,
+                    "upper": rk.upper,
+                    "bounds": rk.bounds,
+                    "predicate": predicate,
+                })
+            })
+            .collect();
         nodes.push(json!({
             "id": format!("relationship:{}", rel.id),
             "kind": if rel.cardinality == Cardinality::OneToMany { "detail" } else { "checked_lookup" },
@@ -2263,6 +2373,11 @@ pub fn explain(declared: &Recipe) -> Json {
             "strict": rel.strict,
             "depends_on": depends_on,
         }));
+        if !range_keys.is_empty() {
+            if let Some(node) = nodes.last_mut() {
+                node["range_keys"] = json!(range_keys);
+            }
+        }
         if let (Some(pm), Some(node)) = (&rel.period, nodes.last_mut()) {
             node["period"] = json!({"key": pm.key, "date": pm.date, "derive": "calendar_month",
                 "rule": "the member's period equals the calendar month (YYYY-MM) of the date as recorded; dates are business-local and never converted between time zones"});
@@ -3131,6 +3246,7 @@ fn check_population_output(r: &Recipe, out: &Output) -> Result<()> {
             || via.cardinality != Cardinality::ManyToOne
             || via.validity.is_some()
             || via.period.is_some()
+            || !via.range_keys.is_empty()
         {
             return Err(invalid_allocation(format!(
                 "allocation {} assigns partitions through {}, which must be a plain many_to_one relationship from population {} to quantity source {}",

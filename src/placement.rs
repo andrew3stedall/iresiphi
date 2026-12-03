@@ -537,8 +537,15 @@ fn reduction_reason(
             Type::Decimal { .. }
         )
     };
-    if r.cardinality != Cardinality::ManyToOne || r.validity.is_some() || r.period.is_some() {
-        Some("only many_to_one without validity or period qualification can be reduced".into())
+    if r.cardinality != Cardinality::ManyToOne
+        || r.validity.is_some()
+        || r.period.is_some()
+        || !r.range_keys.is_empty()
+    {
+        Some(
+            "only many_to_one without validity, period or range qualification can be reduced"
+                .into(),
+        )
     } else if r
         .from_keys
         .iter()

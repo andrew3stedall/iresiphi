@@ -6,7 +6,7 @@ use crate::{
 };
 use datafusion::{
     arrow::{
-        array::{StringArray, UInt64Array},
+        array::{Decimal128Array, Int64Array, StringArray, UInt64Array},
         datatypes::{DataType, Field as ArrowField, Schema},
         record_batch::RecordBatch,
     },
@@ -214,20 +214,164 @@ fn key(row: &Row, keys: &[String]) -> Option<String> {
         Some(serde_json::to_string(&values).unwrap())
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeArrowSpec {
+    Int64,
+    Decimal128 { precision: u8, scale: u8 },
+    ExactBigInt,
+}
+
+fn range_arrow_specs(recipe: &Recipe, rel: &Relationship) -> Result<Vec<RangeArrowSpec>> {
+    let target = recipe
+        .sources
+        .iter()
+        .find(|s| s.id == rel.to)
+        .ok_or_else(|| {
+            Error::new(
+                "MISSING_REFERENCE",
+                "validation",
+                format!("source {}", rel.to),
+            )
+        })?;
+    let mut specs = Vec::with_capacity(rel.range_keys.len());
+    for rk in &rel.range_keys {
+        let val_ty = &crate::validation::key_field(recipe, &rel.from, &rk.value)?.data_type;
+        let lo_ty = &target.projection.fields[&rk.lower].data_type;
+        let hi_ty = &target.projection.fields[&rk.upper].data_type;
+        let spec = match (val_ty, lo_ty, hi_ty) {
+            (Type::Int64, Type::Int64, Type::Int64) => RangeArrowSpec::Int64,
+            (
+                Type::Decimal {
+                    precision: pv,
+                    scale: sv,
+                },
+                Type::Decimal {
+                    precision: pl,
+                    scale: sl,
+                },
+                Type::Decimal {
+                    precision: ph,
+                    scale: sh,
+                },
+            ) => {
+                let scale = (*sv).max(*sl).max(*sh);
+                let int_digits = (*pv - *sv).max(*pl - *sl).max(*ph - *sh);
+                let precision = int_digits.saturating_add(scale);
+                if precision <= 38 {
+                    RangeArrowSpec::Decimal128 { precision, scale }
+                } else {
+                    RangeArrowSpec::ExactBigInt
+                }
+            }
+            _ => {
+                return Err(Error::new(
+                    "TYPE_MISMATCH",
+                    "execution",
+                    "range keys require matching numeric types (Int64 or Decimal)",
+                ));
+            }
+        };
+        specs.push(spec);
+    }
+    Ok(specs)
+}
+
+fn int64_opt(v: Option<&Value>) -> Result<Option<i64>> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Int64 { value }) => value
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| Error::new("INVALID_VALUE", "data", "invalid Int64 range key")),
+        _ => Err(Error::new(
+            "TYPE_MISMATCH",
+            "execution",
+            "Int64 range key required",
+        )),
+    }
+}
+
+fn decimal128_rescaled(v: Option<&Value>, target_scale: u8) -> Result<Option<i128>> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Decimal {
+            value,
+            precision,
+            scale,
+        }) => {
+            let d = crate::scalar::Decimal::parse(value, *precision, *scale)
+                .map_err(|e| Error::new("INVALID_VALUE", "data", e.to_string()))?;
+            let factor = 10i128.pow(u32::from(target_scale - d.scale));
+            let scaled = d.coefficient.checked_mul(factor).ok_or_else(|| {
+                Error::new(
+                    "ARITHMETIC_OVERFLOW",
+                    "execution",
+                    "range key decimal rescale overflow",
+                )
+            })?;
+            Ok(Some(scaled))
+        }
+        _ => Err(Error::new(
+            "TYPE_MISMATCH",
+            "execution",
+            "Decimal range key required",
+        )),
+    }
+}
+
+fn push_range_column(
+    fields: &mut Vec<ArrowField>,
+    arrays: &mut Vec<Arc<dyn datafusion::arrow::array::Array>>,
+    rows: &[Row],
+    col_name: String,
+    field_name: &str,
+    spec: RangeArrowSpec,
+) -> Result<()> {
+    match spec {
+        RangeArrowSpec::Int64 => {
+            fields.push(ArrowField::new(col_name, DataType::Int64, true));
+            let vals: Vec<Option<i64>> = rows
+                .iter()
+                .map(|r| int64_opt(r.fields.get(field_name)))
+                .collect::<Result<_>>()?;
+            arrays.push(Arc::new(Int64Array::from(vals)));
+        }
+        RangeArrowSpec::Decimal128 { precision, scale } => {
+            fields.push(ArrowField::new(
+                col_name,
+                DataType::Decimal128(precision, scale as i8),
+                true,
+            ));
+            let vals: Vec<Option<i128>> = rows
+                .iter()
+                .map(|r| decimal128_rescaled(r.fields.get(field_name), scale))
+                .collect::<Result<_>>()?;
+            let arr = Decimal128Array::from(vals)
+                .with_precision_and_scale(precision, scale as i8)
+                .map_err(engine_error)?;
+            arrays.push(Arc::new(arr));
+        }
+        RangeArrowSpec::ExactBigInt => {}
+    }
+    Ok(())
+}
+
 fn batch(
     prefix: &str,
     rows: &[Row],
     keys: &[String],
     dates: [Option<&str>; 3],
+    ranges: &[(usize, &RangeKey, RangeArrowSpec)],
+    is_left: bool,
 ) -> Result<RecordBatch> {
     let name = |n: &str| format!("{prefix}{n}");
-    let schema = Arc::new(Schema::new(vec![
+    let mut fields = vec![
         ArrowField::new(name("key"), DataType::Utf8, true),
         ArrowField::new(name("idx"), DataType::UInt64, false),
         ArrowField::new(name("date"), DataType::Utf8, true),
         ArrowField::new(name("start"), DataType::Utf8, true),
         ArrowField::new(name("end"), DataType::Utf8, true),
-    ]));
+    ];
     let mut arrays: Vec<Arc<dyn datafusion::arrow::array::Array>> = vec![
         Arc::new(StringArray::from(
             rows.iter().map(|r| key(r, keys)).collect::<Vec<_>>(),
@@ -246,7 +390,36 @@ fn batch(
                 .collect::<Vec<_>>(),
         )));
     }
-    RecordBatch::try_new(schema, arrays).map_err(engine_error)
+    for &(i, rk, spec) in ranges {
+        if is_left {
+            push_range_column(
+                &mut fields,
+                &mut arrays,
+                rows,
+                format!("l_rk_{i}"),
+                &rk.value,
+                spec,
+            )?;
+        } else {
+            push_range_column(
+                &mut fields,
+                &mut arrays,
+                rows,
+                format!("r_rk_{i}_lo"),
+                &rk.lower,
+                spec,
+            )?;
+            push_range_column(
+                &mut fields,
+                &mut arrays,
+                rows,
+                format!("r_rk_{i}_hi"),
+                &rk.upper,
+                spec,
+            )?;
+        }
+    }
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).map_err(engine_error)
 }
 
 #[derive(Default)]
@@ -601,6 +774,61 @@ impl<'a> View<'a> {
         }
     }
 }
+fn range_interval_valid(rk: &RangeKey, row: &Row) -> Result<bool> {
+    let lo = row.fields.get(&rk.lower).unwrap_or(&Value::Null);
+    let hi = row.fields.get(&rk.upper).unwrap_or(&Value::Null);
+    if matches!(lo, Value::Null) || matches!(hi, Value::Null) {
+        return Ok(true);
+    }
+    let ord = crate::eval::compare(lo, hi)?;
+    Ok(match rk.bounds {
+        RangeBounds::Inclusive => ord != Some(std::cmp::Ordering::Greater),
+        RangeBounds::HalfOpen | RangeBounds::UpperInclusive | RangeBounds::Exclusive => {
+            ord == Some(std::cmp::Ordering::Less)
+        }
+    })
+}
+
+fn range_matches(rk: &RangeKey, left: &Row, right: &Row) -> Result<bool> {
+    let val = left.fields.get(&rk.value).unwrap_or(&Value::Null);
+    if matches!(val, Value::Null) {
+        return Ok(false);
+    }
+    let lo = right.fields.get(&rk.lower).unwrap_or(&Value::Null);
+    let lower_ok = match lo {
+        Value::Null => true,
+        _ => match (rk.bounds, crate::eval::compare(val, lo)?) {
+            (
+                RangeBounds::HalfOpen | RangeBounds::Inclusive,
+                Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater),
+            ) => true,
+            (
+                RangeBounds::UpperInclusive | RangeBounds::Exclusive,
+                Some(std::cmp::Ordering::Greater),
+            ) => true,
+            _ => false,
+        },
+    };
+    if !lower_ok {
+        return Ok(false);
+    }
+    let hi = right.fields.get(&rk.upper).unwrap_or(&Value::Null);
+    let upper_ok = match hi {
+        Value::Null => true,
+        _ => match (rk.bounds, crate::eval::compare(val, hi)?) {
+            (
+                RangeBounds::Inclusive | RangeBounds::UpperInclusive,
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal),
+            ) => true,
+            (RangeBounds::HalfOpen | RangeBounds::Exclusive, Some(std::cmp::Ordering::Less)) => {
+                true
+            }
+            _ => false,
+        },
+    };
+    Ok(upper_ok)
+}
+
 fn qualified(rel: &Relationship, left: &Row, right: &Row) -> Result<bool> {
     if let Some(v) = &rel.validity {
         let date = |r: &Row, k: &str| match r.fields.get(k) {
@@ -624,10 +852,16 @@ fn qualified(rel: &Relationship, left: &Row, right: &Row) -> Result<bool> {
                 "rate interval must have start < end",
             ));
         }
-        Ok(d >= start && end.as_ref().is_none_or(|e| &d < e))
-    } else {
-        Ok(true)
+        if !(d >= start && end.as_ref().is_none_or(|e| &d < e)) {
+            return Ok(false);
+        }
     }
+    for rk in &rel.range_keys {
+        if !range_matches(rk, left, right)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 /// Checks every actual run performs, in execution order. A failed run reports the
 /// checks it completed, the one that failed and the rest as not-run.
@@ -753,45 +987,79 @@ fn key_values(row: &Row, keys: &[String]) -> serde_json::Value {
     )
 }
 
-/// Every validity interval of a lookup target must satisfy `valid_from < valid_to`
-/// or have an explicitly null (open) `valid_to`, whether or not any line selects it.
+/// Every validity interval and range interval of a lookup target must be
+/// non-empty and non-inverted (or have a null open bound), whether or not any
+/// line selects it.
 fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<()> {
-    let Some(v) = &rel.validity else {
-        return Ok(());
-    };
-    let bad: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| match row.fields.get(&v.valid_from) {
-            Some(Value::Date { value: start }) => !matches!(
-                row.fields.get(&v.valid_to),
-                Some(Value::Null) | None
-            ) && !matches!(row.fields.get(&v.valid_to), Some(Value::Date { value: end }) if end > start),
-            _ => true,
-        })
-        .map(|(i, _)| i)
-        .collect();
-    if bad.is_empty() {
-        return Ok(());
+    if let Some(v) = &rel.validity {
+        let bad: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| match row.fields.get(&v.valid_from) {
+                Some(Value::Date { value: start }) => !matches!(
+                    row.fields.get(&v.valid_to),
+                    Some(Value::Null) | None
+                ) && !matches!(row.fields.get(&v.valid_to), Some(Value::Date { value: end }) if end > start),
+                _ => true,
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if !bad.is_empty() {
+            let values = bad
+                .iter()
+                .take(Error::SAMPLE_CAP)
+                .map(|&i| key_values(&rows[i], &[v.valid_from.clone(), v.valid_to.clone()]))
+                .collect();
+            return Err(Error::new(
+                "INVALID_INTERVAL",
+                "data",
+                format!(
+                    "{} {} records have an empty or inverted validity interval; valid_from must be before valid_to, or valid_to null for an open upper bound",
+                    bad.len(),
+                    rel.to
+                ),
+            )
+            .with_subject(format!("source:{}", rel.to))
+            .with_check("data.rate_validity")
+            .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
+            .with_values(policy.diagnostic_values, values));
+        }
     }
-    let values = bad
-        .iter()
-        .take(Error::SAMPLE_CAP)
-        .map(|&i| key_values(&rows[i], &[v.valid_from.clone(), v.valid_to.clone()]))
-        .collect();
-    Err(Error::new(
-        "INVALID_INTERVAL",
-        "data",
-        format!(
-            "{} {} records have an empty or inverted validity interval; valid_from must be before valid_to, or valid_to null for an open upper bound",
-            bad.len(),
-            rel.to
-        ),
-    )
-    .with_subject(format!("source:{}", rel.to))
-    .with_check("data.rate_validity")
-    .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
-    .with_values(policy.diagnostic_values, values))
+    for rk in &rel.range_keys {
+        let mut bad = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            if !range_interval_valid(rk, row)? {
+                bad.push(i);
+            }
+        }
+        if !bad.is_empty() {
+            let values = bad
+                .iter()
+                .take(Error::SAMPLE_CAP)
+                .map(|&i| key_values(&rows[i], &[rk.lower.clone(), rk.upper.clone()]))
+                .collect();
+            let rule = match rk.bounds {
+                RangeBounds::Inclusive => format!("{} <= {}", rk.lower, rk.upper),
+                RangeBounds::HalfOpen | RangeBounds::UpperInclusive | RangeBounds::Exclusive => {
+                    format!("{} < {}", rk.lower, rk.upper)
+                }
+            };
+            return Err(Error::new(
+                "INVALID_INTERVAL",
+                "data",
+                format!(
+                    "{} {} records have an empty or inverted range interval; {rule}, or null for an open bound",
+                    bad.len(),
+                    rel.to
+                ),
+            )
+            .with_subject(format!("source:{}", rel.to))
+            .with_check("data.rate_validity")
+            .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
+            .with_values(policy.diagnostic_values, values));
+        }
+    }
+    Ok(())
 }
 
 /// Parent lines of each detail record: every one-to-many relationship into the
@@ -938,14 +1206,26 @@ fn execute(
     let phase = Instant::now();
     let validating = Instant::now();
     let mut validated = 0;
-    for rel in recipe.relationships.iter().filter(|r| r.validity.is_some()) {
+    let has_range_keys = recipe
+        .relationships
+        .iter()
+        .any(|r| !r.range_keys.is_empty());
+    for rel in recipe
+        .relationships
+        .iter()
+        .filter(|r| r.validity.is_some() || !r.range_keys.is_empty())
+    {
         let targets = populations.every(&sources, &rel.to);
         check_intervals(rel, &targets, policy)?;
         validated += targets.len();
     }
     progress.pass(
         "data.rate_validity",
-        format!("full: every validity interval of every date-qualified lookup target; {validated} interval records"),
+        if has_range_keys {
+            format!("full: every validity and range interval of every qualified lookup target; {validated} interval records")
+        } else {
+            format!("full: every validity interval of every date-qualified lookup target; {validated} interval records")
+        },
     );
     progress.time("data_validation", validating);
     let planning = Instant::now();
@@ -985,6 +1265,7 @@ fn execute(
             let ready = rel
                 .from_keys
                 .iter()
+                .chain(rel.range_keys.iter().map(|rk| &rk.value))
                 .flat_map(|k| crate::validation::key_path(recipe, &rel.from, k).0)
                 .all(|id| ordered.iter().any(|r: &&Relationship| r.id == id));
             if ready {
@@ -1028,7 +1309,15 @@ fn execute(
         };
         let mut effective_left = populations.every(&sources, &rel.from);
         let mut blocked: Vec<Option<Outcome>> = vec![None; effective_left.len()];
-        for key_name in &rel.from_keys {
+        let mut resolved_bridge_keys = std::collections::BTreeSet::new();
+        for key_name in rel
+            .from_keys
+            .iter()
+            .chain(rel.range_keys.iter().map(|rk| &rk.value))
+        {
+            if !resolved_bridge_keys.insert(key_name.as_str()) {
+                continue;
+            }
             let (path, field) = crate::validation::key_path(recipe, &rel.from, key_name);
             if !path.is_empty() {
                 let hops: Vec<_> = path
@@ -1101,13 +1390,27 @@ fn execute(
                 }
             }
         }
-        // Candidate pairs come from an engine equi-join; ISO dates compare correctly as text.
+        // Candidate pairs come from an engine equi-join; ISO dates compare correctly as text,
+        // and numeric range keys compare as Arrow Int64 or rescaled Decimal128.
+        let range_specs = range_arrow_specs(recipe, rel)?;
+        let range_cols: Vec<(usize, &RangeKey, RangeArrowSpec)> = rel
+            .range_keys
+            .iter()
+            .zip(range_specs.iter().copied())
+            .enumerate()
+            .map(|(i, (rk, spec))| (i, rk, spec))
+            .collect();
+        let needs_bigint_fallback = range_specs
+            .iter()
+            .any(|s| *s == RangeArrowSpec::ExactBigInt);
         let left_frame = ctx
             .read_batch(batch(
                 "l_",
                 left,
                 &rel.from_keys,
                 [rel.validity.as_ref().map(|v| v.date.as_str()), None, None],
+                &range_cols,
+                true,
             )?)
             .map_err(engine_error)?;
         let right_frame = ctx
@@ -1120,19 +1423,49 @@ fn execute(
                     rel.validity.as_ref().map(|v| v.valid_from.as_str()),
                     rel.validity.as_ref().map(|v| v.valid_to.as_str()),
                 ],
+                &range_cols,
+                false,
             )?)
             .map_err(engine_error)?;
-        let temporal = rel.validity.as_ref().map(|_| {
+        let mut join_filter = rel.validity.as_ref().map(|_| {
             col("l_date")
                 .gt_eq(col("r_start"))
                 .and(col("r_end").is_null().or(col("l_date").lt(col("r_end"))))
         });
+        for &(i, rk, spec) in &range_cols {
+            if spec == RangeArrowSpec::ExactBigInt {
+                continue;
+            }
+            let l_col = format!("l_rk_{i}");
+            let lo_col = format!("r_rk_{i}_lo");
+            let hi_col = format!("r_rk_{i}_hi");
+            let lo_cmp = match rk.bounds {
+                RangeBounds::HalfOpen | RangeBounds::Inclusive => col(&l_col).gt_eq(col(&lo_col)),
+                RangeBounds::UpperInclusive | RangeBounds::Exclusive => {
+                    col(&l_col).gt(col(&lo_col))
+                }
+            };
+            let hi_cmp = match rk.bounds {
+                RangeBounds::Inclusive | RangeBounds::UpperInclusive => {
+                    col(&l_col).lt_eq(col(&hi_col))
+                }
+                RangeBounds::HalfOpen | RangeBounds::Exclusive => col(&l_col).lt(col(&hi_col)),
+            };
+            let pred = col(&l_col)
+                .is_not_null()
+                .and(col(&lo_col).is_null().or(lo_cmp))
+                .and(col(&hi_col).is_null().or(hi_cmp));
+            join_filter = Some(match join_filter {
+                Some(prev) => prev.and(pred),
+                None => pred,
+            });
+        }
         cancel.entered(RunPhase::Join);
         let mut found = vec![vec![]; left.len()];
         rt.block_on(async {
             let work = async {
                 let frame = left_frame.join(right_frame, JoinType::Inner,
-                    &["l_key"], &["r_key"], temporal)?.select_columns(&["l_idx", "r_idx"])?;
+                    &["l_key"], &["r_key"], join_filter)?.select_columns(&["l_idx", "r_idx"])?;
                 let mut stream = frame.execute_stream().await?;
                 while let Some(batch) = stream.next().await {
                     let batch = batch?;
@@ -1142,10 +1475,24 @@ fn execute(
                     let li = batch.column(0).as_any().downcast_ref::<UInt64Array>().unwrap();
                     let ri = batch.column(1).as_any().downcast_ref::<UInt64Array>().unwrap();
                     for n in 0..batch.num_rows() {
-                        found[li.value(n) as usize].push(ri.value(n) as usize);
+                        let l_idx = li.value(n) as usize;
+                        let r_idx = ri.value(n) as usize;
+                        if needs_bigint_fallback {
+                            match qualified(rel, &left[l_idx], &right[r_idx]) {
+                                Ok(true) => found[l_idx].push(r_idx),
+                                Ok(false) => {}
+                                Err(e) => {
+                                    return Err(datafusion::error::DataFusionError::Execution(
+                                        e.message,
+                                    ));
+                                }
+                            }
+                        } else {
+                            found[l_idx].push(r_idx);
+                        }
                     }
                     // Drop this batch before pulling the next. The engine
-                    // join already applies key and temporal qualification.
+                    // join already applies key, temporal and range qualification.
                 }
                 Ok::<_, datafusion::error::DataFusionError>(())
             };
@@ -1180,9 +1527,11 @@ fn execute(
             .filter(|&l| shared[l] || (to_one && found[l].len() > 1))
             .collect();
         let sample_values = |rows: &[usize]| -> Vec<serde_json::Value> {
+            let mut keys = rel.from_keys.clone();
+            keys.extend(rel.range_keys.iter().map(|rk| rk.value.clone()));
             rows.iter()
                 .take(Error::SAMPLE_CAP)
-                .map(|&l| key_values(&left[l], &rel.from_keys))
+                .map(|&l| key_values(&left[l], &keys))
                 .collect()
         };
         if rel.strict && !violating.is_empty() {
@@ -1228,14 +1577,61 @@ fn execute(
                 .find(|k| matches!(left[l].fields.get(*k), None | Some(Value::Null)))
             {
                 Outcome::new(rel, "unmatched", Some(format!("null key component {k}")))
-            } else if let (Some(v), true) = (&rel.validity, key_candidates[l] > 0) {
+            } else if let Some(rk) = rel
+                .range_keys
+                .iter()
+                .find(|rk| matches!(left[l].fields.get(&rk.value), None | Some(Value::Null)))
+            {
                 Outcome::new(
                     rel,
                     "unmatched",
-                    Some(format!(
+                    Some(format!("null range key {}", rk.value)),
+                )
+            } else if key_candidates[l] > 0
+                && (rel.validity.is_some() || !rel.range_keys.is_empty())
+            {
+                let range_names = rel
+                    .range_keys
+                    .iter()
+                    .map(|rk| rk.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let detail = match (
+                    &rel.validity,
+                    rel.range_keys.is_empty(),
+                    rel.from_keys.is_empty(),
+                ) {
+                    (Some(v), true, _) => format!(
                         "{} key candidates, none valid on {}",
                         key_candidates[l], v.date
-                    )),
+                    ),
+                    (None, false, true) => format!("no candidate matched range {range_names}"),
+                    (None, false, false) => format!(
+                        "{} key candidates, none matched range {range_names}",
+                        key_candidates[l]
+                    ),
+                    (Some(v), false, true) => format!(
+                        "no candidate matched range {range_names} and valid on {}",
+                        v.date
+                    ),
+                    (Some(v), false, false) => format!(
+                        "{} key candidates, none matched range {range_names} and valid on {}",
+                        key_candidates[l], v.date
+                    ),
+                    (None, true, _) => "no candidate with an equal key".into(),
+                };
+                Outcome::new(rel, "unmatched", Some(detail))
+            } else if rel.from_keys.is_empty() && !rel.range_keys.is_empty() {
+                let range_names = rel
+                    .range_keys
+                    .iter()
+                    .map(|rk| rk.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Outcome::new(
+                    rel,
+                    "unmatched",
+                    Some(format!("no candidate matched range {range_names}")),
                 )
             } else {
                 Outcome::new(
@@ -1666,7 +2062,11 @@ fn execute(
                 if !recorded.insert((&rel.id, position)) {
                     continue;
                 }
-                for key in &rel.from_keys {
+                for key in rel
+                    .from_keys
+                    .iter()
+                    .chain(rel.range_keys.iter().map(|rk| &rk.value))
+                {
                     let mut source_row = position;
                     for id in crate::validation::key_path(recipe, &rel.from, key).0 {
                         let hop = recipe

@@ -187,10 +187,22 @@ def validity(date, valid_from, valid_to):
     return {"date": date, "valid_from": valid_from, "valid_to": valid_to}
 
 
+def range_key(value, lower, upper, bounds="half_open"):
+    """A numeric range key on a relationship.
+
+    ``bounds`` is ``"half_open"`` (``lower <= value < upper``, default),
+    ``"inclusive"`` (``lower <= value <= upper``),
+    ``"upper_inclusive"`` (``lower < value <= upper``), or
+    ``"exclusive"`` (``lower < value < upper``).
+    Null bounds on a target record are open-ended."""
+    return {"value": value, "lower": lower, "upper": upper, "bounds": bounds}
+
+
 def relationship(id, from_, to, from_keys, to_keys, cardinality, validity=None, strict=False,
-                 period=None):
+                 period=None, range_keys=()):
     """A keyed relationship. ``period`` (see ``period_match``) adds a derived period key
-    to a relationship from a population."""
+    to a relationship from a population. ``range_keys`` (see ``range_key``) adds numeric
+    range qualification such as weight breaks or price bands."""
     declared = {"id": id, "from": from_, "to": to, "from_keys": list(from_keys),
                 "to_keys": list(to_keys), "cardinality": cardinality}
     if validity is not None:
@@ -199,6 +211,8 @@ def relationship(id, from_, to, from_keys, to_keys, cardinality, validity=None, 
         declared["strict"] = True
     if period is not None:
         declared["period"] = period
+    if range_keys:
+        declared["range_keys"] = list(range_keys)
     return declared
 
 

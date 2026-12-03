@@ -178,6 +178,7 @@ fn nonlocal_fields_require_connected_to_one_paths() {
         validity: None,
         strict: false,
         period: None,
+        range_keys: vec![],
     });
     r.outputs[0].columns[0].expr = Expr::Field {
         source: "other".into(),

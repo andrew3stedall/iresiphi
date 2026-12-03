@@ -133,3 +133,95 @@ class FreightBridge(unittest.TestCase):
             for row in kg_rows:
                 self.assertEqual(row["currency"], "\\N")
                 self.assertEqual(row["population_total"], "15.000")
+
+    def test_range_keys_match_weight_breaks_and_quarantine_overlapping_bands(self):
+        from decimal import Decimal
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "invoice.csv").write_text(
+                "id,lane,chargeable_kg,fuel_price,billed,currency\n"
+                "L_band1,SYD-MEL,45.000,1.85,126.00,AUD\n"
+                "L_top,SYD-MEL,150.000,2.20,315.00,AUD\n"
+                "L_overlap,OVL,50.000,1.85,100.00,AUD\n"
+                "L_gap,SYD-MEL,-1.000,1.85,10.00,AUD\n",
+                encoding="utf-8",
+            )
+            (root / "rates.csv").write_text(
+                "id,lane,min_kg,max_kg,rate,currency\n"
+                "R1,SYD-MEL,0,45,3.5000,AUD\n"
+                "R2,SYD-MEL,45,100,2.8000,AUD\n"
+                "R3,SYD-MEL,100,\\N,2.1000,AUD\n"
+                "R4,OVL,0,60,2.5000,AUD\n"
+                "R5,OVL,40,100,2.2000,AUD\n",
+                encoding="utf-8",
+            )
+            (root / "fuel.csv").write_text(
+                "id,min_price,max_price,surcharge\n"
+                "F1,1.50,2.00,0.10\n"
+                "F2,2.00,\\N,0.15\n",
+                encoding="utf-8",
+            )
+            sources = [
+                b.source("invoice", {
+                    "id": b.field("id", b.string_type()),
+                    "lane": b.field("lane", b.string_type()),
+                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type(12, 3), role="quantity"),
+                    "fuel_price": b.field("fuel_price", b.decimal_type(10, 2), role="amount"),
+                    "billed": b.field("billed", b.decimal_type(18, 2), role="amount"),
+                    "currency": b.field("currency", b.string_type()),
+                }, ["id"]),
+                b.source("rates", {
+                    "id": b.field("id", b.string_type()),
+                    "lane": b.field("lane", b.string_type()),
+                    "min_kg": b.field("min_kg", b.decimal_type(10, 0), role="quantity"),
+                    "max_kg": b.field("max_kg", b.decimal_type(10, 0), nullable=True, role="quantity"),
+                    "rate": b.field("rate", b.decimal_type(14, 4), role="amount"),
+                    "currency": b.field("currency", b.string_type()),
+                }, ["id"]),
+                b.source("fuel", {
+                    "id": b.field("id", b.string_type()),
+                    "min_price": b.field("min_price", b.decimal_type(10, 2), role="amount"),
+                    "max_price": b.field("max_price", b.decimal_type(10, 2), nullable=True, role="amount"),
+                    "surcharge": b.field("surcharge", b.decimal_type(6, 2), role="quantity"),
+                }, ["id"]),
+            ]
+            joins = [
+                b.relationship(
+                    "weight_rate", "invoice", "rates", ["lane"], ["lane"], "many_to_one",
+                    range_keys=[b.range_key("chargeable_kg", "min_kg", "max_kg")],
+                ),
+                b.relationship(
+                    "fuel_band", "invoice", "fuel", [], [], "many_to_one",
+                    range_keys=[b.range_key("fuel_price", "min_price", "max_price")],
+                ),
+            ]
+            expected = b.quantize(
+                b.multiply(b.ref("invoice", "chargeable_kg"), b.ref("rates", "rate", ["weight_rate"])),
+                18,
+                2,
+            )
+            review = b.output("review", "invoice", [
+                b.column("id", b.ref("invoice", "id")),
+                b.column("expected", expected),
+                b.column("surcharge", b.ref("fuel", "surcharge", ["fuel_band"])),
+            ])
+            bindings = {
+                "invoice": b.binding(root / "invoice.csv", "csv"),
+                "rates": b.binding(root / "rates.csv", "csv"),
+                "fuel": b.binding(root / "fuel.csv", "csv"),
+            }
+            policy = b.policy([root], [root])
+            with iresiphi.Recipe(b.recipe("freight ranges", sources, [review], joins)) as recipe:
+                with iresiphi.run(recipe, bindings, policy) as result:
+                    self.assertEqual(result.status, "succeeded_with_unresolved")
+                    rows = {r["id"]: r for r in result.batch("review")}
+                    self.assertEqual(rows["L_band1"]["_status"], "matched")
+                    self.assertEqual(rows["L_band1"]["expected"], Decimal("126.00"))
+                    self.assertEqual(rows["L_band1"]["surcharge"], Decimal("0.10"))
+                    self.assertEqual(rows["L_top"]["_status"], "matched")
+                    self.assertEqual(rows["L_top"]["expected"], Decimal("315.00"))
+                    self.assertEqual(rows["L_top"]["surcharge"], Decimal("0.15"))
+                    self.assertEqual(rows["L_overlap"]["_status"], "ambiguous")
+                    self.assertIsNone(rows["L_overlap"]["expected"])
+                    self.assertEqual(rows["L_gap"]["_status"], "unmatched")
+                    self.assertIsNone(rows["L_gap"]["expected"])
