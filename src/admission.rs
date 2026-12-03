@@ -176,12 +176,10 @@ const RECONCILIATION_TOTALS: [&str; 3] =
     ["population_total", "comparable_total", "unresolved_total"];
 
 /// Typed columns of the bundle's reconciliation table. Totals are exact decimal or
-/// integer text, because one table holds columns of different scales. `currency`
-/// is null for non-monetary quantity columns.
+/// integer text, because one table holds columns of different scales.
 fn reconciliation_schema() -> serde_json::Value {
     let mut columns = vec![
         json!({"name":"scope","type":{"kind":"string"}}),
-        json!({"name":"currency","type":{"kind":"string"},"nullable":true}),
         json!({"name":"column","type":{"kind":"string"}}),
     ];
     columns.extend(
@@ -197,10 +195,9 @@ fn reconciliation_schema() -> serde_json::Value {
     json!({"columns": columns})
 }
 
-/// One row per scope (an output, or `combined`), currency (null for quantities)
-/// and additive numeric column: the manifest's full-population, comparable and
-/// unresolved totals as a table. A null total means some line's value was null,
-/// so no complete total exists.
+/// One row per scope (an output, or `combined`) and numeric output column:
+/// the manifest's full-population, comparable and unresolved totals as a table.
+/// A null total means some line's value was null, so no complete total exists.
 fn reconciliation(manifest: &serde_json::Value) -> crate::engine::Table {
     let mut rows = vec![];
     let text = |value: &serde_json::Value| match value {
@@ -212,7 +209,7 @@ fn reconciliation(manifest: &serde_json::Value) -> crate::engine::Table {
     let int = |value: &serde_json::Value| Value::Int64 {
         value: value.as_u64().unwrap_or(0).to_string(),
     };
-    let mut push_totals = |scope: &str, currency: Value, totals: &serde_json::Value| {
+    let mut push_totals = |scope: &str, totals: &serde_json::Value| {
         let Some(columns) = totals["columns"].as_object() else {
             return;
         };
@@ -225,7 +222,6 @@ fn reconciliation(manifest: &serde_json::Value) -> crate::engine::Table {
                         value: scope.into(),
                     },
                 ),
-                ("currency".to_string(), currency.clone()),
                 (
                     "column".to_string(),
                     Value::String {
@@ -243,33 +239,12 @@ fn reconciliation(manifest: &serde_json::Value) -> crate::engine::Table {
             rows.push(row);
         }
     };
-    let mut scopes: Vec<(&str, &serde_json::Value)> = vec![];
     if let Some(outputs) = manifest["totals"]["by_output"].as_object() {
-        scopes.extend(outputs.iter().map(|(id, totals)| (id.as_str(), totals)));
-    }
-    scopes.push(("combined", &manifest["totals"]["combined"]));
-    for (scope, currencies) in scopes {
-        let Some(currencies) = currencies.as_object() else {
-            continue;
-        };
-        for (currency, totals) in currencies {
-            push_totals(
-                scope,
-                Value::String {
-                    value: currency.clone(),
-                },
-                totals,
-            );
+        for (scope, totals) in outputs {
+            push_totals(scope, totals);
         }
     }
-    if let Some(quantities) = manifest["totals"].get("quantities") {
-        if let Some(outputs) = quantities["by_output"].as_object() {
-            for (scope, totals) in outputs {
-                push_totals(scope, Value::Null, totals);
-            }
-        }
-        push_totals("combined", Value::Null, &quantities["combined"]);
-    }
+    push_totals("combined", &manifest["totals"]["combined"]);
     rows
 }
 

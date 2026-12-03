@@ -325,7 +325,7 @@ fn currency_safe_grouping_retains_owned_totals_and_filters_after_sum() {
     assert_eq!(text(&report.tables["a_review"][0]["total"]), "130.00");
 }
 #[test]
-fn summing_broadcast_rates_or_discarding_currency_is_rejected() {
+fn summing_broadcast_rates_is_rejected_while_grouping_without_currency_is_allowed() {
     let root = tempfile::tempdir().unwrap();
     let (mut recipe, _, _) = fixture(root.path());
     recipe.outputs[0].aggregates = vec![GroupAggregate {
@@ -345,7 +345,7 @@ fn summing_broadcast_rates_or_discarding_currency_is_rejected() {
         field: "billed".into(),
         path: vec![],
     };
-    assert!(!iresiphi::validate(&recipe).valid);
+    assert!(iresiphi::validate(&recipe).valid);
 }
 #[test]
 fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() {

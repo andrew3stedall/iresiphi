@@ -87,7 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             text(&row["allocated_target"]),
         );
     }
-    let totals = &run.manifest["totals"]["by_output"]["customer_targets"]["AUD"];
+    let totals = &run.manifest["totals"]["by_output"]["customer_targets"];
     println!("total sales: {}", totals["columns"]["sales"]["population"]);
     println!(
         "allocated_target: assigned {} of source total {}, residual {}",

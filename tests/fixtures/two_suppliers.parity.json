@@ -649,109 +649,103 @@
     "totals": {
       "by_output": {
         "a_review": {
-          "AUD": {
-            "columns": {
-              "billed": {
-                "comparable": "110.00",
-                "null_rows": 0,
-                "population": "130.00",
-                "unresolved": "20.00"
-              },
-              "enriched": {
-                "comparable": "7.00",
-                "null_rows": 0,
-                "population": "16.00",
-                "unresolved": "9.00"
-              },
-              "expected": {
-                "comparable": "100.00",
-                "null_rows": 1,
-                "population": null,
-                "unresolved": null
-              },
-              "variance": {
-                "comparable": "10.00",
-                "null_rows": 1,
-                "population": null,
-                "unresolved": null
-              }
-            },
-            "rows": {
-              "population": 2,
-              "resolved": 1,
-              "unresolved": 1
-            }
-          }
-        },
-        "b_review": {
-          "AUD": {
-            "columns": {
-              "billed": {
-                "comparable": "50.00",
-                "null_rows": 0,
-                "population": "50.00",
-                "unresolved": "0.00"
-              },
-              "enriched": {
-                "comparable": "8.00",
-                "null_rows": 0,
-                "population": "8.00",
-                "unresolved": "0.00"
-              },
-              "expected": {
-                "comparable": "45.00",
-                "null_rows": 0,
-                "population": "45.00",
-                "unresolved": "0.00"
-              },
-              "variance": {
-                "comparable": "5.00",
-                "null_rows": 0,
-                "population": "5.00",
-                "unresolved": "0.00"
-              }
-            },
-            "rows": {
-              "population": 1,
-              "resolved": 1,
-              "unresolved": 0
-            }
-          }
-        }
-      },
-      "combined": {
-        "AUD": {
           "columns": {
             "billed": {
-              "comparable": "160.00",
+              "comparable": "110.00",
               "null_rows": 0,
-              "population": "180.00",
+              "population": "130.00",
               "unresolved": "20.00"
             },
             "enriched": {
-              "comparable": "15.00",
+              "comparable": "7.00",
               "null_rows": 0,
-              "population": "24.00",
+              "population": "16.00",
               "unresolved": "9.00"
             },
             "expected": {
-              "comparable": "145.00",
+              "comparable": "100.00",
               "null_rows": 1,
               "population": null,
               "unresolved": null
             },
             "variance": {
-              "comparable": "15.00",
+              "comparable": "10.00",
               "null_rows": 1,
               "population": null,
               "unresolved": null
             }
           },
           "rows": {
-            "population": 3,
-            "resolved": 2,
+            "population": 2,
+            "resolved": 1,
             "unresolved": 1
           }
+        },
+        "b_review": {
+          "columns": {
+            "billed": {
+              "comparable": "50.00",
+              "null_rows": 0,
+              "population": "50.00",
+              "unresolved": "0.00"
+            },
+            "enriched": {
+              "comparable": "8.00",
+              "null_rows": 0,
+              "population": "8.00",
+              "unresolved": "0.00"
+            },
+            "expected": {
+              "comparable": "45.00",
+              "null_rows": 0,
+              "population": "45.00",
+              "unresolved": "0.00"
+            },
+            "variance": {
+              "comparable": "5.00",
+              "null_rows": 0,
+              "population": "5.00",
+              "unresolved": "0.00"
+            }
+          },
+          "rows": {
+            "population": 1,
+            "resolved": 1,
+            "unresolved": 0
+          }
+        }
+      },
+      "combined": {
+        "columns": {
+          "billed": {
+            "comparable": "160.00",
+            "null_rows": 0,
+            "population": "180.00",
+            "unresolved": "20.00"
+          },
+          "enriched": {
+            "comparable": "15.00",
+            "null_rows": 0,
+            "population": "24.00",
+            "unresolved": "9.00"
+          },
+          "expected": {
+            "comparable": "145.00",
+            "null_rows": 1,
+            "population": null,
+            "unresolved": null
+          },
+          "variance": {
+            "comparable": "15.00",
+            "null_rows": 1,
+            "population": null,
+            "unresolved": null
+          }
+        },
+        "rows": {
+          "population": 3,
+          "resolved": 2,
+          "unresolved": 1
         }
       }
     }

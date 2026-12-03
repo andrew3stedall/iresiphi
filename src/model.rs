@@ -83,16 +83,6 @@ pub struct Projection {
     pub array: Option<String>,
     pub fields: BTreeMap<String, Field>,
 }
-/// Semantic role of a source field: distinguishes monetary amounts from physical
-/// quantities and numeric identifiers so reconciliation totals and currency rules
-/// apply to the right columns.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum FieldRole {
-    Amount,
-    Quantity,
-    Identifier,
-}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
@@ -102,11 +92,6 @@ pub struct Field {
     pub nullable: bool,
     #[serde(default)]
     pub header: bool,
-    /// Optional semantic role (`amount`, `quantity` or `identifier`). Omitted
-    /// when undeclared so recipes that do not set it keep their canonical JSON
-    /// and hash.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<FieldRole>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -585,7 +570,6 @@ pub fn default_check(code: &str, phase: &str) -> String {
         "LOOKUP_UNMATCHED" => "lookup.coverage".into(),
         "DETAIL_MULTIPLE_PARENTS" if phase == "aggregate" => "aggregate.detail_parent".into(),
         "ORPHAN_DETAIL" | "DETAIL_MULTIPLE_PARENTS" => "detail.parent".into(),
-        "MIXED_CURRENCY" => "aggregate.currency".into(),
         "ALLOCATION_NULL_WEIGHT" | "ALLOCATION_NEGATIVE_WEIGHT" => "allocation.weights".into(),
         "ALLOCATION_ZERO_WEIGHT" | "ALLOCATION_NO_RECIPIENTS" => "allocation.partitions".into(),
         "ALLOCATION_MISSING_QUANTITY" => "allocation.coverage".into(),
@@ -648,9 +632,6 @@ pub fn default_remediation(code: &str) -> &'static str {
             "Inspect the parent keys and assign each contributing detail record to a single parent."
         }
         "ORPHAN_DETAIL" => "Correct the detail parent keys or supply the missing parent lines.",
-        "MIXED_CURRENCY" => {
-            "Group by currency or filter the aggregate input to one currency; amounts in different currencies are never summed or compared."
-        }
         "CONTEXT_NOT_CONSTANT" => {
             "Group by the dimension that owns the broadcast value, or aggregate it from its original source; a context reduction requires equal values."
         }

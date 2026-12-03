@@ -33,7 +33,6 @@
      "columns": [
        {"name": "CustNo", "expr": {"op": "field", "source": "customer_month", "field": "CustNo"}},
        {"name": "month", "expr": {"op": "field", "source": "customer_month", "field": "month"}},
-       {"name": "currency", "expr": {"op": "literal", "value": {"kind": "string", "value": "AUD"}}},
        {"name": "sales", "expr": {"op": "aggregate", "relationship": "sales", "function": "sum", "field": "gross"}},
        {"name": "transactions", "expr": {"op": "aggregate", "relationship": "sales", "function": "count_records"}},
        {"name": "target_context", "expr": {"op": "field", "source": "targets", "field": "Goal", "path": ["region_target"]}}

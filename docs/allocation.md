@@ -96,7 +96,7 @@ The run counts finer records that join no member and reports them with the warni
 
 An output anchored at a population has one row per member. It cannot declare `eligibility` (put the recipient subset in the population's `filter`), `detail`, `group_by` or `aggregates`. Each of these fails validation with `INVALID_POPULATION`.
 
-The run keeps a population output's totals per value of its `currency` column, or under `undeclared` if it has none. If the recipient source declares a `currency` field, the output must keep it as its `currency` column. The totals cover only additive columns. Those are numeric columns the member owns (its own fields and aggregates over its records) and allocated columns. A column read along a to-one path, such as the regional goal, is broadcast context. The totals list it under `excluded` with `"transition": "broadcast"` and never sum it. Population outputs appear under `totals.by_output` only, not in the `combined` totals of the review outputs.
+The run keeps a population output's totals under `totals.by_output.<output>` with no currency dimension. The totals cover only additive columns. Those are numeric columns the member owns (its own fields and aggregates over its records) and allocated columns. A column read along a to-one path, such as the regional goal, is broadcast context. The totals list it under `excluded` with `"transition": "broadcast"` and never sum it. Population outputs appear under `totals.by_output` only, not in the `combined` totals of the review outputs.
 
 ## Allocation
 
@@ -155,9 +155,6 @@ No edge case has an implicit default. Each one produces the named diagnostic unl
 | A partition has no recipients, including when the recipient filter removed them all | `ALLOCATION_NO_RECIPIENTS` fails the run | `"unallocated": "report"`, as above |
 | A recipient's partition has no quantity: the `via` lookup found no record, or the quantity is null | The allocation is null and the row's `_status` is `unmatched`, never zero. The warning `ALLOCATION_MISSING_QUANTITY` counts these recipients and the run ends `succeeded_with_unresolved` | None needed |
 | Two coarse records share partition keys, or a partition key is null | `DUPLICATE_IDENTITY` or `NULL_IDENTITY` fails the run (check `data.identity`), even when the source's declared identity is a different key | None |
-| A recipient carries a currency that differs from its partition's quantity | `MIXED_CURRENCY` fails the run | None |
-
-If the quantity source declares a `currency` field, the recipient source must declare one too, or validation fails with `GRAIN_VIOLATION`.
 
 ### Filter timing
 
@@ -171,7 +168,7 @@ Explain names each stage. The allocation node `output:<output>/allocation:<name>
 
 In the output schema an allocated column has `role` `allocation`, `ownership` `allocated`, `additive` true, its `partition`, and one origin: the quantity field, its source grain as `origin_grain`, and `transition` `allocated`. A broadcast column keeps `ownership` `broadcast`, `additive` false and the origin transition `broadcast`.
 
-The totals for an allocated column hold the usual `population`, `comparable` and `unresolved` sums over the output's rows. Beside them, `allocation` reports `source_total`, `assigned_total` and `residual_total` over every partition, and whether they conserve. The output filter changes the row sums but not these three figures. When the quantity carries a currency, these figures are per currency.
+The totals for an allocated column hold the usual `population`, `comparable` and `unresolved` sums over the output's rows. Beside them, `allocation` reports `source_total`, `assigned_total` and `residual_total` over every partition, and whether they conserve. The output filter changes the row sums but not these three figures.
 
 The run report has a fourth evidence list, `allocation_evidence`, with one record per partition: the partition keys, the quantity, recipient count, weight sum, assigned sum, residual, policy, status (`allocated`, `unallocated` or `no_quantity`) and the quantity record's reference. Python reads it as evidence kind `"allocation"`, and a bundle stores it as the `_allocation_evidence` table when the recipe allocates. Each primary evidence record of a population output carries `member` (its identity values) and `allocations.<name>`. That entry holds the recipient's weight, the exact share before quantization (`exact_share`), and the assigned amount. `exact_share` is decimal text when the share terminates within 38 digits. Otherwise it is null, with `exact_share_terminates` false and `exact_share_status` `non_terminating` or `exceeds_38_digits`.
 

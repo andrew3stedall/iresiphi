@@ -480,7 +480,6 @@ fn decimal_type_bounds_are_1_to_38_with_scale_at_most_precision() {
                 data_type: decimal_type(precision, scale),
                 nullable: true,
                 header: false,
-                role: None,
             },
         );
         assert_eq!(first_error(&validate(&r)).as_deref(), Some("INVALID_TYPE"));
@@ -886,8 +885,8 @@ fn filters_retain_only_true_rows() {
 fn billable_weight_and_surcharge_quantize_round_up_end_to_end() {
     let fields = serde_json::json!({
         "id":{"path":"/id","data_type":{"kind":"string"}},
-        "actual_lb":{"path":"/actual_lb","data_type":{"kind":"decimal","precision":10,"scale":3},"role":"quantity"},
-        "rate":{"path":"/rate","data_type":{"kind":"decimal","precision":10,"scale":4},"role":"amount"},
+        "actual_lb":{"path":"/actual_lb","data_type":{"kind":"decimal","precision":10,"scale":3}},
+        "rate":{"path":"/rate","data_type":{"kind":"decimal","precision":10,"scale":4}},
         "currency":{"path":"/currency","data_type":{"kind":"string"}}
     });
     let billable = serde_json::json!({
@@ -1354,9 +1353,9 @@ fn widened_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_round
                     "fields": {
                         "id": {"path": "/id", "data_type": {"kind": "string"}},
                         "lane": {"path": "/lane", "data_type": {"kind": "string"}},
-                        "weight": {"path": "/weight", "data_type": {"kind": "decimal", "precision": 12, "scale": 4}, "role": "quantity"},
-                        "floor": {"path": "/floor", "data_type": {"kind": "decimal", "precision": 14, "scale": 4}, "role": "amount"},
-                        "override": {"path": "/override", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}, "nullable": true, "role": "amount"},
+                        "weight": {"path": "/weight", "data_type": {"kind": "decimal", "precision": 12, "scale": 4}},
+                        "floor": {"path": "/floor", "data_type": {"kind": "decimal", "precision": 14, "scale": 4}},
+                        "override": {"path": "/override", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}, "nullable": true},
                         "currency": {"path": "/currency", "data_type": {"kind": "string"}}
                     }
                 }
@@ -1369,8 +1368,8 @@ fn widened_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_round
                     "array": "",
                     "fields": {
                         "lane": {"path": "/lane", "data_type": {"kind": "string"}},
-                        "rate": {"path": "/rate", "data_type": {"kind": "decimal", "precision": 20, "scale": 4}, "role": "amount"},
-                        "min_charge": {"path": "/min_charge", "data_type": {"kind": "decimal", "precision": 14, "scale": 4}, "role": "amount"},
+                        "rate": {"path": "/rate", "data_type": {"kind": "decimal", "precision": 20, "scale": 4}},
+                        "min_charge": {"path": "/min_charge", "data_type": {"kind": "decimal", "precision": 14, "scale": 4}},
                         "currency": {"path": "/currency", "data_type": {"kind": "string"}}
                     }
                 }
@@ -1458,9 +1457,9 @@ fn widened_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_round
     assert_eq!(row("L2")["effective"], dv("80.00000000", 32, 8));
 
     // Review totals sum coefficients at the widened scale (8).
-    let aud = &report.manifest["totals"]["by_output"]["review"]["AUD"]["columns"];
-    assert_eq!(aud["expected"]["population"], "125.00000000");
-    assert_eq!(aud["effective"]["population"], "130.00000000");
+    let cols = &report.manifest["totals"]["by_output"]["review"]["columns"];
+    assert_eq!(cols["expected"]["population"], "125.00000000");
+    assert_eq!(cols["effective"]["population"], "130.00000000");
 
     // Grouped sum succeeds with identical widened scale.
     let grouped = &report.tables["by_currency"];
@@ -1547,7 +1546,7 @@ fn coalesce_over_empty_detail_aggregate_preserves_widened_scale() {
                     "fields": {
                         "id": {"path": "/id", "data_type": {"kind": "string"}},
                         "line_id": {"path": "/line_id", "data_type": {"kind": "string"}},
-                        "amount": {"path": "/amount", "data_type": {"kind": "decimal", "precision": 14, "scale": 4}, "role": "amount"},
+                        "amount": {"path": "/amount", "data_type": {"kind": "decimal", "precision": 14, "scale": 4}},
                         "currency": {"path": "/currency", "data_type": {"kind": "string"}}
                     }
                 }
@@ -1628,8 +1627,8 @@ fn coalesce_over_empty_detail_aggregate_preserves_widened_scale() {
     assert_eq!(row("L1")["charge"], dv("10.0000", 14, 4));
     assert_eq!(row("L2")["charge"], dv("5.0000", 14, 4));
 
-    let aud = &report.manifest["totals"]["by_output"]["review"]["AUD"]["columns"];
-    assert_eq!(aud["charge"]["population"], "15.0000");
+    let cols = &report.manifest["totals"]["by_output"]["review"]["columns"];
+    assert_eq!(cols["charge"]["population"], "15.0000");
 
     assert_eq!(
         report.tables["totals"][0]["charge_sum"],

@@ -27,7 +27,7 @@ assert population['period_source'] == 'source:targets/field:Period', population
 activity = population['activity']['sales']
 assert activity['matched_records'] == int(expected['transactions']), activity
 assert activity['unmatched_records'] == 0, activity
-totals = manifest['totals']['by_output']['customer_targets']['AUD']
+totals = manifest['totals']['by_output']['customer_targets']
 rows = totals['rows']
 assert rows['population'] == rows['resolved'] == expected['members'], rows
 assert rows['unresolved'] == 0, rows

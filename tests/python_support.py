@@ -195,7 +195,6 @@ def customer_month_declaration(recipient_filter=None, output_filter=None, nullab
     columns = [
         b.column("CustNo", b.ref("customer_month", "CustNo")),
         b.column("month", b.ref("customer_month", "month")),
-        b.column("currency", b.lit("AUD")),
         b.column("sales", b.aggregate("sales", "sum", "gross")),
         b.column("transactions", b.aggregate("sales", "count_records")),
         b.column("target_context", b.ref("targets", "Goal", ["region_target"])),

@@ -24,11 +24,11 @@ fn invoice_unique_recipe(unique: Json) -> Json {
                 "id": "invoice",
                 "projection": {
                     "fields": {
-                        "line_id": {"path": "line_id", "data_type": {"kind": "string"}, "role": "identifier"},
-                        "shipment_id": {"path": "shipment_id", "data_type": {"kind": "string"}, "nullable": true, "role": "identifier"},
+                        "line_id": {"path": "line_id", "data_type": {"kind": "string"}},
+                        "shipment_id": {"path": "shipment_id", "data_type": {"kind": "string"}, "nullable": true},
                         "charge_type": {"path": "charge_type", "data_type": {"kind": "string"}, "nullable": true},
                         "rate_code": {"path": "rate_code", "data_type": {"kind": "string"}},
-                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}, "role": "amount"},
+                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
                 },
@@ -41,7 +41,7 @@ fn invoice_unique_recipe(unique: Json) -> Json {
                 "projection": {
                     "fields": {
                         "code": {"path": "code", "data_type": {"kind": "string"}},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}, "role": "amount"},
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
                 },
@@ -355,7 +355,7 @@ fn duplicate_shipment_flags_clashing_lines_with_evidence_without_failing_run() {
     assert!(ev_by_loc["record:5"].get("duplicates").is_none());
 
     // Reconciliation totals quarantine L2 and L3 out of comparable and into unresolved.
-    let billed = &report.manifest["totals"]["by_output"]["review"]["AUD"]["columns"]["billed"];
+    let billed = &report.manifest["totals"]["by_output"]["review"]["columns"]["billed"];
     assert_eq!(billed["population"], "275.00");
     assert_eq!(billed["comparable"], "100.00");
     assert_eq!(billed["unresolved"], "175.00");
@@ -589,8 +589,8 @@ fn decimal_and_int64_unique_keys_normalize_canonical_values() {
             "projection": {
                 "fields": {
                     "line_id": {"path": "line_id", "data_type": {"kind": "string"}},
-                    "ref_no": {"path": "ref_no", "data_type": {"kind": "int64"}, "role": "identifier"},
-                    "weight_key": {"path": "weight_key", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}, "role": "quantity"}
+                    "ref_no": {"path": "ref_no", "data_type": {"kind": "int64"}},
+                    "weight_key": {"path": "weight_key", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}}
                 }
             },
             "identity": ["line_id"],

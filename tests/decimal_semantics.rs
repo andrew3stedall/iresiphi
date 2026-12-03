@@ -1,0 +1,632 @@
+//! Behavioral tests for the settled numeric and currency scope decision:
+//! the library captures only strings and decimals (plus Int64/Date/Boolean),
+//! does not distinguish decimal roles, and treats currency as an ordinary field
+//! in raw data rather than a library concept.
+use iresiphi::{
+    Binding, Bindings, ExecutionContext, Limits, Policy, Recipe,
+    model::{Error, Value},
+};
+use serde_json::json;
+use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
+
+fn csv_bindings(root: &Path, files: &[(&str, &str)]) -> (Bindings, Policy) {
+    let mut bindings = Bindings::new();
+    for (id, content) in files {
+        let path = root.join(format!("{id}.csv"));
+        std::fs::write(&path, content).unwrap();
+        bindings.insert(
+            (*id).into(),
+            Binding {
+                path,
+                adapter: "csv".into(),
+                settings: BTreeMap::new(),
+            },
+        );
+    }
+    let policy = Policy {
+        allowed_read_roots: vec![root.to_path_buf()],
+        allowed_output_roots: vec![root.to_path_buf()],
+        limits: Limits::default(),
+        diagnostic_values: false,
+        placement: Default::default(),
+        transfers: Default::default(),
+        evidence: Default::default(),
+    };
+    (bindings, policy)
+}
+
+fn value_text(v: &Value) -> String {
+    match v {
+        Value::String { value }
+        | Value::Decimal { value, .. }
+        | Value::Int64 { value }
+        | Value::Date { value } => value.clone(),
+        Value::Boolean { value } => value.to_string(),
+        Value::Null => "null".into(),
+    }
+}
+
+#[test]
+fn field_role_attribute_is_rejected_from_recipe_format() {
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "legacy role rejected",
+        "sources": [{
+            "id": "lines",
+            "identity": ["id"],
+            "grain": ["id"],
+            "projection": {
+                "fields": {
+                    "id": {"path": "id", "data_type": {"kind": "string"}},
+                    "billed": {
+                        "path": "billed",
+                        "data_type": {"kind": "decimal", "precision": 18, "scale": 2},
+                        "role": "amount"
+                    }
+                }
+            }
+        }],
+        "outputs": [{
+            "id": "review",
+            "anchor": "lines",
+            "columns": [
+                {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
+                {"name": "billed", "expr": {"op": "field", "source": "lines", "field": "billed"}}
+            ]
+        }]
+    });
+    let err: Error = Recipe::from_json(&doc.to_string())
+        .expect_err("`role` is removed from recipe format 0.1 and must be rejected");
+    assert_eq!(err.code, "INVALID_RECIPE");
+}
+
+#[test]
+fn any_decimals_can_be_added_multiplied_compared_and_summed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bindings, policy) = csv_bindings(
+        dir.path(),
+        &[(
+            "lines",
+            "id,weight_kg,amount,numeric_ref\n\
+             L1,10.500,100.00,1001\n\
+             L2,20.250,50.00,1002\n",
+        )],
+    );
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "arbitrary decimal operations",
+        "sources": [{
+            "id": "lines",
+            "identity": ["id"],
+            "grain": ["id"],
+            "projection": {
+                "fields": {
+                    "id": {"path": "id", "data_type": {"kind": "string"}},
+                    "weight_kg": {"path": "weight_kg", "data_type": {"kind": "decimal", "precision": 12, "scale": 3}},
+                    "amount": {"path": "amount", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                    "numeric_ref": {"path": "numeric_ref", "data_type": {"kind": "decimal", "precision": 10, "scale": 0}}
+                }
+            }
+        }],
+        "outputs": [
+            {
+                "id": "detail",
+                "anchor": "lines",
+                "columns": [
+                    {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
+                    {"name": "weight_kg", "expr": {"op": "field", "source": "lines", "field": "weight_kg"}},
+                    {"name": "amount", "expr": {"op": "field", "source": "lines", "field": "amount"}},
+                    {"name": "numeric_ref", "expr": {"op": "field", "source": "lines", "field": "numeric_ref"}},
+                    {"name": "weight_plus_amount", "expr": {
+                        "op": "add",
+                        "left": {"op": "field", "source": "lines", "field": "weight_kg"},
+                        "right": {"op": "field", "source": "lines", "field": "amount"}
+                    }},
+                    {"name": "amount_squared", "expr": {
+                        "op": "multiply",
+                        "left": {"op": "field", "source": "lines", "field": "amount"},
+                        "right": {"op": "field", "source": "lines", "field": "amount"}
+                    }},
+                    {"name": "weight_gt_amount", "expr": {
+                        "op": "less",
+                        "left": {"op": "field", "source": "lines", "field": "amount"},
+                        "right": {"op": "field", "source": "lines", "field": "weight_kg"}
+                    }}
+                ]
+            },
+            {
+                "id": "totals",
+                "anchor": "lines",
+                "columns": [
+                    {"name": "weight_plus_amount", "expr": {
+                        "op": "add",
+                        "left": {"op": "field", "source": "lines", "field": "weight_kg"},
+                        "right": {"op": "field", "source": "lines", "field": "amount"}
+                    }}
+                ],
+                "aggregates": [
+                    {"name": "sum_combined", "function": "sum", "expr": {"op": "field", "source": "totals", "field": "weight_plus_amount"}},
+                    {"name": "sum_ref", "function": "sum", "expr": {"op": "field", "source": "lines", "field": "numeric_ref"}}
+                ]
+            }
+        ]
+    });
+    let recipe = Recipe::from_json(&doc.to_string()).expect("recipe loads");
+    let report =
+        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+
+    let rows = &report.tables["detail"];
+    let l1 = rows
+        .iter()
+        .find(|r| value_text(&r["id"]) == "L1")
+        .expect("L1");
+    assert_eq!(value_text(&l1["weight_plus_amount"]), "110.500");
+    assert_eq!(value_text(&l1["amount_squared"]), "10000.0000");
+    assert_eq!(value_text(&l1["weight_gt_amount"]), "false");
+
+    let sum_row = &report.tables["totals"][0];
+    assert_eq!(value_text(&sum_row["sum_combined"]), "180.750");
+    assert_eq!(value_text(&sum_row["sum_ref"]), "2003");
+}
+
+#[test]
+fn currency_is_an_ordinary_field_in_expressions_grouping_and_detail_aggregates() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bindings, policy) = csv_bindings(
+        dir.path(),
+        &[
+            (
+                "lines",
+                "id,currency,billed\n\
+                 L1,AUD,100.00\n\
+                 L2,USD,50.00\n\
+                 L3,\\N,25.00\n",
+            ),
+            (
+                "rates",
+                "id,currency,rate\n\
+                 L1,USD,90.00\n\
+                 L2,EUR,40.00\n\
+                 L3,GBP,20.00\n",
+            ),
+            (
+                "details",
+                "id,line_id,currency,amount\n\
+                 D1,L1,AUD,10.00\n\
+                 D2,L1,USD,15.00\n",
+            ),
+        ],
+    );
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "currency ordinary field",
+        "sources": [
+            {
+                "id": "lines",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "fields": {
+                        "id": {"path": "id", "data_type": {"kind": "string"}},
+                        "currency": {"path": "currency", "data_type": {"kind": "string"}, "nullable": true},
+                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                    }
+                }
+            },
+            {
+                "id": "rates",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "fields": {
+                        "id": {"path": "id", "data_type": {"kind": "string"}},
+                        "currency": {"path": "currency", "data_type": {"kind": "string"}},
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                    }
+                }
+            },
+            {
+                "id": "details",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "fields": {
+                        "id": {"path": "id", "data_type": {"kind": "string"}},
+                        "line_id": {"path": "line_id", "data_type": {"kind": "string"}},
+                        "currency": {"path": "currency", "data_type": {"kind": "string"}},
+                        "amount": {"path": "amount", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                    }
+                }
+            }
+        ],
+        "relationships": [
+            {
+                "id": "line_rate",
+                "from": "lines",
+                "to": "rates",
+                "from_keys": ["id"],
+                "to_keys": ["id"],
+                "cardinality": "many_to_one"
+            },
+            {
+                "id": "line_details",
+                "from": "lines",
+                "to": "details",
+                "from_keys": ["id"],
+                "to_keys": ["line_id"],
+                "cardinality": "one_to_many"
+            }
+        ],
+        "outputs": [
+            {
+                "id": "review",
+                "anchor": "lines",
+                "columns": [
+                    {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
+                    {"name": "diff", "expr": {
+                        "op": "subtract",
+                        "left": {"op": "field", "source": "lines", "field": "billed"},
+                        "right": {"op": "field", "source": "rates", "field": "rate", "path": ["line_rate"]}
+                    }},
+                    {"name": "detail_sum", "expr": {
+                        "op": "aggregate",
+                        "relationship": "line_details",
+                        "function": "sum",
+                        "field": "amount"
+                    }}
+                ]
+            },
+            {
+                "id": "grand_total",
+                "anchor": "lines",
+                "columns": [],
+                "aggregates": [
+                    {"name": "total_billed", "function": "sum", "expr": {"op": "field", "source": "lines", "field": "billed"}}
+                ]
+            }
+        ]
+    });
+    let recipe =
+        Recipe::from_json(&doc.to_string()).expect("recipe valid without currency grouping");
+    let report =
+        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+
+    let l1 = report.tables["review"]
+        .iter()
+        .find(|r| value_text(&r["id"]) == "L1")
+        .unwrap();
+    assert_eq!(value_text(&l1["diff"]), "10.00");
+    assert_eq!(value_text(&l1["detail_sum"]), "25.00");
+    assert_eq!(
+        value_text(&report.tables["grand_total"][0]["total_billed"]),
+        "175.00"
+    );
+}
+
+#[test]
+fn allocation_ignores_currency_and_omits_by_currency_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bindings, policy) = csv_bindings(
+        dir.path(),
+        &[
+            (
+                "customers",
+                "id,region,weight,currency\nA,N,1,AUD\nB,N,3,EUR\n",
+            ),
+            (
+                "targets",
+                "region,month,goal,currency\nN,2026-01,100.00,USD\n",
+            ),
+        ],
+    );
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "allocation without currency rules",
+        "required_capabilities": ["population", "allocation"],
+        "sources": [
+            {
+                "id": "customers",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "fields": {
+                        "id": {"path": "id", "data_type": {"kind": "string"}},
+                        "region": {"path": "region", "data_type": {"kind": "string"}},
+                        "weight": {"path": "weight", "data_type": {"kind": "int64"}},
+                        "currency": {"path": "currency", "data_type": {"kind": "string"}}
+                    }
+                }
+            },
+            {
+                "id": "targets",
+                "identity": ["region", "month"],
+                "grain": ["region", "month"],
+                "projection": {
+                    "fields": {
+                        "region": {"path": "region", "data_type": {"kind": "string"}},
+                        "month": {"path": "month", "data_type": {"kind": "string"}},
+                        "goal": {"path": "goal", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                        "currency": {"path": "currency", "data_type": {"kind": "string"}}
+                    }
+                }
+            }
+        ],
+        "populations": [{
+            "id": "pop",
+            "recipients": "customers",
+            "period": {"field": "month", "calendar": "month", "values": ["2026-01"]}
+        }],
+        "relationships": [{
+            "id": "to_target",
+            "from": "pop",
+            "to": "targets",
+            "from_keys": ["region", "month"],
+            "to_keys": ["region", "month"],
+            "cardinality": "many_to_one"
+        }],
+        "outputs": [{
+            "id": "alloc",
+            "anchor": "pop",
+            "columns": [
+                {"name": "id", "expr": {"op": "field", "source": "pop", "field": "id"}}
+            ],
+            "allocations": [{
+                "name": "share",
+                "quantity": {"source": "targets", "field": "goal"},
+                "partition": ["region", "month"],
+                "via": "to_target",
+                "weight": {"op": "field", "source": "pop", "field": "weight"},
+                "precision": 18,
+                "scale": 2,
+                "residual": "largest_remainder"
+            }]
+        }]
+    });
+    let recipe = Recipe::from_json(&doc.to_string())
+        .expect("population output does not require keeping a currency column");
+    let report =
+        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+
+    let summary = &report.manifest["allocations"]["alloc"]["share"];
+    assert_eq!(summary["source_total"], "100.00");
+    assert_eq!(summary["assigned_total"], "100.00");
+    assert_eq!(summary["residual_total"], "0.00");
+    assert!(
+        summary.get("by_currency").is_none(),
+        "allocation summary must not contain by_currency: {summary}"
+    );
+}
+
+#[test]
+fn agreeing_candidates_ignore_unread_currency_and_respect_read_currency() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bindings, policy) = csv_bindings(
+        dir.path(),
+        &[
+            ("lines", "id,sku\nL1,S1\n"),
+            (
+                "rates",
+                "id,sku,rate,currency\nR1,S1,50.00,AUD\nR2,S1,50.00,USD\n",
+            ),
+        ],
+    );
+    let base = |read_currency: bool| {
+        let mut columns = vec![
+            json!({"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}}),
+            json!({"name": "rate", "expr": {"op": "field", "source": "rates", "field": "rate", "path": ["line_rate"]}}),
+        ];
+        if read_currency {
+            columns.push(json!({"name": "rate_ccy", "expr": {"op": "field", "source": "rates", "field": "currency", "path": ["line_rate"]}}));
+        }
+        json!({
+            "format_version": "0.1",
+            "name": "agreeing candidates currency",
+            "sources": [
+                {
+                    "id": "lines",
+                    "identity": ["id"],
+                    "grain": ["id"],
+                    "projection": {
+                        "fields": {
+                            "id": {"path": "id", "data_type": {"kind": "string"}},
+                            "sku": {"path": "sku", "data_type": {"kind": "string"}}
+                        }
+                    }
+                },
+                {
+                    "id": "rates",
+                    "identity": ["id"],
+                    "grain": ["id"],
+                    "projection": {
+                        "fields": {
+                            "id": {"path": "id", "data_type": {"kind": "string"}},
+                            "sku": {"path": "sku", "data_type": {"kind": "string"}},
+                            "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                            "currency": {"path": "currency", "data_type": {"kind": "string"}}
+                        }
+                    }
+                }
+            ],
+            "relationships": [{
+                "id": "line_rate",
+                "from": "lines",
+                "to": "rates",
+                "from_keys": ["sku"],
+                "to_keys": ["sku"],
+                "cardinality": "many_to_one"
+            }],
+            "outputs": [{
+                "id": "review",
+                "anchor": "lines",
+                "columns": columns
+            }]
+        })
+    };
+
+    // When currency is NOT read by the recipe, candidates that agree on rate resolve.
+    let unread = Recipe::from_json(&base(false).to_string()).unwrap();
+    let report =
+        ExecutionContext::default().run(&unread, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        value_text(&report.tables["review"][0]["_status"]),
+        "matched"
+    );
+    assert_eq!(value_text(&report.tables["review"][0]["rate"]), "50.00");
+
+    // When currency IS read by the recipe, differing currencies stay ambiguous.
+    let read = Recipe::from_json(&base(true).to_string()).unwrap();
+    let report =
+        ExecutionContext::default().run(&read, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(
+        value_text(&report.tables["review"][0]["_status"]),
+        "ambiguous"
+    );
+}
+
+#[test]
+fn reconciliation_and_manifest_totals_cover_all_decimal_columns_without_currency() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bindings, policy) = csv_bindings(
+        dir.path(),
+        &[
+            (
+                "lines",
+                "id,currency,weight_kg,billed,code\n\
+                 L1,AUD,10.500,100.00,R1\n\
+                 L2,USD,5.250,50.00,MISSING\n",
+            ),
+            ("rates", "code,rate\nR1,10.00\n"),
+        ],
+    );
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "reconciliation without currency",
+        "sources": [
+            {
+                "id": "lines",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "fields": {
+                        "id": {"path": "id", "data_type": {"kind": "string"}},
+                        "currency": {"path": "currency", "data_type": {"kind": "string"}},
+                        "weight_kg": {"path": "weight_kg", "data_type": {"kind": "decimal", "precision": 12, "scale": 3}},
+                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                        "code": {"path": "code", "data_type": {"kind": "string"}}
+                    }
+                }
+            },
+            {
+                "id": "rates",
+                "identity": ["code"],
+                "grain": ["code"],
+                "projection": {
+                    "fields": {
+                        "code": {"path": "code", "data_type": {"kind": "string"}},
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                    }
+                }
+            }
+        ],
+        "relationships": [{
+            "id": "line_rate",
+            "from": "lines",
+            "to": "rates",
+            "from_keys": ["code"],
+            "to_keys": ["code"],
+            "cardinality": "many_to_one"
+        }],
+        "outputs": [{
+            "id": "review",
+            "anchor": "lines",
+            "columns": [
+                {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
+                {"name": "currency", "expr": {"op": "field", "source": "lines", "field": "currency"}},
+                {"name": "weight_kg", "expr": {"op": "field", "source": "lines", "field": "weight_kg"}},
+                {"name": "billed", "expr": {"op": "field", "source": "lines", "field": "billed"}},
+                {"name": "rate", "expr": {"op": "field", "source": "rates", "field": "rate", "path": ["line_rate"]}}
+            ]
+        }]
+    });
+    let recipe = Recipe::from_json(&doc.to_string()).unwrap();
+    let bundle = dir.path().join("bundle");
+    let report = ExecutionContext::default().run_bundle(
+        &recipe,
+        &bindings,
+        &policy,
+        &bundle,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(report.status, "succeeded_with_unresolved");
+
+    // Manifest totals have no currency nesting and no `quantities` section.
+    assert!(report.manifest["totals"].get("quantities").is_none());
+    let review = &report.manifest["totals"]["by_output"]["review"];
+    assert_eq!(review["rows"]["population"], 2);
+    assert_eq!(review["rows"]["resolved"], 1);
+    assert_eq!(review["rows"]["unresolved"], 1);
+    assert_eq!(review["columns"]["weight_kg"]["population"], "15.750");
+    assert_eq!(review["columns"]["weight_kg"]["comparable"], "10.500");
+    assert_eq!(review["columns"]["weight_kg"]["unresolved"], "5.250");
+    assert_eq!(review["columns"]["billed"]["population"], "150.00");
+    assert_eq!(review["columns"]["billed"]["comparable"], "100.00");
+    assert_eq!(review["columns"]["billed"]["unresolved"], "50.00");
+    assert_eq!(
+        review["columns"]["rate"]["population"],
+        serde_json::Value::Null
+    );
+    assert_eq!(review["columns"]["rate"]["comparable"], "10.00");
+    assert_eq!(review["columns"]["rate"]["null_rows"], 1);
+
+    let combined = &report.manifest["totals"]["combined"];
+    assert_eq!(combined["columns"]["weight_kg"]["population"], "15.750");
+    assert_eq!(combined["columns"]["billed"]["population"], "150.00");
+
+    // Bundle `_reconciliation` drops the `currency` column and totals every decimal column.
+    let schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(bundle.join("schema.json")).unwrap()).unwrap();
+    let recon_cols: Vec<&str> = schema["tables"]["_reconciliation"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        !recon_cols.contains(&"currency"),
+        "_reconciliation must not have a currency column: {recon_cols:?}"
+    );
+    assert_eq!(
+        recon_cols,
+        [
+            "scope",
+            "column",
+            "population_rows",
+            "resolved_rows",
+            "unresolved_rows",
+            "null_rows",
+            "population_total",
+            "comparable_total",
+            "unresolved_total"
+        ]
+    );
+    let tables = iresiphi::sink::read_bundle(&bundle).unwrap();
+    let recon = &tables["_reconciliation"];
+    let weight_row = recon
+        .iter()
+        .find(|r| value_text(&r["scope"]) == "review" && value_text(&r["column"]) == "weight_kg")
+        .expect("review weight_kg reconciliation row");
+    assert!(!weight_row.contains_key("currency"));
+    assert_eq!(value_text(&weight_row["population_total"]), "15.750");
+    assert_eq!(value_text(&weight_row["comparable_total"]), "10.500");
+    assert_eq!(value_text(&weight_row["unresolved_total"]), "5.250");
+    let billed_row = recon
+        .iter()
+        .find(|r| value_text(&r["scope"]) == "combined" && value_text(&r["column"]) == "billed")
+        .expect("combined billed reconciliation row");
+    assert_eq!(value_text(&billed_row["population_total"]), "150.00");
+}

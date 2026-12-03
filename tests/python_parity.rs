@@ -121,7 +121,7 @@ fn parity() -> Json {
 fn rust_matches_the_shared_python_parity_golden() {
     let actual = parity();
     // The acceptance totals are fixed independently of the golden file.
-    let combined = &actual["expected"]["totals"]["combined"]["AUD"]["columns"];
+    let combined = &actual["expected"]["totals"]["combined"]["columns"];
     assert_eq!(actual["expected"]["status"], "succeeded_with_unresolved");
     assert_eq!(combined["billed"]["population"], "180.00");
     assert_eq!(combined["billed"]["comparable"], "160.00");

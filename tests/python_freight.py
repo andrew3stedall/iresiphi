@@ -66,33 +66,34 @@ class FreightBridge(unittest.TestCase):
                             else:
                                 self.assertIsNone(spill)
 
-    def test_field_roles_separate_amounts_quantities_and_identifiers_in_reconciliation(self):
+    def test_reconciliation_totals_all_decimal_columns_without_currency_or_roles(self):
         import csv
+        import json
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "invoice.csv").write_text(
                 "id,currency,order_ref,chargeable_kg,amount,code\n"
                 "L1,USD,1001,10.500,52.50,R1\n"
-                "L2,USD,1002,4.500,30.00,R2\n",
+                "L2,EUR,1002,4.500,30.00,R2\n",
                 encoding="utf-8",
             )
             (root / "rates.csv").write_text(
-                "code,currency,rate\nR1,USD,5.000000\n",
+                "code,currency,rate\nR1,AUD,5.000000\n",
                 encoding="utf-8",
             )
             sources = [
                 b.source("invoice", {
                     "id": b.field("id", b.string_type()),
                     "currency": b.field("currency", b.string_type()),
-                    "order_ref": b.field("order_ref", b.decimal_type(18, 0), role="identifier"),
-                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type(12, 3), role="quantity"),
-                    "amount": b.field("amount", b.decimal_type(18, 2), role="amount"),
+                    "order_ref": b.field("order_ref", b.decimal_type(18, 0)),
+                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type(12, 3)),
+                    "amount": b.field("amount", b.decimal_type(18, 2)),
                     "code": b.field("code", b.string_type()),
                 }, ["id"]),
                 b.source("rates", {
                     "code": b.field("code", b.string_type()),
                     "currency": b.field("currency", b.string_type()),
-                    "rate": b.field("rate", b.decimal_type(14, 6), role="amount"),
+                    "rate": b.field("rate", b.decimal_type(14, 6)),
                 }, ["code"]),
             ]
             joins = [b.relationship("invoice_rate", "invoice", "rates", ["code"], ["code"], "many_to_one")]
@@ -115,27 +116,38 @@ class FreightBridge(unittest.TestCase):
             }
             policy = b.policy([root], [root])
             bundle = root / "bundle"
-            with iresiphi.Recipe(b.recipe("freight roles", sources, [review], joins)) as recipe:
+            with iresiphi.Recipe(b.recipe("freight totals", sources, [review], joins)) as recipe:
                 with iresiphi.run(recipe, bindings, policy, destination=bundle) as result:
                     self.assertEqual(result.status, "succeeded_with_unresolved")
-                    usd_cols = result.manifest["totals"]["by_output"]["review"]["USD"]["columns"]
-                    self.assertEqual(sorted(usd_cols), ["amount", "expected", "variance"])
-                    qty_cols = result.manifest["totals"]["quantities"]["by_output"]["review"]["columns"]
-                    self.assertEqual(sorted(qty_cols), ["chargeable_kg"])
-                    self.assertEqual(qty_cols["chargeable_kg"]["population"], "15.000")
-                    self.assertEqual(qty_cols["chargeable_kg"]["comparable"], "10.500")
-                    self.assertEqual(qty_cols["chargeable_kg"]["unresolved"], "4.500")
-                import json
+                    self.assertNotIn("quantities", result.manifest["totals"])
+                    cols = result.manifest["totals"]["by_output"]["review"]["columns"]
+                    self.assertEqual(
+                        sorted(cols),
+                        ["amount", "chargeable_kg", "expected", "order_ref", "variance"],
+                    )
+                    self.assertEqual(cols["amount"]["population"], "82.50")
+                    self.assertEqual(cols["chargeable_kg"]["population"], "15.000")
+                    self.assertEqual(cols["chargeable_kg"]["comparable"], "10.500")
+                    self.assertEqual(cols["chargeable_kg"]["unresolved"], "4.500")
+                    self.assertEqual(cols["order_ref"]["population"], "2003")
                 companion = json.loads((bundle / "schema.json").read_text(encoding="utf-8"))
                 recon_file = companion["csv"]["files"]["_reconciliation"]
                 with (bundle / recon_file).open(encoding="utf-8", newline="") as handle:
-                    rows = list(csv.DictReader(handle))
-                self.assertFalse(any(r["column"] == "order_ref" for r in rows))
+                    reader = csv.DictReader(handle)
+                    self.assertNotIn("currency", reader.fieldnames)
+                    rows = list(reader)
                 kg_rows = [r for r in rows if r["column"] == "chargeable_kg"]
                 self.assertEqual(len(kg_rows), 2)
                 for row in kg_rows:
-                    self.assertEqual(row["currency"], "\\N")
                     self.assertEqual(row["population_total"], "15.000")
+            # Legacy `role` attribute is rejected from both build.field and recipe JSON.
+            with self.assertRaises(TypeError):
+                b.field("amount", b.decimal_type(18, 2), role="amount")
+            legacy = b.recipe("legacy role", sources, [review], joins)
+            legacy["sources"][0]["projection"]["fields"]["amount"]["role"] = "amount"
+            with self.assertRaises(iresiphi.IresiphiError) as raised:
+                iresiphi.Recipe(legacy)
+            self.assertEqual(raised.exception.code, "INVALID_RECIPE")
 
     def test_range_keys_match_weight_breaks_and_quarantine_overlapping_bands(self):
         from decimal import Decimal
@@ -168,24 +180,24 @@ class FreightBridge(unittest.TestCase):
                 b.source("invoice", {
                     "id": b.field("id", b.string_type()),
                     "lane": b.field("lane", b.string_type()),
-                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type(12, 3), role="quantity"),
-                    "fuel_price": b.field("fuel_price", b.decimal_type(10, 2), role="amount"),
-                    "billed": b.field("billed", b.decimal_type(18, 2), role="amount"),
+                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type(12, 3)),
+                    "fuel_price": b.field("fuel_price", b.decimal_type(10, 2)),
+                    "billed": b.field("billed", b.decimal_type(18, 2)),
                     "currency": b.field("currency", b.string_type()),
                 }, ["id"]),
                 b.source("rates", {
                     "id": b.field("id", b.string_type()),
                     "lane": b.field("lane", b.string_type()),
-                    "min_kg": b.field("min_kg", b.decimal_type(10, 0), role="quantity"),
-                    "max_kg": b.field("max_kg", b.decimal_type(10, 0), nullable=True, role="quantity"),
-                    "rate": b.field("rate", b.decimal_type(14, 4), role="amount"),
+                    "min_kg": b.field("min_kg", b.decimal_type(10, 0)),
+                    "max_kg": b.field("max_kg", b.decimal_type(10, 0), nullable=True),
+                    "rate": b.field("rate", b.decimal_type(14, 4)),
                     "currency": b.field("currency", b.string_type()),
                 }, ["id"]),
                 b.source("fuel", {
                     "id": b.field("id", b.string_type()),
-                    "min_price": b.field("min_price", b.decimal_type(10, 2), role="amount"),
-                    "max_price": b.field("max_price", b.decimal_type(10, 2), nullable=True, role="amount"),
-                    "surcharge": b.field("surcharge", b.decimal_type(6, 2), role="quantity"),
+                    "min_price": b.field("min_price", b.decimal_type(10, 2)),
+                    "max_price": b.field("max_price", b.decimal_type(10, 2), nullable=True),
+                    "surcharge": b.field("surcharge", b.decimal_type(6, 2)),
                 }, ["id"]),
             ]
             joins = [
@@ -253,11 +265,11 @@ class FreightBridge(unittest.TestCase):
                 b.source(
                     "invoice",
                     {
-                        "line_id": b.field("line_id", b.string_type(), role="identifier"),
-                        "shipment_id": b.field("shipment_id", b.string_type(), nullable=True, role="identifier"),
+                        "line_id": b.field("line_id", b.string_type()),
+                        "shipment_id": b.field("shipment_id", b.string_type(), nullable=True),
                         "charge_type": b.field("charge_type", b.string_type()),
                         "rate_code": b.field("rate_code", b.string_type()),
-                        "billed": b.field("billed", b.decimal_type(18, 2), role="amount"),
+                        "billed": b.field("billed", b.decimal_type(18, 2)),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["line_id"],
@@ -267,7 +279,7 @@ class FreightBridge(unittest.TestCase):
                     "rates",
                     {
                         "code": b.field("code", b.string_type()),
-                        "rate": b.field("rate", b.decimal_type(18, 2), role="amount"),
+                        "rate": b.field("rate", b.decimal_type(18, 2)),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["code"],
@@ -311,7 +323,7 @@ class FreightBridge(unittest.TestCase):
                         ev["record:5"]["duplicates"][0]["other_records"][0]["identity"],
                         {"line_id": "L3"},
                     )
-                    billed = result.manifest["totals"]["by_output"]["review"]["AUD"]["columns"]["billed"]
+                    billed = result.manifest["totals"]["by_output"]["review"]["columns"]["billed"]
                     self.assertEqual(billed["population"], "414.00")
                     self.assertEqual(billed["comparable"], "174.00")
                     self.assertEqual(billed["unresolved"], "240.00")
@@ -344,9 +356,9 @@ class FreightBridge(unittest.TestCase):
                 b.source(
                     "invoice",
                     {
-                        "line_id": b.field("line_id", b.string_type(), role="identifier"),
+                        "line_id": b.field("line_id", b.string_type()),
                         "sku": b.field("sku", b.string_type()),
-                        "billed": b.field("billed", b.decimal_type(18, 2), role="amount"),
+                        "billed": b.field("billed", b.decimal_type(18, 2)),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["line_id"],
@@ -356,7 +368,7 @@ class FreightBridge(unittest.TestCase):
                     {
                         "row_id": b.field("row_id", b.string_type()),
                         "sku": b.field("sku", b.string_type()),
-                        "rate": b.field("rate", b.decimal_type(18, 2), role="amount"),
+                        "rate": b.field("rate", b.decimal_type(18, 2)),
                         "currency": b.field("currency", b.string_type()),
                         "note": b.field("note", b.string_type()),
                     },
@@ -427,10 +439,10 @@ class FreightBridge(unittest.TestCase):
                 b.source(
                     "parcels",
                     {
-                        "parcel_id": b.field("parcel_id", b.string_type(), role="identifier"),
+                        "parcel_id": b.field("parcel_id", b.string_type()),
                         "zone": b.field("zone", b.string_type()),
-                        "actual_lb": b.field("actual_lb", b.decimal_type(10, 3), role="quantity"),
-                        "billed": b.field("billed", b.decimal_type(18, 2), role="amount"),
+                        "actual_lb": b.field("actual_lb", b.decimal_type(10, 3)),
+                        "billed": b.field("billed", b.decimal_type(18, 2)),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["parcel_id"],
@@ -439,7 +451,7 @@ class FreightBridge(unittest.TestCase):
                     "rates",
                     {
                         "zone": b.field("zone", b.string_type()),
-                        "per_lb": b.field("per_lb", b.decimal_type(10, 4), role="amount"),
+                        "per_lb": b.field("per_lb", b.decimal_type(10, 4)),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["zone"],
@@ -503,8 +515,8 @@ class FreightBridge(unittest.TestCase):
                 b.source(
                     "parcels",
                     {
-                        "parcel_id": b.field("parcel_id", b.string_type(), role="identifier"),
-                        "actual_lb": b.field("actual_lb", b.decimal_type(10, 3), role="quantity"),
+                        "parcel_id": b.field("parcel_id", b.string_type()),
+                        "actual_lb": b.field("actual_lb", b.decimal_type(10, 3)),
                     },
                     ["parcel_id"],
                 )
@@ -542,10 +554,10 @@ class FreightBridge(unittest.TestCase):
                 b.source(
                     "shipments",
                     {
-                        "id": b.field("id", b.string_type(), role="identifier"),
+                        "id": b.field("id", b.string_type()),
                         "lane": b.field("lane", b.string_type()),
-                        "weight_kg": b.field("weight_kg", b.decimal_type(12, 4), role="quantity"),
-                        "override": b.field("override", b.decimal_type(10, 2), nullable=True, role="amount"),
+                        "weight_kg": b.field("weight_kg", b.decimal_type(12, 4)),
+                        "override": b.field("override", b.decimal_type(10, 2), nullable=True),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["id"],
@@ -554,8 +566,8 @@ class FreightBridge(unittest.TestCase):
                     "rates",
                     {
                         "lane": b.field("lane", b.string_type()),
-                        "rate": b.field("rate", b.decimal_type(20, 4), role="amount"),
-                        "min_charge": b.field("min_charge", b.decimal_type(14, 4), role="amount"),
+                        "rate": b.field("rate", b.decimal_type(20, 4)),
+                        "min_charge": b.field("min_charge", b.decimal_type(14, 4)),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["lane"],
@@ -591,9 +603,9 @@ class FreightBridge(unittest.TestCase):
                     self.assertEqual(rows["S2"]["expected"], Decimal("75.00000000"))
                     self.assertEqual(rows["S2"]["effective"], Decimal("80.00000000"))
                     self.assertEqual(str(rows["S2"]["effective"]), "80.00000000")
-                    aud = result.manifest["totals"]["by_output"]["review"]["AUD"]["columns"]
-                    self.assertEqual(aud["expected"]["population"], "125.00000000")
-                    self.assertEqual(aud["effective"]["population"], "130.00000000")
+                    cols = result.manifest["totals"]["by_output"]["review"]["columns"]
+                    self.assertEqual(cols["expected"]["population"], "125.00000000")
+                    self.assertEqual(cols["effective"]["population"], "130.00000000")
 
             # Cross-kind (decimal vs text) stays rejected with TYPE_MISMATCH.
             for expr in (

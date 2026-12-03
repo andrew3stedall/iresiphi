@@ -37,13 +37,11 @@ fn weight_break_recipe(bounds: Option<&str>) -> Json {
                         "chargeable_kg": {
                             "path": "chargeable_kg",
                             "data_type": {"kind": "decimal", "precision": 12, "scale": 3},
-                            "nullable": true,
-                            "role": "quantity"
+                            "nullable": true
                         },
                         "billed": {
                             "path": "billed",
-                            "data_type": {"kind": "decimal", "precision": 18, "scale": 2},
-                            "role": "amount"
+                            "data_type": {"kind": "decimal", "precision": 18, "scale": 2}
                         },
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
@@ -60,19 +58,16 @@ fn weight_break_recipe(bounds: Option<&str>) -> Json {
                         "min_kg": {
                             "path": "min_kg",
                             "data_type": {"kind": "decimal", "precision": 10, "scale": 0},
-                            "nullable": true,
-                            "role": "quantity"
+                            "nullable": true
                         },
                         "max_kg": {
                             "path": "max_kg",
                             "data_type": {"kind": "decimal", "precision": 10, "scale": 0},
-                            "nullable": true,
-                            "role": "quantity"
+                            "nullable": true
                         },
                         "rate": {
                             "path": "rate",
-                            "data_type": {"kind": "decimal", "precision": 14, "scale": 4},
-                            "role": "amount"
+                            "data_type": {"kind": "decimal", "precision": 14, "scale": 4}
                         },
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
@@ -208,21 +203,7 @@ fn range_key_schema_canonical_json_explain_and_static_validation() {
         json!({"kind": "int64"});
     assert_rejected(mixed_num, "TYPE_MISMATCH", "int64 vs decimal");
 
-    // 9. Mixing amount and quantity roles in a range key is rejected with TYPE_MISMATCH.
-    let mut mixed_role = weight_break_recipe(None);
-    mixed_role["relationships"][0]["range_keys"] = json!([
-        {"value": "billed", "lower": "min_kg", "upper": "max_kg"}
-    ]);
-    assert_rejected(mixed_role, "TYPE_MISMATCH", "amount vs quantity");
-
-    // 10. Identifier role in a range key is rejected with TYPE_MISMATCH.
-    let mut id_role = weight_break_recipe(None);
-    id_role["sources"][0]["projection"]["fields"]["chargeable_kg"]["role"] = json!("identifier");
-    id_role["sources"][1]["projection"]["fields"]["min_kg"]["role"] = json!("identifier");
-    id_role["sources"][1]["projection"]["fields"]["max_kg"]["role"] = json!("identifier");
-    assert_rejected(id_role, "TYPE_MISMATCH", "identifier role");
-
-    // 11. Missing target bound field is rejected with MISSING_REFERENCE.
+    // 9. Missing target bound field is rejected with MISSING_REFERENCE.
     let mut missing = weight_break_recipe(None);
     missing["relationships"][0]["range_keys"][0]["upper"] = json!("no_such_col");
     assert_rejected(missing, "MISSING_REFERENCE", "missing target bound");
@@ -664,7 +645,7 @@ fn range_only_int64_lookup_and_combined_validity_with_range_keys() {
                 "projection": {
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
-                        "temp_c": {"path": "temp_c", "data_type": {"kind": "int64"}, "role": "quantity"},
+                        "temp_c": {"path": "temp_c", "data_type": {"kind": "int64"}},
                         "ship_date": {"path": "ship_date", "data_type": {"kind": "date"}}
                     }
                 },
@@ -676,8 +657,8 @@ fn range_only_int64_lookup_and_combined_validity_with_range_keys() {
                 "projection": {
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
-                        "min_c": {"path": "min_c", "data_type": {"kind": "int64"}, "nullable": true, "role": "quantity"},
-                        "max_c": {"path": "max_c", "data_type": {"kind": "int64"}, "nullable": true, "role": "quantity"},
+                        "min_c": {"path": "min_c", "data_type": {"kind": "int64"}, "nullable": true},
+                        "max_c": {"path": "max_c", "data_type": {"kind": "int64"}, "nullable": true},
                         "valid_from": {"path": "valid_from", "data_type": {"kind": "date"}},
                         "valid_to": {"path": "valid_to", "data_type": {"kind": "date"}, "nullable": true},
                         "tier": {"path": "tier", "data_type": {"kind": "string"}}
@@ -870,7 +851,7 @@ fn bridged_range_key_works_when_targets_spill_and_inherits_upstream_ambiguity() 
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
                         "sku": {"path": "sku", "data_type": {"kind": "string"}},
-                        "std_kg": {"path": "std_kg", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}, "role": "quantity"}
+                        "std_kg": {"path": "std_kg", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}}
                     }
                 },
                 "identity": ["id"],
@@ -882,9 +863,9 @@ fn bridged_range_key_works_when_targets_spill_and_inherits_upstream_ambiguity() 
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
                         "lane": {"path": "lane", "data_type": {"kind": "string"}},
-                        "min_kg": {"path": "min_kg", "data_type": {"kind": "decimal", "precision": 10, "scale": 0}, "role": "quantity"},
-                        "max_kg": {"path": "max_kg", "data_type": {"kind": "decimal", "precision": 10, "scale": 0}, "nullable": true, "role": "quantity"},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 12, "scale": 2}, "role": "amount"}
+                        "min_kg": {"path": "min_kg", "data_type": {"kind": "decimal", "precision": 10, "scale": 0}},
+                        "max_kg": {"path": "max_kg", "data_type": {"kind": "decimal", "precision": 10, "scale": 0}, "nullable": true},
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 12, "scale": 2}}
                     }
                 },
                 "identity": ["id"],

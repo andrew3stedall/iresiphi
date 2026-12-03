@@ -167,7 +167,7 @@ fn bundles_carry_a_typed_reconciliation_table() {
         .iter()
         .find(|r| text(r, "scope") == "combined" && text(r, "column") == "count")
         .expect("combined count row");
-    assert_eq!(text(count, "currency"), "undeclared");
+    assert!(!count.contains_key("currency"));
     assert_eq!(text(count, "population_rows"), "3");
     assert_eq!(text(count, "resolved_rows"), "2");
     assert_eq!(text(count, "unresolved_rows"), "1");
@@ -183,7 +183,7 @@ fn bundles_carry_a_typed_reconciliation_table() {
     assert_eq!(text(expected, "null_rows"), "1");
     // The same totals as the manifest, which stays authoritative.
     assert_eq!(
-        report.manifest["totals"]["combined"]["undeclared"]["columns"]["count"]["comparable"],
+        report.manifest["totals"]["combined"]["columns"]["count"]["comparable"],
         "-14"
     );
 }

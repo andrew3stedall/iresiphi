@@ -33,7 +33,7 @@ expected = json.loads((root / 'fixture-manifest.json').read_text())['expected']
 manifest = report['manifest']
 assert manifest['resolved_rows'] == 99999, manifest
 assert manifest['unresolved_rows'] == 1, manifest
-columns = manifest['totals']['combined']['AUD']['columns']
+columns = manifest['totals']['combined']['columns']
 for column, subset, key in [
     ('billed', 'population', 'full_billed'),
     ('billed', 'comparable', 'comparable_billed'),

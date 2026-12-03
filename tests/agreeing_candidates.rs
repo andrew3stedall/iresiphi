@@ -83,9 +83,9 @@ fn rate_card_recipe(extra_columns: Vec<Json>) -> Json {
                 "id": "invoice",
                 "projection": {
                     "fields": {
-                        "line_id": {"path": "line_id", "data_type": {"kind": "string"}, "role": "identifier"},
+                        "line_id": {"path": "line_id", "data_type": {"kind": "string"}},
                         "sku": {"path": "sku", "data_type": {"kind": "string"}},
-                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}, "role": "amount"},
+                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
                 },
@@ -98,7 +98,7 @@ fn rate_card_recipe(extra_columns: Vec<Json>) -> Json {
                     "fields": {
                         "row_id": {"path": "row_id", "data_type": {"kind": "string"}},
                         "sku": {"path": "sku", "data_type": {"kind": "string"}},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}, "nullable": true, "role": "amount"},
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}, "nullable": true},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}},
                         "note": {"path": "note", "data_type": {"kind": "string"}, "nullable": true}
                     }
@@ -183,11 +183,11 @@ fn agreeing_candidates_resolve_record_all_candidates_and_emit_warning() {
     assert_eq!(rows["L2"]["_reason"], Value::Null);
 
     // Totals include both lines in comparable totals and reconciliation is complete.
-    let aud = &report.manifest["totals"]["by_output"]["review"]["AUD"];
-    assert_eq!(aud["rows"]["resolved"], 2);
-    assert_eq!(aud["rows"]["unresolved"], 0);
-    assert_eq!(aud["columns"]["expected"]["comparable"], "90.00");
-    assert_eq!(aud["columns"]["variance"]["comparable"], "5.00");
+    let totals = &report.manifest["totals"]["by_output"]["review"];
+    assert_eq!(totals["rows"]["resolved"], 2);
+    assert_eq!(totals["rows"]["unresolved"], 0);
+    assert_eq!(totals["columns"]["expected"]["comparable"], "90.00");
+    assert_eq!(totals["columns"]["variance"]["comparable"], "5.00");
     assert_eq!(report.manifest["reconciliation"]["status"], "complete");
 
     // Default evidence (`problems`) still records L1 and ALL its agreeing candidates,
@@ -418,48 +418,6 @@ fn disagreeing_on_any_read_field_stays_ambiguous_whether_via_column_feature_or_f
         r_filter.diagnostics
     );
     assert!(r_filter.tables["review"].is_empty());
-}
-
-#[test]
-fn currency_disagreement_on_monetary_read_field_stays_ambiguous() {
-    let dir = tempfile::tempdir().unwrap();
-    // Recipe reads rates.rate (role: amount) but does NOT explicitly project rates.currency.
-    let recipe = recipe_from(rate_card_recipe(vec![]));
-    let mut bindings = Bindings::new();
-    bindings.insert(
-        "invoice".into(),
-        csv_binding(
-            dir.path(),
-            "invoice",
-            "line_id,sku,billed,currency\nL1,SKU_FX,55.00,AUD\n",
-        ),
-    );
-    // Same numeric rate (50.00), different currencies (AUD vs USD).
-    bindings.insert(
-        "rates".into(),
-        csv_binding(
-            dir.path(),
-            "rates",
-            "row_id,sku,rate,currency,note\n\
-             R1,SKU_FX,50.00,AUD,au\n\
-             R2,SKU_FX,50.00,USD,us\n",
-        ),
-    );
-    let policy = test_policy(dir.path());
-    let report =
-        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded_with_unresolved");
-    assert_eq!(
-        str_val(&report.tables["review"][0]["_status"]),
-        Some("ambiguous")
-    );
-    assert_eq!(report.tables["review"][0]["expected"], Value::Null);
-    assert!(
-        report
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "LOOKUP_AMBIGUOUS")
-    );
 }
 
 #[test]

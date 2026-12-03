@@ -43,7 +43,7 @@ fn six_members_carry_sales_and_counts_with_declared_complete_activity() {
     for row in table {
         assert_eq!(value_text(&row["_status"]), Some("matched"));
     }
-    let totals = &report.manifest["totals"]["by_output"]["customer_sales"]["AUD"];
+    let totals = &report.manifest["totals"]["by_output"]["customer_sales"];
     assert_eq!(totals["columns"]["sales"]["population"], "470.00");
     assert_eq!(totals["columns"]["transactions"]["population"], "5");
     assert_eq!(totals["rows"]["population"], 6);
@@ -84,7 +84,7 @@ fn members_without_activity_are_null_with_zero_count_unless_declared_complete() 
         "{rule}"
     );
     // A total over a column with a null member is not presented as complete.
-    let totals = &report.manifest["totals"]["by_output"]["customer_sales"]["AUD"]["columns"];
+    let totals = &report.manifest["totals"]["by_output"]["customer_sales"]["columns"];
     assert_eq!(totals["sales"]["population"], Json::Null);
     assert_eq!(totals["sales"]["null_rows"], 2);
 }

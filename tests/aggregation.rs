@@ -618,63 +618,6 @@ fn ungrouped_final_filters_select_lines_by_their_own_columns() {
     assert_eq!(report.manifest["counts"]["review"]["eligible_rows"], 4);
 }
 
-// --- Currency --------------------------------------------------------------------
-
-#[test]
-fn grouping_must_retain_currency_and_mixed_currency_detail_sums_fail() {
-    let mut l = ledger();
-    for function in ["sum", "min", "max", "count_records"] {
-        l.group(
-            &["month"],
-            vec![measure("m", function, field("lines", "billed"))],
-        );
-        assert_eq!(static_code(&l.recipe()), "GRAIN_VIOLATION", "{function}");
-        let report = l.run();
-        assert_eq!(failure(&report), "GRAIN_VIOLATION");
-    }
-    l.group(
-        &["currency", "month"],
-        vec![measure("total", "sum", field("lines", "billed"))],
-    );
-    assert_eq!(static_code(&l.recipe()), "valid");
-
-    // Component amounts in a currency other than their line's cannot be summed into it.
-    let mut l = ledger();
-    l.doc["sources"][2]["projection"]["fields"]["currency"] = column("currency", string());
-    l.write(
-        "components",
-        "id,line,amount,currency\nk1,L1,1,AUD\nk2,L1,2,USD\nk4,L2,4,AUD\n",
-    );
-    l.add_column(
-        "component_count",
-        detail("line_components", "count_records", None),
-    );
-    assert_eq!(
-        text(&l.succeeded().tables["review"][0]["component_count"]),
-        "2"
-    );
-    l.add_column(
-        "component_total",
-        detail("line_components", "sum", Some("amount")),
-    );
-    let report = l.run();
-    assert_eq!(failure(&report), "MIXED_CURRENCY");
-    assert_eq!(
-        report.diagnostics[0].subject.as_deref(),
-        Some("relationship:line_components")
-    );
-    // Same-currency components sum normally.
-    l.write(
-        "components",
-        "id,line,amount,currency\nk1,L1,1,AUD\nk2,L1,2,AUD\nk4,L2,4,AUD\n",
-    );
-    let report = l.succeeded();
-    assert_eq!(
-        text(&row(&report.tables["review"], &[("id", "L1")])["component_total"]),
-        "3.00"
-    );
-}
-
 // --- Decimal precision and overflow ----------------------------------------------
 
 #[test]
@@ -1140,7 +1083,7 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
     assert_eq!(manifest["reconciliation"]["status"], "partial");
     assert_eq!(manifest["resolved_rows"], 2);
     assert_eq!(manifest["unresolved_rows"], 1);
-    let combined = &manifest["totals"]["combined"]["AUD"];
+    let combined = &manifest["totals"]["combined"];
     assert_eq!(combined["columns"]["billed"]["population"], "180.00");
     assert_eq!(combined["columns"]["billed"]["comparable"], "160.00");
     assert_eq!(combined["columns"]["expected"]["population"], Json::Null);
@@ -1164,116 +1107,4 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
             .count(),
         1
     );
-}
-
-// --- Currency at line grain and without an anchor currency (ticket #24) ----------
-
-#[test]
-fn line_grain_comparison_of_amounts_in_different_currencies_fails() {
-    let mut l = ledger();
-    l.doc["sources"][1]["projection"]["fields"]["currency"] = column("currency", string());
-    l.write("customers", "id,budget,currency\nC1,1000,AUD\nC2,500,USD\n");
-    l.add_column(
-        "headroom",
-        json!({"op":"subtract","left":via("customers","budget",&["customer"]),"right":field("lines","billed")}),
-    );
-    // L3 is billed in AUD against C2's USD budget; L4 (USD) against USD is fine.
-    let report = l.run();
-    assert_eq!(failure(&report), "MIXED_CURRENCY");
-    let d = &report.diagnostics[0];
-    assert_eq!(d.subject.as_deref(), Some("expression:review.headroom"));
-    assert_eq!(d.affected_count, Some(1));
-    assert_eq!(d.samples[0].location, "record:4");
-    l.write("lines", &LINES.replace("L3,C2,AUD", "L3,C2,USD"));
-    l.doc["sources"][1]["projection"]["fields"]["currency"]["nullable"] = json!(true);
-    l.write("customers", "id,budget,currency\nC1,1000,\\N\nC2,500,USD\n");
-    let missing = l.run();
-    assert_eq!(failure(&missing), "MIXED_CURRENCY");
-    assert_eq!(
-        missing.diagnostics[0].check.as_deref(),
-        Some("expression.currency")
-    );
-    assert_eq!(missing.diagnostics[0].samples[0].location, "record:2");
-    l.write("customers", "id,budget,currency\nC1,1000,AUD\nC2,500,USD\n");
-    // Matching currencies compare normally.
-    let report = l.succeeded();
-    assert_eq!(
-        text(&row(&report.tables["review"], &[("id", "L1")])["headroom"]),
-        "990.00"
-    );
-}
-
-#[test]
-fn currency_checks_cover_predicates_and_measure_inputs_without_combining_independent_comparisons() {
-    let setup = || {
-        let mut l = ledger();
-        l.doc["sources"][1]["projection"]["fields"]["currency"] = column("currency", string());
-        l.write("customers", "id,budget,currency\nC1,1000,AUD\nC2,500,USD\n");
-        l
-    };
-    let mixed = json!({"op":"less","left":via("customers","budget",&["customer"]),"right":field("lines","billed")});
-    for slot in ["eligibility", "filter"] {
-        let mut l = setup();
-        l.output()[slot] = mixed.clone();
-        assert_eq!(failure(&l.run()), "MIXED_CURRENCY", "{slot}");
-    }
-    let mut l = setup();
-    l.group(&["currency"], vec![measure("mixed", "sum", json!({"op":"subtract","left":via("customers","budget",&["customer"]),"right":field("lines","billed")}))]);
-    assert!(matches!(
-        failure(&l.run()),
-        "MIXED_CURRENCY" | "GRAIN_VIOLATION"
-    ));
-    let mut l = setup();
-    let mut filtered = measure("filtered", "sum", field("lines", "billed"));
-    filtered["filter"] = mixed;
-    l.group(&["currency"], vec![filtered]);
-    assert_eq!(failure(&l.run()), "MIXED_CURRENCY");
-    let mut l = setup();
-    l.add_column("independent", json!({"op":"and",
-        "left":{"op":"equal","left":field("lines","billed"),"right":field("lines","billed")},
-        "right":{"op":"equal","left":via("customers","budget",&["customer"]),"right":via("customers","budget",&["customer"])}}));
-    let report = l.succeeded();
-    assert!(
-        report.tables["review"]
-            .iter()
-            .all(|r| r["independent"] == Value::Boolean { value: true })
-    );
-    let mut l = setup();
-    l.add_column("selected", json!({"op":"case",
-        "condition":{"op":"literal","value":{"kind":"boolean","value":true}},
-        "then":{"op":"add","left":field("lines","billed"),"right":field("lines","billed")},
-        "otherwise":{"op":"add","left":via("customers","budget",&["customer"]),"right":via("customers","budget",&["customer"])}}));
-    l.succeeded();
-}
-
-#[test]
-fn grouped_amounts_from_a_currency_source_need_an_anchor_currency() {
-    let mut l = ledger();
-    l.doc["sources"][0]["projection"]["fields"]
-        .as_object_mut()
-        .unwrap()
-        .remove("currency");
-    l.output()["columns"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|c| c["name"] != "currency");
-    l.group(
-        &["customer"],
-        vec![measure(
-            "components",
-            "sum",
-            detail("line_components", "sum", Some("amount")),
-        )],
-    );
-    // Without currency anywhere the grouped sum is accepted.
-    assert_eq!(static_code(&l.recipe()), "valid");
-    // Components that carry a currency cannot be summed across lines whose own
-    // currency is undeclared: nothing would keep USD and AUD apart.
-    l.doc["sources"][2]["projection"]["fields"]["currency"] = column("currency", string());
-    l.write(
-        "components",
-        "id,line,amount,currency\nk1,L1,1,AUD\nk4,L2,4,USD\n",
-    );
-    assert_eq!(static_code(&l.recipe()), "GRAIN_VIOLATION");
-    assert_eq!(failure(&l.run()), "GRAIN_VIOLATION");
 }

@@ -80,7 +80,6 @@ pub fn sales_columns() -> Vec<Json> {
     vec![
         named("CustNo", field("customer_month", "CustNo")),
         named("month", field("customer_month", "month")),
-        named("currency", text("AUD")),
         named(
             "sales",
             json!({"op":"aggregate","relationship":"sales","function":"sum","field":"gross"}),

@@ -44,7 +44,7 @@ fn report_keeps_comparable_totals_distinct_from_the_full_population() {
         "{:?}",
         report.diagnostics
     );
-    let combined = &report.manifest["totals"]["combined"]["AUD"];
+    let combined = &report.manifest["totals"]["combined"];
     assert_eq!(
         combined["rows"],
         json!({"population":3,"resolved":2,"unresolved":1})
@@ -60,7 +60,7 @@ fn report_keeps_comparable_totals_distinct_from_the_full_population() {
     assert_eq!(expected["population"], Json::Null);
     assert_eq!(expected["null_rows"], 1);
     assert_eq!(combined["columns"]["variance"]["comparable"], "15.00");
-    let a = &report.manifest["totals"]["by_output"]["a_review"]["AUD"];
+    let a = &report.manifest["totals"]["by_output"]["a_review"];
     assert_eq!(a["columns"]["billed"]["population"], "130.00");
     assert_eq!(a["columns"]["billed"]["comparable"], "110.00");
     // Never labelled fully reconciled.
@@ -93,7 +93,7 @@ fn overlapping_review_outputs_keep_only_per_output_totals() {
     assert_eq!(totals["combined_withheld_reason"], "shared_output_anchor");
     for id in ["a_review", "second_review"] {
         assert_eq!(
-            totals["by_output"][id]["AUD"]["columns"]["billed"]["population"],
+            totals["by_output"][id]["columns"]["billed"]["population"],
             "130.00"
         );
     }
@@ -476,7 +476,7 @@ fn components_are_a_separate_keyed_detail_output_with_parent_references() {
     assert_eq!(report.tables["a_review"].len(), 2);
     assert_eq!(text(&report.tables["a_review"][0]["billed"]), "110.00");
     assert_eq!(
-        report.manifest["totals"]["combined"]["AUD"]["columns"]["billed"]["population"],
+        report.manifest["totals"]["combined"]["columns"]["billed"]["population"],
         "180.00"
     );
     let detail = &report.tables["components_detail"];
@@ -726,7 +726,7 @@ fn run_statuses_distinguish_complete_unresolved_empty_and_cancelled() {
     assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
     assert_eq!(report.manifest["reconciliation"]["status"], "complete");
     assert_eq!(
-        report.manifest["totals"]["combined"]["AUD"]["columns"]["expected"]["population"],
+        report.manifest["totals"]["combined"]["columns"]["expected"]["population"],
         "195.00"
     );
     // An empty selected population succeeds with zero counts and no completeness claim.
@@ -907,7 +907,7 @@ fn detail_records_matched_by_several_parent_lines_are_flagged_not_duplicated() {
     // Primary rows and billed totals are unchanged; shared detail has no single parent.
     assert_eq!(report.tables["a_review"].len(), 2);
     assert_eq!(
-        report.manifest["totals"]["combined"]["AUD"]["columns"]["billed"]["population"],
+        report.manifest["totals"]["combined"]["columns"]["billed"]["population"],
         "180.00"
     );
     let detail = &report.tables["components_detail"];

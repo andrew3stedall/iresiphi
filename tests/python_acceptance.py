@@ -83,7 +83,7 @@ class TwoSupplierParity(unittest.TestCase):
             self.assertEqual(result.status, "succeeded_with_unresolved")
             self.assertEqual(result.status, expected["status"])
             manifest = result.manifest
-            combined = manifest["totals"]["combined"]["AUD"]
+            combined = manifest["totals"]["combined"]
             self.assertEqual(combined["columns"]["billed"]["population"], "180.00")
             self.assertEqual(combined["columns"]["billed"]["comparable"], "160.00")
             self.assertEqual(combined["columns"]["expected"]["comparable"], "145.00")
@@ -205,7 +205,7 @@ class SaveReopenRebind(unittest.TestCase):
             totals = {}
             for name, folder in [("first", first), ("second", second)]:
                 with iresiphi.run(reopened, support.bindings(folder), support.policy(folder)) as result:
-                    totals[name] = result.manifest["totals"]["combined"]["AUD"]["columns"]
+                    totals[name] = result.manifest["totals"]["combined"]["columns"]
                     self.assertEqual(result.manifest["recipe_hash"], recipe.hash)
             self.assertEqual(totals["first"]["billed"]["population"], "180.00")
             self.assertEqual(totals["second"]["billed"]["population"], "190.00")
@@ -297,7 +297,7 @@ class CustomerMonthParity(unittest.TestCase):
                 ("B", "2026-02"): Decimal("600.00"), ("C", "2026-02"): Decimal("400.00")})
             self.assertEqual(rows[("A", "2026-02")]["sales"], Decimal("0.00"))
             self.assertEqual(rows[("B", "2026-02")]["transactions"], 1)
-            columns = result.manifest["totals"]["by_output"]["customer_targets"]["AUD"]["columns"]
+            columns = result.manifest["totals"]["by_output"]["customer_targets"]["columns"]
             self.assertEqual(columns["sales"]["population"], "470.00")
             self.assertNotIn("target_context", columns)
             self.assertEqual(columns["allocated_target"]["allocation"]["source_total"], "2400.00")
