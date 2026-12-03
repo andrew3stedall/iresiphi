@@ -377,7 +377,7 @@ fn ledger() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         );
     }
     let string = |p: &str| json!({"path": p, "data_type": {"kind": "string"}});
-    let money = json!({"kind": "decimal", "precision": 18, "scale": 2});
+    let money = json!({"kind": "decimal"});
     let recipe: Recipe = serde_json::from_value(json!({
         "format_version": "0.1", "name": "ledger",
         "sources": [
@@ -454,7 +454,7 @@ fn spilled_details_do_not_change_aggregates_or_detail_outputs() {
     };
     let l1 = row("review", "L1");
     assert_eq!(invoice::text(&l1["components"]), "3");
-    assert_eq!(invoice::text(&l1["component_total"]), "6.00");
+    assert_eq!(invoice::text(&l1["component_total"]), "6");
     let k1 = row("components_detail", "k1");
     assert_eq!(invoice::text(&k1["parts"]), "2");
     assert_eq!(invoice::text(&k1["kept_parts"]), "1");

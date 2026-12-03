@@ -46,8 +46,8 @@ def date_type():
     return {"kind": "date"}
 
 
-def decimal_type(precision, scale):
-    return {"kind": "decimal", "precision": precision, "scale": scale}
+def decimal_type():
+    return {"kind": "decimal"}
 
 
 # -- tagged literal values -----------------------------------------------------
@@ -58,7 +58,7 @@ def _decimal_text(value):
     return format(value, "f")
 
 
-def tagged(value, precision=None, scale=None):
+def tagged(value):
     """The exact tagged transport form of a Python value."""
     if value is None:
         return {"kind": "null"}
@@ -69,13 +69,7 @@ def tagged(value, precision=None, scale=None):
     if isinstance(value, str):
         return {"kind": "string", "value": value}
     if isinstance(value, decimal.Decimal):
-        text = _decimal_text(value)
-        if scale is None:
-            scale = max(0, -value.as_tuple().exponent)
-        if precision is None:
-            integer = text.lstrip("-").split(".")[0].lstrip("0")
-            precision = max(1, len(integer) + scale)
-        return {"kind": "decimal", "value": text, "precision": precision, "scale": scale}
+        return {"kind": "decimal", "value": _decimal_text(value)}
     if isinstance(value, datetime.datetime):
         raise _non_portable("timestamps are deferred; convert to a declared business date")
     if isinstance(value, datetime.date):
@@ -87,9 +81,9 @@ def tagged(value, precision=None, scale=None):
     raise _non_portable(f"{type(value).__name__} is not a portable scalar value")
 
 
-def lit(value, precision=None, scale=None):
-    """A literal expression. Decimal precision/scale default to the value's own digits."""
-    return {"op": "literal", "value": tagged(value, precision, scale)}
+def lit(value):
+    """A literal expression. Decimals keep their own written digits."""
+    return {"op": "literal", "value": tagged(value)}
 
 
 # -- expressions ---------------------------------------------------------------
@@ -129,12 +123,12 @@ def is_null(expr):
 
 
 def coalesce(*values):
-    """First non-null value; all-decimal branches widen to the smallest lossless decimal type."""
+    """First non-null value; decimal branches keep their own scales."""
     return {"op": "coalesce", "values": list(values)}
 
 
 def case(condition, then, otherwise):
-    """Conditional branch; all-decimal branches widen to the smallest lossless decimal type."""
+    """Conditional branch; decimal branches keep their own scales."""
     return {"op": "case", "condition": condition, "then": then, "otherwise": otherwise}
 
 
@@ -142,10 +136,9 @@ def cast(expr, data_type):
     return {"op": "cast", "expr": expr, "data_type": data_type}
 
 
-def quantize(expr, precision, scale, rounding="half_even"):
+def quantize(expr, scale, rounding="half_even"):
     """Explicit decimal quantization; ``rounding`` is ``half_even``, ``toward_zero``, ``ceiling`` or ``away_from_zero``."""
-    return {"op": "quantize", "expr": expr, "precision": precision, "scale": scale,
-            "rounding": rounding}
+    return {"op": "quantize", "expr": expr, "scale": scale, "rounding": rounding}
 
 
 def valid_on(date, valid_from, valid_to):
@@ -255,7 +248,7 @@ def period_match(key, date):
     return {"key": key, "date": date, "calendar": "month"}
 
 
-def allocation(name, quantity, partition, via, weight, precision, scale, residual,
+def allocation(name, quantity, partition, via, weight, scale, residual,
                recipient_filter=None, null_weight=None, unallocated=None):
     """Allocate ``quantity=(source, field)`` onto an output's population members.
 
@@ -266,7 +259,7 @@ def allocation(name, quantity, partition, via, weight, precision, scale, residua
     source_id, field_name = quantity
     declared = {"name": name, "quantity": {"source": source_id, "field": field_name},
                 "partition": list(partition), "via": via, "weight": weight,
-                "precision": precision, "scale": scale, "residual": residual}
+                "scale": scale, "residual": residual}
     if recipient_filter is not None:
         declared["recipient_filter"] = recipient_filter
     if null_weight is not None:

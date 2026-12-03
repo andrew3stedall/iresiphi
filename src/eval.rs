@@ -1,21 +1,24 @@
 use crate::{
     model::*,
-    scalar::{Decimal, Rounding},
+    scalar::Decimal,
     validation::{canonical_value, expression_type, value_type},
 };
-use num_bigint::BigInt;
 use std::cmp::Ordering;
 fn fail(code: &str, message: impl Into<String>) -> Error {
     Error::new(code, "execution", message)
 }
 fn decimal(v: &Value) -> Result<Decimal> {
-    if let Value::Decimal {
-        value,
-        precision,
-        scale,
-    } = v
-    {
-        Decimal::parse(value, *precision, *scale).map_err(|e| fail("INVALID_VALUE", e.to_string()))
+    if let Value::Decimal { value } = v {
+        Decimal::parse(value).map_err(|e| {
+            fail(
+                if e.is_overflow() {
+                    "PRECISION_OVERFLOW"
+                } else {
+                    "INVALID_VALUE"
+                },
+                e.to_string(),
+            )
+        })
     } else {
         Err(fail("TYPE_MISMATCH", "decimal required"))
     }
@@ -23,26 +26,6 @@ fn decimal(v: &Value) -> Result<Decimal> {
 fn dv(d: Decimal) -> Value {
     Value::Decimal {
         value: d.to_string(),
-        precision: d.precision,
-        scale: d.scale,
-    }
-}
-fn widen(value: Value, target: Option<Type>) -> Result<Value> {
-    match (&value, target) {
-        (
-            Value::Decimal {
-                precision: vp,
-                scale: vs,
-                ..
-            },
-            Some(Type::Decimal { precision, scale }),
-        ) if *vp != precision || *vs != scale => {
-            let widened = decimal(&value)?
-                .widen(precision, scale)
-                .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?;
-            Ok(dv(widened))
-        }
-        _ => Ok(value),
     }
 }
 fn integer(v: &Value) -> Result<i64> {
@@ -68,14 +51,7 @@ pub fn compare(a: &Value, b: &Value) -> Result<Option<Ordering>> {
         return Ok(None);
     }
     Ok(Some(match (a, b) {
-        (Value::Decimal { .. }, Value::Decimal { .. }) => {
-            let x = decimal(a)?;
-            let y = decimal(b)?;
-            let s = x.scale.max(y.scale);
-            let left = BigInt::from(x.coefficient) * BigInt::from(10).pow((s - x.scale).into());
-            let right = BigInt::from(y.coefficient) * BigInt::from(10).pow((s - y.scale).into());
-            left.cmp(&right)
-        }
+        (Value::Decimal { .. }, Value::Decimal { .. }) => decimal(a)?.cmp_value(decimal(b)?),
         (Value::Int64 { .. }, Value::Int64 { .. }) => integer(a)?.cmp(&integer(b)?),
         (Value::String { value: a }, Value::String { value: b })
         | (Value::Date { value: a }, Value::Date { value: b }) => a.cmp(b),
@@ -99,7 +75,7 @@ pub fn cast(value: Value, target: &Type) -> Result<Value> {
                 Value::String { value }
                 | Value::Date { value }
                 | Value::Int64 { value }
-                | Value::Decimal { value, .. } => value,
+                | Value::Decimal { value } => value,
                 Value::Boolean { value } => value.to_string(),
                 Value::Null => unreachable!(),
             },
@@ -125,32 +101,26 @@ pub fn cast(value: Value, target: &Type) -> Result<Value> {
                 value: n.to_string(),
             }
         }
-        Type::Decimal { precision, scale } => {
-            let text = match &value {
-                Value::String { value } => value.clone(),
-                // Integer text is always well formed, so failure is narrowing overflow.
-                Value::Int64 { value } => {
-                    return Ok(dv(Decimal::parse(value, *precision, *scale)
-                        .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?));
-                }
-                Value::Decimal { .. } => {
-                    let d = decimal(&value)?;
-                    let out = d
-                        .quantize(*precision, *scale, Rounding::TowardZero)
-                        .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?;
-                    if compare(&value, &dv(out))? != Some(Ordering::Equal) {
-                        return Err(fail(
-                            "INVALID_CAST",
-                            "inexact decimal cast requires quantize",
-                        ));
-                    }
-                    return Ok(dv(out));
-                }
-                _ => return Err(fail("INVALID_CAST", "cannot convert value to decimal")),
-            };
-            dv(Decimal::parse(&text, *precision, *scale)
-                .map_err(|e| fail("INVALID_CAST", e.to_string()))?)
-        }
+        Type::Decimal => match &value {
+            Value::String { value } => {
+                let d = Decimal::parse(value).map_err(|e| {
+                    fail(
+                        if e.is_overflow() {
+                            "ARITHMETIC_OVERFLOW"
+                        } else {
+                            "INVALID_CAST"
+                        },
+                        e.to_string(),
+                    )
+                })?;
+                dv(d)
+            }
+            Value::Int64 { value } => dv(
+                Decimal::parse(value).map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?
+            ),
+            Value::Decimal { .. } => value,
+            _ => return Err(fail("INVALID_CAST", "cannot convert value to decimal")),
+        },
         Type::Date => match value {
             Value::Date { value } | Value::String { value } => Value::Date { value },
             _ => return Err(fail("INVALID_CAST", "date requires explicit ISO text")),
@@ -223,13 +193,10 @@ where
                 (Value::Decimal { .. }, Value::Decimal { .. }) => {
                     let a = decimal(&a)?;
                     let b = decimal(&b)?;
-                    let Some(Type::Decimal { precision, scale }) = expression_type(expr, r)? else {
-                        return Err(fail("TYPE_MISMATCH", "decimal arithmetic"));
-                    };
                     let result = match expr {
-                        Add { .. } => a.checked_add(b, precision, scale),
-                        Subtract { .. } => a.checked_sub(b, precision, scale),
-                        _ => a.checked_mul(b, precision, scale),
+                        Add { .. } => a.checked_add(b),
+                        Subtract { .. } => a.checked_sub(b),
+                        _ => a.checked_mul(b),
                     }
                     .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?;
                     Ok(dv(result))
@@ -300,7 +267,7 @@ where
             for e in values {
                 let value = next(e)?;
                 if value != Value::Null {
-                    return widen(value, expression_type(expr, r)?);
+                    return Ok(value);
                 }
             }
             Ok(Value::Null)
@@ -310,17 +277,15 @@ where
             then,
             otherwise,
         } => {
-            let value = if truth(&next(condition)?)? == Some(true) {
-                next(then)?
+            if truth(&next(condition)?)? == Some(true) {
+                next(then)
             } else {
-                next(otherwise)?
-            };
-            widen(value, expression_type(expr, r)?)
+                next(otherwise)
+            }
         }
         Cast { expr, data_type } => cast(next(expr)?, data_type),
         Quantize {
             expr,
-            precision,
             scale,
             rounding,
         } => {
@@ -329,7 +294,7 @@ where
                 return Ok(value);
             }
             Ok(dv(decimal(&value)?
-                .quantize(*precision, *scale, *rounding)
+                .quantize(*scale, *rounding)
                 .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?))
         }
         Aggregate { .. } => Err(fail(

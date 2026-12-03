@@ -85,7 +85,7 @@ fn rate_card_recipe(extra_columns: Vec<Json>) -> Json {
                     "fields": {
                         "line_id": {"path": "line_id", "data_type": {"kind": "string"}},
                         "sku": {"path": "sku", "data_type": {"kind": "string"}},
-                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                        "billed": {"path": "billed", "data_type": {"kind": "decimal"}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
                 },
@@ -98,7 +98,7 @@ fn rate_card_recipe(extra_columns: Vec<Json>) -> Json {
                     "fields": {
                         "row_id": {"path": "row_id", "data_type": {"kind": "string"}},
                         "sku": {"path": "sku", "data_type": {"kind": "string"}},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}, "nullable": true},
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal"}, "nullable": true},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}},
                         "note": {"path": "note", "data_type": {"kind": "string"}, "nullable": true}
                     }
@@ -538,7 +538,7 @@ fn overlapping_validity_and_range_keys_resolve_only_when_read_fields_agree() {
                         "max_kg": {"path": "max_kg", "data_type": {"kind": "int64"}, "nullable": true},
                         "start": {"path": "start", "data_type": {"kind": "date"}},
                         "end": {"path": "end", "data_type": {"kind": "date"}, "nullable": true},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal"}}
                     }
                 },
                 "identity": ["id"],
@@ -718,7 +718,7 @@ fn multi_hop_bridges_resolve_agreeing_duplicates_and_keep_disagreeing_ambiguous(
                 "projection": {"fields": {
                     "id": {"path": "id", "data_type": {"kind": "string"}},
                     "class": {"path": "class", "data_type": {"kind": "string"}},
-                    "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                    "rate": {"path": "rate", "data_type": {"kind": "decimal"}}
                 }},
                 "identity": ["id"],
                 "grain": ["id"]

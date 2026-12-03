@@ -143,7 +143,7 @@ fn rust_matches_the_shared_customer_month_golden() {
     let expected = &actual["expected"];
     assert_eq!(expected["status"], "succeeded");
     let totals = &expected["totals"]["by_output"]["customer_targets"]["columns"];
-    assert_eq!(totals["sales"]["population"], "470.00");
+    assert_eq!(totals["sales"]["population"], "470");
     assert_eq!(totals["allocated_target"]["population"], "2400.00");
     assert_eq!(
         totals["allocated_target"]["allocation"]["source_total"],

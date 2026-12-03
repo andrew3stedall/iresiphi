@@ -41,17 +41,16 @@ pub fn value_type(v: &Value) -> Result<Option<Type>> {
                 .map_err(|_| error("INVALID_VALUE", "invalid Int64"))?;
             Some(Type::Int64)
         }
-        Value::Decimal {
-            value,
-            precision,
-            scale,
-        } => {
-            crate::scalar::Decimal::parse(value, *precision, *scale)
-                .map_err(|e| error("INVALID_VALUE", e.to_string()))?;
-            Some(Type::Decimal {
-                precision: *precision,
-                scale: *scale,
-            })
+        Value::Decimal { value } => {
+            crate::scalar::Decimal::parse(value).map_err(|e| {
+                let code = if e.is_overflow() {
+                    "PRECISION_OVERFLOW"
+                } else {
+                    "INVALID_VALUE"
+                };
+                error(code, e.to_string())
+            })?;
+            Some(Type::Decimal)
         }
         Value::Date { value } => {
             if !iso_date_shape(value) {
@@ -71,29 +70,21 @@ pub fn canonical_value(v: &Value) -> Result<Value> {
         Value::Int64 { value } => Value::Int64 {
             value: value.parse::<i64>().expect("validated").to_string(),
         },
-        Value::Decimal {
-            value,
-            precision,
-            scale,
-        } => Value::Decimal {
-            value: crate::scalar::Decimal::parse(value, *precision, *scale)
+        Value::Decimal { value } => Value::Decimal {
+            value: crate::scalar::Decimal::parse(value)
                 .expect("validated")
                 .to_string(),
-            precision: *precision,
-            scale: *scale,
         },
         other => other.clone(),
     })
 }
-fn check_type(t: &Type) -> Result<()> {
-    if let Type::Decimal { precision, scale } = t {
-        if *precision == 0 || *precision > 38 || scale > precision {
-            return Err(error(
-                "INVALID_TYPE",
-                "decimal requires 1 <= precision <= 38 and 0 <= scale <= precision",
-            ));
-        }
+fn check_scale(scale: u8) -> Result<()> {
+    if scale > crate::scalar::MAX_PRECISION {
+        return Err(error("INVALID_TYPE", "decimal scale must be at most 38"));
     }
+    Ok(())
+}
+fn check_type(_t: &Type) -> Result<()> {
     Ok(())
 }
 fn source<'a>(r: &'a Recipe, id: &str) -> Result<&'a Source> {
@@ -157,34 +148,6 @@ fn compatible(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
         (None, b) => Ok(b),
         (a, None) => Ok(a),
         (Some(a), Some(b)) if a == b => Ok(Some(a)),
-        (
-            Some(Type::Decimal {
-                precision: p,
-                scale: s,
-            }),
-            Some(Type::Decimal {
-                precision: q,
-                scale: t,
-            }),
-        ) => {
-            let scale = s.max(t);
-            let precision =
-                u16::from(p.saturating_sub(s).max(q.saturating_sub(t))) + u16::from(scale);
-            if precision > 38 {
-                return Err(error(
-                    "PRECISION_OVERFLOW",
-                    format!(
-                        "inferred decimal({precision},{scale}) exceeds precision 38; quantize or narrow inputs explicitly"
-                    ),
-                ));
-            }
-            let ty = Type::Decimal {
-                precision: precision as u8,
-                scale,
-            };
-            check_type(&ty)?;
-            Ok(Some(ty))
-        }
         _ => Err(error("TYPE_MISMATCH", "explicit cast required")),
     }
 }
@@ -254,42 +217,11 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             let b = infer(right, r, visiting)?;
             match (a, b) {
                 (None, None) => Ok(None),
-                (None, Some(t)) | (Some(t), None)
-                    if matches!(t, Type::Int64 | Type::Decimal { .. }) =>
-                {
+                (None, Some(t)) | (Some(t), None) if matches!(t, Type::Int64 | Type::Decimal) => {
                     Ok(Some(t))
                 }
                 (Some(Type::Int64), Some(Type::Int64)) => Ok(Some(Type::Int64)),
-                (
-                    Some(Type::Decimal {
-                        precision: p,
-                        scale: s,
-                    }),
-                    Some(Type::Decimal {
-                        precision: q,
-                        scale: t,
-                    }),
-                ) => {
-                    let (precision, scale) = if matches!(e, Multiply { .. }) {
-                        (p + q, s + t)
-                    } else {
-                        (
-                            p.saturating_sub(s).max(q.saturating_sub(t)) + s.max(t) + 1,
-                            s.max(t),
-                        )
-                    };
-                    if precision > 38 {
-                        return Err(error(
-                            "PRECISION_OVERFLOW",
-                            format!(
-                                "inferred decimal({precision},{scale}) exceeds precision 38; quantize or narrow inputs explicitly"
-                            ),
-                        ));
-                    }
-                    let ty = Type::Decimal { precision, scale };
-                    check_type(&ty)?;
-                    Ok(Some(ty))
-                }
+                (Some(Type::Decimal), Some(Type::Decimal)) => Ok(Some(Type::Decimal)),
                 _ => Err(error(
                     "TYPE_MISMATCH",
                     "arithmetic requires same numeric domains",
@@ -299,12 +231,7 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
         Equal { left, right } | Less { left, right } | LessEqual { left, right } => {
             let a = infer(left, r, visiting)?;
             let b = infer(right, r, visiting)?;
-            match (&a, &b) {
-                (Some(Type::Decimal { .. }), Some(Type::Decimal { .. })) => {}
-                _ => {
-                    compatible(a, b)?;
-                }
-            }
+            compatible(a, b)?;
             Ok(Some(Type::Boolean))
         }
         And { left, right } | Or { left, right } => {
@@ -358,9 +285,9 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                 (Some(a), b) if a == b => true,
                 (_, Type::String) => true,
                 (Some(Type::String), _) => true,
-                (Some(Type::Int64), Type::Decimal { .. })
-                | (Some(Type::Decimal { .. }), Type::Decimal { .. })
-                | (Some(Type::Decimal { .. }), Type::Int64) => true,
+                (Some(Type::Int64), Type::Decimal)
+                | (Some(Type::Decimal), Type::Decimal)
+                | (Some(Type::Decimal), Type::Int64) => true,
                 _ => false,
             };
             if !allowed {
@@ -368,21 +295,12 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             }
             Ok(Some(data_type.clone()))
         }
-        Quantize {
-            expr,
-            precision,
-            scale,
-            ..
-        } => {
-            if !matches!(infer(expr, r, visiting)?, None | Some(Type::Decimal { .. })) {
+        Quantize { expr, scale, .. } => {
+            if !matches!(infer(expr, r, visiting)?, None | Some(Type::Decimal)) {
                 return Err(error("TYPE_MISMATCH", "quantize requires decimal"));
             }
-            let t = Type::Decimal {
-                precision: *precision,
-                scale: *scale,
-            };
-            check_type(&t)?;
-            Ok(Some(t))
+            check_scale(*scale)?;
+            Ok(Some(Type::Decimal))
         }
         Aggregate {
             relationship: relationship_id,
@@ -409,10 +327,7 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                     let t = aggregate_field()?.data_type.clone();
                     if function == "sum" {
                         match t {
-                            Type::Decimal { scale, .. } => Ok(Some(Type::Decimal {
-                                precision: 38,
-                                scale,
-                            })),
+                            Type::Decimal => Ok(Some(Type::Decimal)),
                             Type::Int64 => Ok(Some(Type::Int64)),
                             _ => Err(error("TYPE_MISMATCH", "sum requires numeric input")),
                         }
@@ -565,14 +480,11 @@ fn line_scope(e: &Expr, out: &Output, lineage: bool) -> Result<Expr> {
             return Ok(c.expr.clone());
         }
         // Allocated values exist after allocation, before the output filter.
-        if let Some(a) = out.allocations.iter().find(|a| a.name == name) {
+        if out.allocations.iter().any(|a| a.name == name) {
             return Ok(if lineage {
                 Expr::Literal { value: Value::Null }
             } else {
-                typed_null(Some(Type::Decimal {
-                    precision: a.precision,
-                    scale: a.scale,
-                }))
+                typed_null(Some(Type::Decimal))
             });
         }
         Err(if out.aggregates.iter().any(|a| a.name == name) {
@@ -661,11 +573,7 @@ pub(crate) fn aggregate_type(a: &GroupAggregate, r: &Recipe, out: &Output) -> Re
     match a.function.as_str() {
         "count_records" | "count_non_null" => Ok(Some(Type::Int64)),
         "sum" => match input {
-            Some(Type::Decimal { scale, .. }) => Ok(Some(Type::Decimal {
-                precision: 38,
-                scale,
-            })),
-            Some(Type::Int64) | None => Ok(input),
+            Some(Type::Decimal | Type::Int64) | None => Ok(input),
             _ => Err(error("TYPE_MISMATCH", "sum requires numeric input")),
         },
         "min" | "max" => Ok(input),
@@ -829,11 +737,6 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
 fn normalize_literals(value: &mut Json) {
     match value {
         Json::Object(map) => {
-            let small = |key: &str| {
-                map.get(key)
-                    .and_then(Json::as_u64)
-                    .and_then(|n| u8::try_from(n).ok())
-            };
             let literal = match (
                 map.get("kind").and_then(Json::as_str),
                 map.get("value").and_then(Json::as_str),
@@ -841,15 +744,8 @@ fn normalize_literals(value: &mut Json) {
                 (Some("int64"), Some(text)) if map.len() == 2 => {
                     Some(Value::Int64 { value: text.into() })
                 }
-                (Some("decimal"), Some(text)) if map.len() == 4 => {
-                    match (small("precision"), small("scale")) {
-                        (Some(precision), Some(scale)) => Some(Value::Decimal {
-                            value: text.into(),
-                            precision,
-                            scale,
-                        }),
-                        _ => None,
-                    }
+                (Some("decimal"), Some(text)) if map.len() == 2 => {
+                    Some(Value::Decimal { value: text.into() })
                 }
                 _ => None,
             };
@@ -1304,11 +1200,7 @@ fn check_relationships(r: &Recipe) -> Result<()> {
                     &hi_field.data_type
                 ),
                 (Type::Int64, Type::Int64, Type::Int64)
-                    | (
-                        Type::Decimal { .. },
-                        Type::Decimal { .. },
-                        Type::Decimal { .. }
-                    )
+                    | (Type::Decimal, Type::Decimal, Type::Decimal)
             );
             if !numeric_compatible {
                 return Err(error(
@@ -1891,7 +1783,7 @@ fn output_columns(r: &Recipe, out: &Output) -> Json {
 pub(crate) fn additive(r: &Recipe, out: &Output, c: &Column) -> bool {
     matches!(
         expression_type(&c.expr, r),
-        Ok(Some(Type::Int64 | Type::Decimal { .. }))
+        Ok(Some(Type::Int64 | Type::Decimal))
     ) && ownership(&c.expr, r, &out.anchor, &mut BTreeSet::new()) == Ownership::Owned
 }
 /// Schema of an allocated column: owned by the recipient through allocation,
@@ -1899,7 +1791,7 @@ pub(crate) fn additive(r: &Recipe, out: &Output, c: &Column) -> bool {
 fn allocation_column(r: &Recipe, a: &Allocation, grain: &[String]) -> Json {
     json!({
         "name": a.name,
-        "type": Type::Decimal { precision: a.precision, scale: a.scale },
+        "type": Type::Decimal,
         "role": "allocation",
         "ownership": "allocated",
         "additive": true,
@@ -2403,6 +2295,7 @@ const DATA_CHECKS: [(&str, &[&str]); 4] = [
         &[
             "INVALID_VALUE",
             "INVALID_DECIMAL",
+            "PRECISION_OVERFLOW",
             "INVALID_DATE",
             "TYPE_MISMATCH",
             "NULL_REQUIRED",
@@ -2808,7 +2701,7 @@ fn check_period_match(r: &Recipe, rel: &Relationship) -> Result<()> {
 fn check_allocation_types(r: &Recipe, out: &Output) -> Result<()> {
     for a in &out.allocations {
         let quantity = field(r, &a.quantity.source, &a.quantity.field)?;
-        if !matches!(quantity.data_type, Type::Decimal { .. }) {
+        if quantity.data_type != Type::Decimal {
             return Err(error(
                 "TYPE_MISMATCH",
                 format!(
@@ -2817,13 +2710,10 @@ fn check_allocation_types(r: &Recipe, out: &Output) -> Result<()> {
                 ),
             ));
         }
-        check_type(&Type::Decimal {
-            precision: a.precision,
-            scale: a.scale,
-        })?;
+        check_scale(a.scale)?;
         if !matches!(
             expression_type(&a.weight, r)?,
-            Some(Type::Int64 | Type::Decimal { .. })
+            Some(Type::Int64 | Type::Decimal)
         ) {
             return Err(error(
                 "TYPE_MISMATCH",
@@ -2904,16 +2794,6 @@ fn check_population_output(r: &Recipe, out: &Output) -> Result<()> {
                 "allocation {} partition {:?} must be the grain {:?} of {} and the target keys of {}",
                 a.name, a.partition, coarse.grain, coarse.id, via.id
             )));
-        }
-        if let Type::Decimal { scale, .. } =
-            field(r, &a.quantity.source, &a.quantity.field)?.data_type
-        {
-            if a.scale < scale {
-                return Err(invalid_allocation(format!(
-                    "allocation {} result scale {} is below the quantity scale {scale}; assigned amounts could not conserve the quantity",
-                    a.name, a.scale
-                )));
-            }
         }
         check_output_paths(&a.weight, r, &out.anchor, &mut BTreeSet::new())?;
         if let Some(filter) = &a.recipient_filter {
@@ -3014,10 +2894,8 @@ fn allocation_node(r: &Recipe, out: &Output, a: &Allocation, unsupported: &mut V
     let base = format!("output:{}/allocation:{}", out.id, a.name);
     let mut node = expression_node(base.clone(), "allocation", &a.weight, r, unsupported);
     let weight_type = node["type"].take();
-    node["type"] = json!(Type::Decimal {
-        precision: a.precision,
-        scale: a.scale
-    });
+    node["type"] = json!(Type::Decimal);
+    node["scale"] = json!(a.scale);
     node["weight_type"] = weight_type;
     node["quantity"] = json!(format!(
         "source:{}/field:{}",

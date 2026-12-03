@@ -1,5 +1,5 @@
 {
-  "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"customer month targets\",\"outputs\":[{\"aggregates\":[],\"allocations\":[{\"name\":\"allocated_target\",\"partition\":[\"Territory\",\"Period\"],\"precision\":18,\"quantity\":{\"field\":\"Goal\",\"source\":\"targets\"},\"residual\":\"largest_remainder\",\"scale\":2,\"via\":\"region_target\",\"weight\":{\"field\":\"Share\",\"op\":\"field\",\"path\":[],\"source\":\"customer_month\"}}],\"anchor\":\"customer_month\",\"columns\":[{\"expr\":{\"field\":\"CustNo\",\"op\":\"field\",\"path\":[],\"source\":\"customer_month\"},\"name\":\"CustNo\"},{\"expr\":{\"field\":\"month\",\"op\":\"field\",\"path\":[],\"source\":\"customer_month\"},\"name\":\"month\"},{\"expr\":{\"field\":\"gross\",\"filter\":null,\"function\":\"sum\",\"op\":\"aggregate\",\"relationship\":\"sales\"},\"name\":\"sales\"},{\"expr\":{\"field\":null,\"filter\":null,\"function\":\"count_records\",\"op\":\"aggregate\",\"relationship\":\"sales\"},\"name\":\"transactions\"},{\"expr\":{\"field\":\"Goal\",\"op\":\"field\",\"path\":[\"region_target\"],\"source\":\"targets\"},\"name\":\"target_context\"}],\"complete\":[\"sales\"],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"customer_targets\"}],\"populations\":[{\"id\":\"customer_month\",\"period\":{\"calendar\":\"month\",\"field\":\"month\",\"values\":[\"2026-01\",\"2026-02\"]},\"recipients\":\"customers\"}],\"relationships\":[{\"cardinality\":\"many_to_one\",\"from\":\"customer_month\",\"from_keys\":[\"SalesArea\",\"month\"],\"id\":\"region_target\",\"strict\":false,\"to\":\"targets\",\"to_keys\":[\"Territory\",\"Period\"],\"validity\":null},{\"cardinality\":\"one_to_many\",\"from\":\"customer_month\",\"from_keys\":[\"CustNo\"],\"id\":\"sales\",\"period\":{\"calendar\":\"month\",\"date\":\"booked_at\",\"key\":\"month\"},\"strict\":false,\"to\":\"transactions\",\"to_keys\":[\"buyer_ref\"],\"validity\":null}],\"required_capabilities\":[\"allocation\",\"population\"],\"sources\":[{\"grain\":[\"CustNo\"],\"id\":\"customers\",\"identity\":[\"CustNo\"],\"projection\":{\"array\":null,\"fields\":{\"CustNo\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"CustNo\"},\"SalesArea\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"SalesArea\"},\"Share\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"Share\"}}}},{\"grain\":[\"Territory\",\"Period\"],\"id\":\"targets\",\"identity\":[\"Territory\",\"Period\"],\"projection\":{\"array\":null,\"fields\":{\"Goal\":{\"data_type\":{\"kind\":\"decimal\",\"precision\":18,\"scale\":2},\"header\":false,\"nullable\":true,\"path\":\"Goal\"},\"Period\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Period\"},\"Territory\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Territory\"}}}},{\"grain\":[\"receipt_id\"],\"id\":\"transactions\",\"identity\":[\"receipt_id\"],\"projection\":{\"array\":null,\"fields\":{\"booked_at\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":true,\"path\":\"booked_at\"},\"buyer_ref\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"buyer_ref\"},\"gross\":{\"data_type\":{\"kind\":\"decimal\",\"precision\":18,\"scale\":2},\"header\":false,\"nullable\":false,\"path\":\"gross\"},\"receipt_id\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"receipt_id\"}}}}]}",
+  "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"customer month targets\",\"outputs\":[{\"aggregates\":[],\"allocations\":[{\"name\":\"allocated_target\",\"partition\":[\"Territory\",\"Period\"],\"quantity\":{\"field\":\"Goal\",\"source\":\"targets\"},\"residual\":\"largest_remainder\",\"scale\":2,\"via\":\"region_target\",\"weight\":{\"field\":\"Share\",\"op\":\"field\",\"path\":[],\"source\":\"customer_month\"}}],\"anchor\":\"customer_month\",\"columns\":[{\"expr\":{\"field\":\"CustNo\",\"op\":\"field\",\"path\":[],\"source\":\"customer_month\"},\"name\":\"CustNo\"},{\"expr\":{\"field\":\"month\",\"op\":\"field\",\"path\":[],\"source\":\"customer_month\"},\"name\":\"month\"},{\"expr\":{\"field\":\"gross\",\"filter\":null,\"function\":\"sum\",\"op\":\"aggregate\",\"relationship\":\"sales\"},\"name\":\"sales\"},{\"expr\":{\"field\":null,\"filter\":null,\"function\":\"count_records\",\"op\":\"aggregate\",\"relationship\":\"sales\"},\"name\":\"transactions\"},{\"expr\":{\"field\":\"Goal\",\"op\":\"field\",\"path\":[\"region_target\"],\"source\":\"targets\"},\"name\":\"target_context\"}],\"complete\":[\"sales\"],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"customer_targets\"}],\"populations\":[{\"id\":\"customer_month\",\"period\":{\"calendar\":\"month\",\"field\":\"month\",\"values\":[\"2026-01\",\"2026-02\"]},\"recipients\":\"customers\"}],\"relationships\":[{\"cardinality\":\"many_to_one\",\"from\":\"customer_month\",\"from_keys\":[\"SalesArea\",\"month\"],\"id\":\"region_target\",\"strict\":false,\"to\":\"targets\",\"to_keys\":[\"Territory\",\"Period\"],\"validity\":null},{\"cardinality\":\"one_to_many\",\"from\":\"customer_month\",\"from_keys\":[\"CustNo\"],\"id\":\"sales\",\"period\":{\"calendar\":\"month\",\"date\":\"booked_at\",\"key\":\"month\"},\"strict\":false,\"to\":\"transactions\",\"to_keys\":[\"buyer_ref\"],\"validity\":null}],\"required_capabilities\":[\"allocation\",\"population\"],\"sources\":[{\"grain\":[\"CustNo\"],\"id\":\"customers\",\"identity\":[\"CustNo\"],\"projection\":{\"array\":null,\"fields\":{\"CustNo\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"CustNo\"},\"SalesArea\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"SalesArea\"},\"Share\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"Share\"}}}},{\"grain\":[\"Territory\",\"Period\"],\"id\":\"targets\",\"identity\":[\"Territory\",\"Period\"],\"projection\":{\"array\":null,\"fields\":{\"Goal\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":true,\"path\":\"Goal\"},\"Period\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Period\"},\"Territory\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Territory\"}}}},{\"grain\":[\"receipt_id\"],\"id\":\"transactions\",\"identity\":[\"receipt_id\"],\"projection\":{\"array\":null,\"fields\":{\"booked_at\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":true,\"path\":\"booked_at\"},\"buyer_ref\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"buyer_ref\"},\"gross\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"gross\"},\"receipt_id\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"receipt_id\"}}}}]}",
   "errors": {
     "null_weight": {
       "check": "allocation.weights",
@@ -154,7 +154,6 @@
             }
           ],
           "policy": "largest_remainder",
-          "precision": 18,
           "quantity": "source:targets/field:Goal",
           "recipient_filter": false,
           "recipients": 6,
@@ -304,9 +303,7 @@
             "ownership": "owned",
             "role": "column",
             "type": {
-              "kind": "decimal",
-              "precision": 38,
-              "scale": 2
+              "kind": "decimal"
             }
           },
           {
@@ -347,9 +344,7 @@
             "ownership": "broadcast",
             "role": "column",
             "type": {
-              "kind": "decimal",
-              "precision": 18,
-              "scale": 2
+              "kind": "decimal"
             }
           },
           {
@@ -381,9 +376,7 @@
             "residual": "largest_remainder",
             "role": "allocation",
             "type": {
-              "kind": "decimal",
-              "precision": 18,
-              "scale": 2
+              "kind": "decimal"
             }
           },
           {
@@ -435,8 +428,6 @@
           },
           "allocated_target": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
             "value": "200.00"
           },
           "month": {
@@ -445,15 +436,11 @@
           },
           "sales": {
             "kind": "decimal",
-            "precision": 38,
-            "scale": 2,
-            "value": "0.00"
+            "value": "0"
           },
           "target_context": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
-            "value": "800.00"
+            "value": "800"
           },
           "transactions": {
             "kind": "int64",
@@ -474,8 +461,6 @@
           },
           "allocated_target": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
             "value": "225.00"
           },
           "month": {
@@ -484,15 +469,11 @@
           },
           "sales": {
             "kind": "decimal",
-            "precision": 38,
-            "scale": 2,
-            "value": "100.00"
+            "value": "100"
           },
           "target_context": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
-            "value": "900.00"
+            "value": "900"
           },
           "transactions": {
             "kind": "int64",
@@ -513,8 +494,6 @@
           },
           "allocated_target": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
             "value": "600.00"
           },
           "month": {
@@ -523,15 +502,11 @@
           },
           "sales": {
             "kind": "decimal",
-            "precision": 38,
-            "scale": 2,
-            "value": "120.00"
+            "value": "120"
           },
           "target_context": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
-            "value": "800.00"
+            "value": "800"
           },
           "transactions": {
             "kind": "int64",
@@ -552,8 +527,6 @@
           },
           "allocated_target": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
             "value": "675.00"
           },
           "month": {
@@ -562,15 +535,11 @@
           },
           "sales": {
             "kind": "decimal",
-            "precision": 38,
-            "scale": 2,
-            "value": "200.00"
+            "value": "200"
           },
           "target_context": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
-            "value": "900.00"
+            "value": "900"
           },
           "transactions": {
             "kind": "int64",
@@ -591,8 +560,6 @@
           },
           "allocated_target": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
             "value": "300.00"
           },
           "month": {
@@ -601,15 +568,11 @@
           },
           "sales": {
             "kind": "decimal",
-            "precision": 38,
-            "scale": 2,
-            "value": "50.00"
+            "value": "50"
           },
           "target_context": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
-            "value": "300.00"
+            "value": "300"
           },
           "transactions": {
             "kind": "int64",
@@ -630,8 +593,6 @@
           },
           "allocated_target": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
             "value": "400.00"
           },
           "month": {
@@ -640,15 +601,11 @@
           },
           "sales": {
             "kind": "decimal",
-            "precision": 38,
-            "scale": 2,
-            "value": "0.00"
+            "value": "0"
           },
           "target_context": {
             "kind": "decimal",
-            "precision": 18,
-            "scale": 2,
-            "value": "400.00"
+            "value": "400"
           },
           "transactions": {
             "kind": "int64",
@@ -673,13 +630,13 @@
               "comparable": "2400.00",
               "null_rows": 0,
               "population": "2400.00",
-              "unresolved": "0.00"
+              "unresolved": "0"
             },
             "sales": {
-              "comparable": "470.00",
+              "comparable": "470",
               "null_rows": 0,
-              "population": "470.00",
-              "unresolved": "0.00"
+              "population": "470",
+              "unresolved": "0"
             },
             "transactions": {
               "comparable": "5",
@@ -704,7 +661,7 @@
       "combined": {}
     }
   },
-  "recipe_hash": "76d85fb1674173ce5fd8f5c7c8b28fad21cc3caa71bd1f15ad94fa13ceef66a0",
+  "recipe_hash": "071b3fce24356ffd4ffc5acead2502d1dc6ca64a5099f9ae679427a08e82a0cc",
   "scenarios": {
     "missing_target": {
       "allocation_evidence": [
@@ -821,7 +778,6 @@
               }
             ],
             "policy": "largest_remainder",
-            "precision": 18,
             "quantity": "source:targets/field:Goal",
             "recipient_filter": false,
             "recipients": 6,
@@ -984,9 +940,7 @@
               "ownership": "owned",
               "role": "column",
               "type": {
-                "kind": "decimal",
-                "precision": 38,
-                "scale": 2
+                "kind": "decimal"
               }
             },
             {
@@ -1027,9 +981,7 @@
               "ownership": "broadcast",
               "role": "column",
               "type": {
-                "kind": "decimal",
-                "precision": 18,
-                "scale": 2
+                "kind": "decimal"
               }
             },
             {
@@ -1061,9 +1013,7 @@
               "residual": "largest_remainder",
               "role": "allocation",
               "type": {
-                "kind": "decimal",
-                "precision": 18,
-                "scale": 2
+                "kind": "decimal"
               }
             },
             {
@@ -1115,8 +1065,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "200.00"
             },
             "month": {
@@ -1125,15 +1073,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "0.00"
+              "value": "0"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "800.00"
+              "value": "800"
             },
             "transactions": {
               "kind": "int64",
@@ -1154,8 +1098,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "225.00"
             },
             "month": {
@@ -1164,15 +1106,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "100.00"
+              "value": "100"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "900.00"
+              "value": "900"
             },
             "transactions": {
               "kind": "int64",
@@ -1193,8 +1131,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "600.00"
             },
             "month": {
@@ -1203,15 +1139,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "120.00"
+              "value": "120"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "800.00"
+              "value": "800"
             },
             "transactions": {
               "kind": "int64",
@@ -1232,8 +1164,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "675.00"
             },
             "month": {
@@ -1242,15 +1172,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "200.00"
+              "value": "200"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "900.00"
+              "value": "900"
             },
             "transactions": {
               "kind": "int64",
@@ -1271,8 +1197,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "300.00"
             },
             "month": {
@@ -1281,15 +1205,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "50.00"
+              "value": "50"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "300.00"
+              "value": "300"
             },
             "transactions": {
               "kind": "int64",
@@ -1318,9 +1238,7 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "0.00"
+              "value": "0"
             },
             "target_context": {
               "kind": "null"
@@ -1351,10 +1269,10 @@
                 "unresolved": null
               },
               "sales": {
-                "comparable": "470.00",
+                "comparable": "470",
                 "null_rows": 0,
-                "population": "470.00",
-                "unresolved": "0.00"
+                "population": "470",
+                "unresolved": "0"
               },
               "transactions": {
                 "comparable": "5",
@@ -1524,7 +1442,6 @@
               }
             ],
             "policy": "largest_remainder",
-            "precision": 18,
             "quantity": "source:targets/field:Goal",
             "recipient_filter": true,
             "recipients": 4,
@@ -1674,9 +1591,7 @@
               "ownership": "owned",
               "role": "column",
               "type": {
-                "kind": "decimal",
-                "precision": 38,
-                "scale": 2
+                "kind": "decimal"
               }
             },
             {
@@ -1717,9 +1632,7 @@
               "ownership": "broadcast",
               "role": "column",
               "type": {
-                "kind": "decimal",
-                "precision": 18,
-                "scale": 2
+                "kind": "decimal"
               }
             },
             {
@@ -1751,9 +1664,7 @@
               "residual": "largest_remainder",
               "role": "allocation",
               "type": {
-                "kind": "decimal",
-                "precision": 18,
-                "scale": 2
+                "kind": "decimal"
               }
             },
             {
@@ -1805,8 +1716,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "800.00"
             },
             "month": {
@@ -1815,15 +1724,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "0.00"
+              "value": "0"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "800.00"
+              "value": "800"
             },
             "transactions": {
               "kind": "int64",
@@ -1844,8 +1749,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "900.00"
             },
             "month": {
@@ -1854,15 +1757,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "100.00"
+              "value": "100"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "900.00"
+              "value": "900"
             },
             "transactions": {
               "kind": "int64",
@@ -1890,15 +1789,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "200.00"
+              "value": "200"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "900.00"
+              "value": "900"
             },
             "transactions": {
               "kind": "int64",
@@ -1926,15 +1821,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "120.00"
+              "value": "120"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "800.00"
+              "value": "800"
             },
             "transactions": {
               "kind": "int64",
@@ -1955,8 +1846,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "300.00"
             },
             "month": {
@@ -1965,15 +1854,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "50.00"
+              "value": "50"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "300.00"
+              "value": "300"
             },
             "transactions": {
               "kind": "int64",
@@ -1994,8 +1879,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "400.00"
             },
             "month": {
@@ -2004,15 +1887,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "0.00"
+              "value": "0"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "400.00"
+              "value": "400"
             },
             "transactions": {
               "kind": "int64",
@@ -2037,13 +1916,13 @@
                 "comparable": null,
                 "null_rows": 2,
                 "population": null,
-                "unresolved": "0.00"
+                "unresolved": "0"
               },
               "sales": {
-                "comparable": "470.00",
+                "comparable": "470",
                 "null_rows": 0,
-                "population": "470.00",
-                "unresolved": "0.00"
+                "population": "470",
+                "unresolved": "0"
               },
               "transactions": {
                 "comparable": "5",
@@ -2213,7 +2092,6 @@
               }
             ],
             "policy": "largest_remainder",
-            "precision": 18,
             "quantity": "source:targets/field:Goal",
             "recipient_filter": false,
             "recipients": 6,
@@ -2363,9 +2241,7 @@
               "ownership": "owned",
               "role": "column",
               "type": {
-                "kind": "decimal",
-                "precision": 38,
-                "scale": 2
+                "kind": "decimal"
               }
             },
             {
@@ -2406,9 +2282,7 @@
               "ownership": "broadcast",
               "role": "column",
               "type": {
-                "kind": "decimal",
-                "precision": 18,
-                "scale": 2
+                "kind": "decimal"
               }
             },
             {
@@ -2440,9 +2314,7 @@
               "residual": "largest_remainder",
               "role": "allocation",
               "type": {
-                "kind": "decimal",
-                "precision": 18,
-                "scale": 2
+                "kind": "decimal"
               }
             },
             {
@@ -2494,8 +2366,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "200.00"
             },
             "month": {
@@ -2504,15 +2374,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "0.00"
+              "value": "0"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "800.00"
+              "value": "800"
             },
             "transactions": {
               "kind": "int64",
@@ -2533,8 +2399,6 @@
             },
             "allocated_target": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
               "value": "225.00"
             },
             "month": {
@@ -2543,15 +2407,11 @@
             },
             "sales": {
               "kind": "decimal",
-              "precision": 38,
-              "scale": 2,
-              "value": "100.00"
+              "value": "100"
             },
             "target_context": {
               "kind": "decimal",
-              "precision": 18,
-              "scale": 2,
-              "value": "900.00"
+              "value": "900"
             },
             "transactions": {
               "kind": "int64",
@@ -2576,13 +2436,13 @@
                 "comparable": "425.00",
                 "null_rows": 0,
                 "population": "425.00",
-                "unresolved": "0.00"
+                "unresolved": "0"
               },
               "sales": {
-                "comparable": "100.00",
+                "comparable": "100",
                 "null_rows": 0,
-                "population": "100.00",
-                "unresolved": "0.00"
+                "population": "100",
+                "unresolved": "0"
               },
               "transactions": {
                 "comparable": "2",

@@ -60,7 +60,7 @@ fn field_role_attribute_is_rejected_from_recipe_format() {
                     "id": {"path": "id", "data_type": {"kind": "string"}},
                     "billed": {
                         "path": "billed",
-                        "data_type": {"kind": "decimal", "precision": 18, "scale": 2},
+                        "data_type": {"kind": "decimal"},
                         "role": "amount"
                     }
                 }
@@ -102,9 +102,9 @@ fn any_decimals_can_be_added_multiplied_compared_and_summed() {
             "projection": {
                 "fields": {
                     "id": {"path": "id", "data_type": {"kind": "string"}},
-                    "weight_kg": {"path": "weight_kg", "data_type": {"kind": "decimal", "precision": 12, "scale": 3}},
-                    "amount": {"path": "amount", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
-                    "numeric_ref": {"path": "numeric_ref", "data_type": {"kind": "decimal", "precision": 10, "scale": 0}}
+                    "weight_kg": {"path": "weight_kg", "data_type": {"kind": "decimal"}},
+                    "amount": {"path": "amount", "data_type": {"kind": "decimal"}},
+                    "numeric_ref": {"path": "numeric_ref", "data_type": {"kind": "decimal"}}
                 }
             }
         }],
@@ -210,7 +210,7 @@ fn currency_is_an_ordinary_field_in_expressions_grouping_and_detail_aggregates()
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}, "nullable": true},
-                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                        "billed": {"path": "billed", "data_type": {"kind": "decimal"}}
                     }
                 }
             },
@@ -222,7 +222,7 @@ fn currency_is_an_ordinary_field_in_expressions_grouping_and_detail_aggregates()
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal"}}
                     }
                 }
             },
@@ -235,7 +235,7 @@ fn currency_is_an_ordinary_field_in_expressions_grouping_and_detail_aggregates()
                         "id": {"path": "id", "data_type": {"kind": "string"}},
                         "line_id": {"path": "line_id", "data_type": {"kind": "string"}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}},
-                        "amount": {"path": "amount", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                        "amount": {"path": "amount", "data_type": {"kind": "decimal"}}
                     }
                 }
             }
@@ -347,7 +347,7 @@ fn allocation_ignores_currency_and_omits_by_currency_summary() {
                     "fields": {
                         "region": {"path": "region", "data_type": {"kind": "string"}},
                         "month": {"path": "month", "data_type": {"kind": "string"}},
-                        "goal": {"path": "goal", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                        "goal": {"path": "goal", "data_type": {"kind": "decimal"}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
                 }
@@ -378,7 +378,6 @@ fn allocation_ignores_currency_and_omits_by_currency_summary() {
                 "partition": ["region", "month"],
                 "via": "to_target",
                 "weight": {"op": "field", "source": "pop", "field": "weight"},
-                "precision": 18,
                 "scale": 2,
                 "residual": "largest_remainder"
             }]
@@ -444,7 +443,7 @@ fn agreeing_candidates_ignore_unread_currency_and_respect_read_currency() {
                         "fields": {
                             "id": {"path": "id", "data_type": {"kind": "string"}},
                             "sku": {"path": "sku", "data_type": {"kind": "string"}},
-                            "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                            "rate": {"path": "rate", "data_type": {"kind": "decimal"}},
                             "currency": {"path": "currency", "data_type": {"kind": "string"}}
                         }
                     }
@@ -515,8 +514,8 @@ fn reconciliation_and_manifest_totals_cover_all_decimal_columns_without_currency
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}},
-                        "weight_kg": {"path": "weight_kg", "data_type": {"kind": "decimal", "precision": 12, "scale": 3}},
-                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                        "weight_kg": {"path": "weight_kg", "data_type": {"kind": "decimal"}},
+                        "billed": {"path": "billed", "data_type": {"kind": "decimal"}},
                         "code": {"path": "code", "data_type": {"kind": "string"}}
                     }
                 }
@@ -528,7 +527,7 @@ fn reconciliation_and_manifest_totals_cover_all_decimal_columns_without_currency
                 "projection": {
                     "fields": {
                         "code": {"path": "code", "data_type": {"kind": "string"}},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal"}}
                     }
                 }
             }
@@ -629,4 +628,399 @@ fn reconciliation_and_manifest_totals_cover_all_decimal_columns_without_currency
         .find(|r| value_text(&r["scope"]) == "combined" && value_text(&r["column"]) == "billed")
         .expect("combined billed reconciliation row");
     assert_eq!(value_text(&billed_row["population_total"]), "150.00");
+}
+
+// ---------------------------------------------------------------------------
+// Precisionless exact decimals (settled product decision)
+
+#[test]
+fn decimal_declaration_rejects_legacy_precision_and_scale_keys() {
+    // Field data_type with precision/scale must be rejected.
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "legacy decimal rejected",
+        "sources": [{
+            "id": "lines",
+            "identity": ["id"],
+            "grain": ["id"],
+            "projection": {
+                "fields": {
+                    "id": {"path": "id", "data_type": {"kind": "string"}},
+                    "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
+                }
+            }
+        }],
+        "outputs": [{
+            "id": "review",
+            "anchor": "lines",
+            "columns": [
+                {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
+                {"name": "billed", "expr": {"op": "field", "source": "lines", "field": "billed"}}
+            ]
+        }]
+    });
+    assert_eq!(
+        Recipe::from_json(&doc.to_string()).unwrap_err().code,
+        "INVALID_RECIPE"
+    );
+
+    // Literal with precision/scale must be rejected.
+    let lit_doc = json!({
+        "format_version": "0.1",
+        "name": "legacy literal rejected",
+        "sources": [{
+            "id": "lines",
+            "identity": ["id"],
+            "grain": ["id"],
+            "projection": {"fields": {"id": {"path": "id", "data_type": {"kind": "string"}}}}
+        }],
+        "outputs": [{
+            "id": "review",
+            "anchor": "lines",
+            "columns": [
+                {"name": "x", "expr": {"op": "literal", "value": {"kind": "decimal", "value": "1.50", "precision": 10, "scale": 2}}}
+            ]
+        }]
+    });
+    assert_eq!(
+        Recipe::from_json(&lit_doc.to_string()).unwrap_err().code,
+        "INVALID_RECIPE"
+    );
+
+    // Quantize with precision must be rejected.
+    let quant_doc = json!({
+        "format_version": "0.1",
+        "name": "legacy quantize rejected",
+        "sources": [{
+            "id": "lines",
+            "identity": ["id"],
+            "grain": ["id"],
+            "projection": {
+                "fields": {
+                    "id": {"path": "id", "data_type": {"kind": "string"}},
+                    "x": {"path": "x", "data_type": {"kind": "decimal"}}
+                }
+            }
+        }],
+        "outputs": [{
+            "id": "review",
+            "anchor": "lines",
+            "columns": [
+                {"name": "q", "expr": {
+                    "op": "quantize",
+                    "expr": {"op": "field", "source": "lines", "field": "x"},
+                    "precision": 18,
+                    "scale": 2,
+                    "rounding": "half_even"
+                }}
+            ]
+        }]
+    });
+    assert_eq!(
+        Recipe::from_json(&quant_doc.to_string()).unwrap_err().code,
+        "INVALID_RECIPE"
+    );
+}
+
+#[test]
+fn mixed_scale_csv_reads_exact_computes_full_precision_sums_and_roundtrips_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bindings, policy) = csv_bindings(
+        dir.path(),
+        &[(
+            "lines",
+            "id,weight,rate,bonus\n\
+             L1,1.25,3.125,10.50\n\
+             L2,2,4.5,0.1234\n\
+             L3,0.500,10.00,1\n",
+        )],
+    );
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "mixed scale exact decimals",
+        "sources": [{
+            "id": "lines",
+            "identity": ["id"],
+            "grain": ["id"],
+            "projection": {
+                "fields": {
+                    "id": {"path": "id", "data_type": {"kind": "string"}},
+                    "weight": {"path": "weight", "data_type": {"kind": "decimal"}},
+                    "rate": {"path": "rate", "data_type": {"kind": "decimal"}},
+                    "bonus": {"path": "bonus", "data_type": {"kind": "decimal"}}
+                }
+            }
+        }],
+        "outputs": [
+            {
+                "id": "detail",
+                "anchor": "lines",
+                "columns": [
+                    {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
+                    {"name": "weight", "expr": {"op": "field", "source": "lines", "field": "weight"}},
+                    {"name": "rate", "expr": {"op": "field", "source": "lines", "field": "rate"}},
+                    {"name": "bonus", "expr": {"op": "field", "source": "lines", "field": "bonus"}},
+                    {"name": "product", "expr": {
+                        "op": "multiply",
+                        "left": {"op": "field", "source": "lines", "field": "weight"},
+                        "right": {"op": "field", "source": "lines", "field": "rate"}
+                    }},
+                    {"name": "product_2dp", "expr": {
+                        "op": "quantize",
+                        "expr": {
+                            "op": "multiply",
+                            "left": {"op": "field", "source": "lines", "field": "weight"},
+                            "right": {"op": "field", "source": "lines", "field": "rate"}
+                        },
+                        "scale": 2,
+                        "rounding": "half_even"
+                    }},
+                    {"name": "plus_bonus", "expr": {
+                        "op": "add",
+                        "left": {"op": "field", "source": "lines", "field": "weight"},
+                        "right": {"op": "field", "source": "lines", "field": "bonus"}
+                    }},
+                    {"name": "selected", "expr": {
+                        "op": "case",
+                        "condition": {
+                            "op": "equal",
+                            "left": {"op": "field", "source": "lines", "field": "id"},
+                            "right": {"op": "literal", "value": {"kind": "string", "value": "L1"}}
+                        },
+                        "then": {"op": "field", "source": "lines", "field": "weight"},
+                        "otherwise": {"op": "field", "source": "lines", "field": "bonus"}
+                    }}
+                ]
+            },
+            {
+                "id": "summary",
+                "anchor": "lines",
+                "columns": [],
+                "aggregates": [
+                    {"name": "total_bonus", "function": "sum", "expr": {"op": "field", "source": "lines", "field": "bonus"}},
+                    {"name": "total_product", "function": "sum", "expr": {
+                        "op": "multiply",
+                        "left": {"op": "field", "source": "lines", "field": "weight"},
+                        "right": {"op": "field", "source": "lines", "field": "rate"}
+                    }}
+                ]
+            }
+        ]
+    });
+    let recipe = Recipe::from_json(&doc.to_string()).expect("precisionless recipe loads");
+    let mem = ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(mem.status, "succeeded", "{:?}", mem.diagnostics);
+
+    let detail = &mem.tables["detail"];
+    let row = |id: &str| {
+        detail
+            .iter()
+            .find(|r| value_text(&r["id"]) == id)
+            .expect(id)
+    };
+    // Exact written digits and trailing zeros preserved per value.
+    assert_eq!(value_text(&row("L1")["weight"]), "1.25");
+    assert_eq!(value_text(&row("L2")["weight"]), "2");
+    assert_eq!(value_text(&row("L3")["weight"]), "0.500");
+    assert_eq!(value_text(&row("L1")["bonus"]), "10.50");
+    assert_eq!(value_text(&row("L2")["bonus"]), "0.1234");
+    assert_eq!(value_text(&row("L3")["bonus"]), "1");
+
+    // Multiply keeps full product scale.
+    assert_eq!(value_text(&row("L1")["product"]), "3.90625");
+    assert_eq!(value_text(&row("L2")["product"]), "9.0");
+    assert_eq!(value_text(&row("L3")["product"]), "5.00000");
+    assert_eq!(value_text(&row("L1")["product_2dp"]), "3.91");
+
+    // Add uses the larger input scale.
+    assert_eq!(value_text(&row("L1")["plus_bonus"]), "11.75");
+    assert_eq!(value_text(&row("L2")["plus_bonus"]), "2.1234");
+    assert_eq!(value_text(&row("L3")["plus_bonus"]), "1.500");
+
+    // Case combines any decimals without widening or rescaling.
+    assert_eq!(value_text(&row("L1")["selected"]), "1.25");
+    assert_eq!(value_text(&row("L2")["selected"]), "0.1234");
+    assert_eq!(value_text(&row("L3")["selected"]), "1");
+
+    // Grouped sum across mixed scales uses the max scale and stays exact.
+    let summary = &mem.tables["summary"][0];
+    assert_eq!(value_text(&summary["total_bonus"]), "11.6234");
+    assert_eq!(value_text(&summary["total_product"]), "17.90625");
+
+    // Manifest review totals across mixed scales are exact.
+    let totals = &mem.manifest["totals"]["by_output"]["detail"]["columns"];
+    assert_eq!(totals["bonus"]["population"], "11.6234");
+    assert_eq!(totals["product"]["population"], "17.90625");
+
+    // Bundle round-trip is exact.
+    let bundle = dir.path().join("bundle");
+    let bundled = ExecutionContext::default().run_bundle(
+        &recipe,
+        &bindings,
+        &policy,
+        &bundle,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(bundled.status, "succeeded", "{:?}", bundled.diagnostics);
+    let read_back = iresiphi::sink::read_bundle(&bundle).unwrap();
+    assert_eq!(read_back["detail"], mem.tables["detail"]);
+    assert_eq!(read_back["summary"], mem.tables["summary"]);
+}
+
+#[test]
+fn decimal_overflow_past_38_digits_fails_with_named_diagnostic() {
+    let dir = tempfile::tempdir().unwrap();
+    // 1. Source value with 39 digits fails with PRECISION_OVERFLOW naming the field.
+    let big39 = "9".repeat(39);
+    let (bindings, policy) =
+        csv_bindings(dir.path(), &[("lines", &format!("id,amt\nL1,{big39}\n"))]);
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "input overflow",
+        "sources": [{
+            "id": "lines",
+            "identity": ["id"],
+            "grain": ["id"],
+            "projection": {
+                "fields": {
+                    "id": {"path": "id", "data_type": {"kind": "string"}},
+                    "amt": {"path": "amt", "data_type": {"kind": "decimal"}}
+                }
+            }
+        }],
+        "outputs": [{
+            "id": "review",
+            "anchor": "lines",
+            "columns": [{"name": "amt", "expr": {"op": "field", "source": "lines", "field": "amt"}}]
+        }]
+    });
+    let recipe = Recipe::from_json(&doc.to_string()).unwrap();
+    let report =
+        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(report.status, "failed");
+    let err = &report.diagnostics[0];
+    assert_eq!(err.code, "PRECISION_OVERFLOW", "{err:?}");
+    assert!(
+        err.message.contains("amt"),
+        "expected field name in diagnostic message: {}",
+        err.message
+    );
+
+    // 2. Arithmetic overflow past 38 digits fails with ARITHMETIC_OVERFLOW naming the expression/column.
+    let big20 = "9".repeat(20);
+    let (bindings2, policy2) = csv_bindings(
+        dir.path(),
+        &[("lines", &format!("id,a,b\nL1,{big20},{big20}\n"))],
+    );
+    let doc2 = json!({
+        "format_version": "0.1",
+        "name": "mul overflow",
+        "sources": [{
+            "id": "lines",
+            "identity": ["id"],
+            "grain": ["id"],
+            "projection": {
+                "fields": {
+                    "id": {"path": "id", "data_type": {"kind": "string"}},
+                    "a": {"path": "a", "data_type": {"kind": "decimal"}},
+                    "b": {"path": "b", "data_type": {"kind": "decimal"}}
+                }
+            }
+        }],
+        "outputs": [{
+            "id": "review",
+            "anchor": "lines",
+            "columns": [{
+                "name": "huge_product",
+                "expr": {
+                    "op": "multiply",
+                    "left": {"op": "field", "source": "lines", "field": "a"},
+                    "right": {"op": "field", "source": "lines", "field": "b"}
+                }
+            }]
+        }]
+    });
+    let recipe2 = Recipe::from_json(&doc2.to_string()).unwrap();
+    let report2 =
+        ExecutionContext::default().run(&recipe2, &bindings2, &policy2, &AtomicBool::new(false));
+    assert_eq!(report2.status, "failed");
+    let err2 = &report2.diagnostics[0];
+    assert_eq!(err2.code, "ARITHMETIC_OVERFLOW", "{err2:?}");
+    assert_eq!(
+        err2.subject.as_deref(),
+        Some("output:review/column:huge_product")
+    );
+    assert!(
+        err2.message.contains("huge_product"),
+        "expected column name in diagnostic message: {}",
+        err2.message
+    );
+}
+
+#[test]
+fn decimal_keys_join_and_check_uniqueness_by_exact_value_across_scales() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bindings, policy) = csv_bindings(
+        dir.path(),
+        &[
+            ("lines", "id,k\nL1,10.5\nL2,10.50\n"),
+            ("rates", "id,k,rate\nR1,10.500,99.95\n"),
+        ],
+    );
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "decimal value equality keys",
+        "sources": [
+            {
+                "id": "lines",
+                "identity": ["id"],
+                "grain": ["id"],
+                "unique": [{"id": "uniq_k", "keys": ["k"]}],
+                "projection": {
+                    "fields": {
+                        "id": {"path": "id", "data_type": {"kind": "string"}},
+                        "k": {"path": "k", "data_type": {"kind": "decimal"}}
+                    }
+                }
+            },
+            {
+                "id": "rates",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "fields": {
+                        "id": {"path": "id", "data_type": {"kind": "string"}},
+                        "k": {"path": "k", "data_type": {"kind": "decimal"}},
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal"}}
+                    }
+                }
+            }
+        ],
+        "relationships": [{
+            "id": "line_rate",
+            "from": "lines",
+            "to": "rates",
+            "from_keys": ["k"],
+            "to_keys": ["k"],
+            "cardinality": "many_to_one"
+        }],
+        "outputs": [{
+            "id": "review",
+            "anchor": "lines",
+            "columns": [
+                {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
+                {"name": "rate", "expr": {"op": "field", "source": "rates", "field": "rate", "path": ["line_rate"]}}
+            ]
+        }]
+    });
+    let recipe = Recipe::from_json(&doc.to_string()).unwrap();
+    let report =
+        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
+    assert_eq!(report.status, "succeeded_with_unresolved");
+    for row in &report.tables["review"] {
+        // Both 10.5 and 10.50 join R1 (10.500) by exact value...
+        assert_eq!(value_text(&row["rate"]), "99.95");
+        // ...and clash under the unique check on `k`.
+        assert_eq!(value_text(&row["_status"]), "duplicate");
+    }
 }

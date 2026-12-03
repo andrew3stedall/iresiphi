@@ -28,7 +28,7 @@ fn invoice_unique_recipe(unique: Json) -> Json {
                         "shipment_id": {"path": "shipment_id", "data_type": {"kind": "string"}, "nullable": true},
                         "charge_type": {"path": "charge_type", "data_type": {"kind": "string"}, "nullable": true},
                         "rate_code": {"path": "rate_code", "data_type": {"kind": "string"}},
-                        "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                        "billed": {"path": "billed", "data_type": {"kind": "decimal"}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
                 },
@@ -41,7 +41,7 @@ fn invoice_unique_recipe(unique: Json) -> Json {
                 "projection": {
                     "fields": {
                         "code": {"path": "code", "data_type": {"kind": "string"}},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}},
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal"}},
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
                 },
@@ -590,7 +590,7 @@ fn decimal_and_int64_unique_keys_normalize_canonical_values() {
                 "fields": {
                     "line_id": {"path": "line_id", "data_type": {"kind": "string"}},
                     "ref_no": {"path": "ref_no", "data_type": {"kind": "int64"}},
-                    "weight_key": {"path": "weight_key", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}}
+                    "weight_key": {"path": "weight_key", "data_type": {"kind": "decimal"}}
                 }
             },
             "identity": ["line_id"],

@@ -13,8 +13,8 @@ pub const TARGETS: &str = "Territory,Period,Goal\nNorth,2026-01,900\nSouth,2026-
 pub fn string() -> Json {
     json!({"kind":"string"})
 }
-pub fn decimal(precision: u8, scale: u8) -> Json {
-    json!({"kind":"decimal","precision":precision,"scale":scale})
+pub fn decimal() -> Json {
+    json!({"kind":"decimal"})
 }
 pub fn column(path: &str, data_type: Json) -> Json {
     json!({"path":path,"data_type":data_type})
@@ -50,10 +50,10 @@ pub fn sources() -> Json {
         {"id":"transactions","identity":["receipt_id"],"grain":["receipt_id"],"projection":{"fields":{
             "receipt_id":column("receipt_id",string()),"buyer_ref":column("buyer_ref",string()),
             "booked_at":{"path":"booked_at","data_type":{"kind":"date"},"nullable":true},
-            "gross":column("gross",decimal(18,2))}}},
+            "gross":column("gross",decimal())}}},
         {"id":"targets","identity":["Territory","Period"],"grain":["Territory","Period"],"projection":{"fields":{
             "Territory":column("Territory",string()),"Period":column("Period",string()),
-            "Goal":{"path":"Goal","data_type":decimal(18,2),"nullable":true}}}},
+            "Goal":{"path":"Goal","data_type":decimal(),"nullable":true}}}},
     ])
 }
 
@@ -98,7 +98,7 @@ pub fn allocation() -> Json {
         "partition":["Territory","Period"],
         "via":"region_target",
         "weight":field("customer_month","Share"),
-        "precision":18,"scale":2,
+        "scale":2,
         "residual":"largest_remainder"})
 }
 

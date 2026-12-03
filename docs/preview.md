@@ -45,18 +45,18 @@ python examples/run.py /tmp/iresiphi-demo/recipe.iresiphi /tmp/iresiphi-demo/bin
 The Rust example printed this on the development machine (run IDs replaced with `<run id>`):
 
 ```text
-saved and reopened /tmp/iresiphi-demo/walkthrough-rs/saved.iresiphi (c1ec549ae593222c62f3eee9ac31752abb49d796971e27f55c7480cdf198be1c)
+saved and reopened /tmp/iresiphi-demo/walkthrough-rs/saved.iresiphi (d39a5a9b6edd68883918d86e3cb8adc1be8abfd165b32535724f677abe996789)
 validate (static): valid=true checks=9 failed=0
 validate (bound): valid=true checks=11 failed=0
 explain: 32 nodes, feasible=true
 run <run id>: succeeded_with_unresolved into /tmp/iresiphi-demo/walkthrough-rs/bundle-1; 2 resolved and 1 unresolved lines; reconciliation "partial"
-  billed: full "180.00", comparable "160.00", unresolved "20.00"
+  billed: full "180", comparable "160", unresolved "20"
   enriched: full "22.00", comparable "15.00", unresolved "7.00"
   expected: full null, comparable "145.00", unresolved null
   variance: full null, comparable "15.00", unresolved null
   warning LOOKUP_UNMATCHED relationship:a_mapping: 1 records
 run <run id>: succeeded_with_unresolved into /tmp/iresiphi-demo/walkthrough-rs/bundle-2; 2 resolved and 1 unresolved lines; reconciliation "partial"
-  billed: full "180.00", comparable "160.00", unresolved "20.00"
+  billed: full "180", comparable "160", unresolved "20"
   enriched: full "22.00", comparable "15.00", unresolved "7.00"
   expected: full null, comparable "149.00", unresolved null
   variance: full null, comparable "11.00", unresolved null
@@ -78,8 +78,8 @@ Node.js 22/24 source bindings: [build and use the Node package](node.md).
 | Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Node addon: Linux glibc x86_64, subject to CI evidence | macOS, Windows and ARM, for Python and Node |
 | Inputs | Local UTF-8 JSON with one declared array and header fields; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)) | Dataframes, SQL text, database servers, Snowflake, Spark, NDJSON, XML, arbitrary text, Parquet, remote stores, network reads |
 | Execution | One local executor; DataFusion 55.2.0 produces lookup candidate pairs; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy ([sqlite.md](sqlite.md)) | Other pushdown, remote staging, transfers, spill to disk |
-| Scalars | Boolean, Int64, UTF-8 string, Decimal128 (precision 1 to 38), calendar date | Floating point, timestamps and time zones |
-| Expressions | Literals, field and path references, casts, add, subtract, multiply, comparisons, AND/OR/NOT, is-null, coalesce and case (widening all-decimal branches to the smallest lossless decimal type up to precision 38; strict across kinds and failing with `PRECISION_OVERFLOW` beyond 38), quantize (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`), rate validity | Division, regex, user-defined functions, Python callbacks |
+| Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date | Floating point, timestamps and time zones |
+| Expressions | Literals, field and path references, casts, add, subtract, multiply (exact: add/subtract/sum keep the max input scale; multiply keeps the full product scale), value comparisons, AND/OR/NOT, is-null, coalesce and case (combining any decimal branches without widening; strict across kinds), `quantize(expr, scale, rounding)` (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`), rate validity | Division, regex, user-defined functions, Python callbacks |
 | Relationships | Typed equality on composite keys; numeric range keys (`half_open`, `inclusive`, `upper_inclusive`, `exclusive`, open bounds) for weight breaks and price bands; one-to-one, many-to-one, one-to-many; invoice-date validity (`valid_from <= date < valid_to`, null `valid_to` open) | Many-to-many, fuzzy or normalized matching, automatic as-of selection, general temporal joins |
 | Grain | `count_records`, `count_non_null`, `sum`, `min`, `max` at declared group keys; broadcast along a validated to-one path; context `min`/`max`; explicit populations of recipients crossed with calendar months; allocation onto a population ([allocation.md](allocation.md)) | Average, distinct count, windows, semi-additive measures, other calendars, allocation across several coarse sources |
 | Business rules | Optional source `unique` business-key checks flag clashing lines with `_status` `duplicate` and sibling evidence without failing the run. Decimals carry no semantic role and currency is an ordinary field in the raw data; the recipe decides which fields to group by or combine | Tax, graduated tiered pricing, credits, discounts |
@@ -156,6 +156,14 @@ These limits do not cap process memory. DataFusion does not track every allocati
 
 An output can anchor at an explicit population: the records of a recipient source crossed with a declared set of calendar months. Finer records join members by declared keys and the calendar month of a date. A declared allocation splits a coarse quantity, such as a regional target, across members by weight. Shares are exact, and each partition is checked for conservation. [allocation.md](allocation.md) describes the declarations, the runnable `customer_month` example and the exact semantics. Recipes that declare neither keep their canonical JSON and hash.
 
+## Decimals: exact values, trailing zeros and limits
+
+Decimal fields are declared as `{"kind": "decimal"}` with no precision or scale; legacy `precision` and `scale` keys on decimal declarations are rejected with `INVALID_RECIPE`. Decimal literals use `{"kind": "decimal", "value": "..."}`, and `quantize(expr, scale, rounding)` takes an explicit target scale (`0..=38`) and rounding mode.
+
+- **Reading and trailing zeros.** CSV text, JSON numbers and strings, SQLite `TEXT`/`INTEGER`, and XLSX text cells parse exact digits as written without binary floating point. Each value preserves its written fractional digits, including trailing zeros (`10.50` stays `"10.50"`, `10` stays `"10"`), while canonicalizing leading `+`, leading integer zeros, and negative zero (`-0.00` becomes `"0.00"`). Comparisons, joins, identity checks, unique checks, and `group_by` keys compare decimals by numeric value, so `10.5` and `10.50` match.
+- **Arithmetic and aggregation.** `add`, `subtract`, and `sum` keep the larger scale of their inputs; `multiply` keeps the full product scale (`s1 + s2`); `case` and `coalesce` combine any decimal branches without rescaling. Use `quantize(expr, scale, rounding)` whenever an explicit output scale is required.
+- **Internal representation and limits.** Each decimal value is stored as an exact `(coefficient: i128, scale: u8)` pair holding up to 38 significant digits and scale `0..=38`. Per-value scale lets the executor stream, spill, join, and write bundles without a two-pass full-column scale scan; Arrow batches derive `Decimal128(38, max_scale)` per batch (falling back to `Decimal256(76, max_scale)` when one batch mixes wide integer and fractional digits past 38 digits, and exact big-integer post-filtering for wide range joins). Any input or literal exceeding 38 significant digits or scale 38 fails with `PRECISION_OVERFLOW`; any arithmetic, sum, total, cast, quantize, or allocation exceeding that limit fails with `ARITHMETIC_OVERFLOW`, naming the field or expression.
+
 ## XLSX: quantization, cached values and limits
 
 An XLSX binding must name its sheet and its 1-based header row:
@@ -163,12 +171,12 @@ An XLSX binding must name its sheet and its 1-based header row:
 ```json
 {"path": "enrichment.xlsx", "adapter": "xlsx",
  "settings": {"sheet": "Review", "header_row": 1,
-              "decimal_quantization": {"amount": "half_even"},
+              "decimal_quantization": {"amount": {"scale": 2, "rounding": "half_even"}},
               "excel_dates": ["valid_from"]}}
 ```
 
-- Text cells that hold decimals parse exactly against the declared precision and scale, with no rounding. Use text cells for money where you can.
-- A numeric cell for a decimal field needs an entry in `decimal_quantization` (`half_even`, `toward_zero`, `ceiling` or `away_from_zero`). Without one the run fails with `XLSX_QUANTIZATION_REQUIRED`. Iresiphi converts the stored binary number to its shortest round-trip decimal text, then quantizes that text to the declared scale with checked arithmetic. This cannot recover the decimal someone originally typed. Each cell's evidence records its reference, cell type, observed representation, formula, quantization, conversion and date system.
+- Text cells that hold decimals parse exactly as written (preserving written fractional digits, up to 38 significant digits and scale 38), with no rounding. Use text cells for money where you can.
+- A numeric cell for a decimal field is stored as an IEEE-754 binary double in the workbook, so it needs an explicit entry in `decimal_quantization` naming both `scale` (`0..=38`) and `rounding` (`half_even`, `toward_zero`, `ceiling` or `away_from_zero`), for example `{"amount": {"scale": 2, "rounding": "half_even"}}`. Without one the run fails with `XLSX_QUANTIZATION_REQUIRED`. Iresiphi converts the stored binary number to its shortest round-trip decimal text, then quantizes that text to the configured scale with checked arithmetic. This cannot recover the decimal someone originally typed. Each cell's evidence records its reference, cell type, observed representation, formula, quantization, conversion and date system.
 - An integer field accepts a numeric cell only when the value is whole and smaller than 2^53 in magnitude.
 - A date field reads ISO `YYYY-MM-DD` text. It reads date and numeric cells only when `excel_dates` lists the field. The adapter handles both the 1900 and 1904 date systems, and rejects the fictitious 1900-02-29 (serial 60), serial 0 in the 1900 system, and fractional serials.
 - Iresiphi never evaluates formulas. A formula cell must have a stored cached value, or the run fails with `FORMULA_CACHE_MISSING`. If the workbook asks for recalculation on load, the run fails with `FORMULA_CACHE_UNCERTAIN`, because the cached values may be stale. A cache that is present is still not certified as fresh.

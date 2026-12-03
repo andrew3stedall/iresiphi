@@ -32,7 +32,7 @@ fn text(value: &Value) -> String {
     match value {
         Value::Null => "null".into(),
         Value::String { value }
-        | Value::Decimal { value, .. }
+        | Value::Decimal { value }
         | Value::Int64 { value }
         | Value::Date { value } => value.clone(),
         Value::Boolean { value } => value.to_string(),

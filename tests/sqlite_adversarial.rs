@@ -44,7 +44,7 @@ fn orders_source() -> Json {
         "order_no":column("order_no","int64",false),
         "cust":column("cust","string",true),
         "booked":column("booked","date",true),
-        "net":{"path":"net","data_type":{"kind":"decimal","precision":18,"scale":2}},
+        "net":{"path":"net","data_type":{"kind":"decimal"}},
         "open":column("open","boolean",false),
         "flag":column("flag","boolean",true)}}})
 }
@@ -723,8 +723,7 @@ fn predicates_without_identical_semantics_stay_local() {
     big_stack(predicates_without_identical_semantics_stay_local_body);
 }
 fn predicates_without_identical_semantics_stay_local_body() {
-    let decimal =
-        json!({"op":"literal","value":{"kind":"decimal","value":"50.00","precision":18,"scale":2}});
+    let decimal = json!({"op":"literal","value":{"kind":"decimal","value":"50.00"}});
     let mut deep = field("open");
     for _ in 0..70 {
         deep = not(deep);
@@ -797,8 +796,7 @@ fn infeasible_explain_preserves_the_required_policy_on_each_decision() {
     let predicate = op("less", literal("decimal", json!("50.00")), field("net"));
     // A well-formed decimal literal, so this checks placement rather than syntax.
     let mut doc = recipe_doc(predicate, "many_to_one");
-    doc["outputs"][0]["eligibility"]["left"]["value"] =
-        json!({"kind":"decimal","value":"50.00","precision":18,"scale":2});
+    doc["outputs"][0]["eligibility"]["left"]["value"] = json!({"kind":"decimal","value":"50.00"});
     let mut f = fixture_doc(doc, &[ORDERS_DDL, ORDERS]);
     f.policy.placement = Placement::RequireSource;
     let explained = iresiphi::validation::explain_bound(&f.recipe(), &f.bindings, &f.policy);

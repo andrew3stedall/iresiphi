@@ -45,7 +45,7 @@ test('shared customer/month golden: population, allocation, totals and conservat
     assert.equal(rows['A/2026-02'].allocated_target, '200.00');
     assert.equal(rows['B/2026-02'].allocated_target, '600.00');
     assert.equal(rows['C/2026-02'].allocated_target, '400.00');
-    assert.equal(rows['A/2026-02'].sales, '0.00');
+    assert.equal(rows['A/2026-02'].sales, '0');
     assert.equal(rows['A/2026-02'].transactions, 0n);
     assert.equal(rows['A/2026-01'].transactions, 2n);
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }

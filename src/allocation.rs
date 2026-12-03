@@ -43,11 +43,7 @@ pub(crate) fn render(coefficient: &BigInt, scale: u8) -> String {
 pub(crate) fn coefficient(value: &Value) -> Option<(BigInt, u8)> {
     match value {
         Value::Int64 { value } => value.parse::<i64>().ok().map(|v| (BigInt::from(v), 0)),
-        Value::Decimal {
-            value,
-            precision,
-            scale,
-        } => crate::scalar::Decimal::parse(value, *precision, *scale)
+        Value::Decimal { value } => crate::scalar::Decimal::parse(value)
             .ok()
             .map(|d| (BigInt::from(d.coefficient), d.scale)),
         _ => None,
@@ -362,7 +358,23 @@ pub(crate) fn allocate(
             partitions.push(record);
             continue;
         };
-        let units = q * ten(u32::from(scale - q_scale));
+        let units = if scale >= q_scale {
+            q * ten(u32::from(scale - q_scale))
+        } else {
+            let divisor = ten(u32::from(q_scale - scale));
+            if !(&q % &divisor).is_zero() {
+                return Err(fail(
+                    "INVALID_ALLOCATION",
+                    "allocation.conservation",
+                    format!(
+                        "allocation {} result scale {scale} is below quantity scale {q_scale}; assigned amounts could not conserve the quantity",
+                        allocation.name
+                    ),
+                    vec![&row.reference],
+                ));
+            }
+            q / divisor
+        };
         source_total += &units;
         record["quantity"] = json!(render(&units, scale));
         if recipients.is_empty() || weight_sum.is_zero() {
@@ -427,7 +439,7 @@ pub(crate) fn allocate(
                 vec![&row.reference],
             ));
         }
-        let limit = ten(u32::from(allocation.precision));
+        let limit = ten(u32::from(crate::scalar::MAX_PRECISION));
         for (k, &i) in recipients.iter().enumerate() {
             check(cancel, k)?;
             if result.assigned[k].abs() >= limit {
@@ -436,7 +448,8 @@ pub(crate) fn allocate(
                     "allocation",
                     format!(
                         "an amount assigned by allocation {} exceeds decimal precision {}",
-                        allocation.name, allocation.precision
+                        allocation.name,
+                        crate::scalar::MAX_PRECISION
                     ),
                 )
                 .with_subject(subject.clone())
@@ -524,8 +537,6 @@ pub(crate) fn allocate(
                 .as_ref()
                 .map(|c| Value::Decimal {
                     value: render(c, scale),
-                    precision: allocation.precision,
-                    scale,
                 })
                 .unwrap_or(Value::Null);
             let unresolved = (status == "missing_quantity").then(|| {
@@ -565,7 +576,6 @@ pub(crate) fn allocate(
         "partition": allocation.partition,
         "via": format!("relationship:{}", allocation.via),
         "policy": allocation.residual,
-        "precision": allocation.precision,
         "scale": scale,
         "null_weight": allocation.null_weight.unwrap_or(NullWeight::Error),
         "unallocated": allocation.unallocated.unwrap_or(Unallocated::Error),

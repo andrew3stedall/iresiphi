@@ -236,7 +236,7 @@ fn value_to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny
             })?;
             parsed.into_pyobject(py)?.into_any()
         }
-        Value::Decimal { value, .. } => decimal(py, value)?,
+        Value::Decimal { value } => decimal(py, value)?,
         Value::Date { value } => {
             let date = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| {
                 iresiphi_error(
@@ -820,7 +820,7 @@ fn value_bytes(value: &Value) -> usize {
         Value::Null | Value::Boolean { .. } => 1,
         Value::Int64 { value }
         | Value::String { value }
-        | Value::Decimal { value, .. }
+        | Value::Decimal { value }
         | Value::Date { value } => value.len(),
     }
 }
@@ -849,7 +849,7 @@ impl PyRun {
         Ok(self.report(py)?.tables.keys().cloned().collect())
     }
     /// Typed column schema of a memory result table: a list of
-    /// `{"name": ..., "type": {"kind": ..., "precision": ..., "scale": ...}}`.
+    /// `{"name": ..., "type": {"kind": ...}}`.
     fn schema(&self, py: Python<'_>, table: &str) -> PyResult<Py<PyAny>> {
         let report = self.report(py)?;
         Self::table(py, &report, table)?;

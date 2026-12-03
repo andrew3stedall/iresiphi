@@ -36,12 +36,12 @@ fn weight_break_recipe(bounds: Option<&str>) -> Json {
                         "lane": {"path": "lane", "data_type": {"kind": "string"}},
                         "chargeable_kg": {
                             "path": "chargeable_kg",
-                            "data_type": {"kind": "decimal", "precision": 12, "scale": 3},
+                            "data_type": {"kind": "decimal"},
                             "nullable": true
                         },
                         "billed": {
                             "path": "billed",
-                            "data_type": {"kind": "decimal", "precision": 18, "scale": 2}
+                            "data_type": {"kind": "decimal"}
                         },
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
@@ -57,17 +57,17 @@ fn weight_break_recipe(bounds: Option<&str>) -> Json {
                         "lane": {"path": "lane", "data_type": {"kind": "string"}},
                         "min_kg": {
                             "path": "min_kg",
-                            "data_type": {"kind": "decimal", "precision": 10, "scale": 0},
+                            "data_type": {"kind": "decimal"},
                             "nullable": true
                         },
                         "max_kg": {
                             "path": "max_kg",
-                            "data_type": {"kind": "decimal", "precision": 10, "scale": 0},
+                            "data_type": {"kind": "decimal"},
                             "nullable": true
                         },
                         "rate": {
                             "path": "rate",
-                            "data_type": {"kind": "decimal", "precision": 14, "scale": 4}
+                            "data_type": {"kind": "decimal"}
                         },
                         "currency": {"path": "currency", "data_type": {"kind": "string"}}
                     }
@@ -281,7 +281,7 @@ fn range_key_schema_canonical_json_explain_and_static_validation() {
                     "region": {"path": "region", "data_type": {"kind": "string"}},
                     "lo": {"path": "lo", "data_type": {"kind": "int64"}},
                     "hi": {"path": "hi", "data_type": {"kind": "int64"}},
-                    "total": {"path": "total", "data_type": {"kind": "decimal", "precision": 12, "scale": 2}}
+                    "total": {"path": "total", "data_type": {"kind": "decimal"}}
                 }},
                 "identity": ["region"], "grain": ["region"]
             }
@@ -311,7 +311,6 @@ fn range_key_schema_canonical_json_explain_and_static_validation() {
                 "partition": ["region"],
                 "via": "to_budget",
                 "weight": {"op": "field", "source": "cm", "field": "w"},
-                "precision": 12,
                 "scale": 2,
                 "residual": "largest_remainder"
             }]
@@ -851,7 +850,7 @@ fn bridged_range_key_works_when_targets_spill_and_inherits_upstream_ambiguity() 
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
                         "sku": {"path": "sku", "data_type": {"kind": "string"}},
-                        "std_kg": {"path": "std_kg", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}}
+                        "std_kg": {"path": "std_kg", "data_type": {"kind": "decimal"}}
                     }
                 },
                 "identity": ["id"],
@@ -863,9 +862,9 @@ fn bridged_range_key_works_when_targets_spill_and_inherits_upstream_ambiguity() 
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
                         "lane": {"path": "lane", "data_type": {"kind": "string"}},
-                        "min_kg": {"path": "min_kg", "data_type": {"kind": "decimal", "precision": 10, "scale": 0}},
-                        "max_kg": {"path": "max_kg", "data_type": {"kind": "decimal", "precision": 10, "scale": 0}, "nullable": true},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 12, "scale": 2}}
+                        "min_kg": {"path": "min_kg", "data_type": {"kind": "decimal"}},
+                        "max_kg": {"path": "max_kg", "data_type": {"kind": "decimal"}, "nullable": true},
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal"}}
                     }
                 },
                 "identity": ["id"],
@@ -1000,7 +999,7 @@ fn multiple_range_keys_and_high_precision_decimal_fallback() {
                 "projection": {
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
-                        "weight": {"path": "weight", "data_type": {"kind": "decimal", "precision": 38, "scale": 2}},
+                        "weight": {"path": "weight", "data_type": {"kind": "decimal"}},
                         "distance_km": {"path": "distance_km", "data_type": {"kind": "int64"}}
                     }
                 },
@@ -1012,8 +1011,8 @@ fn multiple_range_keys_and_high_precision_decimal_fallback() {
                 "projection": {
                     "fields": {
                         "id": {"path": "id", "data_type": {"kind": "string"}},
-                        "min_w": {"path": "min_w", "data_type": {"kind": "decimal", "precision": 38, "scale": 12}},
-                        "max_w": {"path": "max_w", "data_type": {"kind": "decimal", "precision": 38, "scale": 12}, "nullable": true},
+                        "min_w": {"path": "min_w", "data_type": {"kind": "decimal"}},
+                        "max_w": {"path": "max_w", "data_type": {"kind": "decimal"}, "nullable": true},
                         "min_km": {"path": "min_km", "data_type": {"kind": "int64"}},
                         "max_km": {"path": "max_km", "data_type": {"kind": "int64"}, "nullable": true},
                         "code": {"path": "code", "data_type": {"kind": "string"}}
@@ -1128,7 +1127,7 @@ fn sqlite_placement_keeps_range_qualified_target_local_and_validates_all_interva
                         "lane": {"path": "lane", "data_type": {"kind": "string"}},
                         "min_kg": {"path": "min_kg", "data_type": {"kind": "int64"}},
                         "max_kg": {"path": "max_kg", "data_type": {"kind": "int64"}, "nullable": true},
-                        "rate": {"path": "rate", "data_type": {"kind": "decimal", "precision": 10, "scale": 2}}
+                        "rate": {"path": "rate", "data_type": {"kind": "decimal"}}
                     }
                 },
                 "identity": ["id"],

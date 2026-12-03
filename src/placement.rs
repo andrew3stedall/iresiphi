@@ -275,7 +275,7 @@ fn kind(data_type: &Type) -> Reasoned<Kind> {
         Type::Int64 => Ok(Kind::Integer),
         Type::String | Type::Date => Ok(Kind::Text),
         Type::Boolean => Ok(Kind::Boolean),
-        Type::Decimal { .. } => Err(decimal_reason()),
+        Type::Decimal => Err(decimal_reason()),
     }
 }
 
@@ -369,7 +369,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                 None if source.identity.iter().any(|id| {
                     matches!(
                         source.projection.fields.get(id).map(|f| &f.data_type),
-                        Some(Type::Decimal { .. })
+                        Some(Type::Decimal)
                     )
                 }) =>
                 {
@@ -540,10 +540,7 @@ fn reduction_reason(
     to: &Source,
 ) -> Option<String> {
     let decimal = |source: &Source, field: &String| {
-        matches!(
-            source.projection.fields[field].data_type,
-            Type::Decimal { .. }
-        )
+        matches!(source.projection.fields[field].data_type, Type::Decimal)
     };
     if r.cardinality != Cardinality::ManyToOne
         || r.validity.is_some()

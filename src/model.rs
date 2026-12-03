@@ -1,36 +1,52 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Type {
     Boolean,
     Int64,
     String,
-    Decimal { precision: u8, scale: u8 },
+    Decimal,
     Date,
+}
+impl<'de> Deserialize<'de> for Type {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Kind {
+            Boolean,
+            Int64,
+            String,
+            Decimal,
+            Date,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawType {
+            kind: Kind,
+        }
+        let raw = RawType::deserialize(deserializer)?;
+        Ok(match raw.kind {
+            Kind::Boolean => Type::Boolean,
+            Kind::Int64 => Type::Int64,
+            Kind::String => Type::String,
+            Kind::Decimal => Type::Decimal,
+            Kind::Date => Type::Date,
+        })
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Value {
     Null,
-    Boolean {
-        value: bool,
-    },
-    Int64 {
-        value: String,
-    },
-    String {
-        value: String,
-    },
-    Decimal {
-        value: String,
-        precision: u8,
-        scale: u8,
-    },
-    Date {
-        value: String,
-    },
+    Boolean { value: bool },
+    Int64 { value: String },
+    String { value: String },
+    Decimal { value: String },
+    Date { value: String },
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -241,7 +257,6 @@ pub enum Expr {
     },
     Quantize {
         expr: Box<Expr>,
-        precision: u8,
         scale: u8,
         rounding: crate::scalar::Rounding,
     },
@@ -561,6 +576,7 @@ pub fn default_check(code: &str, phase: &str) -> String {
         | "XLSX_CELL_ERROR"
         | "FORMULA_CACHE_MISSING"
         | "FORMULA_CACHE_UNCERTAIN"
+        | "PRECISION_OVERFLOW"
         | "ARITHMETIC_OVERFLOW" => "data.types".into(),
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => "data.identity".into(),
         "DUPLICATE_BUSINESS_KEY" => "source.uniqueness".into(),
@@ -601,8 +617,9 @@ pub fn default_remediation(code: &str) -> &'static str {
             "Use an explicit aggregate or a separate detail output for finer-grained records."
         }
         "MISSING_REFERENCE" => "Declare the referenced source, field, feature or relationship.",
-        "TYPE_MISMATCH" | "PRECISION_OVERFLOW" => {
-            "Declare matching types or add an explicit cast or quantization."
+        "TYPE_MISMATCH" => "Declare matching types or add an explicit cast.",
+        "PRECISION_OVERFLOW" | "ARITHMETIC_OVERFLOW" => {
+            "Values exceeded the 38-digit exact decimal limit; quantize intermediate results explicitly or narrow inputs."
         }
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => {
             "Correct the source records so every declared identity is present and unique, or declare a different identity."
@@ -828,7 +845,6 @@ pub struct Allocation {
     /// Recipient subset, applied before normalization; it changes shares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_filter: Option<Expr>,
-    pub precision: u8,
     pub scale: u8,
     pub residual: ResidualPolicy,
     /// Absent means `error`.

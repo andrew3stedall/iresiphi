@@ -52,14 +52,14 @@ fn the_customer_month_fixture_allocates_regional_targets_by_share() {
         assert_eq!(allocated(table, customer, "2026-02"), Some(february));
     }
     // Sales are unchanged by adding the allocation.
-    assert_eq!(cell(table, "B", "2026-02", "sales"), Some("120.00"));
-    assert_eq!(cell(table, "A", "2026-02", "sales"), Some("0.00"));
+    assert_eq!(cell(table, "B", "2026-02", "sales"), Some("120"));
+    assert_eq!(cell(table, "A", "2026-02", "sales"), Some("0"));
 
     // Broadcast context repeats the regional goal on every member.
     for (customer, january, february) in [
-        ("A", "900.00", "800.00"),
-        ("B", "900.00", "800.00"),
-        ("C", "300.00", "400.00"),
+        ("A", "900", "800"),
+        ("B", "900", "800"),
+        ("C", "300", "400"),
     ] {
         assert_eq!(
             cell(table, customer, "2026-01", "target_context"),
@@ -73,7 +73,7 @@ fn the_customer_month_fixture_allocates_regional_targets_by_share() {
 
     let totals = &report.manifest["totals"]["by_output"]["customer_targets"];
     let columns = &totals["columns"];
-    assert_eq!(columns["sales"]["population"], "470.00");
+    assert_eq!(columns["sales"]["population"], "470");
     // The six-row broadcast sum (4100) is never reported as a target total.
     assert!(columns.get("target_context").is_none(), "{columns}");
     assert!(!report.manifest["totals"].to_string().contains("4100"));
@@ -132,7 +132,7 @@ fn schema_marks_allocated_and_broadcast_columns() {
     assert_eq!(allocated["ownership"], "allocated");
     assert_eq!(allocated["additive"], true);
     assert_eq!(allocated["partition"], json!(["Territory", "Period"]));
-    assert_eq!(allocated["type"], decimal(18, 2));
+    assert_eq!(allocated["type"], decimal());
     let origin = &allocated["origins"][0];
     assert_eq!(origin["source"], "source:targets");
     assert_eq!(origin["field"], "Goal");
@@ -162,7 +162,7 @@ fn selecting_a_after_allocation_keeps_its_share() {
     assert_eq!(column["allocation"]["assigned_total"], "2400.00");
 
     // The output filter may also read the allocated value itself.
-    f.output()["filter"] = json!({"op":"less","left":field("customer_targets","allocated_target"),"right":{"op":"literal","value":{"kind":"decimal","value":"250","precision":3,"scale":0}}});
+    f.output()["filter"] = json!({"op":"less","left":field("customer_targets","allocated_target"),"right":{"op":"literal","value":{"kind":"decimal","value":"250"}}});
     let table = &f.succeeded().tables["customer_targets"];
     assert_eq!(table.len(), 2);
     assert_eq!(allocated(table, "A", "2026-01"), Some("225.00"));
@@ -361,7 +361,7 @@ fn report_policy_quantizes_half_even_and_reports_a_possibly_negative_residual() 
 #[test]
 fn decimal_weights_and_negative_quantities_allocate_exactly() {
     let mut f = fixture();
-    f.doc["sources"][0]["projection"]["fields"]["Share"]["data_type"] = decimal(6, 3);
+    f.doc["sources"][0]["projection"]["fields"]["Share"]["data_type"] = decimal();
     f.write(
         "customers",
         "CustNo,SalesArea,Share\nA,North,0.5\nB,North,1.5\nC,South,0.125\n",
@@ -613,9 +613,14 @@ fn allocation_is_declared_explicitly_and_checked_statically() {
         "TYPE_MISMATCH"
     );
     assert_eq!(
-        variant(&|d| d["outputs"][0]["allocations"][0]["scale"] = json!(1)),
-        "INVALID_ALLOCATION",
-        "a result scale below the quantity's cannot conserve it"
+        variant(&|d| d["outputs"][0]["allocations"][0]["scale"] = json!(39)),
+        "INVALID_TYPE",
+        "allocation scale must be 0..=38"
+    );
+    assert_eq!(
+        variant(&|d| d["outputs"][0]["allocations"][0]["precision"] = json!(18)),
+        "INVALID_RECIPE",
+        "legacy precision key on allocation is rejected"
     );
     assert_eq!(
         variant(
@@ -695,4 +700,27 @@ fn allocated_values_count_toward_the_output_budget() {
     let mut f = fixture();
     f.policy.limits.output_bytes = 2_000;
     assert_eq!(failure(&f.run()).code, "RESOURCE_LIMIT");
+}
+
+#[test]
+fn allocation_rejects_quantity_more_granular_than_result_scale_at_runtime() {
+    let mut f = fixture();
+    f.allocation()["scale"] = json!(1);
+    f.write(
+        "targets",
+        "Territory,Period,Goal\nNorth,2026-01,900.25\nSouth,2026-01,300\nNorth,2026-02,800\nSouth,2026-02,400\n",
+    );
+    let report = f.run();
+    assert_eq!(failure(&report).code, "INVALID_ALLOCATION");
+
+    // Trailing zero beyond allocation scale is lossless and conserves cleanly.
+    f.write(
+        "targets",
+        "Territory,Period,Goal\nNorth,2026-01,900.20\nSouth,2026-01,300\nNorth,2026-02,800\nSouth,2026-02,400\n",
+    );
+    let report = f.succeeded();
+    assert_eq!(
+        partition(&report, "North", "2026-01")["assigned_sum"],
+        "900.2"
+    );
 }

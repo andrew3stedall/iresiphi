@@ -15,7 +15,7 @@ function declaration(eligibility = binary('and', field('orders', 'open'),
   return {format_version:'0.1', name:'open orders', sources:[
     {id:'orders', identity:['order_no'], grain:['order_no'], projection:{fields:Object.fromEntries([
       projected('order_no', 'int64'), projected('cust', 'string', {}, true),
-      projected('booked', 'date', {}, true), projected('net', 'decimal', {precision:18, scale:2}),
+      projected('booked', 'date', {}, true), projected('net', 'decimal'),
       projected('open', 'boolean')])}},
     {id:'customers', identity:['CustNo'], grain:['CustNo'], projection:{fields:Object.fromEntries([
       projected('CustNo', 'string'), projected('SalesArea', 'string')])}}
@@ -68,7 +68,7 @@ test('SQLite placement preserves acceptance rows, evidence, output counts and re
 test('decimal eligibility falls back or refuses before opening; explain opens nothing', async t => {
   const f = fixture(t);
   const recipe = new api.Recipe(declaration(binary('less',
-    lit('decimal', '50.00', {precision:18, scale:2}), field('orders', 'net'))));
+    lit('decimal', '50.00'), field('orders', 'net'))));
   t.after(() => recipe.close());
   const result = await api.run(recipe, f.bindings, f.policy('prefer_source'));
   try {

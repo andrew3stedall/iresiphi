@@ -84,7 +84,7 @@ An output can declare an activity complete:
 {"id": "customer_targets", "anchor": "customer_month", "complete": ["sales"], ...}
 ```
 
-Then a `sum` over a member with no `sales` records is 0 at the field's scale. `min` and `max` stay null, because there is no value to choose. A member whose records exist but whose summed values are null still sums to null. `complete` lists one-to-many relationships from the output's population; anything else fails validation.
+Then a `sum` over a member with no `sales` records is `0`. `min` and `max` stay null, because there is no value to choose. A member whose records exist but whose summed values are null still sums to null. `complete` lists one-to-many relationships from the output's population; anything else fails validation.
 
 Completeness is a declared assumption. The run does not check that the transactions file is complete. Explain (`completeness` on the output node) and the run manifest (`populations.<output>.activity.<relationship>.empty_member_rule` and `statement`) say which rule applied: `declared_complete` or `observed_only`.
 
@@ -109,7 +109,7 @@ The run keeps a population output's totals under `totals.by_output.<output>` wit
    "weight": {"op": "field", "source": "customer_month", "field": "Share"},
    "recipient_filter": {"op": "equal", "left": {"op": "field", "source": "customer_month", "field": "SalesArea"},
                         "right": {"op": "literal", "value": {"kind": "string", "value": "North"}}},
-   "precision": 18, "scale": 2,
+   "scale": 2,
    "residual": "largest_remainder",
    "null_weight": "zero",
    "unallocated": "report"}
@@ -125,7 +125,7 @@ An output whose anchor is a population can declare allocations. Each one adds a 
 | `via` | A many-to-one relationship from the population to the coarse source, without `validity` or `period`, whose target keys are the partition keys. It gives each member its partition. |
 | `weight` | An Int64 or decimal expression at member grain. It may read member fields, to-one paths from the population and aggregates over the member's records. |
 | `recipient_filter` | Optional. A Boolean expression at member grain. Members for which it is false or null are not recipients. |
-| `precision`, `scale` | Type of the allocated column. `scale` must be at least the quantity's scale. |
+| `scale` | Decimal places for the allocated column (`0` to `38`). At runtime, any non-null quantity with non-zero fractional digits past `scale` fails with `INVALID_ALLOCATION`, so conservation holds at `scale`. |
 | `residual` | `largest_remainder` or `report`. Required. |
 | `null_weight` | Optional. `zero` treats a null weight as 0. Absent or `error` fails the run. |
 | `unallocated` | Optional. `report` reports an unallocatable partition's whole quantity as residual. Absent or `error` fails the run. |

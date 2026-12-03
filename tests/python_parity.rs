@@ -123,9 +123,9 @@ fn rust_matches_the_shared_python_parity_golden() {
     // The acceptance totals are fixed independently of the golden file.
     let combined = &actual["expected"]["totals"]["combined"]["columns"];
     assert_eq!(actual["expected"]["status"], "succeeded_with_unresolved");
-    assert_eq!(combined["billed"]["population"], "180.00");
-    assert_eq!(combined["billed"]["comparable"], "160.00");
-    assert_eq!(combined["billed"]["unresolved"], "20.00");
+    assert_eq!(combined["billed"]["population"], "180");
+    assert_eq!(combined["billed"]["comparable"], "160");
+    assert_eq!(combined["billed"]["unresolved"], "20");
     assert_eq!(combined["expected"]["comparable"], "145.00");
     assert_eq!(combined["variance"]["comparable"], "15.00");
     let text = serde_json::to_string_pretty(&actual).unwrap() + "\n";

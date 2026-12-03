@@ -4,7 +4,7 @@ fn fixture(adapter: &str, contents: &[u8]) -> (tempfile::TempDir, Recipe, Bindin
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input");
     std::fs::write(&path, contents).unwrap();
-    let recipe:Recipe=serde_json::from_value(serde_json::json!({"format_version":"0.1","name":"adapter","sources":[{"id":"lines","projection":{"array":"/lines","fields":{"id":{"path":"/id","data_type":{"kind":"string"}},"amount":{"path":"/amount","data_type":{"kind":"decimal","precision":20,"scale":2}},"supplier":{"path":"/supplier","header":true,"data_type":{"kind":"string"}}}},"identity":["id"],"grain":["id"]}],"outputs":[]})).unwrap();
+    let recipe:Recipe=serde_json::from_value(serde_json::json!({"format_version":"0.1","name":"adapter","sources":[{"id":"lines","projection":{"array":"/lines","fields":{"id":{"path":"/id","data_type":{"kind":"string"}},"amount":{"path":"/amount","data_type":{"kind":"decimal"}},"supplier":{"path":"/supplier","header":true,"data_type":{"kind":"string"}}}},"identity":["id"],"grain":["id"]}],"outputs":[]})).unwrap();
     let bindings = BTreeMap::from([(
         "lines".into(),
         Binding {
@@ -36,8 +36,6 @@ fn json_projects_header_and_preserves_exact_numeric_lexeme() {
         row.fields["amount"],
         Value::Decimal {
             value: "9007199254740993.01".into(),
-            precision: 20,
-            scale: 2
         }
     );
     assert_eq!(row.fields["supplier"], Value::String { value: "A".into() });
@@ -184,8 +182,6 @@ fn xlsx_text_decimal_and_source_cell_survive() {
         row.fields["amount"],
         Value::Decimal {
             value: "9007199254740993.01".into(),
-            precision: 20,
-            scale: 2
         }
     );
     assert_eq!(row.raw["amount"]["cell"], "Review!B2");
@@ -201,15 +197,13 @@ fn xlsx_numeric_quantization_is_explicit_and_half_even() {
     );
     b.get_mut("lines").unwrap().settings.insert(
         "decimal_quantization".into(),
-        serde_json::json!({"amount":"half_even"}),
+        serde_json::json!({"amount":{"scale":2,"rounding":"half_even"}}),
     );
     let result = read_sources(&r, &b, &p, &AtomicBool::new(false)).unwrap();
     assert_eq!(
         result["lines"][0].fields["amount"],
         Value::Decimal {
             value: "1.02".into(),
-            precision: 20,
-            scale: 2
         }
     );
 }
@@ -225,15 +219,13 @@ fn xlsx_formula_cache_is_required_and_not_evaluated() {
     let (_d, r, mut b, p) = xlsx_fixture(r#"<c r="B2"><f>1+1</f><v>7</v></c>"#, false);
     b.get_mut("lines").unwrap().settings.insert(
         "decimal_quantization".into(),
-        serde_json::json!({"amount":"half_even"}),
+        serde_json::json!({"amount":{"scale":2,"rounding":"half_even"}}),
     );
     let result = read_sources(&r, &b, &p, &AtomicBool::new(false)).unwrap();
     assert_eq!(
         result["lines"][0].fields["amount"],
         Value::Decimal {
             value: "7.00".into(),
-            precision: 20,
-            scale: 2
         }
     );
 }
@@ -356,9 +348,7 @@ fn json_exponent_is_exact_and_fingerprint_tracks_read_bytes() {
     assert_eq!(
         first["lines"][0].fields["amount"],
         Value::Decimal {
-            value: "101.00".into(),
-            precision: 20,
-            scale: 2
+            value: "101".into(),
         }
     );
     std::fs::write(
@@ -403,15 +393,13 @@ fn xlsx_negative_ties_and_tiny_numbers_follow_declared_rounding() {
         let (_dir, r, mut b, p) = xlsx_fixture(&format!(r#"<c r="B2"><v>{number}</v></c>"#), false);
         b.get_mut("lines").unwrap().settings.insert(
             "decimal_quantization".into(),
-            serde_json::json!({"amount":rounding}),
+            serde_json::json!({"amount":{"scale":2,"rounding":rounding}}),
         );
         let rows = read_sources(&r, &b, &p, &AtomicBool::new(false)).unwrap();
         assert_eq!(
             rows["lines"][0].fields["amount"],
             Value::Decimal {
                 value: expected.into(),
-                precision: 20,
-                scale: 2
             }
         );
     }

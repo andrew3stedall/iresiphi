@@ -85,21 +85,20 @@ class FreightBridge(unittest.TestCase):
                 b.source("invoice", {
                     "id": b.field("id", b.string_type()),
                     "currency": b.field("currency", b.string_type()),
-                    "order_ref": b.field("order_ref", b.decimal_type(18, 0)),
-                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type(12, 3)),
-                    "amount": b.field("amount", b.decimal_type(18, 2)),
+                    "order_ref": b.field("order_ref", b.decimal_type()),
+                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type()),
+                    "amount": b.field("amount", b.decimal_type()),
                     "code": b.field("code", b.string_type()),
                 }, ["id"]),
                 b.source("rates", {
                     "code": b.field("code", b.string_type()),
                     "currency": b.field("currency", b.string_type()),
-                    "rate": b.field("rate", b.decimal_type(14, 6)),
+                    "rate": b.field("rate", b.decimal_type()),
                 }, ["code"]),
             ]
             joins = [b.relationship("invoice_rate", "invoice", "rates", ["code"], ["code"], "many_to_one")]
             expected = b.quantize(
                 b.multiply(b.ref("invoice", "chargeable_kg"), b.ref("rates", "rate", ["invoice_rate"])),
-                18,
                 2,
             )
             review = b.output("review", "invoice", [
@@ -142,7 +141,7 @@ class FreightBridge(unittest.TestCase):
                     self.assertEqual(row["population_total"], "15.000")
             # Legacy `role` attribute is rejected from both build.field and recipe JSON.
             with self.assertRaises(TypeError):
-                b.field("amount", b.decimal_type(18, 2), role="amount")
+                b.field("amount", b.decimal_type(), role="amount")
             legacy = b.recipe("legacy role", sources, [review], joins)
             legacy["sources"][0]["projection"]["fields"]["amount"]["role"] = "amount"
             with self.assertRaises(iresiphi.IresiphiError) as raised:
@@ -180,24 +179,24 @@ class FreightBridge(unittest.TestCase):
                 b.source("invoice", {
                     "id": b.field("id", b.string_type()),
                     "lane": b.field("lane", b.string_type()),
-                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type(12, 3)),
-                    "fuel_price": b.field("fuel_price", b.decimal_type(10, 2)),
-                    "billed": b.field("billed", b.decimal_type(18, 2)),
+                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type()),
+                    "fuel_price": b.field("fuel_price", b.decimal_type()),
+                    "billed": b.field("billed", b.decimal_type()),
                     "currency": b.field("currency", b.string_type()),
                 }, ["id"]),
                 b.source("rates", {
                     "id": b.field("id", b.string_type()),
                     "lane": b.field("lane", b.string_type()),
-                    "min_kg": b.field("min_kg", b.decimal_type(10, 0)),
-                    "max_kg": b.field("max_kg", b.decimal_type(10, 0), nullable=True),
-                    "rate": b.field("rate", b.decimal_type(14, 4)),
+                    "min_kg": b.field("min_kg", b.decimal_type()),
+                    "max_kg": b.field("max_kg", b.decimal_type(), nullable=True),
+                    "rate": b.field("rate", b.decimal_type()),
                     "currency": b.field("currency", b.string_type()),
                 }, ["id"]),
                 b.source("fuel", {
                     "id": b.field("id", b.string_type()),
-                    "min_price": b.field("min_price", b.decimal_type(10, 2)),
-                    "max_price": b.field("max_price", b.decimal_type(10, 2), nullable=True),
-                    "surcharge": b.field("surcharge", b.decimal_type(6, 2)),
+                    "min_price": b.field("min_price", b.decimal_type()),
+                    "max_price": b.field("max_price", b.decimal_type(), nullable=True),
+                    "surcharge": b.field("surcharge", b.decimal_type()),
                 }, ["id"]),
             ]
             joins = [
@@ -212,7 +211,6 @@ class FreightBridge(unittest.TestCase):
             ]
             expected = b.quantize(
                 b.multiply(b.ref("invoice", "chargeable_kg"), b.ref("rates", "rate", ["weight_rate"])),
-                18,
                 2,
             )
             review = b.output("review", "invoice", [
@@ -269,7 +267,7 @@ class FreightBridge(unittest.TestCase):
                         "shipment_id": b.field("shipment_id", b.string_type(), nullable=True),
                         "charge_type": b.field("charge_type", b.string_type()),
                         "rate_code": b.field("rate_code", b.string_type()),
-                        "billed": b.field("billed", b.decimal_type(18, 2)),
+                        "billed": b.field("billed", b.decimal_type()),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["line_id"],
@@ -279,7 +277,7 @@ class FreightBridge(unittest.TestCase):
                     "rates",
                     {
                         "code": b.field("code", b.string_type()),
-                        "rate": b.field("rate", b.decimal_type(18, 2)),
+                        "rate": b.field("rate", b.decimal_type()),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["code"],
@@ -358,7 +356,7 @@ class FreightBridge(unittest.TestCase):
                     {
                         "line_id": b.field("line_id", b.string_type()),
                         "sku": b.field("sku", b.string_type()),
-                        "billed": b.field("billed", b.decimal_type(18, 2)),
+                        "billed": b.field("billed", b.decimal_type()),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["line_id"],
@@ -368,7 +366,7 @@ class FreightBridge(unittest.TestCase):
                     {
                         "row_id": b.field("row_id", b.string_type()),
                         "sku": b.field("sku", b.string_type()),
-                        "rate": b.field("rate", b.decimal_type(18, 2)),
+                        "rate": b.field("rate", b.decimal_type()),
                         "currency": b.field("currency", b.string_type()),
                         "note": b.field("note", b.string_type()),
                     },
@@ -441,8 +439,8 @@ class FreightBridge(unittest.TestCase):
                     {
                         "parcel_id": b.field("parcel_id", b.string_type()),
                         "zone": b.field("zone", b.string_type()),
-                        "actual_lb": b.field("actual_lb", b.decimal_type(10, 3)),
-                        "billed": b.field("billed", b.decimal_type(18, 2)),
+                        "actual_lb": b.field("actual_lb", b.decimal_type()),
+                        "billed": b.field("billed", b.decimal_type()),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["parcel_id"],
@@ -451,24 +449,22 @@ class FreightBridge(unittest.TestCase):
                     "rates",
                     {
                         "zone": b.field("zone", b.string_type()),
-                        "per_lb": b.field("per_lb", b.decimal_type(10, 4)),
+                        "per_lb": b.field("per_lb", b.decimal_type()),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["zone"],
                 ),
             ]
             joins = [b.relationship("zone_rate", "parcels", "rates", ["zone"], ["zone"], "many_to_one")]
-            billable_ceil = b.quantize(b.ref("parcels", "actual_lb"), 10, 0, "ceiling")
-            billable_away = b.quantize(b.ref("parcels", "actual_lb"), 10, 0, "away_from_zero")
+            billable_ceil = b.quantize(b.ref("parcels", "actual_lb"), 0, "ceiling")
+            billable_away = b.quantize(b.ref("parcels", "actual_lb"), 0, "away_from_zero")
             charge_ceil = b.quantize(
                 b.multiply(billable_ceil, b.ref("rates", "per_lb", ["zone_rate"])),
-                18,
                 2,
                 "ceiling",
             )
             charge_away = b.quantize(
                 b.multiply(billable_away, b.ref("rates", "per_lb", ["zone_rate"])),
-                18,
                 2,
                 "away_from_zero",
             )
@@ -509,14 +505,16 @@ class FreightBridge(unittest.TestCase):
                     self.assertEqual(rows["P3"]["charge_ceil"], Decimal("-6.00"))
                     self.assertEqual(rows["P3"]["charge_away"], Decimal("-9.02"))
 
-            # Precision overflow when rounding up fails the run with ARITHMETIC_OVERFLOW.
-            (root / "overflow.csv").write_text("parcel_id,actual_lb\nO1,999.100\n", encoding="utf-8")
+            # Precision overflow past 38 significant digits fails the run with ARITHMETIC_OVERFLOW.
+            (root / "overflow.csv").write_text(
+                f"parcel_id,actual_lb\nO1,{'9' * 38}\n", encoding="utf-8"
+            )
             narrow_sources = [
                 b.source(
                     "parcels",
                     {
                         "parcel_id": b.field("parcel_id", b.string_type()),
-                        "actual_lb": b.field("actual_lb", b.decimal_type(10, 3)),
+                        "actual_lb": b.field("actual_lb", b.decimal_type()),
                     },
                     ["parcel_id"],
                 )
@@ -526,7 +524,7 @@ class FreightBridge(unittest.TestCase):
                 "parcels",
                 [
                     b.column("parcel_id", b.ref("parcels", "parcel_id")),
-                    b.column("billable", b.quantize(b.ref("parcels", "actual_lb"), 3, 0, "ceiling")),
+                    b.column("billable", b.quantize(b.ref("parcels", "actual_lb"), 1, "ceiling")),
                 ],
             )
             with iresiphi.Recipe(b.recipe("billable overflow", narrow_sources, [narrow_review], [])) as recipe:
@@ -535,7 +533,7 @@ class FreightBridge(unittest.TestCase):
                 self.assertEqual(raised.exception.code, "ARITHMETIC_OVERFLOW")
                 self.assertEqual(raised.exception.report.status, "failed")
 
-    def test_case_and_coalesce_widen_decimal_branches_for_minimum_charge(self):
+    def test_case_and_coalesce_combine_any_decimal_scales_for_minimum_charge(self):
         from decimal import Decimal
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -556,8 +554,8 @@ class FreightBridge(unittest.TestCase):
                     {
                         "id": b.field("id", b.string_type()),
                         "lane": b.field("lane", b.string_type()),
-                        "weight_kg": b.field("weight_kg", b.decimal_type(12, 4)),
-                        "override": b.field("override", b.decimal_type(10, 2), nullable=True),
+                        "weight_kg": b.field("weight_kg", b.decimal_type()),
+                        "override": b.field("override", b.decimal_type(), nullable=True),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["id"],
@@ -566,8 +564,8 @@ class FreightBridge(unittest.TestCase):
                     "rates",
                     {
                         "lane": b.field("lane", b.string_type()),
-                        "rate": b.field("rate", b.decimal_type(20, 4)),
-                        "min_charge": b.field("min_charge", b.decimal_type(14, 4)),
+                        "rate": b.field("rate", b.decimal_type()),
+                        "min_charge": b.field("min_charge", b.decimal_type()),
                         "currency": b.field("currency", b.string_type()),
                     },
                     ["lane"],
@@ -576,7 +574,7 @@ class FreightBridge(unittest.TestCase):
             joins = [b.relationship("lane_rate", "shipments", "rates", ["lane"], ["lane"], "many_to_one")]
             product = b.multiply(b.ref("rates", "rate", ["lane_rate"]), b.ref("shipments", "weight_kg"))
             min_charge = b.ref("rates", "min_charge", ["lane_rate"])
-            # min_charge is decimal(14,4) while rate * weight is decimal(32,8) -> widened to decimal(32,8)
+            # Each branch keeps its own decimal scale without static widening.
             expected = b.case(b.less(product, min_charge), min_charge, product)
             effective = b.coalesce(b.ref("shipments", "override"), expected)
             review = b.output(
@@ -597,32 +595,34 @@ class FreightBridge(unittest.TestCase):
                 with iresiphi.run(recipe, bindings, policy) as result:
                     self.assertEqual(result.status, "succeeded")
                     rows = {r["id"]: r for r in result.batch("review")}
-                    self.assertEqual(rows["S1"]["expected"], Decimal("50.00000000"))
-                    self.assertEqual(str(rows["S1"]["expected"]), "50.00000000")
-                    self.assertEqual(rows["S1"]["effective"], Decimal("50.00000000"))
+                    self.assertEqual(rows["S1"]["expected"], Decimal("50.0000"))
+                    self.assertEqual(str(rows["S1"]["expected"]), "50.0000")
+                    self.assertEqual(rows["S1"]["effective"], Decimal("50.0000"))
                     self.assertEqual(rows["S2"]["expected"], Decimal("75.00000000"))
-                    self.assertEqual(rows["S2"]["effective"], Decimal("80.00000000"))
-                    self.assertEqual(str(rows["S2"]["effective"]), "80.00000000")
+                    self.assertEqual(rows["S2"]["effective"], Decimal("80.00"))
+                    self.assertEqual(str(rows["S2"]["effective"]), "80.00")
                     cols = result.manifest["totals"]["by_output"]["review"]["columns"]
                     self.assertEqual(cols["expected"]["population"], "125.00000000")
-                    self.assertEqual(cols["effective"]["population"], "130.00000000")
+                    self.assertEqual(cols["effective"]["population"], "130.0000")
 
             # Cross-kind (decimal vs text) stays rejected with TYPE_MISMATCH.
             for expr in (
-                b.case(b.lit(True), b.lit(Decimal("50.0000"), 14, 4), b.lit("50.0000")),
-                b.coalesce(b.lit(Decimal("50.0000"), 14, 4), b.lit("50.0000")),
+                b.case(b.lit(True), b.lit(Decimal("50.0000")), b.lit("50.0000")),
+                b.coalesce(b.lit(Decimal("50.0000")), b.lit("50.0000")),
             ):
                 bad = b.output("review", "shipments", [b.column("bad", expr)])
                 with self.assertRaises(iresiphi.IresiphiError) as raised:
                     iresiphi.Recipe(b.recipe("cross kind", sources, [bad], joins))
                 self.assertEqual(raised.exception.code, "TYPE_MISMATCH")
 
-            # Widening beyond precision 38 fails statically with PRECISION_OVERFLOW.
+            # Wide integer and fractional decimal branches combine without static widening.
             for expr in (
-                b.case(b.lit(True), b.lit(Decimal("1"), 35, 0), b.lit(Decimal("0.0001"), 10, 4)),
-                b.coalesce(b.lit(Decimal("1"), 35, 0), b.lit(Decimal("0.0001"), 10, 4)),
+                b.case(b.lit(True), b.lit(Decimal("9" * 35)), b.lit(Decimal("0.0001"))),
+                b.coalesce(b.lit(Decimal("9" * 35)), b.lit(Decimal("0.0001"))),
             ):
                 wide = b.output("review", "shipments", [b.column("wide", expr)])
-                with self.assertRaises(iresiphi.IresiphiError) as raised:
-                    iresiphi.Recipe(b.recipe("too wide", sources, [wide], joins))
-                self.assertEqual(raised.exception.code, "PRECISION_OVERFLOW")
+                with iresiphi.Recipe(b.recipe("wide decimal branches", sources, [wide], joins)) as recipe:
+                    with iresiphi.run(recipe, bindings, policy) as result:
+                        self.assertEqual(result.status, "succeeded")
+                        rows = list(result.batch("review"))
+                        self.assertEqual(rows[0]["wide"], Decimal("9" * 35))

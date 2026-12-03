@@ -204,15 +204,33 @@ fn engine_error(e: impl std::fmt::Display + 'static) -> Error {
     Error::new(code, "execution", e.to_string())
 }
 fn key(row: &Row, keys: &[String]) -> Option<String> {
-    let values: Vec<_> = keys
-        .iter()
-        .map(|k| row.fields.get(k).unwrap_or(&Value::Null))
+    crate::scalar::canonical_key(
+        keys.iter()
+            .map(|k| row.fields.get(k).unwrap_or(&Value::Null)),
+    )
+}
+fn group_key<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<String> {
+    let normalized: Vec<Value> = values
+        .into_iter()
+        .map(|v| match v {
+            Value::Decimal { value } => Value::Decimal {
+                value: crate::scalar::Decimal::parse(value)
+                    .map(crate::scalar::Decimal::canonical_key_text)
+                    .unwrap_or_else(|_| value.clone()),
+            },
+            other => other.clone(),
+        })
         .collect();
-    if values.iter().any(|v| matches!(v, Value::Null)) {
-        None
-    } else {
-        Some(serde_json::to_string(&values).unwrap())
+    serde_json::to_string(&normalized).map_err(engine_error)
+}
+fn tag_expr(mut e: Error, subject: String, label: &str) -> Error {
+    if e.subject.is_none() {
+        e.subject = Some(subject);
     }
+    if !e.message.contains(label) {
+        e.message = format!("{label}: {}", e.message);
+    }
+    e
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RangeArrowSpec {
@@ -221,7 +239,12 @@ enum RangeArrowSpec {
     ExactBigInt,
 }
 
-fn range_arrow_specs(recipe: &Recipe, rel: &Relationship) -> Result<Vec<RangeArrowSpec>> {
+fn range_arrow_specs(
+    recipe: &Recipe,
+    rel: &Relationship,
+    left: &[Row],
+    right: &[Row],
+) -> Result<Vec<RangeArrowSpec>> {
     let target = recipe
         .sources
         .iter()
@@ -240,25 +263,30 @@ fn range_arrow_specs(recipe: &Recipe, rel: &Relationship) -> Result<Vec<RangeArr
         let hi_ty = &target.projection.fields[&rk.upper].data_type;
         let spec = match (val_ty, lo_ty, hi_ty) {
             (Type::Int64, Type::Int64, Type::Int64) => RangeArrowSpec::Int64,
-            (
-                Type::Decimal {
-                    precision: pv,
-                    scale: sv,
-                },
-                Type::Decimal {
-                    precision: pl,
-                    scale: sl,
-                },
-                Type::Decimal {
-                    precision: ph,
-                    scale: sh,
-                },
-            ) => {
-                let scale = (*sv).max(*sl).max(*sh);
-                let int_digits = (*pv - *sv).max(*pl - *sl).max(*ph - *sh);
-                let precision = int_digits.saturating_add(scale);
-                if precision <= 38 {
-                    RangeArrowSpec::Decimal128 { precision, scale }
+            (Type::Decimal, Type::Decimal, Type::Decimal) => {
+                let mut max_scale = 0u8;
+                let mut max_int_digits = 0u8;
+                let mut inspect = |v: Option<&Value>| -> Result<()> {
+                    if let Some(Value::Decimal { value }) = v {
+                        let d = crate::scalar::Decimal::parse(value)
+                            .map_err(|e| Error::new("INVALID_VALUE", "data", e.to_string()))?;
+                        max_scale = max_scale.max(d.scale);
+                        max_int_digits = max_int_digits.max(d.int_digits());
+                    }
+                    Ok(())
+                };
+                for row in left {
+                    inspect(row.fields.get(&rk.value))?;
+                }
+                for row in right {
+                    inspect(row.fields.get(&rk.lower))?;
+                    inspect(row.fields.get(&rk.upper))?;
+                }
+                if max_int_digits.saturating_add(max_scale) <= crate::scalar::MAX_PRECISION {
+                    RangeArrowSpec::Decimal128 {
+                        precision: crate::scalar::MAX_PRECISION,
+                        scale: max_scale,
+                    }
                 } else {
                     RangeArrowSpec::ExactBigInt
                 }
@@ -294,12 +322,8 @@ fn int64_opt(v: Option<&Value>) -> Result<Option<i64>> {
 fn decimal128_rescaled(v: Option<&Value>, target_scale: u8) -> Result<Option<i128>> {
     match v {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Decimal {
-            value,
-            precision,
-            scale,
-        }) => {
-            let d = crate::scalar::Decimal::parse(value, *precision, *scale)
+        Some(Value::Decimal { value }) => {
+            let d = crate::scalar::Decimal::parse(value)
                 .map_err(|e| Error::new("INVALID_VALUE", "data", e.to_string()))?;
             let factor = 10i128.pow(u32::from(target_scale - d.scale));
             let scaled = d.coefficient.checked_mul(factor).ok_or_else(|| {
@@ -1782,7 +1806,7 @@ fn execute(
         }
         // Candidate pairs come from an engine equi-join; ISO dates compare correctly as text,
         // and numeric range keys compare as Arrow Int64 or rescaled Decimal128.
-        let range_specs = range_arrow_specs(recipe, rel)?;
+        let range_specs = range_arrow_specs(recipe, rel, left, right)?;
         let range_cols: Vec<(usize, &RangeKey, RangeArrowSpec)> = rel
             .range_keys
             .iter()
@@ -2328,6 +2352,13 @@ fn execute(
                 if !matches!(
                     crate::eval::eval(predicate, recipe, &mut |s: &str, f: &str, p: &[String]| {
                         resolve(&mut reasons, s, f, p)
+                    })
+                    .map_err(|e| {
+                        tag_expr(
+                            e,
+                            format!("output:{}/eligibility", output.id),
+                            "eligibility",
+                        )
                     })?,
                     Value::Boolean { value: true }
                 ) {
@@ -2337,22 +2368,36 @@ fn execute(
             eligible += 1;
             let mut values = BTreeMap::new();
             for column in &output.columns {
+                let prepared = prepare(
+                    Cow::Borrowed(&column.expr),
+                    recipe,
+                    &view,
+                    &matches,
+                    &output.anchor,
+                    row_index,
+                    &output.complete,
+                )
+                .map_err(|e| {
+                    tag_expr(
+                        e,
+                        format!("output:{}/column:{}", output.id, column.name),
+                        &column.name,
+                    )
+                })?;
                 values.insert(
                     column.name.clone(),
                     crate::eval::eval(
-                        prepare(
-                            Cow::Borrowed(&column.expr),
-                            recipe,
-                            &view,
-                            &matches,
-                            &output.anchor,
-                            row_index,
-                            &output.complete,
-                        )?
-                        .as_ref(),
+                        prepared.as_ref(),
                         recipe,
                         &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
-                    )?,
+                    )
+                    .map_err(|e| {
+                        tag_expr(
+                            e,
+                            format!("output:{}/column:{}", output.id, column.name),
+                            &column.name,
+                        )
+                    })?,
                 );
             }
             // Measure inputs at line grain; the lookups they read are part of the
@@ -2367,12 +2412,26 @@ fn execute(
                     output,
                     row_index,
                     &values,
-                )?;
-                inputs.push(Some(crate::eval::eval(
-                    &bound,
-                    recipe,
-                    &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
-                )?));
+                )
+                .map_err(|e| {
+                    tag_expr(
+                        e,
+                        format!("output:{}/aggregate:{}", output.id, aggregate.name),
+                        &aggregate.name,
+                    )
+                })?;
+                inputs.push(Some(
+                    crate::eval::eval(&bound, recipe, &mut |s: &str, f: &str, p: &[String]| {
+                        resolve(&mut reasons, s, f, p)
+                    })
+                    .map_err(|e| {
+                        tag_expr(
+                            e,
+                            format!("output:{}/aggregate:{}", output.id, aggregate.name),
+                            &aggregate.name,
+                        )
+                    })?,
+                ));
             }
             let mut parent_reference = None;
             if let Some(parents) = &parents {
@@ -2651,8 +2710,7 @@ fn execute(
                         .into();
                 }
                 members.push(Member {
-                    key: serde_json::to_string(&keys.values().collect::<Vec<_>>())
-                        .map_err(engine_error)?,
+                    key: group_key(keys.values())?,
                     keys,
                     matched: status == "matched",
                     inputs,
@@ -2847,15 +2905,16 @@ fn execute(
 
 /// Exact sum of one numeric column over a subset of lines. A subset containing a
 /// null has no total: the total is reported as null with the null count beside it.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 struct Sum {
-    value: i128,
+    value: num_bigint::BigInt,
+    scale: u8,
     nulls: usize,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Numeric {
     Int,
-    Decimal(u8),
+    Decimal,
 }
 #[derive(Default, Clone)]
 struct ColumnTotals {
@@ -2868,52 +2927,73 @@ struct ScopeTotals {
     rows: [usize; 3],
     columns: BTreeMap<String, ColumnTotals>,
 }
-fn add(sum: &mut Sum, value: Option<i128>) -> Result<()> {
+fn add_int(sum: &mut Sum, value: Option<i128>) {
     match value {
         None => sum.nulls += 1,
-        Some(v) => {
-            sum.value = sum.value.checked_add(v).ok_or_else(|| {
-                Error::new("ARITHMETIC_OVERFLOW", "report", "review total overflows")
-            })?
+        Some(v) => sum.value += v,
+    }
+}
+fn add_decimal(sum: &mut Sum, value: Option<(i128, u8)>) {
+    match value {
+        None => sum.nulls += 1,
+        Some((coeff, scale)) => {
+            if scale > sum.scale {
+                let factor = num_bigint::BigInt::from(10).pow(u32::from(scale - sum.scale));
+                sum.value *= factor;
+                sum.scale = scale;
+                sum.value += coeff;
+            } else {
+                let factor = num_bigint::BigInt::from(10).pow(u32::from(sum.scale - scale));
+                sum.value += num_bigint::BigInt::from(coeff) * factor;
+            }
         }
     }
-    Ok(())
 }
-fn render(sum: Sum, kind: Numeric) -> Result<serde_json::Value> {
+fn render(
+    sum: &Sum,
+    kind: Numeric,
+    subject: Option<String>,
+    label: &str,
+) -> Result<serde_json::Value> {
     if sum.nulls > 0 {
         return Ok(serde_json::Value::Null);
     }
     Ok(match kind {
         Numeric::Int => serde_json::json!(sum.value.to_string()),
-        Numeric::Decimal(scale) => {
-            if sum.value.unsigned_abs() >= 10u128.pow(38) {
-                return Err(Error::new(
-                    "ARITHMETIC_OVERFLOW",
-                    "report",
-                    "review total exceeds decimal precision 38",
-                ));
-            }
-            serde_json::json!(
-                crate::scalar::Decimal {
-                    coefficient: sum.value,
-                    precision: 38,
-                    scale,
-                }
-                .to_string()
-            )
+        Numeric::Decimal => {
+            let d =
+                crate::scalar::Decimal::from_big(sum.value.clone(), sum.scale).map_err(|_| {
+                    let mut err = Error::new(
+                        "ARITHMETIC_OVERFLOW",
+                        "report",
+                        format!("review total for {label} exceeds decimal precision 38"),
+                    );
+                    if let Some(s) = subject {
+                        err = err.with_subject(s);
+                    }
+                    err
+                })?;
+            serde_json::json!(d.to_string())
         }
     })
 }
 fn scope_totals_json(
+    scope: Option<&str>,
     totals: &ScopeTotals,
     kinds: &BTreeMap<String, Numeric>,
 ) -> Result<serde_json::Value> {
     let mut columns = serde_json::Map::new();
     for (name, t) in &totals.columns {
         let kind = kinds[name];
+        let subject = scope.map(|o| format!("output:{o}/column:{name}"));
         columns.insert(
             name.clone(),
-            serde_json::json!({"population":render(t.population, kind)?,"comparable":render(t.comparable, kind)?,"unresolved":render(t.unresolved, kind)?,"null_rows":t.population.nulls}),
+            serde_json::json!({
+                "population": render(&t.population, kind, subject.clone(), name)?,
+                "comparable": render(&t.comparable, kind, subject.clone(), name)?,
+                "unresolved": render(&t.unresolved, kind, subject, name)?,
+                "null_rows": t.population.nulls,
+            }),
         );
     }
     Ok(
@@ -2961,7 +3041,7 @@ impl ReviewTotals {
             for column in &output.columns {
                 let kind = match crate::validation::expression_type(&column.expr, recipe) {
                     Ok(Some(Type::Int64)) => Numeric::Int,
-                    Ok(Some(Type::Decimal { scale, .. })) => Numeric::Decimal(scale),
+                    Ok(Some(Type::Decimal)) => Numeric::Decimal,
                     _ => continue,
                 };
                 if members && !crate::validation::additive(recipe, output, column) {
@@ -2988,7 +3068,7 @@ impl ReviewTotals {
             }
             if members {
                 for a in &output.allocations {
-                    kinds.insert(a.name.clone(), Numeric::Decimal(a.scale));
+                    kinds.insert(a.name.clone(), Numeric::Decimal);
                 }
             }
             outputs.insert(
@@ -3013,39 +3093,65 @@ impl ReviewTotals {
         let Some(totals) = self.outputs.get_mut(output) else {
             return Ok(());
         };
-        let add_columns = |target: &mut ScopeTotals,
-                           names: &BTreeMap<String, Numeric>|
-         -> Result<()> {
-            target.rows[0] += 1;
-            target.rows[if matched { 1 } else { 2 }] += 1;
-            for name in names.keys() {
-                let value = match &row[name] {
-                    Value::Null => None,
-                    Value::Int64 { value } => Some(value.parse::<i128>().map_err(engine_error)?),
-                    Value::Decimal {
-                        value,
-                        precision,
-                        scale,
-                    } => Some(
-                        crate::scalar::Decimal::parse(value, *precision, *scale)
-                            .map_err(engine_error)?
-                            .coefficient,
-                    ),
-                    _ => return Err(engine_error("numeric column holds a non-numeric value")),
-                };
-                let column = target.columns.entry(name.clone()).or_default();
-                add(&mut column.population, value)?;
-                add(
-                    if matched {
-                        &mut column.comparable
-                    } else {
-                        &mut column.unresolved
-                    },
-                    value,
-                )?;
-            }
-            Ok(())
-        };
+        let add_columns =
+            |target: &mut ScopeTotals, names: &BTreeMap<String, Numeric>| -> Result<()> {
+                target.rows[0] += 1;
+                target.rows[if matched { 1 } else { 2 }] += 1;
+                for (name, &kind) in names {
+                    let column = target.columns.entry(name.clone()).or_default();
+                    match (&row[name], kind) {
+                        (Value::Null, Numeric::Int) => {
+                            add_int(&mut column.population, None);
+                            add_int(
+                                if matched {
+                                    &mut column.comparable
+                                } else {
+                                    &mut column.unresolved
+                                },
+                                None,
+                            );
+                        }
+                        (Value::Null, Numeric::Decimal) => {
+                            add_decimal(&mut column.population, None);
+                            add_decimal(
+                                if matched {
+                                    &mut column.comparable
+                                } else {
+                                    &mut column.unresolved
+                                },
+                                None,
+                            );
+                        }
+                        (Value::Int64 { value }, Numeric::Int) => {
+                            let v = value.parse::<i128>().map_err(engine_error)?;
+                            add_int(&mut column.population, Some(v));
+                            add_int(
+                                if matched {
+                                    &mut column.comparable
+                                } else {
+                                    &mut column.unresolved
+                                },
+                                Some(v),
+                            );
+                        }
+                        (Value::Decimal { value }, Numeric::Decimal) => {
+                            let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
+                            let v = (d.coefficient, d.scale);
+                            add_decimal(&mut column.population, Some(v));
+                            add_decimal(
+                                if matched {
+                                    &mut column.comparable
+                                } else {
+                                    &mut column.unresolved
+                                },
+                                Some(v),
+                            );
+                        }
+                        _ => return Err(engine_error("numeric column holds a non-numeric value")),
+                    }
+                }
+                Ok(())
+            };
         add_columns(&mut totals.totals, &totals.kinds)?;
         if self.disjoint_anchors && !totals.members {
             add_columns(&mut self.combined, &totals.kinds)?;
@@ -3078,7 +3184,7 @@ impl ReviewTotals {
             let entry = if totals.totals.rows[0] == 0 {
                 serde_json::json!({})
             } else {
-                let mut json = scope_totals_json(&totals.totals, &totals.kinds)?;
+                let mut json = scope_totals_json(Some(id), &totals.totals, &totals.kinds)?;
                 if totals.members || !totals.excluded.is_empty() {
                     json["excluded"] = totals.excluded.clone().into();
                 }
@@ -3102,7 +3208,7 @@ impl ReviewTotals {
         let all = if self.disjoint_anchors && self.combined.rows[0] > 0 {
             let mut combined = self.combined;
             combined.columns.retain(|name, _| kinds.contains_key(name));
-            scope_totals_json(&combined, &kinds)?
+            scope_totals_json(None, &combined, &kinds)?
         } else {
             serde_json::json!({})
         };
@@ -3508,7 +3614,13 @@ fn group(
             }
             result.insert(
                 aggregate.name.clone(),
-                reduce(&values, &aggregate.function)?,
+                reduce(&values, &aggregate.function).map_err(|e| {
+                    tag_expr(
+                        e,
+                        format!("output:{}/aggregate:{}", output.id, aggregate.name),
+                        &aggregate.name,
+                    )
+                })?,
             );
         }
         // A measure that skipped null inputs is never labelled complete.
@@ -3618,13 +3730,8 @@ fn bind_line(
             return Ok(column.expr.clone());
         }
         let value = values.get(name).cloned().unwrap_or(Value::Null);
-        if value == Value::Null {
-            if let Some(a) = output.allocations.iter().find(|a| a.name == name) {
-                return Ok(crate::validation::typed_null(Some(Type::Decimal {
-                    precision: a.precision,
-                    scale: a.scale,
-                })));
-            }
+        if value == Value::Null && output.allocations.iter().any(|a| a.name == name) {
+            return Ok(crate::validation::typed_null(Some(Type::Decimal)));
         }
         Ok(Expr::Literal { value })
     })?;
@@ -3685,50 +3792,27 @@ fn reduce(values: &[Value], function: &str) -> Result<Value> {
                     value: sum.to_string(),
                 })
             }
-            Value::Decimal { scale, .. } => {
-                let scale = *scale;
-                let mut sum = num_bigint::BigInt::from(0);
+            Value::Decimal { .. } => {
+                let mut parsed = Vec::with_capacity(values.len());
+                let mut max_scale = 0u8;
                 for value in values {
-                    if let Value::Decimal {
-                        value,
-                        precision,
-                        scale: s,
-                    } = value
-                    {
-                        if *s != scale {
-                            return Err(Error::new(
-                                "TYPE_MISMATCH",
-                                "aggregate",
-                                "mixed sum scales",
-                            ));
-                        }
-                        let d = crate::scalar::Decimal::parse(value, *precision, *s)
-                            .map_err(engine_error)?;
-                        sum += d.coefficient;
+                    if let Value::Decimal { value } = value {
+                        let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
+                        max_scale = max_scale.max(d.scale);
+                        parsed.push(d);
                     } else {
                         return Err(Error::new("TYPE_MISMATCH", "aggregate", "mixed sum types"));
                     }
                 }
-                use num_traits::ToPrimitive;
-                let coefficient = sum
-                    .to_i128()
-                    .ok_or_else(|| Error::new("ARITHMETIC_OVERFLOW", "aggregate", "decimal sum"))?;
-                if coefficient.unsigned_abs() >= 10u128.pow(38) {
-                    return Err(Error::new(
-                        "ARITHMETIC_OVERFLOW",
-                        "aggregate",
-                        "decimal sum precision",
-                    ));
+                let mut sum = num_bigint::BigInt::from(0);
+                for d in parsed {
+                    let factor = num_bigint::BigInt::from(10).pow(u32::from(max_scale - d.scale));
+                    sum += num_bigint::BigInt::from(d.coefficient) * factor;
                 }
-                let d = crate::scalar::Decimal {
-                    coefficient,
-                    precision: 38,
-                    scale,
-                };
+                let d = crate::scalar::Decimal::from_big(sum, max_scale)
+                    .map_err(|e| Error::new("ARITHMETIC_OVERFLOW", "aggregate", e.to_string()))?;
                 Ok(Value::Decimal {
                     value: d.to_string(),
-                    precision: 38,
-                    scale,
                 })
             }
             _ => Err(Error::new(
@@ -4417,16 +4501,7 @@ fn zero_sum(recipe: &Recipe, rel: &Relationship, field: Option<&str>) -> Value {
         .and_then(|s| field.and_then(|f| s.projection.fields.get(f)))
         .map(|f| f.data_type.clone());
     match data_type {
-        Some(Type::Decimal { scale, .. }) => Value::Decimal {
-            value: crate::scalar::Decimal {
-                coefficient: 0,
-                precision: 38,
-                scale,
-            }
-            .to_string(),
-            precision: 38,
-            scale,
-        },
+        Some(Type::Decimal) => Value::Decimal { value: "0".into() },
         _ => Value::Int64 { value: "0".into() },
     }
 }

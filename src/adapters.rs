@@ -545,11 +545,9 @@ fn materialize_sources(
                 .iter()
                 .map(|id| row.fields.get(id).cloned().unwrap_or(Value::Null))
                 .collect();
-            if key.iter().any(|v| matches!(v, Value::Null)) {
-                null_identities.push(i);
-            } else {
-                let key = serde_json::to_string(&key).map_err(io_error)?;
-                identities.entry(key).or_default().push(i);
+            match crate::scalar::canonical_key(key.iter()) {
+                None => null_identities.push(i),
+                Some(key) => identities.entry(key).or_default().push(i),
             }
             let size = crate::admission::serialized_size(row).map_err(io_error)?;
             limit(
@@ -854,9 +852,10 @@ struct ValueFailures {
 }
 impl ValueFailures {
     /// Codes that describe one record's value rather than the source's structure.
-    const CODES: [&'static str; 5] = [
+    const CODES: [&'static str; 6] = [
         "INVALID_VALUE",
         "INVALID_DECIMAL",
+        "PRECISION_OVERFLOW",
         "INVALID_DATE",
         "NULL_REQUIRED",
         "XLSX_CELL_ERROR",
@@ -1726,7 +1725,7 @@ impl Streams {
     }
 }
 
-fn value_from_text(text: Option<&str>, field: &Field) -> Result<Value> {
+fn value_from_text(text: Option<&str>, field_name: &str, field: &Field) -> Result<Value> {
     let Some(text) = text else {
         return if field.nullable {
             Ok(Value::Null)
@@ -1758,14 +1757,18 @@ fn value_from_text(text: Option<&str>, field: &Field) -> Result<Value> {
                 value: n.to_string(),
             }
         }
-        Type::Decimal { precision, scale } => {
-            let fixed = expand_decimal(text)?;
-            let d = Decimal::parse(&fixed, precision, scale)
-                .map_err(|e| err("INVALID_DECIMAL", e.to_string()))?;
+        Type::Decimal => {
+            let fixed = expand_decimal(text, field_name)?;
+            let d = Decimal::parse(&fixed).map_err(|e| {
+                let code = if e.is_overflow() {
+                    "PRECISION_OVERFLOW"
+                } else {
+                    "INVALID_DECIMAL"
+                };
+                err(code, format!("field {field_name}: {e}"))
+            })?;
             Value::Decimal {
                 value: d.to_string(),
-                precision,
-                scale,
             }
         }
         Type::Date => {
@@ -1781,17 +1784,20 @@ fn value_from_text(text: Option<&str>, field: &Field) -> Result<Value> {
     })
 }
 
-fn expand_decimal(text: &str) -> Result<String> {
+fn expand_decimal(text: &str, field_name: &str) -> Result<String> {
     let Some(at) = text.find(['e', 'E']) else {
         return Ok(text.into());
     };
-    let exponent = text[at + 1..]
-        .parse::<i32>()
-        .map_err(|_| err("INVALID_DECIMAL", "invalid exponent"))?;
+    let exponent = text[at + 1..].parse::<i32>().map_err(|_| {
+        err(
+            "INVALID_DECIMAL",
+            format!("field {field_name}: invalid exponent"),
+        )
+    })?;
     if exponent.unsigned_abs() > 1024 {
         return Err(err(
-            "INVALID_DECIMAL",
-            "decimal exponent exceeds representable range",
+            "PRECISION_OVERFLOW",
+            format!("field {field_name}: decimal exponent exceeds representable range"),
         ));
     }
     let mantissa = &text[..at];
@@ -1802,12 +1808,16 @@ fn expand_decimal(text: &str) -> Result<String> {
     let fraction = split.next().unwrap_or("");
     if integer.is_empty()
         || split.next().is_some()
+        || (mantissa.contains('.') && fraction.is_empty())
         || !integer
             .bytes()
             .chain(fraction.bytes())
             .all(|b| b.is_ascii_digit())
     {
-        return Err(err("INVALID_DECIMAL", "invalid exponent mantissa"));
+        return Err(err(
+            "INVALID_DECIMAL",
+            format!("field {field_name}: invalid exponent mantissa"),
+        ));
     }
     let digits = format!("{integer}{fraction}");
     let point = integer.len() as i32 + exponent;
@@ -2116,7 +2126,7 @@ fn read_json(
                     serde_json::Value::Null => None,
                     serde_json::Value::String(s) => Some(s.clone()),
                     serde_json::Value::Number(n)
-                        if matches!(field.data_type, Type::Int64 | Type::Decimal { .. }) =>
+                        if matches!(field.data_type, Type::Int64 | Type::Decimal) =>
                     {
                         Some(n.to_string())
                     }
@@ -2133,7 +2143,7 @@ fn read_json(
                 if matches!(field.data_type, Type::String) && !raw.is_string() && !raw.is_null() {
                     return Err(err("INVALID_VALUE", "JSON string required"));
                 }
-                let value = value_from_text(text.as_deref(), field)?;
+                let value = value_from_text(text.as_deref(), name, field)?;
                 row.raw.insert(name.clone(), raw);
                 row.fields.insert(name.clone(), value);
             }
@@ -2375,7 +2385,7 @@ fn read_csv(
                     Some(decoded)
                 };
                 row.fields
-                    .insert((*name).clone(), value_from_text(text, field)?);
+                    .insert((*name).clone(), value_from_text(text, name, field)?);
                 row.raw
                     .insert((*name).clone(), serde_json::Value::String(original.into()));
             }
@@ -2678,42 +2688,49 @@ fn excel_date(serial: f64, epoch1904: bool) -> Result<Value> {
     }
     Ok(Value::Date { value: text })
 }
+/// Declared conversion rule for binary-double numeric cells of an XLSX decimal field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+struct XlsxQuantization {
+    scale: u8,
+    rounding: Rounding,
+}
+
 /// Convert a finite stored double to its shortest round-trip decimal text, then apply
 /// the declared checked quantization. This does not recover an originally intended decimal.
-fn numeric_decimal(number: f64, field: &Field, mode: Rounding) -> Result<Value> {
+fn numeric_decimal(number: f64, field_name: &str, policy: XlsxQuantization) -> Result<Value> {
     if !number.is_finite() {
-        return Err(err("INVALID_DECIMAL", "nonfinite XLSX numeric cell"));
+        return Err(err(
+            "INVALID_DECIMAL",
+            format!("field {field_name}: nonfinite XLSX numeric cell"),
+        ));
     }
-    let text = expand_decimal(&number.to_string())?;
+    let text = expand_decimal(&number.to_string(), field_name)?;
     let source_scale = text.split('.').nth(1).map(str::len).unwrap_or(0);
-    let Type::Decimal { precision, scale } = field.data_type else {
-        unreachable!()
-    };
+    let scale = policy.scale;
     let digits = text.replace('.', "");
-    let mut coefficient = num_bigint::BigInt::parse_bytes(digits.as_bytes(), 10)
-        .ok_or_else(|| err("INVALID_DECIMAL", "invalid observed number"))?;
+    let mut coefficient =
+        num_bigint::BigInt::parse_bytes(digits.as_bytes(), 10).ok_or_else(|| {
+            err(
+                "INVALID_DECIMAL",
+                format!("field {field_name}: invalid observed number"),
+            )
+        })?;
     if source_scale > scale as usize {
         let divisor = num_bigint::BigInt::from(10).pow((source_scale - scale as usize) as u32);
-        coefficient = crate::scalar::div_round(&coefficient, &divisor, mode);
+        coefficient = crate::scalar::div_round(&coefficient, &divisor, policy.rounding);
     } else {
         coefficient *= num_bigint::BigInt::from(10).pow((scale as usize - source_scale) as u32);
     }
-    let negative = coefficient < num_bigint::BigInt::from(0);
-    let digits = coefficient.to_string().trim_start_matches('-').to_owned();
-    let padded = format!("{:0>width$}", digits, width = scale as usize + 1);
-    let split = padded.len() - scale as usize;
-    let text = if scale == 0 {
-        padded
-    } else {
-        format!("{}.{}", &padded[..split], &padded[split..])
-    };
-    let text = if negative { format!("-{text}") } else { text };
-    let decimal = Decimal::parse(&text, precision, scale)
-        .map_err(|e| err("INVALID_DECIMAL", e.to_string()))?;
+    let decimal = Decimal::from_big(coefficient, scale).map_err(|e| {
+        let code = if e.is_overflow() {
+            "PRECISION_OVERFLOW"
+        } else {
+            "INVALID_DECIMAL"
+        };
+        err(code, format!("field {field_name}: {e}"))
+    })?;
     Ok(Value::Decimal {
         value: decimal.to_string(),
-        precision,
-        scale,
     })
 }
 /// Explicit XLSX binding policy, validated before the workbook is opened.
@@ -2721,8 +2738,8 @@ struct XlsxSettings {
     sheet: String,
     /// Zero-based worksheet row holding the declared column names.
     header_row: u32,
-    /// Declared rounding for numeric cells of decimal fields, keyed by field name.
-    quantization: BTreeMap<String, Rounding>,
+    /// Declared scale and rounding for numeric cells of decimal fields, keyed by field name.
+    quantization: BTreeMap<String, XlsxQuantization>,
     /// Date fields whose numeric cells are declared to be Excel date serials.
     excel_dates: BTreeSet<String>,
 }
@@ -2751,29 +2768,51 @@ fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSettings> {
     let mut quantization = BTreeMap::new();
     if let Some(value) = binding.settings.get("decimal_quantization") {
         let policies = value.as_object().ok_or_else(|| {
-            invalid("decimal_quantization must map decimal field names to a rounding mode".into())
+            invalid(
+                "decimal_quantization must map decimal field names to {\"scale\": <0..=38>, \"rounding\": ...}"
+                    .into(),
+            )
         })?;
-        for (name, mode) in policies {
-            if !matches!(
-                fields.get(name).map(|f| &f.data_type),
-                Some(Type::Decimal { .. })
-            ) {
+        for (name, rule) in policies {
+            if !matches!(fields.get(name).map(|f| &f.data_type), Some(Type::Decimal)) {
                 return Err(invalid(format!(
                     "decimal_quantization names {name}, which is not a declared decimal field"
                 )));
             }
-            let mode = match mode.as_str() {
+            let obj = rule.as_object().ok_or_else(|| {
+                invalid(format!(
+                    "decimal_quantization for {name} must be an object with \"scale\" and \"rounding\""
+                ))
+            })?;
+            for key in obj.keys() {
+                if !["scale", "rounding"].contains(&key.as_str()) {
+                    return Err(invalid(format!(
+                        "unknown decimal_quantization key {key} for {name}"
+                    )));
+                }
+            }
+            let scale = obj
+                .get("scale")
+                .and_then(|v| v.as_u64())
+                .and_then(|s| u8::try_from(s).ok())
+                .filter(|&s| s <= crate::scalar::MAX_PRECISION)
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "decimal_quantization for {name} requires an integer scale between 0 and 38"
+                    ))
+                })?;
+            let rounding = match obj.get("rounding").and_then(|v| v.as_str()) {
                 Some("half_even") => Rounding::HalfEven,
                 Some("toward_zero") => Rounding::TowardZero,
                 Some("ceiling") => Rounding::Ceiling,
                 Some("away_from_zero") => Rounding::AwayFromZero,
                 _ => {
                     return Err(invalid(
-                        "numeric XLSX decimal policy must be half_even, toward_zero, ceiling or away_from_zero".into(),
+                        "numeric XLSX decimal rounding must be half_even, toward_zero, ceiling or away_from_zero".into(),
                     ));
                 }
             };
-            quantization.insert(name.clone(), mode);
+            quantization.insert(name.clone(), XlsxQuantization { scale, rounding });
         }
     }
     let mut excel_dates = BTreeSet::new();
@@ -2899,9 +2938,9 @@ fn read_xlsx(
                         ));
                     }
                 }
-                let rounding = settings.quantization.get(name.as_str()).copied();
+                let quant_policy = settings.quantization.get(name.as_str()).copied();
                 let quantization = || {
-                    rounding.ok_or_else(|| {
+                    quant_policy.ok_or_else(|| {
                         err(
                             "XLSX_QUANTIZATION_REQUIRED",
                             "numeric decimal cell requires explicit quantization policy",
@@ -2920,11 +2959,11 @@ fn read_xlsx(
                 };
                 let mut conversion = None;
                 let value = match cell {
-                    Data::Empty => value_from_text(None, field)?,
+                    Data::Empty => value_from_text(None, name, field)?,
                     Data::Error(_) => return Err(err("XLSX_CELL_ERROR", "spreadsheet error cell")),
                     Data::String(text) => {
                         limit(text.len() <= policy.limits.field_bytes, "XLSX field bytes")?;
-                        value_from_text(Some(text), field)?
+                        value_from_text(Some(text), name, field)?
                     }
                     Data::Bool(value) if field.data_type == Type::Boolean => {
                         Value::Boolean { value: *value }
@@ -2947,14 +2986,20 @@ fn read_xlsx(
                             value: (*value as i64).to_string(),
                         }
                     }
-                    Data::Int(value) if matches!(field.data_type, Type::Decimal { .. }) => {
-                        quantization()?;
-                        value_from_text(Some(&value.to_string()), field)?
+                    Data::Int(value) if field.data_type == Type::Decimal => {
+                        let q = quantization()?;
+                        let scaled = num_bigint::BigInt::from(*value)
+                            * num_bigint::BigInt::from(10).pow(u32::from(q.scale));
+                        let d = Decimal::from_big(scaled, q.scale)
+                            .map_err(|e| err("PRECISION_OVERFLOW", format!("field {name}: {e}")))?;
+                        Value::Decimal {
+                            value: d.to_string(),
+                        }
                     }
-                    Data::Float(value) if matches!(field.data_type, Type::Decimal { .. }) => {
-                        let mode = quantization()?;
+                    Data::Float(value) if field.data_type == Type::Decimal => {
+                        let q = quantization()?;
                         conversion = Some("shortest_roundtrip_decimal");
-                        numeric_decimal(*value, field, mode)?
+                        numeric_decimal(*value, name, q)?
                     }
                     Data::DateTime(value) if field.data_type == Type::Date => {
                         declared_date()?;
@@ -2967,7 +3012,7 @@ fn read_xlsx(
                         excel_date(value.as_f64(), epoch1904)?
                     }
                     Data::DateTimeIso(value) if field.data_type == Type::Date => {
-                        value_from_text(Some(value), field)?
+                        value_from_text(Some(value), name, field)?
                     }
                     Data::Int(value) if field.data_type == Type::Date => {
                         declared_date()?;
@@ -2992,7 +3037,7 @@ fn read_xlsx(
                         "cell_type": cell_type,
                         "observed": observed,
                         "formula": formula,
-                        "quantization": rounding,
+                        "quantization": quant_policy,
                         "conversion": conversion,
                         "date_system": date_system,
                     }),
@@ -3095,23 +3140,68 @@ fn typed_batch(fields: &[(String, Field)], observations: Vec<Row>) -> Result<Ada
                         .collect::<Vec<_>>(),
                 )),
             ),
-            Type::Decimal { precision, scale } => {
-                let values = values
+            Type::Decimal => {
+                let parsed: Vec<Option<Decimal>> = values
                     .iter()
                     .map(|v| match v {
-                        Value::Decimal { value, .. } => Decimal::parse(value, precision, scale)
-                            .map(|d| Some(d.coefficient))
+                        Value::Decimal { value } => Decimal::parse(value)
+                            .map(Some)
                             .map_err(|e| err("INVALID_DECIMAL", e.to_string())),
                         _ => Ok(None),
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let array = Decimal128Array::from(values)
-                    .with_precision_and_scale(precision, scale as i8)
-                    .map_err(|e| err("INVALID_SCHEMA", e.to_string()))?;
-                (
-                    DataType::Decimal128(precision, scale as i8),
-                    Arc::new(array),
-                )
+                let max_scale = parsed.iter().flatten().map(|d| d.scale).max().unwrap_or(0);
+                let max_int_digits = parsed
+                    .iter()
+                    .flatten()
+                    .map(|d| d.int_digits())
+                    .max()
+                    .unwrap_or(0);
+                if max_int_digits.saturating_add(max_scale) <= crate::scalar::MAX_PRECISION {
+                    let precision = crate::scalar::MAX_PRECISION;
+                    let scaled: Vec<Option<i128>> = parsed
+                        .iter()
+                        .map(|opt| {
+                            opt.map(|d| {
+                                let factor = 10i128.pow(u32::from(max_scale - d.scale));
+                                d.coefficient * factor
+                            })
+                        })
+                        .collect();
+                    let array = Decimal128Array::from(scaled)
+                        .with_precision_and_scale(precision, max_scale as i8)
+                        .map_err(|e| err("INVALID_SCHEMA", e.to_string()))?;
+                    (
+                        DataType::Decimal128(precision, max_scale as i8),
+                        Arc::new(array),
+                    )
+                } else {
+                    use datafusion::arrow::{array::Decimal256Array, datatypes::i256};
+                    use num_traits::Signed;
+                    let precision = 76u8;
+                    let scaled: Vec<Option<i256>> = parsed
+                        .iter()
+                        .map(|opt| {
+                            opt.map(|d| {
+                                let v = num_bigint::BigInt::from(d.coefficient)
+                                    * num_bigint::BigInt::from(10)
+                                        .pow(u32::from(max_scale - d.scale));
+                                let bytes = v.to_signed_bytes_le();
+                                let sign_ext = if v.is_negative() { 0xffu8 } else { 0x00u8 };
+                                let mut buf = [sign_ext; 32];
+                                buf[..bytes.len()].copy_from_slice(&bytes);
+                                i256::from_le_bytes(buf)
+                            })
+                        })
+                        .collect();
+                    let array = Decimal256Array::from(scaled)
+                        .with_precision_and_scale(precision, max_scale as i8)
+                        .map_err(|e| err("INVALID_SCHEMA", e.to_string()))?;
+                    (
+                        DataType::Decimal256(precision, max_scale as i8),
+                        Arc::new(array),
+                    )
+                }
             }
             Type::Date => {
                 let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();

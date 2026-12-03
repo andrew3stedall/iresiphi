@@ -50,9 +50,9 @@ fn report_keeps_comparable_totals_distinct_from_the_full_population() {
         json!({"population":3,"resolved":2,"unresolved":1})
     );
     let billed = &combined["columns"]["billed"];
-    assert_eq!(billed["population"], "180.00");
-    assert_eq!(billed["comparable"], "160.00");
-    assert_eq!(billed["unresolved"], "20.00");
+    assert_eq!(billed["population"], "180");
+    assert_eq!(billed["comparable"], "160");
+    assert_eq!(billed["unresolved"], "20");
     assert_eq!(billed["null_rows"], 0);
     let expected = &combined["columns"]["expected"];
     assert_eq!(expected["comparable"], "145.00");
@@ -61,8 +61,8 @@ fn report_keeps_comparable_totals_distinct_from_the_full_population() {
     assert_eq!(expected["null_rows"], 1);
     assert_eq!(combined["columns"]["variance"]["comparable"], "15.00");
     let a = &report.manifest["totals"]["by_output"]["a_review"];
-    assert_eq!(a["columns"]["billed"]["population"], "130.00");
-    assert_eq!(a["columns"]["billed"]["comparable"], "110.00");
+    assert_eq!(a["columns"]["billed"]["population"], "130");
+    assert_eq!(a["columns"]["billed"]["comparable"], "110");
     // Never labelled fully reconciled.
     assert_eq!(report.manifest["reconciliation"]["status"], "partial");
     assert_eq!(report.manifest["reconciliation"]["resolved_rows"], 2);
@@ -94,7 +94,7 @@ fn overlapping_review_outputs_keep_only_per_output_totals() {
     for id in ["a_review", "second_review"] {
         assert_eq!(
             totals["by_output"][id]["columns"]["billed"]["population"],
-            "130.00"
+            "130"
         );
     }
 }
@@ -141,7 +141,7 @@ fn overlapping_qualified_rates_are_ambiguous_never_latest_wins() {
     assert_eq!(text(&line["_status"]), "ambiguous");
     assert_eq!(line["expected"], Value::Null);
     assert_eq!(line["variance"], Value::Null);
-    assert_eq!(text(&line["billed"]), "110.00");
+    assert_eq!(text(&line["billed"]), "110");
     let reason = text(&line["_reason"]);
     assert!(
         reason.contains("a_rate") && reason.contains("2 qualified candidates"),
@@ -474,10 +474,10 @@ fn components_are_a_separate_keyed_detail_output_with_parent_references() {
     );
     // Components never multiply primary rows or their amounts.
     assert_eq!(report.tables["a_review"].len(), 2);
-    assert_eq!(text(&report.tables["a_review"][0]["billed"]), "110.00");
+    assert_eq!(text(&report.tables["a_review"][0]["billed"]), "110");
     assert_eq!(
         report.manifest["totals"]["combined"]["columns"]["billed"]["population"],
-        "180.00"
+        "180"
     );
     let detail = &report.tables["components_detail"];
     assert_eq!(detail.len(), 5);
@@ -908,7 +908,7 @@ fn detail_records_matched_by_several_parent_lines_are_flagged_not_duplicated() {
     assert_eq!(report.tables["a_review"].len(), 2);
     assert_eq!(
         report.manifest["totals"]["combined"]["columns"]["billed"]["population"],
-        "180.00"
+        "180"
     );
     let detail = &report.tables["components_detail"];
     assert_eq!(detail.len(), 4);

@@ -146,7 +146,7 @@ fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
         "format_version":"0.1","name":"sheet",
         "sources":[{"id":"lines","identity":["id"],"grain":["id"],"projection":{"fields":{
             "id":{"path":"id","data_type":{"kind":"string"}},
-            "amount":{"path":"amount","data_type":{"kind":"decimal","precision":12,"scale":2}}}}}],
+            "amount":{"path":"amount","data_type":{"kind":"decimal"}}}}}],
         "outputs":[{"id":"out","anchor":"lines","columns":[
             {"name":"amount","expr":{"op":"field","source":"lines","field":"amount","path":[]}}]}]
     }).to_string()).unwrap();

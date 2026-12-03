@@ -210,7 +210,7 @@ fn storage_classes(field: &Field) -> Vec<&'static str> {
     let mut classes = match field.data_type {
         Type::Int64 | Type::Boolean => vec!["integer"],
         Type::String | Type::Date => vec!["text"],
-        Type::Decimal { .. } => vec!["text", "integer"],
+        Type::Decimal => vec!["text", "integer"],
     };
     if field.nullable {
         classes.push("null");
@@ -303,7 +303,7 @@ fn source_checks(
     if source
         .identity
         .iter()
-        .any(|id| matches!(source.projection.fields[id].data_type, Type::Decimal { .. }))
+        .any(|id| source.projection.fields[id].data_type == Type::Decimal)
     {
         let selected = source
             .identity
@@ -322,6 +322,7 @@ fn source_checks(
             for (i, id) in source.identity.iter().enumerate() {
                 let (value, _) = convert(
                     record.get_ref(i).map_err(sql_error)?,
+                    id,
                     &source.projection.fields[id],
                     limits,
                 )?;
@@ -334,7 +335,12 @@ fn source_checks(
                     }
                 }
             }
-            if !seen.insert(serde_json::to_string(&key).map_err(io_error)?) {
+            let Some(canonical) = crate::scalar::canonical_key(key.iter()) else {
+                return Ok(Some(Fallback::Data(
+                    "identity requires local value diagnostics".into(),
+                )));
+            };
+            if !seen.insert(canonical) {
                 return Ok(Some(Fallback::Data(
                     "records share an identity; the whole table is read locally to diagnose them"
                         .into(),
@@ -364,6 +370,7 @@ fn source_checks(
 /// structural (a budget); the inner one is a value failure of this record.
 fn convert(
     value: ValueRef<'_>,
+    field_name: &str,
     field: &Field,
     limits: &Limits,
 ) -> Result<(Result<Value>, serde_json::Value)> {
@@ -374,10 +381,15 @@ fn convert(
         )
     };
     Ok(match value {
-        ValueRef::Null => (value_from_text(None, field), serde_json::Value::Null),
+        ValueRef::Null => (
+            value_from_text(None, field_name, field),
+            serde_json::Value::Null,
+        ),
         ValueRef::Integer(n) => {
             let converted = match field.data_type {
-                Type::Int64 | Type::Decimal { .. } => value_from_text(Some(&n.to_string()), field),
+                Type::Int64 | Type::Decimal => {
+                    value_from_text(Some(&n.to_string()), field_name, field)
+                }
                 Type::Boolean if n == 0 || n == 1 => Ok(Value::Boolean { value: n == 1 }),
                 _ => Err(bad()),
             };
@@ -391,8 +403,8 @@ fn convert(
             match std::str::from_utf8(bytes) {
                 Ok(text) => {
                     let converted = match field.data_type {
-                        Type::String | Type::Date | Type::Decimal { .. } => {
-                            value_from_text(Some(text), field)
+                        Type::String | Type::Date | Type::Decimal => {
+                            value_from_text(Some(text), field_name, field)
                         }
                         _ => Err(bad()),
                     };
@@ -425,7 +437,7 @@ fn record_row(
     let mut failure = None;
     for (i, (field, declared, _)) in table.columns.iter().enumerate() {
         let stored = record.get_ref(i + 1).map_err(sql_error)?;
-        let (converted, raw) = convert(stored, declared, &policy.limits)?;
+        let (converted, raw) = convert(stored, field, declared, &policy.limits)?;
         row.raw.insert((*field).clone(), raw);
         match converted {
             Ok(value) => {
@@ -660,8 +672,9 @@ mod tests {
         .unwrap();
         let source: Source = serde_json::from_value(serde_json::json!({
             "id":"items", "identity":["id"], "grain":["id"],
-            "projection":{"fields":{"id":{"path":"id","data_type":{"kind":"decimal","precision":10,"scale":2}}}}
-        })).unwrap();
+            "projection":{"fields":{"id":{"path":"id","data_type":{"kind":"decimal"}}}}
+        }))
+        .unwrap();
         let binding: Binding = serde_json::from_value(serde_json::json!({
             "adapter":"sqlite", "path":"unused.sqlite", "settings":{"table":"items"}
         }))
