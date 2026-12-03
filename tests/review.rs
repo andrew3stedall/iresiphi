@@ -153,7 +153,7 @@ fn overlapping_qualified_rates_are_ambiguous_never_latest_wins() {
 }
 
 #[test]
-fn duplicate_rate_records_with_equal_values_are_not_deduplicated() {
+fn duplicate_rate_records_with_equal_read_values_resolve_with_evidence_and_warning() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, bindings, policy) = fixture(root.path());
     write(
@@ -163,8 +163,29 @@ fn duplicate_rate_records_with_equal_values_are_not_deduplicated() {
     );
     let report = run(&recipe, &bindings, &policy);
     let line = &report.tables["a_review"][0];
-    assert_eq!(text(&line["_status"]), "ambiguous");
-    assert_eq!(line["expected"], Value::Null);
+    assert_eq!(text(&line["_status"]), "matched");
+    assert_eq!(text(&line["expected"]), "100.00");
+    assert_eq!(text(&line["variance"]), "10.00");
+    assert!(
+        text(&line["_reason"]).contains("a_rate matched: 2 agreeing candidates"),
+        "{:?}",
+        line["_reason"]
+    );
+    let cands: Vec<_> = report
+        .candidate_evidence
+        .iter()
+        .filter(|c| c["relationship"] == "a_rate" && c["anchor"]["location"] == "/lines/0")
+        .collect();
+    assert_eq!(cands.len(), 2);
+    assert!(
+        cands
+            .iter()
+            .all(|c| c["status"] == "matched" && c["agreed"] == true)
+    );
+    let warning = diagnostic(&report, "LOOKUP_DUPLICATE_CANDIDATES");
+    assert_eq!(warning.severity, "warning");
+    assert_eq!(warning.subject.as_deref(), Some("relationship:a_rate"));
+    assert_eq!(warning.affected_count, Some(1));
 }
 
 #[test]

@@ -581,7 +581,7 @@ pub fn default_check(code: &str, phase: &str) -> String {
         "DUPLICATE_BUSINESS_KEY" => "source.uniqueness".into(),
         "CARDINALITY_VIOLATION" => "data.relationships".into(),
         "INVALID_INTERVAL" => "data.rate_validity".into(),
-        "LOOKUP_AMBIGUOUS" => "lookup.cardinality".into(),
+        "LOOKUP_AMBIGUOUS" | "LOOKUP_DUPLICATE_CANDIDATES" => "lookup.cardinality".into(),
         "LOOKUP_UNMATCHED" => "lookup.coverage".into(),
         "DETAIL_MULTIPLE_PARENTS" if phase == "aggregate" => "aggregate.detail_parent".into(),
         "ORPHAN_DETAIL" | "DETAIL_MULTIPLE_PARENTS" => "detail.parent".into(),
@@ -637,6 +637,9 @@ pub fn default_remediation(code: &str) -> &'static str {
         }
         "LOOKUP_AMBIGUOUS" => {
             "Inspect the candidate evidence and remove duplicate or overlapping lookup records; affected lines keep null dependent values."
+        }
+        "LOOKUP_DUPLICATE_CANDIDATES" => {
+            "Inspect the candidate evidence and deduplicate the lookup source if repeated candidates are unintended; affected lines resolved because every candidate agreed on all read fields."
         }
         "LOOKUP_UNMATCHED" => {
             "Add the missing lookup records or correct the key values; affected lines keep null dependent values."

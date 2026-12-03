@@ -1029,7 +1029,7 @@ fn check_output_paths(
     }
     Ok(())
 }
-fn children(e: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
     use Expr::*;
     match e {
         Add { left, right }

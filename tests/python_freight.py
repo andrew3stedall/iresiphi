@@ -319,3 +319,90 @@ class FreightBridge(unittest.TestCase):
                     dup_diags = [d for d in result.diagnostics if d["code"] == "DUPLICATE_BUSINESS_KEY"]
                     self.assertEqual(len(dup_diags), 1)
                     self.assertEqual(dup_diags[0]["affected_count"], 2)
+
+    def test_agreeing_duplicate_rate_candidates_resolve_while_disagreeing_stay_ambiguous(self):
+        from decimal import Decimal
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "invoice.csv").write_text(
+                "line_id,sku,billed,currency\n"
+                "L_agree,SKU_A,55.00,AUD\n"
+                "L_conflict,SKU_B,55.00,AUD\n"
+                "L_single,SKU_C,40.00,AUD\n",
+                encoding="utf-8",
+            )
+            (root / "rates.csv").write_text(
+                "row_id,sku,rate,currency,note\n"
+                "R1,SKU_A,50.00,AUD,stmt-1\n"
+                "R2,SKU_A,50.00,AUD,stmt-2\n"
+                "R3,SKU_B,50.00,AUD,tariff-1\n"
+                "R4,SKU_B,60.00,AUD,tariff-2\n"
+                "R5,SKU_C,40.00,AUD,unique\n",
+                encoding="utf-8",
+            )
+            sources = [
+                b.source(
+                    "invoice",
+                    {
+                        "line_id": b.field("line_id", b.string_type(), role="identifier"),
+                        "sku": b.field("sku", b.string_type()),
+                        "billed": b.field("billed", b.decimal_type(18, 2), role="amount"),
+                        "currency": b.field("currency", b.string_type()),
+                    },
+                    ["line_id"],
+                ),
+                b.source(
+                    "rates",
+                    {
+                        "row_id": b.field("row_id", b.string_type()),
+                        "sku": b.field("sku", b.string_type()),
+                        "rate": b.field("rate", b.decimal_type(18, 2), role="amount"),
+                        "currency": b.field("currency", b.string_type()),
+                        "note": b.field("note", b.string_type()),
+                    },
+                    ["row_id"],
+                ),
+            ]
+            joins = [b.relationship("sku_rate", "invoice", "rates", ["sku"], ["sku"], "many_to_one")]
+            review = b.output(
+                "review",
+                "invoice",
+                [
+                    b.column("line_id", b.ref("invoice", "line_id")),
+                    b.column("billed", b.ref("invoice", "billed")),
+                    b.column("expected", b.ref("rates", "rate", ["sku_rate"])),
+                ],
+            )
+            bindings = {
+                "invoice": b.binding(root / "invoice.csv", "csv"),
+                "rates": b.binding(root / "rates.csv", "csv"),
+            }
+            policy = b.policy([root], [root])
+            with iresiphi.Recipe(b.recipe("agreeing candidates", sources, [review], joins)) as recipe:
+                with iresiphi.run(recipe, bindings, policy) as result:
+                    self.assertEqual(result.status, "succeeded_with_unresolved")
+                    rows = {r["line_id"]: r for r in result.batch("review")}
+                    self.assertEqual(rows["L_agree"]["_status"], "matched")
+                    self.assertEqual(rows["L_agree"]["expected"], Decimal("50.00"))
+                    self.assertIn("sku_rate matched: 2 agreeing candidates", rows["L_agree"]["_reason"])
+
+                    self.assertEqual(rows["L_conflict"]["_status"], "ambiguous")
+                    self.assertIsNone(rows["L_conflict"]["expected"])
+
+                    self.assertEqual(rows["L_single"]["_status"], "matched")
+                    self.assertEqual(rows["L_single"]["expected"], Decimal("40.00"))
+                    self.assertIsNone(rows["L_single"]["_reason"])
+
+                    cands = result.evidence("candidate")
+                    agree_cands = [c for c in cands if c["anchor"]["location"] == "record:2"]
+                    conflict_cands = [c for c in cands if c["anchor"]["location"] == "record:3"]
+                    self.assertEqual(len(agree_cands), 2)
+                    self.assertTrue(all(c["status"] == "matched" and c["agreed"] is True for c in agree_cands))
+                    self.assertEqual(len(conflict_cands), 2)
+                    self.assertTrue(all(c["status"] == "ambiguous" and c["selected"] is False for c in conflict_cands))
+
+                    codes = {d["code"]: d for d in result.diagnostics}
+                    self.assertIn("LOOKUP_DUPLICATE_CANDIDATES", codes)
+                    self.assertEqual(codes["LOOKUP_DUPLICATE_CANDIDATES"]["affected_count"], 1)
+                    self.assertIn("LOOKUP_AMBIGUOUS", codes)
+                    self.assertEqual(codes["LOOKUP_AMBIGUOUS"]["affected_count"], 1)
