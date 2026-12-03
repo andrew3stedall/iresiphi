@@ -141,7 +141,7 @@ def cast(expr, data_type):
 
 
 def quantize(expr, precision, scale, rounding="half_even"):
-    """Explicit decimal quantization; ``rounding`` is ``half_even`` or ``toward_zero``."""
+    """Explicit decimal quantization; ``rounding`` is ``half_even``, ``toward_zero``, ``ceiling`` or ``away_from_zero``."""
     return {"op": "quantize", "expr": expr, "precision": precision, "scale": scale,
             "rounding": rounding}
 

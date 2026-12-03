@@ -2694,20 +2694,7 @@ fn numeric_decimal(number: f64, field: &Field, mode: Rounding) -> Result<Value> 
         .ok_or_else(|| err("INVALID_DECIMAL", "invalid observed number"))?;
     if source_scale > scale as usize {
         let divisor = num_bigint::BigInt::from(10).pow((source_scale - scale as usize) as u32);
-        let remainder = &coefficient % &divisor;
-        let twice = if remainder < num_bigint::BigInt::from(0) {
-            -&remainder * 2
-        } else {
-            &remainder * 2
-        };
-        let negative = coefficient < num_bigint::BigInt::from(0);
-        coefficient /= &divisor;
-        if mode == Rounding::HalfEven
-            && (twice > divisor
-                || (twice == divisor && (&coefficient % 2) != num_bigint::BigInt::from(0)))
-        {
-            coefficient += if negative { -1 } else { 1 };
-        }
+        coefficient = crate::scalar::div_round(&coefficient, &divisor, mode);
     } else {
         coefficient *= num_bigint::BigInt::from(10).pow((scale as usize - source_scale) as u32);
     }
@@ -2778,9 +2765,11 @@ fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSettings> {
             let mode = match mode.as_str() {
                 Some("half_even") => Rounding::HalfEven,
                 Some("toward_zero") => Rounding::TowardZero,
+                Some("ceiling") => Rounding::Ceiling,
+                Some("away_from_zero") => Rounding::AwayFromZero,
                 _ => {
                     return Err(invalid(
-                        "numeric XLSX decimal policy must be half_even or toward_zero".into(),
+                        "numeric XLSX decimal policy must be half_even, toward_zero, ceiling or away_from_zero".into(),
                     ));
                 }
             };

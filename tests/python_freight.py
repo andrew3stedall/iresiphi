@@ -406,3 +406,119 @@ class FreightBridge(unittest.TestCase):
                     self.assertEqual(codes["LOOKUP_DUPLICATE_CANDIDATES"]["affected_count"], 1)
                     self.assertIn("LOOKUP_AMBIGUOUS", codes)
                     self.assertEqual(codes["LOOKUP_AMBIGUOUS"]["affected_count"], 1)
+
+    def test_quantize_ceiling_and_away_from_zero_compute_billable_weight_and_surcharges(self):
+        from decimal import Decimal
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "parcels.csv").write_text(
+                "parcel_id,zone,actual_lb,billed,currency\n"
+                "P1,Z1,2.100,9.02,USD\n"
+                "P2,Z1,2.000,6.01,USD\n"
+                "P3,Z1,-2.100,-9.02,USD\n",
+                encoding="utf-8",
+            )
+            (root / "rates.csv").write_text(
+                "zone,per_lb,currency\n"
+                "Z1,3.0040,USD\n",
+                encoding="utf-8",
+            )
+            sources = [
+                b.source(
+                    "parcels",
+                    {
+                        "parcel_id": b.field("parcel_id", b.string_type(), role="identifier"),
+                        "zone": b.field("zone", b.string_type()),
+                        "actual_lb": b.field("actual_lb", b.decimal_type(10, 3), role="quantity"),
+                        "billed": b.field("billed", b.decimal_type(18, 2), role="amount"),
+                        "currency": b.field("currency", b.string_type()),
+                    },
+                    ["parcel_id"],
+                ),
+                b.source(
+                    "rates",
+                    {
+                        "zone": b.field("zone", b.string_type()),
+                        "per_lb": b.field("per_lb", b.decimal_type(10, 4), role="amount"),
+                        "currency": b.field("currency", b.string_type()),
+                    },
+                    ["zone"],
+                ),
+            ]
+            joins = [b.relationship("zone_rate", "parcels", "rates", ["zone"], ["zone"], "many_to_one")]
+            billable_ceil = b.quantize(b.ref("parcels", "actual_lb"), 10, 0, "ceiling")
+            billable_away = b.quantize(b.ref("parcels", "actual_lb"), 10, 0, "away_from_zero")
+            charge_ceil = b.quantize(
+                b.multiply(billable_ceil, b.ref("rates", "per_lb", ["zone_rate"])),
+                18,
+                2,
+                "ceiling",
+            )
+            charge_away = b.quantize(
+                b.multiply(billable_away, b.ref("rates", "per_lb", ["zone_rate"])),
+                18,
+                2,
+                "away_from_zero",
+            )
+            review = b.output(
+                "review",
+                "parcels",
+                [
+                    b.column("parcel_id", b.ref("parcels", "parcel_id")),
+                    b.column("billable_ceil", billable_ceil),
+                    b.column("billable_away", billable_away),
+                    b.column("charge_ceil", charge_ceil),
+                    b.column("charge_away", charge_away),
+                ],
+            )
+            bindings = {
+                "parcels": b.binding(root / "parcels.csv", "csv"),
+                "rates": b.binding(root / "rates.csv", "csv"),
+            }
+            policy = b.policy([root], [root])
+            with iresiphi.Recipe(b.recipe("billable weight", sources, [review], joins)) as recipe:
+                with iresiphi.run(recipe, bindings, policy) as result:
+                    self.assertEqual(result.status, "succeeded")
+                    rows = {r["parcel_id"]: r for r in result.batch("review")}
+                    # 2.1 lb -> 3 lb; 3 * 3.0040 = 9.0120 -> 9.02 under both ceiling and away_from_zero
+                    self.assertEqual(rows["P1"]["billable_ceil"], Decimal("3"))
+                    self.assertEqual(rows["P1"]["billable_away"], Decimal("3"))
+                    self.assertEqual(rows["P1"]["charge_ceil"], Decimal("9.02"))
+                    self.assertEqual(rows["P1"]["charge_away"], Decimal("9.02"))
+                    # 2.0 lb -> 2 lb; 2 * 3.0040 = 6.0080 -> 6.01
+                    self.assertEqual(rows["P2"]["billable_ceil"], Decimal("2"))
+                    self.assertEqual(rows["P2"]["billable_away"], Decimal("2"))
+                    self.assertEqual(rows["P2"]["charge_ceil"], Decimal("6.01"))
+                    self.assertEqual(rows["P2"]["charge_away"], Decimal("6.01"))
+                    # -2.1 lb -> -2 (ceiling) vs -3 (away_from_zero);
+                    # -2 * 3.0040 = -6.0080 -> -6.00 (ceiling); -3 * 3.0040 = -9.0120 -> -9.02 (away_from_zero)
+                    self.assertEqual(rows["P3"]["billable_ceil"], Decimal("-2"))
+                    self.assertEqual(rows["P3"]["billable_away"], Decimal("-3"))
+                    self.assertEqual(rows["P3"]["charge_ceil"], Decimal("-6.00"))
+                    self.assertEqual(rows["P3"]["charge_away"], Decimal("-9.02"))
+
+            # Precision overflow when rounding up fails the run with ARITHMETIC_OVERFLOW.
+            (root / "overflow.csv").write_text("parcel_id,actual_lb\nO1,999.100\n", encoding="utf-8")
+            narrow_sources = [
+                b.source(
+                    "parcels",
+                    {
+                        "parcel_id": b.field("parcel_id", b.string_type(), role="identifier"),
+                        "actual_lb": b.field("actual_lb", b.decimal_type(10, 3), role="quantity"),
+                    },
+                    ["parcel_id"],
+                )
+            ]
+            narrow_review = b.output(
+                "review",
+                "parcels",
+                [
+                    b.column("parcel_id", b.ref("parcels", "parcel_id")),
+                    b.column("billable", b.quantize(b.ref("parcels", "actual_lb"), 3, 0, "ceiling")),
+                ],
+            )
+            with iresiphi.Recipe(b.recipe("billable overflow", narrow_sources, [narrow_review], [])) as recipe:
+                with self.assertRaises(iresiphi.IresiphiError) as raised:
+                    iresiphi.run(recipe, {"parcels": b.binding(root / "overflow.csv", "csv")}, policy)
+                self.assertEqual(raised.exception.code, "ARITHMETIC_OVERFLOW")
+                self.assertEqual(raised.exception.report.status, "failed")

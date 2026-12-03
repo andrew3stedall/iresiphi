@@ -392,7 +392,13 @@ fn xlsx_negative_ties_and_tiny_numbers_follow_declared_rounding() {
     for (number, rounding, expected) in [
         ("-1.015", "half_even", "-1.02"),
         ("-1.015", "toward_zero", "-1.01"),
+        ("-1.015", "ceiling", "-1.01"),
+        ("-1.015", "away_from_zero", "-1.02"),
         ("1e-100", "half_even", "0.00"),
+        ("1e-100", "ceiling", "0.01"),
+        ("1e-100", "away_from_zero", "0.01"),
+        ("-1e-100", "ceiling", "0.00"),
+        ("-1e-100", "away_from_zero", "-0.01"),
     ] {
         let (_dir, r, mut b, p) = xlsx_fixture(&format!(r#"<c r="B2"><v>{number}</v></c>"#), false);
         b.get_mut("lines").unwrap().settings.insert(

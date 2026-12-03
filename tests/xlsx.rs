@@ -428,9 +428,25 @@ fn numeric_cells_use_shortest_roundtrip_decimal_then_declared_rounding() {
         ("2.675", "half_even", "2.68"),
         ("2.665", "half_even", "2.66"),
         ("2.675", "toward_zero", "2.67"),
+        ("2.671", "ceiling", "2.68"),
+        ("2.671", "away_from_zero", "2.68"),
+        ("2.67", "ceiling", "2.67"),
+        ("2.67", "away_from_zero", "2.67"),
+        ("0.0001", "ceiling", "0.01"),
+        ("0.0001", "away_from_zero", "0.01"),
         ("0.30000000000000004", "half_even", "0.30"),
+        ("0.30000000000000004", "ceiling", "0.31"),
+        ("0.30000000000000004", "away_from_zero", "0.31"),
         ("-2.675", "half_even", "-2.68"),
         ("-2.675", "toward_zero", "-2.67"),
+        ("-2.671", "ceiling", "-2.67"),
+        ("-2.671", "away_from_zero", "-2.68"),
+        ("-0.0001", "ceiling", "0.00"),
+        ("-0.0001", "away_from_zero", "-0.01"),
+        ("-2.67", "ceiling", "-2.67"),
+        ("-2.67", "away_from_zero", "-2.67"),
+        ("0", "ceiling", "0.00"),
+        ("-0.0", "away_from_zero", "0.00"),
         ("1E+21", "half_even", "1000000000000000000000.00"),
     ] {
         let mut case = Case::new(&standard(&number(stored)))
@@ -466,6 +482,36 @@ fn numeric_quantization_is_checked_against_declared_precision() {
         scale: 2,
     };
     assert_eq!(case.code(), "INVALID_DECIMAL");
+    for mode in ["ceiling", "away_from_zero"] {
+        let mut case = Case::new(&standard(&number("9.991")))
+            .setting("decimal_quantization", json!({"amount": mode}));
+        case.field("amount").data_type = Type::Decimal {
+            precision: 3,
+            scale: 2,
+        };
+        assert_eq!(case.code(), "INVALID_DECIMAL", "9.991 {mode}");
+    }
+    let mut neg_ceil = Case::new(&standard(&number("-9.991")))
+        .setting("decimal_quantization", json!({"amount": "ceiling"}));
+    neg_ceil.field("amount").data_type = Type::Decimal {
+        precision: 3,
+        scale: 2,
+    };
+    assert_eq!(
+        neg_ceil.amount(),
+        Value::Decimal {
+            value: "-9.99".into(),
+            precision: 3,
+            scale: 2,
+        }
+    );
+    let mut neg_away = Case::new(&standard(&number("-9.991")))
+        .setting("decimal_quantization", json!({"amount": "away_from_zero"}));
+    neg_away.field("amount").data_type = Type::Decimal {
+        precision: 3,
+        scale: 2,
+    };
+    assert_eq!(neg_away.code(), "INVALID_DECIMAL");
 }
 
 #[test]
@@ -480,13 +526,21 @@ fn numeric_evidence_records_observed_representation_policy_and_cell() {
     assert_eq!(raw["conversion"], "shortest_roundtrip_decimal");
     assert_eq!(rows[0].reference.location, "Review!2");
     assert_eq!(rows[0].reference.fingerprint.len(), 64);
+    for mode in ["ceiling", "away_from_zero"] {
+        let case = Case::new(&standard(&number("2.671")))
+            .setting("decimal_quantization", json!({"amount": mode}));
+        let rows = case.read().unwrap();
+        assert_eq!(rows[0].raw["amount"]["quantization"], mode);
+    }
 }
 
 #[test]
 fn quantization_policy_is_validated_even_without_numeric_cells() {
     let text = standard(&inline("B2", "1.00"));
-    let case = Case::new(&text).setting("decimal_quantization", json!({"amount":"half_up"}));
-    assert_eq!(case.code(), "INVALID_BINDING");
+    for invalid in ["half_up", "up", "floor"] {
+        let case = Case::new(&text).setting("decimal_quantization", json!({"amount": invalid}));
+        assert_eq!(case.code(), "INVALID_BINDING", "{invalid}");
+    }
     let case = Case::new(&text).setting("decimal_quantization", json!({"undeclared":"half_even"}));
     assert_eq!(case.code(), "INVALID_BINDING");
     let case = Case::new(&text).setting("decimal_quantization", json!({"supplier":"half_even"}));

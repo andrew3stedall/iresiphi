@@ -15,6 +15,35 @@ pub struct Decimal {
 pub enum Rounding {
     HalfEven,
     TowardZero,
+    Ceiling,
+    AwayFromZero,
+}
+
+/// Divide `coefficient` by a positive `divisor` using the declared rounding mode.
+pub(crate) fn div_round(coefficient: &BigInt, divisor: &BigInt, rounding: Rounding) -> BigInt {
+    let mut quotient = coefficient / divisor;
+    let remainder = (coefficient % divisor).abs();
+    if remainder.is_zero() {
+        return quotient;
+    }
+    match rounding {
+        Rounding::TowardZero => {}
+        Rounding::HalfEven => {
+            let twice = &remainder * 2;
+            if twice > *divisor || (twice == *divisor && !(&quotient % BigInt::from(2)).is_zero()) {
+                quotient += if coefficient.is_negative() { -1 } else { 1 };
+            }
+        }
+        Rounding::Ceiling => {
+            if coefficient.is_positive() {
+                quotient += 1;
+            }
+        }
+        Rounding::AwayFromZero => {
+            quotient += if coefficient.is_negative() { -1 } else { 1 };
+        }
+    }
+    quotient
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,14 +207,7 @@ impl Decimal {
         }
         let coefficient = BigInt::from(self.coefficient);
         let divisor = power(self.scale - scale);
-        let mut quotient = &coefficient / &divisor;
-        let remainder = (&coefficient % &divisor).abs();
-        let twice = &remainder * 2;
-        if rounding == Rounding::HalfEven
-            && (twice > divisor || (twice == divisor && !(&quotient % BigInt::from(2)).is_zero()))
-        {
-            quotient += if coefficient.is_negative() { -1 } else { 1 };
-        }
+        let quotient = div_round(&coefficient, &divisor, rounding);
         Self::from_big(quotient, precision, scale)
     }
 }

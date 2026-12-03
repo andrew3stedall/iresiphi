@@ -241,6 +241,8 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
     let changes: Vec<(&str, Json)> = vec![
         ("/name", json!("renamed")),
         ("/features/0/expr/rounding", json!("toward_zero")),
+        ("/features/0/expr/rounding", json!("ceiling")),
+        ("/features/0/expr/rounding", json!("away_from_zero")),
         ("/sources/0/identity", json!(["id", "supplier"])),
         ("/outputs/0/columns", {
             let mut columns = document()["outputs"][0]["columns"].clone();
@@ -252,6 +254,26 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
         let mut doc = document();
         *doc.pointer_mut(pointer).unwrap() = value;
         assert_ne!(load(&doc).unwrap().hash().unwrap(), base, "{pointer}");
+    }
+    // Every declared rounding mode produces a distinct hash and round-trips canonically,
+    // while undeclared rounding names are rejected.
+    let mut hashes = std::collections::BTreeSet::new();
+    for mode in ["half_even", "toward_zero", "ceiling", "away_from_zero"] {
+        let mut doc = document();
+        *doc.pointer_mut("/features/0/expr/rounding").unwrap() = json!(mode);
+        let recipe = load(&doc).unwrap();
+        let saved = recipe.to_json().unwrap();
+        let reopened = Recipe::from_json(&saved).unwrap();
+        assert_eq!(reopened.to_json().unwrap(), saved, "{mode}");
+        assert!(
+            hashes.insert(recipe.hash().unwrap()),
+            "duplicate hash for {mode}"
+        );
+    }
+    for unknown in ["up", "half_up", "floor"] {
+        let mut doc = document();
+        *doc.pointer_mut("/features/0/expr/rounding").unwrap() = json!(unknown);
+        assert_eq!(load_code(&doc), "INVALID_RECIPE", "{unknown}");
     }
 }
 

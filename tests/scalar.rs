@@ -194,6 +194,165 @@ fn toward_zero_truncates_in_both_signs() {
 }
 
 #[test]
+fn ceiling_rounds_toward_positive_infinity_in_both_signs() {
+    for (input, expected) in [
+        ("2.0", "2"),
+        ("2.1", "3"),
+        ("0.1", "1"),
+        ("0.0", "0"),
+        ("-0.0", "0"),
+        ("-0.1", "0"),
+        ("-2.0", "-2"),
+        ("-2.1", "-2"),
+        ("-2.9", "-2"),
+    ] {
+        let e = quantize(dec(input, 4, 1), 3, 0, Rounding::Ceiling);
+        assert_eq!(ok(&e), dv(expected, 3, 0), "{input}");
+    }
+    for (input, expected) in [
+        ("1.001", "1.01"),
+        ("1.000", "1.00"),
+        ("0.001", "0.01"),
+        ("0.000", "0.00"),
+        ("-0.001", "0.00"),
+        ("-1.001", "-1.00"),
+        ("-1.999", "-1.99"),
+    ] {
+        let e = quantize(dec(input, 6, 3), 5, 2, Rounding::Ceiling);
+        assert_eq!(ok(&e), dv(expected, 5, 2), "{input}");
+    }
+    // Scale widening and equal scale are exact.
+    assert_eq!(
+        ok(&quantize(dec("2.1", 4, 1), 5, 2, Rounding::Ceiling)),
+        dv("2.10", 5, 2)
+    );
+    assert_eq!(
+        ok(&quantize(dec("-2.1", 4, 1), 4, 1, Rounding::Ceiling)),
+        dv("-2.1", 4, 1)
+    );
+    assert_eq!(ok(&quantize(null(), 5, 2, Rounding::Ceiling)), Value::Null);
+}
+
+#[test]
+fn away_from_zero_rounds_away_from_zero_in_both_signs() {
+    for (input, expected) in [
+        ("2.0", "2"),
+        ("2.1", "3"),
+        ("0.1", "1"),
+        ("0.0", "0"),
+        ("-0.0", "0"),
+        ("-0.1", "-1"),
+        ("-2.0", "-2"),
+        ("-2.1", "-3"),
+        ("-2.9", "-3"),
+    ] {
+        let e = quantize(dec(input, 4, 1), 3, 0, Rounding::AwayFromZero);
+        assert_eq!(ok(&e), dv(expected, 3, 0), "{input}");
+    }
+    for (input, expected) in [
+        ("1.001", "1.01"),
+        ("1.000", "1.00"),
+        ("0.001", "0.01"),
+        ("0.000", "0.00"),
+        ("-0.001", "-0.01"),
+        ("-1.001", "-1.01"),
+        ("-1.999", "-2.00"),
+    ] {
+        let e = quantize(dec(input, 6, 3), 5, 2, Rounding::AwayFromZero);
+        assert_eq!(ok(&e), dv(expected, 5, 2), "{input}");
+    }
+    // Scale widening and equal scale are exact.
+    assert_eq!(
+        ok(&quantize(dec("2.1", 4, 1), 5, 2, Rounding::AwayFromZero)),
+        dv("2.10", 5, 2)
+    );
+    assert_eq!(
+        ok(&quantize(dec("-2.1", 4, 1), 4, 1, Rounding::AwayFromZero)),
+        dv("-2.1", 4, 1)
+    );
+    assert_eq!(
+        ok(&quantize(null(), 5, 2, Rounding::AwayFromZero)),
+        Value::Null
+    );
+}
+
+#[test]
+fn upward_quantization_checks_precision_overflow_and_38_digit_extremes() {
+    // 9.991 rounded up to scale 2 is 10.00, which overflows decimal(3,2).
+    assert_eq!(
+        code(&quantize(dec("9.991", 4, 3), 3, 2, Rounding::Ceiling)),
+        "ARITHMETIC_OVERFLOW"
+    );
+    assert_eq!(
+        code(&quantize(dec("9.991", 4, 3), 3, 2, Rounding::AwayFromZero)),
+        "ARITHMETIC_OVERFLOW"
+    );
+    // -9.991 rounds to -9.99 under ceiling (fits), -10.00 under away_from_zero (overflows).
+    assert_eq!(
+        ok(&quantize(dec("-9.991", 4, 3), 3, 2, Rounding::Ceiling)),
+        dv("-9.99", 3, 2)
+    );
+    assert_eq!(
+        code(&quantize(dec("-9.991", 4, 3), 3, 2, Rounding::AwayFromZero)),
+        "ARITHMETIC_OVERFLOW"
+    );
+    // 38-digit extremes: 10^37 - 0.9 = 999...999.1.
+    let nines37 = "9".repeat(37);
+    let pos = format!("{nines37}.1");
+    let neg = format!("-{nines37}.1");
+    let ten37 = format!("1{}", "0".repeat(37));
+    for mode in [Rounding::Ceiling, Rounding::AwayFromZero] {
+        assert_eq!(
+            ok(&quantize(dec(&pos, 38, 1), 38, 0, mode)),
+            dv(&ten37, 38, 0)
+        );
+        assert_eq!(
+            code(&quantize(dec(&pos, 38, 1), 37, 0, mode)),
+            "ARITHMETIC_OVERFLOW"
+        );
+    }
+    assert_eq!(
+        ok(&quantize(dec(&neg, 38, 1), 37, 0, Rounding::Ceiling)),
+        dv(&format!("-{nines37}"), 37, 0)
+    );
+    assert_eq!(
+        ok(&quantize(dec(&neg, 38, 1), 38, 0, Rounding::AwayFromZero)),
+        dv(&format!("-{ten37}"), 38, 0)
+    );
+    assert_eq!(
+        code(&quantize(dec(&neg, 38, 1), 37, 0, Rounding::AwayFromZero)),
+        "ARITHMETIC_OVERFLOW"
+    );
+    // Increasing scale of a full-precision value overflows rather than saturating.
+    let max38 = "9".repeat(38);
+    for mode in [Rounding::Ceiling, Rounding::AwayFromZero] {
+        assert_eq!(
+            code(&quantize(dec(&max38, 38, 0), 38, 1, mode)),
+            "ARITHMETIC_OVERFLOW"
+        );
+    }
+    // Smallest representable 38-scale decimal (10^-38) quantized to whole units.
+    let tiny = format!("0.{}1", "0".repeat(37));
+    let neg_tiny = format!("-{tiny}");
+    for mode in [Rounding::Ceiling, Rounding::AwayFromZero] {
+        assert_eq!(ok(&quantize(dec(&tiny, 38, 38), 1, 0, mode)), dv("1", 1, 0));
+    }
+    assert_eq!(
+        ok(&quantize(dec(&neg_tiny, 38, 38), 1, 0, Rounding::Ceiling)),
+        dv("0", 1, 0)
+    );
+    assert_eq!(
+        ok(&quantize(
+            dec(&neg_tiny, 38, 38),
+            1,
+            0,
+            Rounding::AwayFromZero
+        )),
+        dv("-1", 1, 0)
+    );
+}
+
+#[test]
 fn quantization_at_38_digit_extremes_never_saturates_or_wraps() {
     let nines37 = "9".repeat(37);
     let tie = format!("{nines37}.5");
@@ -721,6 +880,77 @@ fn filters_retain_only_true_rows() {
         .map(|row| row["id"].clone())
         .collect();
     assert_eq!(ids, vec![sv("high")]);
+}
+
+#[test]
+fn billable_weight_and_surcharge_quantize_round_up_end_to_end() {
+    let fields = serde_json::json!({
+        "id":{"path":"/id","data_type":{"kind":"string"}},
+        "actual_lb":{"path":"/actual_lb","data_type":{"kind":"decimal","precision":10,"scale":3},"role":"quantity"},
+        "rate":{"path":"/rate","data_type":{"kind":"decimal","precision":10,"scale":4},"role":"amount"},
+        "currency":{"path":"/currency","data_type":{"kind":"string"}}
+    });
+    let billable = serde_json::json!({
+        "op":"quantize",
+        "expr":{"op":"field","source":"lines","field":"actual_lb"},
+        "precision":10,
+        "scale":0,
+        "rounding":"ceiling"
+    });
+    let surcharge = serde_json::json!({
+        "op":"quantize",
+        "expr":{"op":"multiply","left":billable,"right":{"op":"field","source":"lines","field":"rate"}},
+        "precision":18,
+        "scale":2,
+        "rounding":"away_from_zero"
+    });
+    let columns = serde_json::json!([
+        {"name":"id","expr":{"op":"field","source":"lines","field":"id"}},
+        {"name":"billable_lb","expr":billable},
+        {"name":"charge","expr":surcharge}
+    ]);
+    let report = json_run(
+        r#"[
+            {"id":"p1","actual_lb":"2.100","rate":"1.0010","currency":"USD"},
+            {"id":"p2","actual_lb":"2.000","rate":"1.5000","currency":"USD"},
+            {"id":"p3","actual_lb":"0.001","rate":"0.0010","currency":"USD"}
+        ]"#,
+        fields,
+        columns,
+        None,
+    );
+    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    let rows = &report.tables["review"];
+    assert_eq!(rows.len(), 3);
+    // 2.1 lb -> 3 lb; 3 * 1.0010 = 3.0030 -> 3.01
+    assert_eq!(rows[0]["billable_lb"], dv("3", 10, 0));
+    assert_eq!(rows[0]["charge"], dv("3.01", 18, 2));
+    // 2.0 lb -> 2 lb; 2 * 1.5000 = 3.0000 -> 3.00
+    assert_eq!(rows[1]["billable_lb"], dv("2", 10, 0));
+    assert_eq!(rows[1]["charge"], dv("3.00", 18, 2));
+    // 0.001 lb -> 1 lb; 1 * 0.0010 = 0.0010 -> 0.01
+    assert_eq!(rows[2]["billable_lb"], dv("1", 10, 0));
+    assert_eq!(rows[2]["charge"], dv("0.01", 18, 2));
+}
+
+#[test]
+fn upward_quantize_overflow_fails_the_run_without_publishing_rows() {
+    let fields = serde_json::json!({
+        "id":{"path":"/id","data_type":{"kind":"string"}},
+        "weight":{"path":"/weight","data_type":{"kind":"decimal","precision":4,"scale":1}}
+    });
+    let columns = serde_json::json!([
+        {"name":"billable","expr":{"op":"quantize","expr":{"op":"field","source":"lines","field":"weight"},"precision":3,"scale":0,"rounding":"ceiling"}}
+    ]);
+    let report = json_run(
+        r#"[{"id":"ok","weight":"2.1"},{"id":"overflow","weight":"999.1"}]"#,
+        fields,
+        columns,
+        None,
+    );
+    assert_eq!(report.status, "failed");
+    assert_eq!(report.diagnostics[0].code, "ARITHMETIC_OVERFLOW");
+    assert!(report.tables.is_empty());
 }
 
 #[test]
