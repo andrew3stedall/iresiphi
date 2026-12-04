@@ -180,7 +180,6 @@ const RECONCILIATION_TOTALS: [&str; 3] =
 fn reconciliation_schema() -> serde_json::Value {
     let mut columns = vec![
         json!({"name":"scope","type":{"kind":"string"}}),
-        json!({"name":"currency","type":{"kind":"string"}}),
         json!({"name":"column","type":{"kind":"string"}}),
     ];
     columns.extend(
@@ -196,16 +195,11 @@ fn reconciliation_schema() -> serde_json::Value {
     json!({"columns": columns})
 }
 
-/// One row per scope (an output, or `combined`), currency and numeric column: the
-/// manifest's full-population, comparable and unresolved totals as a table. A null
-/// total means some line's value was null, so no complete total exists.
+/// One row per scope (an output, or `combined`) and numeric output column:
+/// the manifest's full-population, comparable and unresolved totals as a table.
+/// A null total means some line's value was null, so no complete total exists.
 fn reconciliation(manifest: &serde_json::Value) -> crate::engine::Table {
     let mut rows = vec![];
-    let mut scopes: Vec<(&str, &serde_json::Value)> = vec![];
-    if let Some(outputs) = manifest["totals"]["by_output"].as_object() {
-        scopes.extend(outputs.iter().map(|(id, totals)| (id.as_str(), totals)));
-    }
-    scopes.push(("combined", &manifest["totals"]["combined"]));
     let text = |value: &serde_json::Value| match value {
         serde_json::Value::String(text) => Value::String {
             value: text.clone(),
@@ -215,47 +209,42 @@ fn reconciliation(manifest: &serde_json::Value) -> crate::engine::Table {
     let int = |value: &serde_json::Value| Value::Int64 {
         value: value.as_u64().unwrap_or(0).to_string(),
     };
-    for (scope, currencies) in scopes {
-        let Some(currencies) = currencies.as_object() else {
-            continue;
+    let mut push_totals = |scope: &str, totals: &serde_json::Value| {
+        let Some(columns) = totals["columns"].as_object() else {
+            return;
         };
-        for (currency, totals) in currencies {
-            let Some(columns) = totals["columns"].as_object() else {
-                continue;
-            };
-            for (column, sums) in columns {
-                let mut row = BTreeMap::from([
-                    (
-                        "scope".to_string(),
-                        Value::String {
-                            value: scope.into(),
-                        },
-                    ),
-                    (
-                        "currency".to_string(),
-                        Value::String {
-                            value: currency.clone(),
-                        },
-                    ),
-                    (
-                        "column".to_string(),
-                        Value::String {
-                            value: column.clone(),
-                        },
-                    ),
-                ]);
-                let counts = &totals["rows"];
-                row.insert("population_rows".into(), int(&counts["population"]));
-                row.insert("resolved_rows".into(), int(&counts["resolved"]));
-                row.insert("unresolved_rows".into(), int(&counts["unresolved"]));
-                row.insert("null_rows".into(), int(&sums["null_rows"]));
-                row.insert("population_total".into(), text(&sums["population"]));
-                row.insert("comparable_total".into(), text(&sums["comparable"]));
-                row.insert("unresolved_total".into(), text(&sums["unresolved"]));
-                rows.push(row);
-            }
+        let counts = &totals["rows"];
+        for (column, sums) in columns {
+            let mut row = BTreeMap::from([
+                (
+                    "scope".to_string(),
+                    Value::String {
+                        value: scope.into(),
+                    },
+                ),
+                (
+                    "column".to_string(),
+                    Value::String {
+                        value: column.clone(),
+                    },
+                ),
+            ]);
+            row.insert("population_rows".into(), int(&counts["population"]));
+            row.insert("resolved_rows".into(), int(&counts["resolved"]));
+            row.insert("unresolved_rows".into(), int(&counts["unresolved"]));
+            row.insert("null_rows".into(), int(&sums["null_rows"]));
+            row.insert("population_total".into(), text(&sums["population"]));
+            row.insert("comparable_total".into(), text(&sums["comparable"]));
+            row.insert("unresolved_total".into(), text(&sums["unresolved"]));
+            rows.push(row);
+        }
+    };
+    if let Some(outputs) = manifest["totals"]["by_output"].as_object() {
+        for (scope, totals) in outputs {
+            push_totals(scope, totals);
         }
     }
+    push_totals("combined", &manifest["totals"]["combined"]);
     rows
 }
 

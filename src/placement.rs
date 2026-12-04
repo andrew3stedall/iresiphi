@@ -275,12 +275,20 @@ fn kind(data_type: &Type) -> Reasoned<Kind> {
         Type::Int64 => Ok(Kind::Integer),
         Type::String | Type::Date => Ok(Kind::Text),
         Type::Boolean => Ok(Kind::Boolean),
-        Type::Decimal { .. } => Err(decimal_reason()),
+        Type::Decimal => Err(decimal_reason()),
     }
 }
 
 /// Another use of `source` that needs the rows a pushed filter would drop.
 fn other_use(recipe: &Recipe, source: &str, output: &str) -> Option<String> {
+    if recipe
+        .sources
+        .iter()
+        .find(|s| s.id == source)
+        .is_some_and(|s| !s.unique.is_empty())
+    {
+        return Some("source declares uniqueness checks that need every record".into());
+    }
     if let Some(o) = recipe
         .outputs
         .iter()
@@ -361,7 +369,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                 None if source.identity.iter().any(|id| {
                     matches!(
                         source.projection.fields.get(id).map(|f| &f.data_type),
-                        Some(Type::Decimal { .. })
+                        Some(Type::Decimal)
                     )
                 }) =>
                 {
@@ -532,13 +540,17 @@ fn reduction_reason(
     to: &Source,
 ) -> Option<String> {
     let decimal = |source: &Source, field: &String| {
-        matches!(
-            source.projection.fields[field].data_type,
-            Type::Decimal { .. }
-        )
+        matches!(source.projection.fields[field].data_type, Type::Decimal)
     };
-    if r.cardinality != Cardinality::ManyToOne || r.validity.is_some() || r.period.is_some() {
-        Some("only many_to_one without validity or period qualification can be reduced".into())
+    if r.cardinality != Cardinality::ManyToOne
+        || r.validity.is_some()
+        || r.period.is_some()
+        || !r.range_keys.is_empty()
+    {
+        Some(
+            "only many_to_one without validity, period or range qualification can be reduced"
+                .into(),
+        )
     } else if r
         .from_keys
         .iter()
@@ -560,6 +572,8 @@ fn reduction_reason(
             .any(|a| a.quantity.source == r.to)
     {
         Some("the target source has another use that needs every record".into())
+    } else if !to.unique.is_empty() {
+        Some("the target source declares uniqueness checks that need every record".into())
     } else if r.from_keys.iter().any(|k| decimal(from, k))
         || r.to_keys.iter().any(|k| decimal(to, k))
     {

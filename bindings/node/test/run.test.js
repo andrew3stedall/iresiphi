@@ -80,8 +80,8 @@ test('started runs own their recipe and bindings; bundle delivery uses core sink
 test('38-digit decimals, i64 bounds, ISO dates round trip through save and native execution', async () => {
   const doc = JSON.parse(golden.canonical_json);
   const values = {
-    dec: {kind:'decimal', value:'12345678901234567890123456789012345678', precision:38, scale:0},
-    fraction: {kind:'decimal', value:'0.12345678901234567890123456789012345678', precision:38, scale:38},
+    dec: {kind:'decimal', value:'12345678901234567890123456789012345678'},
+    fraction: {kind:'decimal', value:'0.12345678901234567890123456789012345678'},
     min: {kind:'int64', value:'-9223372036854775808'}, max: {kind:'int64', value:'9223372036854775807'},
     date: {kind:'date', value:'2024-02-29'}
   };
@@ -93,6 +93,9 @@ test('38-digit decimals, i64 bounds, ISO dates round trip through save and nativ
   assert.equal(row.min, -9223372036854775808n); assert.equal(row.max, 9223372036854775807n);
   assert.equal(row.date, '2024-02-29');
   assert.throws(() => new api.Recipe({...doc, annotations:{float: 0.1}}), {code:'NON_PORTABLE'});
+  const legacy = JSON.parse(golden.canonical_json);
+  legacy.sources[0].projection.fields.billed.data_type = {kind:'decimal', precision:18, scale:2};
+  assert.throws(() => new api.Recipe(legacy), {code:'INVALID_RECIPE'});
 });
 test('invalid bound arguments reject with structured errors', async () => {
   await assert.rejects(api.run(recipe(), bindings, {}), e => e instanceof api.IresiphiError && e.code === 'INVALID_POLICY');

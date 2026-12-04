@@ -41,21 +41,10 @@ fn unknown_fields_versions_cycles_and_decimal_inference_fail() {
     r = recipe();
     r.features = vec![Feature {
         id: "overflow".into(),
-        expr: Expr::Multiply {
-            left: Box::new(Expr::Literal {
-                value: Value::Decimal {
-                    value: "1".into(),
-                    precision: 38,
-                    scale: 0,
-                },
-            }),
-            right: Box::new(Expr::Literal {
-                value: Value::Decimal {
-                    value: "1".into(),
-                    precision: 1,
-                    scale: 0,
-                },
-            }),
+        expr: Expr::Literal {
+            value: Value::Decimal {
+                value: "9".repeat(39),
+            },
         },
     }];
     assert!(!validate(&r).valid);
@@ -129,8 +118,6 @@ fn decimal_quantization_is_explicit_and_negative_ties_are_even() {
     let literal = |value: &str| Expr::Literal {
         value: Value::Decimal {
             value: value.into(),
-            precision: 6,
-            scale: 3,
         },
     };
     for (value, expected) in [
@@ -141,7 +128,6 @@ fn decimal_quantization_is_explicit_and_negative_ties_are_even() {
     ] {
         let expr = Expr::Quantize {
             expr: Box::new(literal(value)),
-            precision: 5,
             scale: 2,
             rounding: iresiphi::scalar::Rounding::HalfEven,
         };
@@ -150,8 +136,6 @@ fn decimal_quantization_is_explicit_and_negative_ties_are_even() {
             actual,
             Value::Decimal {
                 value: expected.into(),
-                precision: 5,
-                scale: 2
             }
         );
     }
@@ -178,6 +162,7 @@ fn nonlocal_fields_require_connected_to_one_paths() {
         validity: None,
         strict: false,
         period: None,
+        range_keys: vec![],
     });
     r.outputs[0].columns[0].expr = Expr::Field {
         source: "other".into(),

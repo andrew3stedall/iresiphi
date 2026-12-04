@@ -8,8 +8,8 @@ use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
 fn string(path: &str) -> Json {
     json!({"path":path,"data_type":{"kind":"string"}})
 }
-fn dec(path: &str, p: u8, s: u8) -> Json {
-    json!({"path":path,"data_type":{"kind":"decimal","precision":p,"scale":s}})
+fn dec(path: &str) -> Json {
+    json!({"path":path,"data_type":{"kind":"decimal"}})
 }
 pub fn field(source: &str, name: &str, path: &[&str]) -> Json {
     json!({"op":"field","source":source,"field":name,"path":path})
@@ -64,7 +64,7 @@ pub fn fixture(root: &Path) -> (Recipe, Bindings, Policy) {
             "/charge",
         ),
     ] {
-        let mut fields = json!({"supplier":string(supplier),"invoice":string(invoice),"date":{"path":date,"data_type":{"kind":"date"}},"currency":string("/currency"),"id":string(line),"raw":string(item),"quantity":dec(quantity,12,4),"billed":dec(billed,18,2)});
+        let mut fields = json!({"supplier":string(supplier),"invoice":string(invoice),"date":{"path":date,"data_type":{"kind":"date"}},"currency":string("/currency"),"id":string(line),"raw":string(item),"quantity":dec(quantity),"billed":dec(billed)});
         for key in ["supplier", "invoice", "date", "currency"] {
             fields[key]["header"] = json!(true);
         }
@@ -82,18 +82,18 @@ pub fn fixture(root: &Path) -> (Recipe, Bindings, Policy) {
         relationships.push(json!({"id":mapping,"from":id,"to":"mapping","from_keys":["supplier","raw"],"to_keys":["supplier","raw"],"cardinality":"many_to_one"}));
         relationships.push(json!({"id":rate,"from":id,"to":"rates","from_keys":["supplier",format!("{mapping}.item")],"to_keys":["supplier","item"],"cardinality":"many_to_one","validity":{"date":"date","valid_from":"start","valid_to":"end"}}));
         relationships.push(json!({"id":detail,"from":id,"to":"components","from_keys":["supplier","invoice","id"],"to_keys":["supplier","invoice","line"],"cardinality":"one_to_many"}));
-        let expected = json!({"op":"quantize","expr":{"op":"multiply","left":field(id,"quantity",&[]),"right":field("rates","rate",&[&rate])},"precision":18,"scale":2,"rounding":"half_even"});
+        let expected = json!({"op":"quantize","expr":{"op":"multiply","left":field(id,"quantity",&[]),"right":field("rates","rate",&[&rate])},"scale":2,"rounding":"half_even"});
         outputs.push(json!({"id":format!("{id}_review"),"anchor":id,"columns":[{"name":"enriched","expr":field("enrichment","amount",&[&enrichment])},{"name":"id","expr":field(id,"id",&[])},{"name":"supplier","expr":field(id,"supplier",&[])},{"name":"billed","expr":field(id,"billed",&[])},{"name":"expected","expr":expected},{"name":"variance","expr":{"op":"subtract","left":field(id,"billed",&[]),"right":expected}}]}));
     }
     sources.push(source(
         "enrichment",
         None,
-        json!({"id":string("id"),"supplier":string("supplier"),"amount":dec("amount",18,2)}),
+        json!({"id":string("id"),"supplier":string("supplier"),"amount":dec("amount")}),
         vec!["supplier", "id"],
     ));
     sources.push(source("mapping",None,json!({"id":string("id"),"supplier":string("supplier"),"raw":string("raw"),"item":string("item")}),vec!["id"]));
-    sources.push(source("rates",None,json!({"id":string("id"),"supplier":string("supplier"),"item":string("item"),"rate":dec("rate",14,6),"start":{"path":"start","data_type":{"kind":"date"}},"end":{"path":"end","data_type":{"kind":"date"},"nullable":true}}),vec!["id"]));
-    sources.push(source("components",None,json!({"id":string("id"),"supplier":string("supplier"),"invoice":string("invoice"),"line":string("line"),"amount":dec("amount",18,2)}),vec!["id"]));
+    sources.push(source("rates",None,json!({"id":string("id"),"supplier":string("supplier"),"item":string("item"),"rate":dec("rate"),"start":{"path":"start","data_type":{"kind":"date"}},"end":{"path":"end","data_type":{"kind":"date"},"nullable":true}}),vec!["id"]));
+    sources.push(source("components",None,json!({"id":string("id"),"supplier":string("supplier"),"invoice":string("invoice"),"line":string("line"),"amount":dec("amount")}),vec!["id"]));
     let recipe = Recipe::from_json(
         &json!({"format_version":"0.1","name":"two suppliers","sources":sources,"relationships":relationships,"outputs":outputs})
             .to_string(),

@@ -34,7 +34,7 @@ The contract is [docs/spec/slice-2.md](../spec/slice-2.md); [docs/allocation.md]
 
 | Clause | Status | Reason |
 | --- | --- | --- |
-| Allocation 8: broadcast columns are excluded from additive totals | Partly met | Population outputs exclude broadcast columns from their totals and list them under `excluded`. The invoice-review outputs from the preview still total every numeric column, including values looked up along a to-one path such as `enriched`. Changing that would change the two-supplier parity golden, which this slice must keep. |
+| Allocation 8: broadcast columns are excluded from additive totals | Resolved by scope decision | Population outputs exclude broadcast columns from their totals and list them under `excluded`. Under the settled scope decision, the library treats decimals uniformly without semantic roles or currency rules, so line-grain review outputs intentionally total every numeric output column (including values looked up along a to-one path such as `enriched`). |
 | Allocation 11: the population size counts toward the existing row limits before it is materialized | Met | Recipients times periods is checked against `limits.anchor_rows` before any member is read. Since slice 7 phase 7, members are derived from their recipient and period, not stored, and add nothing to `limits.retained_bytes` (`population_members_are_derived_and_add_no_retained_bytes` in `tests/population.rs`). Allocation entries count on top of the source records; recounting those records costs one extra serialization pass, only in recipes that allocate. |
 | Allocation 7: dependency pruning keeps recipients that are in the denominator but not in the output | Met trivially | The executor prunes nothing: it reads every source and builds every member, then allocates over the whole population before the output filter runs. The tests check the observable result (B's weight stays in North's denominator when B is filtered out). No pruning optimizer exists to test. |
 | Allocation 11: cancellation applies unchanged | Met | The run checks for cancellation before each population, each allocation and each output row. Inside one allocation it checks every 1,024 members while weights are evaluated, shares are split and assignments are built, and once per partition. Unit tests in `src/allocation.rs` cover a cancelled split under both residual policies. Sorting one partition's recipients for tie-breaks runs without a check. |
@@ -88,10 +88,8 @@ were not rerun locally in that defect-fix session. The later integrated commit
 These gaps from earlier tickets were fixed, with tests in `tests/preview.rs` and `tests/aggregation.rs`:
 
 - Reader type errors now carry the exact count of affected records and up to 20 record references, for JSON, CSV and XLSX.
-- A line expression that adds, subtracts or compares amounts with different currencies fails with `MIXED_CURRENCY`.
-- A grouped output whose anchor declares no currency can no longer sum, min or max amounts from a source that declares one.
 - Every run asserts output population and identity after execution (`output.population`), as decision #11 requires.
-- Bundles include the reconciliation table that decision #4 lists (`_reconciliation`).
+- Bundles include the reconciliation table that decision #4 lists (`_reconciliation`), now without a currency dimension under the settled scope decision that currency is an ordinary data field rather than a library concept.
 - The run manifest records each workload phase (`phases_us`), and the 100,000-line workload is measured.
 
 ## Where the met clauses are tested

@@ -829,14 +829,9 @@ fn decode(text: &str, data_type: &serde_json::Value) -> Result<Value> {
             chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| invalid("date"))?;
             Value::Date { value: text.into() }
         }
-        Type::Decimal { precision, scale } => {
-            crate::scalar::Decimal::parse(text, precision, scale)
-                .map_err(|_| invalid("decimal"))?;
-            Value::Decimal {
-                value: text.into(),
-                precision,
-                scale,
-            }
+        Type::Decimal => {
+            crate::scalar::Decimal::parse(text).map_err(|_| invalid("decimal"))?;
+            Value::Decimal { value: text.into() }
         }
     })
 }

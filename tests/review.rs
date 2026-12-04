@@ -44,15 +44,15 @@ fn report_keeps_comparable_totals_distinct_from_the_full_population() {
         "{:?}",
         report.diagnostics
     );
-    let combined = &report.manifest["totals"]["combined"]["AUD"];
+    let combined = &report.manifest["totals"]["combined"];
     assert_eq!(
         combined["rows"],
         json!({"population":3,"resolved":2,"unresolved":1})
     );
     let billed = &combined["columns"]["billed"];
-    assert_eq!(billed["population"], "180.00");
-    assert_eq!(billed["comparable"], "160.00");
-    assert_eq!(billed["unresolved"], "20.00");
+    assert_eq!(billed["population"], "180");
+    assert_eq!(billed["comparable"], "160");
+    assert_eq!(billed["unresolved"], "20");
     assert_eq!(billed["null_rows"], 0);
     let expected = &combined["columns"]["expected"];
     assert_eq!(expected["comparable"], "145.00");
@@ -60,9 +60,9 @@ fn report_keeps_comparable_totals_distinct_from_the_full_population() {
     assert_eq!(expected["population"], Json::Null);
     assert_eq!(expected["null_rows"], 1);
     assert_eq!(combined["columns"]["variance"]["comparable"], "15.00");
-    let a = &report.manifest["totals"]["by_output"]["a_review"]["AUD"];
-    assert_eq!(a["columns"]["billed"]["population"], "130.00");
-    assert_eq!(a["columns"]["billed"]["comparable"], "110.00");
+    let a = &report.manifest["totals"]["by_output"]["a_review"];
+    assert_eq!(a["columns"]["billed"]["population"], "130");
+    assert_eq!(a["columns"]["billed"]["comparable"], "110");
     // Never labelled fully reconciled.
     assert_eq!(report.manifest["reconciliation"]["status"], "partial");
     assert_eq!(report.manifest["reconciliation"]["resolved_rows"], 2);
@@ -93,8 +93,8 @@ fn overlapping_review_outputs_keep_only_per_output_totals() {
     assert_eq!(totals["combined_withheld_reason"], "shared_output_anchor");
     for id in ["a_review", "second_review"] {
         assert_eq!(
-            totals["by_output"][id]["AUD"]["columns"]["billed"]["population"],
-            "130.00"
+            totals["by_output"][id]["columns"]["billed"]["population"],
+            "130"
         );
     }
 }
@@ -141,7 +141,7 @@ fn overlapping_qualified_rates_are_ambiguous_never_latest_wins() {
     assert_eq!(text(&line["_status"]), "ambiguous");
     assert_eq!(line["expected"], Value::Null);
     assert_eq!(line["variance"], Value::Null);
-    assert_eq!(text(&line["billed"]), "110.00");
+    assert_eq!(text(&line["billed"]), "110");
     let reason = text(&line["_reason"]);
     assert!(
         reason.contains("a_rate") && reason.contains("2 qualified candidates"),
@@ -153,7 +153,7 @@ fn overlapping_qualified_rates_are_ambiguous_never_latest_wins() {
 }
 
 #[test]
-fn duplicate_rate_records_with_equal_values_are_not_deduplicated() {
+fn duplicate_rate_records_with_equal_read_values_resolve_with_evidence_and_warning() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, bindings, policy) = fixture(root.path());
     write(
@@ -163,8 +163,29 @@ fn duplicate_rate_records_with_equal_values_are_not_deduplicated() {
     );
     let report = run(&recipe, &bindings, &policy);
     let line = &report.tables["a_review"][0];
-    assert_eq!(text(&line["_status"]), "ambiguous");
-    assert_eq!(line["expected"], Value::Null);
+    assert_eq!(text(&line["_status"]), "matched");
+    assert_eq!(text(&line["expected"]), "100.00");
+    assert_eq!(text(&line["variance"]), "10.00");
+    assert!(
+        text(&line["_reason"]).contains("a_rate matched: 2 agreeing candidates"),
+        "{:?}",
+        line["_reason"]
+    );
+    let cands: Vec<_> = report
+        .candidate_evidence
+        .iter()
+        .filter(|c| c["relationship"] == "a_rate" && c["anchor"]["location"] == "/lines/0")
+        .collect();
+    assert_eq!(cands.len(), 2);
+    assert!(
+        cands
+            .iter()
+            .all(|c| c["status"] == "matched" && c["agreed"] == true)
+    );
+    let warning = diagnostic(&report, "LOOKUP_DUPLICATE_CANDIDATES");
+    assert_eq!(warning.severity, "warning");
+    assert_eq!(warning.subject.as_deref(), Some("relationship:a_rate"));
+    assert_eq!(warning.affected_count, Some(1));
 }
 
 #[test]
@@ -453,10 +474,10 @@ fn components_are_a_separate_keyed_detail_output_with_parent_references() {
     );
     // Components never multiply primary rows or their amounts.
     assert_eq!(report.tables["a_review"].len(), 2);
-    assert_eq!(text(&report.tables["a_review"][0]["billed"]), "110.00");
+    assert_eq!(text(&report.tables["a_review"][0]["billed"]), "110");
     assert_eq!(
-        report.manifest["totals"]["combined"]["AUD"]["columns"]["billed"]["population"],
-        "180.00"
+        report.manifest["totals"]["combined"]["columns"]["billed"]["population"],
+        "180"
     );
     let detail = &report.tables["components_detail"];
     assert_eq!(detail.len(), 5);
@@ -705,7 +726,7 @@ fn run_statuses_distinguish_complete_unresolved_empty_and_cancelled() {
     assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
     assert_eq!(report.manifest["reconciliation"]["status"], "complete");
     assert_eq!(
-        report.manifest["totals"]["combined"]["AUD"]["columns"]["expected"]["population"],
+        report.manifest["totals"]["combined"]["columns"]["expected"]["population"],
         "195.00"
     );
     // An empty selected population succeeds with zero counts and no completeness claim.
@@ -886,8 +907,8 @@ fn detail_records_matched_by_several_parent_lines_are_flagged_not_duplicated() {
     // Primary rows and billed totals are unchanged; shared detail has no single parent.
     assert_eq!(report.tables["a_review"].len(), 2);
     assert_eq!(
-        report.manifest["totals"]["combined"]["AUD"]["columns"]["billed"]["population"],
-        "180.00"
+        report.manifest["totals"]["combined"]["columns"]["billed"]["population"],
+        "180"
     );
     let detail = &report.tables["components_detail"];
     assert_eq!(detail.len(), 4);

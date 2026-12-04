@@ -46,8 +46,8 @@ def date_type():
     return {"kind": "date"}
 
 
-def decimal_type(precision, scale):
-    return {"kind": "decimal", "precision": precision, "scale": scale}
+def decimal_type():
+    return {"kind": "decimal"}
 
 
 # -- tagged literal values -----------------------------------------------------
@@ -58,7 +58,7 @@ def _decimal_text(value):
     return format(value, "f")
 
 
-def tagged(value, precision=None, scale=None):
+def tagged(value):
     """The exact tagged transport form of a Python value."""
     if value is None:
         return {"kind": "null"}
@@ -69,13 +69,7 @@ def tagged(value, precision=None, scale=None):
     if isinstance(value, str):
         return {"kind": "string", "value": value}
     if isinstance(value, decimal.Decimal):
-        text = _decimal_text(value)
-        if scale is None:
-            scale = max(0, -value.as_tuple().exponent)
-        if precision is None:
-            integer = text.lstrip("-").split(".")[0].lstrip("0")
-            precision = max(1, len(integer) + scale)
-        return {"kind": "decimal", "value": text, "precision": precision, "scale": scale}
+        return {"kind": "decimal", "value": _decimal_text(value)}
     if isinstance(value, datetime.datetime):
         raise _non_portable("timestamps are deferred; convert to a declared business date")
     if isinstance(value, datetime.date):
@@ -87,9 +81,9 @@ def tagged(value, precision=None, scale=None):
     raise _non_portable(f"{type(value).__name__} is not a portable scalar value")
 
 
-def lit(value, precision=None, scale=None):
-    """A literal expression. Decimal precision/scale default to the value's own digits."""
-    return {"op": "literal", "value": tagged(value, precision, scale)}
+def lit(value):
+    """A literal expression. Decimals keep their own written digits."""
+    return {"op": "literal", "value": tagged(value)}
 
 
 # -- expressions ---------------------------------------------------------------
@@ -129,10 +123,12 @@ def is_null(expr):
 
 
 def coalesce(*values):
+    """First non-null value; decimal branches keep their own scales."""
     return {"op": "coalesce", "values": list(values)}
 
 
 def case(condition, then, otherwise):
+    """Conditional branch; decimal branches keep their own scales."""
     return {"op": "case", "condition": condition, "then": then, "otherwise": otherwise}
 
 
@@ -140,10 +136,9 @@ def cast(expr, data_type):
     return {"op": "cast", "expr": expr, "data_type": data_type}
 
 
-def quantize(expr, precision, scale, rounding="half_even"):
-    """Explicit decimal quantization; ``rounding`` is ``half_even`` or ``toward_zero``."""
-    return {"op": "quantize", "expr": expr, "precision": precision, "scale": scale,
-            "rounding": rounding}
+def quantize(expr, scale, rounding="half_even"):
+    """Explicit decimal quantization; ``rounding`` is ``half_even``, ``toward_zero``, ``ceiling`` or ``away_from_zero``."""
+    return {"op": "quantize", "expr": expr, "scale": scale, "rounding": rounding}
 
 
 def valid_on(date, valid_from, valid_to):
@@ -171,22 +166,46 @@ def field(path, data_type, nullable=False, header=False):
     return declared
 
 
-def source(id, fields, identity, grain=None, array=None):
+def unique_key(id, keys):
+    """A declared business-key uniqueness check on a source.
+
+    Every record sharing a non-null key tuple with another record of the same
+    source is flagged per line with status ``duplicate`` and evidence listing
+    the clashing siblings, without failing the run."""
+    return {"id": id, "keys": list(keys)}
+
+
+def source(id, fields, identity, grain=None, array=None, unique=()):
     projection = {"fields": dict(fields)}
     if array is not None:
         projection["array"] = array
-    return {"id": id, "projection": projection, "identity": list(identity),
-            "grain": list(identity if grain is None else grain)}
+    declared = {"id": id, "projection": projection, "identity": list(identity),
+                "grain": list(identity if grain is None else grain)}
+    if unique:
+        declared["unique"] = list(unique)
+    return declared
 
 
 def validity(date, valid_from, valid_to):
     return {"date": date, "valid_from": valid_from, "valid_to": valid_to}
 
 
+def range_key(value, lower, upper, bounds="half_open"):
+    """A numeric range key on a relationship.
+
+    ``bounds`` is ``"half_open"`` (``lower <= value < upper``, default),
+    ``"inclusive"`` (``lower <= value <= upper``),
+    ``"upper_inclusive"`` (``lower < value <= upper``), or
+    ``"exclusive"`` (``lower < value < upper``).
+    Null bounds on a target record are open-ended."""
+    return {"value": value, "lower": lower, "upper": upper, "bounds": bounds}
+
+
 def relationship(id, from_, to, from_keys, to_keys, cardinality, validity=None, strict=False,
-                 period=None):
+                 period=None, range_keys=()):
     """A keyed relationship. ``period`` (see ``period_match``) adds a derived period key
-    to a relationship from a population."""
+    to a relationship from a population. ``range_keys`` (see ``range_key``) adds numeric
+    range qualification such as weight breaks or price bands."""
     declared = {"id": id, "from": from_, "to": to, "from_keys": list(from_keys),
                 "to_keys": list(to_keys), "cardinality": cardinality}
     if validity is not None:
@@ -195,6 +214,8 @@ def relationship(id, from_, to, from_keys, to_keys, cardinality, validity=None, 
         declared["strict"] = True
     if period is not None:
         declared["period"] = period
+    if range_keys:
+        declared["range_keys"] = list(range_keys)
     return declared
 
 
@@ -227,7 +248,7 @@ def period_match(key, date):
     return {"key": key, "date": date, "calendar": "month"}
 
 
-def allocation(name, quantity, partition, via, weight, precision, scale, residual,
+def allocation(name, quantity, partition, via, weight, scale, residual,
                recipient_filter=None, null_weight=None, unallocated=None):
     """Allocate ``quantity=(source, field)`` onto an output's population members.
 
@@ -238,7 +259,7 @@ def allocation(name, quantity, partition, via, weight, precision, scale, residua
     source_id, field_name = quantity
     declared = {"name": name, "quantity": {"source": source_id, "field": field_name},
                 "partition": list(partition), "via": via, "weight": weight,
-                "precision": precision, "scale": scale, "residual": residual}
+                "scale": scale, "residual": residual}
     if recipient_filter is not None:
         declared["recipient_filter"] = recipient_filter
     if null_weight is not None:

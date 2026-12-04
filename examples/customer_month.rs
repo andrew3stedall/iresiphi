@@ -32,7 +32,7 @@ fn text(value: &Value) -> String {
     match value {
         Value::Null => "null".into(),
         Value::String { value }
-        | Value::Decimal { value, .. }
+        | Value::Decimal { value }
         | Value::Int64 { value }
         | Value::Date { value } => value.clone(),
         Value::Boolean { value } => value.to_string(),
@@ -87,7 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             text(&row["allocated_target"]),
         );
     }
-    let totals = &run.manifest["totals"]["by_output"]["customer_targets"]["AUD"];
+    let totals = &run.manifest["totals"]["by_output"]["customer_targets"];
     println!("total sales: {}", totals["columns"]["sales"]["population"]);
     println!(
         "allocated_target: assigned {} of source total {}, residual {}",

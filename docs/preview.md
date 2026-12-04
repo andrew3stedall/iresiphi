@@ -45,21 +45,21 @@ python examples/run.py /tmp/iresiphi-demo/recipe.iresiphi /tmp/iresiphi-demo/bin
 The Rust example printed this on the development machine (run IDs replaced with `<run id>`):
 
 ```text
-saved and reopened /tmp/iresiphi-demo/walkthrough-rs/saved.iresiphi (c1ec549ae593222c62f3eee9ac31752abb49d796971e27f55c7480cdf198be1c)
+saved and reopened /tmp/iresiphi-demo/walkthrough-rs/saved.iresiphi (d39a5a9b6edd68883918d86e3cb8adc1be8abfd165b32535724f677abe996789)
 validate (static): valid=true checks=9 failed=0
 validate (bound): valid=true checks=11 failed=0
 explain: 32 nodes, feasible=true
 run <run id>: succeeded_with_unresolved into /tmp/iresiphi-demo/walkthrough-rs/bundle-1; 2 resolved and 1 unresolved lines; reconciliation "partial"
-  AUD billed: full "180.00", comparable "160.00", unresolved "20.00"
-  AUD enriched: full "22.00", comparable "15.00", unresolved "7.00"
-  AUD expected: full null, comparable "145.00", unresolved null
-  AUD variance: full null, comparable "15.00", unresolved null
+  billed: full "180", comparable "160", unresolved "20"
+  enriched: full "22.00", comparable "15.00", unresolved "7.00"
+  expected: full null, comparable "145.00", unresolved null
+  variance: full null, comparable "15.00", unresolved null
   warning LOOKUP_UNMATCHED relationship:a_mapping: 1 records
 run <run id>: succeeded_with_unresolved into /tmp/iresiphi-demo/walkthrough-rs/bundle-2; 2 resolved and 1 unresolved lines; reconciliation "partial"
-  AUD billed: full "180.00", comparable "160.00", unresolved "20.00"
-  AUD enriched: full "22.00", comparable "15.00", unresolved "7.00"
-  AUD expected: full null, comparable "149.00", unresolved null
-  AUD variance: full null, comparable "11.00", unresolved null
+  billed: full "180", comparable "160", unresolved "20"
+  enriched: full "22.00", comparable "15.00", unresolved "7.00"
+  expected: full null, comparable "149.00", unresolved null
+  variance: full null, comparable "11.00", unresolved null
   warning LOOKUP_UNMATCHED relationship:a_mapping: 1 records
 rebound run: recipe hash unchanged=true
 ```
@@ -78,11 +78,11 @@ Node.js 22/24 source bindings: [build and use the Node package](node.md).
 | Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Node addon: Linux glibc x86_64, subject to CI evidence | macOS, Windows and ARM, for Python and Node |
 | Inputs | Local UTF-8 JSON with one declared array and header fields; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)) | Dataframes, SQL text, database servers, Snowflake, Spark, NDJSON, XML, arbitrary text, Parquet, remote stores, network reads |
 | Execution | One local executor; DataFusion 55.2.0 produces lookup candidate pairs; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy ([sqlite.md](sqlite.md)) | Other pushdown, remote staging, transfers, spill to disk |
-| Scalars | Boolean, Int64, UTF-8 string, Decimal128 (precision 1 to 38), calendar date | Floating point, timestamps and time zones |
-| Expressions | Literals, field and path references, casts, add, subtract, multiply, comparisons, AND/OR/NOT, is-null, coalesce, case, quantize (`half_even`, `toward_zero`), rate validity | Division, regex, user-defined functions, Python callbacks |
-| Relationships | Typed equality on composite keys; one-to-one, many-to-one, one-to-many; invoice-date validity (`valid_from <= date < valid_to`, null `valid_to` open) | Many-to-many, fuzzy or normalized matching, automatic as-of selection, general temporal joins |
+| Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date | Floating point, timestamps and time zones |
+| Expressions | Literals, field and path references, casts, add, subtract, multiply (exact: add/subtract/sum keep the max input scale; multiply keeps the full product scale), value comparisons, AND/OR/NOT, is-null, coalesce and case (combining any decimal branches without widening; strict across kinds), `quantize(expr, scale, rounding)` (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`), rate validity | Division, regex, user-defined functions, Python callbacks |
+| Relationships | Typed equality on composite keys; numeric range keys (`half_open`, `inclusive`, `upper_inclusive`, `exclusive`, open bounds) for weight breaks and price bands; one-to-one, many-to-one, one-to-many; invoice-date validity (`valid_from <= date < valid_to`, null `valid_to` open) | Many-to-many, fuzzy or normalized matching, automatic as-of selection, general temporal joins |
 | Grain | `count_records`, `count_non_null`, `sum`, `min`, `max` at declared group keys; broadcast along a validated to-one path; context `min`/`max`; explicit populations of recipients crossed with calendar months; allocation onto a population ([allocation.md](allocation.md)) | Average, distinct count, windows, semi-additive measures, other calendars, allocation across several coarse sources |
-| Business rules | One explicit currency per amount; mixed currencies are rejected | Currency conversion, tax, tiered pricing, credits, discounts |
+| Business rules | Optional source `unique` business-key checks flag clashing lines with `_status` `duplicate` and sibling evidence without failing the run. Decimals carry no semantic role and currency is an ordinary field in the raw data; the recipe decides which fields to group by or combine | Tax, graduated tiered pricing, credits, discounts |
 | Outputs | Typed memory results; local directory bundles (CSV tables, `schema.json`, `manifest.json`) | Other sinks |
 | XLSX formulas | Stored cached values only | Formula evaluation |
 
@@ -156,6 +156,14 @@ These limits do not cap process memory. DataFusion does not track every allocati
 
 An output can anchor at an explicit population: the records of a recipient source crossed with a declared set of calendar months. Finer records join members by declared keys and the calendar month of a date. A declared allocation splits a coarse quantity, such as a regional target, across members by weight. Shares are exact, and each partition is checked for conservation. [allocation.md](allocation.md) describes the declarations, the runnable `customer_month` example and the exact semantics. Recipes that declare neither keep their canonical JSON and hash.
 
+## Decimals: exact values, trailing zeros and limits
+
+Decimal fields are declared as `{"kind": "decimal"}` with no precision or scale; legacy `precision` and `scale` keys on decimal declarations are rejected with `INVALID_RECIPE`. Decimal literals use `{"kind": "decimal", "value": "..."}`, and `quantize(expr, scale, rounding)` takes an explicit target scale (`0..=38`) and rounding mode.
+
+- **Reading and trailing zeros.** CSV text, JSON numbers and strings, SQLite `TEXT`/`INTEGER`, and XLSX text cells parse exact digits as written without binary floating point. Each value preserves its written fractional digits, including trailing zeros (`10.50` stays `"10.50"`, `10` stays `"10"`), while canonicalizing leading `+`, leading integer zeros, and negative zero (`-0.00` becomes `"0.00"`). Comparisons, joins, identity checks, unique checks, and `group_by` keys compare decimals by numeric value, so `10.5` and `10.50` match.
+- **Arithmetic and aggregation.** `add`, `subtract`, and `sum` keep the larger scale of their inputs; `multiply` keeps the full product scale (`s1 + s2`); `case` and `coalesce` combine any decimal branches without rescaling. Use `quantize(expr, scale, rounding)` whenever an explicit output scale is required.
+- **Internal representation and limits.** Each decimal value is stored as an exact `(coefficient: i128, scale: u8)` pair holding up to 38 significant digits and scale `0..=38`. Per-value scale lets the executor stream, spill, join, and write bundles without a two-pass full-column scale scan; Arrow batches derive `Decimal128(38, max_scale)` per batch (falling back to `Decimal256(76, max_scale)` when one batch mixes wide integer and fractional digits past 38 digits, and exact big-integer post-filtering for wide range joins). Any input or literal exceeding 38 significant digits or scale 38 fails with `PRECISION_OVERFLOW`; any arithmetic, sum, total, cast, quantize, or allocation exceeding that limit fails with `ARITHMETIC_OVERFLOW`, naming the field or expression.
+
 ## XLSX: quantization, cached values and limits
 
 An XLSX binding must name its sheet and its 1-based header row:
@@ -163,12 +171,12 @@ An XLSX binding must name its sheet and its 1-based header row:
 ```json
 {"path": "enrichment.xlsx", "adapter": "xlsx",
  "settings": {"sheet": "Review", "header_row": 1,
-              "decimal_quantization": {"amount": "half_even"},
+              "decimal_quantization": {"amount": {"scale": 2, "rounding": "half_even"}},
               "excel_dates": ["valid_from"]}}
 ```
 
-- Text cells that hold decimals parse exactly against the declared precision and scale, with no rounding. Use text cells for money where you can.
-- A numeric cell for a decimal field needs an entry in `decimal_quantization` (`half_even` or `toward_zero`). Without one the run fails with `XLSX_QUANTIZATION_REQUIRED`. Iresiphi converts the stored binary number to its shortest round-trip decimal text, then quantizes that text to the declared scale with checked arithmetic. This cannot recover the decimal someone originally typed. Each cell's evidence records its reference, cell type, observed representation, formula, quantization, conversion and date system.
+- Text cells that hold decimals parse exactly as written (preserving written fractional digits, up to 38 significant digits and scale 38), with no rounding. Use text cells for money where you can.
+- A numeric cell for a decimal field is stored as an IEEE-754 binary double in the workbook, so it needs an explicit entry in `decimal_quantization` naming both `scale` (`0..=38`) and `rounding` (`half_even`, `toward_zero`, `ceiling` or `away_from_zero`), for example `{"amount": {"scale": 2, "rounding": "half_even"}}`. Without one the run fails with `XLSX_QUANTIZATION_REQUIRED`. Iresiphi converts the stored binary number to its shortest round-trip decimal text, then quantizes that text to the configured scale with checked arithmetic. This cannot recover the decimal someone originally typed. Each cell's evidence records its reference, cell type, observed representation, formula, quantization, conversion and date system.
 - An integer field accepts a numeric cell only when the value is whole and smaller than 2^53 in magnitude.
 - A date field reads ISO `YYYY-MM-DD` text. It reads date and numeric cells only when `excel_dates` lists the field. The adapter handles both the 1900 and 1904 date systems, and rejects the fictitious 1900-02-29 (serial 60), serial 0 in the 1900 system, and fractional serials.
 - Iresiphi never evaluates formulas. A formula cell must have a stored cached value, or the run fails with `FORMULA_CACHE_MISSING`. If the workbook asks for recalculation on load, the run fails with `FORMULA_CACHE_UNCERTAIN`, because the cached values may be stale. A cache that is present is still not certified as fresh.
@@ -192,11 +200,11 @@ Bundle CSV tables use UTF-8, commas, RFC 4180 quoting, LF line endings and one h
 
 Every non-null value whose text starts with a backslash gets one more backslash before CSV quoting. To read a field back: exact `\N` is null; otherwise remove one backslash only from a doubled-backslash prefix, then parse the text by the column type in `schema.json`. `schema.json` documents this rule. Spreadsheet programs and generic CSV readers do not apply it, so open bundle tables with `iresiphi::sink::read_bundle` (Rust) or `iresiphi.read_bundle` (Python), or apply the rule yourself.
 
-A bundle run writes its tables while it runs: each output and evidence row goes to the staging directory as it is produced, and the run report carries no tables or evidence; read the bundle for results. The destination is checked before any source is read. A bundle holds one CSV file per output, three evidence tables (`_evidence`, `_candidate_evidence`, `_detail_evidence`, each one JSON record per row), `_allocation_evidence` when the recipe allocates, and `_reconciliation`, a table of full-population, comparable and unresolved totals per output, currency and numeric column. `schema.json` gives each table's typed columns, and `manifest.json` carries the complete run record.
+A bundle run writes its tables while it runs: each output and evidence row goes to the staging directory as it is produced, and the run report carries no tables or evidence; read the bundle for results. The destination is checked before any source is read. A bundle holds one CSV file per output, three evidence tables (`_evidence`, `_candidate_evidence`, `_detail_evidence`, each one JSON record per row), `_allocation_evidence` when the recipe allocates, and `_reconciliation`, a table of full-population, comparable and unresolved totals per scope and numeric output column. `schema.json` gives each table's typed columns, and `manifest.json` carries the complete run record.
 
 ### Evidence level
 
-By default a run records evidence only for lines that did not resolve: those whose `_status` is not `matched`. Each such line gets its primary record in `_evidence`, every lookup candidate in `_candidate_evidence` and every component in `_detail_evidence`. Resolved lines are counted in the manifest, and their output rows carry `_status`, but no evidence is written for them. When every line resolves, the three tables are empty.
+By default a run records evidence for lines that did not resolve (those whose `_status` is not `matched`) and for resolved lines whose lookup had multiple agreeing duplicate candidates. Each such line gets its primary record in `_evidence`, every lookup candidate in `_candidate_evidence` and every component in `_detail_evidence`. Cleanly resolved lines are counted in the manifest, and their output rows carry `_status`, but no evidence is written for them. When every line resolves with a single candidate per lookup, the three tables are empty.
 
 Set `"evidence": "full"` in the policy to record evidence for every selected line, for example to audit a result. Output rows, counts, totals and diagnostics are the same under both levels; the manifest's `evidence.level` records which one ran. Full evidence is large: at 100,000 lines it is about 757 MB, which needs `output_bytes` and `retained_bytes` raised explicitly. [Slice 6](spec/slice-6.md) is the contract.
 
@@ -210,17 +218,17 @@ Every invoice line stays in the primary output. Each to-one lookup (mapping, rat
 
 - One candidate: `matched`, and its values are used.
 - No candidate: `unmatched`. This includes a line whose key has a null component, and a line with key matches none of which is valid on the invoice date.
-- More than one candidate: `ambiguous`. No value is chosen; there is no first-match or latest-wins rule.
+- More than one candidate: there is no first-match or latest-wins rule. If every candidate agrees on all the fields the recipe reads from that lookup (including keys read by downstream hops), the lookup resolves as `matched`: all candidates are recorded in `_candidate_evidence` (`agreed: true`) and in primary evidence (`agreed_references`), `_reason` notes the agreeing candidates, and a `LOOKUP_DUPLICATE_CANDIDATES` warning counts the affected lines. If candidates disagree on any field the recipe reads (or two anchors share one `one_to_one` target), the lookup stays `ambiguous` and no value is chosen. A `strict` lookup still fails with `CARDINALITY_VIOLATION` whenever more than one candidate qualifies. The same rule covers range keys: a value that falls in two overlapping bands resolves if both bands give the same values the recipe reads, and is `ambiguous` if they differ.
 
-A line's `_status` is `ambiguous` if any lookup it depends on is ambiguous, `unmatched` if any is unmatched, and `matched` otherwise. `_reason` names each lookup that failed and why. Values that depend on an unresolved lookup, such as expected charge and variance, are null. They are never zero or estimated. Such a run ends `succeeded_with_unresolved`, and the diagnostics count the affected lines (`LOOKUP_UNMATCHED`, `LOOKUP_AMBIGUOUS`).
+A line's `_status` is `duplicate` if it shares a non-null key with another record under a declared source `unique` check, `ambiguous` if any lookup it depends on is ambiguous, `unmatched` if any is unmatched, and `matched` otherwise. `_reason` names each check or lookup that failed (and any lookup that resolved through agreeing duplicate candidates) and why. Clashing lines keep their matched lookup values, are quarantined out of comparable totals, and record `duplicates` in primary evidence listing the other records in the clashing group (`DUPLICATE_BUSINESS_KEY`). Values that depend on an unresolved lookup, such as expected charge and variance, are null. They are never zero or estimated. Such a run ends `succeeded_with_unresolved`, and the diagnostics count the affected lines (`DUPLICATE_BUSINESS_KEY`, `LOOKUP_UNMATCHED`, `LOOKUP_AMBIGUOUS`, and `LOOKUP_DUPLICATE_CANDIDATES` for agreeing duplicates).
 
 When two parents claim a child through the same one-to-many relationship, detail inspection reports ambiguous ownership. If an aggregate selects that child after its input filter, the run fails the `aggregate.detail_parent` check and samples the disputed child.
 
 Line outputs have per-output totals. The combined summary is empty when two primary outputs share an anchor, since the same line can appear in both. In that case the manifest sets `totals.combined_withheld_reason` to `shared_output_anchor`. Different logical anchors may still refer to overlapping physical data.
 
-Totals are reported three ways for each currency: the full population, the comparable (resolved) subset, and the unresolved remainder. For the agreed two-supplier fixture that is billed 180 in total, 160 comparable against 145 expected (variance 15), and 20 unresolved. A total over a column with any null value is itself null, so a sum that skipped unresolved lines is never presented as complete. The manifest's `reconciliation.status` is `complete`, `partial` or `empty`, and a partial run says how many lines it covers.
+Totals are reported three ways for every numeric output column: the full population, the comparable (resolved) subset, and the unresolved remainder. For the agreed two-supplier fixture that is billed 180 in total, 160 comparable against 145 expected (variance 15), and 20 unresolved. A total over a column with any null value is itself null, so a sum that skipped unresolved lines is never presented as complete. The manifest's `reconciliation.status` is `complete`, `partial` or `empty`, and a partial run says how many lines it covers.
 
-Mixed currencies are rejected. A grouped output must group by the anchor's currency. A per-line aggregate fails if its detail rows and the line carry different currencies. A non-null monetary operand in scalar addition, subtraction or comparison requires a known currency code. A line expression that adds, subtracts or compares amounts with different currencies fails with `MIXED_CURRENCY`. A grouped output whose anchor declares no currency cannot sum amounts from a source that declares one.
+The library does not attach semantic roles or currency rules to decimals: any decimal column can be combined, compared or aggregated with any other decimal column, and currency is an ordinary string field in the raw data if a recipe chooses to project or group by it.
 
 ## Cleanup behaviour
 

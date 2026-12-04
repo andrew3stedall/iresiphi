@@ -6,7 +6,7 @@ use crate::{
 };
 use datafusion::{
     arrow::{
-        array::{StringArray, UInt64Array},
+        array::{Decimal128Array, Int64Array, StringArray, UInt64Array},
         datatypes::{DataType, Field as ArrowField, Schema},
         record_batch::RecordBatch,
     },
@@ -204,30 +204,198 @@ fn engine_error(e: impl std::fmt::Display + 'static) -> Error {
     Error::new(code, "execution", e.to_string())
 }
 fn key(row: &Row, keys: &[String]) -> Option<String> {
-    let values: Vec<_> = keys
-        .iter()
-        .map(|k| row.fields.get(k).unwrap_or(&Value::Null))
+    crate::scalar::canonical_key(
+        keys.iter()
+            .map(|k| row.fields.get(k).unwrap_or(&Value::Null)),
+    )
+}
+fn group_key<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<String> {
+    let normalized: Vec<Value> = values
+        .into_iter()
+        .map(|v| match v {
+            Value::Decimal { value } => Value::Decimal {
+                value: crate::scalar::Decimal::parse(value)
+                    .map(crate::scalar::Decimal::canonical_key_text)
+                    .unwrap_or_else(|_| value.clone()),
+            },
+            other => other.clone(),
+        })
         .collect();
-    if values.iter().any(|v| matches!(v, Value::Null)) {
-        None
-    } else {
-        Some(serde_json::to_string(&values).unwrap())
+    serde_json::to_string(&normalized).map_err(engine_error)
+}
+fn tag_expr(mut e: Error, subject: String, label: &str) -> Error {
+    if e.subject.is_none() {
+        e.subject = Some(subject);
+    }
+    if !e.message.contains(label) {
+        e.message = format!("{label}: {}", e.message);
+    }
+    e
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeArrowSpec {
+    Int64,
+    Decimal128 { precision: u8, scale: u8 },
+    ExactBigInt,
+}
+
+fn range_arrow_specs(
+    recipe: &Recipe,
+    rel: &Relationship,
+    left: &[Row],
+    right: &[Row],
+) -> Result<Vec<RangeArrowSpec>> {
+    let target = recipe
+        .sources
+        .iter()
+        .find(|s| s.id == rel.to)
+        .ok_or_else(|| {
+            Error::new(
+                "MISSING_REFERENCE",
+                "validation",
+                format!("source {}", rel.to),
+            )
+        })?;
+    let mut specs = Vec::with_capacity(rel.range_keys.len());
+    for rk in &rel.range_keys {
+        let val_ty = &crate::validation::key_field(recipe, &rel.from, &rk.value)?.data_type;
+        let lo_ty = &target.projection.fields[&rk.lower].data_type;
+        let hi_ty = &target.projection.fields[&rk.upper].data_type;
+        let spec = match (val_ty, lo_ty, hi_ty) {
+            (Type::Int64, Type::Int64, Type::Int64) => RangeArrowSpec::Int64,
+            (Type::Decimal, Type::Decimal, Type::Decimal) => {
+                let mut max_scale = 0u8;
+                let mut max_int_digits = 0u8;
+                let mut inspect = |v: Option<&Value>| -> Result<()> {
+                    if let Some(Value::Decimal { value }) = v {
+                        let d = crate::scalar::Decimal::parse(value)
+                            .map_err(|e| Error::new("INVALID_VALUE", "data", e.to_string()))?;
+                        max_scale = max_scale.max(d.scale);
+                        max_int_digits = max_int_digits.max(d.int_digits());
+                    }
+                    Ok(())
+                };
+                for row in left {
+                    inspect(row.fields.get(&rk.value))?;
+                }
+                for row in right {
+                    inspect(row.fields.get(&rk.lower))?;
+                    inspect(row.fields.get(&rk.upper))?;
+                }
+                if max_int_digits.saturating_add(max_scale) <= crate::scalar::MAX_PRECISION {
+                    RangeArrowSpec::Decimal128 {
+                        precision: crate::scalar::MAX_PRECISION,
+                        scale: max_scale,
+                    }
+                } else {
+                    RangeArrowSpec::ExactBigInt
+                }
+            }
+            _ => {
+                return Err(Error::new(
+                    "TYPE_MISMATCH",
+                    "execution",
+                    "range keys require matching numeric types (Int64 or Decimal)",
+                ));
+            }
+        };
+        specs.push(spec);
+    }
+    Ok(specs)
+}
+
+fn int64_opt(v: Option<&Value>) -> Result<Option<i64>> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Int64 { value }) => value
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| Error::new("INVALID_VALUE", "data", "invalid Int64 range key")),
+        _ => Err(Error::new(
+            "TYPE_MISMATCH",
+            "execution",
+            "Int64 range key required",
+        )),
     }
 }
+
+fn decimal128_rescaled(v: Option<&Value>, target_scale: u8) -> Result<Option<i128>> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Decimal { value }) => {
+            let d = crate::scalar::Decimal::parse(value)
+                .map_err(|e| Error::new("INVALID_VALUE", "data", e.to_string()))?;
+            let factor = 10i128.pow(u32::from(target_scale - d.scale));
+            let scaled = d.coefficient.checked_mul(factor).ok_or_else(|| {
+                Error::new(
+                    "ARITHMETIC_OVERFLOW",
+                    "execution",
+                    "range key decimal rescale overflow",
+                )
+            })?;
+            Ok(Some(scaled))
+        }
+        _ => Err(Error::new(
+            "TYPE_MISMATCH",
+            "execution",
+            "Decimal range key required",
+        )),
+    }
+}
+
+fn push_range_column(
+    fields: &mut Vec<ArrowField>,
+    arrays: &mut Vec<Arc<dyn datafusion::arrow::array::Array>>,
+    rows: &[Row],
+    col_name: String,
+    field_name: &str,
+    spec: RangeArrowSpec,
+) -> Result<()> {
+    match spec {
+        RangeArrowSpec::Int64 => {
+            fields.push(ArrowField::new(col_name, DataType::Int64, true));
+            let vals: Vec<Option<i64>> = rows
+                .iter()
+                .map(|r| int64_opt(r.fields.get(field_name)))
+                .collect::<Result<_>>()?;
+            arrays.push(Arc::new(Int64Array::from(vals)));
+        }
+        RangeArrowSpec::Decimal128 { precision, scale } => {
+            fields.push(ArrowField::new(
+                col_name,
+                DataType::Decimal128(precision, scale as i8),
+                true,
+            ));
+            let vals: Vec<Option<i128>> = rows
+                .iter()
+                .map(|r| decimal128_rescaled(r.fields.get(field_name), scale))
+                .collect::<Result<_>>()?;
+            let arr = Decimal128Array::from(vals)
+                .with_precision_and_scale(precision, scale as i8)
+                .map_err(engine_error)?;
+            arrays.push(Arc::new(arr));
+        }
+        RangeArrowSpec::ExactBigInt => {}
+    }
+    Ok(())
+}
+
 fn batch(
     prefix: &str,
     rows: &[Row],
     keys: &[String],
     dates: [Option<&str>; 3],
+    ranges: &[(usize, &RangeKey, RangeArrowSpec)],
+    is_left: bool,
 ) -> Result<RecordBatch> {
     let name = |n: &str| format!("{prefix}{n}");
-    let schema = Arc::new(Schema::new(vec![
+    let mut fields = vec![
         ArrowField::new(name("key"), DataType::Utf8, true),
         ArrowField::new(name("idx"), DataType::UInt64, false),
         ArrowField::new(name("date"), DataType::Utf8, true),
         ArrowField::new(name("start"), DataType::Utf8, true),
         ArrowField::new(name("end"), DataType::Utf8, true),
-    ]));
+    ];
     let mut arrays: Vec<Arc<dyn datafusion::arrow::array::Array>> = vec![
         Arc::new(StringArray::from(
             rows.iter().map(|r| key(r, keys)).collect::<Vec<_>>(),
@@ -246,7 +414,36 @@ fn batch(
                 .collect::<Vec<_>>(),
         )));
     }
-    RecordBatch::try_new(schema, arrays).map_err(engine_error)
+    for &(i, rk, spec) in ranges {
+        if is_left {
+            push_range_column(
+                &mut fields,
+                &mut arrays,
+                rows,
+                format!("l_rk_{i}"),
+                &rk.value,
+                spec,
+            )?;
+        } else {
+            push_range_column(
+                &mut fields,
+                &mut arrays,
+                rows,
+                format!("r_rk_{i}_lo"),
+                &rk.lower,
+                spec,
+            )?;
+            push_range_column(
+                &mut fields,
+                &mut arrays,
+                rows,
+                format!("r_rk_{i}_hi"),
+                &rk.upper,
+                spec,
+            )?;
+        }
+    }
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).map_err(engine_error)
 }
 
 #[derive(Default)]
@@ -319,7 +516,12 @@ fn period_sources(recipe: &Recipe) -> std::collections::BTreeSet<String> {
         .filter_map(|p| p.period.from.as_ref())
         .map(|from| from.source.as_str())
         .filter(|id| {
-            !recipe.outputs.iter().any(|o| o.anchor == *id)
+            recipe
+                .sources
+                .iter()
+                .find(|s| s.id == *id)
+                .is_none_or(|s| s.unique.is_empty())
+                && !recipe.outputs.iter().any(|o| o.anchor == *id)
                 && !recipe
                     .relationships
                     .iter()
@@ -601,6 +803,61 @@ impl<'a> View<'a> {
         }
     }
 }
+fn range_interval_valid(rk: &RangeKey, row: &Row) -> Result<bool> {
+    let lo = row.fields.get(&rk.lower).unwrap_or(&Value::Null);
+    let hi = row.fields.get(&rk.upper).unwrap_or(&Value::Null);
+    if matches!(lo, Value::Null) || matches!(hi, Value::Null) {
+        return Ok(true);
+    }
+    let ord = crate::eval::compare(lo, hi)?;
+    Ok(match rk.bounds {
+        RangeBounds::Inclusive => ord != Some(std::cmp::Ordering::Greater),
+        RangeBounds::HalfOpen | RangeBounds::UpperInclusive | RangeBounds::Exclusive => {
+            ord == Some(std::cmp::Ordering::Less)
+        }
+    })
+}
+
+fn range_matches(rk: &RangeKey, left: &Row, right: &Row) -> Result<bool> {
+    let val = left.fields.get(&rk.value).unwrap_or(&Value::Null);
+    if matches!(val, Value::Null) {
+        return Ok(false);
+    }
+    let lo = right.fields.get(&rk.lower).unwrap_or(&Value::Null);
+    let lower_ok = match lo {
+        Value::Null => true,
+        _ => match (rk.bounds, crate::eval::compare(val, lo)?) {
+            (
+                RangeBounds::HalfOpen | RangeBounds::Inclusive,
+                Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater),
+            ) => true,
+            (
+                RangeBounds::UpperInclusive | RangeBounds::Exclusive,
+                Some(std::cmp::Ordering::Greater),
+            ) => true,
+            _ => false,
+        },
+    };
+    if !lower_ok {
+        return Ok(false);
+    }
+    let hi = right.fields.get(&rk.upper).unwrap_or(&Value::Null);
+    let upper_ok = match hi {
+        Value::Null => true,
+        _ => match (rk.bounds, crate::eval::compare(val, hi)?) {
+            (
+                RangeBounds::Inclusive | RangeBounds::UpperInclusive,
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal),
+            ) => true,
+            (RangeBounds::HalfOpen | RangeBounds::Exclusive, Some(std::cmp::Ordering::Less)) => {
+                true
+            }
+            _ => false,
+        },
+    };
+    Ok(upper_ok)
+}
+
 fn qualified(rel: &Relationship, left: &Row, right: &Row) -> Result<bool> {
     if let Some(v) = &rel.validity {
         let date = |r: &Row, k: &str| match r.fields.get(k) {
@@ -624,10 +881,16 @@ fn qualified(rel: &Relationship, left: &Row, right: &Row) -> Result<bool> {
                 "rate interval must have start < end",
             ));
         }
-        Ok(d >= start && end.as_ref().is_none_or(|e| &d < e))
-    } else {
-        Ok(true)
+        if !(d >= start && end.as_ref().is_none_or(|e| &d < e)) {
+            return Ok(false);
+        }
     }
+    for rk in &rel.range_keys {
+        if !range_matches(rk, left, right)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 /// Checks every actual run performs, in execution order. A failed run reports the
 /// checks it completed, the one that failed and the rest as not-run.
@@ -702,6 +965,9 @@ struct Outcome {
     reason: Option<String>,
     /// Unresolved because a key component comes from an unresolved earlier lookup.
     inherited: bool,
+    /// Matched through more than one qualified candidate that agreed on every
+    /// field the recipe reads from the relationship.
+    agreed_duplicates: bool,
 }
 impl Outcome {
     fn new(rel: &Relationship, status: &'static str, detail: Option<String>) -> Self {
@@ -709,10 +975,276 @@ impl Outcome {
             status,
             reason: detail.map(|d| format!("{} {status}: {d}", rel.id)),
             inherited: false,
+            agreed_duplicates: false,
         }
     }
 }
 type Outcomes = BTreeMap<String, Vec<Outcome>>;
+
+/// Direct fields of `rel.from` that `rel` reads to compute its keys, range
+/// values, validity date, and period key (following any dotted bridge key to
+/// its starting hop on `rel.from`).
+fn rel_direct_inputs(
+    recipe: &Recipe,
+    rel_id: &str,
+    visited: &mut std::collections::BTreeSet<String>,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    let Some(rel) = recipe.relationships.iter().find(|r| r.id == rel_id) else {
+        return;
+    };
+    for key_name in rel
+        .from_keys
+        .iter()
+        .chain(rel.range_keys.iter().map(|rk| &rk.value))
+    {
+        let (path, field) = crate::validation::key_path(recipe, &rel.from, key_name);
+        if path.is_empty() {
+            out.insert(field.to_owned());
+        } else if visited.insert(path[0].to_owned()) {
+            rel_direct_inputs(recipe, path[0], visited, out);
+        }
+    }
+    if let Some(v) = &rel.validity {
+        out.insert(v.date.clone());
+    }
+    if let Some(pm) = &rel.period {
+        out.insert(pm.key.clone());
+    }
+}
+
+fn record_path_reads(
+    recipe: &Recipe,
+    path: &[&str],
+    field: &str,
+    read_fields: &mut BTreeMap<String, std::collections::BTreeSet<String>>,
+) {
+    let Some(&last_id) = path.last() else {
+        return;
+    };
+    let last_fields = read_fields.entry(last_id.to_owned()).or_default();
+    last_fields.insert(field.to_owned());
+    for pair in path.windows(2) {
+        let mut visited = std::collections::BTreeSet::new();
+        rel_direct_inputs(
+            recipe,
+            pair[1],
+            &mut visited,
+            read_fields.entry(pair[0].to_owned()).or_default(),
+        );
+    }
+}
+
+fn collect_expr_reads(
+    expr: &Expr,
+    recipe: &Recipe,
+    seen_features: &mut std::collections::BTreeSet<String>,
+    read_fields: &mut BTreeMap<String, std::collections::BTreeSet<String>>,
+) {
+    match expr {
+        Expr::Field { field, path, .. } if !path.is_empty() => {
+            let hops: Vec<&str> = path.iter().map(String::as_str).collect();
+            record_path_reads(recipe, &hops, field, read_fields);
+        }
+        Expr::Feature { id } => {
+            if seen_features.insert(id.clone()) {
+                if let Some(f) = recipe.features.iter().find(|f| f.id == *id) {
+                    collect_expr_reads(&f.expr, recipe, seen_features, read_fields);
+                }
+            }
+        }
+        _ => {
+            for child in crate::validation::children(expr) {
+                collect_expr_reads(child, recipe, seen_features, read_fields);
+            }
+        }
+    }
+}
+
+/// For each relationship, the set of target fields the recipe reads through it:
+/// fields referenced by expressions, fields read by downstream hops in
+/// multi-hop paths or dotted keys, and allocation quantity/partition fields.
+fn read_fields_by_relationship(
+    recipe: &Recipe,
+) -> BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut read_fields: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let mut seen_features = std::collections::BTreeSet::new();
+    for output in &recipe.outputs {
+        if let Some(e) = &output.eligibility {
+            collect_expr_reads(e, recipe, &mut seen_features, &mut read_fields);
+        }
+        for column in &output.columns {
+            collect_expr_reads(&column.expr, recipe, &mut seen_features, &mut read_fields);
+        }
+        if let Some(e) = &output.filter {
+            collect_expr_reads(e, recipe, &mut seen_features, &mut read_fields);
+        }
+        for agg in &output.aggregates {
+            collect_expr_reads(&agg.expr, recipe, &mut seen_features, &mut read_fields);
+            if let Some(f) = &agg.filter {
+                collect_expr_reads(f, recipe, &mut seen_features, &mut read_fields);
+            }
+        }
+        for a in &output.allocations {
+            collect_expr_reads(&a.weight, recipe, &mut seen_features, &mut read_fields);
+            if let Some(f) = &a.recipient_filter {
+                collect_expr_reads(f, recipe, &mut seen_features, &mut read_fields);
+            }
+            let via_fields = read_fields.entry(a.via.clone()).or_default();
+            via_fields.insert(a.quantity.field.clone());
+            via_fields.extend(a.partition.iter().cloned());
+        }
+    }
+    for rel in &recipe.relationships {
+        for key_name in rel
+            .from_keys
+            .iter()
+            .chain(rel.range_keys.iter().map(|rk| &rk.value))
+        {
+            let (path, field) = crate::validation::key_path(recipe, &rel.from, key_name);
+            if !path.is_empty() {
+                record_path_reads(recipe, &path, field, &mut read_fields);
+            }
+        }
+    }
+    read_fields
+}
+
+fn values_agree(a: &Value, b: &Value) -> Result<bool> {
+    match (a, b) {
+        (Value::Null, Value::Null) => Ok(true),
+        (Value::Null, _) | (_, Value::Null) => Ok(false),
+        _ => Ok(crate::eval::compare(a, b)? == Some(std::cmp::Ordering::Equal)),
+    }
+}
+
+fn rows_agree_on_fields(
+    rows: &[&Row],
+    fields: &std::collections::BTreeSet<String>,
+) -> Result<bool> {
+    let Some((first, rest)) = rows.split_first() else {
+        return Ok(true);
+    };
+    for field in fields {
+        let expected = first.fields.get(field).unwrap_or(&Value::Null);
+        for other in rest {
+            let actual = other.fields.get(field).unwrap_or(&Value::Null);
+            if !values_agree(expected, actual)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// For each anchor line `l`, whether `rel` has more than one non-shared
+/// candidate and every candidate agrees on all fields the recipe reads from
+/// `rel`. Fetches only the duplicate candidates when `rel.to` (or its
+/// population recipient source) was spilled.
+#[allow(clippy::too_many_arguments)]
+fn candidates_agree_for_rel(
+    rel: &Relationship,
+    found: &[Vec<usize>],
+    shared: &[bool],
+    read_fields: &std::collections::BTreeSet<String>,
+    sources: &BTreeMap<String, Vec<Row>>,
+    right: &[Row],
+    streams: &crate::adapters::Streams,
+    populations: &Populations,
+    policy: &Policy,
+    cancel: &AtomicBool,
+) -> Result<Vec<bool>> {
+    let mut agreed = vec![false; found.len()];
+    if rel.cardinality == Cardinality::OneToMany {
+        return Ok(agreed);
+    }
+    let multi: Vec<usize> = (0..found.len())
+        .filter(|&l| !shared[l] && found[l].len() > 1)
+        .collect();
+    if multi.is_empty() {
+        return Ok(agreed);
+    }
+    if read_fields.is_empty() {
+        for l in multi {
+            agreed[l] = true;
+        }
+        return Ok(agreed);
+    }
+    let pop = populations.get(&rel.to);
+    let spilled_target = match pop {
+        Some(members) => streams.spilled(&members.recipients),
+        None => streams.spilled(&rel.to),
+    };
+    if !spilled_target {
+        for l in multi {
+            let candidates: Vec<&Row> = found[l].iter().map(|&c| &right[c]).collect();
+            agreed[l] = rows_agree_on_fields(&candidates, read_fields)?;
+        }
+        return Ok(agreed);
+    }
+    let batch_size = policy.limits.batch_rows.max(1);
+    for chunk in multi.chunks(batch_size) {
+        check(cancel)?;
+        match pop {
+            None => {
+                let positions: Vec<usize> = chunk
+                    .iter()
+                    .flat_map(|&l| found[l].iter().copied())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let fetched_rows = streams
+                    .fetch(&rel.to, &sources[&rel.to], &positions, cancel)
+                    .map_err(|e| {
+                        if e.code == "CANCELLED" {
+                            Error::new("CANCELLED", "execution", "run cancelled")
+                        } else {
+                            e
+                        }
+                    })?;
+                let by_pos: BTreeMap<usize, Row> =
+                    positions.into_iter().zip(fetched_rows).collect();
+                for &l in chunk {
+                    let candidates: Vec<&Row> = found[l].iter().map(|c| &by_pos[c]).collect();
+                    agreed[l] = rows_agree_on_fields(&candidates, read_fields)?;
+                }
+            }
+            Some(members) => {
+                let recipient_positions: Vec<usize> = chunk
+                    .iter()
+                    .flat_map(|&l| found[l].iter().map(|&c| members.recipient(c)))
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let fetched_rows = streams
+                    .fetch(
+                        &members.recipients,
+                        &sources[&members.recipients],
+                        &recipient_positions,
+                        cancel,
+                    )
+                    .map_err(|e| {
+                        if e.code == "CANCELLED" {
+                            Error::new("CANCELLED", "execution", "run cancelled")
+                        } else {
+                            e
+                        }
+                    })?;
+                let recipients_by_pos: BTreeMap<usize, Row> =
+                    recipient_positions.into_iter().zip(fetched_rows).collect();
+                for &l in chunk {
+                    let built: Vec<Row> = found[l]
+                        .iter()
+                        .map(|&c| members.key(c, &recipients_by_pos[&members.recipient(c)]))
+                        .collect();
+                    let refs: Vec<&Row> = built.iter().collect();
+                    agreed[l] = rows_agree_on_fields(&refs, read_fields)?;
+                }
+            }
+        }
+    }
+    Ok(agreed)
+}
 
 struct Execution {
     /// Records per evidence table, in [`Record`] order.
@@ -753,45 +1285,79 @@ fn key_values(row: &Row, keys: &[String]) -> serde_json::Value {
     )
 }
 
-/// Every validity interval of a lookup target must satisfy `valid_from < valid_to`
-/// or have an explicitly null (open) `valid_to`, whether or not any line selects it.
+/// Every validity interval and range interval of a lookup target must be
+/// non-empty and non-inverted (or have a null open bound), whether or not any
+/// line selects it.
 fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<()> {
-    let Some(v) = &rel.validity else {
-        return Ok(());
-    };
-    let bad: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| match row.fields.get(&v.valid_from) {
-            Some(Value::Date { value: start }) => !matches!(
-                row.fields.get(&v.valid_to),
-                Some(Value::Null) | None
-            ) && !matches!(row.fields.get(&v.valid_to), Some(Value::Date { value: end }) if end > start),
-            _ => true,
-        })
-        .map(|(i, _)| i)
-        .collect();
-    if bad.is_empty() {
-        return Ok(());
+    if let Some(v) = &rel.validity {
+        let bad: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| match row.fields.get(&v.valid_from) {
+                Some(Value::Date { value: start }) => !matches!(
+                    row.fields.get(&v.valid_to),
+                    Some(Value::Null) | None
+                ) && !matches!(row.fields.get(&v.valid_to), Some(Value::Date { value: end }) if end > start),
+                _ => true,
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if !bad.is_empty() {
+            let values = bad
+                .iter()
+                .take(Error::SAMPLE_CAP)
+                .map(|&i| key_values(&rows[i], &[v.valid_from.clone(), v.valid_to.clone()]))
+                .collect();
+            return Err(Error::new(
+                "INVALID_INTERVAL",
+                "data",
+                format!(
+                    "{} {} records have an empty or inverted validity interval; valid_from must be before valid_to, or valid_to null for an open upper bound",
+                    bad.len(),
+                    rel.to
+                ),
+            )
+            .with_subject(format!("source:{}", rel.to))
+            .with_check("data.rate_validity")
+            .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
+            .with_values(policy.diagnostic_values, values));
+        }
     }
-    let values = bad
-        .iter()
-        .take(Error::SAMPLE_CAP)
-        .map(|&i| key_values(&rows[i], &[v.valid_from.clone(), v.valid_to.clone()]))
-        .collect();
-    Err(Error::new(
-        "INVALID_INTERVAL",
-        "data",
-        format!(
-            "{} {} records have an empty or inverted validity interval; valid_from must be before valid_to, or valid_to null for an open upper bound",
-            bad.len(),
-            rel.to
-        ),
-    )
-    .with_subject(format!("source:{}", rel.to))
-    .with_check("data.rate_validity")
-    .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
-    .with_values(policy.diagnostic_values, values))
+    for rk in &rel.range_keys {
+        let mut bad = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            if !range_interval_valid(rk, row)? {
+                bad.push(i);
+            }
+        }
+        if !bad.is_empty() {
+            let values = bad
+                .iter()
+                .take(Error::SAMPLE_CAP)
+                .map(|&i| key_values(&rows[i], &[rk.lower.clone(), rk.upper.clone()]))
+                .collect();
+            let rule = match rk.bounds {
+                RangeBounds::Inclusive => format!("{} <= {}", rk.lower, rk.upper),
+                RangeBounds::HalfOpen | RangeBounds::UpperInclusive | RangeBounds::Exclusive => {
+                    format!("{} < {}", rk.lower, rk.upper)
+                }
+            };
+            return Err(Error::new(
+                "INVALID_INTERVAL",
+                "data",
+                format!(
+                    "{} {} records have an empty or inverted range interval; {rule}, or null for an open bound",
+                    bad.len(),
+                    rel.to
+                ),
+            )
+            .with_subject(format!("source:{}", rel.to))
+            .with_check("data.rate_validity")
+            .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
+            .with_values(policy.diagnostic_values, values));
+        }
+    }
+    Ok(())
 }
 
 /// Parent lines of each detail record: every one-to-many relationship into the
@@ -815,6 +1381,110 @@ fn detail_parents<'a>(
         }
     }
     parents
+}
+
+/// One clashing uniqueness check that a source record participates in.
+#[derive(Clone)]
+struct DuplicateClash {
+    check_id: String,
+    keys: Vec<String>,
+    /// All record positions in the clashing group, in source read order (`len >= 2`).
+    group: Arc<Vec<usize>>,
+}
+type Uniqueness = BTreeMap<String, Vec<Vec<DuplicateClash>>>;
+
+/// Check every declared business-key uniqueness rule on every source. Records
+/// sharing a non-null key tuple are collected into clashing groups and reported
+/// as warnings without failing the run; records with any null key component do
+/// not clash.
+fn check_uniqueness(
+    declared: &Recipe,
+    sources: &BTreeMap<String, Vec<Row>>,
+    policy: &Policy,
+    cancel: &AtomicBool,
+    progress: &mut Progress,
+    diagnostics: &mut Vec<Error>,
+) -> Result<Uniqueness> {
+    let mut uniqueness = Uniqueness::new();
+    let mut total_checks = 0usize;
+    let mut checked_rows = 0usize;
+    let mut clashing_records = 0usize;
+    for source in declared.sources.iter().filter(|s| !s.unique.is_empty()) {
+        let rows = &sources[&source.id];
+        checked_rows += rows.len();
+        let mut per_row: Vec<Vec<DuplicateClash>> = vec![vec![]; rows.len()];
+        let mut source_clashed = vec![false; rows.len()];
+        for u in &source.unique {
+            total_checks += 1;
+            let mut groups: std::collections::HashMap<String, Vec<usize>> =
+                std::collections::HashMap::new();
+            for (i, row) in rows.iter().enumerate() {
+                if i % 1024 == 0 {
+                    check(cancel)?;
+                }
+                if let Some(k) = key(row, &u.keys) {
+                    groups.entry(k).or_default().push(i);
+                }
+            }
+            let mut affected_flags = vec![false; rows.len()];
+            for indices in groups.into_values() {
+                if indices.len() <= 1 {
+                    continue;
+                }
+                let group = Arc::new(indices);
+                for &idx in group.iter() {
+                    affected_flags[idx] = true;
+                    source_clashed[idx] = true;
+                    per_row[idx].push(DuplicateClash {
+                        check_id: u.id.clone(),
+                        keys: u.keys.clone(),
+                        group: group.clone(),
+                    });
+                }
+            }
+            let affected: Vec<usize> = affected_flags
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &hit)| hit.then_some(i))
+                .collect();
+            if !affected.is_empty() {
+                let sample_values: Vec<serde_json::Value> = affected
+                    .iter()
+                    .take(Error::SAMPLE_CAP)
+                    .map(|&i| key_values(&rows[i], &u.keys))
+                    .collect();
+                diagnostics.push(
+                    Error::new(
+                        "DUPLICATE_BUSINESS_KEY",
+                        "source",
+                        format!(
+                            "{} {} records share duplicate values for declared unique key {} ({}); each affected anchor line is marked duplicate",
+                            affected.len(),
+                            source.id,
+                            u.id,
+                            u.keys.join(", ")
+                        ),
+                    )
+                    .warning()
+                    .with_subject(format!("source:{}/unique:{}", source.id, u.id))
+                    .with_check("source.uniqueness")
+                    .with_affected(affected.len(), affected.iter().map(|&i| &rows[i].reference))
+                    .with_values(policy.diagnostic_values, sample_values),
+                );
+            }
+        }
+        clashing_records += source_clashed.into_iter().filter(|&b| b).count();
+        uniqueness.insert(source.id.clone(), per_row);
+    }
+    if total_checks > 0 {
+        progress.pass(
+            "source.uniqueness",
+            format!(
+                "full: {total_checks} declared uniqueness checks across {checked_rows} source records; {clashing_records} records in clashing groups"
+            ),
+        );
+    }
+    Ok(uniqueness)
 }
 
 fn execute(
@@ -929,6 +1599,15 @@ fn execute(
         "data.identity",
         format!("full: declared identity of every record; {rows_read} source records"),
     );
+    let mut diagnostics = vec![];
+    let uniqueness = check_uniqueness(
+        declared,
+        &sources,
+        policy,
+        cancel,
+        progress,
+        &mut diagnostics,
+    )?;
     progress.time("data_validation", validating);
     progress.timings.insert("read", phase.elapsed().as_millis());
     // Source bytes retained so far; allocation entries count on top. Members
@@ -938,14 +1617,26 @@ fn execute(
     let phase = Instant::now();
     let validating = Instant::now();
     let mut validated = 0;
-    for rel in recipe.relationships.iter().filter(|r| r.validity.is_some()) {
+    let has_range_keys = recipe
+        .relationships
+        .iter()
+        .any(|r| !r.range_keys.is_empty());
+    for rel in recipe
+        .relationships
+        .iter()
+        .filter(|r| r.validity.is_some() || !r.range_keys.is_empty())
+    {
         let targets = populations.every(&sources, &rel.to);
         check_intervals(rel, &targets, policy)?;
         validated += targets.len();
     }
     progress.pass(
         "data.rate_validity",
-        format!("full: every validity interval of every date-qualified lookup target; {validated} interval records"),
+        if has_range_keys {
+            format!("full: every validity and range interval of every qualified lookup target; {validated} interval records")
+        } else {
+            format!("full: every validity interval of every date-qualified lookup target; {validated} interval records")
+        },
     );
     progress.time("data_validation", validating);
     let planning = Instant::now();
@@ -972,10 +1663,12 @@ fn execute(
         .map_err(engine_error)?;
     let mut matches = Matches::default();
     let mut outcomes = Outcomes::new();
-    let mut diagnostics = vec![];
     let mut total = 0;
     let mut quarantined = 0;
+    let mut agreed_duplicate_anchors = 0;
     let mut unmatched_anchors = 0;
+    let read_fields_map = read_fields_by_relationship(recipe);
+    let empty_fields = std::collections::BTreeSet::new();
     let mut ordered = vec![];
     let mut pending: Vec<_> = recipe.relationships.iter().collect();
     pending.sort_by_key(|r| &r.id);
@@ -985,6 +1678,7 @@ fn execute(
             let ready = rel
                 .from_keys
                 .iter()
+                .chain(rel.range_keys.iter().map(|rk| &rk.value))
                 .flat_map(|k| crate::validation::key_path(recipe, &rel.from, k).0)
                 .all(|id| ordered.iter().any(|r: &&Relationship| r.id == id));
             if ready {
@@ -1028,7 +1722,15 @@ fn execute(
         };
         let mut effective_left = populations.every(&sources, &rel.from);
         let mut blocked: Vec<Option<Outcome>> = vec![None; effective_left.len()];
-        for key_name in &rel.from_keys {
+        let mut resolved_bridge_keys = std::collections::BTreeSet::new();
+        for key_name in rel
+            .from_keys
+            .iter()
+            .chain(rel.range_keys.iter().map(|rk| &rk.value))
+        {
+            if !resolved_bridge_keys.insert(key_name.as_str()) {
+                continue;
+            }
             let (path, field) = crate::validation::key_path(recipe, &rel.from, key_name);
             if !path.is_empty() {
                 let hops: Vec<_> = path
@@ -1059,6 +1761,7 @@ fn execute(
                                     outcome.reason.as_deref().unwrap_or(outcome.status)
                                 )),
                                 inherited: true,
+                                agreed_duplicates: false,
                             });
                             break;
                         }
@@ -1101,13 +1804,27 @@ fn execute(
                 }
             }
         }
-        // Candidate pairs come from an engine equi-join; ISO dates compare correctly as text.
+        // Candidate pairs come from an engine equi-join; ISO dates compare correctly as text,
+        // and numeric range keys compare as Arrow Int64 or rescaled Decimal128.
+        let range_specs = range_arrow_specs(recipe, rel, left, right)?;
+        let range_cols: Vec<(usize, &RangeKey, RangeArrowSpec)> = rel
+            .range_keys
+            .iter()
+            .zip(range_specs.iter().copied())
+            .enumerate()
+            .map(|(i, (rk, spec))| (i, rk, spec))
+            .collect();
+        let needs_bigint_fallback = range_specs
+            .iter()
+            .any(|s| *s == RangeArrowSpec::ExactBigInt);
         let left_frame = ctx
             .read_batch(batch(
                 "l_",
                 left,
                 &rel.from_keys,
                 [rel.validity.as_ref().map(|v| v.date.as_str()), None, None],
+                &range_cols,
+                true,
             )?)
             .map_err(engine_error)?;
         let right_frame = ctx
@@ -1120,19 +1837,49 @@ fn execute(
                     rel.validity.as_ref().map(|v| v.valid_from.as_str()),
                     rel.validity.as_ref().map(|v| v.valid_to.as_str()),
                 ],
+                &range_cols,
+                false,
             )?)
             .map_err(engine_error)?;
-        let temporal = rel.validity.as_ref().map(|_| {
+        let mut join_filter = rel.validity.as_ref().map(|_| {
             col("l_date")
                 .gt_eq(col("r_start"))
                 .and(col("r_end").is_null().or(col("l_date").lt(col("r_end"))))
         });
+        for &(i, rk, spec) in &range_cols {
+            if spec == RangeArrowSpec::ExactBigInt {
+                continue;
+            }
+            let l_col = format!("l_rk_{i}");
+            let lo_col = format!("r_rk_{i}_lo");
+            let hi_col = format!("r_rk_{i}_hi");
+            let lo_cmp = match rk.bounds {
+                RangeBounds::HalfOpen | RangeBounds::Inclusive => col(&l_col).gt_eq(col(&lo_col)),
+                RangeBounds::UpperInclusive | RangeBounds::Exclusive => {
+                    col(&l_col).gt(col(&lo_col))
+                }
+            };
+            let hi_cmp = match rk.bounds {
+                RangeBounds::Inclusive | RangeBounds::UpperInclusive => {
+                    col(&l_col).lt_eq(col(&hi_col))
+                }
+                RangeBounds::HalfOpen | RangeBounds::Exclusive => col(&l_col).lt(col(&hi_col)),
+            };
+            let pred = col(&l_col)
+                .is_not_null()
+                .and(col(&lo_col).is_null().or(lo_cmp))
+                .and(col(&hi_col).is_null().or(hi_cmp));
+            join_filter = Some(match join_filter {
+                Some(prev) => prev.and(pred),
+                None => pred,
+            });
+        }
         cancel.entered(RunPhase::Join);
         let mut found = vec![vec![]; left.len()];
         rt.block_on(async {
             let work = async {
                 let frame = left_frame.join(right_frame, JoinType::Inner,
-                    &["l_key"], &["r_key"], temporal)?.select_columns(&["l_idx", "r_idx"])?;
+                    &["l_key"], &["r_key"], join_filter)?.select_columns(&["l_idx", "r_idx"])?;
                 let mut stream = frame.execute_stream().await?;
                 while let Some(batch) = stream.next().await {
                     let batch = batch?;
@@ -1142,10 +1889,24 @@ fn execute(
                     let li = batch.column(0).as_any().downcast_ref::<UInt64Array>().unwrap();
                     let ri = batch.column(1).as_any().downcast_ref::<UInt64Array>().unwrap();
                     for n in 0..batch.num_rows() {
-                        found[li.value(n) as usize].push(ri.value(n) as usize);
+                        let l_idx = li.value(n) as usize;
+                        let r_idx = ri.value(n) as usize;
+                        if needs_bigint_fallback {
+                            match qualified(rel, &left[l_idx], &right[r_idx]) {
+                                Ok(true) => found[l_idx].push(r_idx),
+                                Ok(false) => {}
+                                Err(e) => {
+                                    return Err(datafusion::error::DataFusionError::Execution(
+                                        e.message,
+                                    ));
+                                }
+                            }
+                        } else {
+                            found[l_idx].push(r_idx);
+                        }
                     }
                     // Drop this batch before pulling the next. The engine
-                    // join already applies key and temporal qualification.
+                    // join already applies key, temporal and range qualification.
                 }
                 Ok::<_, datafusion::error::DataFusionError>(())
             };
@@ -1180,9 +1941,11 @@ fn execute(
             .filter(|&l| shared[l] || (to_one && found[l].len() > 1))
             .collect();
         let sample_values = |rows: &[usize]| -> Vec<serde_json::Value> {
+            let mut keys = rel.from_keys.clone();
+            keys.extend(rel.range_keys.iter().map(|rk| rk.value.clone()));
             rows.iter()
                 .take(Error::SAMPLE_CAP)
-                .map(|&l| key_values(&left[l], &rel.from_keys))
+                .map(|&l| key_values(&left[l], &keys))
                 .collect()
         };
         if rel.strict && !violating.is_empty() {
@@ -1205,6 +1968,18 @@ fn execute(
             )
             .with_values(policy.diagnostic_values, sample_values(&violating)));
         }
+        let agreed = candidates_agree_for_rel(
+            rel,
+            &found,
+            &shared,
+            read_fields_map.get(&rel.id).unwrap_or(&empty_fields),
+            &sources,
+            right,
+            &streams,
+            &populations,
+            policy,
+            cancel,
+        )?;
         let mut results = Vec::with_capacity(left.len());
         for l in 0..left.len() {
             let n = found[l].len();
@@ -1218,6 +1993,13 @@ fn execute(
                 )
             } else if n == 1 {
                 Outcome::new(rel, "matched", None)
+            } else if n > 1 && agreed[l] {
+                Outcome {
+                    status: "matched",
+                    reason: Some(format!("{} matched: {n} agreeing candidates", rel.id)),
+                    inherited: false,
+                    agreed_duplicates: true,
+                }
             } else if n > 1 {
                 Outcome::new(rel, "ambiguous", Some(format!("{n} qualified candidates")))
             } else if let Some(inherited) = blocked[l].take() {
@@ -1228,14 +2010,61 @@ fn execute(
                 .find(|k| matches!(left[l].fields.get(*k), None | Some(Value::Null)))
             {
                 Outcome::new(rel, "unmatched", Some(format!("null key component {k}")))
-            } else if let (Some(v), true) = (&rel.validity, key_candidates[l] > 0) {
+            } else if let Some(rk) = rel
+                .range_keys
+                .iter()
+                .find(|rk| matches!(left[l].fields.get(&rk.value), None | Some(Value::Null)))
+            {
                 Outcome::new(
                     rel,
                     "unmatched",
-                    Some(format!(
+                    Some(format!("null range key {}", rk.value)),
+                )
+            } else if key_candidates[l] > 0
+                && (rel.validity.is_some() || !rel.range_keys.is_empty())
+            {
+                let range_names = rel
+                    .range_keys
+                    .iter()
+                    .map(|rk| rk.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let detail = match (
+                    &rel.validity,
+                    rel.range_keys.is_empty(),
+                    rel.from_keys.is_empty(),
+                ) {
+                    (Some(v), true, _) => format!(
                         "{} key candidates, none valid on {}",
                         key_candidates[l], v.date
-                    )),
+                    ),
+                    (None, false, true) => format!("no candidate matched range {range_names}"),
+                    (None, false, false) => format!(
+                        "{} key candidates, none matched range {range_names}",
+                        key_candidates[l]
+                    ),
+                    (Some(v), false, true) => format!(
+                        "no candidate matched range {range_names} and valid on {}",
+                        v.date
+                    ),
+                    (Some(v), false, false) => format!(
+                        "{} key candidates, none matched range {range_names} and valid on {}",
+                        key_candidates[l], v.date
+                    ),
+                    (None, true, _) => "no candidate with an equal key".into(),
+                };
+                Outcome::new(rel, "unmatched", Some(detail))
+            } else if rel.from_keys.is_empty() && !rel.range_keys.is_empty() {
+                let range_names = rel
+                    .range_keys
+                    .iter()
+                    .map(|rk| rk.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Outcome::new(
+                    rel,
+                    "unmatched",
+                    Some(format!("no candidate matched range {range_names}")),
                 )
             } else {
                 Outcome::new(
@@ -1290,6 +2119,32 @@ fn execute(
                     .with_values(policy.diagnostic_values, sample_values(&affected)),
                 );
             }
+            let duplicate_matched: Vec<usize> = (0..left.len())
+                .filter(|&l| !results[l].inherited && results[l].agreed_duplicates)
+                .collect();
+            if !duplicate_matched.is_empty() {
+                agreed_duplicate_anchors += duplicate_matched.len();
+                diagnostics.push(
+                    Error::new(
+                        "LOOKUP_DUPLICATE_CANDIDATES",
+                        "lookup",
+                        format!(
+                            "{} {} records have multiple qualified candidates in {} that agree on all read fields; each resolved with status matched",
+                            duplicate_matched.len(),
+                            rel.from,
+                            rel.id
+                        ),
+                    )
+                    .warning()
+                    .with_subject(subject.clone())
+                    .with_check("lookup.cardinality")
+                    .with_affected(
+                        duplicate_matched.len(),
+                        duplicate_matched.iter().map(|&l| &left[l].reference),
+                    )
+                    .with_values(policy.diagnostic_values, sample_values(&duplicate_matched)),
+                );
+            }
         } else if !violating.is_empty() {
             diagnostics.push(
                 Error::new(
@@ -1328,7 +2183,11 @@ fn execute(
     );
     progress.pass(
         "lookup.cardinality",
-        format!("full: qualified candidates counted before selection for every anchor record; {quarantined} anchor records quarantined as ambiguous"),
+        if agreed_duplicate_anchors == 0 {
+            format!("full: qualified candidates counted before selection for every anchor record; {quarantined} anchor records quarantined as ambiguous")
+        } else {
+            format!("full: qualified candidates counted before selection for every anchor record; {quarantined} anchor records quarantined as ambiguous; {agreed_duplicate_anchors} resolved through agreeing duplicate candidates")
+        },
     );
     progress.pass(
         "lookup.coverage",
@@ -1362,6 +2221,7 @@ fn execute(
     let mut lines: BTreeMap<(&str, usize), bool> = BTreeMap::new();
     let mut evidence_time = std::time::Duration::ZERO;
     let mut asserted_lines = 0usize;
+    let mut agreed_duplicate_recorded = 0usize;
     let full_evidence = policy.evidence == crate::model::Evidence::Full;
     for output in &recipe.outputs {
         progress.nodes.push(format!("output:{}", output.id));
@@ -1449,10 +2309,11 @@ fn execute(
             let row = view.row(&output.anchor, row_index);
             check(cancel)?;
             let mut reasons: Vec<Outcome> = vec![];
-            let resolve = |reasons: &mut Vec<Outcome>,
-                           source: &str,
-                           field: &str,
-                           path: &[String]|
+            let mut extra_hops: Vec<(String, usize)> = vec![];
+            let mut resolve = |reasons: &mut Vec<Outcome>,
+                               source: &str,
+                               field: &str,
+                               path: &[String]|
              -> Result<Value> {
                 resolve_path(
                     recipe,
@@ -1461,6 +2322,7 @@ fn execute(
                     &outcomes,
                     (&output.anchor, row_index),
                     reasons,
+                    &mut extra_hops,
                     (source, field, path),
                 )
             };
@@ -1469,9 +2331,19 @@ fn execute(
                 let bound = bind_line(
                     predicate, recipe, &view, &matches, output, row_index, values,
                 )?;
+                let mut ignored_hops = vec![];
                 Ok(matches!(
                     crate::eval::eval(&bound, recipe, &mut |s: &str, f: &str, p: &[String]| {
-                        resolve(&mut vec![], s, f, p)
+                        resolve_path(
+                            recipe,
+                            &view,
+                            &matches,
+                            &outcomes,
+                            (&output.anchor, row_index),
+                            &mut vec![],
+                            &mut ignored_hops,
+                            (s, f, p),
+                        )
                     })?,
                     Value::Boolean { value: true }
                 ))
@@ -1480,6 +2352,13 @@ fn execute(
                 if !matches!(
                     crate::eval::eval(predicate, recipe, &mut |s: &str, f: &str, p: &[String]| {
                         resolve(&mut reasons, s, f, p)
+                    })
+                    .map_err(|e| {
+                        tag_expr(
+                            e,
+                            format!("output:{}/eligibility", output.id),
+                            "eligibility",
+                        )
                     })?,
                     Value::Boolean { value: true }
                 ) {
@@ -1489,34 +2368,35 @@ fn execute(
             eligible += 1;
             let mut values = BTreeMap::new();
             for column in &output.columns {
+                let prepared = prepare(
+                    Cow::Borrowed(&column.expr),
+                    recipe,
+                    &view,
+                    &matches,
+                    &output.anchor,
+                    row_index,
+                    &output.complete,
+                )
+                .map_err(|e| {
+                    tag_expr(
+                        e,
+                        format!("output:{}/column:{}", output.id, column.name),
+                        &column.name,
+                    )
+                })?;
                 values.insert(
                     column.name.clone(),
                     crate::eval::eval(
-                        prepare(
-                            Cow::Borrowed(&column.expr),
-                            recipe,
-                            &view,
-                            &matches,
-                            &output.anchor,
-                            row_index,
-                            &output.complete,
-                        )?
-                        .as_ref(),
+                        prepared.as_ref(),
                         recipe,
                         &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
                     )
                     .map_err(|e| {
-                        if e.code == "MIXED_CURRENCY" {
-                            let mut error = e
-                                .with_subject(format!("expression:{}.{}", output.id, column.name))
-                                .with_affected(1, [&row.reference]);
-                            // Execution stops here; this sample is not a census
-                            // of expressions on records not evaluated yet.
-                            error.count_status = "unknown".into();
-                            error
-                        } else {
-                            e
-                        }
+                        tag_expr(
+                            e,
+                            format!("output:{}/column:{}", output.id, column.name),
+                            &column.name,
+                        )
                     })?,
                 );
             }
@@ -1532,12 +2412,26 @@ fn execute(
                     output,
                     row_index,
                     &values,
-                )?;
-                inputs.push(Some(crate::eval::eval(
-                    &bound,
-                    recipe,
-                    &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
-                )?));
+                )
+                .map_err(|e| {
+                    tag_expr(
+                        e,
+                        format!("output:{}/aggregate:{}", output.id, aggregate.name),
+                        &aggregate.name,
+                    )
+                })?;
+                inputs.push(Some(
+                    crate::eval::eval(&bound, recipe, &mut |s: &str, f: &str, p: &[String]| {
+                        resolve(&mut reasons, s, f, p)
+                    })
+                    .map_err(|e| {
+                        tag_expr(
+                            e,
+                            format!("output:{}/aggregate:{}", output.id, aggregate.name),
+                            &aggregate.name,
+                        )
+                    })?,
+                ));
             }
             let mut parent_reference = None;
             if let Some(parents) = &parents {
@@ -1553,6 +2447,7 @@ fn execute(
                         status,
                         reason: detail.map(|d| format!("parent {status}: {d}")),
                         inherited: false,
+                        agreed_duplicates: false,
                     },
                 );
                 let parent = match found.as_slice() {
@@ -1580,16 +2475,41 @@ fn execute(
                         status: "unmatched",
                         reason: Some(reason.clone()),
                         inherited: false,
+                        agreed_duplicates: false,
                     });
                 }
             }
-            reasons.retain(|o| o.status != "matched");
-            let status = if reasons.iter().any(|o| o.status == "ambiguous") {
+            let (dup_source_id, dup_row_index) = match populations.get(&output.anchor) {
+                Some(m) => (m.recipients.as_str(), m.recipient(row_index)),
+                None => (output.anchor.as_str(), row_index),
+            };
+            let clashes: &[DuplicateClash] = uniqueness
+                .get(dup_source_id)
+                .map(|rows| rows[dup_row_index].as_slice())
+                .unwrap_or(&[]);
+            for clash in clashes {
+                let others = clash.group.len() - 1;
+                let word = if others == 1 { "record" } else { "records" };
+                reasons.push(Outcome {
+                    status: "duplicate",
+                    reason: Some(format!(
+                        "{} duplicate: shares key with {others} other {word}",
+                        clash.check_id
+                    )),
+                    inherited: false,
+                    agreed_duplicates: false,
+                });
+            }
+            reasons.retain(|o| o.status != "matched" || o.agreed_duplicates);
+            let has_agreed_duplicates = reasons.iter().any(|o| o.agreed_duplicates);
+            let status = if reasons.iter().any(|o| o.status == "duplicate") {
+                "duplicate"
+            } else if reasons.iter().any(|o| o.status == "ambiguous") {
                 "ambiguous"
-            } else if reasons.is_empty() {
-                "matched"
-            } else {
+            } else if reasons.iter().any(|o| o.status == "unmatched") {
                 "unmatched"
+            } else {
+                "matched"
             };
             let mut texts: Vec<String> = vec![];
             for text in reasons.iter().filter_map(|o| o.reason.clone()) {
@@ -1635,19 +2555,14 @@ fn execute(
                     .or_insert(true);
                 *resolved &= status == "matched";
             }
-            // A population output keeps its totals by its own currency column.
-            let currency = match if member_identity.is_some() {
-                values.get("currency")
-            } else {
-                row.fields.get("currency")
-            } {
-                Some(Value::String { value }) => value.clone(),
-                _ => "undeclared".into(),
-            };
             let recording = Instant::now();
             // Resolved lines are counted, not recorded, unless the policy asks
-            // for full evidence (docs/spec/slice-6.md).
-            let record_line = full_evidence || status != "matched";
+            // for full evidence (docs/spec/slice-6.md) or the line resolved
+            // through agreeing duplicate lookup candidates.
+            let record_line = full_evidence || status != "matched" || has_agreed_duplicates;
+            if !full_evidence && status == "matched" && has_agreed_duplicates {
+                agreed_duplicate_recorded += 1;
+            }
             let mut lookups = vec![];
             let mut steps: Vec<_> = recipe
                 .relationships
@@ -1655,6 +2570,13 @@ fn execute(
                 .filter(|rel| record_line && rel.from == output.anchor)
                 .map(|rel| (rel, row_index))
                 .collect();
+            if record_line {
+                for (hop_id, hop_pos) in &extra_hops {
+                    if let Some(hop) = recipe.relationships.iter().find(|r| &r.id == hop_id) {
+                        steps.push((hop, *hop_pos));
+                    }
+                }
+            }
             let mut recorded = std::collections::BTreeSet::new();
             let mut step = 0;
             while step < steps.len() {
@@ -1663,7 +2585,11 @@ fn execute(
                 if !recorded.insert((&rel.id, position)) {
                     continue;
                 }
-                for key in &rel.from_keys {
+                for key in rel
+                    .from_keys
+                    .iter()
+                    .chain(rel.range_keys.iter().map(|rk| &rk.value))
+                {
                     let mut source_row = position;
                     for id in crate::validation::key_path(recipe, &rel.from, key).0 {
                         let hop = recipe
@@ -1689,7 +2615,11 @@ fn execute(
                 for &candidate in found {
                     let target = view.row(&rel.to, candidate);
                     if to_one {
-                        results.record(Record::Candidate, serde_json::json!({"output":output.id,"relationship":rel.id,"anchor":row.reference,"status":outcome.status,"candidate_count":found.len(),"selected":outcome.status == "matched","candidate":target.reference,"original":target.raw}))?;
+                        let mut entry = serde_json::json!({"output":output.id,"relationship":rel.id,"anchor":row.reference,"status":outcome.status,"candidate_count":found.len(),"selected":outcome.status == "matched","candidate":target.reference,"original":target.raw});
+                        if outcome.agreed_duplicates {
+                            entry["agreed"] = serde_json::Value::Bool(true);
+                        }
+                        results.record(Record::Candidate, entry)?;
                     } else {
                         results.record(Record::Detail, serde_json::json!({"output":output.id,"relationship":rel.id,"parent":row.reference,"detail":target.reference,"original":target.raw}))?;
                     }
@@ -1701,7 +2631,11 @@ fn execute(
                 } else {
                     vec![]
                 };
-                lookups.push(serde_json::json!({"relationship":rel.id,"cardinality":rel.cardinality,"status":outcome.status,"reason":outcome.reason,"candidate_count":found.len(),"selected":selected,"ambiguous_references":ambiguous,"candidates":found.iter().map(|i|view.row(&rel.to, *i)).collect::<Vec<_>>()}));
+                let mut lookup_entry = serde_json::json!({"relationship":rel.id,"cardinality":rel.cardinality,"status":outcome.status,"reason":outcome.reason,"candidate_count":found.len(),"selected":selected,"ambiguous_references":ambiguous,"candidates":found.iter().map(|i|view.row(&rel.to, *i)).collect::<Vec<_>>()});
+                if to_one && outcome.agreed_duplicates {
+                    lookup_entry["agreed_references"] = serde_json::json!(references(found));
+                }
+                lookups.push(lookup_entry);
             }
             let mut record = if record_line {
                 serde_json::json!({"output":output.id,"source":row.reference,"original":row.raw,"status":status,"reason":values["_reason"],"relationships":lookups})
@@ -1710,6 +2644,38 @@ fn execute(
             };
             if record_line && output.detail {
                 record["parent"] = serde_json::json!(parent_reference);
+            }
+            if record_line && !clashes.is_empty() {
+                let dup_source = declared.sources.iter().find(|s| s.id == dup_source_id);
+                let dup_rows = &sources[dup_source_id];
+                let dup_entries: Vec<serde_json::Value> = clashes
+                    .iter()
+                    .map(|clash| {
+                        let others: Vec<serde_json::Value> = clash
+                            .group
+                            .iter()
+                            .copied()
+                            .filter(|&idx| idx != dup_row_index)
+                            .map(|idx| {
+                                let sibling = &dup_rows[idx];
+                                let identity = dup_source
+                                    .map(|s| key_values(sibling, &s.identity))
+                                    .unwrap_or(serde_json::Value::Null);
+                                serde_json::json!({
+                                    "reference": sibling.reference,
+                                    "identity": identity,
+                                })
+                            })
+                            .collect();
+                        serde_json::json!({
+                            "check": clash.check_id,
+                            "keys": clash.keys,
+                            "group_size": clash.group.len(),
+                            "other_records": others,
+                        })
+                    })
+                    .collect();
+                record["duplicates"] = serde_json::json!(dup_entries);
             }
             if let (true, Some(identity)) = (record_line, &member_identity) {
                 record["member"] = key_values(row, identity);
@@ -1744,8 +2710,7 @@ fn execute(
                         .into();
                 }
                 members.push(Member {
-                    key: serde_json::to_string(&keys.values().collect::<Vec<_>>())
-                        .map_err(engine_error)?,
+                    key: group_key(keys.values())?,
                     keys,
                     matched: status == "matched",
                     inputs,
@@ -1753,7 +2718,7 @@ fn execute(
                 });
             } else {
                 if !output.detail {
-                    totals.add(&output.id, &values, &currency, status == "matched")?;
+                    totals.add(&output.id, &values, status == "matched")?;
                 }
                 results.row(&output.id, values)?;
             }
@@ -1831,7 +2796,12 @@ fn execute(
         asserted_lines += selected;
 
         let tally = |s: &str| statuses.get(s).copied().unwrap_or(0);
-        let count = if grouped {
+        let anchor_dup_source = populations
+            .get(&output.anchor)
+            .map(|m| m.recipients.as_str())
+            .unwrap_or(output.anchor.as_str());
+        let has_unique = uniqueness.contains_key(anchor_dup_source);
+        let mut count = if grouped {
             let grouping = group(recipe, output, &members, policy)?;
             let output_rows = grouping.rows.len();
             for row in grouping.rows {
@@ -1859,6 +2829,9 @@ fn execute(
             }
             count
         };
+        if has_unique {
+            count["duplicate_rows"] = tally("duplicate").into();
+        }
         counts.insert(output.id.clone(), count);
         if let Some(p) = crate::validation::population(recipe, &output.anchor) {
             let mut report = population_info[&p.id].clone();
@@ -1898,9 +2871,14 @@ fn execute(
             "{}: {} primary, {} candidate and {} detail evidence records within the declared bounds",
             if full_evidence {
                 "complete".to_string()
-            } else {
+            } else if agreed_duplicate_recorded == 0 {
                 format!(
                     "problems only: {} of {asserted_lines} selected lines did not resolve and are recorded; resolved lines are counted, not recorded (policy evidence: problems)",
+                    results.count(Record::Primary)
+                )
+            } else {
+                format!(
+                    "problems only: {} of {asserted_lines} selected lines did not resolve or resolved through agreeing duplicate candidates and are recorded; clean resolved lines are counted, not recorded (policy evidence: problems)",
                     results.count(Record::Primary)
                 )
             },
@@ -1927,15 +2905,16 @@ fn execute(
 
 /// Exact sum of one numeric column over a subset of lines. A subset containing a
 /// null has no total: the total is reported as null with the null count beside it.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 struct Sum {
-    value: i128,
+    value: num_bigint::BigInt,
+    scale: u8,
     nulls: usize,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Numeric {
     Int,
-    Decimal(u8),
+    Decimal,
 }
 #[derive(Default, Clone)]
 struct ColumnTotals {
@@ -1944,56 +2923,77 @@ struct ColumnTotals {
     unresolved: Sum,
 }
 #[derive(Default, Clone)]
-struct CurrencyTotals {
+struct ScopeTotals {
     rows: [usize; 3],
     columns: BTreeMap<String, ColumnTotals>,
 }
-fn add(sum: &mut Sum, value: Option<i128>) -> Result<()> {
+fn add_int(sum: &mut Sum, value: Option<i128>) {
     match value {
         None => sum.nulls += 1,
-        Some(v) => {
-            sum.value = sum.value.checked_add(v).ok_or_else(|| {
-                Error::new("ARITHMETIC_OVERFLOW", "report", "review total overflows")
-            })?
+        Some(v) => sum.value += v,
+    }
+}
+fn add_decimal(sum: &mut Sum, value: Option<(i128, u8)>) {
+    match value {
+        None => sum.nulls += 1,
+        Some((coeff, scale)) => {
+            if scale > sum.scale {
+                let factor = num_bigint::BigInt::from(10).pow(u32::from(scale - sum.scale));
+                sum.value *= factor;
+                sum.scale = scale;
+                sum.value += coeff;
+            } else {
+                let factor = num_bigint::BigInt::from(10).pow(u32::from(sum.scale - scale));
+                sum.value += num_bigint::BigInt::from(coeff) * factor;
+            }
         }
     }
-    Ok(())
 }
-fn render(sum: Sum, kind: Numeric) -> Result<serde_json::Value> {
+fn render(
+    sum: &Sum,
+    kind: Numeric,
+    subject: Option<String>,
+    label: &str,
+) -> Result<serde_json::Value> {
     if sum.nulls > 0 {
         return Ok(serde_json::Value::Null);
     }
     Ok(match kind {
         Numeric::Int => serde_json::json!(sum.value.to_string()),
-        Numeric::Decimal(scale) => {
-            if sum.value.unsigned_abs() >= 10u128.pow(38) {
-                return Err(Error::new(
-                    "ARITHMETIC_OVERFLOW",
-                    "report",
-                    "review total exceeds decimal precision 38",
-                ));
-            }
-            serde_json::json!(
-                crate::scalar::Decimal {
-                    coefficient: sum.value,
-                    precision: 38,
-                    scale,
-                }
-                .to_string()
-            )
+        Numeric::Decimal => {
+            let d =
+                crate::scalar::Decimal::from_big(sum.value.clone(), sum.scale).map_err(|_| {
+                    let mut err = Error::new(
+                        "ARITHMETIC_OVERFLOW",
+                        "report",
+                        format!("review total for {label} exceeds decimal precision 38"),
+                    );
+                    if let Some(s) = subject {
+                        err = err.with_subject(s);
+                    }
+                    err
+                })?;
+            serde_json::json!(d.to_string())
         }
     })
 }
-fn currency_json(
-    totals: &CurrencyTotals,
+fn scope_totals_json(
+    scope: Option<&str>,
+    totals: &ScopeTotals,
     kinds: &BTreeMap<String, Numeric>,
 ) -> Result<serde_json::Value> {
     let mut columns = serde_json::Map::new();
     for (name, t) in &totals.columns {
         let kind = kinds[name];
+        let subject = scope.map(|o| format!("output:{o}/column:{name}"));
         columns.insert(
             name.clone(),
-            serde_json::json!({"population":render(t.population, kind)?,"comparable":render(t.comparable, kind)?,"unresolved":render(t.unresolved, kind)?,"null_rows":t.population.nulls}),
+            serde_json::json!({
+                "population": render(&t.population, kind, subject.clone(), name)?,
+                "comparable": render(&t.comparable, kind, subject.clone(), name)?,
+                "unresolved": render(&t.unresolved, kind, subject, name)?,
+                "null_rows": t.population.nulls,
+            }),
         );
     }
     Ok(
@@ -2006,16 +3006,15 @@ struct OutputTotals {
     members: bool,
     kinds: BTreeMap<String, Numeric>,
     excluded: serde_json::Map<String, serde_json::Value>,
-    per_currency: BTreeMap<String, CurrencyTotals>,
+    totals: ScopeTotals,
 }
 
-/// Full-population, comparable (resolved) and unresolved totals of every numeric
-/// column, by currency, per output and combined across the primary outputs. Rows
-/// are added as they are produced, so no output table is needed to total it.
+/// Full-population, comparable (resolved) and unresolved totals of numeric
+/// columns. Rows are added as they are produced, so no output table is needed.
 struct ReviewTotals {
     disjoint_anchors: bool,
     outputs: BTreeMap<String, OutputTotals>,
-    combined: BTreeMap<String, CurrencyTotals>,
+    combined: ScopeTotals,
     combined_kinds: BTreeMap<String, Option<Numeric>>,
 }
 impl ReviewTotals {
@@ -2042,36 +3041,34 @@ impl ReviewTotals {
             for column in &output.columns {
                 let kind = match crate::validation::expression_type(&column.expr, recipe) {
                     Ok(Some(Type::Int64)) => Numeric::Int,
-                    Ok(Some(Type::Decimal { scale, .. })) => Numeric::Decimal(scale),
+                    Ok(Some(Type::Decimal)) => Numeric::Decimal,
                     _ => continue,
                 };
-                if members {
-                    if crate::validation::additive(recipe, output, column) {
-                        kinds.insert(column.name.clone(), kind);
-                    } else {
-                        let broadcast =
-                            matches!(&column.expr, Expr::Field { path, .. } if !path.is_empty());
-                        excluded.insert(
-                            column.name.clone(),
-                            serde_json::json!({
-                                "transition": if broadcast { "broadcast" } else { "not_owned" },
-                                "reason": "context repeated on each member; summing it would count one coarse value once per member",
-                            }),
-                        );
-                    }
+                if members && !crate::validation::additive(recipe, output, column) {
+                    let broadcast =
+                        matches!(&column.expr, Expr::Field { path, .. } if !path.is_empty());
+                    excluded.insert(
+                        column.name.clone(),
+                        serde_json::json!({
+                            "transition": if broadcast { "broadcast" } else { "not_owned" },
+                            "reason": "context repeated on each member; summing it would count one coarse value once per member",
+                        }),
+                    );
                     continue;
                 }
                 kinds.insert(column.name.clone(), kind);
-                let entry = combined_kinds
-                    .entry(column.name.clone())
-                    .or_insert(Some(kind));
-                if *entry != Some(kind) {
-                    *entry = None;
+                if !members {
+                    let entry = combined_kinds
+                        .entry(column.name.clone())
+                        .or_insert(Some(kind));
+                    if *entry != Some(kind) {
+                        *entry = None;
+                    }
                 }
             }
             if members {
                 for a in &output.allocations {
-                    kinds.insert(a.name.clone(), Numeric::Decimal(a.scale));
+                    kinds.insert(a.name.clone(), Numeric::Decimal);
                 }
             }
             outputs.insert(
@@ -2080,61 +3077,84 @@ impl ReviewTotals {
                     members,
                     kinds,
                     excluded,
-                    per_currency: BTreeMap::new(),
+                    totals: ScopeTotals::default(),
                 },
             );
         }
         Self {
             outputs,
             disjoint_anchors,
-            combined: BTreeMap::new(),
+            combined: ScopeTotals::default(),
             combined_kinds,
         }
     }
-    /// Add one output row in `currency`; `matched` rows are comparable.
-    fn add(
-        &mut self,
-        output: &str,
-        row: &BTreeMap<String, Value>,
-        currency: &str,
-        matched: bool,
-    ) -> Result<()> {
+    /// Add one output row; `matched` rows are comparable.
+    fn add(&mut self, output: &str, row: &BTreeMap<String, Value>, matched: bool) -> Result<()> {
         let Some(totals) = self.outputs.get_mut(output) else {
             return Ok(());
         };
-        let mut targets = vec![totals.per_currency.entry(currency.to_owned()).or_default()];
+        let add_columns =
+            |target: &mut ScopeTotals, names: &BTreeMap<String, Numeric>| -> Result<()> {
+                target.rows[0] += 1;
+                target.rows[if matched { 1 } else { 2 }] += 1;
+                for (name, &kind) in names {
+                    let column = target.columns.entry(name.clone()).or_default();
+                    match (&row[name], kind) {
+                        (Value::Null, Numeric::Int) => {
+                            add_int(&mut column.population, None);
+                            add_int(
+                                if matched {
+                                    &mut column.comparable
+                                } else {
+                                    &mut column.unresolved
+                                },
+                                None,
+                            );
+                        }
+                        (Value::Null, Numeric::Decimal) => {
+                            add_decimal(&mut column.population, None);
+                            add_decimal(
+                                if matched {
+                                    &mut column.comparable
+                                } else {
+                                    &mut column.unresolved
+                                },
+                                None,
+                            );
+                        }
+                        (Value::Int64 { value }, Numeric::Int) => {
+                            let v = value.parse::<i128>().map_err(engine_error)?;
+                            add_int(&mut column.population, Some(v));
+                            add_int(
+                                if matched {
+                                    &mut column.comparable
+                                } else {
+                                    &mut column.unresolved
+                                },
+                                Some(v),
+                            );
+                        }
+                        (Value::Decimal { value }, Numeric::Decimal) => {
+                            let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
+                            let v = (d.coefficient, d.scale);
+                            add_decimal(&mut column.population, Some(v));
+                            add_decimal(
+                                if matched {
+                                    &mut column.comparable
+                                } else {
+                                    &mut column.unresolved
+                                },
+                                Some(v),
+                            );
+                        }
+                        _ => return Err(engine_error("numeric column holds a non-numeric value")),
+                    }
+                }
+                Ok(())
+            };
+        add_columns(&mut totals.totals, &totals.kinds)?;
         if self.disjoint_anchors && !totals.members {
-            targets.push(self.combined.entry(currency.to_owned()).or_default());
-        }
-        for target in targets {
-            target.rows[0] += 1;
-            target.rows[if matched { 1 } else { 2 }] += 1;
-            for name in totals.kinds.keys() {
-                let value = match &row[name] {
-                    Value::Null => None,
-                    Value::Int64 { value } => Some(value.parse::<i128>().map_err(engine_error)?),
-                    Value::Decimal {
-                        value,
-                        precision,
-                        scale,
-                    } => Some(
-                        crate::scalar::Decimal::parse(value, *precision, *scale)
-                            .map_err(engine_error)?
-                            .coefficient,
-                    ),
-                    _ => return Err(engine_error("numeric column holds a non-numeric value")),
-                };
-                let column = target.columns.entry(name.clone()).or_default();
-                add(&mut column.population, value)?;
-                add(
-                    if matched {
-                        &mut column.comparable
-                    } else {
-                        &mut column.unresolved
-                    },
-                    value,
-                )?;
-            }
+            add_columns(&mut self.combined, &totals.kinds)?;
         }
         Ok(())
     }
@@ -2143,6 +3163,17 @@ impl ReviewTotals {
         recipe: &Recipe,
         allocations: &BTreeMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        let allocation_summary = |output: &Output, a: &Allocation| {
+            let summary = &allocations[&output.id][a.name.as_str()];
+            serde_json::json!({
+                "source": summary["quantity"],
+                "source_total": summary["source_total"],
+                "assigned_total": summary["assigned_total"],
+                "residual_total": summary["residual_total"],
+                "conserved": summary["conserved"],
+                "scope": "every partition of the quantity source, including members the output filter removed",
+            })
+        };
         let mut by_output = serde_json::Map::new();
         for (id, totals) in &self.outputs {
             let output = recipe
@@ -2150,47 +3181,37 @@ impl ReviewTotals {
                 .iter()
                 .find(|o| &o.id == id)
                 .expect("totalled output is declared");
-            let mut currencies = serde_json::Map::new();
-            for (currency, per_currency) in &totals.per_currency {
-                let mut json = currency_json(per_currency, &totals.kinds)?;
-                if totals.members {
+            let entry = if totals.totals.rows[0] == 0 {
+                serde_json::json!({})
+            } else {
+                let mut json = scope_totals_json(Some(id), &totals.totals, &totals.kinds)?;
+                if totals.members || !totals.excluded.is_empty() {
                     json["excluded"] = totals.excluded.clone().into();
+                }
+                if totals.members {
                     for a in &output.allocations {
-                        let summary = &allocations[&output.id][a.name.as_str()];
-                        // A quantity that carries a currency is totalled per currency.
-                        let figures = if crate::validation::currency_amount(
-                            recipe,
-                            &a.quantity.source,
-                            &a.quantity.field,
-                        ) {
-                            &summary["by_currency"][currency.as_str()]
-                        } else {
-                            summary
-                        };
-                        json["columns"][a.name.as_str()]["allocation"] = serde_json::json!({
-                            "source": summary["quantity"],
-                            "source_total": figures["source_total"],
-                            "assigned_total": figures["assigned_total"],
-                            "residual_total": figures["residual_total"],
-                            "conserved": figures["conserved"],
-                            "scope": "every partition of the quantity source, including members the output filter removed",
-                        });
+                        if totals.kinds.contains_key(&a.name) {
+                            json["columns"][a.name.as_str()]["allocation"] =
+                                allocation_summary(output, a);
+                        }
                     }
                 }
-                currencies.insert(currency.clone(), json);
-            }
-            by_output.insert(id.clone(), currencies.into());
+                json
+            };
+            by_output.insert(id.clone(), entry);
         }
         let kinds: BTreeMap<String, Numeric> = self
             .combined_kinds
             .into_iter()
             .filter_map(|(name, kind)| kind.map(|k| (name, k)))
             .collect();
-        let mut all = serde_json::Map::new();
-        for (currency, mut totals) in self.combined {
-            totals.columns.retain(|name, _| kinds.contains_key(name));
-            all.insert(currency, currency_json(&totals, &kinds)?);
-        }
+        let all = if self.disjoint_anchors && self.combined.rows[0] > 0 {
+            let mut combined = self.combined;
+            combined.columns.retain(|name, _| kinds.contains_key(name));
+            scope_totals_json(None, &combined, &kinds)?
+        } else {
+            serde_json::json!({})
+        };
         let mut totals = serde_json::json!({"by_output":by_output,"combined":all});
         if !self.disjoint_anchors {
             totals["combined_withheld_reason"] = "shared_output_anchor".into();
@@ -2228,7 +3249,9 @@ fn finalize(diagnostics: Vec<Error>, recipe: &Recipe) -> Vec<Error> {
         .map(|mut d| {
             if d.affected_outputs.is_empty() {
                 d.affected_outputs = match d.subject.as_deref().and_then(|s| s.split_once(':')) {
-                    Some(("source", id)) => outputs_reading(recipe, id),
+                    Some(("source", id)) => {
+                        outputs_reading(recipe, id.split('/').next().unwrap_or(id))
+                    }
                     Some(("relationship", id)) => recipe
                         .relationships
                         .iter()
@@ -2591,7 +3614,13 @@ fn group(
             }
             result.insert(
                 aggregate.name.clone(),
-                reduce(&values, &aggregate.function)?,
+                reduce(&values, &aggregate.function).map_err(|e| {
+                    tag_expr(
+                        e,
+                        format!("output:{}/aggregate:{}", output.id, aggregate.name),
+                        &aggregate.name,
+                    )
+                })?,
             );
         }
         // A measure that skipped null inputs is never labelled complete.
@@ -2697,14 +3726,14 @@ fn bind_line(
     values: &BTreeMap<String, Value>,
 ) -> Result<Expr> {
     let bound = crate::validation::rewrite_output_refs(expr, &output.id, &mut |name| {
-        Ok(output
-            .columns
-            .iter()
-            .find(|column| column.name == name)
-            .map(|column| column.expr.clone())
-            .unwrap_or_else(|| Expr::Literal {
-                value: values.get(name).cloned().unwrap_or(Value::Null),
-            }))
+        if let Some(column) = output.columns.iter().find(|column| column.name == name) {
+            return Ok(column.expr.clone());
+        }
+        let value = values.get(name).cloned().unwrap_or(Value::Null);
+        if value == Value::Null && output.allocations.iter().any(|a| a.name == name) {
+            return Ok(crate::validation::typed_null(Some(Type::Decimal)));
+        }
+        Ok(Expr::Literal { value })
     })?;
     prepare(
         Cow::Owned(bound),
@@ -2763,50 +3792,27 @@ fn reduce(values: &[Value], function: &str) -> Result<Value> {
                     value: sum.to_string(),
                 })
             }
-            Value::Decimal { scale, .. } => {
-                let scale = *scale;
-                let mut sum = num_bigint::BigInt::from(0);
+            Value::Decimal { .. } => {
+                let mut parsed = Vec::with_capacity(values.len());
+                let mut max_scale = 0u8;
                 for value in values {
-                    if let Value::Decimal {
-                        value,
-                        precision,
-                        scale: s,
-                    } = value
-                    {
-                        if *s != scale {
-                            return Err(Error::new(
-                                "TYPE_MISMATCH",
-                                "aggregate",
-                                "mixed sum scales",
-                            ));
-                        }
-                        let d = crate::scalar::Decimal::parse(value, *precision, *s)
-                            .map_err(engine_error)?;
-                        sum += d.coefficient;
+                    if let Value::Decimal { value } = value {
+                        let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
+                        max_scale = max_scale.max(d.scale);
+                        parsed.push(d);
                     } else {
                         return Err(Error::new("TYPE_MISMATCH", "aggregate", "mixed sum types"));
                     }
                 }
-                use num_traits::ToPrimitive;
-                let coefficient = sum
-                    .to_i128()
-                    .ok_or_else(|| Error::new("ARITHMETIC_OVERFLOW", "aggregate", "decimal sum"))?;
-                if coefficient.unsigned_abs() >= 10u128.pow(38) {
-                    return Err(Error::new(
-                        "ARITHMETIC_OVERFLOW",
-                        "aggregate",
-                        "decimal sum precision",
-                    ));
+                let mut sum = num_bigint::BigInt::from(0);
+                for d in parsed {
+                    let factor = num_bigint::BigInt::from(10).pow(u32::from(max_scale - d.scale));
+                    sum += num_bigint::BigInt::from(d.coefficient) * factor;
                 }
-                let d = crate::scalar::Decimal {
-                    coefficient,
-                    precision: 38,
-                    scale,
-                };
+                let d = crate::scalar::Decimal::from_big(sum, max_scale)
+                    .map_err(|e| Error::new("ARITHMETIC_OVERFLOW", "aggregate", e.to_string()))?;
                 Ok(Value::Decimal {
                     value: d.to_string(),
-                    precision: 38,
-                    scale,
                 })
             }
             _ => Err(Error::new(
@@ -2851,12 +3857,12 @@ fn prepare<'a>(
                 function,
                 field,
                 filter,
-            } = expr
+            } = &expr
             {
                 let rel = recipe
                     .relationships
                     .iter()
-                    .find(|r| r.id == relationship)
+                    .find(|r| r.id == *relationship)
                     .unwrap();
                 if rel.from != anchor {
                     return Err(Error::new(
@@ -2866,34 +3872,9 @@ fn prepare<'a>(
                     ));
                 }
                 let mut values = vec![];
-                // Observations that contribute an amount, by currency where the
-                // detail declares one; the anchor's own currency joins the set.
-                let monetary = ["sum", "min", "max"].contains(&function.as_str())
-                    && recipe
-                        .sources
-                        .iter()
-                        .find(|s| s.id == rel.to)
-                        .is_some_and(|s| s.projection.fields.contains_key("currency"));
-                let mut currencies: Vec<Value> = vec![];
-                if monetary
-                    && recipe
-                        .sources
-                        .iter()
-                        .find(|s| s.id == anchor)
-                        .is_some_and(|s| s.projection.fields.contains_key("currency"))
-                {
-                    currencies.push(
-                        sources
-                            .row(anchor, row_index)
-                            .fields
-                            .get("currency")
-                            .cloned()
-                            .unwrap_or(Value::Null),
-                    );
-                }
-                for candidate in &matches.candidates[&relationship][row_index] {
+                for candidate in &matches.candidates[relationship][row_index] {
                     let row = sources.row(&rel.to, *candidate);
-                    if let Some(p) = &filter {
+                    if let Some(p) = filter {
                         let v = crate::eval::eval(p, recipe, &mut |source, f, path| {
                             if source != rel.to || !path.is_empty() {
                                 return Err(Error::new(
@@ -2910,7 +3891,7 @@ fn prepare<'a>(
                     }
                     if matches
                         .shared_detail
-                        .get(&relationship)
+                        .get(relationship)
                         .is_some_and(|children| children.contains(candidate))
                     {
                         let mut error = Error::new(
@@ -2928,37 +3909,24 @@ fn prepare<'a>(
                         .and_then(|f| row.fields.get(f))
                         .cloned()
                         .unwrap_or(Value::Null);
-                    if monetary && value != Value::Null {
-                        let currency = row.fields.get("currency").cloned().unwrap_or(Value::Null);
-                        if !currencies.contains(&currency) {
-                            currencies.push(currency);
-                        }
-                    }
                     values.push(value);
-                }
-                if currencies.len() > 1 {
-                    return Err(Error::new(
-                        "MIXED_CURRENCY",
-                        "aggregate",
-                        format!(
-                            "{function} over {relationship} would combine amounts in {} currencies for one {anchor} record; amounts in different currencies are never summed or compared",
-                            currencies.len()
-                        ),
-                    )
-                    .with_subject(format!("relationship:{relationship}"))
-                    .with_check("aggregate.currency")
-                    .with_affected(1, [&sources.row(anchor, row_index).reference]));
                 }
                 // Declared-complete activity: a member with no records has
                 // observed nothing, so its sum is zero rather than unknown.
                 let reduced =
-                    if values.is_empty() && function == "sum" && complete.contains(&relationship) {
+                    if values.is_empty() && function == "sum" && complete.contains(relationship) {
                         zero_sum(recipe, rel, field.as_deref())
                     } else {
-                        reduce(&values, &function)?
+                        reduce(&values, function)?
                     };
-                *value =
-                    serde_json::to_value(Expr::Literal { value: reduced }).map_err(engine_error)?;
+                let replacement = if reduced == Value::Null {
+                    crate::validation::typed_null(crate::validation::expression_type(
+                        &expr, recipe,
+                    )?)
+                } else {
+                    Expr::Literal { value: reduced }
+                };
+                *value = serde_json::to_value(replacement).map_err(engine_error)?;
                 return Ok(());
             }
         }
@@ -3216,8 +4184,43 @@ fn materialize_populations(
     Ok((info, retained, populations))
 }
 
+/// Collect any agreeing-duplicate outcomes on upstream dotted-key hops of `rel`
+/// starting from `position`, so duplication on bridge keys stays visible on the
+/// output line even when the line reads only the downstream relationship.
+fn collect_upstream_agreed(
+    recipe: &Recipe,
+    matches: &Matches,
+    outcomes: &Outcomes,
+    rel: &Relationship,
+    position: usize,
+    reasons: &mut Vec<Outcome>,
+) {
+    for key in rel
+        .from_keys
+        .iter()
+        .chain(rel.range_keys.iter().map(|rk| &rk.value))
+    {
+        let (path, _) = crate::validation::key_path(recipe, &rel.from, key);
+        let mut source_row = position;
+        for id in path {
+            let outcome = &outcomes[id][source_row];
+            if outcome.agreed_duplicates {
+                reasons.push(outcome.clone());
+            }
+            if outcome.status != "matched" || matches.candidates[id][source_row].is_empty() {
+                break;
+            }
+            if let Some(hop) = recipe.relationships.iter().find(|r| r.id == id) {
+                collect_upstream_agreed(recipe, matches, outcomes, hop, source_row, reasons);
+            }
+            source_row = matches.candidates[id][source_row][0];
+        }
+    }
+}
+
 /// Value of `source.field` reached from anchor record `row` along the named
 /// to-one `path`. An unresolved lookup yields null and records its outcome.
+#[allow(clippy::too_many_arguments)]
 fn resolve_path(
     recipe: &Recipe,
     sources: &View<'_>,
@@ -3225,6 +4228,7 @@ fn resolve_path(
     outcomes: &Outcomes,
     (anchor, row): (&str, usize),
     reasons: &mut Vec<Outcome>,
+    extra_hops: &mut Vec<(String, usize)>,
     (source, field, path): (&str, &str, &[String]),
 ) -> Result<Value> {
     let mut current = anchor;
@@ -3238,11 +4242,18 @@ fn resolve_path(
         if rel.from != current {
             return Err(Error::new("INVALID_PATH", "execution", rel.id.clone()));
         }
+        if current != anchor {
+            extra_hops.push((rel.id.clone(), position));
+        }
         let outcome = &outcomes[&rel.id][position];
-        if outcome.status != "matched" || matches.candidates[&rel.id][position].len() != 1 {
+        if outcome.status != "matched" || matches.candidates[&rel.id][position].is_empty() {
             reasons.push(outcome.clone());
             return Ok(Value::Null);
         }
+        if outcome.agreed_duplicates {
+            reasons.push(outcome.clone());
+        }
+        collect_upstream_agreed(recipe, matches, outcomes, rel, position, reasons);
         position = matches.candidates[&rel.id][position][0];
         current = &rel.to;
     }
@@ -3258,7 +4269,7 @@ fn resolve_path(
 }
 
 /// Every member of `output`'s population as allocation `a` sees it: recipient
-/// filter result, weight, partition and currency. Also returns, per member, the
+/// filter result, weight and partition. Also returns, per member, the
 /// lookups its weight read that did not resolve; they become part of a
 /// recipient's row status. Members are read in batches of `limits.batch_rows`,
 /// each first reading the spilled records it reaches (docs/spec/slice-7.md,
@@ -3285,11 +4296,6 @@ fn allocation_members(
         .find(|s| s.id == output.anchor)
         .map(|s| s.identity.clone())
         .unwrap_or_default();
-    let currency = recipe
-        .sources
-        .iter()
-        .find(|s| s.id == output.anchor)
-        .is_some_and(|s| s.projection.fields.contains_key("currency"));
     let mut members = Vec::with_capacity(count);
     let mut weight_reasons = Vec::with_capacity(count);
     let mut entry_bytes = 0usize;
@@ -3324,7 +4330,7 @@ fn allocation_members(
                 outcomes,
                 (output, a),
                 (index, row),
-                (identity.as_slice(), currency),
+                identity.as_slice(),
             )?;
             let bytes = entry_size(&member, &reasons)?;
             entry_bytes = entry_bytes.saturating_add(bytes);
@@ -3363,7 +4369,6 @@ fn entry_size(member: &crate::allocation::Member, reasons: &[Outcome]) -> Result
         &member.weight,
         member.partition,
         &member.via,
-        &member.currency,
         reasons,
     ))
     .map_err(engine_error)
@@ -3378,7 +4383,7 @@ fn allocation_member(
     outcomes: &Outcomes,
     (output, a): (&Output, &Allocation),
     (index, row): (usize, &Row),
-    (identity, currency): (&[String], bool),
+    identity: &[String],
 ) -> Result<(crate::allocation::Member, Vec<Outcome>)> {
     let evaluate = |expr: &Expr, reasons: &mut Vec<Outcome>| -> Result<Value> {
         let prepared = prepare(
@@ -3390,6 +4395,7 @@ fn allocation_member(
             index,
             &output.complete,
         )?;
+        let mut ignored_hops = vec![];
         crate::eval::eval(&prepared, recipe, &mut |s: &str, f: &str, p: &[String]| {
             resolve_path(
                 recipe,
@@ -3398,6 +4404,7 @@ fn allocation_member(
                 outcomes,
                 (&output.anchor, index),
                 reasons,
+                &mut ignored_hops,
                 (s, f, p),
             )
         })
@@ -3413,7 +4420,7 @@ fn allocation_member(
     } else {
         Value::Null
     };
-    reasons.retain(|o| o.status != "matched");
+    reasons.retain(|o| o.status != "matched" || o.agreed_duplicates);
     let outcome = &outcomes[&a.via][index];
     let partition = (outcome.status == "matched" && matches.candidates[&a.via][index].len() == 1)
         .then(|| matches.candidates[&a.via][index][0]);
@@ -3432,7 +4439,6 @@ fn allocation_member(
                 .clone()
                 .unwrap_or_else(|| format!("{} {}", a.via, outcome.status))
         }),
-        currency: currency.then(|| row.fields.get("currency").cloned().unwrap_or(Value::Null)),
     };
     Ok((member, if recipient { reasons } else { vec![] }))
 }
@@ -3495,16 +4501,7 @@ fn zero_sum(recipe: &Recipe, rel: &Relationship, field: Option<&str>) -> Value {
         .and_then(|s| field.and_then(|f| s.projection.fields.get(f)))
         .map(|f| f.data_type.clone());
     match data_type {
-        Some(Type::Decimal { scale, .. }) => Value::Decimal {
-            value: crate::scalar::Decimal {
-                coefficient: 0,
-                precision: 38,
-                scale,
-            }
-            .to_string(),
-            precision: 38,
-            scale,
-        },
+        Some(Type::Decimal) => Value::Decimal { value: "0".into() },
         _ => Value::Int64 { value: "0".into() },
     }
 }

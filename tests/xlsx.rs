@@ -54,7 +54,7 @@ impl Case {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("input.xlsx");
         std::fs::write(&path, package(parts)).unwrap();
-        let recipe: Recipe = serde_json::from_value(json!({"format_version":"0.1","name":"xlsx","sources":[{"id":"lines","projection":{"fields":{"id":{"path":"id","data_type":{"kind":"string"}},"amount":{"path":"amount","data_type":{"kind":"decimal","precision":20,"scale":2}},"supplier":{"path":"supplier","data_type":{"kind":"string"}}}},"identity":["id"],"grain":["id"]}],"outputs":[]})).unwrap();
+        let recipe: Recipe = serde_json::from_value(json!({"format_version":"0.1","name":"xlsx","sources":[{"id":"lines","projection":{"fields":{"id":{"path":"id","data_type":{"kind":"string"}},"amount":{"path":"amount","data_type":{"kind":"decimal"}},"supplier":{"path":"supplier","data_type":{"kind":"string"}}}},"identity":["id"],"grain":["id"]}],"outputs":[]})).unwrap();
         let bindings = BTreeMap::from([(
             "lines".into(),
             Binding {
@@ -106,7 +106,10 @@ impl Case {
         self
     }
     fn half_even(self) -> Self {
-        self.setting("decimal_quantization", json!({"amount":"half_even"}))
+        self.setting(
+            "decimal_quantization",
+            json!({"amount":{"scale":2,"rounding":"half_even"}}),
+        )
     }
     fn excel_dates(self) -> Self {
         self.amount_type(Type::Date)
@@ -135,8 +138,6 @@ impl Case {
 fn decimal(value: &str) -> Value {
     Value::Decimal {
         value: value.into(),
-        precision: 20,
-        scale: 2,
     }
 }
 fn date(value: &str) -> Value {
@@ -163,7 +164,7 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
     let field = |source: &str, name: &str, path: &[&str]| json!({"op":"field","source":source,"field":name,"path":path});
     let recipe = Recipe::from_json(&json!({"format_version":"0.1","name":"xlsx enrichment","sources":[
         {"id":"invoice","identity":["supplier","id"],"grain":["supplier","id"],"projection":{"array":"/lines","fields":{"supplier":{"path":"/supplier","header":true,"data_type":{"kind":"string"}},"id":{"path":"/id","data_type":{"kind":"string"}}}}},
-        {"id":"enrichment","identity":["supplier","id"],"grain":["supplier","id"],"projection":{"fields":{"id":{"path":"id","data_type":{"kind":"string"}},"supplier":{"path":"supplier","data_type":{"kind":"string"}},"amount":{"path":"amount","data_type":{"kind":"decimal","precision":18,"scale":2}}}}}],
+        {"id":"enrichment","identity":["supplier","id"],"grain":["supplier","id"],"projection":{"fields":{"id":{"path":"id","data_type":{"kind":"string"}},"supplier":{"path":"supplier","data_type":{"kind":"string"}},"amount":{"path":"amount","data_type":{"kind":"decimal"}}}}}],
         "relationships":[{"id":"enrich","from":"invoice","to":"enrichment","from_keys":["supplier","id"],"to_keys":["supplier","id"],"cardinality":"many_to_one"}],
         "outputs":[{"id":"review","anchor":"invoice","columns":[{"name":"id","expr":field("invoice","id",&[])},{"name":"enriched","expr":field("enrichment","amount",&["enrich"])}]}]}).to_string()).unwrap();
     let bindings = BTreeMap::from([
@@ -212,16 +213,12 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
         enriched[&serde_json::to_string(&Value::String { value: "1".into() }).unwrap()],
         Value::Decimal {
             value: "7.00".into(),
-            precision: 18,
-            scale: 2
         }
     );
     assert_eq!(
         enriched[&serde_json::to_string(&Value::String { value: "2".into() }).unwrap()],
         Value::Decimal {
             value: "9.00".into(),
-            precision: 18,
-            scale: 2
         }
     );
     let line_one = report
@@ -408,9 +405,13 @@ fn integer_cells_must_identify_exactly_one_int64() {
 fn text_decimals_stay_exact_and_are_never_rounded() {
     let case = Case::new(&standard(&inline("B2", "9007199254740993.01")));
     assert_eq!(case.amount(), decimal("9007199254740993.01"));
-    // Excess text scale is malformed for the declared type, even with a numeric policy.
+    // Text cells keep their own fractional digits and are never rounded by the numeric policy.
     let case = Case::new(&standard(&inline("B2", "1.005"))).half_even();
-    assert_eq!(case.code(), "INVALID_DECIMAL");
+    assert_eq!(case.amount(), decimal("1.005"));
+    // Values exceeding Decimal128's 38-digit ceiling fail with PRECISION_OVERFLOW.
+    let overflow = "9".repeat(39);
+    let case = Case::new(&standard(&inline("B2", &overflow)));
+    assert_eq!(case.code(), "PRECISION_OVERFLOW");
 }
 
 #[test]
@@ -428,44 +429,47 @@ fn numeric_cells_use_shortest_roundtrip_decimal_then_declared_rounding() {
         ("2.675", "half_even", "2.68"),
         ("2.665", "half_even", "2.66"),
         ("2.675", "toward_zero", "2.67"),
+        ("2.671", "ceiling", "2.68"),
+        ("2.671", "away_from_zero", "2.68"),
+        ("2.67", "ceiling", "2.67"),
+        ("2.67", "away_from_zero", "2.67"),
+        ("0.0001", "ceiling", "0.01"),
+        ("0.0001", "away_from_zero", "0.01"),
         ("0.30000000000000004", "half_even", "0.30"),
+        ("0.30000000000000004", "ceiling", "0.31"),
+        ("0.30000000000000004", "away_from_zero", "0.31"),
         ("-2.675", "half_even", "-2.68"),
         ("-2.675", "toward_zero", "-2.67"),
+        ("-2.671", "ceiling", "-2.67"),
+        ("-2.671", "away_from_zero", "-2.68"),
+        ("-0.0001", "ceiling", "0.00"),
+        ("-0.0001", "away_from_zero", "-0.01"),
+        ("-2.67", "ceiling", "-2.67"),
+        ("-2.67", "away_from_zero", "-2.67"),
+        ("0", "ceiling", "0.00"),
+        ("-0.0", "away_from_zero", "0.00"),
         ("1E+21", "half_even", "1000000000000000000000.00"),
     ] {
-        let mut case = Case::new(&standard(&number(stored)))
-            .setting("decimal_quantization", json!({ "amount": rounding }));
-        if expected.len() > 20 {
-            case.field("amount").data_type = Type::Decimal {
-                precision: 38,
-                scale: 2,
-            };
-            let rows = case.read().unwrap();
-            assert_eq!(
-                rows[0].fields["amount"],
-                Value::Decimal {
-                    value: expected.into(),
-                    precision: 38,
-                    scale: 2
-                }
-            );
-            continue;
-        }
+        let case = Case::new(&standard(&number(stored))).setting(
+            "decimal_quantization",
+            json!({ "amount": { "scale": 2, "rounding": rounding } }),
+        );
         assert_eq!(case.amount(), decimal(expected), "{stored} {rounding}");
     }
 }
 
 #[test]
-fn numeric_quantization_is_checked_against_declared_precision() {
-    let case = Case::new(&standard(&number("1E+30"))).half_even();
-    assert_eq!(case.code(), "INVALID_DECIMAL");
-    // Rounding up across a precision boundary also overflows rather than saturating.
-    let mut case = Case::new(&standard(&number("9.995"))).half_even();
-    case.field("amount").data_type = Type::Decimal {
-        precision: 3,
-        scale: 2,
-    };
-    assert_eq!(case.code(), "INVALID_DECIMAL");
+fn numeric_quantization_is_checked_against_38_digit_ceiling() {
+    let case = Case::new(&standard(&number("1E+36"))).half_even();
+    assert_eq!(case.code(), "PRECISION_OVERFLOW");
+    let case = Case::new(&standard(&number("1E+35"))).half_even();
+    assert_eq!(case.amount(), decimal(&format!("1{}.00", "0".repeat(35))));
+    // Rounding up across the 38-digit ceiling also overflows rather than saturating.
+    let case = Case::new(&standard(&number("1E+38"))).setting(
+        "decimal_quantization",
+        json!({"amount": {"scale": 0, "rounding": "half_even"}}),
+    );
+    assert_eq!(case.code(), "PRECISION_OVERFLOW");
 }
 
 #[test]
@@ -476,20 +480,54 @@ fn numeric_evidence_records_observed_representation_policy_and_cell() {
     assert_eq!(raw["cell"], "Review!B2");
     assert_eq!(raw["cell_type"], "number");
     assert_eq!(raw["observed"], "2.675");
-    assert_eq!(raw["quantization"], "half_even");
+    assert_eq!(
+        raw["quantization"],
+        json!({"scale": 2, "rounding": "half_even"})
+    );
     assert_eq!(raw["conversion"], "shortest_roundtrip_decimal");
     assert_eq!(rows[0].reference.location, "Review!2");
     assert_eq!(rows[0].reference.fingerprint.len(), 64);
+    for mode in ["ceiling", "away_from_zero"] {
+        let case = Case::new(&standard(&number("2.671"))).setting(
+            "decimal_quantization",
+            json!({"amount": {"scale": 2, "rounding": mode}}),
+        );
+        let rows = case.read().unwrap();
+        assert_eq!(
+            rows[0].raw["amount"]["quantization"],
+            json!({"scale": 2, "rounding": mode})
+        );
+    }
 }
 
 #[test]
 fn quantization_policy_is_validated_even_without_numeric_cells() {
     let text = standard(&inline("B2", "1.00"));
-    let case = Case::new(&text).setting("decimal_quantization", json!({"amount":"half_up"}));
+    for invalid in ["half_up", "up", "floor"] {
+        let case = Case::new(&text).setting(
+            "decimal_quantization",
+            json!({"amount": {"scale": 2, "rounding": invalid}}),
+        );
+        assert_eq!(case.code(), "INVALID_BINDING", "{invalid}");
+    }
+    // Legacy bare-string rounding without scale is rejected.
+    let case = Case::new(&text).setting("decimal_quantization", json!({"amount": "half_even"}));
     assert_eq!(case.code(), "INVALID_BINDING");
-    let case = Case::new(&text).setting("decimal_quantization", json!({"undeclared":"half_even"}));
+    // Out-of-range scale is rejected.
+    let case = Case::new(&text).setting(
+        "decimal_quantization",
+        json!({"amount": {"scale": 39, "rounding": "half_even"}}),
+    );
     assert_eq!(case.code(), "INVALID_BINDING");
-    let case = Case::new(&text).setting("decimal_quantization", json!({"supplier":"half_even"}));
+    let case = Case::new(&text).setting(
+        "decimal_quantization",
+        json!({"undeclared": {"scale": 2, "rounding": "half_even"}}),
+    );
+    assert_eq!(case.code(), "INVALID_BINDING");
+    let case = Case::new(&text).setting(
+        "decimal_quantization",
+        json!({"supplier": {"scale": 2, "rounding": "half_even"}}),
+    );
     assert_eq!(case.code(), "INVALID_BINDING");
     let case = Case::new(&text).setting("decimal_quantization", json!("half_even"));
     assert_eq!(case.code(), "INVALID_BINDING");

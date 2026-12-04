@@ -6,8 +6,8 @@ use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 fn string(path: &str) -> Json {
     json!({"path":path,"data_type":{"kind":"string"}})
 }
-fn dec(path: &str, p: u8, s: u8) -> Json {
-    json!({"path":path,"data_type":{"kind":"decimal","precision":p,"scale":s}})
+fn dec(path: &str) -> Json {
+    json!({"path":path,"data_type":{"kind":"decimal"}})
 }
 fn field(source: &str, name: &str, path: &[&str]) -> Json {
     json!({"op":"field","source":source,"field":name,"path":path})
@@ -57,7 +57,7 @@ fn fixture(root: &std::path::Path) -> (Recipe, Bindings, Policy) {
             "/charge",
         ),
     ] {
-        let mut fields = json!({"supplier":string(supplier),"invoice":string(invoice),"date":{"path":date,"data_type":{"kind":"date"}},"currency":string("/currency"),"id":string(line),"raw":string(item),"quantity":dec(quantity,12,4),"billed":dec(billed,18,2)});
+        let mut fields = json!({"supplier":string(supplier),"invoice":string(invoice),"date":{"path":date,"data_type":{"kind":"date"}},"currency":string("/currency"),"id":string(line),"raw":string(item),"quantity":dec(quantity),"billed":dec(billed)});
         for key in ["supplier", "invoice", "date", "currency"] {
             fields[key]["header"] = json!(true);
         }
@@ -75,18 +75,18 @@ fn fixture(root: &std::path::Path) -> (Recipe, Bindings, Policy) {
         relationships.push(json!({"id":mapping,"from":id,"to":"mapping","from_keys":["supplier","raw"],"to_keys":["supplier","raw"],"cardinality":"many_to_one"}));
         relationships.push(json!({"id":rate,"from":id,"to":"rates","from_keys":["supplier",format!("{mapping}.item")],"to_keys":["supplier","item"],"cardinality":"many_to_one","validity":{"date":"date","valid_from":"start","valid_to":"end"}}));
         relationships.push(json!({"id":detail,"from":id,"to":"components","from_keys":["supplier","invoice","id"],"to_keys":["supplier","invoice","line"],"cardinality":"one_to_many"}));
-        let expected = json!({"op":"quantize","expr":{"op":"multiply","left":field(id,"quantity",&[]),"right":field("rates","rate",&[&rate])},"precision":18,"scale":2,"rounding":"half_even"});
+        let expected = json!({"op":"quantize","expr":{"op":"multiply","left":field(id,"quantity",&[]),"right":field("rates","rate",&[&rate])},"scale":2,"rounding":"half_even"});
         outputs.push(json!({"id":format!("{id}_review"),"anchor":id,"columns":[{"name":"enriched","expr":field("enrichment","amount",&[&enrichment])},{"name":"id","expr":field(id,"id",&[])},{"name":"supplier","expr":field(id,"supplier",&[])},{"name":"billed","expr":field(id,"billed",&[])},{"name":"expected","expr":expected},{"name":"variance","expr":{"op":"subtract","left":field(id,"billed",&[]),"right":expected}}]}));
     }
     sources.push(source(
         "enrichment",
         None,
-        json!({"id":string("id"),"supplier":string("supplier"),"amount":dec("amount",18,2)}),
+        json!({"id":string("id"),"supplier":string("supplier"),"amount":dec("amount")}),
         vec!["supplier", "id"],
     ));
     sources.push(source("mapping",None,json!({"id":string("id"),"supplier":string("supplier"),"raw":string("raw"),"item":string("item")}),vec!["id"]));
-    sources.push(source("rates",None,json!({"id":string("id"),"supplier":string("supplier"),"item":string("item"),"rate":dec("rate",14,6),"start":{"path":"start","data_type":{"kind":"date"}},"end":{"path":"end","data_type":{"kind":"date"},"nullable":true}}),vec!["id"]));
-    sources.push(source("components",None,json!({"id":string("id"),"supplier":string("supplier"),"invoice":string("invoice"),"line":string("line"),"amount":dec("amount",18,2)}),vec!["id"]));
+    sources.push(source("rates",None,json!({"id":string("id"),"supplier":string("supplier"),"item":string("item"),"rate":dec("rate"),"start":{"path":"start","data_type":{"kind":"date"}},"end":{"path":"end","data_type":{"kind":"date"},"nullable":true}}),vec!["id"]));
+    sources.push(source("components",None,json!({"id":string("id"),"supplier":string("supplier"),"invoice":string("invoice"),"line":string("line"),"amount":dec("amount")}),vec!["id"]));
     // Reversed declaration order proves that lookup dependencies determine execution order.
     relationships.reverse();
     let recipe=Recipe::from_json(&json!({"format_version":"0.1","name":"two suppliers","sources":sources,"relationships":relationships,"outputs":outputs}).to_string()).unwrap();
@@ -151,7 +151,7 @@ fn two_supplier_review_preserves_unresolved_lines_and_component_fanout() {
         .iter()
         .find(|r| text(&r["supplier"]) == "A" && text(&r["id"]) == "1")
         .unwrap();
-    assert_eq!(text(&a["billed"]), "110.00");
+    assert_eq!(text(&a["billed"]), "110");
     assert_eq!(text(&a["expected"]), "100.00");
     assert_eq!(text(&a["variance"]), "10.00");
     let b = rows.iter().find(|r| text(&r["supplier"]) == "B").unwrap();
@@ -163,23 +163,23 @@ fn two_supplier_review_preserves_unresolved_lines_and_component_fanout() {
         .unwrap();
     assert_eq!(unknown["expected"], Value::Null);
     assert_eq!(unknown["variance"], Value::Null);
-    assert_eq!(text(&unknown["billed"]), "20.00");
+    assert_eq!(text(&unknown["billed"]), "20");
     assert_eq!(report.evidence.len(), 3);
     let full: i64 = rows
         .iter()
-        .map(|r| text(&r["billed"]).replace('.', "").parse::<i64>().unwrap())
+        .map(|r| text(&r["billed"]).parse::<i64>().unwrap())
         .sum();
-    assert_eq!(full, 18000);
+    assert_eq!(full, 180);
     let comparable: Vec<_> = rows
         .iter()
         .filter(|r| r["expected"] != Value::Null)
         .collect();
-    for (column, expected) in [("billed", 16000), ("expected", 14500), ("variance", 1500)] {
-        let cents: i64 = comparable
+    for (column, expected) in [("billed", 160), ("expected", 14500), ("variance", 1500)] {
+        let sum: i64 = comparable
             .iter()
             .map(|r| text(&r[column]).replace('.', "").parse::<i64>().unwrap())
             .sum();
-        assert_eq!(cents, expected);
+        assert_eq!(sum, expected);
     }
 }
 #[test]
@@ -299,8 +299,6 @@ fn currency_safe_grouping_retains_owned_totals_and_filters_after_sum() {
         left: Box::new(Expr::Literal {
             value: Value::Decimal {
                 value: "120.00".into(),
-                precision: 18,
-                scale: 2,
             },
         }),
         right: Box::new(Expr::Field {
@@ -322,10 +320,10 @@ fn currency_safe_grouping_retains_owned_totals_and_filters_after_sum() {
         report.diagnostics
     );
     assert_eq!(report.tables["a_review"].len(), 1);
-    assert_eq!(text(&report.tables["a_review"][0]["total"]), "130.00");
+    assert_eq!(text(&report.tables["a_review"][0]["total"]), "130");
 }
 #[test]
-fn summing_broadcast_rates_or_discarding_currency_is_rejected() {
+fn summing_broadcast_rates_is_rejected_while_grouping_without_currency_is_allowed() {
     let root = tempfile::tempdir().unwrap();
     let (mut recipe, _, _) = fixture(root.path());
     recipe.outputs[0].aggregates = vec![GroupAggregate {
@@ -345,7 +343,7 @@ fn summing_broadcast_rates_or_discarding_currency_is_rejected() {
         field: "billed".into(),
         path: vec![],
     };
-    assert!(!iresiphi::validate(&recipe).valid);
+    assert!(iresiphi::validate(&recipe).valid);
 }
 #[test]
 fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() {
@@ -383,6 +381,7 @@ fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() 
         validity: None,
         strict: false,
         period: None,
+        range_keys: vec![],
     });
     for (name, relationship, function, field) in [
         ("components_sum", "a_components", "sum", Some("amount")),
@@ -414,12 +413,12 @@ fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() 
         report.diagnostics
     );
     let populated = &report.tables["a_review"][0];
-    assert_eq!(text(&populated["components_sum"]), "6.00");
+    assert_eq!(text(&populated["components_sum"]), "6");
     assert_eq!(text(&populated["components_count"]), "3");
     assert_eq!(populated["other_sum"], Value::Null);
     assert_eq!(text(&populated["other_nonnull"]), "0");
     assert_eq!(text(&populated["other_count"]), "2");
-    assert_eq!(text(&populated["billed"]), "110.00");
+    assert_eq!(text(&populated["billed"]), "110");
     let empty = &report.tables["a_review"][1];
     assert_eq!(empty["components_sum"], Value::Null);
     assert_eq!(text(&empty["components_count"]), "0");

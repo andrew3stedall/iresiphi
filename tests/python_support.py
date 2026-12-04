@@ -69,8 +69,8 @@ def two_supplier_declaration():
             "currency": b.field("/currency", b.string_type(), header=True),
             "id": b.field(line, b.string_type()),
             "raw": b.field(item, b.string_type()),
-            "quantity": b.field(quantity, b.decimal_type(12, 4)),
-            "billed": b.field(billed, b.decimal_type(18, 2)),
+            "quantity": b.field(quantity, b.decimal_type()),
+            "billed": b.field(billed, b.decimal_type()),
         }
         sources.append(b.source(id, fields, ["supplier", "invoice", "id"], array=array))
         mapping, rate = f"{id}_mapping", f"{id}_rate"
@@ -83,7 +83,7 @@ def two_supplier_declaration():
             b.relationship(detail, id, "components", ["supplier", "invoice", "id"],
                            ["supplier", "invoice", "line"], "one_to_many"),
         ]
-        expected = b.quantize(b.multiply(b.ref(id, "quantity"), b.ref("rates", "rate", [rate])), 18, 2)
+        expected = b.quantize(b.multiply(b.ref(id, "quantity"), b.ref("rates", "rate", [rate])), 2)
         outputs.append(b.output(f"{id}_review", id, [
             b.column("enriched", b.ref("enrichment", "amount", [enrichment])),
             b.column("id", b.ref(id, "id")),
@@ -94,16 +94,16 @@ def two_supplier_declaration():
         ]))
     s = b.string_type
     sources.append(b.source("enrichment", {"id": b.field("id", s()), "supplier": b.field("supplier", s()),
-                                           "amount": b.field("amount", b.decimal_type(18, 2))},
+                                           "amount": b.field("amount", b.decimal_type())},
                             ["supplier", "id"]))
     sources.append(b.source("mapping", {k: b.field(k, s()) for k in ["id", "supplier", "raw", "item"]}, ["id"]))
     sources.append(b.source("rates", {
         "id": b.field("id", s()), "supplier": b.field("supplier", s()), "item": b.field("item", s()),
-        "rate": b.field("rate", b.decimal_type(14, 6)), "start": b.field("start", b.date_type()),
+        "rate": b.field("rate", b.decimal_type()), "start": b.field("start", b.date_type()),
         "end": b.field("end", b.date_type(), nullable=True)}, ["id"]))
     sources.append(b.source("components", {
         **{k: b.field(k, s()) for k in ["id", "supplier", "invoice", "line"]},
-        "amount": b.field("amount", b.decimal_type(18, 2))}, ["id"]))
+        "amount": b.field("amount", b.decimal_type())}, ["id"]))
     return b.recipe("two suppliers", sources, outputs, relationships=relationships)
 
 
@@ -178,10 +178,10 @@ def customer_month_declaration(recipient_filter=None, output_filter=None, nullab
         b.source("transactions", {"receipt_id": b.field("receipt_id", s()),
                                   "buyer_ref": b.field("buyer_ref", s()),
                                   "booked_at": b.field("booked_at", b.date_type(), nullable=True),
-                                  "gross": b.field("gross", b.decimal_type(18, 2))},
+                                  "gross": b.field("gross", b.decimal_type())},
                  ["receipt_id"]),
         b.source("targets", {"Territory": b.field("Territory", s()), "Period": b.field("Period", s()),
-                             "Goal": b.field("Goal", b.decimal_type(18, 2), nullable=True)},
+                             "Goal": b.field("Goal", b.decimal_type(), nullable=True)},
                  ["Territory", "Period"]),
     ]
     population = b.population("customer_month", "customers",
@@ -195,13 +195,12 @@ def customer_month_declaration(recipient_filter=None, output_filter=None, nullab
     columns = [
         b.column("CustNo", b.ref("customer_month", "CustNo")),
         b.column("month", b.ref("customer_month", "month")),
-        b.column("currency", b.lit("AUD")),
         b.column("sales", b.aggregate("sales", "sum", "gross")),
         b.column("transactions", b.aggregate("sales", "count_records")),
         b.column("target_context", b.ref("targets", "Goal", ["region_target"])),
     ]
     allocated = b.allocation("allocated_target", ("targets", "Goal"), ["Territory", "Period"],
-                             "region_target", b.ref("customer_month", "Share"), 18, 2,
+                             "region_target", b.ref("customer_month", "Share"), 2,
                              "largest_remainder", recipient_filter=recipient_filter)
     output = b.output("customer_targets", "customer_month", columns, filter=output_filter,
                       complete=["sales"], allocations=[allocated])

@@ -76,8 +76,8 @@ def make_recipe():
             "supplier": typed(supplier, header=True), "invoice": typed("/invoice"),
             "date": typed(date, "date", header=True), "currency": typed("/currency", header=True),
             "id": typed(line), "raw": typed(raw),
-            "quantity": typed(quantity, "decimal", precision=12, scale=4),
-            "billed": typed(billed, "decimal", precision=18, scale=2),
+            "quantity": typed(quantity, "decimal"),
+            "billed": typed(billed, "decimal"),
         }, ["supplier", "invoice", "id"], array))
         for name, target, left, right, cardinality in [
             (f"{id}_mapping", "mapping", ["supplier", "raw"], ["supplier", "raw"], "many_to_one"),
@@ -89,7 +89,7 @@ def make_recipe():
             if target == "rates":
                 rel["validity"] = {"date": "date", "valid_from": "start", "valid_to": "end"}
             relationships.append(rel)
-        expected = {"op": "quantize", "expr": {"op": "multiply", "left": field(id, "quantity"), "right": field("rates", "rate", [f"{id}_rate"])}, "precision": 18, "scale": 2, "rounding": "half_even"}
+        expected = {"op": "quantize", "expr": {"op": "multiply", "left": field(id, "quantity"), "right": field("rates", "rate", [f"{id}_rate"])}, "scale": 2, "rounding": "half_even"}
         columns = [{"name": name, "expr": field(id, name)} for name in ["supplier", "invoice", "id", "currency", "billed"]]
         columns += [
             {"name": "enriched", "expr": field("enrichment", "amount", [f"{id}_enrichment"])},
@@ -98,9 +98,9 @@ def make_recipe():
         ]
         outputs.append({"id": f"{id}_review", "anchor": id, "columns": columns})
     sources.append(source("mapping", {key: typed(key) for key in ["id", "supplier", "raw", "item"]}, ["id"]))
-    sources.append(source("rates", {**{key: typed(key) for key in ["id", "supplier", "item"]}, "rate": typed("rate", "decimal", precision=14, scale=6), "start": typed("start", "date"), "end": typed("end", "date", nullable=True)}, ["id"]))
-    sources.append(source("components", {**{key: typed(key) for key in ["id", "supplier", "invoice", "line"]}, "amount": typed("amount", "decimal", precision=18, scale=2)}, ["id"]))
-    sources.append(source("enrichment", {"id": typed("id"), "supplier": typed("supplier"), "amount": typed("amount", "decimal", precision=18, scale=2)}, ["supplier", "id"]))
+    sources.append(source("rates", {**{key: typed(key) for key in ["id", "supplier", "item"]}, "rate": typed("rate", "decimal"), "start": typed("start", "date"), "end": typed("end", "date", nullable=True)}, ["id"]))
+    sources.append(source("components", {**{key: typed(key) for key in ["id", "supplier", "invoice", "line"]}, "amount": typed("amount", "decimal")}, ["id"]))
+    sources.append(source("enrichment", {"id": typed("id"), "supplier": typed("supplier"), "amount": typed("amount", "decimal")}, ["supplier", "id"]))
     return {"format_version": "0.1", "name": "Auditable two-supplier invoice review", "sources": sources, "relationships": list(reversed(relationships)), "features": [], "outputs": outputs, "annotations": {"fixture_seed": SEED}}
 
 def generate(root, count, byte_limit=None, evidence=None):

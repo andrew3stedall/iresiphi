@@ -22,11 +22,8 @@ fn six_members_carry_sales_and_counts_with_declared_complete_activity() {
     assert_eq!(report.status, "succeeded");
     let table = &report.tables["customer_sales"];
     assert_eq!(table.len(), 6, "customer by month");
-    for (customer, january, february) in [
-        ("A", "100.00", "0.00"),
-        ("B", "200.00", "120.00"),
-        ("C", "50.00", "0.00"),
-    ] {
+    for (customer, january, february) in [("A", "100", "0"), ("B", "200", "120"), ("C", "50", "0")]
+    {
         assert_eq!(cell(table, customer, "2026-01", "sales"), Some(january));
         assert_eq!(cell(table, customer, "2026-02", "sales"), Some(february));
     }
@@ -43,8 +40,8 @@ fn six_members_carry_sales_and_counts_with_declared_complete_activity() {
     for row in table {
         assert_eq!(value_text(&row["_status"]), Some("matched"));
     }
-    let totals = &report.manifest["totals"]["by_output"]["customer_sales"]["AUD"];
-    assert_eq!(totals["columns"]["sales"]["population"], "470.00");
+    let totals = &report.manifest["totals"]["by_output"]["customer_sales"];
+    assert_eq!(totals["columns"]["sales"]["population"], "470");
     assert_eq!(totals["columns"]["transactions"]["population"], "5");
     assert_eq!(totals["rows"]["population"], 6);
     assert_eq!(report.evidence.len(), 6, "one evidence record per member");
@@ -75,7 +72,7 @@ fn members_without_activity_are_null_with_zero_count_unless_declared_complete() 
     );
     assert_eq!(cell(table, "A", "2026-02", "transactions"), Some("0"));
     assert_eq!(cell(table, "C", "2026-02", "sales"), None);
-    assert_eq!(cell(table, "B", "2026-02", "sales"), Some("120.00"));
+    assert_eq!(cell(table, "B", "2026-02", "sales"), Some("120"));
     let rule = &report.manifest["populations"]["customer_sales"]["activity"]["sales"];
     assert_eq!(rule["empty_member_rule"], "observed_only");
     assert_eq!(rule["empty_members"], 2);
@@ -84,7 +81,7 @@ fn members_without_activity_are_null_with_zero_count_unless_declared_complete() 
         "{rule}"
     );
     // A total over a column with a null member is not presented as complete.
-    let totals = &report.manifest["totals"]["by_output"]["customer_sales"]["AUD"]["columns"];
+    let totals = &report.manifest["totals"]["by_output"]["customer_sales"]["columns"];
     assert_eq!(totals["sales"]["population"], Json::Null);
     assert_eq!(totals["sales"]["null_rows"], 2);
 }
@@ -154,7 +151,7 @@ fn unmatched_finer_records_are_counted_with_samples_and_never_widen_the_populati
     let report = f.succeeded();
     let table = &report.tables["customer_sales"];
     assert_eq!(table.len(), 6, "no member for D or March");
-    assert_eq!(cell(table, "A", "2026-01", "sales"), Some("100.00"));
+    assert_eq!(cell(table, "A", "2026-01", "sales"), Some("100"));
     let diagnostic = report
         .diagnostics
         .iter()
@@ -183,8 +180,8 @@ fn calendar_month_derivation_uses_business_local_dates_without_conversion() {
         "receipt_id,buyer_ref,booked_at,gross\nt1,A,2026-01-31,7\nt2,A,2026-02-01,11\n",
     );
     let table = &f.succeeded().tables["customer_sales"];
-    assert_eq!(cell(table, "A", "2026-01", "sales"), Some("7.00"));
-    assert_eq!(cell(table, "A", "2026-02", "sales"), Some("11.00"));
+    assert_eq!(cell(table, "A", "2026-01", "sales"), Some("7"));
+    assert_eq!(cell(table, "A", "2026-02", "sales"), Some("11"));
 }
 
 #[test]

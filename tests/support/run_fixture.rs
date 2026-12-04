@@ -55,14 +55,14 @@ pub fn fixture() -> Fixture {
         "sources":[
             {"id":"lines","identity":["id"],"grain":["id"],"projection":{"array":"","fields":{
                 "id":string("/id"),"code":string("/code"),"date":date("/date"),"note":string("/note"),
-                "qty":{"path":"/qty","data_type":{"kind":"decimal","precision":12,"scale":2}}}}},
+                "qty":{"path":"/qty","data_type":{"kind":"decimal"}}}}},
             {"id":"rates","identity":["id"],"grain":["id"],"projection":{"fields":{
                 "id":string("id"),"code":string("code"),"start":date("start"),
                 "end":{"path":"end","data_type":{"kind":"date"},"nullable":true},
-                "rate":{"path":"rate","data_type":{"kind":"decimal","precision":12,"scale":2}}}}},
+                "rate":{"path":"rate","data_type":{"kind":"decimal"}}}}},
             {"id":"components","identity":["id"],"grain":["id"],"projection":{"fields":{
                 "id":string("id"),"line":string("line"),
-                "amount":{"path":"amount","data_type":{"kind":"decimal","precision":12,"scale":2}}}}}
+                "amount":{"path":"amount","data_type":{"kind":"decimal"}}}}}
         ],
         "relationships":[
             {"id":"rate","from":"lines","to":"rates","from_keys":["code"],"to_keys":["code"],
@@ -77,7 +77,7 @@ pub fn fixture() -> Fixture {
             {"name":"rate","expr":field("rates","rate",&["rate"])},
             {"name":"expected","expr":{"op":"quantize","expr":{"op":"multiply",
                 "left":field("lines","qty",&[]),"right":field("rates","rate",&["rate"])},
-                "precision":18,"scale":2,"rounding":"half_even"}},
+                "scale":2,"rounding":"half_even"}},
             {"name":"components","expr":{"op":"aggregate","relationship":"parts","function":"sum","field":"amount"}},
             {"name":"empty","expr":literal(json!({"kind":"string","value":""}))},
             {"name":"slash_n","expr":literal(json!({"kind":"string","value":"\\N"}))},

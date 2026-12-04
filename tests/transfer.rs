@@ -50,7 +50,7 @@ fn recipe_doc() -> Json {
                 "order_no":column("order_no","int64"),
                 "cust":nullable("cust","string"),
                 "booked":nullable("booked","date"),
-                "net":{"path":"net","data_type":{"kind":"decimal","precision":18,"scale":2}},
+                "net":{"path":"net","data_type":{"kind":"decimal"}},
                 "open":column("open","boolean")}}},
             {"id":"customers","identity":["CustNo"],"grain":["CustNo"],"projection":{"fields":{
                 "CustNo":column("CustNo","string"),

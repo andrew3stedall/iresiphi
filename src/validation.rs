@@ -41,17 +41,16 @@ pub fn value_type(v: &Value) -> Result<Option<Type>> {
                 .map_err(|_| error("INVALID_VALUE", "invalid Int64"))?;
             Some(Type::Int64)
         }
-        Value::Decimal {
-            value,
-            precision,
-            scale,
-        } => {
-            crate::scalar::Decimal::parse(value, *precision, *scale)
-                .map_err(|e| error("INVALID_VALUE", e.to_string()))?;
-            Some(Type::Decimal {
-                precision: *precision,
-                scale: *scale,
-            })
+        Value::Decimal { value } => {
+            crate::scalar::Decimal::parse(value).map_err(|e| {
+                let code = if e.is_overflow() {
+                    "PRECISION_OVERFLOW"
+                } else {
+                    "INVALID_VALUE"
+                };
+                error(code, e.to_string())
+            })?;
+            Some(Type::Decimal)
         }
         Value::Date { value } => {
             if !iso_date_shape(value) {
@@ -71,29 +70,21 @@ pub fn canonical_value(v: &Value) -> Result<Value> {
         Value::Int64 { value } => Value::Int64 {
             value: value.parse::<i64>().expect("validated").to_string(),
         },
-        Value::Decimal {
-            value,
-            precision,
-            scale,
-        } => Value::Decimal {
-            value: crate::scalar::Decimal::parse(value, *precision, *scale)
+        Value::Decimal { value } => Value::Decimal {
+            value: crate::scalar::Decimal::parse(value)
                 .expect("validated")
                 .to_string(),
-            precision: *precision,
-            scale: *scale,
         },
         other => other.clone(),
     })
 }
-fn check_type(t: &Type) -> Result<()> {
-    if let Type::Decimal { precision, scale } = t {
-        if *precision == 0 || *precision > 38 || scale > precision {
-            return Err(error(
-                "INVALID_TYPE",
-                "decimal requires 1 <= precision <= 38 and 0 <= scale <= precision",
-            ));
-        }
+fn check_scale(scale: u8) -> Result<()> {
+    if scale > crate::scalar::MAX_PRECISION {
+        return Err(error("INVALID_TYPE", "decimal scale must be at most 38"));
     }
+    Ok(())
+}
+fn check_type(_t: &Type) -> Result<()> {
     Ok(())
 }
 fn source<'a>(r: &'a Recipe, id: &str) -> Result<&'a Source> {
@@ -124,9 +115,14 @@ pub(crate) fn key_path<'a>(r: &Recipe, source: &str, key: &'a str) -> (Vec<&'a s
     let terminal = parts.pop().unwrap_or(key);
     (parts, terminal)
 }
-fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field> {
+fn key_target<'a, 'b>(
+    r: &'a Recipe,
+    source_id: &'b str,
+    key: &'b str,
+) -> Result<(&'a str, &'b str, &'a Field)> {
     let (path, terminal) = key_path(r, source_id, key);
-    let mut current = source_id;
+    let mut current: &str = source_id;
+    let mut resolved_source: Option<&'a str> = None;
     for part in path {
         let rel = relationship(r, part)?;
         if rel.from != current || rel.cardinality == Cardinality::OneToMany {
@@ -136,8 +132,16 @@ fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field>
             ));
         }
         current = &rel.to;
+        resolved_source = Some(&rel.to);
     }
-    field(r, current, terminal)
+    let src = match resolved_source {
+        Some(id) => id,
+        None => source(r, source_id)?.id.as_str(),
+    };
+    Ok((src, terminal, field(r, src, terminal)?))
+}
+pub(crate) fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result<&'a Field> {
+    key_target(r, source_id, key).map(|(_, _, f)| f)
 }
 fn compatible(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
     match (a, b) {
@@ -213,42 +217,11 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             let b = infer(right, r, visiting)?;
             match (a, b) {
                 (None, None) => Ok(None),
-                (None, Some(t)) | (Some(t), None)
-                    if matches!(t, Type::Int64 | Type::Decimal { .. }) =>
-                {
+                (None, Some(t)) | (Some(t), None) if matches!(t, Type::Int64 | Type::Decimal) => {
                     Ok(Some(t))
                 }
                 (Some(Type::Int64), Some(Type::Int64)) => Ok(Some(Type::Int64)),
-                (
-                    Some(Type::Decimal {
-                        precision: p,
-                        scale: s,
-                    }),
-                    Some(Type::Decimal {
-                        precision: q,
-                        scale: t,
-                    }),
-                ) => {
-                    let (precision, scale) = if matches!(e, Multiply { .. }) {
-                        (p + q, s + t)
-                    } else {
-                        (
-                            p.saturating_sub(s).max(q.saturating_sub(t)) + s.max(t) + 1,
-                            s.max(t),
-                        )
-                    };
-                    if precision > 38 {
-                        return Err(error(
-                            "PRECISION_OVERFLOW",
-                            format!(
-                                "inferred decimal({precision},{scale}) exceeds precision 38; quantize or narrow inputs explicitly"
-                            ),
-                        ));
-                    }
-                    let ty = Type::Decimal { precision, scale };
-                    check_type(&ty)?;
-                    Ok(Some(ty))
-                }
+                (Some(Type::Decimal), Some(Type::Decimal)) => Ok(Some(Type::Decimal)),
                 _ => Err(error(
                     "TYPE_MISMATCH",
                     "arithmetic requires same numeric domains",
@@ -258,12 +231,7 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
         Equal { left, right } | Less { left, right } | LessEqual { left, right } => {
             let a = infer(left, r, visiting)?;
             let b = infer(right, r, visiting)?;
-            match (&a, &b) {
-                (Some(Type::Decimal { .. }), Some(Type::Decimal { .. })) => {}
-                _ => {
-                    compatible(a, b)?;
-                }
-            }
+            compatible(a, b)?;
             Ok(Some(Type::Boolean))
         }
         And { left, right } | Or { left, right } => {
@@ -317,9 +285,9 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                 (Some(a), b) if a == b => true,
                 (_, Type::String) => true,
                 (Some(Type::String), _) => true,
-                (Some(Type::Int64), Type::Decimal { .. })
-                | (Some(Type::Decimal { .. }), Type::Decimal { .. })
-                | (Some(Type::Decimal { .. }), Type::Int64) => true,
+                (Some(Type::Int64), Type::Decimal)
+                | (Some(Type::Decimal), Type::Decimal)
+                | (Some(Type::Decimal), Type::Int64) => true,
                 _ => false,
             };
             if !allowed {
@@ -327,21 +295,12 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             }
             Ok(Some(data_type.clone()))
         }
-        Quantize {
-            expr,
-            precision,
-            scale,
-            ..
-        } => {
-            if !matches!(infer(expr, r, visiting)?, None | Some(Type::Decimal { .. })) {
+        Quantize { expr, scale, .. } => {
+            if !matches!(infer(expr, r, visiting)?, None | Some(Type::Decimal)) {
                 return Err(error("TYPE_MISMATCH", "quantize requires decimal"));
             }
-            let t = Type::Decimal {
-                precision: *precision,
-                scale: *scale,
-            };
-            check_type(&t)?;
-            Ok(Some(t))
+            check_scale(*scale)?;
+            Ok(Some(Type::Decimal))
         }
         Aggregate {
             relationship: relationship_id,
@@ -368,10 +327,7 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                     let t = aggregate_field()?.data_type.clone();
                     if function == "sum" {
                         match t {
-                            Type::Decimal { scale, .. } => Ok(Some(Type::Decimal {
-                                precision: 38,
-                                scale,
-                            })),
+                            Type::Decimal => Ok(Some(Type::Decimal)),
                             Type::Int64 => Ok(Some(Type::Int64)),
                             _ => Err(error("TYPE_MISMATCH", "sum requires numeric input")),
                         }
@@ -498,7 +454,7 @@ pub(crate) fn rewrite_output_refs(
     walk(&mut value, output, resolve)?;
     serde_json::from_value(value).map_err(|x| error("INVALID_RECIPE", x.to_string()))
 }
-fn typed_null(t: Option<Type>) -> Expr {
+pub(crate) fn typed_null(t: Option<Type>) -> Expr {
     let null = Expr::Literal { value: Value::Null };
     match t {
         Some(data_type) => Expr::Cast {
@@ -524,14 +480,11 @@ fn line_scope(e: &Expr, out: &Output, lineage: bool) -> Result<Expr> {
             return Ok(c.expr.clone());
         }
         // Allocated values exist after allocation, before the output filter.
-        if let Some(a) = out.allocations.iter().find(|a| a.name == name) {
+        if out.allocations.iter().any(|a| a.name == name) {
             return Ok(if lineage {
                 Expr::Literal { value: Value::Null }
             } else {
-                typed_null(Some(Type::Decimal {
-                    precision: a.precision,
-                    scale: a.scale,
-                }))
+                typed_null(Some(Type::Decimal))
             });
         }
         Err(if out.aggregates.iter().any(|a| a.name == name) {
@@ -620,11 +573,7 @@ pub(crate) fn aggregate_type(a: &GroupAggregate, r: &Recipe, out: &Output) -> Re
     match a.function.as_str() {
         "count_records" | "count_non_null" => Ok(Some(Type::Int64)),
         "sum" => match input {
-            Some(Type::Decimal { scale, .. }) => Ok(Some(Type::Decimal {
-                precision: 38,
-                scale,
-            })),
-            Some(Type::Int64) | None => Ok(input),
+            Some(Type::Decimal | Type::Int64) | None => Ok(input),
             _ => Err(error("TYPE_MISMATCH", "sum requires numeric input")),
         },
         "min" | "max" => Ok(input),
@@ -749,7 +698,7 @@ fn check_output_paths(
     }
     Ok(())
 }
-fn children(e: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
     use Expr::*;
     match e {
         Add { left, right }
@@ -780,58 +729,6 @@ fn children(e: &Expr) -> Vec<&Expr> {
     }
 }
 
-/// True when `source` declares a `currency` field.
-fn has_currency(r: &Recipe, source: &str) -> bool {
-    r.sources
-        .iter()
-        .find(|s| s.id == source)
-        .is_some_and(|s| s.projection.fields.contains_key("currency"))
-}
-/// True when `source.field` is a decimal amount of a source that declares a currency.
-pub(crate) fn currency_amount(r: &Recipe, source: &str, field: &str) -> bool {
-    has_currency(r, source)
-        && r.sources
-            .iter()
-            .find(|s| s.id == source)
-            .and_then(|s| s.projection.fields.get(field))
-            .is_some_and(|f| matches!(f.data_type, Type::Decimal { .. }))
-}
-/// A source declaring a currency whose amounts a grouped measure input reads.
-fn measure_currency_source(e: &Expr, r: &Recipe, seen: &mut BTreeSet<String>) -> Option<String> {
-    match e {
-        Expr::Field { source, field, .. } => {
-            currency_amount(r, source, field).then(|| source.clone())
-        }
-        Expr::Aggregate {
-            relationship,
-            function,
-            field: Some(_),
-            ..
-        } if ["sum", "min", "max"].contains(&function.as_str()) => r
-            .relationships
-            .iter()
-            .find(|rel| rel.id == *relationship)
-            .filter(|rel| has_currency(r, &rel.to))
-            .map(|rel| rel.to.clone()),
-        Expr::Aggregate { .. } => None,
-        Expr::Feature { id } => {
-            if !seen.insert(id.clone()) {
-                return None;
-            }
-            let found = r
-                .features
-                .iter()
-                .find(|f| f.id == *id)
-                .and_then(|f| measure_currency_source(&f.expr, r, seen));
-            seen.remove(id);
-            found
-        }
-        _ => children(e)
-            .into_iter()
-            .find_map(|child| measure_currency_source(child, r, seen)),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Canonical JSON and content identity.
 
@@ -840,11 +737,6 @@ fn measure_currency_source(e: &Expr, r: &Recipe, seen: &mut BTreeSet<String>) ->
 fn normalize_literals(value: &mut Json) {
     match value {
         Json::Object(map) => {
-            let small = |key: &str| {
-                map.get(key)
-                    .and_then(Json::as_u64)
-                    .and_then(|n| u8::try_from(n).ok())
-            };
             let literal = match (
                 map.get("kind").and_then(Json::as_str),
                 map.get("value").and_then(Json::as_str),
@@ -852,15 +744,8 @@ fn normalize_literals(value: &mut Json) {
                 (Some("int64"), Some(text)) if map.len() == 2 => {
                     Some(Value::Int64 { value: text.into() })
                 }
-                (Some("decimal"), Some(text)) if map.len() == 4 => {
-                    match (small("precision"), small("scale")) {
-                        (Some(precision), Some(scale)) => Some(Value::Decimal {
-                            value: text.into(),
-                            precision,
-                            scale,
-                        }),
-                        _ => None,
-                    }
+                (Some("decimal"), Some(text)) if map.len() == 2 => {
+                    Some(Value::Decimal { value: text.into() })
                 }
                 _ => None,
             };
@@ -1104,7 +989,7 @@ const STAGES: [Stage; 8] = [
     ),
     (
         "outputs",
-        "output anchors, named paths, grain and currency rules; no source data read",
+        "output anchors, named paths and grain rules; no source data read",
         check_outputs,
     ),
 ];
@@ -1176,6 +1061,17 @@ fn check_identifiers(r: &Recipe) -> Result<()> {
             return Err(error("DUPLICATE_ID", format!("declaration ID {id:?}")));
         }
     }
+    for s in &r.sources {
+        let mut unique_ids = BTreeSet::new();
+        for u in &s.unique {
+            if u.id.is_empty() || !unique_ids.insert(u.id.as_str()) {
+                return Err(error(
+                    "DUPLICATE_ID",
+                    format!("source {} unique check {:?}", s.id, u.id),
+                ));
+            }
+        }
+    }
     for out in &r.outputs {
         if [
             "_evidence",
@@ -1245,6 +1141,30 @@ fn check_sources(r: &Recipe) -> Result<()> {
                 return Err(error("INVALID_IDENTITY", "identity cannot be nullable"));
             }
         }
+        for u in &s.unique {
+            if u.keys.is_empty() {
+                return Err(error(
+                    "INVALID_UNIQUE_KEY",
+                    format!(
+                        "source {} unique check {} requires at least one key field",
+                        s.id, u.id
+                    ),
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            for key in &u.keys {
+                if !seen.insert(key.as_str()) {
+                    return Err(error(
+                        "INVALID_UNIQUE_KEY",
+                        format!(
+                            "source {} unique check {} repeats key field {key:?}",
+                            s.id, u.id
+                        ),
+                    ));
+                }
+                field(r, &s.id, key)?;
+            }
+        }
     }
     check_populations(r)
 }
@@ -1253,7 +1173,9 @@ fn check_relationships(r: &Recipe) -> Result<()> {
         source(r, &rel.from)?;
         source(r, &rel.to)?;
         check_period_match(r, rel)?;
-        if rel.from_keys.is_empty() || rel.from_keys.len() != rel.to_keys.len() {
+        if (rel.from_keys.is_empty() && rel.range_keys.is_empty())
+            || rel.from_keys.len() != rel.to_keys.len()
+        {
             return Err(error(
                 "INVALID_RELATIONSHIP",
                 "keys must be nonempty and same length",
@@ -1264,6 +1186,26 @@ fn check_relationships(r: &Recipe) -> Result<()> {
                 return Err(error(
                     "TYPE_MISMATCH",
                     "relationship keys require equal types",
+                ));
+            }
+        }
+        for rk in &rel.range_keys {
+            let (_, _, val_field) = key_target(r, &rel.from, &rk.value)?;
+            let lo_field = field(r, &rel.to, &rk.lower)?;
+            let hi_field = field(r, &rel.to, &rk.upper)?;
+            let numeric_compatible = matches!(
+                (
+                    &val_field.data_type,
+                    &lo_field.data_type,
+                    &hi_field.data_type
+                ),
+                (Type::Int64, Type::Int64, Type::Int64)
+                    | (Type::Decimal, Type::Decimal, Type::Decimal)
+            );
+            if !numeric_compatible {
+                return Err(error(
+                    "TYPE_MISMATCH",
+                    "range keys require matching numeric types (Int64 or Decimal)",
                 ));
             }
         }
@@ -1298,7 +1240,11 @@ fn check_relationships(r: &Recipe) -> Result<()> {
         if !active.insert(&rel.id) {
             return Err(error("CYCLIC_DEPENDENCY", &rel.id));
         }
-        for key in &rel.from_keys {
+        for key in rel
+            .from_keys
+            .iter()
+            .chain(rel.range_keys.iter().map(|rk| &rk.value))
+        {
             for id in key_path(r, &rel.from, key).0 {
                 visit_relationship(relationship(r, id)?, r, active, done)?;
             }
@@ -1363,7 +1309,8 @@ fn check_expressions(r: &Recipe) -> Result<()> {
             }
             aggregate_type(aggregate, r, out)?;
             if let Some(p) = &aggregate.filter {
-                boolean(expression_type(&line_scope(p, out, false)?, r)?)?;
+                let scoped = line_scope(p, out, false)?;
+                boolean(expression_type(&scoped, r)?)?;
             }
         }
         // The final predicate runs after grouping on grouped outputs, otherwise on
@@ -1480,48 +1427,6 @@ fn check_outputs(r: &Recipe) -> Result<()> {
                     ));
                 }
                 _ => {}
-            }
-        }
-        let keeps_currency = out.group_by.iter().any(|g| {
-            out.columns.iter().any(|c| {
-                c.name == *g
-                    && matches!(&c.expr, Expr::Field { source, field, path }
-                        if source == &out.anchor && field == "currency" && path.is_empty())
-            })
-        });
-        if !out.aggregates.is_empty()
-            && source(r, &out.anchor)?
-                .projection
-                .fields
-                .contains_key("currency")
-            && !keeps_currency
-        {
-            return Err(error(
-                "GRAIN_VIOLATION",
-                format!(
-                    "grouped output {} must retain currency: group by the anchor's currency column",
-                    out.id
-                ),
-            ));
-        }
-        // Without an anchor currency nothing keeps amounts of different currencies
-        // in separate groups, so measures may not read currency-bearing amounts.
-        if !has_currency(r, &out.anchor) {
-            for aggregate in out
-                .aggregates
-                .iter()
-                .filter(|a| ["sum", "min", "max"].contains(&a.function.as_str()))
-            {
-                let input = line_scope(&aggregate.expr, out, true)?;
-                if let Some(source) = measure_currency_source(&input, r, &mut BTreeSet::new()) {
-                    return Err(error(
-                        "GRAIN_VIOLATION",
-                        format!(
-                            "measure {} of grouped output {} reads amounts of {source}, which declares a currency, but anchor {} declares no currency to group by",
-                            aggregate.name, out.id, out.anchor
-                        ),
-                    ));
-                }
             }
         }
     }
@@ -1878,7 +1783,7 @@ fn output_columns(r: &Recipe, out: &Output) -> Json {
 pub(crate) fn additive(r: &Recipe, out: &Output, c: &Column) -> bool {
     matches!(
         expression_type(&c.expr, r),
-        Ok(Some(Type::Int64 | Type::Decimal { .. }))
+        Ok(Some(Type::Int64 | Type::Decimal))
     ) && ownership(&c.expr, r, &out.anchor, &mut BTreeSet::new()) == Ownership::Owned
 }
 /// Schema of an allocated column: owned by the recipient through allocation,
@@ -1886,7 +1791,7 @@ pub(crate) fn additive(r: &Recipe, out: &Output, c: &Column) -> bool {
 fn allocation_column(r: &Recipe, a: &Allocation, grain: &[String]) -> Json {
     json!({
         "name": a.name,
-        "type": Type::Decimal { precision: a.precision, scale: a.scale },
+        "type": Type::Decimal,
         "role": "allocation",
         "ownership": "allocated",
         "additive": true,
@@ -1920,7 +1825,7 @@ pub fn explain(declared: &Recipe) -> Json {
         if population(r, &s.id).is_some() {
             continue;
         }
-        nodes.push(json!({
+        let mut scan = json!({
             "id": format!("source:{}", s.id),
             "kind": "scan",
             "placement": "local",
@@ -1928,7 +1833,21 @@ pub fn explain(declared: &Recipe) -> Json {
             "identity": s.identity,
             "grain": s.grain,
             "estimates": {"rows":null,"bytes":null,"status":"unknown"},
-        }));
+        });
+        if !s.unique.is_empty() {
+            scan["unique"] = json!(
+                s.unique
+                    .iter()
+                    .map(|u| json!({
+                        "id": format!("source:{}/unique:{}", s.id, u.id),
+                        "name": u.id,
+                        "keys": u.keys,
+                        "null_policy": "nulls_distinct",
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        nodes.push(scan);
     }
     for p in sorted(&r.populations, |p| &p.id) {
         nodes.push(population_node(r, p, &mut unsupported));
@@ -1948,6 +1867,51 @@ pub fn explain(declared: &Recipe) -> Json {
                 json!({"from":from,"to":to,"via":via,"field":terminal})
             })
             .collect();
+        let range_keys: Vec<_> = rel
+            .range_keys
+            .iter()
+            .map(|rk| {
+                let (via, terminal) = key_path(r, &rel.from, &rk.value);
+                for id in &via {
+                    depends_on.insert(format!("relationship:{id}"));
+                }
+                let predicate = match rk.bounds {
+                    RangeBounds::HalfOpen => {
+                        format!(
+                            "{} <= {} < {}; null bounds are open-ended",
+                            rk.lower, rk.value, rk.upper
+                        )
+                    }
+                    RangeBounds::Inclusive => {
+                        format!(
+                            "{} <= {} <= {}; null bounds are open-ended",
+                            rk.lower, rk.value, rk.upper
+                        )
+                    }
+                    RangeBounds::UpperInclusive => {
+                        format!(
+                            "{} < {} <= {}; null bounds are open-ended",
+                            rk.lower, rk.value, rk.upper
+                        )
+                    }
+                    RangeBounds::Exclusive => {
+                        format!(
+                            "{} < {} < {}; null bounds are open-ended",
+                            rk.lower, rk.value, rk.upper
+                        )
+                    }
+                };
+                json!({
+                    "value": rk.value,
+                    "via": via,
+                    "field": terminal,
+                    "lower": rk.lower,
+                    "upper": rk.upper,
+                    "bounds": rk.bounds,
+                    "predicate": predicate,
+                })
+            })
+            .collect();
         nodes.push(json!({
             "id": format!("relationship:{}", rel.id),
             "kind": if rel.cardinality == Cardinality::OneToMany { "detail" } else { "checked_lookup" },
@@ -1959,6 +1923,11 @@ pub fn explain(declared: &Recipe) -> Json {
             "strict": rel.strict,
             "depends_on": depends_on,
         }));
+        if !range_keys.is_empty() {
+            if let Some(node) = nodes.last_mut() {
+                node["range_keys"] = json!(range_keys);
+            }
+        }
         if let (Some(pm), Some(node)) = (&rel.period, nodes.last_mut()) {
             node["period"] = json!({"key": pm.key, "date": pm.date, "derive": "calendar_month",
                 "rule": "the member's period equals the calendar month (YYYY-MM) of the date as recorded; dates are business-local and never converted between time zones"});
@@ -2326,6 +2295,7 @@ const DATA_CHECKS: [(&str, &[&str]); 4] = [
         &[
             "INVALID_VALUE",
             "INVALID_DECIMAL",
+            "PRECISION_OVERFLOW",
             "INVALID_DATE",
             "TYPE_MISMATCH",
             "NULL_REQUIRED",
@@ -2549,6 +2519,7 @@ pub(crate) fn expand(r: &Recipe) -> Recipe {
             },
             identity: extend(recipients.map(|s| &s.identity)),
             grain: extend(recipients.map(|s| &s.grain)),
+            unique: Vec::new(),
         });
     }
     expanded
@@ -2730,7 +2701,7 @@ fn check_period_match(r: &Recipe, rel: &Relationship) -> Result<()> {
 fn check_allocation_types(r: &Recipe, out: &Output) -> Result<()> {
     for a in &out.allocations {
         let quantity = field(r, &a.quantity.source, &a.quantity.field)?;
-        if !matches!(quantity.data_type, Type::Decimal { .. }) {
+        if quantity.data_type != Type::Decimal {
             return Err(error(
                 "TYPE_MISMATCH",
                 format!(
@@ -2739,13 +2710,10 @@ fn check_allocation_types(r: &Recipe, out: &Output) -> Result<()> {
                 ),
             ));
         }
-        check_type(&Type::Decimal {
-            precision: a.precision,
-            scale: a.scale,
-        })?;
+        check_scale(a.scale)?;
         if !matches!(
             expression_type(&a.weight, r)?,
-            Some(Type::Int64 | Type::Decimal { .. })
+            Some(Type::Int64 | Type::Decimal)
         ) {
             return Err(error(
                 "TYPE_MISMATCH",
@@ -2801,7 +2769,6 @@ fn check_population_output(r: &Recipe, out: &Output) -> Result<()> {
             )));
         }
     }
-    let anchor = source(r, &out.anchor)?;
     for a in &out.allocations {
         let via = relationship(r, &a.via)?;
         if via.from != out.anchor
@@ -2809,6 +2776,7 @@ fn check_population_output(r: &Recipe, out: &Output) -> Result<()> {
             || via.cardinality != Cardinality::ManyToOne
             || via.validity.is_some()
             || via.period.is_some()
+            || !via.range_keys.is_empty()
         {
             return Err(invalid_allocation(format!(
                 "allocation {} assigns partitions through {}, which must be a plain many_to_one relationship from population {} to quantity source {}",
@@ -2827,66 +2795,9 @@ fn check_population_output(r: &Recipe, out: &Output) -> Result<()> {
                 a.name, a.partition, coarse.grain, coarse.id, via.id
             )));
         }
-        if let Type::Decimal { scale, .. } =
-            field(r, &a.quantity.source, &a.quantity.field)?.data_type
-        {
-            if a.scale < scale {
-                return Err(invalid_allocation(format!(
-                    "allocation {} result scale {} is below the quantity scale {scale}; assigned amounts could not conserve the quantity",
-                    a.name, a.scale
-                )));
-            }
-        }
         check_output_paths(&a.weight, r, &out.anchor, &mut BTreeSet::new())?;
         if let Some(filter) = &a.recipient_filter {
             check_output_paths(filter, r, &out.anchor, &mut BTreeSet::new())?;
-        }
-        // Currency: a quantity that carries one goes only to recipients that carry
-        // one; amounts are compared per recipient at run time.
-        if has_currency(r, &coarse.id) && !anchor.projection.fields.contains_key("currency") {
-            return Err(error(
-                "GRAIN_VIOLATION",
-                format!(
-                    "allocation {} distributes {} amounts that declare a currency, but the recipients of {} declare none",
-                    a.name, coarse.id, out.anchor
-                ),
-            ));
-        }
-    }
-    // Totals of a population output are kept per currency: when members carry a
-    // currency, the output keeps it as its `currency` column.
-    if anchor.projection.fields.contains_key("currency") {
-        let keeps = out.columns.iter().any(|c| {
-            c.name == "currency"
-                && matches!(&c.expr, Expr::Field { source, field, path }
-                    if source == &out.anchor && field == "currency" && path.is_empty())
-        });
-        if !keeps {
-            return Err(error(
-                "GRAIN_VIOLATION",
-                format!(
-                    "population output {} must keep the members' currency as its currency column",
-                    out.id
-                ),
-            ));
-        }
-    } else {
-        for c in &out.columns {
-            if let Some(source) = measure_currency_source(&c.expr, r, &mut BTreeSet::new()) {
-                if r.relationships.iter().any(|rel| {
-                    rel.from == out.anchor
-                        && rel.to == source
-                        && rel.cardinality == Cardinality::OneToMany
-                }) {
-                    return Err(error(
-                        "GRAIN_VIOLATION",
-                        format!(
-                            "column {} of population output {} aggregates amounts of {source}, which declares a currency, but the members declare none",
-                            c.name, out.id
-                        ),
-                    ));
-                }
-            }
         }
     }
     Ok(())
@@ -2983,10 +2894,8 @@ fn allocation_node(r: &Recipe, out: &Output, a: &Allocation, unsupported: &mut V
     let base = format!("output:{}/allocation:{}", out.id, a.name);
     let mut node = expression_node(base.clone(), "allocation", &a.weight, r, unsupported);
     let weight_type = node["type"].take();
-    node["type"] = json!(Type::Decimal {
-        precision: a.precision,
-        scale: a.scale
-    });
+    node["type"] = json!(Type::Decimal);
+    node["scale"] = json!(a.scale);
     node["weight_type"] = weight_type;
     node["quantity"] = json!(format!(
         "source:{}/field:{}",

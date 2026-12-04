@@ -30,8 +30,8 @@ const ADJUSTMENTS: &str = "id,line,amount\nj1,L1,\\N\nj2,L1,\\N\nj3,L2,7\n";
 fn string() -> Json {
     json!({"kind":"string"})
 }
-fn decimal(precision: u8, scale: u8) -> Json {
-    json!({"kind":"decimal","precision":precision,"scale":scale})
+fn decimal() -> Json {
+    json!({"kind":"decimal"})
 }
 fn column(path: &str, data_type: Json) -> Json {
     json!({"path":path,"data_type":data_type})
@@ -42,8 +42,8 @@ fn field(source: &str, name: &str) -> Json {
 fn via(source: &str, name: &str, path: &[&str]) -> Json {
     json!({"op":"field","source":source,"field":name,"path":path})
 }
-fn dec(value: &str, precision: u8, scale: u8) -> Json {
-    json!({"op":"literal","value":{"kind":"decimal","value":value,"precision":precision,"scale":scale}})
+fn dec(value: &str) -> Json {
+    json!({"op":"literal","value":{"kind":"decimal","value":value}})
 }
 fn text_literal(value: &str) -> Json {
     json!({"op":"literal","value":{"kind":"string","value":value}})
@@ -88,7 +88,7 @@ fn ledger() -> Ledger {
             },
         );
     }
-    let detail_fields = json!({"id":column("id",string()),"line":column("line",string()),"amount":{"path":"amount","data_type":decimal(18,2),"nullable":true}});
+    let detail_fields = json!({"id":column("id",string()),"line":column("line",string()),"amount":{"path":"amount","data_type":decimal(),"nullable":true}});
     let doc = json!({
         "format_version":"0.1",
         "name":"ledger",
@@ -96,9 +96,9 @@ fn ledger() -> Ledger {
             {"id":"lines","identity":["id"],"grain":["id"],"projection":{"fields":{
                 "id":column("id",string()),"customer":column("customer",string()),
                 "currency":column("currency",string()),"month":column("month",string()),
-                "billed":column("billed",decimal(18,2)),"quantity":column("quantity",decimal(12,4))}}},
+                "billed":column("billed",decimal()),"quantity":column("quantity",decimal())}}},
             {"id":"customers","identity":["id"],"grain":["id"],"projection":{"fields":{
-                "id":column("id",string()),"budget":column("budget",decimal(18,2))}}},
+                "id":column("id",string()),"budget":column("budget",decimal())}}},
             {"id":"components","identity":["id"],"grain":["id"],"projection":{"fields":detail_fields}},
             {"id":"adjustments","identity":["id"],"grain":["id"],"projection":{"fields":detail_fields}},
         ],
@@ -226,19 +226,17 @@ fn grouped_counts_sums_and_extremes_execute_at_declared_keys() {
     let aud = row(table, &[("currency", "AUD")]);
     assert_eq!(text(&aud["lines"]), "3");
     assert_eq!(text(&aud["billed_lines"]), "3");
-    assert_eq!(text(&aud["lowest"]), "10.00");
-    assert_eq!(text(&aud["highest"]), "110.00");
-    // Decimal sum keeps the input scale and accumulates at precision 38.
+    assert_eq!(text(&aud["lowest"]), "10");
+    assert_eq!(text(&aud["highest"]), "110");
+    // Decimal sum keeps the largest scale of its inputs.
     assert_eq!(
         aud["total"],
         Value::Decimal {
-            value: "130.00".into(),
-            precision: 38,
-            scale: 2
+            value: "130".into()
         }
     );
     let usd = row(table, &[("currency", "USD")]);
-    assert_eq!(text(&usd["total"]), "5.00");
+    assert_eq!(text(&usd["total"]), "5");
     assert_eq!(text(&usd["lines"]), "1");
     // Grouped rows carry exactly the keys, the measures and a status.
     let mut columns: Vec<_> = aud.keys().map(String::as_str).collect();
@@ -283,17 +281,17 @@ fn equal_billed_lines_with_unequal_component_counts_neither_fan_out_nor_deduplic
     // L1 and L2 are distinct lines each billed 10.00: 20.00, never 10.00 (DISTINCT)
     // and never 40.00 (one copy per component).
     let january = row(table, &[("currency", "AUD"), ("month", "2026-01")]);
-    assert_eq!(text(&january["billed_sum"]), "20.00");
+    assert_eq!(text(&january["billed_sum"]), "20");
     assert_eq!(text(&january["lines"]), "2");
     assert_eq!(text(&january["component_count"]), "4");
-    assert_eq!(text(&january["component_amount"]), "10.00");
-    // Three components beneath the billed-110 line leave billed at 110.00; their
+    assert_eq!(text(&january["component_amount"]), "10");
+    // Three components beneath the billed-110 line leave billed at 110; their
     // own total is a separate measure, not presumed equal to the billed charge.
     let march = row(table, &[("currency", "AUD"), ("month", "2026-03")]);
-    assert_eq!(text(&march["billed_sum"]), "110.00");
+    assert_eq!(text(&march["billed_sum"]), "110");
     assert_eq!(text(&march["lines"]), "1");
     assert_eq!(text(&march["component_count"]), "3");
-    assert_eq!(text(&march["component_amount"]), "110.00");
+    assert_eq!(text(&march["component_amount"]), "110");
     // Absent groups are never manufactured: no February row, no USD January row.
     assert_eq!(table.len(), 3, "{table:?}");
     assert!(!table.iter().any(|r| text(&r["month"]) == "2026-02"));
@@ -333,7 +331,7 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
     l.policy.limits.target_bytes = Limits::default().target_bytes;
     let columns = l.output()["columns"].as_array_mut().unwrap();
     columns.last_mut().unwrap()["expr"]["filter"] =
-        json!({"op":"less","left":field("components","amount"),"right":dec("100",18,2)});
+        json!({"op":"less","left":field("components","amount"),"right":dec("100")});
     let filtered = l.succeeded();
     assert!(
         filtered
@@ -343,7 +341,7 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
     );
     assert_eq!(
         text(&row(&filtered.tables["review"], &[("id", "L5")])["cost"]),
-        "40.00"
+        "40"
     );
     assert!(
         filtered.tables["review"]
@@ -382,13 +380,13 @@ fn independent_detail_collections_aggregate_separately_before_combining() {
     // A join of L1's three components with its two adjustments would give six rows
     // and a component total of 12.00; each collection is reduced on its own.
     assert_eq!(text(&l1["components"]), "3");
-    assert_eq!(text(&l1["component_total"]), "6.00");
+    assert_eq!(text(&l1["component_total"]), "6");
     assert_eq!(text(&l1["adjustments"]), "2");
-    assert_eq!(text(&l1["billed"]), "10.00");
+    assert_eq!(text(&l1["billed"]), "10");
     let l2 = row(table, &[("id", "L2")]);
     assert_eq!(text(&l2["components"]), "1");
     assert_eq!(text(&l2["adjustments"]), "1");
-    assert_eq!(text(&l2["adjustment_total"]), "7.00");
+    assert_eq!(text(&l2["adjustment_total"]), "7");
     assert_eq!(text(&l2["adjustment_values"]), "1");
 
     // The same holds at a coarser grain: per-line measures are summed per group.
@@ -405,7 +403,7 @@ fn independent_detail_collections_aggregate_separately_before_combining() {
     let aud = row(&report.tables["review"], &[("currency", "AUD")]);
     assert_eq!(text(&aud["component_count"]), "7");
     assert_eq!(text(&aud["adjustment_count"]), "3");
-    assert_eq!(text(&aud["billed_sum"]), "130.00");
+    assert_eq!(text(&aud["billed_sum"]), "130");
 }
 
 // --- Empty and null inputs -------------------------------------------------------
@@ -448,8 +446,8 @@ fn empty_detail_sets_and_all_null_observations_follow_decision7() {
             "{function}"
         );
     }
-    assert_eq!(text(&l1["component_min"]), "1.00");
-    assert_eq!(text(&l1["component_max"]), "3.00");
+    assert_eq!(text(&l1["component_min"]), "1");
+    assert_eq!(text(&l1["component_max"]), "3");
 
     // At group grain: a group whose inputs are all null has null sum/min/max and a
     // zero non-null count; a sum that skipped a null input is never labelled complete.
@@ -467,7 +465,7 @@ fn empty_detail_sets_and_all_null_observations_follow_decision7() {
     let report = l.succeeded();
     let table = &report.tables["review"];
     let january = row(table, &[("currency", "AUD"), ("month", "2026-01")]);
-    assert_eq!(text(&january["adjusted"]), "7.00");
+    assert_eq!(text(&january["adjusted"]), "7");
     assert_eq!(text(&january["observed"]), "1");
     assert_eq!(text(&january["lines"]), "2");
     assert_eq!(text(&january["_status"]), "incomplete");
@@ -519,7 +517,7 @@ fn empty_anchor_population_succeeds_with_zero_counts_and_no_manufactured_groups(
 fn aggregate_input_predicates_apply_before_grouping_and_final_filters_after() {
     let mut l = ledger();
     let billed = field("lines", "billed");
-    let large = json!({"op":"less_equal","left":dec("50",18,2),"right":billed});
+    let large = json!({"op":"less_equal","left":dec("50"),"right":billed});
     let mut big = measure("large", "sum", billed.clone());
     big["filter"] = large.clone();
     let mut big_lines = measure("large_lines", "count_records", billed.clone());
@@ -538,25 +536,24 @@ fn aggregate_input_predicates_apply_before_grouping_and_final_filters_after() {
     let report = l.succeeded();
     let table = &report.tables["review"];
     let aud = row(table, &[("currency", "AUD")]);
-    assert_eq!(text(&aud["total"]), "130.00");
+    assert_eq!(text(&aud["total"]), "130");
     assert_eq!(text(&aud["lines"]), "3");
-    assert_eq!(text(&aud["large"]), "110.00");
+    assert_eq!(text(&aud["large"]), "110");
     assert_eq!(text(&aud["large_lines"]), "1");
     // An existing group whose observations are all excluded keeps its row: count 0,
     // sum null.
     let usd = row(table, &[("currency", "USD")]);
     assert_eq!(usd["large"], Value::Null);
     assert_eq!(text(&usd["large_lines"]), "0");
-    assert_eq!(text(&usd["total"]), "5.00");
+    assert_eq!(text(&usd["total"]), "5");
 
     // The final predicate selects group rows after grouping and changes no sum.
-    l.output()["filter"] =
-        json!({"op":"less","left":dec("100",18,2),"right":field("review","total")});
+    l.output()["filter"] = json!({"op":"less","left":dec("100"),"right":field("review","total")});
     let report = l.succeeded();
     let table = &report.tables["review"];
     assert_eq!(table.len(), 1);
     assert_eq!(text(&table[0]["currency"]), "AUD");
-    assert_eq!(text(&table[0]["total"]), "130.00");
+    assert_eq!(text(&table[0]["total"]), "130");
     assert_eq!(report.manifest["counts"]["review"]["group_rows"], 2);
     assert_eq!(report.manifest["counts"]["review"]["output_rows"], 1);
 
@@ -566,12 +563,11 @@ fn aggregate_input_predicates_apply_before_grouping_and_final_filters_after() {
     let report = l.succeeded();
     let table = &report.tables["review"];
     assert_eq!(table.len(), 1, "USD has no eligible line, so no group");
-    assert_eq!(text(&table[0]["total"]), "110.00");
+    assert_eq!(text(&table[0]["total"]), "110");
 
     // A final filter over a line field after grouping has no single value.
     l.output()["eligibility"] = Json::Null;
-    l.output()["filter"] =
-        json!({"op":"less","left":dec("100",18,2),"right":field("lines","billed")});
+    l.output()["filter"] = json!({"op":"less","left":dec("100"),"right":field("lines","billed")});
     assert_eq!(static_code(&l.recipe()), "GRAIN_VIOLATION");
 }
 
@@ -580,22 +576,21 @@ fn detail_input_predicates_apply_before_reduction() {
     let mut l = ledger();
     let mut large = detail("line_components", "sum", Some("amount"));
     large["filter"] =
-        json!({"op":"less_equal","left":dec("30",18,2),"right":field("components","amount")});
+        json!({"op":"less_equal","left":dec("30"),"right":field("components","amount")});
     l.add_column("large_components", large.clone());
     large["function"] = json!("count_records");
     l.add_column("large_component_count", large);
     let report = l.succeeded();
     let table = &report.tables["review"];
     let l3 = row(table, &[("id", "L3")]);
-    assert_eq!(text(&l3["large_components"]), "110.00");
+    assert_eq!(text(&l3["large_components"]), "110");
     assert_eq!(text(&l3["large_component_count"]), "3");
     let l1 = row(table, &[("id", "L1")]);
     assert_eq!(l1["large_components"], Value::Null);
     assert_eq!(text(&l1["large_component_count"]), "0");
     // Detail predicates read the detail record only; line fields need a column.
     let mut wrong = detail("line_components", "sum", Some("amount"));
-    wrong["filter"] =
-        json!({"op":"less_equal","left":dec("30",18,2),"right":field("lines","billed")});
+    wrong["filter"] = json!({"op":"less_equal","left":dec("30"),"right":field("lines","billed")});
     l.add_column("wrong", wrong);
     assert_eq!(static_code(&l.recipe()), "INVALID_PATH");
 }
@@ -618,70 +613,12 @@ fn ungrouped_final_filters_select_lines_by_their_own_columns() {
     assert_eq!(report.manifest["counts"]["review"]["eligible_rows"], 4);
 }
 
-// --- Currency --------------------------------------------------------------------
-
-#[test]
-fn grouping_must_retain_currency_and_mixed_currency_detail_sums_fail() {
-    let mut l = ledger();
-    for function in ["sum", "min", "max", "count_records"] {
-        l.group(
-            &["month"],
-            vec![measure("m", function, field("lines", "billed"))],
-        );
-        assert_eq!(static_code(&l.recipe()), "GRAIN_VIOLATION", "{function}");
-        let report = l.run();
-        assert_eq!(failure(&report), "GRAIN_VIOLATION");
-    }
-    l.group(
-        &["currency", "month"],
-        vec![measure("total", "sum", field("lines", "billed"))],
-    );
-    assert_eq!(static_code(&l.recipe()), "valid");
-
-    // Component amounts in a currency other than their line's cannot be summed into it.
-    let mut l = ledger();
-    l.doc["sources"][2]["projection"]["fields"]["currency"] = column("currency", string());
-    l.write(
-        "components",
-        "id,line,amount,currency\nk1,L1,1,AUD\nk2,L1,2,USD\nk4,L2,4,AUD\n",
-    );
-    l.add_column(
-        "component_count",
-        detail("line_components", "count_records", None),
-    );
-    assert_eq!(
-        text(&l.succeeded().tables["review"][0]["component_count"]),
-        "2"
-    );
-    l.add_column(
-        "component_total",
-        detail("line_components", "sum", Some("amount")),
-    );
-    let report = l.run();
-    assert_eq!(failure(&report), "MIXED_CURRENCY");
-    assert_eq!(
-        report.diagnostics[0].subject.as_deref(),
-        Some("relationship:line_components")
-    );
-    // Same-currency components sum normally.
-    l.write(
-        "components",
-        "id,line,amount,currency\nk1,L1,1,AUD\nk2,L1,2,AUD\nk4,L2,4,AUD\n",
-    );
-    let report = l.succeeded();
-    assert_eq!(
-        text(&row(&report.tables["review"], &[("id", "L1")])["component_total"]),
-        "3.00"
-    );
-}
-
 // --- Decimal precision and overflow ----------------------------------------------
 
 #[test]
 fn decimal_sum_overflow_and_integer_overflow_fail_the_run() {
     let mut l = ledger();
-    let nines = "9".repeat(36);
-    l.doc["sources"][0]["projection"]["fields"]["billed"]["data_type"] = decimal(38, 2);
+    let nines = format!("{}.00", "9".repeat(36));
     l.write(
         "lines",
         &format!("id,customer,currency,month,billed,quantity\nL1,C1,AUD,2026-01,{nines},1\nL2,C1,AUD,2026-01,{nines},1\n"),
@@ -697,10 +634,7 @@ fn decimal_sum_overflow_and_integer_overflow_fail_the_run() {
         &format!("id,customer,currency,month,billed,quantity\nL1,C1,AUD,2026-01,{nines},1\n"),
     );
     let report = l.succeeded();
-    assert_eq!(
-        text(&report.tables["review"][0]["total"]),
-        format!("{nines}.00")
-    );
+    assert_eq!(text(&report.tables["review"][0]["total"]), nines);
 
     // Checked Int64 accumulation: count-derived integers overflow loudly.
     let mut l = ledger();
@@ -717,44 +651,28 @@ fn decimal_sum_overflow_and_integer_overflow_fail_the_run() {
 }
 
 #[test]
-fn arithmetic_beyond_precision_38_needs_an_explicit_checked_narrowing_cast() {
+fn detail_and_grouped_sums_combine_directly_without_narrowing_casts() {
     let mut l = ledger();
     let total = detail("line_components", "sum", Some("amount"));
     l.add_column(
         "gross",
-        json!({"op":"add","left":total.clone(),"right":field("lines","billed")}),
+        json!({"op":"add","left":total,"right":field("lines","billed")}),
     );
-    // decimal(38,2) + decimal(18,2) would need precision 39.
-    assert_eq!(static_code(&l.recipe()), "PRECISION_OVERFLOW");
-    let narrowed = json!({"op":"cast","expr":total.clone(),"data_type":decimal(20,2)});
-    l.output()["columns"].as_array_mut().unwrap().pop();
-    l.add_column(
-        "gross",
-        json!({"op":"add","left":narrowed,"right":field("lines","billed")}),
-    );
+    assert_eq!(static_code(&l.recipe()), "valid");
     let report = l.succeeded();
     assert_eq!(
         text(&row(&report.tables["review"], &[("id", "L1")])["gross"]),
-        "16.00"
+        "16"
     );
-    // The narrowing cast is checked: a component total beyond decimal(3,2) fails.
-    l.add_column(
-        "tight",
-        json!({"op":"cast","expr":total,"data_type":decimal(3,2)}),
-    );
-    assert_eq!(failure(&l.run()), "ARITHMETIC_OVERFLOW");
 
-    // The same rule applies to grouped measures in final predicates.
+    // Grouped measures also combine directly in final predicates without casts.
     let mut l = ledger();
     l.group(
         &["currency"],
         vec![measure("total", "sum", field("lines", "billed"))],
     );
-    let plus = |left: Json| json!({"op":"less","left":dec("100",18,2),"right":{"op":"add","left":left,"right":dec("1",18,2)}});
-    l.output()["filter"] = plus(field("review", "total"));
-    assert_eq!(static_code(&l.recipe()), "PRECISION_OVERFLOW");
-    l.output()["filter"] =
-        plus(json!({"op":"cast","expr":field("review","total"),"data_type":decimal(20,2)}));
+    l.output()["filter"] = json!({"op":"less","left":dec("100"),"right":{"op":"add","left":field("review","total"),"right":dec("1")}});
+    assert_eq!(static_code(&l.recipe()), "valid");
     let report = l.succeeded();
     assert_eq!(report.tables["review"].len(), 1);
 }
@@ -770,7 +688,7 @@ fn broadcast_context_cannot_be_reaggregated_at_recipient_grain() {
     let report = l.succeeded();
     assert_eq!(
         text(&row(&report.tables["review"], &[("id", "L1")])["budget"]),
-        "1000.00"
+        "1000"
     );
 
     // A customer budget repeated on lines is not one budget per line.
@@ -783,7 +701,7 @@ fn broadcast_context_cannot_be_reaggregated_at_recipient_grain() {
         ),
         (
             "sum",
-            json!({"op":"coalesce","values":[budget.clone(),dec("0",18,2)]}),
+            json!({"op":"coalesce","values":[budget.clone(),dec("0")]}),
         ),
         ("min", budget.clone()),
         ("max", budget.clone()),
@@ -814,7 +732,7 @@ fn broadcast_context_cannot_be_reaggregated_at_recipient_grain() {
     assert_eq!(static_code(&l.recipe()), "valid");
     let report = l.succeeded();
     let aud = row(&report.tables["review"], &[("currency", "AUD")]);
-    assert_eq!(text(&aud["scaled"]), "3500.000000");
+    assert_eq!(text(&aud["scaled"]), "3500");
     assert_eq!(text(&aud["lines_with_budget"]), "3");
 
     // A per-line aggregate over a to-one lookup would reduce its candidates.
@@ -841,11 +759,11 @@ fn named_context_reduction_requires_equal_values_in_every_group() {
     let table = &report.tables["review"];
     assert_eq!(table.len(), 3);
     let c1 = row(table, &[("customer", "C1"), ("currency", "AUD")]);
-    assert_eq!(text(&c1["budget"]), "1000.00");
-    assert_eq!(text(&c1["billed_sum"]), "20.00");
+    assert_eq!(text(&c1["budget"]), "1000");
+    assert_eq!(text(&c1["billed_sum"]), "20");
     assert_eq!(
         text(&row(table, &[("customer", "C2"), ("currency", "USD")])["budget"]),
-        "500.00"
+        "500"
     );
 
     // Grouped by currency alone, AUD mixes two customers' budgets: not one context.
@@ -1005,10 +923,9 @@ fn explain_and_output_schema_expose_grain_transitions_and_measure_origins() {
     // Grouped: grain, stage order, measure origins and aggregate input predicates.
     let billed = field("lines", "billed");
     let mut large = measure("large", "sum", billed.clone());
-    large["filter"] = json!({"op":"less_equal","left":dec("50",18,2),"right":billed.clone()});
+    large["filter"] = json!({"op":"less_equal","left":dec("50"),"right":billed.clone()});
     l.group(&["currency"], vec![measure("total", "sum", billed), large]);
-    l.output()["filter"] =
-        json!({"op":"less","left":dec("100",18,2),"right":field("review","total")});
+    l.output()["filter"] = json!({"op":"less","left":dec("100"),"right":field("review","total")});
     let explained = explain(&l.recipe());
     assert_eq!(
         explained["validation"]["valid"], true,
@@ -1036,7 +953,7 @@ fn explain_and_output_schema_expose_grain_transitions_and_measure_origins() {
         .collect();
     assert_eq!(names, ["currency", "total", "large", "_status"]);
     let total = &schema["columns"][1];
-    assert_eq!(total["type"], decimal(38, 2));
+    assert_eq!(total["type"], decimal());
     assert_eq!(total["role"], "aggregate");
     assert_eq!(total["function"], "sum");
     assert_eq!(total["origins"][0]["source"], "source:lines");
@@ -1070,7 +987,7 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
             m
         };
         let rate = format!("{id}_rate");
-        let expected = json!({"op":"quantize","expr":{"op":"multiply","left":field(id,"quantity"),"right":via("rates","rate",&[rate.as_str()])},"precision":18,"scale":2,"rounding":"half_even"});
+        let expected = json!({"op":"quantize","expr":{"op":"multiply","left":field(id,"quantity"),"right":via("rates","rate",&[rate.as_str()])},"scale":2,"rounding":"half_even"});
         let output = json!({
             "id":summary,"anchor":id,
             "columns":[
@@ -1106,7 +1023,7 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
     );
     let a = &report.tables["a_summary"][0];
     let b = &report.tables["b_summary"][0];
-    let cents = |name: &str| -> i64 {
+    let sum_num = |name: &str| -> i64 {
         [a, b]
             .iter()
             .map(|r| match &r[name] {
@@ -1115,15 +1032,15 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
             })
             .sum()
     };
-    assert_eq!(cents("billed_total"), 18000);
-    assert_eq!(cents("billed_comparable"), 16000);
-    assert_eq!(cents("expected_comparable"), 14500);
-    assert_eq!(cents("variance_comparable"), 1500);
-    assert_eq!(cents("billed_unresolved"), 2000);
-    assert_eq!(cents("lines"), 3);
-    assert_eq!(cents("resolved_lines"), 2);
-    assert_eq!(cents("unresolved_lines"), 1);
-    assert_eq!(text(&a["billed_comparable"]), "110.00");
+    assert_eq!(sum_num("billed_total"), 180);
+    assert_eq!(sum_num("billed_comparable"), 160);
+    assert_eq!(sum_num("expected_comparable"), 14500);
+    assert_eq!(sum_num("variance_comparable"), 1500);
+    assert_eq!(sum_num("billed_unresolved"), 20);
+    assert_eq!(sum_num("lines"), 3);
+    assert_eq!(sum_num("resolved_lines"), 2);
+    assert_eq!(sum_num("unresolved_lines"), 1);
+    assert_eq!(text(&a["billed_comparable"]), "110");
     assert_eq!(text(&b["variance_comparable"]), "5.00");
     // A sum that skipped the unresolved line's null expected value is never labelled
     // complete: its group carries the unresolved status.
@@ -1132,17 +1049,17 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
     assert_eq!(text(&b["_status"]), "matched");
     assert_eq!(b["billed_unresolved"], Value::Null);
     // Observed component totals are their own measure, unrelated to billed.
-    assert_eq!(text(&a["component_total"]), "6.00");
-    assert_eq!(text(&b["component_total"]), "4.00");
+    assert_eq!(text(&a["component_total"]), "6");
+    assert_eq!(text(&b["component_total"]), "4");
     // The run-level summary is unchanged by the extra grouped outputs: lines are
     // counted once, not once per output that reads them.
     let manifest = &report.manifest;
     assert_eq!(manifest["reconciliation"]["status"], "partial");
     assert_eq!(manifest["resolved_rows"], 2);
     assert_eq!(manifest["unresolved_rows"], 1);
-    let combined = &manifest["totals"]["combined"]["AUD"];
-    assert_eq!(combined["columns"]["billed"]["population"], "180.00");
-    assert_eq!(combined["columns"]["billed"]["comparable"], "160.00");
+    let combined = &manifest["totals"]["combined"];
+    assert_eq!(combined["columns"]["billed"]["population"], "180");
+    assert_eq!(combined["columns"]["billed"]["comparable"], "160");
     assert_eq!(combined["columns"]["expected"]["population"], Json::Null);
     let counts = &manifest["counts"]["a_summary"];
     assert_eq!(counts["eligible_rows"], 2);
@@ -1164,116 +1081,4 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
             .count(),
         1
     );
-}
-
-// --- Currency at line grain and without an anchor currency (ticket #24) ----------
-
-#[test]
-fn line_grain_comparison_of_amounts_in_different_currencies_fails() {
-    let mut l = ledger();
-    l.doc["sources"][1]["projection"]["fields"]["currency"] = column("currency", string());
-    l.write("customers", "id,budget,currency\nC1,1000,AUD\nC2,500,USD\n");
-    l.add_column(
-        "headroom",
-        json!({"op":"subtract","left":via("customers","budget",&["customer"]),"right":field("lines","billed")}),
-    );
-    // L3 is billed in AUD against C2's USD budget; L4 (USD) against USD is fine.
-    let report = l.run();
-    assert_eq!(failure(&report), "MIXED_CURRENCY");
-    let d = &report.diagnostics[0];
-    assert_eq!(d.subject.as_deref(), Some("expression:review.headroom"));
-    assert_eq!(d.affected_count, Some(1));
-    assert_eq!(d.samples[0].location, "record:4");
-    l.write("lines", &LINES.replace("L3,C2,AUD", "L3,C2,USD"));
-    l.doc["sources"][1]["projection"]["fields"]["currency"]["nullable"] = json!(true);
-    l.write("customers", "id,budget,currency\nC1,1000,\\N\nC2,500,USD\n");
-    let missing = l.run();
-    assert_eq!(failure(&missing), "MIXED_CURRENCY");
-    assert_eq!(
-        missing.diagnostics[0].check.as_deref(),
-        Some("expression.currency")
-    );
-    assert_eq!(missing.diagnostics[0].samples[0].location, "record:2");
-    l.write("customers", "id,budget,currency\nC1,1000,AUD\nC2,500,USD\n");
-    // Matching currencies compare normally.
-    let report = l.succeeded();
-    assert_eq!(
-        text(&row(&report.tables["review"], &[("id", "L1")])["headroom"]),
-        "990.00"
-    );
-}
-
-#[test]
-fn currency_checks_cover_predicates_and_measure_inputs_without_combining_independent_comparisons() {
-    let setup = || {
-        let mut l = ledger();
-        l.doc["sources"][1]["projection"]["fields"]["currency"] = column("currency", string());
-        l.write("customers", "id,budget,currency\nC1,1000,AUD\nC2,500,USD\n");
-        l
-    };
-    let mixed = json!({"op":"less","left":via("customers","budget",&["customer"]),"right":field("lines","billed")});
-    for slot in ["eligibility", "filter"] {
-        let mut l = setup();
-        l.output()[slot] = mixed.clone();
-        assert_eq!(failure(&l.run()), "MIXED_CURRENCY", "{slot}");
-    }
-    let mut l = setup();
-    l.group(&["currency"], vec![measure("mixed", "sum", json!({"op":"subtract","left":via("customers","budget",&["customer"]),"right":field("lines","billed")}))]);
-    assert!(matches!(
-        failure(&l.run()),
-        "MIXED_CURRENCY" | "GRAIN_VIOLATION"
-    ));
-    let mut l = setup();
-    let mut filtered = measure("filtered", "sum", field("lines", "billed"));
-    filtered["filter"] = mixed;
-    l.group(&["currency"], vec![filtered]);
-    assert_eq!(failure(&l.run()), "MIXED_CURRENCY");
-    let mut l = setup();
-    l.add_column("independent", json!({"op":"and",
-        "left":{"op":"equal","left":field("lines","billed"),"right":field("lines","billed")},
-        "right":{"op":"equal","left":via("customers","budget",&["customer"]),"right":via("customers","budget",&["customer"])}}));
-    let report = l.succeeded();
-    assert!(
-        report.tables["review"]
-            .iter()
-            .all(|r| r["independent"] == Value::Boolean { value: true })
-    );
-    let mut l = setup();
-    l.add_column("selected", json!({"op":"case",
-        "condition":{"op":"literal","value":{"kind":"boolean","value":true}},
-        "then":{"op":"add","left":field("lines","billed"),"right":field("lines","billed")},
-        "otherwise":{"op":"add","left":via("customers","budget",&["customer"]),"right":via("customers","budget",&["customer"])}}));
-    l.succeeded();
-}
-
-#[test]
-fn grouped_amounts_from_a_currency_source_need_an_anchor_currency() {
-    let mut l = ledger();
-    l.doc["sources"][0]["projection"]["fields"]
-        .as_object_mut()
-        .unwrap()
-        .remove("currency");
-    l.output()["columns"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|c| c["name"] != "currency");
-    l.group(
-        &["customer"],
-        vec![measure(
-            "components",
-            "sum",
-            detail("line_components", "sum", Some("amount")),
-        )],
-    );
-    // Without currency anywhere the grouped sum is accepted.
-    assert_eq!(static_code(&l.recipe()), "valid");
-    // Components that carry a currency cannot be summed across lines whose own
-    // currency is undeclared: nothing would keep USD and AUD apart.
-    l.doc["sources"][2]["projection"]["fields"]["currency"] = column("currency", string());
-    l.write(
-        "components",
-        "id,line,amount,currency\nk1,L1,1,AUD\nk4,L2,4,USD\n",
-    );
-    assert_eq!(static_code(&l.recipe()), "GRAIN_VIOLATION");
-    assert_eq!(failure(&l.run()), "GRAIN_VIOLATION");
 }

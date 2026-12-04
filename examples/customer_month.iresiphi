@@ -11,11 +11,11 @@
       "receipt_id": {"path": "receipt_id", "data_type": {"kind": "string"}},
       "buyer_ref": {"path": "buyer_ref", "data_type": {"kind": "string"}},
       "booked_at": {"path": "booked_at", "data_type": {"kind": "date"}, "nullable": true},
-      "gross": {"path": "gross", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}}}},
+      "gross": {"path": "gross", "data_type": {"kind": "decimal"}}}}},
     {"id": "targets", "identity": ["Territory", "Period"], "grain": ["Territory", "Period"], "projection": {"fields": {
       "Territory": {"path": "Territory", "data_type": {"kind": "string"}},
       "Period": {"path": "Period", "data_type": {"kind": "string"}},
-      "Goal": {"path": "Goal", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}, "nullable": true}}}}
+      "Goal": {"path": "Goal", "data_type": {"kind": "decimal"}, "nullable": true}}}}
   ],
   "populations": [
     {"id": "customer_month", "recipients": "customers",
@@ -33,7 +33,6 @@
      "columns": [
        {"name": "CustNo", "expr": {"op": "field", "source": "customer_month", "field": "CustNo"}},
        {"name": "month", "expr": {"op": "field", "source": "customer_month", "field": "month"}},
-       {"name": "currency", "expr": {"op": "literal", "value": {"kind": "string", "value": "AUD"}}},
        {"name": "sales", "expr": {"op": "aggregate", "relationship": "sales", "function": "sum", "field": "gross"}},
        {"name": "transactions", "expr": {"op": "aggregate", "relationship": "sales", "function": "count_records"}},
        {"name": "target_context", "expr": {"op": "field", "source": "targets", "field": "Goal", "path": ["region_target"]}}
@@ -44,7 +43,7 @@
         "partition": ["Territory", "Period"],
         "via": "region_target",
         "weight": {"op": "field", "source": "customer_month", "field": "Share"},
-        "precision": 18, "scale": 2,
+        "scale": 2,
         "residual": "largest_remainder"}
      ]}
   ]

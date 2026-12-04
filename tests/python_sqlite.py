@@ -23,7 +23,7 @@ def declaration(eligibility=None):
             'order_no': b.field('order_no', b.int64_type()),
             'cust': b.field('cust', b.string_type(), nullable=True),
             'booked': b.field('booked', b.date_type(), nullable=True),
-            'net': b.field('net', b.decimal_type(18, 2)),
+            'net': b.field('net', b.decimal_type()),
             'open': b.field('open', b.boolean_type()),
         }, ['order_no']),
         b.source('customers', {
@@ -180,7 +180,7 @@ class SQLitePlacement(unittest.TestCase):
         self.assertNotIn('placement', b.policy([str(self.root)]))
 
     def test_decimal_falls_back_or_refuses_before_opening(self):
-        predicate = b.less(b.lit(Decimal('50.00'), 18, 2), b.ref('orders', 'net'))
+        predicate = b.less(b.lit(Decimal('50.00')), b.ref('orders', 'net'))
         with iresiphi.Recipe(declaration(predicate)) as recipe:
             with iresiphi.run(recipe, self.bindings, self.policy('prefer_source')) as result:
                 self.assertEqual(result.manifest['sources']['orders'].get('scanned_rows'), None)

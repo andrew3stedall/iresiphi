@@ -43,11 +43,7 @@ pub(crate) fn render(coefficient: &BigInt, scale: u8) -> String {
 pub(crate) fn coefficient(value: &Value) -> Option<(BigInt, u8)> {
     match value {
         Value::Int64 { value } => value.parse::<i64>().ok().map(|v| (BigInt::from(v), 0)),
-        Value::Decimal {
-            value,
-            precision,
-            scale,
-        } => crate::scalar::Decimal::parse(value, *precision, *scale)
+        Value::Decimal { value } => crate::scalar::Decimal::parse(value)
             .ok()
             .map(|d| (BigInt::from(d.coefficient), d.scale)),
         _ => None,
@@ -184,7 +180,6 @@ pub(crate) struct Member {
     pub partition: Option<usize>,
     /// Why there is no partition: the via relationship's status and reason.
     pub via: Option<String>,
-    pub currency: Option<Value>,
 }
 
 /// What one member receives.
@@ -308,30 +303,6 @@ pub(crate) fn allocate(
     let weight_scale = weights.iter().flatten().map(|w| w.1).max().unwrap_or(0);
     let scaled = |w: &(BigInt, u8)| &w.0 * ten(u32::from(weight_scale - w.1));
 
-    // Currency: a recipient that carries one must match its partition's quantity.
-    let mut mixed = vec![];
-    for m in members.iter().filter(|m| m.recipient) {
-        if let (Some(p), Some(currency)) = (m.partition, &m.currency) {
-            if let Some(q) = quantities[p].fields.get("currency") {
-                if q != currency {
-                    mixed.push(&m.reference);
-                }
-            }
-        }
-    }
-    if !mixed.is_empty() {
-        return Err(fail(
-            "MIXED_CURRENCY",
-            "allocation.currency",
-            format!(
-                "{} recipients of allocation {} carry a currency different from their partition's quantity; amounts in different currencies are never allocated across",
-                mixed.len(),
-                allocation.name
-            ),
-            mixed,
-        ));
-    }
-
     // Recipients of each partition, in member order.
     let mut by_partition: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (i, m) in members.iter().enumerate() {
@@ -355,12 +326,6 @@ pub(crate) fn allocate(
     let (mut zero_weight, mut no_recipients) = (vec![], vec![]);
     let (mut source_total, mut assigned_total, mut residual_total) =
         (BigInt::zero(), BigInt::zero(), BigInt::zero());
-    // Totals per quantity currency; amounts in different currencies are never added.
-    let mut by_currency: BTreeMap<String, [BigInt; 3]> = BTreeMap::new();
-    let currency_of = |row: &Row| match row.fields.get("currency") {
-        Some(Value::String { value }) => value.clone(),
-        _ => "undeclared".to_string(),
-    };
     for (p, row) in quantities.iter().enumerate() {
         check(cancel, 0)?;
         let recipients = by_partition.get(&p).cloned().unwrap_or_default();
@@ -393,10 +358,24 @@ pub(crate) fn allocate(
             partitions.push(record);
             continue;
         };
-        let units = q * ten(u32::from(scale - q_scale));
+        let units = if scale >= q_scale {
+            q * ten(u32::from(scale - q_scale))
+        } else {
+            let divisor = ten(u32::from(q_scale - scale));
+            if !(&q % &divisor).is_zero() {
+                return Err(fail(
+                    "INVALID_ALLOCATION",
+                    "allocation.conservation",
+                    format!(
+                        "allocation {} result scale {scale} is below quantity scale {q_scale}; assigned amounts could not conserve the quantity",
+                        allocation.name
+                    ),
+                    vec![&row.reference],
+                ));
+            }
+            q / divisor
+        };
         source_total += &units;
-        let currency_totals = by_currency.entry(currency_of(row)).or_default();
-        currency_totals[0] += &units;
         record["quantity"] = json!(render(&units, scale));
         if recipients.is_empty() || weight_sum.is_zero() {
             if recipients.is_empty() {
@@ -407,7 +386,6 @@ pub(crate) fn allocate(
             for &i in &recipients {
                 member_status[i] = "unallocated";
             }
-            currency_totals[2] += &units;
             residual_total += &units;
             record["assigned_sum"] = json!(render(&BigInt::zero(), scale));
             record["residual"] = json!(render(&units, scale));
@@ -461,7 +439,7 @@ pub(crate) fn allocate(
                 vec![&row.reference],
             ));
         }
-        let limit = ten(u32::from(allocation.precision));
+        let limit = ten(u32::from(crate::scalar::MAX_PRECISION));
         for (k, &i) in recipients.iter().enumerate() {
             check(cancel, k)?;
             if result.assigned[k].abs() >= limit {
@@ -470,7 +448,8 @@ pub(crate) fn allocate(
                     "allocation",
                     format!(
                         "an amount assigned by allocation {} exceeds decimal precision {}",
-                        allocation.name, allocation.precision
+                        allocation.name,
+                        crate::scalar::MAX_PRECISION
                     ),
                 )
                 .with_subject(subject.clone())
@@ -486,8 +465,6 @@ pub(crate) fn allocate(
         }
         assigned_total += &sum;
         residual_total += &result.residual;
-        currency_totals[1] += &sum;
-        currency_totals[2] += &result.residual;
         record["assigned_sum"] = json!(render(&sum, scale));
         record["residual"] = json!(render(&result.residual, scale));
         record["status"] = json!("allocated");
@@ -560,8 +537,6 @@ pub(crate) fn allocate(
                 .as_ref()
                 .map(|c| Value::Decimal {
                     value: render(c, scale),
-                    precision: allocation.precision,
-                    scale,
                 })
                 .unwrap_or(Value::Null);
             let unresolved = (status == "missing_quantity").then(|| {
@@ -596,32 +571,21 @@ pub(crate) fn allocate(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    // Overall totals exist only when every partition is in one currency.
-    let single = by_currency.len() <= 1;
     let summary = json!({
         "quantity": format!("source:{}/field:{}", allocation.quantity.source, allocation.quantity.field),
         "partition": allocation.partition,
         "via": format!("relationship:{}", allocation.via),
         "policy": allocation.residual,
-        "precision": allocation.precision,
         "scale": scale,
         "null_weight": allocation.null_weight.unwrap_or(NullWeight::Error),
         "unallocated": allocation.unallocated.unwrap_or(Unallocated::Error),
         "recipient_filter": allocation.recipient_filter.is_some(),
         "recipients": members.iter().filter(|m| m.recipient).count(),
         "missing_quantity_recipients": member_status.iter().filter(|s| **s == "missing_quantity").count(),
-        "source_total": single.then(|| render(&source_total, scale)),
-        "assigned_total": single.then(|| render(&assigned_total, scale)),
-        "residual_total": single.then(|| render(&residual_total, scale)),
+        "source_total": render(&source_total, scale),
+        "assigned_total": render(&assigned_total, scale),
+        "residual_total": render(&residual_total, scale),
         "conserved": &assigned_total + &residual_total == source_total,
-        "by_currency": by_currency.iter().map(|(currency, [source, assigned, residual])| {
-            (currency.clone(), json!({
-                "source_total": render(source, scale),
-                "assigned_total": render(assigned, scale),
-                "residual_total": render(residual, scale),
-                "conserved": assigned + residual == *source,
-            }))
-        }).collect::<serde_json::Map<_, _>>(),
         "check": {
             "id": "allocation.conservation",
             "status": "passed",

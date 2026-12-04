@@ -20,20 +20,11 @@ import python_support as support
 
 
 def tagged_rows(result, table):
-    """Python rows converted back to tagged text using the declared schema."""
-    schema = {c["name"]: c["type"] for c in result.schema(table)}
+    """Python rows converted back to tagged exact text."""
     rows = []
     for batch in result.batches(table):
         for row in batch:
-            converted = {}
-            for name, value in row.items():
-                kind = schema.get(name) or {}
-                if value is None:
-                    converted[name] = {"kind": "null"}
-                elif kind.get("kind") == "decimal":
-                    converted[name] = b.tagged(value, kind["precision"], kind["scale"])
-                else:
-                    converted[name] = b.tagged(value)
+            converted = {name: b.tagged(value) for name, value in row.items()}
             rows.append(converted)
     return sorted(rows, key=lambda r: json.dumps(r, sort_keys=True))
 
@@ -83,12 +74,12 @@ class TwoSupplierParity(unittest.TestCase):
             self.assertEqual(result.status, "succeeded_with_unresolved")
             self.assertEqual(result.status, expected["status"])
             manifest = result.manifest
-            combined = manifest["totals"]["combined"]["AUD"]
-            self.assertEqual(combined["columns"]["billed"]["population"], "180.00")
-            self.assertEqual(combined["columns"]["billed"]["comparable"], "160.00")
+            combined = manifest["totals"]["combined"]
+            self.assertEqual(combined["columns"]["billed"]["population"], "180")
+            self.assertEqual(combined["columns"]["billed"]["comparable"], "160")
             self.assertEqual(combined["columns"]["expected"]["comparable"], "145.00")
             self.assertEqual(combined["columns"]["variance"]["comparable"], "15.00")
-            self.assertEqual(combined["columns"]["billed"]["unresolved"], "20.00")
+            self.assertEqual(combined["columns"]["billed"]["unresolved"], "20")
             self.assertEqual(combined["rows"], {"population": 3, "resolved": 2, "unresolved": 1})
             self.assertEqual(manifest["totals"], expected["totals"])
             self.assertEqual(manifest["reconciliation"], expected["reconciliation"])
@@ -105,7 +96,8 @@ class TwoSupplierParity(unittest.TestCase):
                 self.assertEqual(result.evidence_count(kind), count)
             # Exact native values for the comparable line.
             a = {row["id"]: row for row in result.batch("a_review")}
-            self.assertEqual(a["1"]["billed"], Decimal("110.00"))
+            self.assertEqual(a["1"]["billed"], Decimal("110"))
+            self.assertEqual(str(a["1"]["billed"]), "110")
             self.assertEqual(str(a["1"]["expected"]), "100.00")
             self.assertEqual(a["1"]["variance"], Decimal("10.00"))
             self.assertIsNone(a["2"]["expected"])
@@ -205,11 +197,11 @@ class SaveReopenRebind(unittest.TestCase):
             totals = {}
             for name, folder in [("first", first), ("second", second)]:
                 with iresiphi.run(reopened, support.bindings(folder), support.policy(folder)) as result:
-                    totals[name] = result.manifest["totals"]["combined"]["AUD"]["columns"]
+                    totals[name] = result.manifest["totals"]["combined"]["columns"]
                     self.assertEqual(result.manifest["recipe_hash"], recipe.hash)
-            self.assertEqual(totals["first"]["billed"]["population"], "180.00")
-            self.assertEqual(totals["second"]["billed"]["population"], "190.00")
-            self.assertEqual(totals["second"]["billed"]["comparable"], "170.00")
+            self.assertEqual(totals["first"]["billed"]["population"], "180")
+            self.assertEqual(totals["second"]["billed"]["population"], "190")
+            self.assertEqual(totals["second"]["billed"]["comparable"], "170")
             self.assertEqual(totals["second"]["variance"]["comparable"], "25.00")
 
     def test_bundle_delivery_and_read_back(self):
@@ -224,7 +216,7 @@ class SaveReopenRebind(unittest.TestCase):
                 self.assertTrue(result.manifest["delivery"]["committed"])
             tables = iresiphi.read_bundle(destination)
             billed = sorted(row["billed"] for row in tables["a_review"])
-            self.assertEqual(billed, [Decimal("20.00"), Decimal("110.00")])
+            self.assertEqual(billed, [Decimal("20"), Decimal("110")])
             with self.assertRaises(iresiphi.IresiphiError) as raised:
                 iresiphi.run(recipe, support.bindings(root), support.policy(root), destination=destination)
             self.assertEqual(raised.exception.code, "DESTINATION_EXISTS")
@@ -295,13 +287,13 @@ class CustomerMonthParity(unittest.TestCase):
                 ("A", "2026-01"): Decimal("225.00"), ("B", "2026-01"): Decimal("675.00"),
                 ("C", "2026-01"): Decimal("300.00"), ("A", "2026-02"): Decimal("200.00"),
                 ("B", "2026-02"): Decimal("600.00"), ("C", "2026-02"): Decimal("400.00")})
-            self.assertEqual(rows[("A", "2026-02")]["sales"], Decimal("0.00"))
+            self.assertEqual(rows[("A", "2026-02")]["sales"], Decimal("0"))
             self.assertEqual(rows[("B", "2026-02")]["transactions"], 1)
-            columns = result.manifest["totals"]["by_output"]["customer_targets"]["AUD"]["columns"]
-            self.assertEqual(columns["sales"]["population"], "470.00")
+            columns = result.manifest["totals"]["by_output"]["customer_targets"]["columns"]
+            self.assertEqual(columns["sales"]["population"], "470")
             self.assertNotIn("target_context", columns)
             self.assertEqual(columns["allocated_target"]["allocation"]["source_total"], "2400.00")
-            self.assertEqual(sum(row["target_context"] for row in rows.values()), Decimal("4100.00"))
+            self.assertEqual(sum(row["target_context"] for row in rows.values()), Decimal("4100"))
 
     def test_filter_and_missing_target_scenarios_match_rust(self):
         scenarios = self.golden["scenarios"]
@@ -395,18 +387,30 @@ class ExactValues(unittest.TestCase):
             self.assertIs(type(row[name]), type(value), name)
             if isinstance(value, Decimal):
                 self.assertEqual(str(row[name]), str(value), name)
-                self.assertEqual(schema[name]["scale"], max(0, -value.as_tuple().exponent), name)
-        self.assertEqual(schema["scale_38"], {"kind": "decimal", "precision": 38, "scale": 38})
-        self.assertEqual(schema["precision_38"], {"kind": "decimal", "precision": 38, "scale": 0})
+                self.assertEqual(schema[name], {"kind": "decimal"}, name)
+        self.assertEqual(schema["scale_38"], {"kind": "decimal"})
+        self.assertEqual(schema["precision_38"], {"kind": "decimal"})
         self.assertEqual(schema["int64_max"], {"kind": "int64"})
         saved = recipe.to_json()
         self.assertIn('"9223372036854775807"', saved)
         self.assertIn('"0.12345678901234567890123456789012345678"', saved)
 
-    def test_declared_precision_and_scale_survive(self):
-        row, schema, _ = self.run_row([("money", b.lit(Decimal("7.5"), 18, 2))])
+    def test_precisionless_decimal_type_and_legacy_rejection(self):
+        self.assertEqual(b.decimal_type(), {"kind": "decimal"})
+        with self.assertRaises(TypeError):
+            b.decimal_type(18, 2)
+        with self.assertRaises(TypeError):
+            b.lit(Decimal("7.5"), 18, 2)
+        legacy = literal_recipe([])
+        legacy["sources"][0]["projection"]["fields"]["x"] = {
+            "path": "/x", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}
+        }
+        with self.assertRaises(iresiphi.IresiphiError) as raised:
+            iresiphi.Recipe(legacy)
+        self.assertEqual(raised.exception.code, "INVALID_RECIPE")
+        row, schema, _ = self.run_row([("money", b.lit(Decimal("7.50")))])
         self.assertEqual(str(row["money"]), "7.50")
-        self.assertEqual(schema["money"], {"kind": "decimal", "precision": 18, "scale": 2})
+        self.assertEqual(schema["money"], {"kind": "decimal"})
 
     def test_quantization_ties_and_nulls(self):
         cases = {
@@ -416,11 +420,17 @@ class ExactValues(unittest.TestCase):
             "half_even_negative_up": (Decimal("-1.015"), "half_even", "-1.02"),
             "toward_zero": (Decimal("1.019"), "toward_zero", "1.01"),
             "toward_zero_negative": (Decimal("-1.019"), "toward_zero", "-1.01"),
+            "ceiling_positive": (Decimal("1.001"), "ceiling", "1.01"),
+            "ceiling_exact": (Decimal("1.000"), "ceiling", "1.00"),
+            "ceiling_negative": (Decimal("-1.001"), "ceiling", "-1.00"),
+            "away_from_zero_positive": (Decimal("1.001"), "away_from_zero", "1.01"),
+            "away_from_zero_exact": (Decimal("1.000"), "away_from_zero", "1.00"),
+            "away_from_zero_negative": (Decimal("-1.001"), "away_from_zero", "-1.01"),
         }
-        columns = [(name, b.quantize(b.lit(value), 10, 2, rounding))
+        columns = [(name, b.quantize(b.lit(value), 2, rounding))
                    for name, (value, rounding, _) in cases.items()]
         columns += [("null_int", b.cast(b.lit(None), b.int64_type())),
-                    ("null_decimal", b.cast(b.lit(None), b.decimal_type(38, 38))),
+                    ("null_decimal", b.cast(b.lit(None), b.decimal_type())),
                     ("null_date", b.cast(b.lit(None), b.date_type())),
                     ("null_equals_null", b.equal(b.cast(b.lit(None), b.int64_type()),
                                                  b.cast(b.lit(None), b.int64_type())))]
@@ -442,14 +452,16 @@ class ExactValues(unittest.TestCase):
             with self.assertRaises(iresiphi.IresiphiError) as raised:
                 iresiphi.Recipe(literal_recipe([("bad", b.lit(value))]))
             self.assertEqual(raised.exception.phase, "validation")
-        with self.assertRaises(iresiphi.IresiphiError):
+        with self.assertRaises(iresiphi.IresiphiError) as raised:
             iresiphi.Recipe(literal_recipe([("bad", b.lit(Decimal("1" * 39)))]))
-        with self.assertRaises(iresiphi.IresiphiError):
-            iresiphi.Recipe(literal_recipe([("bad", b.lit(Decimal("1.234"), 10, 2))]))
+        self.assertEqual(raised.exception.code, "PRECISION_OVERFLOW")
+        with self.assertRaises(iresiphi.IresiphiError) as raised:
+            iresiphi.Recipe(literal_recipe([("bad", b.lit(Decimal("0." + "0" * 38 + "1")))]))
+        self.assertEqual(raised.exception.code, "PRECISION_OVERFLOW")
 
     def test_from_tagged_is_exact(self):
         self.assertEqual(iresiphi.from_tagged({"kind": "int64", "value": "-9223372036854775808"}), -(2**63))
-        value = iresiphi.from_tagged({"kind": "decimal", "value": "+007.5", "precision": 5, "scale": 2})
+        value = iresiphi.from_tagged({"kind": "decimal", "value": "+007.50"})
         self.assertEqual(str(value), "7.50")
         self.assertEqual(iresiphi.from_tagged({"kind": "date", "value": "9999-12-31"}),
                          datetime.date(9999, 12, 31))

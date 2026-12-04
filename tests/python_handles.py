@@ -26,7 +26,7 @@ def lines_recipe(columns=None):
                           ("day", b.lit(datetime.date(2026, 11, 12)))]
     return b.recipe("lines", [b.source("lines", {
         "id": b.field("/id", b.string_type()),
-        "amount": b.field("/amount", b.decimal_type(20, 2)),
+        "amount": b.field("/amount", b.decimal_type()),
     }, ["id"], array="/lines")], [b.output("lines_out", "lines", [b.column(n, e) for n, e in columns])])
 
 
@@ -175,7 +175,7 @@ class Handles(unittest.TestCase):
         self.assertEqual(len(first), 10)
         self.assertEqual(manifest["run_id"], run_id)
         self.assertEqual(diagnostics, [])
-        self.assertEqual({k: schema[1][k] for k in ("name", "type")}, {"name": "amount", "type": {"kind": "decimal", "precision": 20, "scale": 2}})
+        self.assertEqual({k: schema[1][k] for k in ("name", "type")}, {"name": "amount", "type": {"kind": "decimal"}})
         self.assertEqual(schema[1]["ownership"], "owned")
         self.assertEqual(repr(result), "<iresiphi.RunResult closed>")
 
@@ -261,7 +261,7 @@ class Handles(unittest.TestCase):
         cases = {
             "callable": lambda d: d["outputs"][0]["columns"][0].update(expr=lambda row: row),
             "float": lambda d: d["outputs"][0]["columns"][0].update(
-                expr={"op": "literal", "value": {"kind": "decimal", "value": 1.5, "precision": 2, "scale": 1}}),
+                expr={"op": "literal", "value": {"kind": "decimal", "value": 1.5}}),
             "bare decimal": lambda d: d["outputs"][0]["columns"][0].update(expr=Decimal("1.5")),
             "object": lambda d: d.update(annotations={"x": object()}),
         }

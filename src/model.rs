@@ -1,36 +1,52 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Type {
     Boolean,
     Int64,
     String,
-    Decimal { precision: u8, scale: u8 },
+    Decimal,
     Date,
+}
+impl<'de> Deserialize<'de> for Type {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Kind {
+            Boolean,
+            Int64,
+            String,
+            Decimal,
+            Date,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawType {
+            kind: Kind,
+        }
+        let raw = RawType::deserialize(deserializer)?;
+        Ok(match raw.kind {
+            Kind::Boolean => Type::Boolean,
+            Kind::Int64 => Type::Int64,
+            Kind::String => Type::String,
+            Kind::Decimal => Type::Decimal,
+            Kind::Date => Type::Date,
+        })
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Value {
     Null,
-    Boolean {
-        value: bool,
-    },
-    Int64 {
-        value: String,
-    },
-    String {
-        value: String,
-    },
-    Decimal {
-        value: String,
-        precision: u8,
-        scale: u8,
-    },
-    Date {
-        value: String,
-    },
+    Boolean { value: bool },
+    Int64 { value: String },
+    String { value: String },
+    Decimal { value: String },
+    Date { value: String },
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +70,16 @@ pub struct Recipe {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub populations: Vec<Population>,
 }
+/// A declared business-key uniqueness check on a [`Source`]. Every record
+/// sharing a non-null key tuple with another record of the same source is
+/// flagged per line with status `duplicate` and evidence listing the clashing
+/// siblings, without failing the run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UniqueKey {
+    pub id: String,
+    pub keys: Vec<String>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
@@ -61,6 +87,10 @@ pub struct Source {
     pub projection: Projection,
     pub identity: Vec<String>,
     pub grain: Vec<String>,
+    /// Declared business-key uniqueness checks. Omitted when empty so recipes
+    /// that declare none keep their canonical JSON and hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unique: Vec<UniqueKey>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +126,36 @@ pub struct Relationship {
     /// from a date of the target record. Only on relationships from a population.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<PeriodMatch>,
+    /// Numeric range keys (for example weight breaks and price bands). Omitted
+    /// when empty so recipes that declare none keep their canonical JSON and hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub range_keys: Vec<RangeKey>,
+}
+/// Bound inclusivity for a numeric [`RangeKey`].
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RangeBounds {
+    /// `lower <= value < upper` (default, matching [`Validity`]).
+    #[default]
+    HalfOpen,
+    /// `lower <= value <= upper`.
+    Inclusive,
+    /// `lower < value <= upper`.
+    UpperInclusive,
+    /// `lower < value < upper`.
+    Exclusive,
+}
+/// Numeric range qualification on a relationship: matches target rows whose
+/// `[lower, upper]` interval contains `value` under `bounds`. Null `lower` or
+/// `upper` on a target row is an open bound; null `value` never matches.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RangeKey {
+    pub value: String,
+    pub lower: String,
+    pub upper: String,
+    #[serde(default)]
+    pub bounds: RangeBounds,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -197,7 +257,6 @@ pub enum Expr {
     },
     Quantize {
         expr: Box<Expr>,
-        precision: u8,
         scale: u8,
         rounding: crate::scalar::Rounding,
     },
@@ -517,15 +576,16 @@ pub fn default_check(code: &str, phase: &str) -> String {
         | "XLSX_CELL_ERROR"
         | "FORMULA_CACHE_MISSING"
         | "FORMULA_CACHE_UNCERTAIN"
+        | "PRECISION_OVERFLOW"
         | "ARITHMETIC_OVERFLOW" => "data.types".into(),
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => "data.identity".into(),
+        "DUPLICATE_BUSINESS_KEY" => "source.uniqueness".into(),
         "CARDINALITY_VIOLATION" => "data.relationships".into(),
         "INVALID_INTERVAL" => "data.rate_validity".into(),
-        "LOOKUP_AMBIGUOUS" => "lookup.cardinality".into(),
+        "LOOKUP_AMBIGUOUS" | "LOOKUP_DUPLICATE_CANDIDATES" => "lookup.cardinality".into(),
         "LOOKUP_UNMATCHED" => "lookup.coverage".into(),
         "DETAIL_MULTIPLE_PARENTS" if phase == "aggregate" => "aggregate.detail_parent".into(),
         "ORPHAN_DETAIL" | "DETAIL_MULTIPLE_PARENTS" => "detail.parent".into(),
-        "MIXED_CURRENCY" => "aggregate.currency".into(),
         "ALLOCATION_NULL_WEIGHT" | "ALLOCATION_NEGATIVE_WEIGHT" => "allocation.weights".into(),
         "ALLOCATION_ZERO_WEIGHT" | "ALLOCATION_NO_RECIPIENTS" => "allocation.partitions".into(),
         "ALLOCATION_MISSING_QUANTITY" => "allocation.coverage".into(),
@@ -557,11 +617,18 @@ pub fn default_remediation(code: &str) -> &'static str {
             "Use an explicit aggregate or a separate detail output for finer-grained records."
         }
         "MISSING_REFERENCE" => "Declare the referenced source, field, feature or relationship.",
-        "TYPE_MISMATCH" | "PRECISION_OVERFLOW" => {
-            "Declare matching types or add an explicit cast or quantization."
+        "TYPE_MISMATCH" => "Declare matching types or add an explicit cast.",
+        "PRECISION_OVERFLOW" | "ARITHMETIC_OVERFLOW" => {
+            "Values exceeded the 38-digit exact decimal limit; quantize intermediate results explicitly or narrow inputs."
         }
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => {
             "Correct the source records so every declared identity is present and unique, or declare a different identity."
+        }
+        "DUPLICATE_BUSINESS_KEY" => {
+            "Inspect the duplicate evidence to find the clashing lines sharing the same business key; remove or correct duplicate lines and run again."
+        }
+        "INVALID_UNIQUE_KEY" => {
+            "Declare a non-empty list of distinct projected fields on the source for each unique check."
         }
         "INVALID_INTERVAL" => {
             "Correct the validity interval so valid_from is before valid_to, or leave valid_to null for an open upper bound."
@@ -572,6 +639,9 @@ pub fn default_remediation(code: &str) -> &'static str {
         "LOOKUP_AMBIGUOUS" => {
             "Inspect the candidate evidence and remove duplicate or overlapping lookup records; affected lines keep null dependent values."
         }
+        "LOOKUP_DUPLICATE_CANDIDATES" => {
+            "Inspect the candidate evidence and deduplicate the lookup source if repeated candidates are unintended; affected lines resolved because every candidate agreed on all read fields."
+        }
         "LOOKUP_UNMATCHED" => {
             "Add the missing lookup records or correct the key values; affected lines keep null dependent values."
         }
@@ -579,9 +649,6 @@ pub fn default_remediation(code: &str) -> &'static str {
             "Inspect the parent keys and assign each contributing detail record to a single parent."
         }
         "ORPHAN_DETAIL" => "Correct the detail parent keys or supply the missing parent lines.",
-        "MIXED_CURRENCY" => {
-            "Group by currency or filter the aggregate input to one currency; amounts in different currencies are never summed or compared."
-        }
         "CONTEXT_NOT_CONSTANT" => {
             "Group by the dimension that owns the broadcast value, or aggregate it from its original source; a context reduction requires equal values."
         }
@@ -778,7 +845,6 @@ pub struct Allocation {
     /// Recipient subset, applied before normalization; it changes shares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_filter: Option<Expr>,
-    pub precision: u8,
     pub scale: u8,
     pub residual: ResidualPolicy,
     /// Absent means `error`.

@@ -26,8 +26,8 @@ fn header(mut field: Json) -> Json {
     field["header"] = json!(true);
     field
 }
-fn dec(path: &str, p: u8, s: u8) -> Json {
-    json!({"path":path,"data_type":{"kind":"decimal","precision":p,"scale":s}})
+fn dec(path: &str) -> Json {
+    json!({"path":path,"data_type":{"kind":"decimal"}})
 }
 fn date(path: &str) -> Json {
     json!({"path":path,"data_type":{"kind":"date"}})
@@ -119,11 +119,9 @@ fn s(value: &str) -> Value {
         value: value.into(),
     }
 }
-fn d(value: &str, precision: u8, scale: u8) -> Value {
+fn d(value: &str) -> Value {
     Value::Decimal {
         value: value.into(),
-        precision,
-        scale,
     }
 }
 
@@ -237,10 +235,10 @@ fn json_empty_string_is_not_null_and_mistyped_values_fail() {
     );
     assert_eq!(one.read().unwrap()[0].fields["note"], s(""));
     for (field, value) in [
-        (nullable(dec("/v", 10, 2)), json!("")),
+        (nullable(dec("/v")), json!("")),
         (nullable(string("/v")), json!(12)),
         (nullable(string("/v")), json!(true)),
-        (nullable(dec("/v", 10, 2)), json!(true)),
+        (nullable(dec("/v")), json!(true)),
         (nullable(date("/v")), json!(20261112)),
         (nullable(int("/v")), json!(true)),
         (nullable(string("/v")), json!({"nested":"x"})),
@@ -274,25 +272,26 @@ fn json_duplicate_keys_are_detected_after_escape_decoding() {
 fn json_numeric_literals_parse_exactly_or_fail() {
     let one = One::new(
         "json",
-        br#"{"lines":[{"id":"1","v":0.1},{"id":"2","v":1E-2},{"id":"3","v":-0.50}]}"#,
+        br#"{"lines":[{"id":"1","v":0.1},{"id":"2","v":1E-2},{"id":"3","v":-0.50},{"id":"4","v":1.005}]}"#,
         Some("/lines"),
-        json!({"id":string("/id"),"v":dec("/v",10,2)}),
+        json!({"id":string("/id"),"v":dec("/v")}),
     );
     let rows = one.read().unwrap();
-    assert_eq!(rows[0].fields["v"], d("0.10", 10, 2));
+    assert_eq!(rows[0].fields["v"], d("0.1"));
     assert_eq!(rows[0].raw["v"].to_string(), "0.1");
-    assert_eq!(rows[1].fields["v"], d("0.01", 10, 2));
-    assert_eq!(rows[2].fields["v"], d("-0.50", 10, 2));
-    // Excess scale and precision fail rather than round; floats are never an intermediate.
-    for literal in ["1.005", "123456789.01", "1e400", "1e-3"] {
+    assert_eq!(rows[1].fields["v"], d("0.01"));
+    assert_eq!(rows[2].fields["v"], d("-0.50"));
+    assert_eq!(rows[3].fields["v"], d("1.005"));
+    // Overflow past Decimal128's 38-digit / scale-38 ceiling fails with PRECISION_OVERFLOW; floats are never an intermediate.
+    for literal in ["100000000000000000000000000000000000000", "1e400", "1e-39"] {
         let doc = format!(r#"{{"lines":[{{"id":"1","v":{literal}}}]}}"#);
         let one = One::new(
             "json",
             doc.as_bytes(),
             Some("/lines"),
-            json!({"id":string("/id"),"v":dec("/v",10,2)}),
+            json!({"id":string("/id"),"v":dec("/v")}),
         );
-        assert_eq!(one.code(), "INVALID_DECIMAL", "{literal}");
+        assert_eq!(one.code(), "PRECISION_OVERFLOW", "{literal}");
     }
     for literal in ["9223372036854775808", "1.0", "1e3"] {
         let doc = format!(r#"{{"lines":[{{"id":"1","v":{literal}}}]}}"#);
@@ -316,7 +315,7 @@ fn nan_and_infinity_are_rejected_not_null() {
             "json",
             doc,
             Some("/lines"),
-            json!({"id":string("/id"),"v":nullable(dec("/v",10,2))}),
+            json!({"id":string("/id"),"v":nullable(dec("/v"))}),
         );
         assert_eq!(one.code(), "INVALID_JSON");
     }
@@ -326,7 +325,7 @@ fn nan_and_infinity_are_rejected_not_null() {
             "json",
             doc.as_bytes(),
             Some("/lines"),
-            json!({"id":string("/id"),"v":nullable(dec("/v",10,2))}),
+            json!({"id":string("/id"),"v":nullable(dec("/v"))}),
         );
         assert_eq!(one.code(), "INVALID_DECIMAL", "JSON {text}");
         let csv = format!("id,v\n1,{text}\n");
@@ -334,7 +333,7 @@ fn nan_and_infinity_are_rejected_not_null() {
             "csv",
             csv.as_bytes(),
             None,
-            json!({"id":string("id"),"v":nullable(dec("v",10,2))}),
+            json!({"id":string("id"),"v":nullable(dec("v"))}),
         );
         assert_eq!(one.code(), "INVALID_DECIMAL", "CSV {text}");
     }
@@ -642,13 +641,13 @@ fn lines_and_components(root: &Path, lines: &str, components: &str) -> (Recipe, 
             source(
                 "lines",
                 Some("/lines"),
-                json!({"supplier":header(string("/supplier")),"invoice":header(string("/invoice")),"id":string("/id"),"billed":dec("/billed",18,2)}),
+                json!({"supplier":header(string("/supplier")),"invoice":header(string("/invoice")),"id":string("/id"),"billed":dec("/billed")}),
                 &["supplier", "invoice", "id"],
             ),
             source(
                 "components",
                 None,
-                json!({"id":string("id"),"supplier":string("supplier"),"invoice":string("invoice"),"line":string("line"),"amount":dec("amount",18,2)}),
+                json!({"id":string("id"),"supplier":string("supplier"),"invoice":string("invoice"),"line":string("line"),"amount":dec("amount")}),
                 &["id"],
             ),
         ],
@@ -775,14 +774,15 @@ fn batch_byte_limit_rejects_a_single_oversized_record() {
 
 #[test]
 fn json_and_csv_deliver_the_same_typed_batch_contract() {
-    let fields = json!({"id":string("id"),"amount":dec("amount",20,2),"day":date("day"),"n":nullable(int("n"))});
+    let fields =
+        json!({"id":string("id"),"amount":dec("amount"),"day":date("day"),"n":nullable(int("n"))});
     let mut csv = One::new(
         "csv",
         b"id,amount,day,n\n1,1.10,2026-01-01,\\N\n2,2,2026-01-02,7\n3,3.30,2026-01-03,8\n4,4.40,2026-01-04,9\n5,5.50,2026-01-05,10\n",
         None,
         fields,
     );
-    let mut json_fields = json!({"id":string("/id"),"amount":dec("/amount",20,2),"day":date("/day"),"n":nullable(int("/n"))});
+    let mut json_fields = json!({"id":string("/id"),"amount":dec("/amount"),"day":date("/day"),"n":nullable(int("/n"))});
     let doc = json!({"lines":(1..=5).map(|i|json!({"id":i.to_string(),"amount":format!("{i}.{i}0"),"day":format!("2026-01-0{i}"),"n":if i==1{Json::Null}else{json!(i+5)}})).collect::<Vec<_>>()}).to_string();
     let mut json = One::new("json", doc.as_bytes(), Some("/lines"), json_fields.take());
     let mut schemas = vec![];
@@ -814,7 +814,7 @@ fn json_and_csv_deliver_the_same_typed_batch_contract() {
     use datafusion::arrow::datatypes::DataType;
     assert_eq!(
         schema.field_with_name("amount").unwrap().data_type(),
-        &DataType::Decimal128(20, 2)
+        &DataType::Decimal128(38, 2)
     );
     assert_eq!(
         schema.field_with_name("day").unwrap().data_type(),
@@ -946,9 +946,14 @@ fn public_run_fails_without_tables_on_source_contract_violations() {
             "INVALID_CSV",
         ),
         (
-            r#"{"supplier":"A","invoice":"A1","lines":[{"id":"1","billed":1.001}]}"#,
+            r#"{"supplier":"A","invoice":"A1","lines":[{"id":"1","billed":"not-a-number"}]}"#,
             COMPONENTS,
             "INVALID_DECIMAL",
+        ),
+        (
+            r#"{"supplier":"A","invoice":"A1","lines":[{"id":"1","billed":100000000000000000000000000000000000000}]}"#,
+            COMPONENTS,
+            "PRECISION_OVERFLOW",
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();

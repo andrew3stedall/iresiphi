@@ -50,9 +50,11 @@ core cancellation token; cancellation is cooperative. Rejected runs carry
 `error.record`, `error.report` and `error.report_id`, including cancelled reports.
 
 Recipe input is JSON text or portable declarative data using the Rust tagged
-literal format. Decimal values are strings with declared precision and scale;
-Int64 literals are tagged decimal integer strings. Output Int64 values are
-`bigint`, decimal values are exact strings (including trailing zeros), and dates
+literal format. Decimal fields declare `{"kind": "decimal"}` without precision
+or scale, decimal literals are tagged exact decimal strings (`{"kind": "decimal", "value": "..."}`),
+and Int64 literals are tagged decimal integer strings. Output Int64 values are
+`bigint`, decimal values are exact strings (preserving written fractional digits,
+including trailing zeros), and dates
 are ISO strings. Metadata integers are also `bigint`, parsed without a double.
 Safe integer JavaScript numbers are accepted for structural fields such as scale
 and limits; fractional numbers, callbacks and live objects are rejected. Use

@@ -58,7 +58,7 @@ fn recipe_doc(eligibility: Json) -> Json {
                 "order_no":column("order_no","int64"),
                 "cust":{"path":"cust","data_type":{"kind":"string"},"nullable":true},
                 "booked":{"path":"booked","data_type":{"kind":"date"},"nullable":true},
-                "net":{"path":"net","data_type":{"kind":"decimal","precision":18,"scale":2}},
+                "net":{"path":"net","data_type":{"kind":"decimal"}},
                 "open":column("open","boolean")}}},
             {"id":"customers","identity":["CustNo"],"grain":["CustNo"],"projection":{"fields":{
                 "CustNo":column("CustNo","string"),"SalesArea":column("SalesArea","string")}}},
@@ -350,7 +350,7 @@ fn explain_names_each_placement_without_opening_a_source() {
 fn a_decimal_comparison_is_never_pushed() {
     let over_fifty = op(
         "less",
-        json!({"op":"literal","value":{"kind":"decimal","value":"50.00","precision":18,"scale":2}}),
+        json!({"op":"literal","value":{"kind":"decimal","value":"50.00"}}),
         field("net"),
     );
     // Preferring the source keeps the comparison local and says why.
@@ -519,7 +519,7 @@ fn values_convert_by_storage_class_and_never_through_a_float() {
         ],
     );
     let nets: Vec<_> = rows(&f.succeeded()).into_iter().map(|r| r.1).collect();
-    assert_eq!(nets, ["60.00", "0.10"]);
+    assert_eq!(nets, ["60", "0.10"]);
 
     for (bad, code) in [
         ("(1,'A','2026-01-05',60.5,1)", "INVALID_VALUE"), // REAL decimal
@@ -1073,8 +1073,7 @@ fn reduction_boolean_decimal_encoding_and_limits() {
 
     let mut f = colocated_fixture();
     for (i, key) in [(0, "cust"), (1, "CustNo")] {
-        f.doc["sources"][i]["projection"]["fields"][key]["data_type"] =
-            json!({"kind":"decimal","precision":10,"scale":2});
+        f.doc["sources"][i]["projection"]["fields"][key]["data_type"] = json!({"kind":"decimal"});
     }
     database(
         &f.bindings["orders"].path,

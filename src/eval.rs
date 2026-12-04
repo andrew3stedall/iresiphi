@@ -1,21 +1,24 @@
 use crate::{
     model::*,
-    scalar::{Decimal, Rounding},
+    scalar::Decimal,
     validation::{canonical_value, expression_type, value_type},
 };
-use num_bigint::BigInt;
 use std::cmp::Ordering;
 fn fail(code: &str, message: impl Into<String>) -> Error {
     Error::new(code, "execution", message)
 }
 fn decimal(v: &Value) -> Result<Decimal> {
-    if let Value::Decimal {
-        value,
-        precision,
-        scale,
-    } = v
-    {
-        Decimal::parse(value, *precision, *scale).map_err(|e| fail("INVALID_VALUE", e.to_string()))
+    if let Value::Decimal { value } = v {
+        Decimal::parse(value).map_err(|e| {
+            fail(
+                if e.is_overflow() {
+                    "PRECISION_OVERFLOW"
+                } else {
+                    "INVALID_VALUE"
+                },
+                e.to_string(),
+            )
+        })
     } else {
         Err(fail("TYPE_MISMATCH", "decimal required"))
     }
@@ -23,8 +26,6 @@ fn decimal(v: &Value) -> Result<Decimal> {
 fn dv(d: Decimal) -> Value {
     Value::Decimal {
         value: d.to_string(),
-        precision: d.precision,
-        scale: d.scale,
     }
 }
 fn integer(v: &Value) -> Result<i64> {
@@ -50,14 +51,7 @@ pub fn compare(a: &Value, b: &Value) -> Result<Option<Ordering>> {
         return Ok(None);
     }
     Ok(Some(match (a, b) {
-        (Value::Decimal { .. }, Value::Decimal { .. }) => {
-            let x = decimal(a)?;
-            let y = decimal(b)?;
-            let s = x.scale.max(y.scale);
-            let left = BigInt::from(x.coefficient) * BigInt::from(10).pow((s - x.scale).into());
-            let right = BigInt::from(y.coefficient) * BigInt::from(10).pow((s - y.scale).into());
-            left.cmp(&right)
-        }
+        (Value::Decimal { .. }, Value::Decimal { .. }) => decimal(a)?.cmp_value(decimal(b)?),
         (Value::Int64 { .. }, Value::Int64 { .. }) => integer(a)?.cmp(&integer(b)?),
         (Value::String { value: a }, Value::String { value: b })
         | (Value::Date { value: a }, Value::Date { value: b }) => a.cmp(b),
@@ -81,7 +75,7 @@ pub fn cast(value: Value, target: &Type) -> Result<Value> {
                 Value::String { value }
                 | Value::Date { value }
                 | Value::Int64 { value }
-                | Value::Decimal { value, .. } => value,
+                | Value::Decimal { value } => value,
                 Value::Boolean { value } => value.to_string(),
                 Value::Null => unreachable!(),
             },
@@ -107,32 +101,26 @@ pub fn cast(value: Value, target: &Type) -> Result<Value> {
                 value: n.to_string(),
             }
         }
-        Type::Decimal { precision, scale } => {
-            let text = match &value {
-                Value::String { value } => value.clone(),
-                // Integer text is always well formed, so failure is narrowing overflow.
-                Value::Int64 { value } => {
-                    return Ok(dv(Decimal::parse(value, *precision, *scale)
-                        .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?));
-                }
-                Value::Decimal { .. } => {
-                    let d = decimal(&value)?;
-                    let out = d
-                        .quantize(*precision, *scale, Rounding::TowardZero)
-                        .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?;
-                    if compare(&value, &dv(out))? != Some(Ordering::Equal) {
-                        return Err(fail(
-                            "INVALID_CAST",
-                            "inexact decimal cast requires quantize",
-                        ));
-                    }
-                    return Ok(dv(out));
-                }
-                _ => return Err(fail("INVALID_CAST", "cannot convert value to decimal")),
-            };
-            dv(Decimal::parse(&text, *precision, *scale)
-                .map_err(|e| fail("INVALID_CAST", e.to_string()))?)
-        }
+        Type::Decimal => match &value {
+            Value::String { value } => {
+                let d = Decimal::parse(value).map_err(|e| {
+                    fail(
+                        if e.is_overflow() {
+                            "ARITHMETIC_OVERFLOW"
+                        } else {
+                            "INVALID_CAST"
+                        },
+                        e.to_string(),
+                    )
+                })?;
+                dv(d)
+            }
+            Value::Int64 { value } => dv(
+                Decimal::parse(value).map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?
+            ),
+            Value::Decimal { .. } => value,
+            _ => return Err(fail("INVALID_CAST", "cannot convert value to decimal")),
+        },
         Type::Date => match value {
             Value::Date { value } | Value::String { value } => Value::Date { value },
             _ => return Err(fail("INVALID_CAST", "date requires explicit ISO text")),
@@ -188,9 +176,6 @@ where
             if a == Value::Null || b == Value::Null {
                 return Ok(Value::Null);
             }
-            if !matches!(expr, Multiply { .. }) {
-                check_currencies(left, right, r, resolver, depth)?;
-            }
             match (&a, &b) {
                 (Value::Int64 { .. }, Value::Int64 { .. }) => {
                     let a = integer(&a)?;
@@ -208,13 +193,10 @@ where
                 (Value::Decimal { .. }, Value::Decimal { .. }) => {
                     let a = decimal(&a)?;
                     let b = decimal(&b)?;
-                    let Some(Type::Decimal { precision, scale }) = expression_type(expr, r)? else {
-                        return Err(fail("TYPE_MISMATCH", "decimal arithmetic"));
-                    };
                     let result = match expr {
-                        Add { .. } => a.checked_add(b, precision, scale),
-                        Subtract { .. } => a.checked_sub(b, precision, scale),
-                        _ => a.checked_mul(b, precision, scale),
+                        Add { .. } => a.checked_add(b),
+                        Subtract { .. } => a.checked_sub(b),
+                        _ => a.checked_mul(b),
                     }
                     .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?;
                     Ok(dv(result))
@@ -225,9 +207,6 @@ where
         Equal { left, right } | Less { left, right } | LessEqual { left, right } => {
             let a = next(left)?;
             let b = next(right)?;
-            if matches!((&a, &b), (Value::Decimal { .. }, Value::Decimal { .. })) {
-                check_currencies(left, right, r, resolver, depth)?;
-            }
             let order = compare(&a, &b)?;
             Ok(bv(order.map(|x| match expr {
                 Equal { .. } => x == Ordering::Equal,
@@ -307,7 +286,6 @@ where
         Cast { expr, data_type } => cast(next(expr)?, data_type),
         Quantize {
             expr,
-            precision,
             scale,
             rounding,
         } => {
@@ -316,7 +294,7 @@ where
                 return Ok(value);
             }
             Ok(dv(decimal(&value)?
-                .quantize(*precision, *scale, *rounding)
+                .quantize(*scale, *rounding)
                 .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?))
         }
         Aggregate { .. } => Err(fail(
@@ -324,110 +302,4 @@ where
             "aggregate requires executor population context",
         )),
     }
-}
-
-/// Currency follows the selected value of a monetary operand, rather than every
-/// branch or Boolean predicate that appears anywhere in its expression tree.
-fn currencies<F>(expr: &Expr, r: &Recipe, resolver: &mut F, depth: usize) -> Result<Vec<Value>>
-where
-    F: FnMut(&str, &str, &[String]) -> Result<Value>,
-{
-    if depth > 256 {
-        return Err(fail("RESOURCE_LIMIT", "expression depth exceeds 256"));
-    }
-    use Expr::*;
-    let expressions: Vec<&Expr> = match expr {
-        Field {
-            source,
-            field,
-            path,
-        } => {
-            if crate::validation::currency_amount(r, source, field)
-                && resolver(source, field, path)? != Value::Null
-            {
-                let currency = resolver(source, "currency", path)?;
-                if currency == Value::Null {
-                    return Err(fail(
-                        "MIXED_CURRENCY",
-                        "a non-null monetary operand has no currency code",
-                    )
-                    .with_remediation("Supply the missing currency code for the amount.")
-                    .with_check("expression.currency"));
-                }
-                return Ok(vec![currency]);
-            }
-            vec![]
-        }
-        Feature { id } => r
-            .features
-            .iter()
-            .find(|f| f.id == *id)
-            .map(|f| vec![&f.expr])
-            .unwrap_or_default(),
-        Case {
-            condition,
-            then,
-            otherwise,
-        } => {
-            if truth(&evaluate(condition, r, resolver, depth + 1)?)? == Some(true) {
-                vec![then]
-            } else {
-                vec![otherwise]
-            }
-        }
-        Coalesce { values } => {
-            let mut selected = vec![];
-            for value in values {
-                if evaluate(value, r, resolver, depth + 1)? != Value::Null {
-                    selected.push(value);
-                    break;
-                }
-            }
-            selected
-        }
-        Add { left, right } | Subtract { left, right } | Multiply { left, right } => {
-            vec![left, right]
-        }
-        Cast {
-            expr,
-            data_type: Type::Decimal { .. },
-        }
-        | Quantize { expr, .. } => vec![expr],
-        _ => vec![],
-    };
-    let mut result = vec![];
-    for child in expressions {
-        for currency in currencies(child, r, resolver, depth + 1)? {
-            if !result.contains(&currency) {
-                result.push(currency);
-            }
-        }
-    }
-    Ok(result)
-}
-
-fn check_currencies<F>(
-    left: &Expr,
-    right: &Expr,
-    r: &Recipe,
-    resolver: &mut F,
-    depth: usize,
-) -> Result<()>
-where
-    F: FnMut(&str, &str, &[String]) -> Result<Value>,
-{
-    let mut found = currencies(left, r, resolver, depth + 1)?;
-    for currency in currencies(right, r, resolver, depth + 1)? {
-        if !found.contains(&currency) {
-            found.push(currency);
-        }
-    }
-    if found.len() > 1 {
-        return Err(fail(
-            "MIXED_CURRENCY",
-            "amounts in different currencies cannot be added, subtracted or compared",
-        )
-        .with_check("expression.currency"));
-    }
-    Ok(())
 }

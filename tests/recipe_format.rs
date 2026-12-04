@@ -17,15 +17,15 @@ fn document() -> Json {
             {"id":"lines","identity":["supplier","id"],"grain":["supplier","id"],"projection":{"array":"","fields":{
                 "id":{"path":"/id","data_type":{"kind":"string"}},
                 "supplier":{"path":"/supplier","data_type":{"kind":"string"}},
-                "quantity":{"path":"/quantity","data_type":{"kind":"decimal","precision":12,"scale":4}}
+                "quantity":{"path":"/quantity","data_type":{"kind":"decimal"}}
             }}},
             {"id":"rates","identity":["supplier"],"grain":["supplier"],"projection":{"fields":{
                 "supplier":{"path":"supplier","data_type":{"kind":"string"}},
-                "rate":{"path":"rate","data_type":{"kind":"decimal","precision":14,"scale":6}}
+                "rate":{"path":"rate","data_type":{"kind":"decimal"}}
             }}}
         ],
         "relationships":[{"id":"rate","from":"lines","to":"rates","from_keys":["supplier"],"to_keys":["supplier"],"cardinality":"many_to_one"}],
-        "features":[{"id":"charge","expr":{"op":"quantize","precision":18,"scale":2,"rounding":"half_even","expr":{"op":"multiply",
+        "features":[{"id":"charge","expr":{"op":"quantize","scale":2,"rounding":"half_even","expr":{"op":"multiply",
             "left":{"op":"field","source":"lines","field":"quantity"},
             "right":{"op":"field","source":"rates","field":"rate","path":["rate"]}}}}],
         "outputs":[{"id":"review","anchor":"lines","columns":[
@@ -115,7 +115,7 @@ fn numeric_literals_must_be_tagged_strings() {
     doc["outputs"][0]["columns"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"name":"x","expr":{"op":"literal","value":{"kind":"decimal","value":1.5,"precision":3,"scale":2}}}));
+        .push(json!({"name":"x","expr":{"op":"literal","value":{"kind":"decimal","value":1.5}}}));
     assert_eq!(load_code(&doc), "INVALID_RECIPE");
     let mut doc = document();
     doc["outputs"][0]["columns"]
@@ -241,6 +241,8 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
     let changes: Vec<(&str, Json)> = vec![
         ("/name", json!("renamed")),
         ("/features/0/expr/rounding", json!("toward_zero")),
+        ("/features/0/expr/rounding", json!("ceiling")),
+        ("/features/0/expr/rounding", json!("away_from_zero")),
         ("/sources/0/identity", json!(["id", "supplier"])),
         ("/outputs/0/columns", {
             let mut columns = document()["outputs"][0]["columns"].clone();
@@ -252,6 +254,26 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
         let mut doc = document();
         *doc.pointer_mut(pointer).unwrap() = value;
         assert_ne!(load(&doc).unwrap().hash().unwrap(), base, "{pointer}");
+    }
+    // Every declared rounding mode produces a distinct hash and round-trips canonically,
+    // while undeclared rounding names are rejected.
+    let mut hashes = std::collections::BTreeSet::new();
+    for mode in ["half_even", "toward_zero", "ceiling", "away_from_zero"] {
+        let mut doc = document();
+        *doc.pointer_mut("/features/0/expr/rounding").unwrap() = json!(mode);
+        let recipe = load(&doc).unwrap();
+        let saved = recipe.to_json().unwrap();
+        let reopened = Recipe::from_json(&saved).unwrap();
+        assert_eq!(reopened.to_json().unwrap(), saved, "{mode}");
+        assert!(
+            hashes.insert(recipe.hash().unwrap()),
+            "duplicate hash for {mode}"
+        );
+    }
+    for unknown in ["up", "half_up", "floor"] {
+        let mut doc = document();
+        *doc.pointer_mut("/features/0/expr/rounding").unwrap() = json!(unknown);
+        assert_eq!(load_code(&doc), "INVALID_RECIPE", "{unknown}");
     }
 }
 
@@ -595,11 +617,7 @@ fn explain_reports_unsupported_operations_with_their_node_ids() {
                 path: vec![],
             }),
             right: Box::new(Expr::Literal {
-                value: Value::Decimal {
-                    value: "0".into(),
-                    precision: 1,
-                    scale: 0,
-                },
+                value: Value::Decimal { value: "0".into() },
             }),
         },
     });
@@ -656,10 +674,7 @@ fn explain_exposes_dependencies_stages_grain_and_measure_origins() {
             .clone()
     };
     let charge = node("feature:charge");
-    assert_eq!(
-        charge["type"],
-        json!({"kind":"decimal","precision":18,"scale":2})
-    );
+    assert_eq!(charge["type"], json!({"kind":"decimal"}));
     let deps: Vec<_> = charge["depends_on"]
         .as_array()
         .unwrap()
@@ -905,11 +920,7 @@ fn rebinding_the_unchanged_recipe_to_a_second_input_set() {
         rows.sort_by_key(|(id, _)| format!("{id:?}"));
         rows
     };
-    let dec = |v: &str| Value::Decimal {
-        value: v.into(),
-        precision: 18,
-        scale: 2,
-    };
+    let dec = |v: &str| Value::Decimal { value: v.into() };
     assert_eq!(charge(&first)[0].1, dec("100.00"));
     assert_eq!(charge(&second)[0].1, dec("99.00"));
     assert_eq!(charge(&second)[1].1, dec("45.00"));
@@ -930,12 +941,13 @@ fn hash_is_independent_of_declaration_order_and_literal_spelling() {
     let literal = |value: &str| {
         let mut doc = document();
         doc["outputs"][0]["columns"].as_array_mut().unwrap().push(
-            json!({"name":"x","expr":{"op":"literal","value":{"kind":"decimal","value":value,"precision":5,"scale":2}}}),
+            json!({"name":"x","expr":{"op":"literal","value":{"kind":"decimal","value":value}}}),
         );
         load(&doc).unwrap().hash().unwrap()
     };
-    assert_eq!(literal("1.5"), literal("1.50"));
     assert_eq!(literal("+001.50"), literal("1.50"));
+    assert_eq!(literal("-0.00"), literal("0.00"));
+    assert_ne!(literal("1.5"), literal("1.50"));
     assert_ne!(literal("1.51"), literal("1.50"));
     let capabilities = |caps: Json| {
         let mut doc = document();
@@ -946,4 +958,60 @@ fn hash_is_independent_of_declaration_order_and_literal_spelling() {
         capabilities(json!(["json", "local"])),
         capabilities(json!(["local", "json"]))
     );
+}
+
+#[test]
+fn mixed_scale_decimal_branches_report_decimal_type_and_preserve_canonical_hash() {
+    let mut matching = document();
+    matching["outputs"][0]["columns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "name": "same_branch",
+            "expr": {
+                "op": "case",
+                "condition": {"op": "literal", "value": {"kind": "boolean", "value": true}},
+                "then": {"op": "literal", "value": {"kind": "decimal", "value": "10.00"}},
+                "otherwise": {"op": "literal", "value": {"kind": "decimal", "value": "20.00"}}
+            }
+        }));
+    let r_match = load(&matching).unwrap();
+    assert!(validate(&r_match).valid);
+    let canon = r_match.canonical_json().unwrap();
+    assert_eq!(
+        Recipe::from_json(&canon).unwrap().hash().unwrap(),
+        r_match.hash().unwrap()
+    );
+    let match_schema = iresiphi::validation::output_schema(&r_match);
+    let match_col = match_schema["review"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "same_branch")
+        .unwrap();
+    assert_eq!(match_col["type"], json!({"kind": "decimal"}));
+
+    let mut mixed = document();
+    mixed["outputs"][0]["columns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "name": "mixed_branch",
+            "expr": {
+                "op": "case",
+                "condition": {"op": "literal", "value": {"kind": "boolean", "value": true}},
+                "then": {"op": "literal", "value": {"kind": "decimal", "value": "50.0000"}},
+                "otherwise": {"op": "literal", "value": {"kind": "decimal", "value": "1.00000000"}}
+            }
+        }));
+    let r_mixed = load(&mixed).unwrap();
+    assert!(validate(&r_mixed).valid);
+    let mixed_schema = iresiphi::validation::output_schema(&r_mixed);
+    let mixed_col = mixed_schema["review"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "mixed_branch")
+        .unwrap();
+    assert_eq!(mixed_col["type"], json!({"kind": "decimal"}));
 }

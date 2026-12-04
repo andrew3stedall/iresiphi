@@ -52,14 +52,14 @@ fn the_customer_month_fixture_allocates_regional_targets_by_share() {
         assert_eq!(allocated(table, customer, "2026-02"), Some(february));
     }
     // Sales are unchanged by adding the allocation.
-    assert_eq!(cell(table, "B", "2026-02", "sales"), Some("120.00"));
-    assert_eq!(cell(table, "A", "2026-02", "sales"), Some("0.00"));
+    assert_eq!(cell(table, "B", "2026-02", "sales"), Some("120"));
+    assert_eq!(cell(table, "A", "2026-02", "sales"), Some("0"));
 
     // Broadcast context repeats the regional goal on every member.
     for (customer, january, february) in [
-        ("A", "900.00", "800.00"),
-        ("B", "900.00", "800.00"),
-        ("C", "300.00", "400.00"),
+        ("A", "900", "800"),
+        ("B", "900", "800"),
+        ("C", "300", "400"),
     ] {
         assert_eq!(
             cell(table, customer, "2026-01", "target_context"),
@@ -71,9 +71,9 @@ fn the_customer_month_fixture_allocates_regional_targets_by_share() {
         );
     }
 
-    let totals = &report.manifest["totals"]["by_output"]["customer_targets"]["AUD"];
+    let totals = &report.manifest["totals"]["by_output"]["customer_targets"];
     let columns = &totals["columns"];
-    assert_eq!(columns["sales"]["population"], "470.00");
+    assert_eq!(columns["sales"]["population"], "470");
     // The six-row broadcast sum (4100) is never reported as a target total.
     assert!(columns.get("target_context").is_none(), "{columns}");
     assert!(!report.manifest["totals"].to_string().contains("4100"));
@@ -132,7 +132,7 @@ fn schema_marks_allocated_and_broadcast_columns() {
     assert_eq!(allocated["ownership"], "allocated");
     assert_eq!(allocated["additive"], true);
     assert_eq!(allocated["partition"], json!(["Territory", "Period"]));
-    assert_eq!(allocated["type"], decimal(18, 2));
+    assert_eq!(allocated["type"], decimal());
     let origin = &allocated["origins"][0];
     assert_eq!(origin["source"], "source:targets");
     assert_eq!(origin["field"], "Goal");
@@ -155,13 +155,14 @@ fn selecting_a_after_allocation_keeps_its_share() {
     assert_eq!(allocated(table, "A", "2026-01"), Some("225.00"));
     assert_eq!(allocated(table, "A", "2026-02"), Some("200.00"));
     // The partitions still conserve the whole source total.
-    let column = &report.manifest["totals"]["by_output"]["customer_targets"]["AUD"]["columns"]["allocated_target"];
+    let column =
+        &report.manifest["totals"]["by_output"]["customer_targets"]["columns"]["allocated_target"];
     assert_eq!(column["population"], "425.00");
     assert_eq!(column["allocation"]["source_total"], "2400.00");
     assert_eq!(column["allocation"]["assigned_total"], "2400.00");
 
     // The output filter may also read the allocated value itself.
-    f.output()["filter"] = json!({"op":"less","left":field("customer_targets","allocated_target"),"right":{"op":"literal","value":{"kind":"decimal","value":"250","precision":3,"scale":0}}});
+    f.output()["filter"] = json!({"op":"less","left":field("customer_targets","allocated_target"),"right":{"op":"literal","value":{"kind":"decimal","value":"250"}}});
     let table = &f.succeeded().tables["customer_targets"];
     assert_eq!(table.len(), 2);
     assert_eq!(allocated(table, "A", "2026-01"), Some("225.00"));
@@ -190,7 +191,8 @@ fn a_recipient_filter_runs_before_normalization_and_changes_shares() {
         "not_recipient"
     );
     assert_eq!(partition(&report, "North", "2026-01")["recipient_count"], 1);
-    let column = &report.manifest["totals"]["by_output"]["customer_targets"]["AUD"]["columns"]["allocated_target"];
+    let column =
+        &report.manifest["totals"]["by_output"]["customer_targets"]["columns"]["allocated_target"];
     assert_eq!(column["allocation"]["assigned_total"], "2400.00");
 }
 
@@ -349,7 +351,8 @@ fn report_policy_quantizes_half_even_and_reports_a_possibly_negative_residual() 
     assert_eq!(january["policy"], "report");
     assert_eq!(january["conserved"], true);
     assert_eq!(partition(&report, "North", "2026-02")["residual"], "0.01");
-    let column = &report.manifest["totals"]["by_output"]["customer_targets"]["AUD"]["columns"]["allocated_target"];
+    let column =
+        &report.manifest["totals"]["by_output"]["customer_targets"]["columns"]["allocated_target"];
     assert_eq!(column["allocation"]["source_total"], "3.00");
     assert_eq!(column["allocation"]["assigned_total"], "3.00");
     assert_eq!(column["allocation"]["residual_total"], "0.00");
@@ -358,7 +361,7 @@ fn report_policy_quantizes_half_even_and_reports_a_possibly_negative_residual() 
 #[test]
 fn decimal_weights_and_negative_quantities_allocate_exactly() {
     let mut f = fixture();
-    f.doc["sources"][0]["projection"]["fields"]["Share"]["data_type"] = decimal(6, 3);
+    f.doc["sources"][0]["projection"]["fields"]["Share"]["data_type"] = decimal();
     f.write(
         "customers",
         "CustNo,SalesArea,Share\nA,North,0.5\nB,North,1.5\nC,South,0.125\n",
@@ -450,7 +453,8 @@ fn a_zero_weight_partition_is_an_error_unless_declared_unallocated() {
     assert_eq!(north["residual"], "900.00");
     assert_eq!(north["conserved"], true);
     assert_eq!(recipient(&report, "A", "2026-01")["status"], "unallocated");
-    let column = &report.manifest["totals"]["by_output"]["customer_targets"]["AUD"]["columns"]["allocated_target"];
+    let column =
+        &report.manifest["totals"]["by_output"]["customer_targets"]["columns"]["allocated_target"];
     assert_eq!(column["allocation"]["source_total"], "2400.00");
     assert_eq!(column["allocation"]["assigned_total"], "700.00");
     assert_eq!(column["allocation"]["residual_total"], "1700.00");
@@ -472,7 +476,8 @@ fn a_partition_without_recipients_is_an_error_unless_declared_unallocated() {
     assert_eq!(east["recipient_count"], 0);
     assert_eq!(east["residual"], "50.00");
     assert_eq!(east["status"], "unallocated");
-    let column = &report.manifest["totals"]["by_output"]["customer_targets"]["AUD"]["columns"]["allocated_target"];
+    let column =
+        &report.manifest["totals"]["by_output"]["customer_targets"]["columns"]["allocated_target"];
     assert_eq!(column["allocation"]["source_total"], "2450.00");
     assert_eq!(column["allocation"]["residual_total"], "50.00");
 
@@ -528,7 +533,8 @@ fn a_missing_target_leaves_the_recipient_null_and_unresolved_never_zero() {
         .unwrap()
         .contains("allocated_target")
     );
-    let column = &report.manifest["totals"]["by_output"]["customer_targets"]["AUD"]["columns"]["allocated_target"];
+    let column =
+        &report.manifest["totals"]["by_output"]["customer_targets"]["columns"]["allocated_target"];
     assert_eq!(
         column["population"],
         Json::Null,
@@ -559,32 +565,6 @@ fn duplicate_partition_keys_are_an_identity_violation() {
     assert_eq!(error.code, "DUPLICATE_IDENTITY");
     assert_eq!(error.check.as_deref(), Some("data.identity"));
     assert!(error.message.contains("partition"), "{}", error.message);
-}
-
-#[test]
-fn mixed_currency_between_quantity_and_recipient_is_rejected() {
-    let mut f = fixture();
-    f.doc["sources"][0]["projection"]["fields"]["currency"] = column("currency", string());
-    f.doc["sources"][2]["projection"]["fields"]["currency"] = column("currency", string());
-    f.output()["columns"][2] = named("currency", field("customer_month", "currency"));
-    f.write(
-        "customers",
-        "CustNo,SalesArea,Share,currency\nA,North,1,AUD\nB,North,3,AUD\nC,South,1,AUD\n",
-    );
-    f.write(
-        "targets",
-        "Territory,Period,Goal,currency\nNorth,2026-01,900,AUD\nSouth,2026-01,300,USD\nNorth,2026-02,800,AUD\nSouth,2026-02,400,AUD\n",
-    );
-    assert_eq!(static_code(&f.doc), "valid");
-    let report = f.run();
-    let error = failure(&report);
-    assert_eq!(error.code, "MIXED_CURRENCY");
-    assert_eq!(error.affected_count, Some(1));
-
-    // A currency-carrying quantity needs a currency-carrying recipient.
-    let mut f = fixture();
-    f.doc["sources"][2]["projection"]["fields"]["currency"] = column("currency", string());
-    assert_eq!(static_code(&f.doc), "GRAIN_VIOLATION");
 }
 
 #[test]
@@ -633,9 +613,14 @@ fn allocation_is_declared_explicitly_and_checked_statically() {
         "TYPE_MISMATCH"
     );
     assert_eq!(
-        variant(&|d| d["outputs"][0]["allocations"][0]["scale"] = json!(1)),
-        "INVALID_ALLOCATION",
-        "a result scale below the quantity's cannot conserve it"
+        variant(&|d| d["outputs"][0]["allocations"][0]["scale"] = json!(39)),
+        "INVALID_TYPE",
+        "allocation scale must be 0..=38"
+    );
+    assert_eq!(
+        variant(&|d| d["outputs"][0]["allocations"][0]["precision"] = json!(18)),
+        "INVALID_RECIPE",
+        "legacy precision key on allocation is rejected"
     );
     assert_eq!(
         variant(
@@ -672,7 +657,7 @@ fn allocation_is_declared_explicitly_and_checked_statically() {
     // broadcast goal cannot be summed back into something that looks allocated.
     assert_eq!(
         variant(&|d| {
-            d["outputs"][0]["group_by"] = json!(["currency"]);
+            d["outputs"][0]["group_by"] = json!(["month"]);
             d["outputs"][0]["aggregates"] = json!([{"name":"goal","function":"sum","expr":via("targets","Goal",&["region_target"])}]);
         }),
         "INVALID_POPULATION"
@@ -715,4 +700,27 @@ fn allocated_values_count_toward_the_output_budget() {
     let mut f = fixture();
     f.policy.limits.output_bytes = 2_000;
     assert_eq!(failure(&f.run()).code, "RESOURCE_LIMIT");
+}
+
+#[test]
+fn allocation_rejects_quantity_more_granular_than_result_scale_at_runtime() {
+    let mut f = fixture();
+    f.allocation()["scale"] = json!(1);
+    f.write(
+        "targets",
+        "Territory,Period,Goal\nNorth,2026-01,900.25\nSouth,2026-01,300\nNorth,2026-02,800\nSouth,2026-02,400\n",
+    );
+    let report = f.run();
+    assert_eq!(failure(&report).code, "INVALID_ALLOCATION");
+
+    // Trailing zero beyond allocation scale is lossless and conserves cleanly.
+    f.write(
+        "targets",
+        "Territory,Period,Goal\nNorth,2026-01,900.20\nSouth,2026-01,300\nNorth,2026-02,800\nSouth,2026-02,400\n",
+    );
+    let report = f.succeeded();
+    assert_eq!(
+        partition(&report, "North", "2026-01")["assigned_sum"],
+        "900.2"
+    );
 }
