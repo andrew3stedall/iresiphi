@@ -653,4 +653,130 @@ mod tests {
             serialized_size(r).unwrap()
         });
     }
+
+    /// Issue #69: a manifest with two scopes and two numeric columns each.
+    fn reconciliation_manifest() -> serde_json::Value {
+        let scope = json!({
+            "rows": {"population": 3, "resolved": 2, "unresolved": 1},
+            "columns": {
+                "count": {"population": "-21", "comparable": "-14", "unresolved": "-7", "null_rows": 0},
+                "expected": {"population": null, "comparable": "4.50", "unresolved": null, "null_rows": 1}
+            }
+        });
+        json!({"totals": {"by_output": {"review": scope.clone()}, "combined": scope}})
+    }
+
+    #[test]
+    fn reconciliation_copies_manifest_counts() {
+        let rows = reconciliation(&reconciliation_manifest()).unwrap();
+        assert_eq!(rows.len(), 4);
+        let count = |row: &BTreeMap<String, Value>, key: &str| match &row[key] {
+            Value::Int64 { value } => value.clone(),
+            other => panic!("{key}: {other:?}"),
+        };
+        for row in &rows {
+            assert_eq!(count(row, "population_rows"), "3");
+            assert_eq!(count(row, "resolved_rows"), "2");
+            assert_eq!(count(row, "unresolved_rows"), "1");
+        }
+        let expected = rows
+            .iter()
+            .find(|r| {
+                r["column"]
+                    == Value::String {
+                        value: "expected".into(),
+                    }
+            })
+            .unwrap();
+        assert_eq!(count(expected, "null_rows"), "1");
+        assert_eq!(expected["population_total"], Value::Null);
+    }
+
+    #[test]
+    fn missing_or_malformed_manifest_count_is_a_named_error() {
+        let fields: [(&[&str], &str); 4] = [
+            (&["totals", "combined", "rows", "population"], "population"),
+            (
+                &["totals", "by_output", "review", "rows", "resolved"],
+                "resolved",
+            ),
+            (&["totals", "combined", "rows", "unresolved"], "unresolved"),
+            (
+                &[
+                    "totals",
+                    "by_output",
+                    "review",
+                    "columns",
+                    "count",
+                    "null_rows",
+                ],
+                "null_rows",
+            ),
+        ];
+        let corruptions = [
+            None,
+            Some(json!(null)),
+            Some(json!("2")),
+            Some(json!(-1)),
+            Some(json!(1.5)),
+        ];
+        for (path, field) in fields {
+            for corruption in &corruptions {
+                let mut manifest = reconciliation_manifest();
+                let (last, parents) = path.split_last().unwrap();
+                let mut parent = &mut manifest;
+                for key in parents {
+                    parent = &mut parent[*key];
+                }
+                let parent = parent.as_object_mut().unwrap();
+                match corruption {
+                    None => {
+                        parent.remove(*last);
+                    }
+                    Some(value) => {
+                        parent.insert(last.to_string(), value.clone());
+                    }
+                }
+                let error = reconciliation(&manifest).expect_err(&format!(
+                    "{path:?} = {corruption:?} must not become a count"
+                ));
+                assert!(!error.code.is_empty());
+                assert!(
+                    error.message.contains(field),
+                    "{path:?} = {corruption:?}: {}",
+                    error.message
+                );
+            }
+        }
+    }
+
+    /// Run: cargo test --release --lib council_bench_reconciliation -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn council_bench_reconciliation() {
+        let columns: serde_json::Map<String, serde_json::Value> = (0..40)
+            .map(|c| {
+                (
+                    format!("amount_{c:02}"),
+                    json!({"population": format!("{c}12345.67"), "comparable": "100.5", "unresolved": null, "null_rows": c}),
+                )
+            })
+            .collect();
+        let scope = json!({"rows": {"population": 1_000_000, "resolved": 999_000, "unresolved": 1_000}, "columns": columns});
+        let by_output: serde_json::Map<String, serde_json::Value> = (0..50)
+            .map(|o| (format!("output_{o:02}"), scope.clone()))
+            .collect();
+        let manifest = json!({"totals": {"by_output": by_output, "combined": scope}});
+        let mut best = f64::INFINITY;
+        let mut total = 0usize;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            for _ in 0..100 {
+                total += reconciliation(&manifest).unwrap().len();
+            }
+            best = best.min(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(total > 0);
+        println!("COUNCIL_BENCH reconciliation_51x40_x100 {best:.3} ms");
+    }
 }
