@@ -198,6 +198,62 @@ class Cancellation(unittest.TestCase):
         with context.run(self.tiny_recipe, *self.tiny()) as result:
             self.assertEqual(result.status, "succeeded_with_unresolved")
 
+    def test_ctrl_c_cancels_full_validation(self):
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+        sent = []
+
+        def interrupt():
+            sent.append(time.monotonic())
+            os.kill(os.getpid(), signal.SIGINT)
+
+        timer = threading.Timer(0.5, interrupt)
+        timer.start()
+        try:
+            with self.assertRaises(KeyboardInterrupt) as raised:
+                iresiphi.validate(self.long_recipe, self.long_bindings, self.long_policy,
+                                  data_checks="full")
+        finally:
+            timer.cancel()
+        latency = time.monotonic() - sent[0]
+        error = raised.exception
+        note(f"Ctrl-C of a {LONG_LINES}-line full validation: raised {latency:.3f}s after SIGINT")
+        self.assertIsInstance(error, iresiphi.RunInterrupted)
+        self.assertEqual(error.code, "CANCELLED")
+        self.assertIsInstance(error.__cause__, KeyboardInterrupt)
+        self.assertNotIsInstance(error.__cause__, iresiphi.IresiphiError)
+        self.assertLess(latency, 15.0)
+        # Validation that does not execute is unaffected and still returns a report.
+        report = iresiphi.validate(self.tiny_recipe, *self.tiny(), data_checks="none")
+        self.assertTrue(report["valid"])
+
+    def test_signal_handlers_run_while_full_validation_waits(self):
+        received, sent = [], []
+        previous = signal.signal(signal.SIGUSR1, lambda *_: received.append(time.monotonic()))
+
+        def send():
+            for _ in range(3):
+                time.sleep(0.2)
+                sent.append(time.monotonic())
+                os.kill(os.getpid(), signal.SIGUSR1)
+                while len(received) < len(sent) and time.monotonic() - sent[-1] < 2:
+                    time.sleep(0.005)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        sender = threading.Thread(target=send)
+        sender.start()
+        try:
+            with self.assertRaises(iresiphi.RunInterrupted):
+                iresiphi.validate(self.long_recipe, self.long_bindings, self.long_policy,
+                                  data_checks="full")
+        finally:
+            sender.join()
+            signal.signal(signal.SIGUSR1, previous)
+        latencies = [r - s for s, r in zip(sent, received)]
+        note("signal handler latency during full validation: "
+             + ", ".join(f"{1000 * latency:.1f}ms" for latency in latencies))
+        self.assertEqual(len(received), 3)
+        self.assertLess(max(latencies), 0.25)
+
     def test_one_active_run_per_context(self):
         context = iresiphi.ExecutionContext()
         token = iresiphi.CancellationToken()

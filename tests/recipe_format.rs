@@ -1015,3 +1015,43 @@ fn mixed_scale_decimal_branches_report_decimal_type_and_preserve_canonical_hash(
         .unwrap();
     assert_eq!(mixed_col["type"], json!({"kind": "decimal"}));
 }
+
+#[test]
+fn full_validation_honours_a_cancellation_token() {
+    use iresiphi::{CancellationToken, RunPhase, validation::validate_bound_with_cancel};
+    let (_dir, recipe, bindings, policy) = bound_fixture();
+    let cancelled = |token: &CancellationToken| {
+        let report = validate_bound_with_cancel(&recipe, &bindings, &policy, "full", token);
+        assert!(!report.valid, "{report:?}");
+        let data = check(&report, "data");
+        assert_eq!(data.status, "cancelled", "{report:?}");
+        assert_eq!(
+            data.diagnostic.as_ref().map(|d| d.code.as_str()),
+            Some("CANCELLED"),
+            "{report:?}"
+        );
+        for id in [
+            "data.types",
+            "data.identity",
+            "data.relationships",
+            "data.rate_validity",
+        ] {
+            assert_eq!(check(&report, id).status, "not-run", "{id}");
+        }
+    };
+    let token = CancellationToken::new();
+    token.cancel();
+    cancelled(&token);
+    let armed = CancellationToken::new();
+    armed.cancel_at(RunPhase::Parse);
+    cancelled(&armed);
+    // Modes that do not execute ignore the token.
+    let none = validate_bound_with_cancel(&recipe, &bindings, &policy, "none", &token);
+    assert!(none.valid, "{none:?}");
+    assert_eq!(check(&none, "data").status, "not-run");
+    // An untouched token behaves like validate_bound.
+    let fresh = CancellationToken::new();
+    let full = validate_bound_with_cancel(&recipe, &bindings, &policy, "full", &fresh);
+    assert!(full.valid, "{full:?}");
+    assert_eq!(check(&full, "data").status, "passed");
+}
