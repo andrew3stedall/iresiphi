@@ -288,7 +288,7 @@ fn reconciliation_schema() -> serde_json::Value {
 /// One row per scope (an output, or `combined`) and numeric output column:
 /// the manifest's full-population, comparable and unresolved totals as a table.
 /// A null total means some line's value was null, so no complete total exists.
-fn reconciliation(manifest: &serde_json::Value) -> crate::engine::Table {
+fn reconciliation(manifest: &serde_json::Value) -> Result<crate::engine::Table> {
     let mut rows = vec![];
     let text = |value: &serde_json::Value| match value {
         serde_json::Value::String(text) => Value::String {
@@ -296,15 +296,38 @@ fn reconciliation(manifest: &serde_json::Value) -> crate::engine::Table {
         },
         _ => Value::Null,
     };
-    let int = |value: &serde_json::Value| Value::Int64 {
-        value: value.as_u64().unwrap_or(0).to_string(),
-    };
-    let mut push_totals = |scope: &str, totals: &serde_json::Value| {
+    let mut push_totals = |output: Option<&str>, totals: &serde_json::Value| -> Result<()> {
         let Some(columns) = totals["columns"].as_object() else {
-            return;
+            return Ok(());
         };
+        let count =
+            |fields: &serde_json::Value, key: &str, column: Option<&str>| -> Result<Value> {
+                let number = fields[key].as_u64().ok_or_else(|| {
+                    let scope = match output {
+                        Some(output) => format!("totals.by_output[{output:?}]"),
+                        None => "totals.combined".into(),
+                    };
+                    let path = match column {
+                        Some(column) => format!("{scope}.columns[{column:?}].{key}"),
+                        None => format!("{scope}.rows.{key}"),
+                    };
+                    Error::new(
+                        "INTERNAL_ERROR",
+                        "delivery",
+                        format!("manifest count {path} must be an unsigned integer"),
+                    )
+                })?;
+                Ok(Value::Int64 {
+                    value: number.to_string(),
+                })
+            };
+        let scope = output.unwrap_or("combined");
         let counts = &totals["rows"];
+        let population_rows = count(counts, "population", None)?;
+        let resolved_rows = count(counts, "resolved", None)?;
+        let unresolved_rows = count(counts, "unresolved", None)?;
         for (column, sums) in columns {
+            let null_rows = count(sums, "null_rows", Some(column))?;
             let mut row = BTreeMap::from([
                 (
                     "scope".to_string(),
@@ -319,23 +342,24 @@ fn reconciliation(manifest: &serde_json::Value) -> crate::engine::Table {
                     },
                 ),
             ]);
-            row.insert("population_rows".into(), int(&counts["population"]));
-            row.insert("resolved_rows".into(), int(&counts["resolved"]));
-            row.insert("unresolved_rows".into(), int(&counts["unresolved"]));
-            row.insert("null_rows".into(), int(&sums["null_rows"]));
+            row.insert("population_rows".into(), population_rows.clone());
+            row.insert("resolved_rows".into(), resolved_rows.clone());
+            row.insert("unresolved_rows".into(), unresolved_rows.clone());
+            row.insert("null_rows".into(), null_rows);
             row.insert("population_total".into(), text(&sums["population"]));
             row.insert("comparable_total".into(), text(&sums["comparable"]));
             row.insert("unresolved_total".into(), text(&sums["unresolved"]));
             rows.push(row);
         }
+        Ok(())
     };
     if let Some(outputs) = manifest["totals"]["by_output"].as_object() {
         for (scope, totals) in outputs {
-            push_totals(scope, totals);
+            push_totals(Some(scope), totals)?;
         }
     }
-    push_totals("combined", &manifest["totals"]["combined"]);
-    rows
+    push_totals(None, &manifest["totals"]["combined"])?;
+    Ok(rows)
 }
 
 /// Record on a failed bundle run that nothing was published, and what cleanup did.
@@ -370,7 +394,7 @@ pub(crate) fn deliver(
     let reconciled = (|| -> Result<()> {
         let table = "_reconciliation";
         staged.begin(table, crate::sink::schema_columns(&schema, table)?)?;
-        for row in reconciliation(&report.manifest) {
+        for row in reconciliation(&report.manifest)? {
             staged.row(table, &row)?;
         }
         Ok(())
@@ -748,6 +772,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn reconciliation_count_error_aborts_bundle_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("bundle");
+        let policy: Policy = serde_json::from_value(json!({
+            "allowed_read_roots": [], "allowed_output_roots": [dir.path()]
+        }))
+        .unwrap();
+        let recipe: Recipe = serde_json::from_value(json!({
+            "format_version": "0.1", "name": "delivery test", "sources": [], "outputs": []
+        }))
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let control = RunControl::new(&cancel, &policy);
+        let staged = crate::sink::Staged::open(&destination, &policy, control.cancel()).unwrap();
+        let bundled = crate::results::Bundled::new(staged, json!({}));
+        let mut report = RunReport {
+            run_id: "reconciliation-test".into(),
+            status: "succeeded".into(),
+            tables: BTreeMap::new(),
+            evidence: vec![],
+            candidate_evidence: vec![],
+            detail_evidence: vec![],
+            allocation_evidence: vec![],
+            diagnostics: vec![],
+            manifest: reconciliation_manifest(),
+        };
+        report.manifest["totals"]["by_output"]["review"]["columns"]["count"]["null_rows"] =
+            json!("private");
+
+        deliver(&mut report, &recipe, bundled, &destination, &control);
+
+        assert_eq!(report.status, "failed");
+        assert_eq!(report.manifest["delivery"]["committed"], false);
+        assert_eq!(report.manifest["complete"], false);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        let error = &report.diagnostics[0];
+        assert_eq!(error.code, "INTERNAL_ERROR");
+        assert_eq!(error.phase, "delivery");
+        assert_eq!(
+            error.message,
+            r#"manifest count totals.by_output["review"].columns["count"].null_rows must be an unsigned integer"#
+        );
     }
 
     /// Run: cargo test --release --lib council_bench_reconciliation -- --ignored --nocapture
