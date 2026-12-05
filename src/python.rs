@@ -398,6 +398,49 @@ impl PyRecipe {
                 }
                 crate::validate(&recipe)
             }
+            (Some(bindings), Some(policy)) if data_checks == "full" => {
+                let (bindings, policy) = arguments(py, bindings, policy)?;
+                // Full data checks execute the recipe: run them on a worker the
+                // caller can interrupt, exactly like `ExecutionContext.run`.
+                let token = CancellationToken::new();
+                let worker_token = token.clone();
+                let (report, signal) =
+                    wait_for_worker(py, "iresiphi-validate", &token, move || {
+                        crate::validation::validate_bound_with_cancel(
+                            &recipe,
+                            &bindings,
+                            &policy,
+                            "full",
+                            &worker_token,
+                        )
+                    })?;
+                if let Some(signal) = signal {
+                    if !signal.is_instance_of::<PyKeyboardInterrupt>(py) {
+                        // A user signal handler raised something else: keep its
+                        // type and attach the report so it is not lost.
+                        let _ = signal
+                            .value(py)
+                            .setattr("iresiphi_report", to_py(py, &report)?);
+                        return Err(signal);
+                    }
+                    let error = report
+                        .checks
+                        .iter()
+                        .find(|c| c.id == "data" && c.status == "cancelled")
+                        .and_then(|c| c.diagnostic.clone())
+                        .unwrap_or_else(|| {
+                            record(
+                                "INTERRUPTED",
+                                "python",
+                                "KeyboardInterrupt arrived after validation had finished its data checks",
+                            )
+                        });
+                    let err = raise(py, "RunInterrupted", &error, None);
+                    err.set_cause(py, Some(signal));
+                    return Err(err);
+                }
+                report
+            }
             (Some(bindings), Some(policy)) => {
                 let (bindings, policy) = arguments(py, bindings, policy)?;
                 let data_checks = data_checks.to_owned();
@@ -1047,65 +1090,11 @@ impl PyContext {
         let token = cancel.map(|c| c.inner.clone()).unwrap_or_default();
         let worker_token = token.clone();
         let context = self.inner.clone();
-        let (sender, receiver) = mpsc::channel();
-        // The worker owns Rust copies only; it never touches the interpreter.
-        let worker = std::thread::Builder::new()
-            .name("iresiphi-run".into())
-            .spawn(move || {
-                let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match destination {
-                        Some(path) => {
-                            context.run_bundle(&recipe, &bindings, &policy, &path, &worker_token)
-                        }
-                        None => context.run(&recipe, &bindings, &policy, &worker_token),
-                    }));
-                let _ = sender.send(result);
-            })
-            .map_err(|e| {
-                iresiphi_error(py, &record("INTERNAL_ERROR", "execution", e.to_string()))
+        let (report, signal) =
+            wait_for_worker(py, "iresiphi-run", &token, move || match destination {
+                Some(path) => context.run_bundle(&recipe, &bindings, &policy, &path, &worker_token),
+                None => context.run(&recipe, &bindings, &policy, &worker_token),
             })?;
-        let mut receiver = Some(receiver);
-        let mut signal: Option<PyErr> = None;
-        let outcome = loop {
-            let waiting = receiver.take().expect("receiver present while waiting");
-            let (waiting, received) = py.detach(move || {
-                let received = waiting.recv_timeout(SIGNAL_CHECK);
-                (waiting, received)
-            });
-            receiver = Some(waiting);
-            match received {
-                Ok(outcome) => break Some(outcome),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-            // Re-attached: run Python signal handlers. The first interrupt requests
-            // cooperative cancellation; the run is still awaited so its worker
-            // shutdown completes and its report is preserved.
-            if let Err(error) = py.check_signals() {
-                token.cancel();
-                signal.get_or_insert(error);
-            }
-        };
-        let _ = py.detach(move || worker.join());
-        let report = match outcome {
-            Some(Ok(report)) => report,
-            failure => {
-                let detail = match failure {
-                    Some(Err(payload)) => payload
-                        .downcast_ref::<String>()
-                        .cloned()
-                        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                        .unwrap_or_else(|| "worker panicked".into()),
-                    _ => "worker exited without a report".into(),
-                };
-                let error = record("INTERNAL_ERROR", "execution", detail);
-                let err = iresiphi_error(py, &error);
-                if let Some(signal) = signal {
-                    err.set_cause(py, Some(signal));
-                }
-                return Err(err);
-            }
-        };
         let status = report.status.clone();
         let primary = report
             .diagnostics
@@ -1156,6 +1145,69 @@ impl PyContext {
                     primary.unwrap_or_else(|| record("EXECUTION_ERROR", "execution", "run failed"));
                 Err(raise(py, "IresiphiError", &error, Some(handle)))
             }
+        }
+    }
+}
+
+/// Run `work` on a dedicated Rust thread while the caller waits detached from
+/// the interpreter, re-attaching every [`SIGNAL_CHECK`] to run Python signal
+/// handlers. The first exception a handler raises cancels `token`; the worker is
+/// still awaited so its shutdown completes and its result is kept. Returns the
+/// result and that exception. A worker that panics or cannot start raises
+/// `INTERNAL_ERROR`, caused by the signal exception if there was one.
+fn wait_for_worker<T: Send + 'static>(
+    py: Python<'_>,
+    name: &str,
+    token: &CancellationToken,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> PyResult<(T, Option<PyErr>)> {
+    let (sender, receiver) = mpsc::channel();
+    // The worker owns Rust copies only; it never touches the interpreter.
+    let worker = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+            let _ = sender.send(result);
+        })
+        .map_err(|e| iresiphi_error(py, &record("INTERNAL_ERROR", "execution", e.to_string())))?;
+    let mut receiver = Some(receiver);
+    let mut signal: Option<PyErr> = None;
+    let outcome = loop {
+        let waiting = receiver.take().expect("receiver present while waiting");
+        let (waiting, received) = py.detach(move || {
+            let received = waiting.recv_timeout(SIGNAL_CHECK);
+            (waiting, received)
+        });
+        receiver = Some(waiting);
+        match received {
+            Ok(outcome) => break Some(outcome),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        // Re-attached: run Python signal handlers. The first interrupt requests
+        // cooperative cancellation; the worker is still awaited.
+        if let Err(error) = py.check_signals() {
+            token.cancel();
+            signal.get_or_insert(error);
+        }
+    };
+    let _ = py.detach(move || worker.join());
+    match outcome {
+        Some(Ok(result)) => Ok((result, signal)),
+        failure => {
+            let detail = match failure {
+                Some(Err(payload)) => payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| "worker panicked".into()),
+                _ => "worker exited without a report".into(),
+            };
+            let err = iresiphi_error(py, &record("INTERNAL_ERROR", "execution", detail));
+            if let Some(signal) = signal {
+                err.set_cause(py, Some(signal));
+            }
+            Err(err)
         }
     }
 }

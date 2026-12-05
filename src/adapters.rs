@@ -3936,11 +3936,20 @@ pub(crate) fn read_for_run(
 /// Record values, identities, relationships and intervals are data checks and are
 /// left to `data_checks = "full"` and to every actual run.
 pub fn inspect_schemas(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<usize> {
-    let cancel = AtomicBool::new(false);
+    inspect_schemas_with_cancel(recipe, bindings, policy, &AtomicBool::new(false))
+}
+/// [`inspect_schemas`] that stops with `CANCELLED` once `cancel` is set, checked
+/// between source reads and while reading and preflighting source bytes.
+pub fn inspect_schemas_with_cancel(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    cancel: &AtomicBool,
+) -> Result<usize> {
     let mut total = 0;
     let mut expanded = 0;
     let plan = crate::placement::plan(recipe, bindings, policy)?;
-    let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut total, &cancel)?;
+    let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut total, cancel)?;
     for source in &recipe.sources {
         let binding = bindings
             .get(&source.id)
@@ -3979,7 +3988,7 @@ pub fn inspect_schemas(recipe: &Recipe, bindings: &Bindings, policy: &Policy) ->
             policy,
             &mut total,
             &mut expanded,
-            &cancel,
+            cancel,
             plan.pushed.get(&source.id),
         )
         .map_err(|e| tag_source(e, &source.id).with_check("source_schema"))?;
