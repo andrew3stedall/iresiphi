@@ -1,12 +1,13 @@
 //! Local adapters preserve source observations and enforce admission before publication.
 use crate::{
     model::*,
-    scalar::{Decimal, Rounding},
+    scalar::{Decimal, MAX_PRECISION, Rounding},
 };
 use calamine::{Data, Reader, Xlsx};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ffi::CString,
     fmt,
@@ -1757,20 +1758,10 @@ fn value_from_text(text: Option<&str>, field_name: &str, field: &Field) -> Resul
                 value: n.to_string(),
             }
         }
-        Type::Decimal => {
-            let fixed = expand_decimal(text, field_name)?;
-            let d = Decimal::parse(&fixed).map_err(|e| {
-                let code = if e.is_overflow() {
-                    "PRECISION_OVERFLOW"
-                } else {
-                    "INVALID_DECIMAL"
-                };
-                err(code, format!("field {field_name}: {e}"))
-            })?;
-            Value::Decimal {
-                value: d.to_string(),
-            }
-        }
+        Type::Decimal => Value::Decimal {
+            value: normalize_decimal(text, field_name, Some(usize::from(MAX_PRECISION)))?
+                .into_owned(),
+        },
         Type::Date => {
             if text.len() != 10 || text.as_bytes()[4] != b'-' || text.as_bytes()[7] != b'-' {
                 return Err(bad());
@@ -1784,55 +1775,148 @@ fn value_from_text(text: Option<&str>, field_name: &str, field: &Field) -> Resul
     })
 }
 
-fn expand_decimal(text: &str, field_name: &str) -> Result<String> {
-    let Some(at) = text.find(['e', 'E']) else {
-        return Ok(text.into());
+fn expand_decimal<'a>(text: &'a str, field_name: &str) -> Result<Cow<'a, str>> {
+    // XLSX numeric cells can round to a representable decimal after expansion.
+    normalize_decimal(text, field_name, None)
+}
+
+fn split_decimal_digits(text: &str) -> (&str, &str) {
+    let end = text
+        .bytes()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(text.len());
+    text.split_at(end)
+}
+
+/// Validate decimal text and write its fixed-point form, preserving the scale
+/// of nonzero values and of zeros written without an exponent.
+fn normalize_decimal<'a>(
+    text: &'a str,
+    field_name: &str,
+    max_precision: Option<usize>,
+) -> Result<Cow<'a, str>> {
+    let (negative, unsigned) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
     };
-    let exponent = text[at + 1..].parse::<i32>().map_err(|_| {
-        err(
-            "INVALID_DECIMAL",
-            format!("field {field_name}: invalid exponent"),
-        )
-    })?;
-    if exponent.unsigned_abs() > 1024 {
-        return Err(err(
-            "PRECISION_OVERFLOW",
-            format!("field {field_name}: decimal exponent exceeds representable range"),
-        ));
+    let (integer, tail) = split_decimal_digits(unsigned);
+    let (fraction, tail) = match tail.strip_prefix('.') {
+        Some(tail) => {
+            let (fraction, tail) = split_decimal_digits(tail);
+            (Some(fraction), tail)
+        }
+        None => (None, tail),
+    };
+    let exponent_at = tail.bytes().position(|b| matches!(b, b'e' | b'E'));
+    let invalid_mantissa = || {
+        let cause = if exponent_at.is_some() {
+            "invalid exponent mantissa"
+        } else {
+            "malformed decimal"
+        };
+        err("INVALID_DECIMAL", format!("field {field_name}: {cause}"))
+    };
+    if integer.is_empty() && matches!(unsigned.as_bytes().first(), Some(b'+' | b'-')) {
+        return Err(invalid_mantissa());
     }
-    let mantissa = &text[..at];
-    let negative = mantissa.starts_with('-');
-    let mantissa = mantissa.trim_start_matches(['-', '+']);
-    let mut split = mantissa.split('.');
-    let integer = split.next().unwrap_or("");
-    let fraction = split.next().unwrap_or("");
-    if integer.is_empty()
-        || split.next().is_some()
-        || (mantissa.contains('.') && fraction.is_empty())
-        || !integer
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
-        return Err(err(
-            "INVALID_DECIMAL",
-            format!("field {field_name}: invalid exponent mantissa"),
-        ));
-    }
-    let digits = format!("{integer}{fraction}");
-    let point = integer.len() as i32 + exponent;
-    let value = if point <= 0 {
-        format!("0.{}{digits}", "0".repeat((-point) as usize))
-    } else if point as usize >= digits.len() {
-        format!("{digits}{}", "0".repeat(point as usize - digits.len()))
+
+    let shift = if let Some(at) = exponent_at {
+        let shift = tail[at + 1..].parse::<i32>().map_err(|_| {
+            err(
+                "INVALID_DECIMAL",
+                format!("field {field_name}: invalid exponent"),
+            )
+        })?;
+        if shift.unsigned_abs() > 1024 {
+            return Err(err(
+                "PRECISION_OVERFLOW",
+                format!("field {field_name}: decimal exponent exceeds representable range"),
+            ));
+        }
+        shift as isize
     } else {
-        format!(
-            "{}.{}",
-            &digits[..point as usize],
-            &digits[point as usize..]
-        )
+        0
     };
-    Ok(if negative { format!("-{value}") } else { value })
+    if integer.is_empty() || fraction == Some("") || (!tail.is_empty() && exponent_at != Some(0)) {
+        return Err(invalid_mantissa());
+    }
+    let fraction = fraction.unwrap_or("");
+
+    let significant_integer = integer.trim_start_matches('0');
+    let significant_fraction = if significant_integer.is_empty() {
+        fraction.trim_start_matches('0')
+    } else {
+        fraction
+    };
+    let digits = significant_integer.len() + significant_fraction.len();
+    if digits == 0 && exponent_at.is_some() {
+        return Ok(Cow::Borrowed("0"));
+    }
+    let scale = fraction.len().saturating_add_signed(-shift);
+    let trailing_zeros = (shift.max(0) as usize).saturating_sub(fraction.len());
+    let digits = digits + trailing_zeros;
+    if let Some(max) = max_precision {
+        let cause = if scale > max {
+            Some("decimal scale exceeds maximum of 38")
+        } else if digits > max {
+            Some("decimal exceeds maximum precision of 38 digits")
+        } else {
+            None
+        };
+        if let Some(cause) = cause {
+            return Err(err(
+                "PRECISION_OVERFLOW",
+                format!("field {field_name}: {cause}"),
+            ));
+        }
+    }
+
+    if shift == 0 {
+        let leading_zeros = integer.len() - significant_integer.len().max(1);
+        if !negative || digits == 0 {
+            return Ok(Cow::Borrowed(
+                &unsigned[leading_zeros..unsigned.len() - tail.len()],
+            ));
+        }
+        if leading_zeros == 0 {
+            return Ok(Cow::Borrowed(&text[..text.len() - tail.len()]));
+        }
+    }
+
+    let mut fixed = String::with_capacity(
+        digits.max(scale + 1) + usize::from(negative) + usize::from(scale > 0),
+    );
+    if negative {
+        fixed.push('-');
+    }
+    if scale == 0 {
+        fixed.push_str(significant_integer);
+        fixed.push_str(significant_fraction);
+        fixed.extend(std::iter::repeat_n('0', trailing_zeros));
+    } else if digits <= scale {
+        fixed.push_str("0.");
+        fixed.extend(std::iter::repeat_n('0', scale - digits));
+        fixed.push_str(significant_integer);
+        fixed.push_str(significant_fraction);
+    } else {
+        let point = digits - scale;
+        if point < significant_integer.len() {
+            let (whole, rest) = significant_integer.split_at(point);
+            fixed.push_str(whole);
+            fixed.push('.');
+            fixed.push_str(rest);
+            fixed.push_str(significant_fraction);
+        } else {
+            let (rest, fractional) =
+                significant_fraction.split_at(point - significant_integer.len());
+            fixed.push_str(significant_integer);
+            fixed.push_str(rest);
+            fixed.push('.');
+            fixed.push_str(fractional);
+        }
+    }
+    Ok(Cow::Owned(fixed))
 }
 
 // A validation pass catches duplicate keys even in unprojected subtrees. Parsing into
@@ -2704,7 +2788,8 @@ fn numeric_decimal(number: f64, field_name: &str, policy: XlsxQuantization) -> R
             format!("field {field_name}: nonfinite XLSX numeric cell"),
         ));
     }
-    let text = expand_decimal(&number.to_string(), field_name)?;
+    let observed = number.to_string();
+    let text = expand_decimal(&observed, field_name)?;
     let source_scale = text.split('.').nth(1).map(str::len).unwrap_or(0);
     let scale = policy.scale;
     let digits = text.replace('.', "");
@@ -3637,6 +3722,61 @@ mod tests {
             "00.0e-1024",
         ] {
             assert_eq!(decimal_text(text), decimal_text("0"), "{text}");
+        }
+    }
+
+    #[test]
+    fn exponent_decimal_preserves_precision_and_scale_boundaries() {
+        for (text, expected) in [
+            ("-000.00", "0.00"),
+            ("-0012.30e-1", "-1.230"),
+            ("000.00120e+2", "0.120"),
+            ("0.00000120e7", "12.0"),
+        ] {
+            assert_eq!(decimal_text(text), expected, "{text}");
+        }
+        assert_eq!(decimal_text("1e37"), format!("1{}", "0".repeat(37)));
+        assert_eq!(decimal_text("1e-38"), format!("0.{}1", "0".repeat(37)));
+        for text in ["1e38", "1e-39", "0e1025", "0e-1025"] {
+            assert_eq!(decimal_cell(text).unwrap_err().code, "PRECISION_OVERFLOW");
+        }
+        for text in ["0.e-60", "0.0.0e-60", "0e--60", "+-0e1025"] {
+            assert_eq!(decimal_cell(text).unwrap_err().code, "INVALID_DECIMAL");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn council_bench_decimal_extra() {
+        let field = decimal_field();
+        let mut mixed = Vec::new();
+        let mut exps = Vec::new();
+        for i in 0..100_000u64 {
+            mixed.push(format!("-{:06}.{:04}", i % 100_000, i % 10_000));
+            mixed.push(format!("{}{:018}", 12345678901234567890u128, i));
+            mixed.push(format!("{}.{}e-{}", i % 1000, i % 97, 10 + i % 25));
+            mixed.push(["0.00", "-0", "0e-5"][(i % 3) as usize].to_string());
+            exps.push("-12.34e-27".to_string());
+            exps.push("1.2300e+30".to_string());
+            exps.push(format!("-12.34e-{}", 10 + i % 17));
+            exps.push(format!("1.2300e+{}", 10 + i % 20));
+        }
+        for (name, inputs) in [("mixed_shapes", &mixed), ("long_exponents", &exps)] {
+            for _ in 0..2 {
+                let start = std::time::Instant::now();
+                let mut checksum = 0usize;
+                for text in inputs.iter() {
+                    if let Ok(Value::Decimal { value }) = value_from_text(Some(text), "amt", &field)
+                    {
+                        checksum += value.len();
+                    }
+                }
+                println!(
+                    "COUNCIL_BENCH {name} {} cells {:.3} ms (checksum {checksum})",
+                    inputs.len(),
+                    start.elapsed().as_secs_f64() * 1e3
+                );
+            }
         }
     }
 
