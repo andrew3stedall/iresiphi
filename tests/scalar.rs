@@ -9,6 +9,36 @@ use iresiphi::{
 };
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
+#[test]
+fn fixed_decimal_parse_keeps_coefficient_scale_and_error_precedence() {
+    use iresiphi::scalar::Decimal;
+
+    for (text, coefficient, scale) in [
+        ("+0001.050".to_owned(), 1050, 3),
+        (format!("-000{}", "9".repeat(38)), -(10_i128.pow(38) - 1), 0),
+        (format!("-0.{}1", "0".repeat(37)), -1, 38),
+        (format!("0.{}", "0".repeat(38)), 0, 38),
+    ] {
+        assert_eq!(
+            Decimal::parse(&text).unwrap(),
+            Decimal { coefficient, scale }
+        );
+    }
+    for (text, reason) in [
+        (format!("0.{}x", "0".repeat(39)), "malformed decimal"),
+        (
+            format!("1.{}", "0".repeat(39)),
+            "decimal scale exceeds maximum of 38",
+        ),
+        (
+            format!("1.{}", "0".repeat(38)),
+            "decimal exceeds maximum precision of 38 digits",
+        ),
+    ] {
+        assert_eq!(Decimal::parse(&text).unwrap_err().message, reason);
+    }
+}
+
 fn recipe() -> Recipe {
     serde_json::from_str(r#"{"format_version":"0.1","name":"scalar","sources":[{"id":"lines","identity":["id"],"grain":["id"],"projection":{"fields":{"id":{"path":"/id","data_type":{"kind":"string"}}}}}],"outputs":[{"id":"review","anchor":"lines","columns":[{"name":"id","expr":{"op":"field","source":"lines","field":"id"}}]}]}"#).unwrap()
 }

@@ -21,10 +21,18 @@ pub(super) struct Scan {
 
 fn sql_error(e: rusqlite::Error) -> Error {
     if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
-        err("CANCELLED", "SQLite query cancelled")
-    } else {
-        err("INVALID_SQLITE", e.to_string())
+        return err("CANCELLED", "SQLite query cancelled");
     }
+    if let rusqlite::Error::SqliteFailure(_, Some(message)) = &e {
+        // SQLite includes the evaluated path in these errors. A generated
+        // column can take the path from another cell in the record.
+        if let Some((reason @ ("bad JSON path" | "not an array element"), _)) =
+            message.split_once(": ")
+        {
+            return err("INVALID_SQLITE", reason);
+        }
+    }
+    err("INVALID_SQLITE", e.to_string())
 }
 
 /// Keep the borrowed cancellation flag alive until SQLite's callback is removed.

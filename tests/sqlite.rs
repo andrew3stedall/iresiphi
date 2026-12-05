@@ -130,6 +130,35 @@ fn fixture() -> Fixture {
     fixture_with(open_from_january(), &[ORDERS_DDL, ORDERS])
 }
 
+#[test]
+fn generated_column_json_errors_do_not_echo_source_paths() {
+    for (path, expr, reason) in [
+        (
+            "SECRET-PATH",
+            "json_extract('{}', net_path)",
+            "bad JSON path",
+        ),
+        (
+            "$.SECRET-PATH",
+            r#"json_array_insert('{"SECRET-PATH":1}', net_path, 2)"#,
+            "not an array element",
+        ),
+    ] {
+        let fx = fixture_with(
+            open_from_january(),
+            &[
+                "CREATE TABLE orders (order_no INTEGER, cust TEXT, booked TEXT, net_path TEXT, open INTEGER)",
+                &format!("INSERT INTO orders VALUES (1, 'A', '2026-01-05', '{path}', 1)"),
+                &format!("ALTER TABLE orders ADD COLUMN net TEXT AS ({expr}) VIRTUAL"),
+            ],
+        );
+        let error = fx.failure();
+        assert_eq!(error.code, "INVALID_SQLITE", "{error:?}");
+        assert!(error.message.contains(reason), "{error:?}");
+        assert!(!error.message.contains("SECRET-PATH"), "{error:?}");
+    }
+}
+
 impl Fixture {
     fn recipe(&self) -> Recipe {
         serde_json::from_value(self.doc.clone()).unwrap()

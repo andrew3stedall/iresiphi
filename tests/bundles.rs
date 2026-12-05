@@ -368,6 +368,86 @@ fn corrupt_bundle_cells_are_located_without_echoing_their_value() {
     assert_eq!(tables["review"].len(), 1);
 }
 
+#[test]
+fn bundle_keeps_cell_order_and_checks_column_types_only_for_non_null_cells() {
+    let (_dir, destination, file) = typed_bundle();
+    let schema_path = destination.join("schema.json");
+    let mut schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&schema_path).unwrap()).unwrap();
+    schema["tables"]["review"]["columns"] = serde_json::json!([
+        {"name":"z", "type":{"kind":"int64"}},
+        {"name":"z", "type":{"kind":"string"}},
+        {"name":"a", "type":{"kind":"int64", "unknown":true}},
+        {"name":"missing"}
+    ]);
+    std::fs::write(schema_path, serde_json::to_vec(&schema).unwrap()).unwrap();
+    let first = "z,z,a,missing\n7,last,\\N,\\N\n";
+    std::fs::write(&file, first).unwrap();
+    let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+    assert_eq!(
+        tables["review"],
+        [BTreeMap::from([
+            ("a".into(), Value::Null),
+            ("missing".into(), Value::Null),
+            (
+                "z".into(),
+                Value::String {
+                    value: "last".into()
+                }
+            ),
+        ])]
+    );
+
+    for (second, column, reason) in [
+        ("private,last,9,\\N", "z", "int64"),
+        ("7,last,\\private,\\N", "a", "undoubled leading backslash"),
+        ("7,last,9,\\N", "a", "column without a declared type"),
+        ("7,last,\\N,9", "missing", "column without a declared type"),
+    ] {
+        std::fs::write(&file, format!("{first}{second}\n")).unwrap();
+        let error = iresiphi::sink::read_bundle(&destination).unwrap_err();
+        assert_eq!(error.code, "INVALID_BUNDLE");
+        assert!(
+            error.message.contains(&format!("column {column:?}")),
+            "{error:?}"
+        );
+        assert!(error.message.contains("row 2"), "{error:?}");
+        assert!(error.message.contains(reason), "{error:?}");
+        assert!(!error.message.contains("private"), "{error:?}");
+    }
+}
+
+#[test]
+fn bundle_preserves_accepted_date_and_decimal_spellings() {
+    let (_dir, destination, file) = typed_bundle();
+    for (date, decimal) in [
+        ("2024-02-29", "+0001.050".to_owned()),
+        ("+10000-2-9", format!("-000{}", "9".repeat(38))),
+        ("0000-02-29", format!("0.{}", "0".repeat(38))),
+    ] {
+        corrupt_cell(&file, "day", date);
+        corrupt_cell(&file, "amount", &decimal);
+        let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+        let row = &tables["review"][0];
+        assert_eq!(row["day"], Value::Date { value: date.into() });
+        assert_eq!(row["amount"], Value::Decimal { value: decimal });
+    }
+    corrupt_cell(&file, "day", "2023-02-29");
+    let error = iresiphi::sink::read_bundle(&destination).unwrap_err();
+    assert!(error.message.contains("date"));
+    corrupt_cell(&file, "day", "2024-02-29");
+    for decimal in [
+        "1e0".to_owned(),
+        "1.0.0".to_owned(),
+        format!("0.{}", "0".repeat(39)),
+        "9".repeat(39),
+    ] {
+        corrupt_cell(&file, "amount", &decimal);
+        let error = iresiphi::sink::read_bundle(&destination).unwrap_err();
+        assert!(error.message.contains("decimal"));
+    }
+}
+
 /// Throughput of `read_bundle` on a large typed table (ignored; timing only).
 #[test]
 #[ignore]

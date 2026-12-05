@@ -1582,10 +1582,17 @@ impl Streams {
                     for position in first..=last {
                         let span = (offsets[position] - start) as usize
                             ..(offsets[position + 1] - start) as usize;
-                        rows.push(
-                            serde_json::from_slice::<Row>(&buffer[span])
-                                .map_err(|e| changed(format!("did not decode: {e}")))?,
-                        );
+                        rows.push(serde_json::from_slice::<Row>(&buffer[span]).map_err(|e| {
+                            if e.is_data() {
+                                changed(format!(
+                                    "has an invalid record format at line {} column {}",
+                                    e.line(),
+                                    e.column()
+                                ))
+                            } else {
+                                changed(format!("did not decode: {e}"))
+                            }
+                        })?);
                     }
                     i = end;
                 }
@@ -2965,13 +2972,41 @@ fn xml_attr(event: &quick_xml::events::BytesStart<'_>, name: &str) -> Result<Opt
         if a.key.as_ref() == name {
             return Ok(Some(
                 a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                    .map_err(|e| err("INVALID_XLSX", e.to_string()))?
+                    .map_err(xlsx_xml_error)?
                     .into_owned(),
             ));
         }
     }
     Ok(None)
 }
+
+fn xlsx_xml_error(error: quick_xml::Error) -> Error {
+    use quick_xml::escape::{EscapeError, ParseCharRefError};
+    let message = match error {
+        quick_xml::Error::Escape(EscapeError::UnrecognizedEntity(range, _)) => {
+            format!("unrecognized XML entity at {range:?}")
+        }
+        quick_xml::Error::Escape(EscapeError::InvalidCharRef(
+            ParseCharRefError::InvalidCodepoint(_),
+        )) => "invalid Unicode code point in XML character reference".into(),
+        _ => error.to_string(),
+    };
+    err("INVALID_XLSX", message)
+}
+
+fn xlsx_reader_error(error: calamine::XlsxError) -> Error {
+    use calamine::XlsxError;
+    match error {
+        XlsxError::CellError(_) => err("INVALID_XLSX", "unsupported cell error value"),
+        XlsxError::Unrecognized {
+            typ: "boolean cell value",
+            ..
+        } => err("INVALID_XLSX", "unrecognized boolean cell value"),
+        XlsxError::Xml(error) => xlsx_xml_error(error),
+        _ => err("INVALID_XLSX", error.to_string()),
+    }
+}
+
 fn coordinate(text: &str) -> Result<(usize, usize)> {
     let mut col = 0usize;
     let mut split = 0;
@@ -3005,7 +3040,7 @@ fn xlsx_reference_bytes(reference: &quick_xml::events::BytesRef<'_>) -> Result<u
     if reference.is_char_ref() {
         return reference
             .resolve_char_ref()
-            .map_err(|e| err("INVALID_XLSX", e.to_string()))?
+            .map_err(xlsx_xml_error)?
             .map(char::len_utf8)
             .ok_or_else(|| err("INVALID_XLSX", "invalid XML character reference"));
     }
@@ -3080,7 +3115,7 @@ fn xlsx_preflight(
             check_cancel(cancel)?;
             let event = match reader.read_event() {
                 Ok(event) => event,
-                Err(e) if strict || root_seen => return Err(err("INVALID_XLSX", e.to_string())),
+                Err(e) if strict || root_seen => return Err(xlsx_xml_error(e)),
                 Err(_) => break,
             };
             use quick_xml::events::Event;
@@ -3424,8 +3459,8 @@ fn read_xlsx(
     let preflight = xlsx_preflight(bytes, &policy.limits, expanded, cancel)?;
     let sheet = settings.sheet.as_str();
     let header_row = settings.header_row;
-    let mut book: Xlsx<_> = calamine::open_workbook_from_rs(Cursor::new(bytes))
-        .map_err(|e: calamine::XlsxError| err("INVALID_XLSX", e.to_string()))?;
+    let mut book: Xlsx<_> =
+        calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(xlsx_reader_error)?;
     if !book.sheet_names().iter().any(|name| name == sheet) {
         return Err(err(
             "INVALID_BINDING",
@@ -3435,13 +3470,9 @@ fn read_xlsx(
     // The date system of the workbook part calamine actually designates and reads.
     let epoch1904 = book.has_1904_epoch();
     check_cancel(cancel)?;
-    let range = book
-        .worksheet_range(sheet)
-        .map_err(|e| err("INVALID_XLSX", e.to_string()))?;
+    let range = book.worksheet_range(sheet).map_err(xlsx_reader_error)?;
     check_cancel(cancel)?;
-    let formulas = book
-        .worksheet_formula(sheet)
-        .map_err(|e| err("INVALID_XLSX", e.to_string()))?;
+    let formulas = book.worksheet_formula(sheet).map_err(xlsx_reader_error)?;
     let Some((_, end_col)) = range.end() else {
         return Err(err("INVALID_PROJECTION", "worksheet has no header"));
     };
@@ -4049,7 +4080,7 @@ fn inspect_schema(
             let bytes = read_bytes(binding, policy, total, cancel)?;
             xlsx_preflight(&bytes, &policy.limits, expanded, cancel)?;
             let mut book: Xlsx<_> = calamine::open_workbook_from_rs(Cursor::new(&bytes[..]))
-                .map_err(|e: calamine::XlsxError| err("INVALID_XLSX", e.to_string()))?;
+                .map_err(xlsx_reader_error)?;
             if !book.sheet_names().iter().any(|n| *n == settings.sheet) {
                 return Err(err(
                     "INVALID_BINDING",
@@ -4058,13 +4089,10 @@ fn inspect_schema(
             }
             let mut cells = book
                 .worksheet_cells_reader(&settings.sheet)
-                .map_err(|e| err("INVALID_XLSX", e.to_string()))?;
+                .map_err(xlsx_reader_error)?;
             let mut headers = BTreeSet::new();
             let mut decoded = 0usize;
-            while let Some(cell) = cells
-                .next_cell()
-                .map_err(|e| err("INVALID_XLSX", e.to_string()))?
-            {
+            while let Some(cell) = cells.next_cell().map_err(xlsx_reader_error)? {
                 decoded += 1;
                 limit(
                     decoded <= policy.limits.worksheet_cells,
@@ -4765,6 +4793,19 @@ mod tests {
         let start = offsets[1];
         file.write_all_at(b"\xff\xff\xff", start).unwrap();
         assert_changed(streams.fetch("customers", &keys, &[1], &AtomicBool::new(false)));
+    }
+
+    #[test]
+    fn a_spilled_record_decode_error_does_not_echo_the_value() {
+        let (_dir, keys, mut streams) = spilled_customers("csv", Placement::Local);
+        let (file, offsets) = file_store(&mut streams);
+        file.write_all_at(br#""SECRET-SPILL""#, offsets[1]).unwrap();
+        let error = streams
+            .fetch("customers", &keys, &[1], &AtomicBool::new(false))
+            .unwrap_err();
+        assert_eq!(error.code, "SOURCE_CHANGED");
+        assert!(error.message.contains("invalid record format"));
+        assert!(!error.message.contains("SECRET-SPILL"));
     }
 
     #[test]

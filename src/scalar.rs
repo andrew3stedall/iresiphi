@@ -83,6 +83,34 @@ fn power(scale: u8) -> BigInt {
     BigInt::from(10).pow(u32::from(scale))
 }
 
+fn fixed_parts(text: &str) -> Result<(bool, &str, &str), ScalarError> {
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(value) => (true, value),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (integer, fraction) = match unsigned.split_once('.') {
+        Some((_, "")) => return Err(malformed("malformed decimal")),
+        Some(parts) => parts,
+        None => (unsigned, ""),
+    };
+    if integer.is_empty()
+        || !integer.bytes().all(|b| b.is_ascii_digit())
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(malformed("malformed decimal"));
+    }
+    let limit = usize::from(MAX_PRECISION);
+    if fraction.len() > limit {
+        return Err(overflow("decimal scale exceeds maximum of 38"));
+    }
+    let integer = integer.trim_start_matches('0');
+    // With no significant integer digit, scale already bounds precision.
+    if integer.len() > limit - fraction.len() {
+        return Err(overflow("decimal exceeds maximum precision of 38 digits"));
+    }
+    Ok((negative, integer, fraction))
+}
+
 impl Decimal {
     /// Construct a validated exact decimal from an arbitrary-precision coefficient
     /// and scale, rejecting scales above 38 or magnitudes with more than 38 digits.
@@ -105,41 +133,22 @@ impl Decimal {
     /// (including trailing fractional zeros); exponents and surrounding
     /// whitespace are rejected.
     pub fn parse(text: &str) -> Result<Self, ScalarError> {
-        let (negative, unsigned) = match text.strip_prefix('-') {
-            Some(value) => (true, value),
-            None => (false, text.strip_prefix('+').unwrap_or(text)),
-        };
-        let mut parts = unsigned.split('.');
-        let integer = parts.next().unwrap_or("");
-        let fraction = parts.next().unwrap_or("");
-        if integer.is_empty()
-            || !integer.bytes().all(|b| b.is_ascii_digit())
-            || !fraction.bytes().all(|b| b.is_ascii_digit())
-            || parts.next().is_some()
-            || (unsigned.contains('.') && fraction.is_empty())
-        {
-            return Err(malformed("malformed decimal"));
-        }
-        if fraction.len() > usize::from(MAX_PRECISION) {
-            return Err(overflow("decimal scale exceeds maximum of 38"));
-        }
-        let scale = fraction.len() as u8;
-        // Bound significant input before constructing an arbitrary-precision integer.
-        let digits = format!("{integer}{fraction}");
-        let significant = digits.trim_start_matches('0');
-        if significant.len() > usize::from(MAX_PRECISION) {
-            return Err(overflow("decimal exceeds maximum precision of 38 digits"));
-        }
-        let mut coefficient = if significant.is_empty() {
-            BigInt::zero()
-        } else {
-            BigInt::parse_bytes(significant.as_bytes(), 10)
-                .ok_or_else(|| malformed("malformed decimal"))?
-        };
-        if negative {
-            coefficient = -coefficient;
-        }
-        Self::from_big(coefficient, scale)
+        let (negative, integer, fraction) = fixed_parts(text)?;
+        // At most 38 digits, so every intermediate coefficient fits in i128.
+        let coefficient = integer
+            .bytes()
+            .chain(fraction.bytes())
+            .fold(0, |coefficient, digit| {
+                coefficient * 10 + i128::from(digit - b'0')
+            });
+        Ok(Self {
+            coefficient: if negative { -coefficient } else { coefficient },
+            scale: fraction.len() as u8,
+        })
+    }
+
+    pub(crate) fn validate_fixed_text(text: &str) -> Result<(), ScalarError> {
+        fixed_parts(text).map(|_| ())
     }
 
     fn valid(self) -> Result<(), ScalarError> {
