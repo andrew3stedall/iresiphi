@@ -528,4 +528,67 @@ mod canonical_key_tests {
         println!("COUNCIL_BENCH canonical_key_mixed_1m {mixed:.3} ms");
         println!("COUNCIL_BENCH canonical_key_decimal_1m {single:.3} ms");
     }
+
+    #[test]
+    #[ignore]
+    fn council_bench_canonical_key_extra() {
+        let wide: Vec<[Value; 8]> = (0..1_000_000u64)
+            .map(|i| {
+                [
+                    Value::Date {
+                        value: format!("2024-{:02}-{:02}", 1 + i % 12, 1 + i % 28),
+                    },
+                    Value::Date {
+                        value: "2025-01-31".into(),
+                    },
+                    Value::Int64 {
+                        value: (i % 1000).to_string(),
+                    },
+                    Value::Boolean { value: i % 2 == 0 },
+                    Value::String {
+                        value: format!("{:06}", i % 999_983),
+                    },
+                    Value::Int64 {
+                        value: (i * 7).to_string(),
+                    },
+                    Value::String {
+                        value: "abcdef".into(),
+                    },
+                    Value::Boolean { value: true },
+                ]
+            })
+            .collect();
+        let long: String = (0..200).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        let escaped: Vec<[Value; 2]> = (0..1_000_000usize)
+            .map(|i| {
+                let mut s = long.clone();
+                s.replace_range(i % 100..i % 100 + 1, "\"");
+                s.replace_range(100 + i % 99..100 + i % 99 + 1, "\n");
+                [
+                    Value::String { value: s },
+                    decimal(&format!("{}.{:02}0", i % 977, i % 100)),
+                ]
+            })
+            .collect();
+        let mut w = f64::INFINITY;
+        let mut e = f64::INFINITY;
+        let mut total = 0usize;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            total += wide
+                .iter()
+                .map(|k| canonical_key(k.iter()).unwrap().unwrap().len())
+                .sum::<usize>();
+            w = w.min(t.elapsed().as_secs_f64() * 1000.0);
+            let t = std::time::Instant::now();
+            total += escaped
+                .iter()
+                .map(|k| canonical_key(k.iter()).unwrap().unwrap().len())
+                .sum::<usize>();
+            e = e.min(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(total > 0);
+        println!("COUNCIL_BENCH canonical_key_wide8_1m {w:.3} ms");
+        println!("COUNCIL_BENCH canonical_key_escaped_1m {e:.3} ms");
+    }
 }
