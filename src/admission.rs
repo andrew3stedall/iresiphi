@@ -187,25 +187,9 @@ fn escape_extra(block: &[u8]) -> usize {
         .sum()
 }
 
-#[cfg(all(any(test, feature = "python"), target_arch = "x86_64"))]
+#[cfg(any(test, feature = "python"))]
 fn has_json_escape(block: &[u8; 16]) -> bool {
-    use std::arch::x86_64::*;
-
-    // SAFETY: SSE2 is baseline on x86_64. The block has 16 readable bytes,
-    // and loadu accepts unaligned addresses.
-    unsafe {
-        let bytes = _mm_loadu_si128(block.as_ptr().cast());
-        // Unsigned minimum leaves each control byte (0x00..=0x1f) unchanged.
-        let control = _mm_cmpeq_epi8(_mm_min_epu8(bytes, _mm_set1_epi8(0x1f)), bytes);
-        let quote = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(b'"' as i8));
-        let backslash = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(b'\\' as i8));
-        _mm_movemask_epi8(_mm_or_si128(control, _mm_or_si128(quote, backslash))) != 0
-    }
-}
-
-#[cfg(all(any(test, feature = "python"), not(target_arch = "x86_64")))]
-fn has_json_escape(block: &[u8; 16]) -> bool {
-    block.iter().any(|&byte| ESCAPE_EXTRA[byte as usize] != 0)
+    crate::json_string::escape_mask(block) != 0
 }
 
 /// Typed schema shared by memory results and bundle tables.

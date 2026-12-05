@@ -3,6 +3,7 @@ mod admission;
 mod allocation;
 pub mod cancel;
 pub mod eval;
+mod json_string;
 pub mod model;
 pub mod record;
 mod results;

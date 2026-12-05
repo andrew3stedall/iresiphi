@@ -286,17 +286,16 @@ fn key_text<'a>(
                 key.push_str(if *value { "true" } else { "false" });
                 key.push('}');
             }
-            Value::Int64 { value } => push_text(&mut key, r#"{"kind":"int64","value":"#, value),
-            Value::String { value } => push_text(&mut key, r#"{"kind":"string","value":"#, value),
-            Value::Date { value } => push_text(&mut key, r#"{"kind":"date","value":"#, value),
+            Value::Int64 { value } => push_text(&mut key, r#"{"kind":"int64","value":""#, value),
+            Value::String { value } => push_text(&mut key, r#"{"kind":"string","value":""#, value),
+            Value::Date { value } => push_text(&mut key, r#"{"kind":"date","value":""#, value),
             Value::Decimal { value } => {
                 key.push_str(r#"{"kind":"decimal","value":""#);
-                push_decimal_key_text(&mut key, value).map_err(|_| {
+                push_decimal_key_text(&mut key, value).map_err(|cause| {
                     crate::model::Error::new(
                         "INTERNAL_ERROR",
                         "execution",
-                        "a decimal key component is not a valid decimal; \
-                         source values must be validated when read",
+                        format!("invalid decimal key component: {cause}"),
                     )
                 })?;
                 key.push_str(r#""}"#);
@@ -307,18 +306,11 @@ fn key_text<'a>(
     Ok((key, has_null))
 }
 
-/// Append `prefix`, `text` as a JSON string escaped exactly as `serde_json`
-/// escapes it, and the closing brace.
+/// Append a JSON object whose prefix includes the string value's opening quote.
 fn push_text(key: &mut String, prefix: &str, text: &str) {
     key.push_str(prefix);
-    if text.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\') {
-        key.push_str(&serde_json::to_string(text).expect("strings serialize"));
-    } else {
-        key.push('"');
-        key.push_str(text);
-        key.push('"');
-    }
-    key.push('}');
+    crate::json_string::push_contents(key, text);
+    key.push_str(r#""}"#);
 }
 
 /// Append the text [`Decimal::canonical_key_text`] gives for the decimal
@@ -388,6 +380,43 @@ mod canonical_key_tests {
         assert_eq!(
             canonical_key([&decimal("1.5"), &Value::Null]).unwrap(),
             None
+        );
+    }
+
+    /// A change to `Value`'s serde layout must fail here, not silently change keys.
+    #[test]
+    fn every_value_variant_keys_as_serde_json_serializes_it() {
+        let samples = [
+            Value::Null,
+            Value::Boolean { value: true },
+            Value::Int64 { value: "7".into() },
+            Value::String { value: "s".into() },
+            decimal("1.50"),
+            Value::Date {
+                value: "2026-12-06".into(),
+            },
+        ];
+        // An exhaustive match: a new variant does not compile until it is
+        // listed here, as a reminder to add a sample above.
+        let covered = samples
+            .iter()
+            .map(|value| match value {
+                Value::Null => 0,
+                Value::Boolean { .. } => 1,
+                Value::Int64 { .. } => 2,
+                Value::String { .. } => 3,
+                Value::Decimal { .. } => 4,
+                Value::Date { .. } => 5,
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(covered.len(), samples.len());
+        for value in &samples {
+            let alone = std::slice::from_ref(value);
+            assert_eq!(super::key_with_nulls(alone).unwrap(), serialized_key(alone));
+        }
+        assert_eq!(
+            super::key_with_nulls(&samples).unwrap(),
+            serialized_key(&samples)
         );
     }
 
@@ -468,6 +497,50 @@ mod canonical_key_tests {
         }
         assert_eq!(super::key_with_nulls([]).unwrap(), "[]");
         assert_eq!(canonical_key([]).unwrap(), Some("[]".into()));
+    }
+
+    #[test]
+    fn key_text_matches_serde_at_every_escape_position() {
+        for byte in 0..=0x7f {
+            let ch = char::from(byte);
+            for padding in 0..32 {
+                let values = [
+                    Value::String {
+                        value: format!("{}{ch}é日😀", "a".repeat(padding)),
+                    },
+                    Value::String {
+                        value: format!("é日😀{ch}{ch}"),
+                    },
+                ];
+                assert_eq!(
+                    canonical_key(&values).unwrap().unwrap(),
+                    serialized_key(&values),
+                    "byte {byte:#x} at offset {padding}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_key_errors_report_the_parse_cause_without_the_value() {
+        let precision = "1".repeat(39);
+        let scale = format!("0.{}", "0".repeat(39));
+        for (text, expected_cause) in [
+            ("invalid-input", "malformed decimal"),
+            (&precision, "decimal exceeds maximum precision of 38 digits"),
+            (&scale, "decimal scale exceeds maximum of 38"),
+        ] {
+            let values = [Value::Null, decimal(text)];
+            for error in [
+                canonical_key(&values).unwrap_err(),
+                super::key_with_nulls(&values).unwrap_err(),
+            ] {
+                assert_eq!(error.code, "INTERNAL_ERROR");
+                assert_eq!(error.phase, "execution");
+                assert!(error.message.contains(expected_cause), "{}", error.message);
+                assert!(!error.message.contains(text));
+            }
+        }
     }
 
     #[test]
