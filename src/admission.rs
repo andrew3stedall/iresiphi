@@ -102,6 +102,80 @@ pub(crate) fn serialized_size<T: serde::Serialize + ?Sized>(
     Ok(counter.0)
 }
 
+/// Compact JSON length of one evidence record, the unit of a Python evidence
+/// batch's byte budget: `serde_json::to_string(value)?.len()` without building
+/// the text. A record that cannot be measured is an error, never 0 bytes, so
+/// the budget always holds. Only the Python binding batches evidence.
+#[cfg(any(test, feature = "python"))]
+pub(crate) fn evidence_size(value: &serde_json::Value) -> Result<usize> {
+    measured(json_size(value))
+}
+
+/// A batch size, or the named error for a record that could not be measured.
+#[cfg(any(test, feature = "python"))]
+fn measured(size: serde_json::Result<usize>) -> Result<usize> {
+    size.map_err(|_| {
+        Error::new(
+            "INTERNAL_ERROR",
+            "python",
+            "an evidence record could not be measured for its batch byte limit",
+        )
+        .with_check("budget")
+    })
+}
+
+/// `serde_json`'s compact length of `value`, walked rather than written.
+#[cfg(any(test, feature = "python"))]
+fn json_size(value: &serde_json::Value) -> serde_json::Result<usize> {
+    use serde_json::Value;
+    Ok(match value {
+        Value::Null | Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        // Numbers keep the text serde_json writes for them.
+        Value::Number(number) => serialized_size(number)?,
+        Value::String(text) => string_size(text),
+        Value::Array(items) => {
+            let mut size = 2 + items.len().saturating_sub(1);
+            for item in items {
+                size += json_size(item)?;
+            }
+            size
+        }
+        Value::Object(fields) => {
+            let mut size = 2 + fields.len().saturating_sub(1);
+            for (key, item) in fields {
+                size += string_size(key) + 1 + json_size(item)?;
+            }
+            size
+        }
+    })
+}
+
+/// Quoted, escaped length of a JSON string as `serde_json` writes it: `"` and
+/// `\` and the controls `\b \t \n \f \r` take two bytes, other controls below
+/// 0x20 take six (`\u00XX`), and every other byte is copied.
+#[cfg(any(test, feature = "python"))]
+fn string_size(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    // Branch-free so it vectorizes; most evidence strings need no escapes.
+    let plain = bytes.iter().fold(true, |plain, &b| {
+        plain & (b >= 0x20) & (b != b'"') & (b != b'\\')
+    });
+    let escapes: usize = if plain {
+        0
+    } else {
+        bytes
+            .iter()
+            .map(|&b| match b {
+                b'"' | b'\\' | b'\x08' | b'\t' | b'\n' | b'\x0c' | b'\r' => 1,
+                0..=0x1f => 5,
+                _ => 0,
+            })
+            .sum()
+    };
+    bytes.len() + 2 + escapes
+}
+
 /// Typed schema shared by memory results and bundle tables.
 /// Typed output columns shared by memory results, the manifest and `schema.json`,
 /// including measure ownership and grain metadata from validation.
@@ -416,5 +490,39 @@ mod tests {
         }
         assert!(total > 0);
         println!("COUNCIL_BENCH evidence_size_200k {best:.3} ms");
+    }
+
+    /// Every ASCII byte, alone and inside a run long enough to vectorize.
+    #[test]
+    fn evidence_size_escapes_every_ascii_byte() {
+        for byte in 0..=0x7fu8 {
+            let alone = char::from(byte).to_string();
+            let run = format!("{}{alone}{}", "a".repeat(40), "é".repeat(20));
+            for value in [json!(alone), json!({ run.clone(): [run] })] {
+                let expected = serde_json::to_string(&value).unwrap().len();
+                assert_eq!(evidence_size(&value).unwrap(), expected, "{byte:#x}");
+            }
+        }
+    }
+
+    /// A record whose serialization fails is a named error without its data,
+    /// never a size of 0 that would slip past the batch byte limit.
+    #[test]
+    fn unmeasurable_record_is_an_error() {
+        struct Refuses;
+        impl serde::Serialize for Refuses {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                _: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                Err(<S::Error as serde::ser::Error>::custom("secret-value"))
+            }
+        }
+        let error = measured(serialized_size(&Refuses)).unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.phase.as_str()),
+            ("INTERNAL_ERROR", "python")
+        );
+        assert!(!error.message.contains("secret-value"));
     }
 }

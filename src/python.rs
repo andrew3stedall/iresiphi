@@ -844,9 +844,8 @@ impl PyRun {
                 };
                 total = evidence.len();
                 while index < total && index - offset < rows {
-                    let size = serde_json::to_string(&evidence[index])
-                        .map(|t| t.len())
-                        .unwrap_or(0);
+                    let size = crate::admission::evidence_size(&evidence[index])
+                        .map_err(|error| iresiphi_error(py, &error.completed()))?;
                     if size > self.batch_bytes {
                         return Err(over(py, size));
                     }
