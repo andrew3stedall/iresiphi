@@ -525,4 +525,62 @@ mod tests {
         );
         assert!(!error.message.contains("secret-value"));
     }
+
+    fn time_sizes(
+        name: &str,
+        records: &[serde_json::Value],
+        size: &dyn Fn(&serde_json::Value) -> usize,
+    ) {
+        let mut best = f64::INFINITY;
+        let mut total = 0usize;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            total = records.iter().map(size).sum();
+            best = best.min(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(total > 0);
+        println!("COUNCIL_BENCH {name} {best:.3} ms");
+    }
+
+    #[test]
+    #[ignore]
+    fn council_bench_evidence_size_extra() {
+        let numbers: Vec<serde_json::Value> = (0..200_000u64)
+            .map(|i| {
+                let values: Vec<serde_json::Value> = (0..40u64)
+                    .map(|j| {
+                        if j % 2 == 0 {
+                            json!((i * 40 + j) as f64 * 1.2345e-7)
+                        } else {
+                            json!(-((i * j) as i64))
+                        }
+                    })
+                    .collect();
+                json!({"id": i, "values": values, "s": "short"})
+            })
+            .collect();
+        time_sizes("number_heavy_200k", &numbers, &|r| {
+            evidence_size(r).unwrap()
+        });
+        let text: String = (0..2048).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        let quote: String = (0..500).map(|i| (b'A' + (i % 26) as u8) as char).collect();
+        let escapes: Vec<serde_json::Value> = (0..200_000usize)
+            .map(|i| {
+                let mut k = text.clone();
+                k.replace_range((i * 7) % 2048..(i * 7) % 2048 + 1, "\n");
+                let mut q = quote.clone();
+                q.replace_range((i * 13) % 500..(i * 13) % 500 + 1, "\"");
+                json!({"k": k, "q": q})
+            })
+            .collect();
+        time_sizes("long_one_escape_200k", &escapes, &|r| {
+            evidence_size(r).unwrap()
+        });
+        let rows: Vec<serde_json::Value> = (0..400_000usize)
+            .map(|i| json!({"id": format!("{i:06}"), "amount": format!("{}.{:02}", i, i % 100), "supplier": "ACME", "qty": "3"}))
+            .collect();
+        time_sizes("adapter_serialized_size_400k", &rows, &|r| {
+            serialized_size(r).unwrap()
+        });
+    }
 }
