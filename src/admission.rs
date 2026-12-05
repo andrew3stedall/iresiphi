@@ -848,4 +848,35 @@ mod tests {
         assert!(total > 0);
         println!("COUNCIL_BENCH reconciliation_51x40_x100 {best:.3} ms");
     }
+
+    #[test]
+    #[ignore]
+    fn council_bench_reconciliation_extra() {
+        let shape = |scopes: usize, columns: usize| {
+            let cols: serde_json::Map<String, serde_json::Value> = (0..columns)
+                .map(|c| (format!("amount_{c:05}"), json!({"population": "1.5", "comparable": "1", "unresolved": null, "null_rows": c})))
+                .collect();
+            let scope = json!({"rows": {"population": 10, "resolved": 9, "unresolved": 1}, "columns": cols});
+            let by_output: serde_json::Map<String, serde_json::Value> = (0..scopes)
+                .map(|o| (format!("output_{o:05}"), scope.clone()))
+                .collect();
+            json!({"totals": {"by_output": by_output, "combined": scope}})
+        };
+        for (name, manifest) in [
+            ("one_scope_10k_columns_x20", shape(0, 10_000)),
+            ("5k_scopes_one_column_x20", shape(5_000, 1)),
+        ] {
+            let mut best = f64::INFINITY;
+            let mut total = 0usize;
+            for _ in 0..5 {
+                let t = std::time::Instant::now();
+                for _ in 0..20 {
+                    total += reconciliation(&manifest).unwrap().len();
+                }
+                best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            assert!(total > 0);
+            println!("COUNCIL_BENCH {name} {best:.3} ms");
+        }
+    }
 }
