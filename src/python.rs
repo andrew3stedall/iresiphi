@@ -20,7 +20,7 @@ use crate::{
     model::{Catalog, Value},
 };
 use pyo3::{
-    exceptions::{PyKeyboardInterrupt, PyRuntimeError},
+    exceptions::{PyKeyboardInterrupt, PyRuntimeError, PyUnicodeEncodeError},
     prelude::*,
     sync::PyOnceLock,
     types::{PyBool, PyDate, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple},
@@ -98,10 +98,19 @@ fn non_portable(place: &str, message: impl Into<String>) -> Error {
         )
 }
 
+fn non_portable_python_error(py: Python<'_>, place: &str, error: PyErr) -> Error {
+    if error.is_instance_of::<PyUnicodeEncodeError>(py) {
+        non_portable(place, "Python string encoding failed")
+    } else {
+        non_portable(place, error.to_string())
+    }
+}
+
 /// Convert a Python value into JSON, rejecting anything host-only. Exact numeric
 /// domains must already be tagged strings (see `iresiphi.build.lit`).
 fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
     let fail = |message: String| non_portable(place, message);
+    let python_error = |error| non_portable_python_error(value.py(), place, error);
     let kind = || {
         value
             .get_type()
@@ -116,7 +125,7 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
         return Ok(Json::Bool(flag.is_true()));
     }
     if value.is_instance_of::<PyInt>() {
-        let text = value.str().map_err(|e| fail(e.to_string()))?.to_string();
+        let text = value.str().map_err(python_error)?.to_string();
         return serde_json::from_str(&text).map_err(|e| fail(e.to_string()));
     }
     if value.is_instance_of::<PyFloat>() {
@@ -126,7 +135,7 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
     }
     if let Ok(text) = value.cast::<PyString>() {
         return Ok(Json::String(
-            text.to_str().map_err(|e| fail(e.to_string()))?.to_owned(),
+            text.to_str().map_err(python_error)?.to_owned(),
         ));
     }
     if let Ok(dict) = value.cast::<PyDict>() {
@@ -136,7 +145,7 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
                 .cast::<PyString>()
                 .map_err(|_| fail("object keys must be str".into()))?
                 .to_str()
-                .map_err(|e| fail(e.to_string()))?
+                .map_err(python_error)?
                 .to_owned();
             let child = py_to_json(&item, &format!("{place}/{key}"))?;
             map.insert(key, child);
@@ -145,24 +154,18 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
     }
     if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
         let mut items = Vec::new();
-        for (index, item) in value
-            .try_iter()
-            .map_err(|e| fail(e.to_string()))?
-            .enumerate()
-        {
-            let item = item.map_err(|e| fail(e.to_string()))?;
+        for (index, item) in value.try_iter().map_err(python_error)?.enumerate() {
+            let item = item.map_err(python_error)?;
             items.push(py_to_json(&item, &format!("{place}/{index}"))?);
         }
         return Ok(Json::Array(items));
     }
     // os.PathLike (pathlib.Path) is accepted for binding paths and roots.
     if value.hasattr("__fspath__").unwrap_or(false) {
-        let path = value
-            .call_method0("__fspath__")
-            .map_err(|e| fail(e.to_string()))?;
+        let path = value.call_method0("__fspath__").map_err(python_error)?;
         if let Ok(text) = path.cast::<PyString>() {
             return Ok(Json::String(
-                text.to_str().map_err(|e| fail(e.to_string()))?.to_owned(),
+                text.to_str().map_err(python_error)?.to_owned(),
             ));
         }
         return Err(fail("only str file-system paths are supported".into()));
@@ -188,7 +191,7 @@ fn document_text(value: &Bound<'_, PyAny>) -> Result<String, Error> {
         return text
             .to_str()
             .map(str::to_owned)
-            .map_err(|e| non_portable("", e.to_string()));
+            .map_err(|error| non_portable_python_error(text.py(), "", error));
     }
     Ok(py_to_json(value, "")?.to_string())
 }
@@ -1338,12 +1341,40 @@ fn read_bundle(py: Python<'_>, path: PathBuf) -> PyResult<Py<PyAny>> {
     Ok(result.into_any().unbind())
 }
 
+fn tagged_error_message(error: serde_json::Error) -> String {
+    let message = error.to_string();
+    // Serde's type/value errors display unexpected scalars with their contents.
+    // The final expectation comes from the Value deserializer's schema.
+    for prefix in ["invalid type: ", "invalid value: "] {
+        if let Some((unexpected, expected)) = message
+            .strip_prefix(prefix)
+            .and_then(|detail| detail.rsplit_once(", expected "))
+        {
+            for (display, kind) in [
+                ("string \"", "string"),
+                ("integer `", "integer"),
+                ("boolean `", "boolean"),
+                ("floating point `", "floating point"),
+            ] {
+                if unexpected.starts_with(display) {
+                    return format!("{prefix}{kind}, expected {expected}");
+                }
+            }
+        }
+    }
+    message
+}
+
 /// Convert one tagged exact value (`{"kind": ..., "value": ...}`) to Python.
 #[pyfunction]
 fn from_tagged(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let json = py_to_json(value, "").map_err(|e| iresiphi_error(py, &e))?;
-    let tagged: Value = serde_json::from_value(json)
-        .map_err(|e| iresiphi_error(py, &record("INVALID_VALUE", "python", e.to_string())))?;
+    let tagged: Value = serde_json::from_value(json).map_err(|error| {
+        iresiphi_error(
+            py,
+            &record("INVALID_VALUE", "python", tagged_error_message(error)),
+        )
+    })?;
     let tagged = crate::validation::canonical_value(&tagged)
         .map_err(|e| iresiphi_error(py, &e.completed()))?;
     Ok(value_to_py(py, &tagged)?.unbind())
