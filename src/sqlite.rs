@@ -343,7 +343,9 @@ fn source_checks(
                     }
                 }
             }
-            let Some(canonical) = crate::scalar::canonical_key(key.iter()) else {
+            // `convert` validated every value, so a key failure is a broken
+            // invariant that local diagnostics cannot explain: report it.
+            let Some(canonical) = crate::scalar::canonical_key(key.iter())? else {
                 return Ok(Some(Fallback::Data(
                     "identity requires local value diagnostics".into(),
                 )));

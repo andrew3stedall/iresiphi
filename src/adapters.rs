@@ -546,7 +546,7 @@ fn materialize_sources(
                 .iter()
                 .map(|id| row.fields.get(id).cloned().unwrap_or(Value::Null))
                 .collect();
-            match crate::scalar::canonical_key(key.iter()) {
+            match crate::scalar::canonical_key(key.iter()).map_err(subject)? {
                 None => null_identities.push(i),
                 Some(key) => identities.entry(key).or_default().push(i),
             }

@@ -203,25 +203,14 @@ fn engine_error(e: impl std::fmt::Display + 'static) -> Error {
     };
     Error::new(code, "execution", e.to_string())
 }
-fn key(row: &Row, keys: &[String]) -> Option<String> {
+fn key(row: &Row, keys: &[String]) -> Result<Option<String>> {
     crate::scalar::canonical_key(
         keys.iter()
             .map(|k| row.fields.get(k).unwrap_or(&Value::Null)),
     )
 }
 fn group_key<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<String> {
-    let normalized: Vec<Value> = values
-        .into_iter()
-        .map(|v| match v {
-            Value::Decimal { value } => Value::Decimal {
-                value: crate::scalar::Decimal::parse(value)
-                    .map(crate::scalar::Decimal::canonical_key_text)
-                    .unwrap_or_else(|_| value.clone()),
-            },
-            other => other.clone(),
-        })
-        .collect();
-    serde_json::to_string(&normalized).map_err(engine_error)
+    crate::scalar::key_with_nulls(values)
 }
 fn tag_expr(mut e: Error, subject: String, label: &str) -> Error {
     if e.subject.is_none() {
@@ -398,7 +387,9 @@ fn batch(
     ];
     let mut arrays: Vec<Arc<dyn datafusion::arrow::array::Array>> = vec![
         Arc::new(StringArray::from(
-            rows.iter().map(|r| key(r, keys)).collect::<Vec<_>>(),
+            rows.iter()
+                .map(|r| key(r, keys))
+                .collect::<Result<Vec<_>>>()?,
         )),
         Arc::new(UInt64Array::from_iter_values(0..rows.len() as u64)),
     ];
@@ -1422,7 +1413,7 @@ fn check_uniqueness(
                 if i % 1024 == 0 {
                     check(cancel)?;
                 }
-                if let Some(k) = key(row, &u.keys) {
+                if let Some(k) = key(row, &u.keys)? {
                     groups.entry(k).or_default().push(i);
                 }
             }
@@ -1583,7 +1574,7 @@ fn execute(
         let rows = &sources[&source.id];
         let mut seen = std::collections::HashSet::new();
         for row in rows {
-            let k = key(row, &source.identity).ok_or_else(|| {
+            let k = key(row, &source.identity)?.ok_or_else(|| {
                 Error::new("NULL_IDENTITY", "data", source.id.clone())
                     .with_subject(format!("source:{}", source.id))
             })?;
@@ -1781,14 +1772,14 @@ fn execute(
         let left = &effective_left;
         let mut index_by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, row) in right.iter().enumerate() {
-            if let Some(k) = key(row, &rel.to_keys) {
+            if let Some(k) = key(row, &rel.to_keys)? {
                 index_by_key.entry(k).or_default().push(i);
             }
         }
         // Count every date-qualified candidate before any selection.
         let mut key_candidates = vec![0usize; left.len()];
         for (l, row) in left.iter().enumerate() {
-            if let Some(candidates) = key(row, &rel.from_keys).and_then(|k| index_by_key.get(&k)) {
+            if let Some(candidates) = key(row, &rel.from_keys)?.and_then(|k| index_by_key.get(&k)) {
                 key_candidates[l] = candidates.len();
                 for candidate in candidates {
                     if qualified(rel, row, &right[*candidate])? {
@@ -3994,7 +3985,7 @@ fn check_partitions(recipe: &Recipe, sources: &BTreeMap<String, Vec<Row>>) -> Re
             let mut seen = std::collections::HashSet::new();
             let (mut nulls, mut repeated) = (vec![], vec![]);
             for row in rows {
-                match key(row, &a.partition) {
+                match key(row, &a.partition)? {
                     None => nulls.push(&row.reference),
                     Some(k) => {
                         if !seen.insert(k) {
