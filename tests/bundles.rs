@@ -492,3 +492,88 @@ fn council_bench_read_bundle() {
     let best = times.iter().cloned().fold(f64::INFINITY, f64::min);
     println!("COUNCIL_BENCH read_bundle_200k {best:.3} ms");
 }
+
+/// Extra shapes: write a bundle with the given columns (name, type JSON, cell fn) and time read_bundle.
+fn council_extra_shape(
+    name: &str,
+    columns: &[(String, serde_json::Value)],
+    rows: usize,
+    cell: &dyn Fn(usize, usize) -> String,
+) {
+    let (_dir, destination, file) = typed_bundle();
+    let schema_path = destination.join("schema.json");
+    let mut schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&schema_path).unwrap()).unwrap();
+    schema["tables"]["review"]["columns"] = serde_json::Value::Array(
+        columns
+            .iter()
+            .map(|(n, t)| serde_json::json!({"name": n, "type": t}))
+            .collect(),
+    );
+    std::fs::write(&schema_path, serde_json::to_vec(&schema).unwrap()).unwrap();
+    let mut writer = csv::Writer::from_path(&file).unwrap();
+    writer
+        .write_record(columns.iter().map(|(n, _)| n.as_str()))
+        .unwrap();
+    for i in 0..rows {
+        writer
+            .write_record((0..columns.len()).map(|c| cell(i, c)))
+            .unwrap();
+    }
+    writer.flush().unwrap();
+    drop(writer);
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(tables["review"].len(), rows);
+    }
+    let best = times.iter().cloned().fold(f64::INFINITY, f64::min);
+    println!("COUNCIL_BENCH {name} {best:.3} ms");
+}
+
+#[test]
+#[ignore]
+fn council_bench_read_bundle_extra() {
+    let string = serde_json::json!({"kind": "string"});
+    let wide: Vec<_> = (0..64)
+        .map(|c| (format!("c{c:02}"), string.clone()))
+        .collect();
+    council_extra_shape("wide_64x20k", &wide, 20_000, &|i, c| format!("v{i}-{c}"));
+    council_extra_shape(
+        "narrow_int64_1m",
+        &[("n".into(), serde_json::json!({"kind": "int64"}))],
+        1_000_000,
+        &|i, _| (i as i64 * 37 - 11).to_string(),
+    );
+    let dec: Vec<_> = (0..9)
+        .map(|c| (format!("d{c}"), serde_json::json!({"kind": "decimal"})))
+        .collect();
+    council_extra_shape("decimal_heavy_9x200k", &dec, 200_000, &|i, c| {
+        let scale = 10 + (c * 3) % 28;
+        let digits = format!(
+            "{:0>38}",
+            format!(
+                "{}{}",
+                12345678901234567u64 + i as u64,
+                "98765432109876543210"
+            )
+        );
+        let digits = &digits[digits.len() - 30 - (i % 8)..];
+        let (int, frac) = digits.split_at(digits.len() - scale.min(digits.len() - 1));
+        format!("{int}.{frac}")
+    });
+    council_extra_shape(
+        "half_null_string_200k",
+        &[("s".into(), string.clone())],
+        200_000,
+        &|i, _| {
+            if i % 2 == 0 {
+                format!("shipment-{i:06}")
+            } else {
+                "\\N".into()
+            }
+        },
+    );
+}
