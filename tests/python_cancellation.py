@@ -4,6 +4,7 @@ Long runs use scripts/generate_fixture.py. Cancellation is cooperative and no
 latency is promised (decision #13); observed latencies are printed to stderr as
 evidence, and bounds asserted here are generous sanity limits, not guarantees.
 """
+import _thread
 import os
 import signal
 import sys
@@ -253,6 +254,39 @@ class Cancellation(unittest.TestCase):
              + ", ".join(f"{1000 * latency:.1f}ms" for latency in latencies))
         self.assertEqual(len(received), 3)
         self.assertLess(max(latencies), 0.25)
+
+    def test_raising_signal_handler_keeps_full_validation_report(self):
+        class HandlerError(Exception):
+            pass
+
+        def handle_signal(*_):
+            raise HandlerError("validation interrupted")
+
+        main_thread = threading.get_ident()
+        previous = signal.signal(signal.SIGUSR1, handle_signal)
+        try:
+            for send in (
+                lambda: signal.pthread_kill(main_thread, signal.SIGUSR1),
+                lambda: _thread.interrupt_main(signal.SIGUSR1),
+            ):
+                # The first delivery can interrupt the native wait. The second
+                # is queued within Python and relies on the timeout fallback.
+                timer = threading.Timer(0.5, send)
+                timer.start()
+                try:
+                    with self.assertRaisesRegex(HandlerError, "validation interrupted") as raised:
+                        iresiphi.validate(self.long_recipe, self.long_bindings, self.long_policy,
+                                          data_checks="full")
+                    report = raised.exception.iresiphi_report
+                    self.assertFalse(report["valid"])
+                    data = next(check for check in report["checks"] if check["id"] == "data")
+                    self.assertEqual(data["status"], "cancelled")
+                    self.assertEqual(data["diagnostic"]["code"], "CANCELLED")
+                finally:
+                    timer.cancel()
+                    timer.join()
+        finally:
+            signal.signal(signal.SIGUSR1, previous)
 
     def test_one_active_run_per_context(self):
         context = iresiphi.ExecutionContext()

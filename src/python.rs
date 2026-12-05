@@ -9,8 +9,9 @@
 //! `datetime.date`, `str`, `bool` and `None`. Nothing passes through a float.
 //!
 //! A run executes on a dedicated Rust thread while the calling thread detaches
-//! from the interpreter. The caller re-attaches every [`SIGNAL_CHECK`] to run
-//! Python signal handlers; a `KeyboardInterrupt` requests cancellation through
+//! from the interpreter. While the worker is pending, the caller re-attaches
+//! on a signal wakeup or after [`SIGNAL_CHECK`] to run Python signal handlers.
+//! A `KeyboardInterrupt` requests cancellation through
 //! the run's shared [`CancellationToken`], waits for the worker to finish and
 //! raises `iresiphi.errors.RunInterrupted` (a `KeyboardInterrupt` subclass)
 //! carrying the run report.
@@ -1150,8 +1151,9 @@ impl PyContext {
 }
 
 /// Run `work` on a dedicated Rust thread while the caller waits detached from
-/// the interpreter, re-attaching every [`SIGNAL_CHECK`] to run Python signal
-/// handlers. The first exception a handler raises cancels `token`; the worker is
+/// the interpreter. While the worker is pending, re-attach on a signal wakeup
+/// or after [`SIGNAL_CHECK`] to run Python signal handlers. The first exception
+/// a handler raises cancels `token`; the worker is
 /// still awaited so its shutdown completes and its result is kept. Returns the
 /// result and that exception. A worker that panics or cannot start raises
 /// `INTERNAL_ERROR`, caused by the signal exception if there was one.
@@ -1162,20 +1164,25 @@ fn wait_for_worker<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> PyResult<(T, Option<PyErr>)> {
     let (sender, receiver) = mpsc::channel();
+    let wake = WorkerWake::default();
+    let worker_wake = wake.clone();
     // The worker owns Rust copies only; it never touches the interpreter.
     let worker = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
             let _ = sender.send(result);
+            drop(sender);
+            worker_wake.finish();
         })
         .map_err(|e| iresiphi_error(py, &record("INTERNAL_ERROR", "execution", e.to_string())))?;
     let mut receiver = Some(receiver);
     let mut signal: Option<PyErr> = None;
     let outcome = loop {
         let waiting = receiver.take().expect("receiver present while waiting");
+        let wake = &wake;
         let (waiting, received) = py.detach(move || {
-            let received = waiting.recv_timeout(SIGNAL_CHECK);
+            let received = wake.recv(&waiting);
             (waiting, received)
         });
         receiver = Some(waiting);
@@ -1209,6 +1216,87 @@ fn wait_for_worker<T: Send + 'static>(
             }
             Err(err)
         }
+    }
+}
+
+#[derive(Clone, Default)]
+struct WorkerWake {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    state: Arc<std::sync::atomic::AtomicU32>,
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl WorkerWake {
+    const RUNNING: u32 = 0;
+    const WAITING: u32 = 1;
+    const FINISHED: u32 = 2;
+
+    fn finish(&self) {
+        use std::sync::atomic::Ordering::Release;
+
+        if self.state.swap(Self::FINISHED, Release) == Self::WAITING {
+            // SAFETY: the Arc holds an aligned, live futex word for the syscall.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_futex,
+                    self.state.as_ptr(),
+                    libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+                    1,
+                );
+            }
+        }
+    }
+
+    fn recv<T>(&self, receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
+        use std::sync::atomic::Ordering::Acquire;
+
+        if self
+            .state
+            .compare_exchange(Self::RUNNING, Self::WAITING, Acquire, Acquire)
+            != Err(Self::FINISHED)
+        {
+            let timeout = libc::timespec {
+                tv_sec: SIGNAL_CHECK.as_secs() as libc::time_t,
+                tv_nsec: SIGNAL_CHECK.subsec_nanos().into(),
+            };
+            // SAFETY: the Arc keeps the aligned word alive and the kernel only
+            // reads the timespec. The kernel checks the expected value before
+            // sleeping, so completion racing with this call cannot be missed.
+            let result = unsafe {
+                libc::syscall(
+                    libc::SYS_futex,
+                    self.state.as_ptr(),
+                    libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+                    Self::WAITING,
+                    &timeout as *const libc::timespec,
+                )
+            };
+            // A signal delivered to this thread can interrupt the futex. The
+            // timeout also checks signals delivered elsewhere or queued by Python.
+            if result == -1
+                && !matches!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::EINTR | libc::ETIMEDOUT | libc::EAGAIN)
+                )
+            {
+                return receiver.recv_timeout(SIGNAL_CHECK);
+            }
+        }
+
+        // A ready report always wins, including when the wait was interrupted.
+        receiver.try_recv().map_err(|error| match error {
+            mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout,
+            mpsc::TryRecvError::Disconnected => mpsc::RecvTimeoutError::Disconnected,
+        })
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+impl WorkerWake {
+    fn finish(&self) {}
+
+    fn recv<T>(&self, receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
+        receiver.recv_timeout(SIGNAL_CHECK)
     }
 }
 
