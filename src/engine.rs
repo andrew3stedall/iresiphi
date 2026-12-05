@@ -4505,3 +4505,74 @@ fn zero_sum(recipe: &Recipe, rel: &Relationship, field: Option<&str>) -> Value {
         _ => Value::Int64 { value: "0".into() },
     }
 }
+
+#[cfg(test)]
+mod group_key_tests {
+    use super::group_key;
+    use crate::model::Value;
+
+    fn decimal(text: &str) -> Value {
+        Value::Decimal { value: text.into() }
+    }
+
+    #[test]
+    fn unparseable_decimal_group_key_is_a_named_error_without_its_text() {
+        let error = group_key([&Value::String { value: "x".into() }, &decimal("abcq")])
+            .expect_err("an unparseable decimal must not become a group key");
+        assert!(!error.code.is_empty());
+        assert!(!error.message.contains("abcq"), "{}", error.message);
+        assert!(!error.context.unwrap_or_default().contains("abcq"));
+    }
+
+    #[test]
+    fn equal_decimals_share_a_group_key() {
+        assert_eq!(
+            group_key([&decimal("1.50")]).unwrap(),
+            group_key([&decimal("1.5")]).unwrap()
+        );
+        assert_ne!(
+            group_key([&decimal("1.50")]).unwrap(),
+            group_key([&decimal("1.51")]).unwrap()
+        );
+        // Nulls stay part of a group key.
+        assert_ne!(
+            group_key([&Value::Null]).unwrap(),
+            group_key([&decimal("0")]).unwrap()
+        );
+    }
+
+    /// Run: cargo test --release --lib council_bench_group_key -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn council_bench_group_key() {
+        let keys: Vec<[Value; 3]> = (0..1_000_000u64)
+            .map(|i| {
+                [
+                    Value::String {
+                        value: format!("customer-{:06}", i % 50_000),
+                    },
+                    decimal(&format!("{}.{:02}00", i % 9_973, i % 100)),
+                    if i % 10 == 0 {
+                        Value::Null
+                    } else {
+                        Value::Int64 {
+                            value: (i % 12).to_string(),
+                        }
+                    },
+                ]
+            })
+            .collect();
+        let mut best = f64::INFINITY;
+        let mut total = 0usize;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            total = keys
+                .iter()
+                .map(|k| group_key(k.iter()).unwrap().len())
+                .sum();
+            best = best.min(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(total > 0);
+        println!("COUNCIL_BENCH group_key_mixed_1m {best:.3} ms");
+    }
+}

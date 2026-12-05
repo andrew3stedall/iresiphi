@@ -274,3 +274,79 @@ impl fmt::Display for Decimal {
         write!(f, "{}.{}", &padded[..split], &padded[split..])
     }
 }
+
+#[cfg(test)]
+mod canonical_key_tests {
+    use super::canonical_key;
+    use crate::model::Value;
+
+    fn decimal(text: &str) -> Value {
+        Value::Decimal { value: text.into() }
+    }
+
+    #[test]
+    fn unparseable_decimal_key_is_an_error_without_its_text() {
+        for bad in ["abcq", "1.2.3q", "1e5q", "--1q", ""] {
+            let error = canonical_key([&decimal(bad)])
+                .expect_err("an unparseable decimal must not become a key");
+            let shown = format!("{error:?}");
+            assert!(bad.is_empty() || !shown.contains(bad), "{shown}");
+            assert!(canonical_key([&Value::String { value: "x".into() }, &decimal(bad)]).is_err());
+        }
+    }
+
+    #[test]
+    fn equal_decimals_share_a_key_and_nulls_have_none() {
+        let a = canonical_key([&decimal("1.50")]).unwrap();
+        let b = canonical_key([&decimal("1.5")]).unwrap();
+        assert!(a.is_some());
+        assert_eq!(a, b);
+        assert_ne!(a, canonical_key([&decimal("1.51")]).unwrap());
+        assert_eq!(
+            canonical_key([&decimal("1.5"), &Value::Null]).unwrap(),
+            None
+        );
+    }
+
+    /// Run: cargo test --release --lib council_bench_canonical_key -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn council_bench_canonical_key() {
+        let keys: Vec<[Value; 3]> = (0..1_000_000u64)
+            .map(|i| {
+                [
+                    Value::String {
+                        value: format!("customer-{:06}", i % 50_000),
+                    },
+                    decimal(&format!("{}.{:02}00", i % 9_973, i % 100)),
+                    Value::Int64 {
+                        value: (i % 12).to_string(),
+                    },
+                ]
+            })
+            .collect();
+        let decimals: Vec<Value> = (0..1_000_000u64)
+            .map(|i| decimal(&format!("-{}.{:06}", i * 31, i % 1_000_000)))
+            .collect();
+        let mut mixed = f64::INFINITY;
+        let mut single = f64::INFINITY;
+        let mut total = 0usize;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            total = keys
+                .iter()
+                .map(|k| canonical_key(k.iter()).unwrap().unwrap().len())
+                .sum();
+            mixed = mixed.min(started.elapsed().as_secs_f64() * 1000.0);
+            let started = std::time::Instant::now();
+            total += decimals
+                .iter()
+                .map(|d| canonical_key([d]).unwrap().unwrap().len())
+                .sum::<usize>();
+            single = single.min(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(total > 0);
+        println!("COUNCIL_BENCH canonical_key_mixed_1m {mixed:.3} ms");
+        println!("COUNCIL_BENCH canonical_key_decimal_1m {single:.3} ms");
+    }
+}
