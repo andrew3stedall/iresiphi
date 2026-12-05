@@ -108,12 +108,12 @@ pub(crate) fn serialized_size<T: serde::Serialize + ?Sized>(
 /// the budget always holds. Only the Python binding batches evidence.
 #[cfg(any(test, feature = "python"))]
 pub(crate) fn evidence_size(value: &serde_json::Value) -> Result<usize> {
-    measured(json_size(value))
+    measured(usize::try_from(json_size(value)))
 }
 
 /// A batch size, or the named error for a record that could not be measured.
 #[cfg(any(test, feature = "python"))]
-fn measured(size: serde_json::Result<usize>) -> Result<usize> {
+fn measured<E>(size: std::result::Result<usize, E>) -> Result<usize> {
     size.map_err(|_| {
         Error::new(
             "INTERNAL_ERROR",
@@ -124,56 +124,88 @@ fn measured(size: serde_json::Result<usize>) -> Result<usize> {
     })
 }
 
-/// `serde_json`'s compact length of `value`, walked rather than written.
+/// Compact JSON length. A tree owns its storage, and encoding expands it by
+/// at most a constant factor, so u128 can hold the count even on 64-bit hosts.
 #[cfg(any(test, feature = "python"))]
-fn json_size(value: &serde_json::Value) -> serde_json::Result<usize> {
+fn json_size(value: &serde_json::Value) -> u128 {
     use serde_json::Value;
-    Ok(match value {
+    match value {
         Value::Null | Value::Bool(true) => 4,
         Value::Bool(false) => 5,
-        // Numbers keep the text serde_json writes for them.
-        Value::Number(number) => serialized_size(number)?,
+        // With arbitrary_precision, as_str is the text serde_json writes.
+        Value::Number(number) => number.as_str().len() as u128,
         Value::String(text) => string_size(text),
         Value::Array(items) => {
-            let mut size = 2 + items.len().saturating_sub(1);
-            for item in items {
-                size += json_size(item)?;
-            }
-            size
+            2 + items.len().saturating_sub(1) as u128 + items.iter().map(json_size).sum::<u128>()
         }
         Value::Object(fields) => {
-            let mut size = 2 + fields.len().saturating_sub(1);
-            for (key, item) in fields {
-                size += string_size(key) + 1 + json_size(item)?;
-            }
-            size
+            2 + fields.len().saturating_sub(1) as u128
+                + fields
+                    .iter()
+                    .map(|(key, item)| string_size(key) + 1 + json_size(item))
+                    .sum::<u128>()
         }
-    })
+    }
 }
 
-/// Quoted, escaped length of a JSON string as `serde_json` writes it: `"` and
-/// `\` and the controls `\b \t \n \f \r` take two bytes, other controls below
-/// 0x20 take six (`\u00XX`), and every other byte is copied.
+/// Extra bytes per encoded byte. This is also the cost table for string keys.
 #[cfg(any(test, feature = "python"))]
-fn string_size(text: &str) -> usize {
+const ESCAPE_EXTRA: [u8; 256] = {
+    let mut extra = [0; 256];
+    let mut byte = 0;
+    while byte < extra.len() {
+        extra[byte] = match byte as u8 {
+            b'"' | b'\\' | b'\x08' | b'\t' | b'\n' | b'\x0c' | b'\r' => 1,
+            0..=0x1f => 5,
+            _ => 0,
+        };
+        byte += 1;
+    }
+    extra
+};
+
+/// Quoted, escaped length of a JSON string as `serde_json` writes it.
+#[cfg(any(test, feature = "python"))]
+fn string_size(text: &str) -> u128 {
     let bytes = text.as_bytes();
-    // Branch-free so it vectorizes; most evidence strings need no escapes.
-    let plain = bytes.iter().fold(true, |plain, &b| {
-        plain & (b >= 0x20) & (b != b'"') & (b != b'\\')
-    });
-    let escapes: usize = if plain {
-        0
-    } else {
-        bytes
-            .iter()
-            .map(|&b| match b {
-                b'"' | b'\\' | b'\x08' | b'\t' | b'\n' | b'\x0c' | b'\r' => 1,
-                0..=0x1f => 5,
-                _ => 0,
-            })
-            .sum()
-    };
-    bytes.len() + 2 + escapes
+    let (chunks, tail) = bytes.as_chunks::<16>();
+    let mut size = bytes.len() as u128 + 2 + escape_extra(tail) as u128;
+    for chunk in chunks {
+        if has_json_escape(chunk) {
+            size += escape_extra(chunk) as u128;
+        }
+    }
+    size
+}
+
+/// Sum escape costs for one block or its shorter tail.
+#[cfg(any(test, feature = "python"))]
+fn escape_extra(block: &[u8]) -> usize {
+    block
+        .iter()
+        .map(|&byte| ESCAPE_EXTRA[byte as usize] as usize)
+        .sum()
+}
+
+#[cfg(all(any(test, feature = "python"), target_arch = "x86_64"))]
+fn has_json_escape(block: &[u8; 16]) -> bool {
+    use std::arch::x86_64::*;
+
+    // SAFETY: SSE2 is baseline on x86_64. The block has 16 readable bytes,
+    // and loadu accepts unaligned addresses.
+    unsafe {
+        let bytes = _mm_loadu_si128(block.as_ptr().cast());
+        // Unsigned minimum leaves each control byte (0x00..=0x1f) unchanged.
+        let control = _mm_cmpeq_epi8(_mm_min_epu8(bytes, _mm_set1_epi8(0x1f)), bytes);
+        let quote = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(b'"' as i8));
+        let backslash = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(b'\\' as i8));
+        _mm_movemask_epi8(_mm_or_si128(control, _mm_or_si128(quote, backslash))) != 0
+    }
+}
+
+#[cfg(all(any(test, feature = "python"), not(target_arch = "x86_64")))]
+fn has_json_escape(block: &[u8; 16]) -> bool {
+    block.iter().any(|&byte| ESCAPE_EXTRA[byte as usize] != 0)
 }
 
 /// Typed schema shared by memory results and bundle tables.
@@ -503,6 +535,60 @@ mod tests {
                 assert_eq!(evidence_size(&value).unwrap(), expected, "{byte:#x}");
             }
         }
+    }
+
+    #[test]
+    fn evidence_size_matches_serde_json_at_each_byte_position() {
+        const TEXT_LEN: usize = 47;
+        for byte in 0..=u8::MAX {
+            for position in 0..16 {
+                let mut block = [b'a'; 16];
+                block[position] = byte;
+                assert_eq!(
+                    has_json_escape(&block),
+                    byte < 0x20 || byte == b'"' || byte == b'\\',
+                    "byte {byte:#x} at block position {position}",
+                );
+            }
+
+            // Embed each byte in a valid UTF-8 sequence where possible.
+            let (encoded, width, offset) = match byte {
+                0x00..=0x7f => ([byte, 0, 0, 0], 1, 0),
+                0x80..=0xbf => ([0xc2, byte, 0, 0], 2, 1),
+                0xc2..=0xdf => ([byte, 0x80, 0, 0], 2, 0),
+                0xe0 => ([byte, 0xa0, 0x80, 0], 3, 0),
+                0xe1..=0xef => ([byte, 0x80, 0x80, 0], 3, 0),
+                0xf0 => ([byte, 0x90, 0x80, 0x80], 4, 0),
+                0xf1..=0xf4 => ([byte, 0x80, 0x80, 0x80], 4, 0),
+                _ => continue,
+            };
+            for start in 0..=TEXT_LEN - width {
+                let mut bytes = [b'a'; TEXT_LEN];
+                bytes[start..start + width].copy_from_slice(&encoded[..width]);
+                let text = std::str::from_utf8(&bytes).unwrap();
+                for value in [json!(text), json!({ text: null })] {
+                    let expected = serde_json::to_string(&value).unwrap().len();
+                    assert_eq!(
+                        evidence_size(&value).unwrap(),
+                        expected,
+                        "byte {byte:#x} at position {} in {value}",
+                        start + offset,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn evidence_size_preserves_arbitrary_precision_numbers() {
+        let value: serde_json::Value = serde_json::from_str(
+            "[-0.000,1E05432,12.34e-56789,343412345678910111213141516171819202122232425262728293034]",
+        )
+        .unwrap();
+        assert_eq!(
+            evidence_size(&value).unwrap(),
+            serde_json::to_string(&value).unwrap().len(),
+        );
     }
 
     /// A record whose serialization fails is a named error without its data,
