@@ -324,3 +324,97 @@ pub(crate) fn deliver(
         }
     }
 }
+
+/// Issue #67: an evidence record's batch size is its compact JSON length,
+/// measured by `evidence_size` without building the text.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn samples() -> Vec<serde_json::Value> {
+        let mut values = vec![
+            json!(null),
+            json!(true),
+            json!(false),
+            json!(0),
+            json!(-1),
+            json!(u64::MAX),
+            json!(i64::MIN),
+            json!(1.5),
+            json!(-0.0),
+            json!(1e300),
+            json!(2.2250738585072014e-308),
+            json!(0.1),
+            json!(""),
+            json!("plain"),
+            json!("quote \" backslash \\ slash /"),
+            json!("controls \u{0} \u{1} \u{8} \u{9} \u{a} \u{c} \u{d} \u{1f} \u{7f}"),
+            json!("unicode é 漢字 🦀 \u{2028} \u{2029}"),
+            json!([]),
+            json!({}),
+            json!([1, "a", [null, {}], {"k": []}]),
+            json!({"": "", "a\"b": {"c\n": [1.25, -7, "x"]}}),
+        ];
+        values.push(json!({
+            "original": {"amount": "0.00", "id": "00000"},
+            "output": "lines_out",
+            "reason": {"kind": "null"},
+            "relationships": [],
+            "source": {
+                "binding": "binding:3470f8e8e7d4934d14553586cea450fe",
+                "fingerprint": "94288a6353f170de718789f81be660cc9be6a3cd5f6cb1e8e9a010ca3164cdc5",
+                "location": "/lines/0",
+                "source": "lines"
+            },
+            "status": "matched"
+        }));
+        let long: String = (0..5000u32)
+            .map(|i| {
+                char::from_u32(if i % 7 == 0 { i % 32 } else { 32 + i % 90000 }).unwrap_or('?')
+            })
+            .collect();
+        values.push(json!({ "long": long }));
+        values
+    }
+
+    #[test]
+    fn evidence_size_is_the_compact_json_length() {
+        for value in samples() {
+            let expected = serde_json::to_string(&value).unwrap().len();
+            assert_eq!(evidence_size(&value).unwrap(), expected, "{value}");
+        }
+    }
+
+    /// Time sizing evidence-shaped records (ignored; timing only).
+    #[test]
+    #[ignore]
+    fn council_bench_evidence_size() {
+        let records: Vec<serde_json::Value> = (0..200_000)
+            .map(|i| {
+                json!({
+                    "original": {"amount": format!("{}.{:02}", i, i % 100), "id": format!("{i:05}"), "note": if i % 5 == 0 { "tab\there \"q\"" } else { "plain text value" }},
+                    "output": "lines_out",
+                    "reason": if i % 3 == 0 { json!({"kind": "null"}) } else { json!({"kind": "unmatched", "count": i, "share": 0.25 * f64::from(i % 9)}) },
+                    "relationships": [{"id": "rel", "matched": i % 2 == 0, "keys": [format!("k{i}"), "x"]}],
+                    "source": {
+                        "binding": "binding:3470f8e8e7d4934d14553586cea450fe",
+                        "fingerprint": "94288a6353f170de718789f81be660cc9be6a3cd5f6cb1e8e9a010ca3164cdc5",
+                        "location": format!("/lines/{i}"),
+                        "source": "lines"
+                    },
+                    "status": "matched"
+                })
+            })
+            .collect();
+        let mut best = f64::INFINITY;
+        let mut total = 0usize;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            total = records.iter().map(|r| evidence_size(r).unwrap()).sum();
+            best = best.min(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(total > 0);
+        println!("COUNCIL_BENCH evidence_size_200k {best:.3} ms");
+    }
+}
