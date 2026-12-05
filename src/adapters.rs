@@ -3577,6 +3577,96 @@ mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;
 
+    fn decimal_field() -> Field {
+        Field {
+            path: "amt".into(),
+            data_type: Type::Decimal,
+            nullable: false,
+            header: false,
+        }
+    }
+
+    fn decimal_cell(text: &str) -> Result<Value> {
+        value_from_text(Some(text), "amt", &decimal_field())
+    }
+
+    fn decimal_text(text: &str) -> String {
+        match decimal_cell(text).unwrap() {
+            Value::Decimal { value } => value,
+            other => panic!("expected decimal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn exponent_decimal_rejects_doubled_or_mixed_signs() {
+        let plain = decimal_cell("+-5").unwrap_err();
+        for text in ["+-5e0", "+-1.5E2", "--5e0", "-+5e0", "++5e0", "-+1.5e-2"] {
+            let error = decimal_cell(text).unwrap_err();
+            assert_eq!(error.code, plain.code, "{text}: {error:?}");
+            assert!(error.message.contains("amt"), "{text}: {error:?}");
+            assert!(!error.message.contains(text), "{text}: {error:?}");
+            assert!(expand_decimal(text, "amt").is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn exponent_decimal_keeps_single_sign_values() {
+        assert_eq!(expand_decimal("-1.5e2", "amt").unwrap(), "-150");
+        assert_eq!(expand_decimal("+1.5e2", "amt").unwrap(), "150");
+        assert_eq!(expand_decimal("1e-3", "amt").unwrap(), "0.001");
+        assert_eq!(expand_decimal("12.5", "amt").unwrap(), "12.5");
+        assert_eq!(decimal_text("-1.5e2"), "-150");
+        assert_eq!(decimal_text("+1.5e2"), "150");
+        assert_eq!(decimal_text("1e-3"), "0.001");
+        assert_eq!(decimal_text("-2.50E-1"), "-0.250");
+        assert_eq!(
+            decimal_cell("1e-60").unwrap_err().code,
+            "PRECISION_OVERFLOW"
+        );
+    }
+
+    #[test]
+    fn exponent_decimal_zero_is_zero_at_any_exponent() {
+        for text in [
+            "0e-60",
+            "0E-60",
+            "0.000e-100",
+            "-0e-60",
+            "+0e-60",
+            "0e60",
+            "00.0e-1024",
+        ] {
+            assert_eq!(decimal_text(text), decimal_text("0"), "{text}");
+        }
+    }
+
+    /// Timing harness for the decimal text path: `cargo test --release --lib
+    /// council_bench_decimal_text -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn council_bench_decimal_text() {
+        let field = decimal_field();
+        let mut inputs = Vec::new();
+        for i in 0..200_000u64 {
+            inputs.push(format!("{}.{:02}", i * 37 % 100_000, i % 100));
+            inputs.push(format!("-{}.{}e{}", i % 1000, i % 97, (i % 9) as i64 - 4));
+        }
+        for _ in 0..2 {
+            let start = std::time::Instant::now();
+            let mut checksum = 0usize;
+            for text in &inputs {
+                if let Ok(Value::Decimal { value }) = value_from_text(Some(text), "amt", &field) {
+                    checksum += value.len();
+                }
+            }
+            println!(
+                "COUNCIL_BENCH decimal_text {} cells {:.3} ms (checksum {checksum})",
+                inputs.len(),
+                start.elapsed().as_secs_f64() * 1e3
+            );
+        }
+    }
+
     const ORDERS: &str = "order_no,cust\nO1,C1\nO2,C2\nO3,C3\n";
     const CUSTOMERS: &str = "CustNo,SalesArea\nC1,North\nC2,South\nC3,East\n";
 
