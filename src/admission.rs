@@ -14,7 +14,7 @@ use crate::{
 use datafusion::execution::memory_pool::{
     GreedyMemoryPool, MemoryPool, PeakRecordingPool, TrackConsumersPool,
 };
-use serde_json::json;
+use serde_json::{Value as JsonValue, json};
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc, sync::atomic::AtomicBool};
 
 pub(crate) const PARTITIONS: usize = 2;
@@ -285,80 +285,103 @@ fn reconciliation_schema() -> serde_json::Value {
     json!({"columns": columns})
 }
 
-/// One row per scope (an output, or `combined`) and numeric output column:
-/// the manifest's full-population, comparable and unresolved totals as a table.
-/// A null total means some line's value was null, so no complete total exists.
-fn reconciliation(manifest: &serde_json::Value) -> Result<crate::engine::Table> {
-    let mut rows = vec![];
-    let text = |value: &serde_json::Value| match value {
-        serde_json::Value::String(text) => Value::String {
+enum ReconciliationScope<'a> {
+    Output(&'a str),
+    Combined,
+}
+
+fn manifest_count(value: &JsonValue, path: impl FnOnce() -> String) -> Result<Value> {
+    let number = value.as_u64().ok_or_else(|| {
+        Error::new(
+            "INTERNAL_ERROR",
+            "delivery",
+            format!("manifest count {} must be an unsigned integer", path()),
+        )
+    })?;
+    Ok(Value::Int64 {
+        value: number.to_string(),
+    })
+}
+
+fn append_reconciliation_rows(
+    rows: &mut crate::engine::Table,
+    scope: ReconciliationScope<'_>,
+    totals: &JsonValue,
+) -> Result<()> {
+    let Some(columns) = totals["columns"].as_object() else {
+        return Ok(());
+    };
+    let scope_name = match scope {
+        ReconciliationScope::Output(name) => name,
+        ReconciliationScope::Combined => "combined",
+    };
+    let scope_path = || match scope {
+        ReconciliationScope::Output(name) => format!("totals.by_output[{}]", json!(name)),
+        ReconciliationScope::Combined => "totals.combined".into(),
+    };
+    let counts = &totals["rows"];
+    let population_rows = manifest_count(&counts["population"], || {
+        format!("{}.rows.population", scope_path())
+    })?;
+    let resolved_rows = manifest_count(&counts["resolved"], || {
+        format!("{}.rows.resolved", scope_path())
+    })?;
+    let unresolved_rows = manifest_count(&counts["unresolved"], || {
+        format!("{}.rows.unresolved", scope_path())
+    })?;
+
+    let text = |value: &JsonValue| match value {
+        JsonValue::String(text) => Value::String {
             value: text.clone(),
         },
         _ => Value::Null,
     };
-    let mut push_totals = |output: Option<&str>, totals: &serde_json::Value| -> Result<()> {
-        let Some(columns) = totals["columns"].as_object() else {
-            return Ok(());
-        };
-        let count =
-            |fields: &serde_json::Value, key: &str, column: Option<&str>| -> Result<Value> {
-                let number = fields[key].as_u64().ok_or_else(|| {
-                    let scope = match output {
-                        Some(output) => format!("totals.by_output[{output:?}]"),
-                        None => "totals.combined".into(),
-                    };
-                    let path = match column {
-                        Some(column) => format!("{scope}.columns[{column:?}].{key}"),
-                        None => format!("{scope}.rows.{key}"),
-                    };
-                    Error::new(
-                        "INTERNAL_ERROR",
-                        "delivery",
-                        format!("manifest count {path} must be an unsigned integer"),
-                    )
-                })?;
-                Ok(Value::Int64 {
-                    value: number.to_string(),
-                })
-            };
-        let scope = output.unwrap_or("combined");
-        let counts = &totals["rows"];
-        let population_rows = count(counts, "population", None)?;
-        let resolved_rows = count(counts, "resolved", None)?;
-        let unresolved_rows = count(counts, "unresolved", None)?;
-        for (column, sums) in columns {
-            let null_rows = count(sums, "null_rows", Some(column))?;
-            let mut row = BTreeMap::from([
-                (
-                    "scope".to_string(),
-                    Value::String {
-                        value: scope.into(),
-                    },
-                ),
-                (
-                    "column".to_string(),
-                    Value::String {
-                        value: column.clone(),
-                    },
-                ),
-            ]);
-            row.insert("population_rows".into(), population_rows.clone());
-            row.insert("resolved_rows".into(), resolved_rows.clone());
-            row.insert("unresolved_rows".into(), unresolved_rows.clone());
-            row.insert("null_rows".into(), null_rows);
-            row.insert("population_total".into(), text(&sums["population"]));
-            row.insert("comparable_total".into(), text(&sums["comparable"]));
-            row.insert("unresolved_total".into(), text(&sums["unresolved"]));
-            rows.push(row);
-        }
-        Ok(())
-    };
+    rows.reserve(columns.len());
+    for (column, sums) in columns {
+        let null_rows = manifest_count(&sums["null_rows"], || {
+            format!("{}.columns[{}].null_rows", scope_path(), json!(column))
+        })?;
+        // Supply the keys in order so BTreeMap can build from the sorted entries.
+        rows.push(BTreeMap::from([
+            (
+                "column".into(),
+                Value::String {
+                    value: column.clone(),
+                },
+            ),
+            ("comparable_total".into(), text(&sums["comparable"])),
+            ("null_rows".into(), null_rows),
+            ("population_rows".into(), population_rows.clone()),
+            ("population_total".into(), text(&sums["population"])),
+            ("resolved_rows".into(), resolved_rows.clone()),
+            (
+                "scope".into(),
+                Value::String {
+                    value: scope_name.into(),
+                },
+            ),
+            ("unresolved_rows".into(), unresolved_rows.clone()),
+            ("unresolved_total".into(), text(&sums["unresolved"])),
+        ]));
+    }
+    Ok(())
+}
+
+/// One row per scope (an output, or `combined`) and numeric output column:
+/// the manifest's full-population, comparable and unresolved totals as a table.
+/// A null total means some line's value was null, so no complete total exists.
+fn reconciliation(manifest: &JsonValue) -> Result<crate::engine::Table> {
+    let mut rows = vec![];
     if let Some(outputs) = manifest["totals"]["by_output"].as_object() {
         for (scope, totals) in outputs {
-            push_totals(Some(scope), totals)?;
+            append_reconciliation_rows(&mut rows, ReconciliationScope::Output(scope), totals)?;
         }
     }
-    push_totals(None, &manifest["totals"]["combined"])?;
+    append_reconciliation_rows(
+        &mut rows,
+        ReconciliationScope::Combined,
+        &manifest["totals"]["combined"],
+    )?;
     Ok(rows)
 }
 
@@ -771,6 +794,74 @@ mod tests {
                     error.message
                 );
             }
+        }
+    }
+
+    /// Valid manifests keep producing exactly these rows, in this order.
+    #[test]
+    fn reconciliation_rows_follow_manifest_order() {
+        let rows = reconciliation(&reconciliation_manifest()).unwrap();
+        let text = |value: &str| Value::String {
+            value: value.into(),
+        };
+        let int = |value: &str| Value::Int64 {
+            value: value.into(),
+        };
+        let row = |scope: &str, column: &str, null_rows: &str, totals: [Value; 3]| {
+            let [population, comparable, unresolved] = totals;
+            BTreeMap::from([
+                ("scope".to_string(), text(scope)),
+                ("column".into(), text(column)),
+                ("population_rows".into(), int("3")),
+                ("resolved_rows".into(), int("2")),
+                ("unresolved_rows".into(), int("1")),
+                ("null_rows".into(), int(null_rows)),
+                ("population_total".into(), population),
+                ("comparable_total".into(), comparable),
+                ("unresolved_total".into(), unresolved),
+            ])
+        };
+        let count = || [text("-21"), text("-14"), text("-7")];
+        let expected = || [Value::Null, text("4.50"), Value::Null];
+        assert_eq!(
+            rows,
+            vec![
+                row("review", "count", "0", count()),
+                row("review", "expected", "1", expected()),
+                row("combined", "count", "0", count()),
+                row("combined", "expected", "1", expected()),
+            ]
+        );
+    }
+
+    #[test]
+    fn reconciliation_count_path_quotes_names_as_json() {
+        let column = "amount\"\n\\\u{1f}";
+        let scope = json!({
+            "rows": {"population": 3, "resolved": 2, "unresolved": 1},
+            "columns": {(column): {"null_rows": "private count"}}
+        });
+        for (totals, path) in [
+            (
+                json!({"by_output": {"combined": scope}}),
+                r#"totals.by_output["combined"].columns["amount\"\n\\\u001f"].null_rows"#,
+            ),
+            (
+                json!({"combined": scope}),
+                r#"totals.combined.columns["amount\"\n\\\u001f"].null_rows"#,
+            ),
+            (
+                json!({"by_output": {"review\u{8}": scope}}),
+                r#"totals.by_output["review\b"].columns["amount\"\n\\\u001f"].null_rows"#,
+            ),
+        ] {
+            let error = reconciliation(&json!({"totals": totals})).unwrap_err();
+            assert_eq!(error.code, "INTERNAL_ERROR");
+            assert_eq!(error.phase, "delivery");
+            assert_eq!(
+                error.message,
+                format!("manifest count {path} must be an unsigned integer")
+            );
         }
     }
 
