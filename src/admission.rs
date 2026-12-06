@@ -1166,25 +1166,227 @@ enum ReconciliationScope<'a> {
     Combined,
 }
 
-fn manifest_count(value: &JsonValue, path: impl FnOnce() -> String) -> Result<Value> {
-    let number = value.as_u64().ok_or_else(|| {
-        Error::new(
-            "INTERNAL_ERROR",
-            "delivery",
-            format!("manifest count {} must be an unsigned integer", path()),
-        )
-    })?;
-    Ok(Value::Int64 {
-        value: number.to_string(),
-    })
+#[cold]
+#[inline(never)]
+fn manifest_count_fallback(
+    value: Option<&JsonValue>,
+    path: impl FnOnce() -> String,
+) -> Result<String> {
+    if let Some(JsonValue::Number(number)) = value
+        && let Some(parsed) = number.as_u64()
+    {
+        return Ok(parsed.to_string());
+    }
+    Err(Error::new(
+        "INTERNAL_ERROR",
+        "delivery",
+        format!("manifest count {} must be an unsigned integer", path()),
+    ))
+}
+
+#[inline]
+fn is_canonical_u64(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    match bytes.len() {
+        1 => bytes[0].is_ascii_digit(),
+        2..=19 => matches!(bytes[0], b'1'..=b'9') && bytes[1..].iter().all(u8::is_ascii_digit),
+        20 => {
+            bytes[0] == b'1'
+                && bytes[1..].iter().all(u8::is_ascii_digit)
+                && bytes <= b"18446744073709551615".as_slice()
+        }
+        _ => false,
+    }
+}
+
+#[inline]
+fn manifest_count_text<'a>(
+    value: Option<&'a JsonValue>,
+    path: impl FnOnce() -> String,
+) -> Result<std::borrow::Cow<'a, str>> {
+    if let Some(JsonValue::Number(number)) = value {
+        let text = number.as_str();
+        if is_canonical_u64(text) {
+            return Ok(std::borrow::Cow::Borrowed(text));
+        }
+    }
+    manifest_count_fallback(value, path).map(std::borrow::Cow::Owned)
+}
+
+#[inline]
+fn manifest_count_value(value: Option<&JsonValue>, path: impl FnOnce() -> String) -> Result<Value> {
+    if let Some(JsonValue::Number(number)) = value {
+        let text = number.as_str();
+        if is_canonical_u64(text) {
+            return Ok(Value::Int64 {
+                value: text.to_owned(),
+            });
+        }
+    }
+    manifest_count_fallback(value, path).map(|value| Value::Int64 { value })
+}
+
+#[cold]
+#[inline(never)]
+fn extract_scope_parts_slow<'a>(
+    totals: &'a serde_json::Map<String, JsonValue>,
+) -> (
+    Option<&'a serde_json::Map<String, JsonValue>>,
+    Option<&'a serde_json::Map<String, JsonValue>>,
+) {
+    let mut columns = None;
+    let mut counts = None;
+    for (key, value) in totals {
+        match key.as_str() {
+            "columns" => columns = value.as_object(),
+            "rows" => counts = value.as_object(),
+            _ => {}
+        }
+    }
+    (columns, counts)
+}
+
+#[inline]
+fn extract_scope_parts<'a>(
+    totals: &'a serde_json::Map<String, JsonValue>,
+) -> (
+    Option<&'a serde_json::Map<String, JsonValue>>,
+    Option<&'a serde_json::Map<String, JsonValue>>,
+) {
+    if totals.len() == 2 {
+        let mut iter = totals.iter();
+        if let (Some((k0, v0)), Some((k1, v1))) = (iter.next(), iter.next())
+            && k0 == "columns"
+            && k1 == "rows"
+        {
+            return (v0.as_object(), v1.as_object());
+        }
+    }
+    extract_scope_parts_slow(totals)
+}
+
+#[cold]
+#[inline(never)]
+fn extract_counts_slow<'a>(
+    map: &'a serde_json::Map<String, JsonValue>,
+) -> (
+    Option<&'a JsonValue>,
+    Option<&'a JsonValue>,
+    Option<&'a JsonValue>,
+) {
+    let mut population = None;
+    let mut resolved = None;
+    let mut unresolved = None;
+    for (key, value) in map {
+        match key.as_str() {
+            "population" => population = Some(value),
+            "resolved" => resolved = Some(value),
+            "unresolved" => unresolved = Some(value),
+            _ => {}
+        }
+    }
+    (population, resolved, unresolved)
+}
+
+#[inline]
+fn extract_counts<'a>(
+    counts: Option<&'a serde_json::Map<String, JsonValue>>,
+) -> (
+    Option<&'a JsonValue>,
+    Option<&'a JsonValue>,
+    Option<&'a JsonValue>,
+) {
+    let Some(map) = counts else {
+        return (None, None, None);
+    };
+    if map.len() == 3 {
+        let mut iter = map.iter();
+        if let (Some((k0, v0)), Some((k1, v1)), Some((k2, v2))) =
+            (iter.next(), iter.next(), iter.next())
+            && k0 == "population"
+            && k1 == "resolved"
+            && k2 == "unresolved"
+        {
+            return (Some(v0), Some(v1), Some(v2));
+        }
+    }
+    extract_counts_slow(map)
+}
+
+#[cold]
+#[inline(never)]
+fn extract_sums_slow<'a>(
+    map: &'a serde_json::Map<String, JsonValue>,
+) -> (
+    Option<&'a str>,
+    Option<&'a JsonValue>,
+    Option<&'a str>,
+    Option<&'a str>,
+) {
+    let mut comparable = None;
+    let mut null_rows = None;
+    let mut population = None;
+    let mut unresolved = None;
+    for (key, value) in map {
+        match key.as_str() {
+            "comparable" => comparable = value.as_str(),
+            "null_rows" => null_rows = Some(value),
+            "population" => population = value.as_str(),
+            "unresolved" => unresolved = value.as_str(),
+            _ => {}
+        }
+    }
+    (comparable, null_rows, population, unresolved)
+}
+
+#[inline]
+fn extract_sums<'a>(
+    sums: &'a JsonValue,
+) -> (
+    Option<&'a str>,
+    Option<&'a JsonValue>,
+    Option<&'a str>,
+    Option<&'a str>,
+) {
+    let Some(map) = sums.as_object() else {
+        return (None, None, None, None);
+    };
+    if map.len() == 4 {
+        let mut iter = map.iter();
+        if let (Some((k0, v0)), Some((k1, v1)), Some((k2, v2)), Some((k3, v3))) =
+            (iter.next(), iter.next(), iter.next(), iter.next())
+            && k0 == "comparable"
+            && k1 == "null_rows"
+            && k2 == "population"
+            && k3 == "unresolved"
+        {
+            return (v0.as_str(), Some(v1), v2.as_str(), v3.as_str());
+        }
+    }
+    extract_sums_slow(map)
+}
+
+fn reconciliation_row_template() -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("column".into(), Value::Null),
+        ("comparable_total".into(), Value::Null),
+        ("null_rows".into(), Value::Null),
+        ("population_rows".into(), Value::Null),
+        ("population_total".into(), Value::Null),
+        ("resolved_rows".into(), Value::Null),
+        ("scope".into(), Value::Null),
+        ("unresolved_rows".into(), Value::Null),
+        ("unresolved_total".into(), Value::Null),
+    ])
 }
 
 fn append_reconciliation_rows(
     rows: &mut crate::engine::Table,
+    template: &mut Option<BTreeMap<String, Value>>,
     scope: ReconciliationScope<'_>,
-    totals: &JsonValue,
+    totals: &serde_json::Map<String, JsonValue>,
 ) -> Result<()> {
-    let Some(columns) = totals["columns"].as_object() else {
+    let (Some(columns), counts) = extract_scope_parts(totals) else {
         return Ok(());
     };
     let scope_name = match scope {
@@ -1195,50 +1397,83 @@ fn append_reconciliation_rows(
         ReconciliationScope::Output(name) => format!("totals.by_output[{}]", json!(name)),
         ReconciliationScope::Combined => "totals.combined".into(),
     };
-    let counts = &totals["rows"];
-    let population_rows = manifest_count(&counts["population"], || {
+    let (population_val, resolved_val, unresolved_val) = extract_counts(counts);
+    let population_rows = manifest_count_text(population_val, || {
         format!("{}.rows.population", scope_path())
     })?;
-    let resolved_rows = manifest_count(&counts["resolved"], || {
-        format!("{}.rows.resolved", scope_path())
-    })?;
-    let unresolved_rows = manifest_count(&counts["unresolved"], || {
+    let resolved_rows =
+        manifest_count_text(resolved_val, || format!("{}.rows.resolved", scope_path()))?;
+    let unresolved_rows = manifest_count_text(unresolved_val, || {
         format!("{}.rows.unresolved", scope_path())
     })?;
+    if columns.is_empty() {
+        return Ok(());
+    }
 
-    let text = |value: &JsonValue| match value {
-        JsonValue::String(text) => Value::String {
-            value: text.clone(),
-        },
-        _ => Value::Null,
-    };
+    let pop_str = population_rows.as_ref();
+    let res_str = resolved_rows.as_ref();
+    let unres_str = unresolved_rows.as_ref();
+    let row_template = template.get_or_insert_with(reconciliation_row_template);
     rows.reserve(columns.len());
     for (column, sums) in columns {
-        let null_rows = manifest_count(&sums["null_rows"], || {
+        let (comparable, null_rows_val, population, unresolved) = extract_sums(sums);
+        let null_rows = manifest_count_value(null_rows_val, || {
             format!("{}.columns[{}].null_rows", scope_path(), json!(column))
         })?;
-        // Supply the keys in order so BTreeMap can build from the sorted entries.
-        rows.push(BTreeMap::from([
-            (
-                "column".into(),
-                Value::String {
-                    value: column.clone(),
-                },
-            ),
-            ("comparable_total".into(), text(&sums["comparable"])),
-            ("null_rows".into(), null_rows),
-            ("population_rows".into(), population_rows.clone()),
-            ("population_total".into(), text(&sums["population"])),
-            ("resolved_rows".into(), resolved_rows.clone()),
-            (
-                "scope".into(),
-                Value::String {
-                    value: scope_name.into(),
-                },
-            ),
-            ("unresolved_rows".into(), unresolved_rows.clone()),
-            ("unresolved_total".into(), text(&sums["unresolved"])),
-        ]));
+        // Clone a fixed-key Value::Null template so BTreeMap skips sorting and
+        // deduplicating keys and Value::clone sees only Null in the template.
+        let mut row = row_template.clone();
+        let mut values = row.values_mut();
+        if let Some(slot) = values.next() {
+            *slot = Value::String {
+                value: column.clone(),
+            };
+        }
+        if let Some(slot) = values.next()
+            && let Some(text) = comparable
+        {
+            *slot = Value::String {
+                value: text.to_owned(),
+            };
+        }
+        if let Some(slot) = values.next() {
+            *slot = null_rows;
+        }
+        if let Some(slot) = values.next() {
+            *slot = Value::Int64 {
+                value: pop_str.to_owned(),
+            };
+        }
+        if let Some(slot) = values.next()
+            && let Some(text) = population
+        {
+            *slot = Value::String {
+                value: text.to_owned(),
+            };
+        }
+        if let Some(slot) = values.next() {
+            *slot = Value::Int64 {
+                value: res_str.to_owned(),
+            };
+        }
+        if let Some(slot) = values.next() {
+            *slot = Value::String {
+                value: scope_name.to_owned(),
+            };
+        }
+        if let Some(slot) = values.next() {
+            *slot = Value::Int64 {
+                value: unres_str.to_owned(),
+            };
+        }
+        if let Some(text) = unresolved
+            && let Some(slot) = values.next()
+        {
+            *slot = Value::String {
+                value: text.to_owned(),
+            };
+        }
+        rows.push(row);
     }
     Ok(())
 }
@@ -1247,17 +1482,60 @@ fn append_reconciliation_rows(
 /// the manifest's full-population, comparable and unresolved totals as a table.
 /// A null total means some line's value was null, so no complete total exists.
 fn reconciliation(manifest: &JsonValue) -> Result<crate::engine::Table> {
-    let mut rows = vec![];
-    if let Some(outputs) = manifest["totals"]["by_output"].as_object() {
-        for (scope, totals) in outputs {
-            append_reconciliation_rows(&mut rows, ReconciliationScope::Output(scope), totals)?;
+    let Some(totals) = manifest.get("totals").and_then(JsonValue::as_object) else {
+        return Ok(vec![]);
+    };
+    let mut outputs = None;
+    let mut combined = None;
+    for (key, value) in totals {
+        match key.as_str() {
+            "by_output" => outputs = value.as_object(),
+            "combined" => combined = value.as_object(),
+            _ => {}
         }
     }
-    append_reconciliation_rows(
-        &mut rows,
-        ReconciliationScope::Combined,
-        &manifest["totals"]["combined"],
-    )?;
+    let combined_cols = combined
+        .and_then(|c| c.get("columns"))
+        .and_then(JsonValue::as_object)
+        .map_or(0, serde_json::Map::len);
+    let estimated_rows = match outputs {
+        Some(outputs) if outputs.len() <= 256 => {
+            outputs
+                .values()
+                .filter_map(|t| {
+                    t.as_object()?
+                        .get("columns")?
+                        .as_object()
+                        .map(serde_json::Map::len)
+                })
+                .sum::<usize>()
+                + combined_cols
+        }
+        Some(outputs) => outputs.len() + combined_cols,
+        None => combined_cols,
+    };
+    let mut rows = Vec::with_capacity(estimated_rows);
+    let mut template = None;
+    if let Some(outputs) = outputs {
+        for (scope, scope_totals) in outputs {
+            if let Some(scope_totals) = scope_totals.as_object() {
+                append_reconciliation_rows(
+                    &mut rows,
+                    &mut template,
+                    ReconciliationScope::Output(scope),
+                    scope_totals,
+                )?;
+            }
+        }
+    }
+    if let Some(combined) = combined {
+        append_reconciliation_rows(
+            &mut rows,
+            &mut template,
+            ReconciliationScope::Combined,
+            combined,
+        )?;
+    }
     Ok(rows)
 }
 
@@ -1919,5 +2197,176 @@ mod tests {
             let cjk: String = "日本語漢字中文".chars().cycle().take(len / 3 + 1).collect();
             check_all(&json!({"cjk": cjk}), &format!("long_cjk len={len}"));
         }
+    }
+
+    #[test]
+    fn reconciliation_handles_u64_boundaries_and_nonstandard_objects() {
+        let u64_max_manifest: JsonValue = serde_json::from_str(
+            r#"{
+                "totals": {
+                    "extra": true,
+                    "by_output": {
+                        "skipped_missing_columns": {"rows": {"population": "ignored"}},
+                        "empty_columns": {
+                            "extra": 1,
+                            "rows": {"population": 0, "resolved": 9, "unresolved": 10, "extra": 2},
+                            "columns": {}
+                        },
+                        "boundaries": {
+                            "extra": 1,
+                            "rows": {
+                                "population": 9999999999999999999,
+                                "resolved": 10000000000000000000,
+                                "unresolved": 18446744073709551615,
+                                "extra": 2
+                            },
+                            "columns": {
+                                "wide": {
+                                    "null_rows": 18446744073709551615,
+                                    "population": "100.00",
+                                    "comparable": 42,
+                                    "unresolved": "-5.25",
+                                    "extra": "ignored"
+                                },
+                                "sparse": {
+                                    "null_rows": 0
+                                }
+                            }
+                        }
+                    },
+                    "combined": {
+                        "rows": {"population": 1, "resolved": 1, "unresolved": 0},
+                        "columns": {
+                            "only": {"null_rows": 0, "population": "1", "comparable": "1", "unresolved": "0"}
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let rows = reconciliation(&u64_max_manifest).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[0]["scope"],
+            Value::String {
+                value: "boundaries".into()
+            }
+        );
+        assert_eq!(
+            rows[0]["column"],
+            Value::String {
+                value: "sparse".into()
+            }
+        );
+        assert_eq!(
+            rows[0]["population_rows"],
+            Value::Int64 {
+                value: "9999999999999999999".into()
+            }
+        );
+        assert_eq!(
+            rows[0]["resolved_rows"],
+            Value::Int64 {
+                value: "10000000000000000000".into()
+            }
+        );
+        assert_eq!(
+            rows[0]["unresolved_rows"],
+            Value::Int64 {
+                value: "18446744073709551615".into()
+            }
+        );
+        assert_eq!(rows[0]["null_rows"], Value::Int64 { value: "0".into() });
+        assert_eq!(rows[0]["population_total"], Value::Null);
+        assert_eq!(rows[0]["comparable_total"], Value::Null);
+        assert_eq!(rows[0]["unresolved_total"], Value::Null);
+
+        assert_eq!(
+            rows[1]["column"],
+            Value::String {
+                value: "wide".into()
+            }
+        );
+        assert_eq!(
+            rows[1]["null_rows"],
+            Value::Int64 {
+                value: "18446744073709551615".into()
+            }
+        );
+        assert_eq!(
+            rows[1]["population_total"],
+            Value::String {
+                value: "100.00".into()
+            }
+        );
+        assert_eq!(rows[1]["comparable_total"], Value::Null);
+        assert_eq!(
+            rows[1]["unresolved_total"],
+            Value::String {
+                value: "-5.25".into()
+            }
+        );
+
+        assert_eq!(
+            rows[2]["scope"],
+            Value::String {
+                value: "combined".into()
+            }
+        );
+        assert_eq!(
+            rows[2]["unresolved_total"],
+            Value::String { value: "0".into() }
+        );
+
+        // u64::MAX + 1 must fail with INTERNAL_ERROR and must not leak the bad value.
+        let overflow: JsonValue = serde_json::from_str(
+            r#"{
+                "totals": {
+                    "combined": {
+                        "rows": {"population": 18446744073709551616, "resolved": 0, "unresolved": 0},
+                        "columns": {"c": {"null_rows": 0}}
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let err = reconciliation(&overflow).unwrap_err();
+        assert_eq!(err.code, "INTERNAL_ERROR");
+        assert_eq!(err.phase, "delivery");
+        assert_eq!(
+            err.message,
+            "manifest count totals.combined.rows.population must be an unsigned integer"
+        );
+
+        // Empty columns object still validates row counts.
+        let bad_empty_cols = json!({
+            "totals": {
+                "combined": {
+                    "rows": {"population": "bad", "resolved": 0, "unresolved": 0},
+                    "columns": {}
+                }
+            }
+        });
+        let err = reconciliation(&bad_empty_cols).unwrap_err();
+        assert_eq!(
+            err.message,
+            "manifest count totals.combined.rows.population must be an unsigned integer"
+        );
+
+        // Non-object column summary fails on null_rows.
+        let bad_sums = json!({
+            "totals": {
+                "combined": {
+                    "rows": {"population": 1, "resolved": 1, "unresolved": 0},
+                    "columns": {"c": null}
+                }
+            }
+        });
+        let err = reconciliation(&bad_sums).unwrap_err();
+        assert_eq!(
+            err.message,
+            r#"manifest count totals.combined.columns["c"].null_rows must be an unsigned integer"#
+        );
     }
 }
