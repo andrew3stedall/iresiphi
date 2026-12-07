@@ -1,0 +1,204 @@
+{
+  "broken_b_and_components": {
+    "diagnostics": [
+      {
+        "affected_count": null,
+        "code": "INVALID_JSON",
+        "message": "EOF while parsing a string at line 1 column 12902",
+        "phase": "source",
+        "subject": "source:b"
+      }
+    ],
+    "status": "failed"
+  },
+  "broken_components_and_enrichment": {
+    "diagnostics": [
+      {
+        "affected_count": 1,
+        "code": "INVALID_DECIMAL",
+        "message": "field amount: malformed decimal",
+        "phase": "source",
+        "subject": "source:components"
+      }
+    ],
+    "status": "failed"
+  },
+  "cast_first_and_last": {
+    "diagnostics": [
+      {
+        "affected_count": null,
+        "code": "INVALID_CAST",
+        "message": "flag: invalid Boolean cast",
+        "phase": "execution",
+        "subject": "output:cast/column:flag"
+      }
+    ],
+    "status": "failed"
+  },
+  "cast_flag_then_n": {
+    "diagnostics": [
+      {
+        "affected_count": null,
+        "code": "INVALID_CAST",
+        "message": "flag: invalid Boolean cast",
+        "phase": "execution",
+        "subject": "output:cast/column:flag"
+      }
+    ],
+    "status": "failed"
+  },
+  "cast_n_then_flag": {
+    "diagnostics": [
+      {
+        "affected_count": null,
+        "code": "INVALID_CAST",
+        "message": "invalid Int64 text",
+        "phase": "execution",
+        "subject": "output:cast/column:n"
+      }
+    ],
+    "status": "failed"
+  },
+  "customer_month_held": {
+    "diagnostics": [],
+    "files": {
+      "manifest.json": "5d33c1f5ada2e5524017c5b19822390b2ebdb6e7956a3df1287337ddce7ba0b4",
+      "schema.json": "92f05fff3c95b0c224b9b8dd807d49dfeabcc512279021df91e3deeecbd93d9b",
+      "table-0.csv": "d9392f6e0e45e1e3c7970b6bf75028bb747eb7ede5feb63a55ea238ef5fe6753",
+      "table-1.csv": "8f36392b006635d6daa0873d7de447301fa1d687e651d2b9aa783f6df77922d8",
+      "table-2.csv": "8f36392b006635d6daa0873d7de447301fa1d687e651d2b9aa783f6df77922d8",
+      "table-3.csv": "8f36392b006635d6daa0873d7de447301fa1d687e651d2b9aa783f6df77922d8",
+      "table-4.csv": "e84c46268b41c731ccd68b0d0822d449bfa9fbe894cc900778442fc4e71e4484",
+      "table-5.csv": "ad652fd1f65c286416611d979738fc846b2c2fad219dd7426baa479cf9be874b"
+    },
+    "status": "succeeded"
+  },
+  "customer_month_spilled": {
+    "diagnostics": [],
+    "files": {
+      "manifest.json": "dd81aa6b8b0f8fdbcf4824875774de6906a72ad506aba790049a58098952edb2",
+      "schema.json": "92f05fff3c95b0c224b9b8dd807d49dfeabcc512279021df91e3deeecbd93d9b",
+      "table-0.csv": "d9392f6e0e45e1e3c7970b6bf75028bb747eb7ede5feb63a55ea238ef5fe6753",
+      "table-1.csv": "8f36392b006635d6daa0873d7de447301fa1d687e651d2b9aa783f6df77922d8",
+      "table-2.csv": "8f36392b006635d6daa0873d7de447301fa1d687e651d2b9aa783f6df77922d8",
+      "table-3.csv": "8f36392b006635d6daa0873d7de447301fa1d687e651d2b9aa783f6df77922d8",
+      "table-4.csv": "e84c46268b41c731ccd68b0d0822d449bfa9fbe894cc900778442fc4e71e4484",
+      "table-5.csv": "ad652fd1f65c286416611d979738fc846b2c2fad219dd7426baa479cf9be874b"
+    },
+    "status": "succeeded"
+  },
+  "duplicate_a_and_broken_rates": {
+    "diagnostics": [
+      {
+        "affected_count": 2,
+        "code": "DUPLICATE_IDENTITY",
+        "message": "2 records of a have a duplicated identity; identity must be present and unique",
+        "phase": "source",
+        "subject": "source:a"
+      }
+    ],
+    "status": "failed"
+  },
+  "input_bytes": {
+    "diagnostics": [
+      {
+        "affected_count": null,
+        "code": "RESOURCE_LIMIT",
+        "message": "aggregate encoded input bytes",
+        "phase": "source",
+        "subject": "source:components"
+      }
+    ],
+    "status": "failed"
+  },
+  "invoice_full": {
+    "diagnostics": [
+      {
+        "affected_count": 1,
+        "code": "LOOKUP_UNMATCHED",
+        "message": "1 a records have no qualified candidate in a_mapping; each is kept with null dependent values and status unmatched",
+        "phase": "lookup",
+        "subject": "relationship:a_mapping"
+      }
+    ],
+    "files": {
+      "manifest.json": "0f6ea4463f0efd7faec59be1442933993caa9cda619076a4fc0661f8fdc6152d",
+      "schema.json": "82a837a3ce58d726eff1c6f92d4fad74521b55c8095264610d3495ff0b4ba916",
+      "table-0.csv": "03014dbf4e193d063f2a205ecd7a6f625e899404f8798ecf4d29f66d63e86f9a",
+      "table-1.csv": "6bf0101b76e23f6df14f1c1525cf44102a42725bd8ea45325fb9ce5aefcd2446",
+      "table-2.csv": "a0bbf02d46e4acb70b5357138004acc7b6bbed7721f396d80e0710ae4fddbea5",
+      "table-3.csv": "58dd5eebda16e30086052fc39616304a66cf8d8aa77b2ca104ef19882ba93196",
+      "table-4.csv": "19e04bf6c990920e1438df49b6c975412c7be8a6ee2c21930fc4882f38b87db4",
+      "table-5.csv": "28ba5c25750da5a15853f2120faaefd970e9ccd78393342f99ca007c4e23b751"
+    },
+    "status": "succeeded_with_unresolved"
+  },
+  "invoice_problems": {
+    "diagnostics": [
+      {
+        "affected_count": 1,
+        "code": "LOOKUP_UNMATCHED",
+        "message": "1 a records have no qualified candidate in a_mapping; each is kept with null dependent values and status unmatched",
+        "phase": "lookup",
+        "subject": "relationship:a_mapping"
+      }
+    ],
+    "files": {
+      "manifest.json": "23b9f24f922841464401c8eb01a0529b11853bc93bb7fc80969cca853c01abaf",
+      "schema.json": "82a837a3ce58d726eff1c6f92d4fad74521b55c8095264610d3495ff0b4ba916",
+      "table-0.csv": "7626d4d1af17e7650f616ce2220ab19affbe1e1382f2853fcda5c24d3bdb7174",
+      "table-1.csv": "da188c19616c469ffcf57c28bdd94a4977b0e70f916d0bd7865b2acbd1efc45d",
+      "table-2.csv": "652aa882b8c17175fc1a96a986fbf43c7f4861e92cc615ff9724f97050903bcd",
+      "table-3.csv": "58dd5eebda16e30086052fc39616304a66cf8d8aa77b2ca104ef19882ba93196",
+      "table-4.csv": "19e04bf6c990920e1438df49b6c975412c7be8a6ee2c21930fc4882f38b87db4",
+      "table-5.csv": "28ba5c25750da5a15853f2120faaefd970e9ccd78393342f99ca007c4e23b751"
+    },
+    "status": "succeeded_with_unresolved"
+  },
+  "invoice_uneven": {
+    "diagnostics": [
+      {
+        "affected_count": 1,
+        "code": "LOOKUP_UNMATCHED",
+        "message": "1 a records have no qualified candidate in a_mapping; each is kept with null dependent values and status unmatched",
+        "phase": "lookup",
+        "subject": "relationship:a_mapping"
+      }
+    ],
+    "files": {
+      "manifest.json": "eb3b44deddbd3e0ab0b8cde3d46758465cee2016e2ed537f07437f0d265b8be8",
+      "schema.json": "82a837a3ce58d726eff1c6f92d4fad74521b55c8095264610d3495ff0b4ba916",
+      "table-0.csv": "31bac51f9008213fb9a7075c3e4560b6baa37968edf93097dc76061c983fb23e",
+      "table-1.csv": "9e787cfa6385b07cee0a9aad17db85c16dbe940a65e97d409fb16095bd26d929",
+      "table-2.csv": "b7442a1818f5d54a4e8902d11aa8feb6ba9e451f5983084adb934c794a7b8491",
+      "table-3.csv": "f73c81e35c16930c19082a217d600356d8958fd26731e5bd8a5b8e2731bfecec",
+      "table-4.csv": "2478665b961406fa2d46bb919a6f609f891e7cb7fc3b5c7cbfe32e78823bf5ac",
+      "table-5.csv": "0a33f13d2a4f077fb5abee0fcbba8adae4773bac5d50c60f21f0ad6a3827a95b"
+    },
+    "status": "succeeded_with_unresolved"
+  },
+  "output_bytes": {
+    "diagnostics": [
+      {
+        "affected_count": null,
+        "code": "RESOURCE_LIMIT",
+        "message": "RESOURCE_LIMIT",
+        "phase": "delivery",
+        "subject": null
+      }
+    ],
+    "status": "failed"
+  },
+  "retained_bytes": {
+    "diagnostics": [
+      {
+        "affected_count": null,
+        "code": "RESOURCE_LIMIT",
+        "message": "retained source materialization bytes",
+        "phase": "source",
+        "subject": "source:components"
+      }
+    ],
+    "status": "failed"
+  }
+}
