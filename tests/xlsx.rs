@@ -344,6 +344,33 @@ fn cell_types_are_not_coerced_to_other_declared_types() {
 }
 
 #[test]
+fn malformed_cell_contents_are_not_echoed_in_xlsx_errors() {
+    for (cell, reason, secret) in [
+        (r#"<c r="B2" t="b"><v>SECRET</v></c>"#, "boolean", "SECRET"),
+        (
+            r#"<c r="B2" t="e"><v>SECRET</v></c>"#,
+            "cell error",
+            "SECRET",
+        ),
+        (
+            r#"<c r="B2" t="str"><v>&SECRET;</v></c>"#,
+            "XML entity",
+            "SECRET",
+        ),
+        (
+            r#"<c r="B2" t="str"><v>&#1234567;</v></c>"#,
+            "XML character reference",
+            "1234567",
+        ),
+    ] {
+        let error = Case::new(&standard(cell)).read().unwrap_err();
+        assert_eq!(error.code, "INVALID_XLSX");
+        assert!(error.message.contains(reason), "{error:?}");
+        assert!(!error.message.contains(secret), "{error:?}");
+    }
+}
+
+#[test]
 fn shared_strings_inline_strings_and_booleans_are_read() {
     let mut parts = workbook_parts(
         &sheet_xml(

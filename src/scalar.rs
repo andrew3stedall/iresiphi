@@ -83,6 +83,34 @@ fn power(scale: u8) -> BigInt {
     BigInt::from(10).pow(u32::from(scale))
 }
 
+fn fixed_parts(text: &str) -> Result<(bool, &str, &str), ScalarError> {
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(value) => (true, value),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (integer, fraction) = match unsigned.split_once('.') {
+        Some((_, "")) => return Err(malformed("malformed decimal")),
+        Some(parts) => parts,
+        None => (unsigned, ""),
+    };
+    if integer.is_empty()
+        || !integer.bytes().all(|b| b.is_ascii_digit())
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(malformed("malformed decimal"));
+    }
+    let limit = usize::from(MAX_PRECISION);
+    if fraction.len() > limit {
+        return Err(overflow("decimal scale exceeds maximum of 38"));
+    }
+    let integer = integer.trim_start_matches('0');
+    // With no significant integer digit, scale already bounds precision.
+    if integer.len() > limit - fraction.len() {
+        return Err(overflow("decimal exceeds maximum precision of 38 digits"));
+    }
+    Ok((negative, integer, fraction))
+}
+
 impl Decimal {
     /// Construct a validated exact decimal from an arbitrary-precision coefficient
     /// and scale, rejecting scales above 38 or magnitudes with more than 38 digits.
@@ -105,41 +133,22 @@ impl Decimal {
     /// (including trailing fractional zeros); exponents and surrounding
     /// whitespace are rejected.
     pub fn parse(text: &str) -> Result<Self, ScalarError> {
-        let (negative, unsigned) = match text.strip_prefix('-') {
-            Some(value) => (true, value),
-            None => (false, text.strip_prefix('+').unwrap_or(text)),
-        };
-        let mut parts = unsigned.split('.');
-        let integer = parts.next().unwrap_or("");
-        let fraction = parts.next().unwrap_or("");
-        if integer.is_empty()
-            || !integer.bytes().all(|b| b.is_ascii_digit())
-            || !fraction.bytes().all(|b| b.is_ascii_digit())
-            || parts.next().is_some()
-            || (unsigned.contains('.') && fraction.is_empty())
-        {
-            return Err(malformed("malformed decimal"));
-        }
-        if fraction.len() > usize::from(MAX_PRECISION) {
-            return Err(overflow("decimal scale exceeds maximum of 38"));
-        }
-        let scale = fraction.len() as u8;
-        // Bound significant input before constructing an arbitrary-precision integer.
-        let digits = format!("{integer}{fraction}");
-        let significant = digits.trim_start_matches('0');
-        if significant.len() > usize::from(MAX_PRECISION) {
-            return Err(overflow("decimal exceeds maximum precision of 38 digits"));
-        }
-        let mut coefficient = if significant.is_empty() {
-            BigInt::zero()
-        } else {
-            BigInt::parse_bytes(significant.as_bytes(), 10)
-                .ok_or_else(|| malformed("malformed decimal"))?
-        };
-        if negative {
-            coefficient = -coefficient;
-        }
-        Self::from_big(coefficient, scale)
+        let (negative, integer, fraction) = fixed_parts(text)?;
+        // At most 38 digits, so every intermediate coefficient fits in i128.
+        let coefficient = integer
+            .bytes()
+            .chain(fraction.bytes())
+            .fold(0, |coefficient, digit| {
+                coefficient * 10 + i128::from(digit - b'0')
+            });
+        Ok(Self {
+            coefficient: if negative { -coefficient } else { coefficient },
+            scale: fraction.len() as u8,
+        })
+    }
+
+    pub(crate) fn validate_fixed_text(text: &str) -> Result<(), ScalarError> {
+        fixed_parts(text).map(|_| ())
     }
 
     fn valid(self) -> Result<(), ScalarError> {
@@ -231,24 +240,99 @@ impl Decimal {
 /// Value-normalized key representation for identities, lookups, uniqueness
 /// checks and group keys. Returns `None` if any key component is null.
 /// Decimals normalize trailing fractional zeros so `10.5` and `10.50` match.
+///
+/// Every component is checked before a null discards the key, so an
+/// unparseable decimal is never hidden by a null in the same key.
 pub(crate) fn canonical_key<'a>(
     values: impl IntoIterator<Item = &'a crate::model::Value>,
-) -> Option<String> {
+) -> Result<Option<String>, crate::model::Error> {
+    let (key, has_null) = key_text(values)?;
+    Ok((!has_null).then_some(key))
+}
+
+/// Key text in which nulls are ordinary components, as in group keys.
+pub(crate) fn key_with_nulls<'a>(
+    values: impl IntoIterator<Item = &'a crate::model::Value>,
+) -> Result<String, crate::model::Error> {
+    Ok(key_text(values)?.0)
+}
+
+/// The JSON array `serde_json` gives for the values with each decimal replaced
+/// by its canonical text, written directly without cloning any value, and
+/// whether a component is null.
+///
+/// Values are validated when read, so a decimal that does not parse here is a
+/// broken invariant: it fails as `INTERNAL_ERROR` instead of keying on its raw
+/// text. The message never contains the value.
+fn key_text<'a>(
+    values: impl IntoIterator<Item = &'a crate::model::Value>,
+) -> Result<(String, bool), crate::model::Error> {
     use crate::model::Value;
-    let mut normalized = Vec::new();
-    for v in values {
-        match v {
-            Value::Null => return None,
-            Value::Decimal { value } => {
-                let text = Decimal::parse(value)
-                    .map(Decimal::canonical_key_text)
-                    .unwrap_or_else(|_| value.clone());
-                normalized.push(Value::Decimal { value: text });
+    // `serde_json::to_string` starts at the same capacity.
+    let mut key = String::with_capacity(128);
+    let mut has_null = false;
+    key.push('[');
+    for (i, value) in values.into_iter().enumerate() {
+        if i > 0 {
+            key.push(',');
+        }
+        match value {
+            Value::Null => {
+                has_null = true;
+                key.push_str(r#"{"kind":"null"}"#);
             }
-            other => normalized.push(other.clone()),
+            Value::Boolean { value } => {
+                key.push_str(r#"{"kind":"boolean","value":"#);
+                key.push_str(if *value { "true" } else { "false" });
+                key.push('}');
+            }
+            Value::Int64 { value } => push_text(&mut key, r#"{"kind":"int64","value":""#, value),
+            Value::String { value } => push_text(&mut key, r#"{"kind":"string","value":""#, value),
+            Value::Date { value } => push_text(&mut key, r#"{"kind":"date","value":""#, value),
+            Value::Decimal { value } => {
+                key.push_str(r#"{"kind":"decimal","value":""#);
+                push_decimal_key_text(&mut key, value).map_err(|cause| {
+                    crate::model::Error::new(
+                        "INTERNAL_ERROR",
+                        "execution",
+                        format!("invalid decimal key component: {cause}"),
+                    )
+                })?;
+                key.push_str(r#""}"#);
+            }
         }
     }
-    Some(serde_json::to_string(&normalized).expect("values serialize"))
+    key.push(']');
+    Ok((key, has_null))
+}
+
+/// Append a JSON object whose prefix includes the string value's opening quote.
+fn push_text(key: &mut String, prefix: &str, text: &str) {
+    key.push_str(prefix);
+    crate::json_string::push_contents(key, text);
+    key.push_str(r#""}"#);
+}
+
+/// Append the text [`Decimal::canonical_key_text`] gives for the decimal
+/// `text` parses to, taken from the validated digits without building the
+/// coefficient: no sign for zero, no leading integer zeros, and no trailing
+/// fractional zeros.
+fn push_decimal_key_text(key: &mut String, text: &str) -> Result<(), ScalarError> {
+    let (negative, integer, fraction) = fixed_parts(text)?;
+    let fraction = fraction.trim_end_matches('0');
+    if integer.is_empty() && fraction.is_empty() {
+        key.push('0');
+        return Ok(());
+    }
+    if negative {
+        key.push('-');
+    }
+    key.push_str(if integer.is_empty() { "0" } else { integer });
+    if !fraction.is_empty() {
+        key.push('.');
+        key.push_str(fraction);
+    }
+    Ok(())
 }
 
 impl fmt::Display for Decimal {
@@ -263,5 +347,321 @@ impl fmt::Display for Decimal {
         let padded = format!("{:0>width$}", digits, width = usize::from(self.scale) + 1);
         let split = padded.len() - usize::from(self.scale);
         write!(f, "{}.{}", &padded[..split], &padded[split..])
+    }
+}
+
+#[cfg(test)]
+mod canonical_key_tests {
+    use super::canonical_key;
+    use crate::model::Value;
+
+    fn decimal(text: &str) -> Value {
+        Value::Decimal { value: text.into() }
+    }
+
+    #[test]
+    fn unparseable_decimal_key_is_an_error_without_its_text() {
+        for bad in ["abcq", "1.2.3q", "1e5q", "--1q", ""] {
+            let error = canonical_key([&decimal(bad)])
+                .expect_err("an unparseable decimal must not become a key");
+            let shown = format!("{error:?}");
+            assert!(bad.is_empty() || !shown.contains(bad), "{shown}");
+            assert!(canonical_key([&Value::String { value: "x".into() }, &decimal(bad)]).is_err());
+        }
+    }
+
+    #[test]
+    fn equal_decimals_share_a_key_and_nulls_have_none() {
+        let a = canonical_key([&decimal("1.50")]).unwrap();
+        let b = canonical_key([&decimal("1.5")]).unwrap();
+        assert!(a.is_some());
+        assert_eq!(a, b);
+        assert_ne!(a, canonical_key([&decimal("1.51")]).unwrap());
+        assert_eq!(
+            canonical_key([&decimal("1.5"), &Value::Null]).unwrap(),
+            None
+        );
+    }
+
+    /// A change to `Value`'s serde layout must fail here, not silently change keys.
+    #[test]
+    fn every_value_variant_keys_as_serde_json_serializes_it() {
+        let samples = [
+            Value::Null,
+            Value::Boolean { value: true },
+            Value::Int64 { value: "7".into() },
+            Value::String { value: "s".into() },
+            decimal("1.50"),
+            Value::Date {
+                value: "2026-12-06".into(),
+            },
+        ];
+        // An exhaustive match: a new variant does not compile until it is
+        // listed here, as a reminder to add a sample above.
+        let covered = samples
+            .iter()
+            .map(|value| match value {
+                Value::Null => 0,
+                Value::Boolean { .. } => 1,
+                Value::Int64 { .. } => 2,
+                Value::String { .. } => 3,
+                Value::Decimal { .. } => 4,
+                Value::Date { .. } => 5,
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(covered.len(), samples.len());
+        for value in &samples {
+            let alone = std::slice::from_ref(value);
+            assert_eq!(super::key_with_nulls(alone).unwrap(), serialized_key(alone));
+        }
+        assert_eq!(
+            super::key_with_nulls(&samples).unwrap(),
+            serialized_key(&samples)
+        );
+    }
+
+    /// The key text before keys were written directly: serialize the values
+    /// with each decimal replaced by its canonical text.
+    fn serialized_key(values: &[Value]) -> String {
+        let normalized: Vec<Value> = values
+            .iter()
+            .map(|v| match v {
+                Value::Decimal { value } => decimal(
+                    &super::Decimal::parse(value)
+                        .expect("valid decimal")
+                        .canonical_key_text(),
+                ),
+                other => other.clone(),
+            })
+            .collect();
+        serde_json::to_string(&normalized).unwrap()
+    }
+
+    #[test]
+    fn key_text_matches_serialized_values_byte_for_byte() {
+        let mut decimals = vec![
+            "9".repeat(38),
+            format!("-{}", "9".repeat(38)),
+            format!("0.{}", "9".repeat(38)),
+            format!("-0.{}0", "0".repeat(37)),
+            format!("{}.{}", "1".repeat(19), "0".repeat(19)),
+        ];
+        for sign in ["", "-", "+"] {
+            for integer in ["0", "00", "1", "007", "10", "100", "120", "9876543210"] {
+                for fraction in [
+                    "", ".0", ".00", ".5", ".50", ".05", ".500", ".123", ".000001",
+                ] {
+                    decimals.push(format!("{sign}{integer}{fraction}"));
+                }
+            }
+        }
+        let others = [
+            Value::String {
+                value: "plain".into(),
+            },
+            Value::String {
+                value: String::new(),
+            },
+            Value::String {
+                value: "quote \" back \\ slash".into(),
+            },
+            Value::String {
+                value: "ctl \u{0}\u{1f}\n\t\r\u{7f} é ✓ 😀 / <>".into(),
+            },
+            Value::Int64 {
+                value: "-42".into(),
+            },
+            Value::Date {
+                value: "2026-12-06".into(),
+            },
+            Value::Boolean { value: true },
+            Value::Boolean { value: false },
+        ];
+        for text in &decimals {
+            for other in &others {
+                for values in [
+                    vec![decimal(text)],
+                    vec![other.clone(), decimal(text), other.clone()],
+                ] {
+                    let expected = serialized_key(&values);
+                    assert_eq!(canonical_key(&values).unwrap(), Some(expected.clone()));
+                    assert_eq!(super::key_with_nulls(&values).unwrap(), expected);
+                }
+                let with_null = [decimal(text), Value::Null, other.clone()];
+                assert_eq!(canonical_key(&with_null).unwrap(), None);
+                assert_eq!(
+                    super::key_with_nulls(&with_null).unwrap(),
+                    serialized_key(&with_null)
+                );
+            }
+        }
+        assert_eq!(super::key_with_nulls([]).unwrap(), "[]");
+        assert_eq!(canonical_key([]).unwrap(), Some("[]".into()));
+    }
+
+    #[test]
+    fn key_text_matches_serde_at_every_escape_position() {
+        for byte in 0..=0x7f {
+            let ch = char::from(byte);
+            for padding in 0..32 {
+                let values = [
+                    Value::String {
+                        value: format!("{}{ch}é日😀", "a".repeat(padding)),
+                    },
+                    Value::String {
+                        value: format!("é日😀{ch}{ch}"),
+                    },
+                ];
+                assert_eq!(
+                    canonical_key(&values).unwrap().unwrap(),
+                    serialized_key(&values),
+                    "byte {byte:#x} at offset {padding}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_key_errors_report_the_parse_cause_without_the_value() {
+        let precision = "1".repeat(39);
+        let scale = format!("0.{}", "0".repeat(39));
+        for (text, expected_cause) in [
+            ("invalid-input", "malformed decimal"),
+            (&precision, "decimal exceeds maximum precision of 38 digits"),
+            (&scale, "decimal scale exceeds maximum of 38"),
+        ] {
+            let values = [Value::Null, decimal(text)];
+            for error in [
+                canonical_key(&values).unwrap_err(),
+                super::key_with_nulls(&values).unwrap_err(),
+            ] {
+                assert_eq!(error.code, "INTERNAL_ERROR");
+                assert_eq!(error.phase, "execution");
+                assert!(error.message.contains(expected_cause), "{}", error.message);
+                assert!(!error.message.contains(text));
+            }
+        }
+    }
+
+    #[test]
+    fn unparseable_decimal_is_an_internal_error_even_beside_a_null() {
+        for values in [
+            [Value::Null, decimal("abcq")],
+            [decimal("1.2.3q"), Value::Null],
+        ] {
+            let error = canonical_key(&values).unwrap_err();
+            assert_eq!(error.code, "INTERNAL_ERROR");
+            assert_eq!(
+                super::key_with_nulls(&values).unwrap_err().code,
+                "INTERNAL_ERROR"
+            );
+        }
+        let overflow = format!("1{}", "0".repeat(38));
+        assert!(canonical_key([&decimal(&overflow)]).is_err());
+    }
+
+    /// Run: cargo test --release --lib council_bench_canonical_key -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn council_bench_canonical_key() {
+        let keys: Vec<[Value; 3]> = (0..1_000_000u64)
+            .map(|i| {
+                [
+                    Value::String {
+                        value: format!("customer-{:06}", i % 50_000),
+                    },
+                    decimal(&format!("{}.{:02}00", i % 9_973, i % 100)),
+                    Value::Int64 {
+                        value: (i % 12).to_string(),
+                    },
+                ]
+            })
+            .collect();
+        let decimals: Vec<Value> = (0..1_000_000u64)
+            .map(|i| decimal(&format!("-{}.{:06}", i * 31, i % 1_000_000)))
+            .collect();
+        let mut mixed = f64::INFINITY;
+        let mut single = f64::INFINITY;
+        let mut total = 0usize;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            total = keys
+                .iter()
+                .map(|k| canonical_key(k.iter()).unwrap().unwrap().len())
+                .sum();
+            mixed = mixed.min(started.elapsed().as_secs_f64() * 1000.0);
+            let started = std::time::Instant::now();
+            total += decimals
+                .iter()
+                .map(|d| canonical_key([d]).unwrap().unwrap().len())
+                .sum::<usize>();
+            single = single.min(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(total > 0);
+        println!("COUNCIL_BENCH canonical_key_mixed_1m {mixed:.3} ms");
+        println!("COUNCIL_BENCH canonical_key_decimal_1m {single:.3} ms");
+    }
+
+    #[test]
+    #[ignore]
+    fn council_bench_canonical_key_extra() {
+        let wide: Vec<[Value; 8]> = (0..1_000_000u64)
+            .map(|i| {
+                [
+                    Value::Date {
+                        value: format!("2024-{:02}-{:02}", 1 + i % 12, 1 + i % 28),
+                    },
+                    Value::Date {
+                        value: "2025-01-31".into(),
+                    },
+                    Value::Int64 {
+                        value: (i % 1000).to_string(),
+                    },
+                    Value::Boolean { value: i % 2 == 0 },
+                    Value::String {
+                        value: format!("{:06}", i % 999_983),
+                    },
+                    Value::Int64 {
+                        value: (i * 7).to_string(),
+                    },
+                    Value::String {
+                        value: "abcdef".into(),
+                    },
+                    Value::Boolean { value: true },
+                ]
+            })
+            .collect();
+        let long: String = (0..200).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        let escaped: Vec<[Value; 2]> = (0..1_000_000usize)
+            .map(|i| {
+                let mut s = long.clone();
+                s.replace_range(i % 100..i % 100 + 1, "\"");
+                s.replace_range(100 + i % 99..100 + i % 99 + 1, "\n");
+                [
+                    Value::String { value: s },
+                    decimal(&format!("{}.{:02}0", i % 977, i % 100)),
+                ]
+            })
+            .collect();
+        let mut w = f64::INFINITY;
+        let mut e = f64::INFINITY;
+        let mut total = 0usize;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            total += wide
+                .iter()
+                .map(|k| canonical_key(k.iter()).unwrap().unwrap().len())
+                .sum::<usize>();
+            w = w.min(t.elapsed().as_secs_f64() * 1000.0);
+            let t = std::time::Instant::now();
+            total += escaped
+                .iter()
+                .map(|k| canonical_key(k.iter()).unwrap().unwrap().len())
+                .sum::<usize>();
+            e = e.min(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(total > 0);
+        println!("COUNCIL_BENCH canonical_key_wide8_1m {w:.3} ms");
+        println!("COUNCIL_BENCH canonical_key_escaped_1m {e:.3} ms");
     }
 }

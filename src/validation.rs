@@ -1,3 +1,4 @@
+use crate::cancel::Cancellation;
 use crate::model::*;
 use serde::{Deserialize, Serialize, de};
 use serde_json::{Value as Json, json};
@@ -2323,6 +2324,20 @@ pub fn validate_bound(
     policy: &Policy,
     data_checks: &str,
 ) -> Report {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    validate_bound_with_cancel(recipe, bindings, policy, data_checks, &never)
+}
+/// [`validate_bound`] whose `"full"` data checks run under `cancel` (decision
+/// 13). A cancelled run leaves the report invalid: the `data` check is
+/// `"cancelled"` with the run's `CANCELLED` diagnostic and every `data.*`
+/// check is `"not-run"`. Modes that do not execute never read `cancel`.
+pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    data_checks: &str,
+    cancel: &C,
+) -> Report {
     let mut report = validate(recipe);
     if !report.valid {
         return report;
@@ -2357,39 +2372,62 @@ pub fn validate_bound(
     if !report.valid {
         return report;
     }
-    let schema = crate::adapters::inspect_schemas(recipe, bindings, policy);
+    // Only a full check honours the token: the other modes never execute.
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let schema_cancel = if data_checks == "full" {
+        cancel.flag()
+    } else {
+        &never
+    };
+    let schema =
+        crate::adapters::inspect_schemas_with_cancel(recipe, bindings, policy, schema_cancel);
+    let schema_cancelled = schema.as_ref().is_err_and(|e| e.code == "CANCELLED")
+        && schema_cancel.load(std::sync::atomic::Ordering::Acquire);
     report.valid = schema.is_ok();
     report.checks.push(Check {
         id: "source_schema".into(),
-        status: if schema.is_ok() { "passed" } else { "failed" }.into(),
+        status: match &schema {
+            Ok(_) => "passed",
+            Err(_) if schema_cancelled => "cancelled",
+            Err(_) => "failed",
+        }
+        .into(),
         coverage: match &schema {
             Ok(n) => format!(
                 "{n} bound sources: CSV headers, XLSX sheets and header rows, JSON array and required header pointers; no records decoded"
             ),
+            Err(_) if schema_cancelled => "incomplete; cancelled before every source was inspected".into(),
             Err(_) => "incomplete; stopped at the first schema mismatch".into(),
         },
         diagnostic: schema.err().map(Error::completed),
     });
-    if !report.valid {
+    // A cancelled inspection still reaches the run below, which sees the token
+    // before reading any source and reports the data checks as cancelled.
+    if !report.valid && !schema_cancelled {
         return report;
     }
     if data_checks == "full" {
-        let run = crate::engine::ExecutionContext::default().run(
-            recipe,
-            bindings,
-            policy,
-            &std::sync::atomic::AtomicBool::new(false),
-        );
+        let run = crate::engine::ExecutionContext::default().run(recipe, bindings, policy, cancel);
         let passed = run.status == "succeeded" || run.status == "succeeded_with_unresolved";
+        let cancelled = run.status == "cancelled";
         let diagnostic = run.diagnostics.into_iter().find(|d| d.severity == "error");
         let rows = &run.manifest["source_rows"];
         report.valid = passed;
         report.checks.retain(|c| c.id != "data");
         report.checks.push(Check {
             id: "data".into(),
-            status: if passed { "passed" } else { "failed" }.into(),
+            status: if passed {
+                "passed"
+            } else if cancelled {
+                "cancelled"
+            } else {
+                "failed"
+            }
+            .into(),
             coverage: if passed {
                 format!("complete selected materialization and required execution checks; source rows {rows}")
+            } else if cancelled {
+                "incomplete; cancelled before the run finished".into()
             } else {
                 "incomplete; stopped at first failure".into()
             },

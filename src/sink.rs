@@ -9,7 +9,7 @@ use crate::{
     cancel::{Cancellation, RunPhase},
     model::{Error, Policy, Result, Type, Value},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -798,39 +798,54 @@ pub fn cleanup_staging(directory: &Path, policy: &Policy) -> Result<StagingClean
     Ok(report)
 }
 
-fn decode(text: &str, data_type: &serde_json::Value) -> Result<Value> {
-    let invalid = |why: &str| fail("INVALID_BUNDLE", format!("{why}: {text:?}"));
+fn valid_bundle_date(text: &str) -> bool {
+    if let [y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = *text.as_bytes() {
+        let digits = [y0, y1, y2, y3, m0, m1, d0, d1].map(|b| b.wrapping_sub(b'0'));
+        if digits.iter().all(|&d| d <= 9) {
+            let [y0, y1, y2, y3, m0, m1, d0, d1] = digits.map(u32::from);
+            let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3;
+            return chrono::NaiveDate::from_ymd_opt(year as i32, m0 * 10 + m1, d0 * 10 + d1)
+                .is_some();
+        }
+    }
+    // Chrono also accepts dates with variable-width or signed components.
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
+}
+
+fn decode(text: &str, data_type: Option<&Type>) -> std::result::Result<Value, &'static str> {
     if text == "\\N" {
         return Ok(Value::Null);
     }
-    let text = if text.starts_with("\\\\") {
-        &text[1..]
-    } else if text.starts_with('\\') {
-        return Err(invalid("undoubled leading backslash"));
+    let text = if let Some(rest) = text.strip_prefix('\\') {
+        if !rest.starts_with('\\') {
+            return Err("undoubled leading backslash");
+        }
+        rest
     } else {
         text
     };
-    let data_type: Type = serde_json::from_value(data_type.clone())
-        .map_err(|_| invalid("non-null value in a column without a declared type"))?;
+    let data_type = data_type.ok_or("non-null value in a column without a declared type")?;
     Ok(match data_type {
         Type::String => Value::String { value: text.into() },
         Type::Boolean => Value::Boolean {
             value: match text {
                 "true" => true,
                 "false" => false,
-                _ => return Err(invalid("boolean")),
+                _ => return Err("boolean"),
             },
         },
         Type::Int64 => {
-            text.parse::<i64>().map_err(|_| invalid("int64"))?;
+            text.parse::<i64>().map_err(|_| "int64")?;
             Value::Int64 { value: text.into() }
         }
         Type::Date => {
-            chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| invalid("date"))?;
+            if !valid_bundle_date(text) {
+                return Err("date");
+            }
             Value::Date { value: text.into() }
         }
         Type::Decimal => {
-            crate::scalar::Decimal::parse(text).map_err(|_| invalid("decimal"))?;
+            crate::scalar::Decimal::validate_fixed_text(text).map_err(|_| "decimal")?;
             Value::Decimal { value: text.into() }
         }
     })
@@ -865,24 +880,58 @@ pub fn read_bundle(bundle: &Path) -> Result<BTreeMap<String, Vec<BTreeMap<String
             .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?;
         let headers = reader
             .headers()
-            .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?
-            .clone();
-        let names: Vec<_> = columns.iter().map(|c| c["name"].as_str()).collect();
-        if headers.iter().map(Some).collect::<Vec<_>>() != names {
+            .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?;
+        let names = columns.iter().map(|c| c["name"].as_str());
+        if !headers.iter().map(Some).eq(names) {
             return Err(fail(
                 "INVALID_BUNDLE",
                 format!("header mismatch in {table}"),
             ));
         }
+
+        let columns: Vec<_> = columns
+            .iter()
+            .map(|column| {
+                (
+                    column["name"].as_str().unwrap_or_default(),
+                    Type::deserialize(&column["type"]).ok(),
+                )
+            })
+            .collect();
+        // Decode in CSV order, then fill the map in key order. Repeated names
+        // still have every cell validated, and the last value is retained.
+        let mut positions = BTreeMap::new();
+        for (index, &(name, _)) in columns.iter().enumerate() {
+            positions.insert(name, index);
+        }
+        let sorted_indexes: Vec<_> = positions.values().copied().collect();
+        let empty_row: BTreeMap<_, _> = positions
+            .into_keys()
+            .map(|name| (name.to_owned(), Value::Null))
+            .collect();
+        let mut decoded = vec![Value::Null; columns.len()];
+        let mut record = csv::StringRecord::new();
         let mut rows = Vec::new();
-        for record in reader.records() {
-            let record = record.map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?;
-            let mut row = BTreeMap::new();
-            for (column, text) in columns.iter().zip(record.iter()) {
-                row.insert(
-                    column["name"].as_str().unwrap_or_default().to_owned(),
-                    decode(text, &column["type"])?,
-                );
+        while reader
+            .read_record(&mut record)
+            .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?
+        {
+            for (((name, data_type), text), value) in
+                columns.iter().zip(record.iter()).zip(&mut decoded)
+            {
+                *value = decode(text, data_type.as_ref()).map_err(|why| {
+                    fail(
+                        "INVALID_BUNDLE",
+                        format!(
+                            "table {table:?}, column {name:?}, row {}: {why}",
+                            rows.len() + 1
+                        ),
+                    )
+                })?;
+            }
+            let mut row = empty_row.clone();
+            for (value, &index) in row.values_mut().zip(&sorted_indexes) {
+                *value = std::mem::replace(&mut decoded[index], Value::Null);
             }
             rows.push(row);
         }

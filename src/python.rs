@@ -9,8 +9,9 @@
 //! `datetime.date`, `str`, `bool` and `None`. Nothing passes through a float.
 //!
 //! A run executes on a dedicated Rust thread while the calling thread detaches
-//! from the interpreter. The caller re-attaches every [`SIGNAL_CHECK`] to run
-//! Python signal handlers; a `KeyboardInterrupt` requests cancellation through
+//! from the interpreter. While the worker is pending, the caller re-attaches
+//! on a signal wakeup or after [`SIGNAL_CHECK`] to run Python signal handlers.
+//! A `KeyboardInterrupt` requests cancellation through
 //! the run's shared [`CancellationToken`], waits for the worker to finish and
 //! raises `iresiphi.errors.RunInterrupted` (a `KeyboardInterrupt` subclass)
 //! carrying the run report.
@@ -19,7 +20,7 @@ use crate::{
     model::{Catalog, Value},
 };
 use pyo3::{
-    exceptions::{PyKeyboardInterrupt, PyRuntimeError},
+    exceptions::{PyKeyboardInterrupt, PyRuntimeError, PyUnicodeEncodeError},
     prelude::*,
     sync::PyOnceLock,
     types::{PyBool, PyDate, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple},
@@ -97,10 +98,19 @@ fn non_portable(place: &str, message: impl Into<String>) -> Error {
         )
 }
 
+fn non_portable_python_error(py: Python<'_>, place: &str, error: PyErr) -> Error {
+    if error.is_instance_of::<PyUnicodeEncodeError>(py) {
+        non_portable(place, "Python string encoding failed")
+    } else {
+        non_portable(place, error.to_string())
+    }
+}
+
 /// Convert a Python value into JSON, rejecting anything host-only. Exact numeric
 /// domains must already be tagged strings (see `iresiphi.build.lit`).
 fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
     let fail = |message: String| non_portable(place, message);
+    let python_error = |error| non_portable_python_error(value.py(), place, error);
     let kind = || {
         value
             .get_type()
@@ -115,7 +125,7 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
         return Ok(Json::Bool(flag.is_true()));
     }
     if value.is_instance_of::<PyInt>() {
-        let text = value.str().map_err(|e| fail(e.to_string()))?.to_string();
+        let text = value.str().map_err(python_error)?.to_string();
         return serde_json::from_str(&text).map_err(|e| fail(e.to_string()));
     }
     if value.is_instance_of::<PyFloat>() {
@@ -125,7 +135,7 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
     }
     if let Ok(text) = value.cast::<PyString>() {
         return Ok(Json::String(
-            text.to_str().map_err(|e| fail(e.to_string()))?.to_owned(),
+            text.to_str().map_err(python_error)?.to_owned(),
         ));
     }
     if let Ok(dict) = value.cast::<PyDict>() {
@@ -135,7 +145,7 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
                 .cast::<PyString>()
                 .map_err(|_| fail("object keys must be str".into()))?
                 .to_str()
-                .map_err(|e| fail(e.to_string()))?
+                .map_err(python_error)?
                 .to_owned();
             let child = py_to_json(&item, &format!("{place}/{key}"))?;
             map.insert(key, child);
@@ -144,24 +154,18 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
     }
     if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
         let mut items = Vec::new();
-        for (index, item) in value
-            .try_iter()
-            .map_err(|e| fail(e.to_string()))?
-            .enumerate()
-        {
-            let item = item.map_err(|e| fail(e.to_string()))?;
+        for (index, item) in value.try_iter().map_err(python_error)?.enumerate() {
+            let item = item.map_err(python_error)?;
             items.push(py_to_json(&item, &format!("{place}/{index}"))?);
         }
         return Ok(Json::Array(items));
     }
     // os.PathLike (pathlib.Path) is accepted for binding paths and roots.
     if value.hasattr("__fspath__").unwrap_or(false) {
-        let path = value
-            .call_method0("__fspath__")
-            .map_err(|e| fail(e.to_string()))?;
+        let path = value.call_method0("__fspath__").map_err(python_error)?;
         if let Ok(text) = path.cast::<PyString>() {
             return Ok(Json::String(
-                text.to_str().map_err(|e| fail(e.to_string()))?.to_owned(),
+                text.to_str().map_err(python_error)?.to_owned(),
             ));
         }
         return Err(fail("only str file-system paths are supported".into()));
@@ -187,7 +191,7 @@ fn document_text(value: &Bound<'_, PyAny>) -> Result<String, Error> {
         return text
             .to_str()
             .map(str::to_owned)
-            .map_err(|e| non_portable("", e.to_string()));
+            .map_err(|error| non_portable_python_error(text.py(), "", error));
     }
     Ok(py_to_json(value, "")?.to_string())
 }
@@ -397,6 +401,49 @@ impl PyRecipe {
                     ));
                 }
                 crate::validate(&recipe)
+            }
+            (Some(bindings), Some(policy)) if data_checks == "full" => {
+                let (bindings, policy) = arguments(py, bindings, policy)?;
+                // Full data checks execute the recipe: run them on a worker the
+                // caller can interrupt, exactly like `ExecutionContext.run`.
+                let token = CancellationToken::new();
+                let worker_token = token.clone();
+                let (report, signal) =
+                    wait_for_worker(py, "iresiphi-validate", &token, move || {
+                        crate::validation::validate_bound_with_cancel(
+                            &recipe,
+                            &bindings,
+                            &policy,
+                            "full",
+                            &worker_token,
+                        )
+                    })?;
+                if let Some(signal) = signal {
+                    if !signal.is_instance_of::<PyKeyboardInterrupt>(py) {
+                        // A user signal handler raised something else: keep its
+                        // type and attach the report so it is not lost.
+                        let _ = signal
+                            .value(py)
+                            .setattr("iresiphi_report", to_py(py, &report)?);
+                        return Err(signal);
+                    }
+                    let error = report
+                        .checks
+                        .iter()
+                        .find(|c| c.id == "data" && c.status == "cancelled")
+                        .and_then(|c| c.diagnostic.clone())
+                        .unwrap_or_else(|| {
+                            record(
+                                "INTERRUPTED",
+                                "python",
+                                "KeyboardInterrupt arrived after validation had finished its data checks",
+                            )
+                        });
+                    let err = raise(py, "RunInterrupted", &error, None);
+                    err.set_cause(py, Some(signal));
+                    return Err(err);
+                }
+                report
             }
             (Some(bindings), Some(policy)) => {
                 let (bindings, policy) = arguments(py, bindings, policy)?;
@@ -797,9 +844,8 @@ impl PyRun {
                 };
                 total = evidence.len();
                 while index < total && index - offset < rows {
-                    let size = serde_json::to_string(&evidence[index])
-                        .map(|t| t.len())
-                        .unwrap_or(0);
+                    let size = crate::admission::evidence_size(&evidence[index])
+                        .map_err(|error| iresiphi_error(py, &error.completed()))?;
                     if size > self.batch_bytes {
                         return Err(over(py, size));
                     }
@@ -1047,65 +1093,11 @@ impl PyContext {
         let token = cancel.map(|c| c.inner.clone()).unwrap_or_default();
         let worker_token = token.clone();
         let context = self.inner.clone();
-        let (sender, receiver) = mpsc::channel();
-        // The worker owns Rust copies only; it never touches the interpreter.
-        let worker = std::thread::Builder::new()
-            .name("iresiphi-run".into())
-            .spawn(move || {
-                let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match destination {
-                        Some(path) => {
-                            context.run_bundle(&recipe, &bindings, &policy, &path, &worker_token)
-                        }
-                        None => context.run(&recipe, &bindings, &policy, &worker_token),
-                    }));
-                let _ = sender.send(result);
-            })
-            .map_err(|e| {
-                iresiphi_error(py, &record("INTERNAL_ERROR", "execution", e.to_string()))
+        let (report, signal) =
+            wait_for_worker(py, "iresiphi-run", &token, move || match destination {
+                Some(path) => context.run_bundle(&recipe, &bindings, &policy, &path, &worker_token),
+                None => context.run(&recipe, &bindings, &policy, &worker_token),
             })?;
-        let mut receiver = Some(receiver);
-        let mut signal: Option<PyErr> = None;
-        let outcome = loop {
-            let waiting = receiver.take().expect("receiver present while waiting");
-            let (waiting, received) = py.detach(move || {
-                let received = waiting.recv_timeout(SIGNAL_CHECK);
-                (waiting, received)
-            });
-            receiver = Some(waiting);
-            match received {
-                Ok(outcome) => break Some(outcome),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-            // Re-attached: run Python signal handlers. The first interrupt requests
-            // cooperative cancellation; the run is still awaited so its worker
-            // shutdown completes and its report is preserved.
-            if let Err(error) = py.check_signals() {
-                token.cancel();
-                signal.get_or_insert(error);
-            }
-        };
-        let _ = py.detach(move || worker.join());
-        let report = match outcome {
-            Some(Ok(report)) => report,
-            failure => {
-                let detail = match failure {
-                    Some(Err(payload)) => payload
-                        .downcast_ref::<String>()
-                        .cloned()
-                        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                        .unwrap_or_else(|| "worker panicked".into()),
-                    _ => "worker exited without a report".into(),
-                };
-                let error = record("INTERNAL_ERROR", "execution", detail);
-                let err = iresiphi_error(py, &error);
-                if let Some(signal) = signal {
-                    err.set_cause(py, Some(signal));
-                }
-                return Err(err);
-            }
-        };
         let status = report.status.clone();
         let primary = report
             .diagnostics
@@ -1160,6 +1152,156 @@ impl PyContext {
     }
 }
 
+/// Run `work` on a dedicated Rust thread while the caller waits detached from
+/// the interpreter. While the worker is pending, re-attach on a signal wakeup
+/// or after [`SIGNAL_CHECK`] to run Python signal handlers. The first exception
+/// a handler raises cancels `token`; the worker is
+/// still awaited so its shutdown completes and its result is kept. Returns the
+/// result and that exception. A worker that panics or cannot start raises
+/// `INTERNAL_ERROR`, caused by the signal exception if there was one.
+fn wait_for_worker<T: Send + 'static>(
+    py: Python<'_>,
+    name: &str,
+    token: &CancellationToken,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> PyResult<(T, Option<PyErr>)> {
+    let (sender, receiver) = mpsc::channel();
+    let wake = WorkerWake::default();
+    let worker_wake = wake.clone();
+    // The worker owns Rust copies only; it never touches the interpreter.
+    let worker = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+            let _ = sender.send(result);
+            drop(sender);
+            worker_wake.finish();
+        })
+        .map_err(|e| iresiphi_error(py, &record("INTERNAL_ERROR", "execution", e.to_string())))?;
+    let mut receiver = Some(receiver);
+    let mut signal: Option<PyErr> = None;
+    let outcome = loop {
+        let waiting = receiver.take().expect("receiver present while waiting");
+        let wake = &wake;
+        let (waiting, received) = py.detach(move || {
+            let received = wake.recv(&waiting);
+            (waiting, received)
+        });
+        receiver = Some(waiting);
+        match received {
+            Ok(outcome) => break Some(outcome),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        // Re-attached: run Python signal handlers. The first interrupt requests
+        // cooperative cancellation; the worker is still awaited.
+        if let Err(error) = py.check_signals() {
+            token.cancel();
+            signal.get_or_insert(error);
+        }
+    };
+    let _ = py.detach(move || worker.join());
+    match outcome {
+        Some(Ok(result)) => Ok((result, signal)),
+        failure => {
+            let detail = match failure {
+                Some(Err(payload)) => payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| "worker panicked".into()),
+                _ => "worker exited without a report".into(),
+            };
+            let err = iresiphi_error(py, &record("INTERNAL_ERROR", "execution", detail));
+            if let Some(signal) = signal {
+                err.set_cause(py, Some(signal));
+            }
+            Err(err)
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct WorkerWake {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    state: Arc<std::sync::atomic::AtomicU32>,
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl WorkerWake {
+    const RUNNING: u32 = 0;
+    const WAITING: u32 = 1;
+    const FINISHED: u32 = 2;
+
+    fn finish(&self) {
+        use std::sync::atomic::Ordering::Release;
+
+        if self.state.swap(Self::FINISHED, Release) == Self::WAITING {
+            // SAFETY: the Arc holds an aligned, live futex word for the syscall.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_futex,
+                    self.state.as_ptr(),
+                    libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+                    1,
+                );
+            }
+        }
+    }
+
+    fn recv<T>(&self, receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
+        use std::sync::atomic::Ordering::Acquire;
+
+        if self
+            .state
+            .compare_exchange(Self::RUNNING, Self::WAITING, Acquire, Acquire)
+            != Err(Self::FINISHED)
+        {
+            let timeout = libc::timespec {
+                tv_sec: SIGNAL_CHECK.as_secs() as libc::time_t,
+                tv_nsec: SIGNAL_CHECK.subsec_nanos().into(),
+            };
+            // SAFETY: the Arc keeps the aligned word alive and the kernel only
+            // reads the timespec. The kernel checks the expected value before
+            // sleeping, so completion racing with this call cannot be missed.
+            let result = unsafe {
+                libc::syscall(
+                    libc::SYS_futex,
+                    self.state.as_ptr(),
+                    libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
+                    Self::WAITING,
+                    &timeout as *const libc::timespec,
+                )
+            };
+            // A signal delivered to this thread can interrupt the futex. The
+            // timeout also checks signals delivered elsewhere or queued by Python.
+            if result == -1
+                && !matches!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::EINTR | libc::ETIMEDOUT | libc::EAGAIN)
+                )
+            {
+                return receiver.recv_timeout(SIGNAL_CHECK);
+            }
+        }
+
+        // A ready report always wins, including when the wait was interrupted.
+        receiver.try_recv().map_err(|error| match error {
+            mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout,
+            mpsc::TryRecvError::Disconnected => mpsc::RecvTimeoutError::Disconnected,
+        })
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+impl WorkerWake {
+    fn finish(&self) {}
+
+    fn recv<T>(&self, receiver: &mpsc::Receiver<T>) -> Result<T, mpsc::RecvTimeoutError> {
+        receiver.recv_timeout(SIGNAL_CHECK)
+    }
+}
+
 /// Explicitly clean inactive run-owned staging inside an approved output root.
 #[pyfunction]
 fn cleanup_staging(
@@ -1198,12 +1340,40 @@ fn read_bundle(py: Python<'_>, path: PathBuf) -> PyResult<Py<PyAny>> {
     Ok(result.into_any().unbind())
 }
 
+fn tagged_error_message(error: serde_json::Error) -> String {
+    let message = error.to_string();
+    // Serde's type/value errors display unexpected scalars with their contents.
+    // The final expectation comes from the Value deserializer's schema.
+    for prefix in ["invalid type: ", "invalid value: "] {
+        if let Some((unexpected, expected)) = message
+            .strip_prefix(prefix)
+            .and_then(|detail| detail.rsplit_once(", expected "))
+        {
+            for (display, kind) in [
+                ("string \"", "string"),
+                ("integer `", "integer"),
+                ("boolean `", "boolean"),
+                ("floating point `", "floating point"),
+            ] {
+                if unexpected.starts_with(display) {
+                    return format!("{prefix}{kind}, expected {expected}");
+                }
+            }
+        }
+    }
+    message
+}
+
 /// Convert one tagged exact value (`{"kind": ..., "value": ...}`) to Python.
 #[pyfunction]
 fn from_tagged(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let json = py_to_json(value, "").map_err(|e| iresiphi_error(py, &e))?;
-    let tagged: Value = serde_json::from_value(json)
-        .map_err(|e| iresiphi_error(py, &record("INVALID_VALUE", "python", e.to_string())))?;
+    let tagged: Value = serde_json::from_value(json).map_err(|error| {
+        iresiphi_error(
+            py,
+            &record("INVALID_VALUE", "python", tagged_error_message(error)),
+        )
+    })?;
     let tagged = crate::validation::canonical_value(&tagged)
         .map_err(|e| iresiphi_error(py, &e.completed()))?;
     Ok(value_to_py(py, &tagged)?.unbind())

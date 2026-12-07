@@ -1024,3 +1024,42 @@ fn decimal_keys_join_and_check_uniqueness_by_exact_value_across_scales() {
         assert_eq!(value_text(&row["_status"]), "duplicate");
     }
 }
+
+#[test]
+fn csv_exponent_decimal_with_mixed_signs_fails_without_echoing_value() {
+    let doc = json!({
+        "format_version": "0.1",
+        "name": "mixed sign exponent",
+        "sources": [{
+            "id": "lines",
+            "identity": ["id"],
+            "grain": ["id"],
+            "projection": {
+                "fields": {
+                    "id": {"path": "id", "data_type": {"kind": "string"}},
+                    "amt": {"path": "amt", "data_type": {"kind": "decimal"}}
+                }
+            }
+        }],
+        "outputs": [{
+            "id": "review",
+            "anchor": "lines",
+            "columns": [{"name": "amt", "expr": {"op": "field", "source": "lines", "field": "amt"}}]
+        }]
+    });
+    let recipe = Recipe::from_json(&doc.to_string()).unwrap();
+    let run = |cell: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let (bindings, policy) =
+            csv_bindings(dir.path(), &[("lines", &format!("id,amt\nL1,{cell}\n"))]);
+        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false))
+    };
+    let plain = run("+-5");
+    assert_eq!(plain.status, "failed");
+    let report = run("+-5e0");
+    assert_eq!(report.status, "failed", "{:?}", report.diagnostics);
+    let err = &report.diagnostics[0];
+    assert_eq!(err.code, plain.diagnostics[0].code, "{err:?}");
+    assert!(err.message.contains("amt"), "{err:?}");
+    assert!(!err.message.contains("+-5"), "{err:?}");
+}

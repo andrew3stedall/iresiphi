@@ -268,3 +268,312 @@ fn a_run_failing_while_writing_removes_its_staging() {
             .starts_with(".iresiphi-")
     }));
 }
+
+/// A delivered bundle with typed columns, for corrupting one cell at a time.
+fn typed_bundle() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (dir, recipe, bindings, policy) = fixture();
+    let mut declaration = serde_json::to_value(&recipe).unwrap();
+    for (name, value) in [
+        ("count", serde_json::json!({"kind":"int64","value":"7"})),
+        (
+            "amount",
+            serde_json::json!({"kind":"decimal","value":"1.50"}),
+        ),
+        (
+            "day",
+            serde_json::json!({"kind":"date","value":"2026-01-02"}),
+        ),
+        ("flag", serde_json::json!({"kind":"boolean","value":true})),
+    ] {
+        declaration["outputs"][0]["columns"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name":name,"expr":{"op":"literal","value":value}}));
+    }
+    let recipe: Recipe = serde_json::from_value(declaration).unwrap();
+    let destination = dir.path().join("bundle");
+    let run = ExecutionContext::default().run_bundle(
+        &recipe,
+        &bindings,
+        &policy,
+        &destination,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(run.status, "succeeded", "{:?}", run.diagnostics);
+    let schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(destination.join("schema.json")).unwrap()).unwrap();
+    let file = destination.join(schema["csv"]["files"]["review"].as_str().unwrap());
+    (dir, destination, file)
+}
+
+/// Replace column `column` of the first data row of the CSV at `file` with `text`.
+fn corrupt_cell(file: &std::path::Path, column: &str, text: &str) {
+    let mut reader = csv::Reader::from_path(file).unwrap();
+    let headers = reader.headers().unwrap().clone();
+    let index = headers.iter().position(|h| h == column).unwrap();
+    let mut rows: Vec<Vec<String>> = reader
+        .records()
+        .map(|r| r.unwrap().iter().map(str::to_owned).collect())
+        .collect();
+    rows[0][index] = text.to_owned();
+    let mut writer = csv::Writer::from_path(file).unwrap();
+    writer.write_record(&headers).unwrap();
+    for row in rows {
+        writer.write_record(&row).unwrap();
+    }
+    writer.flush().unwrap();
+}
+
+/// Issue #66: `Error.message` never contains source data values, and bundle cells hold
+/// values derived from source records. A corrupt cell is located, not echoed.
+#[test]
+fn corrupt_bundle_cells_are_located_without_echoing_their_value() {
+    for (column, text) in [
+        ("count", "SECRET-4417"),
+        ("amount", "SECRET-4417.x"),
+        ("day", "SECRET-2026-13-45"),
+        ("flag", "SECRET-yes"),
+        ("quoted", "\\SECRET-undoubled"),
+        ("null", "SECRET-untyped"),
+    ] {
+        let (_dir, destination, file) = typed_bundle();
+        corrupt_cell(&file, column, text);
+        let error = iresiphi::sink::read_bundle(&destination).unwrap_err();
+        assert_eq!(error.code, "INVALID_BUNDLE", "{column}: {error:?}");
+        let located = format!(
+            "{} {}",
+            error.message,
+            error.context.as_deref().unwrap_or("")
+        );
+        assert!(
+            located.contains("review"),
+            "{column}: table not named: {error:?}"
+        );
+        assert!(
+            located.contains(column),
+            "{column}: column not named: {error:?}"
+        );
+        assert!(
+            located.contains("row"),
+            "{column}: row not named: {error:?}"
+        );
+        assert!(
+            !located.contains("SECRET"),
+            "{column}: value echoed: {error:?}"
+        );
+    }
+    // Uncorrupted, the same bundle reads back.
+    let (_dir, destination, _file) = typed_bundle();
+    let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+    assert_eq!(tables["review"].len(), 1);
+}
+
+#[test]
+fn bundle_keeps_cell_order_and_checks_column_types_only_for_non_null_cells() {
+    let (_dir, destination, file) = typed_bundle();
+    let schema_path = destination.join("schema.json");
+    let mut schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&schema_path).unwrap()).unwrap();
+    schema["tables"]["review"]["columns"] = serde_json::json!([
+        {"name":"z", "type":{"kind":"int64"}},
+        {"name":"z", "type":{"kind":"string"}},
+        {"name":"a", "type":{"kind":"int64", "unknown":true}},
+        {"name":"missing"}
+    ]);
+    std::fs::write(schema_path, serde_json::to_vec(&schema).unwrap()).unwrap();
+    let first = "z,z,a,missing\n7,last,\\N,\\N\n";
+    std::fs::write(&file, first).unwrap();
+    let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+    assert_eq!(
+        tables["review"],
+        [BTreeMap::from([
+            ("a".into(), Value::Null),
+            ("missing".into(), Value::Null),
+            (
+                "z".into(),
+                Value::String {
+                    value: "last".into()
+                }
+            ),
+        ])]
+    );
+
+    for (second, column, reason) in [
+        ("private,last,9,\\N", "z", "int64"),
+        ("7,last,\\private,\\N", "a", "undoubled leading backslash"),
+        ("7,last,9,\\N", "a", "column without a declared type"),
+        ("7,last,\\N,9", "missing", "column without a declared type"),
+    ] {
+        std::fs::write(&file, format!("{first}{second}\n")).unwrap();
+        let error = iresiphi::sink::read_bundle(&destination).unwrap_err();
+        assert_eq!(error.code, "INVALID_BUNDLE");
+        assert!(
+            error.message.contains(&format!("column {column:?}")),
+            "{error:?}"
+        );
+        assert!(error.message.contains("row 2"), "{error:?}");
+        assert!(error.message.contains(reason), "{error:?}");
+        assert!(!error.message.contains("private"), "{error:?}");
+    }
+}
+
+#[test]
+fn bundle_preserves_accepted_date_and_decimal_spellings() {
+    let (_dir, destination, file) = typed_bundle();
+    for (date, decimal) in [
+        ("2024-02-29", "+0001.050".to_owned()),
+        ("+10000-2-9", format!("-000{}", "9".repeat(38))),
+        ("0000-02-29", format!("0.{}", "0".repeat(38))),
+    ] {
+        corrupt_cell(&file, "day", date);
+        corrupt_cell(&file, "amount", &decimal);
+        let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+        let row = &tables["review"][0];
+        assert_eq!(row["day"], Value::Date { value: date.into() });
+        assert_eq!(row["amount"], Value::Decimal { value: decimal });
+    }
+    corrupt_cell(&file, "day", "2023-02-29");
+    let error = iresiphi::sink::read_bundle(&destination).unwrap_err();
+    assert!(error.message.contains("date"));
+    corrupt_cell(&file, "day", "2024-02-29");
+    for decimal in [
+        "1e0".to_owned(),
+        "1.0.0".to_owned(),
+        format!("0.{}", "0".repeat(39)),
+        "9".repeat(39),
+    ] {
+        corrupt_cell(&file, "amount", &decimal);
+        let error = iresiphi::sink::read_bundle(&destination).unwrap_err();
+        assert!(error.message.contains("decimal"));
+    }
+}
+
+/// Throughput of `read_bundle` on a large typed table (ignored; timing only).
+#[test]
+#[ignore]
+fn council_bench_read_bundle() {
+    let (_dir, destination, file) = typed_bundle();
+    let mut reader = csv::Reader::from_path(&file).unwrap();
+    let headers = reader.headers().unwrap().clone();
+    let template: Vec<String> = reader
+        .records()
+        .next()
+        .unwrap()
+        .unwrap()
+        .iter()
+        .map(str::to_owned)
+        .collect();
+    let mut writer = csv::Writer::from_path(&file).unwrap();
+    writer.write_record(&headers).unwrap();
+    let rows = 200_000;
+    for i in 0..rows {
+        let mut row = template.clone();
+        for (h, cell) in headers.iter().zip(row.iter_mut()) {
+            match h {
+                "count" => *cell = (i * 7 - 3).to_string(),
+                "amount" => *cell = format!("{}.{:02}", i, i % 100),
+                "day" => *cell = format!("20{:02}-{:02}-{:02}", i % 100, i % 12 + 1, i % 28 + 1),
+                "flag" => *cell = (i % 2 == 0).to_string(),
+                "empty" => *cell = format!("row-{i}"),
+                _ => {}
+            }
+        }
+        writer.write_record(&row).unwrap();
+    }
+    writer.flush().unwrap();
+    drop(writer);
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(tables["review"].len(), rows as usize);
+    }
+    let best = times.iter().cloned().fold(f64::INFINITY, f64::min);
+    println!("COUNCIL_BENCH read_bundle_200k {best:.3} ms");
+}
+
+/// Extra shapes: write a bundle with the given columns (name, type JSON, cell fn) and time read_bundle.
+fn council_extra_shape(
+    name: &str,
+    columns: &[(String, serde_json::Value)],
+    rows: usize,
+    cell: &dyn Fn(usize, usize) -> String,
+) {
+    let (_dir, destination, file) = typed_bundle();
+    let schema_path = destination.join("schema.json");
+    let mut schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&schema_path).unwrap()).unwrap();
+    schema["tables"]["review"]["columns"] = serde_json::Value::Array(
+        columns
+            .iter()
+            .map(|(n, t)| serde_json::json!({"name": n, "type": t}))
+            .collect(),
+    );
+    std::fs::write(&schema_path, serde_json::to_vec(&schema).unwrap()).unwrap();
+    let mut writer = csv::Writer::from_path(&file).unwrap();
+    writer
+        .write_record(columns.iter().map(|(n, _)| n.as_str()))
+        .unwrap();
+    for i in 0..rows {
+        writer
+            .write_record((0..columns.len()).map(|c| cell(i, c)))
+            .unwrap();
+    }
+    writer.flush().unwrap();
+    drop(writer);
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(tables["review"].len(), rows);
+    }
+    let best = times.iter().cloned().fold(f64::INFINITY, f64::min);
+    println!("COUNCIL_BENCH {name} {best:.3} ms");
+}
+
+#[test]
+#[ignore]
+fn council_bench_read_bundle_extra() {
+    let string = serde_json::json!({"kind": "string"});
+    let wide: Vec<_> = (0..64)
+        .map(|c| (format!("c{c:02}"), string.clone()))
+        .collect();
+    council_extra_shape("wide_64x20k", &wide, 20_000, &|i, c| format!("v{i}-{c}"));
+    council_extra_shape(
+        "narrow_int64_1m",
+        &[("n".into(), serde_json::json!({"kind": "int64"}))],
+        1_000_000,
+        &|i, _| (i as i64 * 37 - 11).to_string(),
+    );
+    let dec: Vec<_> = (0..9)
+        .map(|c| (format!("d{c}"), serde_json::json!({"kind": "decimal"})))
+        .collect();
+    council_extra_shape("decimal_heavy_9x200k", &dec, 200_000, &|i, c| {
+        let scale = 10 + (c * 3) % 28;
+        let digits = format!(
+            "{:0>38}",
+            format!(
+                "{}{}",
+                12345678901234567u64 + i as u64,
+                "98765432109876543210"
+            )
+        );
+        let digits = &digits[digits.len() - 30 - (i % 8)..];
+        let (int, frac) = digits.split_at(digits.len() - scale.min(digits.len() - 1));
+        format!("{int}.{frac}")
+    });
+    council_extra_shape(
+        "half_null_string_200k",
+        &[("s".into(), string.clone())],
+        200_000,
+        &|i, _| {
+            if i % 2 == 0 {
+                format!("shipment-{i:06}")
+            } else {
+                "\\N".into()
+            }
+        },
+    );
+}

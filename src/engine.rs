@@ -203,25 +203,14 @@ fn engine_error(e: impl std::fmt::Display + 'static) -> Error {
     };
     Error::new(code, "execution", e.to_string())
 }
-fn key(row: &Row, keys: &[String]) -> Option<String> {
+fn key(row: &Row, keys: &[String]) -> Result<Option<String>> {
     crate::scalar::canonical_key(
         keys.iter()
             .map(|k| row.fields.get(k).unwrap_or(&Value::Null)),
     )
 }
 fn group_key<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<String> {
-    let normalized: Vec<Value> = values
-        .into_iter()
-        .map(|v| match v {
-            Value::Decimal { value } => Value::Decimal {
-                value: crate::scalar::Decimal::parse(value)
-                    .map(crate::scalar::Decimal::canonical_key_text)
-                    .unwrap_or_else(|_| value.clone()),
-            },
-            other => other.clone(),
-        })
-        .collect();
-    serde_json::to_string(&normalized).map_err(engine_error)
+    crate::scalar::key_with_nulls(values)
 }
 fn tag_expr(mut e: Error, subject: String, label: &str) -> Error {
     if e.subject.is_none() {
@@ -398,7 +387,9 @@ fn batch(
     ];
     let mut arrays: Vec<Arc<dyn datafusion::arrow::array::Array>> = vec![
         Arc::new(StringArray::from(
-            rows.iter().map(|r| key(r, keys)).collect::<Vec<_>>(),
+            rows.iter()
+                .map(|r| key(r, keys))
+                .collect::<Result<Vec<_>>>()?,
         )),
         Arc::new(UInt64Array::from_iter_values(0..rows.len() as u64)),
     ];
@@ -1422,7 +1413,7 @@ fn check_uniqueness(
                 if i % 1024 == 0 {
                     check(cancel)?;
                 }
-                if let Some(k) = key(row, &u.keys) {
+                if let Some(k) = key(row, &u.keys)? {
                     groups.entry(k).or_default().push(i);
                 }
             }
@@ -1583,7 +1574,7 @@ fn execute(
         let rows = &sources[&source.id];
         let mut seen = std::collections::HashSet::new();
         for row in rows {
-            let k = key(row, &source.identity).ok_or_else(|| {
+            let k = key(row, &source.identity)?.ok_or_else(|| {
                 Error::new("NULL_IDENTITY", "data", source.id.clone())
                     .with_subject(format!("source:{}", source.id))
             })?;
@@ -1781,14 +1772,14 @@ fn execute(
         let left = &effective_left;
         let mut index_by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, row) in right.iter().enumerate() {
-            if let Some(k) = key(row, &rel.to_keys) {
+            if let Some(k) = key(row, &rel.to_keys)? {
                 index_by_key.entry(k).or_default().push(i);
             }
         }
         // Count every date-qualified candidate before any selection.
         let mut key_candidates = vec![0usize; left.len()];
         for (l, row) in left.iter().enumerate() {
-            if let Some(candidates) = key(row, &rel.from_keys).and_then(|k| index_by_key.get(&k)) {
+            if let Some(candidates) = key(row, &rel.from_keys)?.and_then(|k| index_by_key.get(&k)) {
                 key_candidates[l] = candidates.len();
                 for candidate in candidates {
                     if qualified(rel, row, &right[*candidate])? {
@@ -3994,7 +3985,7 @@ fn check_partitions(recipe: &Recipe, sources: &BTreeMap<String, Vec<Row>>) -> Re
             let mut seen = std::collections::HashSet::new();
             let (mut nulls, mut repeated) = (vec![], vec![]);
             for row in rows {
-                match key(row, &a.partition) {
+                match key(row, &a.partition)? {
                     None => nulls.push(&row.reference),
                     Some(k) => {
                         if !seen.insert(k) {
@@ -4503,5 +4494,76 @@ fn zero_sum(recipe: &Recipe, rel: &Relationship, field: Option<&str>) -> Value {
     match data_type {
         Some(Type::Decimal) => Value::Decimal { value: "0".into() },
         _ => Value::Int64 { value: "0".into() },
+    }
+}
+
+#[cfg(test)]
+mod group_key_tests {
+    use super::group_key;
+    use crate::model::Value;
+
+    fn decimal(text: &str) -> Value {
+        Value::Decimal { value: text.into() }
+    }
+
+    #[test]
+    fn unparseable_decimal_group_key_is_a_named_error_without_its_text() {
+        let error = group_key([&Value::String { value: "x".into() }, &decimal("abcq")])
+            .expect_err("an unparseable decimal must not become a group key");
+        assert!(!error.code.is_empty());
+        assert!(!error.message.contains("abcq"), "{}", error.message);
+        assert!(!error.context.unwrap_or_default().contains("abcq"));
+    }
+
+    #[test]
+    fn equal_decimals_share_a_group_key() {
+        assert_eq!(
+            group_key([&decimal("1.50")]).unwrap(),
+            group_key([&decimal("1.5")]).unwrap()
+        );
+        assert_ne!(
+            group_key([&decimal("1.50")]).unwrap(),
+            group_key([&decimal("1.51")]).unwrap()
+        );
+        // Nulls stay part of a group key.
+        assert_ne!(
+            group_key([&Value::Null]).unwrap(),
+            group_key([&decimal("0")]).unwrap()
+        );
+    }
+
+    /// Run: cargo test --release --lib council_bench_group_key -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn council_bench_group_key() {
+        let keys: Vec<[Value; 3]> = (0..1_000_000u64)
+            .map(|i| {
+                [
+                    Value::String {
+                        value: format!("customer-{:06}", i % 50_000),
+                    },
+                    decimal(&format!("{}.{:02}00", i % 9_973, i % 100)),
+                    if i % 10 == 0 {
+                        Value::Null
+                    } else {
+                        Value::Int64 {
+                            value: (i % 12).to_string(),
+                        }
+                    },
+                ]
+            })
+            .collect();
+        let mut best = f64::INFINITY;
+        let mut total = 0usize;
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            total = keys
+                .iter()
+                .map(|k| group_key(k.iter()).unwrap().len())
+                .sum();
+            best = best.min(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert!(total > 0);
+        println!("COUNCIL_BENCH group_key_mixed_1m {best:.3} ms");
     }
 }

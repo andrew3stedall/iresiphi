@@ -470,6 +470,32 @@ class ExactValues(unittest.TestCase):
             iresiphi.from_tagged({"kind": "date", "value": "0000-01-01"})
         self.assertIn(raised.exception.code, {"VALUE_OUT_OF_RANGE", "INVALID_VALUE"})
 
+    def test_from_tagged_errors_do_not_echo_values(self):
+        # Issue #66: Error.message never contains data values.
+        secret_text = "SECRET-7731"
+        surrogate = bytes([255]).decode("utf-8", "surrogateescape")
+        for tagged, hidden in [
+            ({"kind": "boolean", "value": secret_text}, secret_text),
+            ({"kind": "int64", "value": 5170417}, "5170417"),
+            ({"kind": "date", "value": 20260102}, "20260102"),
+            ({"kind": "decimal", "value": secret_text}, secret_text),
+            ({"kind": "string", "value": surrogate}, "udcff"),
+        ]:
+            with self.assertRaises(iresiphi.IresiphiError, msg=repr(tagged)) as raised:
+                iresiphi.from_tagged(tagged)
+            message = raised.exception.message
+            self.assertNotIn(hidden, message, repr(tagged))
+            self.assertNotIn(surrogate, message, repr(tagged))
+        # Messages that carry no value keep their detail.
+        for tagged, kept in [
+            ({"kind": "boolean"}, "missing field `value`"),
+            ({"value": "x"}, "missing field `kind`"),
+            ({"kind": "nope", "value": "x"}, "unknown variant `nope`"),
+        ]:
+            with self.assertRaises(iresiphi.IresiphiError, msg=repr(tagged)) as raised:
+                iresiphi.from_tagged(tagged)
+            self.assertIn(kept, raised.exception.message, repr(tagged))
+
 
 if __name__ == "__main__":
     unittest.main()
