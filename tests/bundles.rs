@@ -448,6 +448,235 @@ fn bundle_preserves_accepted_date_and_decimal_spellings() {
     }
 }
 
+#[test]
+fn bundle_keeps_empty_tables_and_physical_row_order() {
+    let (_dir, destination, file) = typed_bundle();
+    let schema_path = destination.join("schema.json");
+    let mut schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&schema_path).unwrap()).unwrap();
+    let columns = serde_json::json!([{ "name": "count", "type": { "kind": "int64" } }]);
+    schema["tables"]["review"]["columns"] = columns.clone();
+    schema["tables"]["empty"] = serde_json::json!({ "columns": columns });
+    schema["csv"]["files"]["empty"] = serde_json::json!("table-999.csv");
+    std::fs::write(schema_path, serde_json::to_vec(&schema).unwrap()).unwrap();
+    std::fs::write(file, "count\n+07\n-2\n").unwrap();
+    std::fs::write(destination.join("table-999.csv"), "count\n").unwrap();
+
+    let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+    assert!(tables["empty"].is_empty());
+    let counts: Vec<_> = tables["review"].iter().map(|row| &row["count"]).collect();
+    assert_eq!(
+        counts,
+        [
+            &Value::Int64 {
+                value: "+07".into()
+            },
+            &Value::Int64 { value: "-2".into() },
+        ]
+    );
+}
+
+type Visit = (String, Vec<String>, Vec<Value>);
+
+/// Every visitor call, plus the visitor's final result.
+fn visit_all(destination: &std::path::Path) -> (Vec<Visit>, iresiphi::model::Result<()>) {
+    let mut visits = Vec::new();
+    let result = iresiphi::sink::visit_bundle_rows(destination, |table, names, values| {
+        visits.push((
+            table.to_owned(),
+            names.iter().map(|&name| name.to_owned()).collect(),
+            values.to_vec(),
+        ));
+        Ok(())
+    });
+    (visits, result)
+}
+
+/// A bundle with tables `a` (two rows), `empty` (no rows) and `review` (duplicate
+/// and untyped columns), each with its own CSV file.
+fn multi_table_bundle() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (dir, destination, file) = typed_bundle();
+    let schema_path = destination.join("schema.json");
+    let mut schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&schema_path).unwrap()).unwrap();
+    let count = serde_json::json!([{ "name": "count", "type": { "kind": "int64" } }]);
+    schema["tables"]["a"] = serde_json::json!({ "columns": count });
+    schema["tables"]["empty"] = serde_json::json!({ "columns": count });
+    schema["tables"]["review"]["columns"] = serde_json::json!([
+        {"name":"z", "type":{"kind":"int64"}},
+        {"name":"z", "type":{"kind":"string"}},
+        {"name":"a", "type":{"kind":"boolean"}},
+        {"name":"missing"}
+    ]);
+    // Drop the run's own `_evidence` and `_reconciliation` tables.
+    let review = schema["csv"]["files"]["review"].clone();
+    schema["csv"]["files"] = serde_json::json!({
+        "a": "table-997.csv",
+        "empty": "table-998.csv",
+        "review": review,
+    });
+    std::fs::write(schema_path, serde_json::to_vec(&schema).unwrap()).unwrap();
+    std::fs::write(destination.join("table-997.csv"), "count\n+07\n-2\n").unwrap();
+    std::fs::write(destination.join("table-998.csv"), "count\n").unwrap();
+    std::fs::write(&file, "z,z,a,missing\n7,last,true,\\N\n8,,\\N,\\N\n").unwrap();
+    (dir, destination, file)
+}
+
+fn text(kind: fn(String) -> Value, value: &str) -> Value {
+    kind(value.into())
+}
+
+#[test]
+fn visitor_streams_rows_in_physical_order_and_agrees_with_read_bundle() {
+    let (_dir, destination, _file) = multi_table_bundle();
+    let (visits, result) = visit_all(&destination);
+    result.unwrap();
+    let int = |v| text(|value| Value::Int64 { value }, v);
+    let string = |v| text(|value| Value::String { value }, v);
+    let review = ["z", "z", "a", "missing"].map(String::from).to_vec();
+    assert_eq!(
+        visits,
+        [
+            ("a".into(), vec!["count".into()], vec![int("+07")]),
+            ("a".into(), vec!["count".into()], vec![int("-2")]),
+            (
+                "review".into(),
+                review.clone(),
+                vec![
+                    int("7"),
+                    string("last"),
+                    Value::Boolean { value: true },
+                    Value::Null
+                ]
+            ),
+            (
+                "review".into(),
+                review,
+                vec![int("8"), string(""), Value::Null, Value::Null]
+            ),
+        ]
+    );
+
+    // Folding the visits by name, last value wins, gives the eager rows; the
+    // eager result also keeps the table the visitor never saw.
+    let mut folded: BTreeMap<String, Vec<BTreeMap<String, Value>>> = BTreeMap::new();
+    for (table, names, values) in visits {
+        folded
+            .entry(table)
+            .or_default()
+            .push(names.into_iter().zip(values).collect());
+    }
+    folded.insert("empty".into(), Vec::new());
+    assert_eq!(iresiphi::sink::read_bundle(&destination).unwrap(), folded);
+}
+
+#[test]
+fn visitor_error_stops_reading_and_is_returned_unchanged() {
+    let (_dir, destination, _file) = multi_table_bundle();
+    let mut calls = 0;
+    let error = iresiphi::sink::visit_bundle_rows(&destination, |table, _, _| {
+        calls += 1;
+        assert_eq!(table, "a");
+        Err(Error::new("CALLER_STOP", "caller", "enough"))
+    })
+    .unwrap_err();
+    assert_eq!(calls, 1);
+    assert_eq!(
+        (error.code.as_str(), error.message.as_str()),
+        ("CALLER_STOP", "enough")
+    );
+}
+
+#[test]
+fn visitor_sees_earlier_rows_then_the_eager_error_for_a_malformed_row() {
+    let (_dir, destination, file) = multi_table_bundle();
+    for (second, column, reason) in [
+        ("private,last,true,\\N", "z", "int64"),
+        ("8,last,private,\\N", "a", "boolean"),
+        ("8,\\private,true,\\N", "z", "undoubled leading backslash"),
+        (
+            "8,last,true,private",
+            "missing",
+            "column without a declared type",
+        ),
+    ] {
+        std::fs::write(&file, format!("z,z,a,missing\n7,last,true,\\N\n{second}\n")).unwrap();
+        let eager = iresiphi::sink::read_bundle(&destination).unwrap_err();
+        let (visits, result) = visit_all(&destination);
+        let error = result.unwrap_err();
+        assert_eq!(
+            (&error.code, &error.message, &error.context),
+            (&eager.code, &eager.message, &eager.context)
+        );
+        assert_eq!(error.code, "INVALID_BUNDLE");
+        assert!(
+            error.message.contains(&format!("column {column:?}")),
+            "{error:?}"
+        );
+        assert!(error.message.contains("row 2"), "{error:?}");
+        assert!(error.message.contains(reason), "{error:?}");
+        assert!(!error.message.contains("private"), "{error:?}");
+        // Table `a` and the first `review` row were consumed before the failure.
+        let tables: Vec<_> = visits.iter().map(|(table, _, _)| table.as_str()).collect();
+        assert_eq!(tables, ["a", "a", "review"]);
+    }
+
+    // A malformed later table fails after earlier tables were visited.
+    std::fs::write(&file, "z,z,a\n7,last,true\n").unwrap();
+    let eager = iresiphi::sink::read_bundle(&destination).unwrap_err();
+    let (visits, result) = visit_all(&destination);
+    let error = result.unwrap_err();
+    assert_eq!((&error.code, &error.message), (&eager.code, &eager.message));
+    assert!(
+        error.message.contains("header mismatch in review"),
+        "{error:?}"
+    );
+    assert_eq!(visits.len(), 2);
+
+    // A record with the wrong field count is refused like the eager reader does.
+    std::fs::write(&file, "z,z,a,missing\n7,last,true,\\N\n8,last\n").unwrap();
+    let eager = iresiphi::sink::read_bundle(&destination).unwrap_err();
+    let (visits, result) = visit_all(&destination);
+    let error = result.unwrap_err();
+    assert_eq!((&error.code, &error.message), (&eager.code, &eager.message));
+    assert_eq!(visits.len(), 3);
+}
+
+#[test]
+fn visitor_refuses_incomplete_bundles_before_any_row() {
+    let (_dir, destination, _file) = multi_table_bundle();
+    std::fs::write(destination.join("manifest.json"), br#"{"complete":false}"#).unwrap();
+    let eager = iresiphi::sink::read_bundle(&destination).unwrap_err();
+    let (visits, result) = visit_all(&destination);
+    let error = result.unwrap_err();
+    assert_eq!((&error.code, &error.message), (&eager.code, &eager.message));
+    assert!(visits.is_empty());
+}
+
+/// Measures consumption of an already generated bundle, with no fixture setup
+/// in the measured process. Run this test alone to get peak read RSS.
+#[test]
+#[ignore]
+fn council_bench_read_workload_bundle() {
+    let bundle = std::env::var_os("IRESIPHI_BENCH_BUNDLE").unwrap();
+    let expected_rows: usize = std::env::var("IRESIPHI_BENCH_ROWS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let tables = iresiphi::sink::read_bundle(std::path::Path::new(&bundle)).unwrap();
+    let rows = tables.values().map(Vec::len).sum::<usize>();
+    let cells = tables.values().flatten().map(BTreeMap::len).sum::<usize>();
+    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(rows, expected_rows);
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+    println!(
+        "COUNCIL_BENCH read_workload {elapsed:.3} ms {cells} cells, peak {}",
+        peak.unwrap().trim()
+    );
+}
+
 /// Throughput of `read_bundle` on a large typed table (ignored; timing only).
 #[test]
 #[ignore]
@@ -576,4 +805,58 @@ fn council_bench_read_bundle_extra() {
             }
         },
     );
+}
+
+#[test]
+#[ignore]
+fn council_bench_visit_workload_bundle() {
+    let bundle = std::env::var_os("IRESIPHI_BENCH_BUNDLE").unwrap();
+    let expected_rows: usize = std::env::var("IRESIPHI_BENCH_ROWS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut rows = 0;
+    let mut cells = 0;
+    let start = std::time::Instant::now();
+    iresiphi::sink::visit_bundle_rows(std::path::Path::new(&bundle), |table, columns, values| {
+        std::hint::black_box((table, columns, values));
+        rows += 1;
+        cells += values.len();
+        Ok(())
+    })
+    .unwrap();
+    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(rows, expected_rows);
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+    println!(
+        "COUNCIL_BENCH visit_workload {elapsed:.3} ms {cells} cells, peak {}",
+        peak.unwrap().trim()
+    );
+}
+
+#[test]
+fn bundle_reads_utf8_bom_before_the_header() {
+    let (_dir, destination, file) = typed_bundle();
+    let expected = iresiphi::sink::read_bundle(&destination).unwrap();
+    let mut csv = b"\xef\xbb\xbf".to_vec();
+    csv.extend(std::fs::read(&file).unwrap());
+    std::fs::write(file, csv).unwrap();
+    assert_eq!(iresiphi::sink::read_bundle(&destination).unwrap(), expected);
+
+    let mut rows = Vec::new();
+    iresiphi::sink::visit_bundle_rows(&destination, |table, columns, values| {
+        if table == "review" {
+            rows.push(
+                columns
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .zip(values.iter().cloned())
+                    .collect::<BTreeMap<_, _>>(),
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rows, expected["review"]);
 }

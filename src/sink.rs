@@ -812,48 +812,145 @@ fn valid_bundle_date(text: &str) -> bool {
     chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
-fn decode(text: &str, data_type: Option<&Type>) -> std::result::Result<Value, &'static str> {
-    if text == "\\N" {
-        return Ok(Value::Null);
+type CellResult<T> = std::result::Result<T, &'static str>;
+
+fn bundle_boolean(text: &str) -> CellResult<bool> {
+    match text {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err("boolean"),
     }
-    let text = if let Some(rest) = text.strip_prefix('\\') {
-        if !rest.starts_with('\\') {
-            return Err("undoubled leading backslash");
-        }
-        rest
-    } else {
-        text
-    };
-    let data_type = data_type.ok_or("non-null value in a column without a declared type")?;
-    Ok(match data_type {
-        Type::String => Value::String { value: text.into() },
-        Type::Boolean => Value::Boolean {
-            value: match text {
-                "true" => true,
-                "false" => false,
-                _ => return Err("boolean"),
-            },
-        },
-        Type::Int64 => {
-            text.parse::<i64>().map_err(|_| "int64")?;
-            Value::Int64 { value: text.into() }
-        }
-        Type::Date => {
-            if !valid_bundle_date(text) {
-                return Err("date");
-            }
-            Value::Date { value: text.into() }
-        }
-        Type::Decimal => {
-            crate::scalar::Decimal::validate_fixed_text(text).map_err(|_| "decimal")?;
-            Value::Decimal { value: text.into() }
-        }
-    })
 }
 
-/// Read a committed bundle back into typed tables using its companion schema.
-/// A bundle without a complete-marker manifest is refused.
-pub fn read_bundle(bundle: &Path) -> Result<BTreeMap<String, Vec<BTreeMap<String, Value>>>> {
+fn check_bundle_int(text: &str) -> CellResult<()> {
+    text.parse::<i64>().map(|_| ()).map_err(|_| "int64")
+}
+
+fn check_bundle_date(text: &str) -> CellResult<()> {
+    valid_bundle_date(text).then_some(()).ok_or("date")
+}
+
+fn check_bundle_decimal(text: &str) -> CellResult<()> {
+    crate::scalar::Decimal::validate_fixed_text(text).map_err(|_| "decimal")
+}
+
+fn update_bundle_text(
+    value: &mut String,
+    text: &str,
+    validate: impl FnOnce(&str) -> CellResult<()>,
+) -> CellResult<()> {
+    // Equal short text already passed validation in this column. For long
+    // fields, skip the comparison so a common prefix does not cost a second scan.
+    if text.len() <= 16 && value == text {
+        return Ok(());
+    }
+    validate(text)?;
+    text.clone_into(value);
+    Ok(())
+}
+
+/// Each slot belongs to one physical column of a fixed type. Its value can
+/// drive decoding until a null cell or the eager reader takes it out.
+fn decode_into(text: &str, data_type: Option<&Type>, slot: &mut Value) -> CellResult<()> {
+    let text = match text.as_bytes() {
+        [b'\\', b'N'] => {
+            *slot = Value::Null;
+            return Ok(());
+        }
+        [b'\\', b'\\', ..] => &text[1..],
+        [b'\\', ..] => return Err("undoubled leading backslash"),
+        _ => text,
+    };
+    match slot {
+        Value::String { value } => update_bundle_text(value, text, |_| Ok(())),
+        Value::Int64 { value } => update_bundle_text(value, text, check_bundle_int),
+        Value::Date { value } => update_bundle_text(value, text, check_bundle_date),
+        Value::Decimal { value } => update_bundle_text(value, text, check_bundle_decimal),
+        Value::Boolean { value } => {
+            *value = bundle_boolean(text)?;
+            Ok(())
+        }
+        Value::Null => {
+            *slot = match data_type {
+                Some(Type::Boolean) => Value::Boolean {
+                    value: bundle_boolean(text)?,
+                },
+                Some(Type::String) => Value::String { value: text.into() },
+                Some(Type::Int64) => {
+                    check_bundle_int(text)?;
+                    Value::Int64 { value: text.into() }
+                }
+                Some(Type::Date) => {
+                    check_bundle_date(text)?;
+                    Value::Date { value: text.into() }
+                }
+                Some(Type::Decimal) => {
+                    check_bundle_decimal(text)?;
+                    Value::Decimal { value: text.into() }
+                }
+                None => return Err("non-null value in a column without a declared type"),
+            };
+            Ok(())
+        }
+    }
+}
+
+#[cold]
+fn bundle_cell_error(table: &str, name: &str, row: usize, why: &str) -> Error {
+    fail(
+        "INVALID_BUNDLE",
+        format!("table {table:?}, column {name:?}, row {row}: {why}"),
+    )
+}
+
+/// The decoded rows of one bundle table, read one CSV record at a time.
+struct TableRows<'a> {
+    table: &'a str,
+    names: &'a [&'a str],
+    types: Vec<Option<Type>>,
+    reader: csv::Reader<File>,
+    record: csv::StringRecord,
+    values: Vec<Value>,
+    row: usize,
+}
+
+impl TableRows<'_> {
+    /// Decode the next record into the reused value buffer, in physical column order.
+    fn next(&mut self) -> Result<Option<&mut [Value]>> {
+        if !self
+            .reader
+            .read_record(&mut self.record)
+            .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?
+        {
+            return Ok(None);
+        }
+        self.row += 1;
+        for (index, ((data_type, text), value)) in self
+            .types
+            .iter()
+            .zip(self.record.iter())
+            .zip(&mut self.values)
+            .enumerate()
+        {
+            if let Err(why) = decode_into(text, data_type.as_ref(), value) {
+                return Err(bundle_cell_error(
+                    self.table,
+                    self.names[index],
+                    self.row,
+                    why,
+                ));
+            }
+        }
+        Ok(Some(&mut self.values))
+    }
+}
+
+/// Open each table of a complete bundle in schema order, after checking its CSV
+/// header against the schema, and hand its row reader to `table`.
+fn for_each_table(
+    bundle: &Path,
+    mut table: impl FnMut(&str, &[&str], &mut TableRows<'_>) -> Result<()>,
+) -> Result<()> {
     let read = |file: &str| -> Result<serde_json::Value> {
         let bytes = std::fs::read(bundle.join(file)).map_err(io_error)?;
         serde_json::from_slice(&bytes).map_err(|e| fail("INVALID_BUNDLE", e.to_string()))
@@ -865,15 +962,14 @@ pub fn read_bundle(bundle: &Path) -> Result<BTreeMap<String, Vec<BTreeMap<String
     let files = schema["csv"]["files"]
         .as_object()
         .ok_or_else(|| fail("INVALID_BUNDLE", "schema lists no files"))?;
-    let mut tables = BTreeMap::new();
-    for (table, file) in files {
+    for (name, file) in files {
         let file = file
             .as_str()
             .filter(|f| staged_file_name(f.as_bytes()))
             .ok_or_else(|| fail("INVALID_BUNDLE", "invalid table file name"))?;
-        let columns = schema["tables"][table]["columns"]
+        let columns = schema["tables"][name]["columns"]
             .as_array()
-            .ok_or_else(|| fail("INVALID_BUNDLE", format!("no columns for {table}")))?;
+            .ok_or_else(|| fail("INVALID_BUNDLE", format!("no columns for {name}")))?;
         let mut reader = csv::ReaderBuilder::new()
             .has_headers(true)
             .from_path(bundle.join(file))
@@ -881,27 +977,48 @@ pub fn read_bundle(bundle: &Path) -> Result<BTreeMap<String, Vec<BTreeMap<String
         let headers = reader
             .headers()
             .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?;
-        let names = columns.iter().map(|c| c["name"].as_str());
-        if !headers.iter().map(Some).eq(names) {
-            return Err(fail(
-                "INVALID_BUNDLE",
-                format!("header mismatch in {table}"),
-            ));
-        }
-
-        let columns: Vec<_> = columns
+        if !headers
             .iter()
-            .map(|column| {
-                (
-                    column["name"].as_str().unwrap_or_default(),
-                    Type::deserialize(&column["type"]).ok(),
-                )
-            })
+            .map(Some)
+            .eq(columns.iter().map(|c| c["name"].as_str()))
+        {
+            return Err(fail("INVALID_BUNDLE", format!("header mismatch in {name}")));
+        }
+        let names: Vec<&str> = columns
+            .iter()
+            .map(|column| column["name"].as_str().unwrap_or_default())
             .collect();
-        // Decode in CSV order, then fill the map in key order. Repeated names
+        let mut rows = TableRows {
+            table: name,
+            names: &names,
+            types: columns
+                .iter()
+                .map(|column| Type::deserialize(&column["type"]).ok())
+                .collect(),
+            reader,
+            record: csv::StringRecord::new(),
+            values: vec![Value::Null; names.len()],
+            row: 0,
+        };
+        table(name, &names, &mut rows)?;
+    }
+    Ok(())
+}
+
+/// Read a committed bundle back into typed tables using its companion schema.
+/// A bundle without a complete-marker manifest is refused.
+///
+/// The result holds every row of every table, one map per row, so memory grows
+/// with the whole bundle. Rust callers that consume rows in order can use
+/// [`visit_bundle_rows`] instead, which applies the same validation and holds
+/// one row at a time.
+pub fn read_bundle(bundle: &Path) -> Result<BTreeMap<String, Vec<BTreeMap<String, Value>>>> {
+    let mut tables = BTreeMap::new();
+    for_each_table(bundle, |table, names, rows| {
+        // Fill each map in key order from the physical row. Repeated names
         // still have every cell validated, and the last value is retained.
         let mut positions = BTreeMap::new();
-        for (index, &(name, _)) in columns.iter().enumerate() {
+        for (index, &name) in names.iter().enumerate() {
             positions.insert(name, index);
         }
         let sorted_indexes: Vec<_> = positions.values().copied().collect();
@@ -909,35 +1026,45 @@ pub fn read_bundle(bundle: &Path) -> Result<BTreeMap<String, Vec<BTreeMap<String
             .into_keys()
             .map(|name| (name.to_owned(), Value::Null))
             .collect();
-        let mut decoded = vec![Value::Null; columns.len()];
-        let mut record = csv::StringRecord::new();
-        let mut rows = Vec::new();
-        while reader
-            .read_record(&mut record)
-            .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?
-        {
-            for (((name, data_type), text), value) in
-                columns.iter().zip(record.iter()).zip(&mut decoded)
-            {
-                *value = decode(text, data_type.as_ref()).map_err(|why| {
-                    fail(
-                        "INVALID_BUNDLE",
-                        format!(
-                            "table {table:?}, column {name:?}, row {}: {why}",
-                            rows.len() + 1
-                        ),
-                    )
-                })?;
-            }
+        let mut decoded = Vec::new();
+        while let Some(values) = rows.next()? {
             let mut row = empty_row.clone();
             for (value, &index) in row.values_mut().zip(&sorted_indexes) {
-                *value = std::mem::replace(&mut decoded[index], Value::Null);
+                *value = std::mem::replace(&mut values[index], Value::Null);
             }
-            rows.push(row);
+            decoded.push(row);
         }
-        tables.insert(table.clone(), rows);
-    }
+        tables.insert(table.to_owned(), decoded);
+        Ok(())
+    })?;
     Ok(tables)
+}
+
+/// Stream a committed bundle's rows to `visit` without collecting them.
+///
+/// Tables are visited in the order [`read_bundle`] returns them, and rows in
+/// physical CSV order. Each call receives the table name, the schema's column
+/// names and the row's typed values, both in physical column order, so a
+/// repeated column name appears once per column. A table without rows gets no
+/// calls. The value slice is reused between calls; clone what you keep.
+///
+/// Validation is the same as [`read_bundle`]'s, and its errors are the same
+/// errors. Rows are delivered as they are read, so rows before a malformed
+/// row, header or table have already been visited when the error is returned.
+/// An error returned by `visit` stops reading and is returned unchanged.
+///
+/// Memory holds the schema, one CSV record and one decoded row, independent of
+/// the number of rows.
+pub fn visit_bundle_rows(
+    bundle: &Path,
+    mut visit: impl FnMut(&str, &[&str], &[Value]) -> Result<()>,
+) -> Result<()> {
+    for_each_table(bundle, |table, names, rows| {
+        while let Some(values) = rows.next()? {
+            visit(table, names, values)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
