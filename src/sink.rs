@@ -812,63 +812,95 @@ fn valid_bundle_date(text: &str) -> bool {
     chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
-/// Decode one bundle cell into `slot`. When `slot` already holds a value of the
-/// column's type, its string buffer is reused instead of allocating a new one.
-fn decode_into(
+type CellResult<T> = std::result::Result<T, &'static str>;
+
+fn bundle_boolean(text: &str) -> CellResult<bool> {
+    match text {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err("boolean"),
+    }
+}
+
+fn check_bundle_int(text: &str) -> CellResult<()> {
+    text.parse::<i64>().map(|_| ()).map_err(|_| "int64")
+}
+
+fn check_bundle_date(text: &str) -> CellResult<()> {
+    valid_bundle_date(text).then_some(()).ok_or("date")
+}
+
+fn check_bundle_decimal(text: &str) -> CellResult<()> {
+    crate::scalar::Decimal::validate_fixed_text(text).map_err(|_| "decimal")
+}
+
+fn update_bundle_text(
+    value: &mut String,
     text: &str,
-    data_type: Option<&Type>,
-    slot: &mut Value,
-) -> std::result::Result<(), &'static str> {
-    if text == "\\N" {
-        *slot = Value::Null;
+    validate: impl FnOnce(&str) -> CellResult<()>,
+) -> CellResult<()> {
+    // Equal short text already passed validation in this column. For long
+    // fields, skip the comparison so a common prefix does not cost a second scan.
+    if text.len() <= 16 && value == text {
         return Ok(());
     }
-    let text = if let Some(rest) = text.strip_prefix('\\') {
-        if !rest.starts_with('\\') {
-            return Err("undoubled leading backslash");
-        }
-        rest
-    } else {
-        text
-    };
-    let data_type = data_type.ok_or("non-null value in a column without a declared type")?;
-    let make: fn(String) -> Value = match data_type {
-        Type::Boolean => {
-            let value = match text {
-                "true" => true,
-                "false" => false,
-                _ => return Err("boolean"),
-            };
-            *slot = Value::Boolean { value };
+    validate(text)?;
+    text.clone_into(value);
+    Ok(())
+}
+
+/// Each slot belongs to one physical column of a fixed type. Its value can
+/// drive decoding until a null cell or the eager reader takes it out.
+fn decode_into(text: &str, data_type: Option<&Type>, slot: &mut Value) -> CellResult<()> {
+    let text = match text.as_bytes() {
+        [b'\\', b'N'] => {
+            *slot = Value::Null;
             return Ok(());
         }
-        Type::String => |value| Value::String { value },
-        Type::Int64 => {
-            text.parse::<i64>().map_err(|_| "int64")?;
-            |value| Value::Int64 { value }
-        }
-        Type::Date => {
-            if !valid_bundle_date(text) {
-                return Err("date");
-            }
-            |value| Value::Date { value }
-        }
-        Type::Decimal => {
-            crate::scalar::Decimal::validate_fixed_text(text).map_err(|_| "decimal")?;
-            |value| Value::Decimal { value }
-        }
+        [b'\\', b'\\', ..] => &text[1..],
+        [b'\\', ..] => return Err("undoubled leading backslash"),
+        _ => text,
     };
-    match (slot, data_type) {
-        (Value::String { value }, Type::String)
-        | (Value::Int64 { value }, Type::Int64)
-        | (Value::Date { value }, Type::Date)
-        | (Value::Decimal { value }, Type::Decimal) => {
-            value.clear();
-            value.push_str(text);
+    match slot {
+        Value::String { value } => update_bundle_text(value, text, |_| Ok(())),
+        Value::Int64 { value } => update_bundle_text(value, text, check_bundle_int),
+        Value::Date { value } => update_bundle_text(value, text, check_bundle_date),
+        Value::Decimal { value } => update_bundle_text(value, text, check_bundle_decimal),
+        Value::Boolean { value } => {
+            *value = bundle_boolean(text)?;
+            Ok(())
         }
-        (slot, _) => *slot = make(text.to_owned()),
+        Value::Null => {
+            *slot = match data_type {
+                Some(Type::Boolean) => Value::Boolean {
+                    value: bundle_boolean(text)?,
+                },
+                Some(Type::String) => Value::String { value: text.into() },
+                Some(Type::Int64) => {
+                    check_bundle_int(text)?;
+                    Value::Int64 { value: text.into() }
+                }
+                Some(Type::Date) => {
+                    check_bundle_date(text)?;
+                    Value::Date { value: text.into() }
+                }
+                Some(Type::Decimal) => {
+                    check_bundle_decimal(text)?;
+                    Value::Decimal { value: text.into() }
+                }
+                None => return Err("non-null value in a column without a declared type"),
+            };
+            Ok(())
+        }
     }
-    Ok(())
+}
+
+#[cold]
+fn bundle_cell_error(table: &str, name: &str, row: usize, why: &str) -> Error {
+    fail(
+        "INVALID_BUNDLE",
+        format!("table {table:?}, column {name:?}, row {row}: {why}"),
+    )
 }
 
 /// The decoded rows of one bundle table, read one CSV record at a time.
@@ -893,22 +925,21 @@ impl TableRows<'_> {
             return Ok(None);
         }
         self.row += 1;
-        for (((name, data_type), text), value) in self
-            .names
+        for (index, ((data_type, text), value)) in self
+            .types
             .iter()
-            .zip(&self.types)
             .zip(self.record.iter())
             .zip(&mut self.values)
+            .enumerate()
         {
-            decode_into(text, data_type.as_ref(), value).map_err(|why| {
-                fail(
-                    "INVALID_BUNDLE",
-                    format!(
-                        "table {:?}, column {name:?}, row {}: {why}",
-                        self.table, self.row
-                    ),
-                )
-            })?;
+            if let Err(why) = decode_into(text, data_type.as_ref(), value) {
+                return Err(bundle_cell_error(
+                    self.table,
+                    self.names[index],
+                    self.row,
+                    why,
+                ));
+            }
         }
         Ok(Some(&mut self.values))
     }
