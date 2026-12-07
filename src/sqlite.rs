@@ -36,7 +36,7 @@ fn sql_error(e: rusqlite::Error) -> Error {
 }
 
 /// Keep the borrowed cancellation flag alive until SQLite's callback is removed.
-/// The connection executes synchronously and is never shared across threads.
+/// The connection executes synchronously; the guard's holder has it to itself.
 struct QueryCancellation<'a> {
     conn: &'a Connection,
     _cancel: &'a AtomicBool,

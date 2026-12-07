@@ -16,7 +16,11 @@ use std::{
     os::fd::{AsRawFd, FromRawFd},
     os::unix::fs::MetadataExt,
     path::{Component, Path},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
 };
 
 #[path = "sqlite.rs"]
@@ -41,6 +45,30 @@ fn limit(ok: bool, what: &str) -> Result<()> {
 }
 fn io_error(e: impl fmt::Display) -> Error {
     err("SOURCE_ACCESS", e.to_string())
+}
+
+/// Add `bytes` to a meter that sources read at the same time share, so that
+/// together they hold no more than one limit allows.
+fn charge(meter: Option<&AtomicUsize>, bytes: usize, max: usize, what: &str) -> Result<()> {
+    match meter {
+        Some(meter) => limit(
+            meter
+                .fetch_add(bytes, Ordering::Relaxed)
+                .saturating_add(bytes)
+                <= max,
+            what,
+        ),
+        None => Ok(()),
+    }
+}
+
+/// What the sources read at the same time hold between them.
+#[derive(Default)]
+struct Meters {
+    input: AtomicUsize,
+    retained: AtomicUsize,
+    /// Workbooks are expanded one at a time.
+    workbook: Mutex<()>,
 }
 
 /// Open below an approved root without following any path-component symlink.
@@ -112,6 +140,7 @@ fn read_bytes(
     binding: &Binding,
     policy: &Policy,
     total: &mut usize,
+    meter: Option<&AtomicUsize>,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
     let mut file = open_permitted(&binding.path, &policy.allowed_read_roots)?;
@@ -135,6 +164,12 @@ fn read_bytes(
         *total = total.saturating_add(n);
         limit(
             *total <= policy.limits.input_bytes,
+            "aggregate encoded input bytes",
+        )?;
+        charge(
+            meter,
+            n,
+            policy.limits.input_bytes,
             "aggregate encoded input bytes",
         )?;
         bytes.extend_from_slice(&chunk[..n]);
@@ -204,7 +239,13 @@ struct SqliteSnapshot {
     access_us: u64,
     bytes: Vec<u8>,
     fingerprint: String,
-    conn: rusqlite::Connection,
+    /// Queried by one thread at a time.
+    conn: Mutex<rusqlite::Connection>,
+}
+impl SqliteSnapshot {
+    fn conn(&self) -> MutexGuard<'_, rusqlite::Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 fn sqlite_snapshots(
     recipe: &Recipe,
@@ -234,7 +275,7 @@ fn sqlite_snapshots(
         let key = binding.path.as_os_str().as_encoded_bytes().to_vec();
         if !snapshots.contains_key(&key) {
             let accessed = std::time::Instant::now();
-            let bytes = read_bytes(binding, policy, total, cancel)
+            let bytes = read_bytes(binding, policy, total, None, cancel)
                 .map_err(|e| tag_source(e, &source.id))?;
             let fingerprint = crate::validation::hex(&Sha256::digest(&bytes));
             let conn = sqlite::open(&bytes).map_err(|e| tag_source(e, &source.id))?;
@@ -245,7 +286,7 @@ fn sqlite_snapshots(
                     access_us: micros(accessed),
                     bytes,
                     fingerprint,
-                    conn,
+                    conn: Mutex::new(conn),
                 },
             );
         }
@@ -253,107 +294,67 @@ fn sqlite_snapshots(
     Ok(snapshots)
 }
 
-/// Read immutable materializations. The public executor converts these owned rows to typed batches.
-/// This adapter boundary is bounded materialization, not a zero-copy or streaming guarantee.
-fn materialize_sources(
-    recipe: &Recipe,
-    bindings: &Bindings,
-    policy: &Policy,
-    cancel: &AtomicBool,
-    mut reads: Option<&mut BTreeMap<String, SourceRead>>,
-    streamed: &BTreeSet<String>,
-    spillable: &BTreeSet<String>,
-    periods_only: &BTreeSet<String>,
-) -> Result<(BTreeMap<String, Vec<Row>>, Streams)> {
-    let mut result = BTreeMap::new();
-    let mut deferred = BTreeMap::new();
-    let mut targets = BTreeMap::new();
-    let mut periods = BTreeMap::new();
-    let mut period_records = 0usize;
-    let mut eligible = BTreeMap::new();
-    let mut total = 0;
-    let mut expanded = 0;
-    let mut retained = 0usize;
-    // Placement is decided from declarations and policy before any source opens.
-    let plan = crate::placement::plan(recipe, bindings, policy)?;
-    let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut total, cancel)?;
-    let mut fallbacks = BTreeMap::<String, sqlite::Fallback>::new();
-    // Connected candidate groups include all sibling targets, even a candidate
-    // kept local by static planning. Finish every check before delivering rows.
-    let mut remaining = plan.candidates.clone();
-    while let Some((a, b)) = remaining.pop() {
-        let mut group = BTreeSet::from([a, b]);
-        loop {
-            let before = group.len();
-            remaining.retain(|(a, b)| {
-                if group.contains(a) || group.contains(b) {
-                    group.insert(a.clone());
-                    group.insert(b.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            if group.len() == before {
-                break;
-            }
-        }
-        if !group.iter().any(|id| plan.reductions.contains_key(id)) {
-            continue;
-        }
-        let mut fallback = None;
-        for source in recipe.sources.iter().filter(|s| group.contains(&s.id)) {
-            check_cancel(cancel)?;
-            let binding = &bindings[&source.id];
-            let snapshot = &snapshots[binding.path.as_os_str().as_encoded_bytes()];
-            if let Some(reason) = sqlite::preflight(&snapshot.conn, source, binding, policy, cancel)
-                .map_err(|e| tag_source(e, &source.id))?
-            {
-                if policy.placement == Placement::RequireSource && reason.is_encoding() {
-                    let pushed = group
-                        .iter()
-                        .filter(|id| plan.reductions.contains_key(*id))
-                        .find_map(|id| plan.pushed.get(id))
-                        .unwrap();
-                    return Err(Error::new(
-                        "PLACEMENT_INFEASIBLE",
-                        "source",
-                        format!(
-                            "policy placement require_source cannot be met for {}: {reason}",
-                            pushed.stage
-                        ),
-                    )
-                    .with_subject(pushed.stage.clone())
-                    .with_remediation(
-                        "Use placement prefer_source or local; the policy is not overridden.",
-                    ));
-                }
-                fallback.get_or_insert(reason);
-            }
-        }
-        if let Some(reason) = fallback {
-            for id in group {
-                fallbacks.insert(id, reason.clone());
-            }
-        }
-    }
-    // A transfer target is read after every other source, so the keys of its
-    // delivered from records exist before its scan (docs/spec/slice-5.md).
-    let ordered = recipe
-        .sources
-        .iter()
-        .filter(|s| !plan.transfers.contains_key(&s.id))
-        .chain(
-            recipe
-                .sources
-                .iter()
-                .filter(|s| plan.transfers.contains_key(&s.id)),
-        );
-    for source in ordered {
-        check_cancel(cancel).map_err(|e| tag_source(e, &source.id))?;
-        let binding = bindings
-            .get(&source.id)
-            .ok_or_else(|| err("MISSING_BINDING", format!("missing binding {}", source.id)))?;
+/// One source's read: what the run keeps of it.
+struct Load {
+    rows: Vec<Row>,
+    read: SourceRead,
+    spill: Option<Store>,
+    eligible: BTreeMap<String, Eligible>,
+    periods: BTreeMap<(String, String), Periods>,
+    reference: SourceReference,
+    admission: Policy,
+    /// The bytes a streamed anchor is read again from.
+    bytes: Vec<u8>,
+    /// What a read made alone used of the aggregate budgets.
+    used: Used,
+}
+
+/// Running totals against the budgets all sources of a run share.
+#[derive(Default, Clone, Copy)]
+struct Used {
+    input: usize,
+    expanded: usize,
+    retained: usize,
+    /// The most a collector counted towards `limits.retained_bytes`.
+    peak: usize,
+}
+
+/// What reading any one source of a run needs.
+struct SourceReader<'a> {
+    recipe: &'a Recipe,
+    bindings: &'a Bindings,
+    policy: &'a Policy,
+    plan: &'a crate::placement::Plan,
+    snapshots: &'a BTreeMap<Vec<u8>, SqliteSnapshot>,
+    fallbacks: &'a BTreeMap<String, sqlite::Fallback>,
+    streamed: &'a BTreeSet<String>,
+    spillable: &'a BTreeSet<String>,
+    periods_only: &'a BTreeSet<String>,
+    cancel: &'a AtomicBool,
+}
+impl SourceReader<'_> {
+    /// Read, check and collect `source`, counting on from `used`. `delivered`
+    /// holds the records a transfer takes its keys from. With `meters`, other
+    /// sources are being read at the same time.
+    fn load(
+        &self,
+        source: &Source,
+        binding: &Binding,
+        delivered: Option<&BTreeMap<String, Vec<Row>>>,
+        used: &mut Used,
+        meters: Option<&Meters>,
+    ) -> Result<Load> {
+        let SourceReader {
+            recipe,
+            bindings,
+            policy,
+            plan,
+            streamed,
+            spillable,
+            periods_only,
+            cancel,
+            ..
+        } = *self;
         let subject = |e: Error| tag_source(e, &source.id);
         check_text_settings(binding).map_err(subject)?;
         // Build the transferred key condition, or the reason it stays local.
@@ -361,12 +362,15 @@ fn materialize_sources(
         let mut transfer_fallback = None;
         let mut transfer_pushed = None;
         if let Some(transfer) = plan.transfers.get(&source.id) {
-            let from: &Vec<Row> = result.get(&transfer.from).ok_or_else(|| {
-                err(
-                    "MISSING_BINDING",
-                    format!("missing binding {}", transfer.from),
-                )
-            })?;
+            let from: &Vec<Row> =
+                delivered
+                    .and_then(|d| d.get(&transfer.from))
+                    .ok_or_else(|| {
+                        err(
+                            "MISSING_BINDING",
+                            format!("missing binding {}", transfer.from),
+                        )
+                    })?;
             let keys = transfer.keys(from).map_err(subject)?;
             let values = keys.len().saturating_mul(transfer.from_keys.len());
             let allowed = policy
@@ -406,13 +410,15 @@ fn materialize_sources(
             }
         }
         let accessed = std::time::Instant::now();
-        let snapshot = snapshots
+        let snapshot = self
+            .snapshots
             .get(binding.path.as_os_str().as_encoded_bytes())
             .filter(|_| binding.adapter == "sqlite");
         let owned_bytes = if snapshot.is_some() {
             Vec::new()
         } else {
-            read_bytes(binding, policy, &mut total, cancel).map_err(subject)?
+            let meter = meters.map(|m| &m.input);
+            read_bytes(binding, policy, &mut used.input, meter, cancel).map_err(subject)?
         };
         let bytes: &[u8] = match snapshot {
             Some(snapshot) => &snapshot.bytes,
@@ -449,7 +455,8 @@ fn materialize_sources(
         };
         let mut admission = policy.clone();
         admission.limits.lookup_rows = max;
-        admission.limits.retained_bytes = policy.limits.retained_bytes.saturating_sub(retained);
+        admission.limits.retained_bytes =
+            policy.limits.retained_bytes.saturating_sub(used.retained);
         let mut scan = None;
         // A streamed anchor keeps only its key records (docs/spec/slice-7.md, phase 3).
         let streaming = streamed.contains(&source.id);
@@ -463,26 +470,53 @@ fn materialize_sources(
         // keeps key records until those periods are taken.
         let period_only = !streaming && !spilling && periods_only.contains(&source.id);
         let at_source = binding.adapter == "sqlite" && policy.placement != Placement::Local;
+        let meter = meters.map(|m| &m.retained);
         let mut held = RowCollector::new(&admission);
+        held.meter = meter;
         let mut keyed =
             (streaming || period_only).then(|| KeyCollector::new(recipe, source, &admission));
+        if let Some(keyed) = keyed.as_mut() {
+            keyed.meter = meter;
+        }
         let mut target =
             spilling.then(|| TargetCollector::new(recipe, source, &admission, at_source));
+        if let Some(target) = target.as_mut() {
+            target.meter = meter;
+        }
         let sink: &mut dyn RowSink = match (keyed.as_mut(), target.as_mut()) {
             (Some(keyed), _) => keyed,
             (None, Some(target)) => target,
             (None, None) => &mut held,
         };
-        match binding.adapter.as_str() {
-            "sqlite" => sqlite::read(
+        // Workbook expansion is bounded across the sources read at once by
+        // reading one workbook at a time.
+        let _workbook = meters
+            .filter(|_| binding.adapter == "xlsx")
+            .map(|m| m.workbook.lock().unwrap_or_else(PoisonError::into_inner));
+        if !matches!(binding.adapter.as_str(), "sqlite" | "json" | "csv" | "xlsx") {
+            return Err(err("UNSUPPORTED_CAPABILITY", "unsupported source adapter"));
+        }
+        let expanded = &mut used.expanded;
+        let mut decode = |sink: &mut dyn RowSink| match binding.adapter.as_str() {
+            "json" => read_json(source, bytes, &reference, &admission, cancel, sink),
+            "csv" => read_csv(source, binding, bytes, &reference, &admission, cancel, sink),
+            "xlsx" => read_xlsx(
+                source, binding, bytes, &reference, &admission, expanded, cancel, sink,
+            ),
+            _ => unreachable!("the adapter was checked above"),
+        };
+        if binding.adapter == "sqlite" {
+            sqlite::read(
                 source,
                 binding,
-                &snapshot.unwrap().conn,
+                &snapshot.unwrap().conn(),
                 &reference,
                 &admission,
                 cancel,
                 transfer_pushed.as_ref().or(plan.pushed.get(&source.id)),
-                transfer_fallback.as_ref().or(fallbacks.get(&source.id)),
+                transfer_fallback
+                    .as_ref()
+                    .or(self.fallbacks.get(&source.id)),
                 sink,
             )
             .map(|mut read| {
@@ -493,29 +527,27 @@ fn materialize_sources(
                     }
                 }
                 scan = Some((read.total_rows, read.placement));
-            }),
-            "json" => read_json(source, bytes, &reference, &admission, cancel, sink),
-            "csv" => read_csv(source, binding, bytes, &reference, &admission, cancel, sink),
-            "xlsx" => read_xlsx(
-                source,
-                binding,
-                bytes,
-                &reference,
-                &admission,
-                &mut expanded,
-                cancel,
-                sink,
-            ),
-            _ => return Err(err("UNSUPPORTED_CAPABILITY", "unsupported source adapter")),
+            })
+        } else if meters.is_some() && bytes.len() >= PIPE_BYTES {
+            piped(decode, sink, cancel)
+        } else {
+            decode(sink)
         }
         .map_err(subject)?;
         let mut spill = None;
+        let mut eligible = BTreeMap::new();
+        let peak = match (&keyed, &target) {
+            (Some(keyed), _) => keyed.bytes,
+            (None, Some(target)) => target.peak(),
+            (None, None) => held.bytes,
+        };
+        used.peak = used.retained.saturating_add(peak);
         let (mut rows, conversion_us) = match (keyed, target) {
             (Some(keyed), _) => keyed.finish().map_err(subject)?,
             (None, Some(target)) => {
                 let (rows, conversion_us, store, kept) = target.finish().map_err(subject)?;
                 spill = store;
-                eligible.extend(kept);
+                eligible = kept;
                 (rows, conversion_us)
             }
             (None, None) => (held.rows, 0),
@@ -564,9 +596,9 @@ fn materialize_sources(
                 "decoded batch bytes",
             )?;
             if !period_only {
-                retained = retained.saturating_add(size);
+                used.retained = used.retained.saturating_add(size);
                 limit(
-                    retained <= policy.limits.retained_bytes,
+                    used.retained <= policy.limits.retained_bytes,
                     "retained source materialization bytes",
                 )?;
             }
@@ -605,102 +637,317 @@ fn materialize_sources(
             .with_affected(affected.len(), affected.iter().map(|&i| &rows[i].reference))
             .with_values(policy.diagnostic_values, values));
         }
+        let mut periods = BTreeMap::new();
         for field in period_fields(recipe, &source.id) {
             periods
                 .entry((source.id.clone(), field.clone()))
                 .or_insert_with(|| Periods::from_rows(&rows, field));
         }
-        if let Some(reads) = reads.as_deref_mut() {
-            reads.insert(
-                source.id.clone(),
-                SourceRead {
-                    adapter: binding.adapter.clone(),
-                    capabilities: adapter_capabilities(&binding.adapter),
-                    binding: reference.binding.to_string(),
-                    fingerprint: reference.fingerprint.to_string(),
-                    bytes_read: bytes.len(),
-                    shared_read: recipe
-                        .sources
+        let read = SourceRead {
+            adapter: binding.adapter.clone(),
+            capabilities: adapter_capabilities(&binding.adapter),
+            binding: reference.binding.to_string(),
+            fingerprint: reference.fingerprint.to_string(),
+            bytes_read: bytes.len(),
+            shared_read: recipe
+                .sources
+                .iter()
+                .filter(|s| {
+                    s.id != source.id
+                        && bindings
+                            .get(&s.id)
+                            .is_some_and(|b| crate::placement::colocated(binding, b))
+                })
+                .map(|s| s.id.clone())
+                .collect(),
+            rows: scan.as_ref().map_or(rows.len(), |(total, _)| *total),
+            scanned_rows: scan
+                .as_ref()
+                .filter(|(_, placement)| placement.is_some())
+                .map(|_| rows.len()),
+            placement: scan.and_then(|(_, placement)| placement),
+            access_us,
+            parse_us: micros(parsed).saturating_sub(conversion_us),
+            conversion_us,
+            streamed: streaming.then(|| {
+                serde_json::json!({
+                    "kept_fields": key_fields(recipe, source).to_vec(),
+                    "reads": 1 + recipe
+                        .outputs
                         .iter()
-                        .filter(|s| {
-                            s.id != source.id
-                                && bindings
-                                    .get(&s.id)
-                                    .is_some_and(|b| crate::placement::colocated(binding, b))
+                        .filter(|o| o.anchor == source.id)
+                        .count(),
+                    "batch_rows": policy.limits.batch_rows.max(1),
+                    "statement": "Only the identity and relationship key fields of each record and its reference are held; each output anchored here decodes the same bytes again in batches.",
+                })
+            }),
+            spilled: spill
+                .as_ref()
+                .map(|store| store.describe(recipe, source, rows.len(), policy)),
+            periods: period_only.then(|| {
+                serde_json::json!({
+                    "distinct": period_fields(recipe, &source.id)
+                        .map(|field| {
+                            let found = &periods[&(source.id.clone(), field.clone())];
+                            (field.clone(), serde_json::json!(found.distinct.len()))
                         })
-                        .map(|s| s.id.clone())
-                        .collect(),
-                    rows: scan.as_ref().map_or(rows.len(), |(total, _)| *total),
-                    scanned_rows: scan
-                        .as_ref()
-                        .filter(|(_, placement)| placement.is_some())
-                        .map(|_| rows.len()),
-                    placement: scan.and_then(|(_, placement)| placement),
-                    access_us,
-                    parse_us: micros(parsed).saturating_sub(conversion_us),
-                    conversion_us,
-                    streamed: streaming.then(|| {
-                        serde_json::json!({
-                            "kept_fields": key_fields(recipe, source).to_vec(),
-                            "reads": 1 + recipe
-                                .outputs
-                                .iter()
-                                .filter(|o| o.anchor == source.id)
-                                .count(),
-                            "batch_rows": policy.limits.batch_rows.max(1),
-                            "statement": "Only the identity and relationship key fields of each record and its reference are held; each output anchored here decodes the same bytes again in batches.",
-                        })
-                    }),
-                    spilled: spill
-                        .as_ref()
-                        .map(|store| store.describe(recipe, source, rows.len(), policy)),
-                    periods: period_only.then(|| {
-                        serde_json::json!({
-                            "distinct": period_fields(recipe, &source.id)
-                                .map(|field| {
-                                    let found = &periods[&(source.id.clone(), field.clone())];
-                                    (field.clone(), serde_json::json!(found.distinct.len()))
-                                })
-                                .collect::<serde_json::Map<_, _>>(),
-                            "statement": "The source is read only for a population's periods. Every record was checked as a held source's would be; only the distinct periods are kept.",
-                        })
-                    }),
-                },
-            );
-        }
-        if let Some(store) = spill {
-            targets.insert(
-                source.id.clone(),
-                Target {
-                    source: source.clone(),
-                    binding: binding.clone(),
-                    reference: reference.clone(),
-                    admission: admission.clone(),
-                    store,
-                },
-            );
-        }
-        if streaming {
-            deferred.insert(
-                source.id.clone(),
-                Deferred {
-                    source: source.clone(),
-                    binding: binding.clone(),
-                    bytes: owned_bytes,
-                    reference: reference.clone(),
-                    admission: admission.clone(),
-                    pushed: plan.pushed.get(&source.id).cloned(),
-                    fallback: fallbacks.get(&source.id).cloned(),
-                    rows: rows.len(),
-                },
-            );
-        }
-        if period_only {
-            period_records += rows.len();
-            rows = Vec::new();
-        }
-        result.insert(source.id.clone(), rows);
+                        .collect::<serde_json::Map<_, _>>(),
+                    "statement": "The source is read only for a population's periods. Every record was checked as a held source's would be; only the distinct periods are kept.",
+                })
+            }),
+        };
+        Ok(Load {
+            rows,
+            read,
+            spill,
+            eligible,
+            periods,
+            reference,
+            admission,
+            bytes: if streaming { owned_bytes } else { Vec::new() },
+            used: Used::default(),
+        })
     }
+}
+
+/// Read immutable materializations. The public executor converts these owned rows to typed batches.
+/// This adapter boundary is bounded materialization, not a zero-copy or streaming guarantee.
+/// Independent files are read at the same time, with the results of reading them in order.
+fn materialize_sources(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    cancel: &AtomicBool,
+    mut reads: Option<&mut BTreeMap<String, SourceRead>>,
+    streamed: &BTreeSet<String>,
+    spillable: &BTreeSet<String>,
+    periods_only: &BTreeSet<String>,
+) -> Result<(BTreeMap<String, Vec<Row>>, Streams)> {
+    let mut result = BTreeMap::new();
+    let mut deferred = BTreeMap::new();
+    let mut targets = BTreeMap::new();
+    let mut periods = BTreeMap::new();
+    let mut period_records = 0usize;
+    let mut eligible = BTreeMap::new();
+    let mut total = 0;
+    let mut expanded = 0usize;
+    let mut retained = 0usize;
+    // Placement is decided from declarations and policy before any source opens.
+    let plan = crate::placement::plan(recipe, bindings, policy)?;
+    let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut total, cancel)?;
+    let mut fallbacks = BTreeMap::<String, sqlite::Fallback>::new();
+    // Connected candidate groups include all sibling targets, even a candidate
+    // kept local by static planning. Finish every check before delivering rows.
+    let mut remaining = plan.candidates.clone();
+    while let Some((a, b)) = remaining.pop() {
+        let mut group = BTreeSet::from([a, b]);
+        loop {
+            let before = group.len();
+            remaining.retain(|(a, b)| {
+                if group.contains(a) || group.contains(b) {
+                    group.insert(a.clone());
+                    group.insert(b.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if group.len() == before {
+                break;
+            }
+        }
+        if !group.iter().any(|id| plan.reductions.contains_key(id)) {
+            continue;
+        }
+        let mut fallback = None;
+        for source in recipe.sources.iter().filter(|s| group.contains(&s.id)) {
+            check_cancel(cancel)?;
+            let binding = &bindings[&source.id];
+            let snapshot = &snapshots[binding.path.as_os_str().as_encoded_bytes()];
+            if let Some(reason) =
+                sqlite::preflight(&snapshot.conn(), source, binding, policy, cancel)
+                    .map_err(|e| tag_source(e, &source.id))?
+            {
+                if policy.placement == Placement::RequireSource && reason.is_encoding() {
+                    let pushed = group
+                        .iter()
+                        .filter(|id| plan.reductions.contains_key(*id))
+                        .find_map(|id| plan.pushed.get(id))
+                        .unwrap();
+                    return Err(Error::new(
+                        "PLACEMENT_INFEASIBLE",
+                        "source",
+                        format!(
+                            "policy placement require_source cannot be met for {}: {reason}",
+                            pushed.stage
+                        ),
+                    )
+                    .with_subject(pushed.stage.clone())
+                    .with_remediation(
+                        "Use placement prefer_source or local; the policy is not overridden.",
+                    ));
+                }
+                fallback.get_or_insert(reason);
+            }
+        }
+        if let Some(reason) = fallback {
+            for id in group {
+                fallbacks.insert(id, reason.clone());
+            }
+        }
+    }
+    // A transfer target is read after every other source, so the keys of its
+    // delivered from records exist before its scan (docs/spec/slice-5.md).
+    let ordered: Vec<&Source> = recipe
+        .sources
+        .iter()
+        .filter(|s| !plan.transfers.contains_key(&s.id))
+        .chain(
+            recipe
+                .sources
+                .iter()
+                .filter(|s| plan.transfers.contains_key(&s.id)),
+        )
+        .collect();
+    let reader = SourceReader {
+        recipe,
+        bindings,
+        policy,
+        plan: &plan,
+        snapshots: &snapshots,
+        fallbacks: &fallbacks,
+        streamed,
+        spillable,
+        periods_only,
+        cancel,
+    };
+    // Independent files are read at the same time, each as though it were the
+    // first. Sources are then taken in order: a read that fits what is left of
+    // every aggregate budget is what reading in order would have produced, and
+    // any other, failed ones included, is done again in order for its result.
+    let independent = |source: &Source| {
+        !plan.transfers.contains_key(&source.id)
+            && bindings
+                .get(&source.id)
+                .is_some_and(|b| b.adapter != "sqlite")
+    };
+    let files: u64 = ordered
+        .iter()
+        .filter(|s| independent(s))
+        .filter_map(|s| std::fs::symlink_metadata(&bindings[&s.id].path).ok())
+        .map(|m| m.len())
+        .sum();
+    let threads = if files >= CONCURRENT_BYTES {
+        crate::parallel::workers()
+    } else {
+        1
+    };
+    let meters = Meters::default();
+    meters.input.store(total, Ordering::Relaxed);
+    let speculate = |source: &Source| -> Option<Result<Load>> {
+        (threads > 1 && independent(source)).then(|| {
+            let mut used = Used::default();
+            reader
+                .load(
+                    source,
+                    &bindings[&source.id],
+                    None,
+                    &mut used,
+                    Some(&meters),
+                )
+                .map(|load| Load { used, ..load })
+        })
+    };
+    crate::parallel::ordered(
+        threads,
+        |source: &Source| (source, speculate(source)),
+        |submit| ordered.iter().try_for_each(|source| submit(*source)),
+        |(source, speculated): (&Source, Option<Result<Load>>)| {
+            check_cancel(cancel).map_err(|e| tag_source(e, &source.id))?;
+            let load = match speculated {
+                Some(Ok(load))
+                    if total.saturating_add(load.used.input) <= policy.limits.input_bytes
+                        && expanded.saturating_add(load.used.expanded)
+                            <= policy.limits.xlsx_bytes
+                        && retained.saturating_add(load.used.peak)
+                            <= policy.limits.retained_bytes =>
+                {
+                    total += load.used.input;
+                    expanded += load.used.expanded;
+                    let mut load = load;
+                    load.admission.limits.retained_bytes = policy.limits.retained_bytes - retained;
+                    retained += load.used.retained;
+                    load
+                }
+                _ => {
+                    let binding = bindings.get(&source.id).ok_or_else(|| {
+                        err("MISSING_BINDING", format!("missing binding {}", source.id))
+                    })?;
+                    let mut used = Used {
+                        input: total,
+                        expanded,
+                        retained,
+                        peak: 0,
+                    };
+                    let load = reader.load(source, binding, Some(&result), &mut used, None)?;
+                    total = used.input;
+                    expanded = used.expanded;
+                    retained = used.retained;
+                    load
+                }
+            };
+            let Load {
+                rows,
+                read,
+                spill,
+                eligible: kept,
+                periods: found,
+                reference,
+                admission,
+                bytes,
+                used: _,
+            } = load;
+            let binding = &bindings[&source.id];
+            eligible.extend(kept);
+            periods.extend(found);
+            if let Some(reads) = reads.as_deref_mut() {
+                reads.insert(source.id.clone(), read);
+            }
+            if let Some(store) = spill {
+                targets.insert(
+                    source.id.clone(),
+                    Target {
+                        source: source.clone(),
+                        binding: binding.clone(),
+                        reference: reference.clone(),
+                        admission: admission.clone(),
+                        store,
+                    },
+                );
+            }
+            let mut rows = rows;
+            if streamed.contains(&source.id) {
+                deferred.insert(
+                    source.id.clone(),
+                    Deferred {
+                        source: source.clone(),
+                        binding: binding.clone(),
+                        bytes,
+                        reference,
+                        admission,
+                        pushed: plan.pushed.get(&source.id).cloned(),
+                        fallback: fallbacks.get(&source.id).cloned(),
+                        rows: rows.len(),
+                    },
+                );
+            } else if !spillable.contains(&source.id) && periods_only.contains(&source.id) {
+                period_records += rows.len();
+                rows = Vec::new();
+            }
+            result.insert(source.id.clone(), rows);
+            Ok(())
+        },
+    )?;
     // A streamed SQLite anchor, and a target queried at its source, read the
     // open snapshot again.
     let snapshots = if deferred
@@ -920,6 +1167,7 @@ struct RowCollector<'a> {
     bytes: usize,
     batch_bytes: usize,
     policy: &'a Policy,
+    meter: Option<&'a AtomicUsize>,
 }
 impl<'a> RowCollector<'a> {
     fn new(policy: &'a Policy) -> Self {
@@ -928,6 +1176,7 @@ impl<'a> RowCollector<'a> {
             bytes: 0,
             batch_bytes: 0,
             policy,
+            meter: None,
         }
     }
 }
@@ -949,6 +1198,12 @@ impl RowSink for RowCollector<'_> {
         )?;
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
+            "retained source materialization bytes",
+        )?;
+        charge(
+            self.meter,
+            size,
+            self.policy.limits.retained_bytes,
             "retained source materialization bytes",
         )?;
         self.rows.push(row);
@@ -1143,6 +1398,9 @@ struct TargetCollector<'a> {
     bytes: usize,
     batch_bytes: usize,
     conversion_us: u64,
+    meter: Option<&'a AtomicUsize>,
+    /// The most `bytes` reached before spilling replaced the held records.
+    held_peak: usize,
 }
 impl<'a> TargetCollector<'a> {
     fn new(recipe: &'a Recipe, source: &Source, policy: &'a Policy, at_source: bool) -> Self {
@@ -1174,13 +1432,23 @@ impl<'a> TargetCollector<'a> {
             bytes: 0,
             batch_bytes: 0,
             conversion_us: 0,
+            meter: None,
+            held_peak: 0,
         }
+    }
+    /// The most `limits.retained_bytes` this collector counted.
+    fn peak(&self) -> usize {
+        self.held_peak.max(self.bytes)
     }
     /// Switch to spilling: every record held so far is spilled in order.
     fn begin(&mut self) -> Result<()> {
         self.spilling = true;
         if !self.at_source {
             self.file = Some(std::io::BufWriter::new(spill_file()?));
+        }
+        self.held_peak = self.bytes;
+        if let Some(meter) = self.meter {
+            meter.fetch_sub(self.bytes, Ordering::Relaxed);
         }
         self.bytes = 0;
         for row in std::mem::take(&mut self.rows) {
@@ -1202,6 +1470,12 @@ impl<'a> TargetCollector<'a> {
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
+            "retained source materialization bytes",
+        )?;
+        charge(
+            self.meter,
+            size,
+            self.policy.limits.retained_bytes,
             "retained source materialization bytes",
         )?;
         self.rows.push(kept);
@@ -1288,6 +1562,12 @@ impl RowSink for TargetCollector<'_> {
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
+            "retained source materialization bytes",
+        )?;
+        charge(
+            self.meter,
+            size,
+            self.policy.limits.retained_bytes,
             "retained source materialization bytes",
         )?;
         self.rows.push(row);
@@ -1377,6 +1657,7 @@ struct Target {
 /// typed-batch boundary as a held record would; then only its key fields and
 /// its reference are kept. `limits.retained_bytes` counts what is kept.
 struct KeyCollector<'a> {
+    meter: Option<&'a AtomicUsize>,
     policy: &'a Policy,
     fields: Vec<(String, Field)>,
     keep: crate::record::FieldNames,
@@ -1390,6 +1671,7 @@ struct KeyCollector<'a> {
 impl<'a> KeyCollector<'a> {
     fn new(recipe: &Recipe, source: &Source, policy: &'a Policy) -> Self {
         Self {
+            meter: None,
             policy,
             fields: source
                 .projection
@@ -1442,6 +1724,12 @@ impl RowSink for KeyCollector<'_> {
             self.bytes <= self.policy.limits.retained_bytes,
             "retained source materialization bytes",
         )?;
+        charge(
+            self.meter,
+            size,
+            self.policy.limits.retained_bytes,
+            "retained source materialization bytes",
+        )?;
         self.rows.push(kept);
         self.pending.push(row);
         if self.pending.len() >= self.policy.limits.batch_rows.max(1) {
@@ -1457,14 +1745,15 @@ struct Batches<'a> {
     rows: Vec<Row>,
     size: usize,
     first: usize,
-    each: &'a mut dyn FnMut(usize, &[Row]) -> Result<()>,
+    each: &'a mut dyn FnMut(usize, Vec<Row>) -> Result<()>,
 }
 impl Batches<'_> {
     fn flush(&mut self) -> Result<()> {
         if !self.rows.is_empty() {
-            (self.each)(self.first, &self.rows)?;
-            self.first += self.rows.len();
-            self.rows.clear();
+            let rows = std::mem::replace(&mut self.rows, Vec::with_capacity(self.size));
+            let read = rows.len();
+            (self.each)(self.first, rows)?;
+            self.first += read;
         }
         Ok(())
     }
@@ -1477,6 +1766,76 @@ impl RowSink for Batches<'_> {
         }
         Ok(())
     }
+}
+
+/// Records a decoding thread hands its collecting thread at a time, and how
+/// many such handfuls may wait.
+const PIPE_ROWS: usize = 512;
+const PIPE_QUEUE: usize = 4;
+/// Smallest file decoded on a thread of its own, and smallest bound files for
+/// which sources are read at the same time at all.
+const PIPE_BYTES: usize = 256 << 10;
+const CONCURRENT_BYTES: u64 = 64 << 10;
+
+/// The decoding end of a pipe.
+struct Piped {
+    rows: Vec<Row>,
+    send: mpsc::SyncSender<Vec<Row>>,
+}
+impl Piped {
+    fn flush(&mut self) -> Result<()> {
+        let rows = std::mem::replace(&mut self.rows, Vec::with_capacity(PIPE_ROWS));
+        self.send
+            .send(rows)
+            .map_err(|_| err("CANCELLED", "source read abandoned"))
+    }
+}
+impl RowSink for Piped {
+    fn push(&mut self, row: Row) -> Result<()> {
+        self.rows.push(row);
+        if self.rows.len() >= PIPE_ROWS {
+            self.flush()?;
+        }
+        Ok(())
+    }
+}
+
+/// Run `decode` on its own thread and `sink` on this one. Only used for a read
+/// that is repeated in order when it fails, so which error is returned does not
+/// matter.
+fn piped(
+    decode: impl FnOnce(&mut dyn RowSink) -> Result<()> + Send,
+    sink: &mut dyn RowSink,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    std::thread::scope(|scope| {
+        let (send, receive) = mpsc::sync_channel::<Vec<Row>>(PIPE_QUEUE);
+        let decoder = crate::parallel::spawn(scope, move || {
+            let mut pipe = Piped {
+                rows: Vec::with_capacity(PIPE_ROWS),
+                send,
+            };
+            decode(&mut pipe)?;
+            pipe.flush()
+        })
+        .ok_or_else(|| err("RESOURCE_LIMIT", "no thread to decode a source"))?;
+        let collected = (|| -> Result<()> {
+            for rows in &receive {
+                check_cancel(cancel)?;
+                for row in rows {
+                    sink.push(row)?;
+                }
+            }
+            Ok(())
+        })();
+        // Closing the pipe stops a decoder whose records are no longer wanted.
+        drop(receive);
+        let decoded = match decoder.join() {
+            Ok(decoded) => decoded,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+        collected.and(decoded)
+    })
 }
 
 /// What a later read of one streamed anchor needs: its declarations, the bytes
@@ -1560,8 +1919,8 @@ impl Streams {
         };
         let rows = match &target.store {
             Store::File { file, offsets } => {
-                use std::io::{Seek, SeekFrom};
-                let mut handle: &File = file;
+                // Reads at an offset: workers share the file.
+                use std::os::unix::fs::FileExt;
                 let mut rows = Vec::with_capacity(positions.len());
                 let mut buffer = Vec::new();
                 let mut i = 0;
@@ -1575,9 +1934,7 @@ impl Streams {
                     let (first, last) = (positions[i], positions[end - 1]);
                     let start = offsets[first];
                     buffer.resize((offsets[last + 1] - start) as usize, 0);
-                    handle
-                        .seek(SeekFrom::Start(start))
-                        .and_then(|_| handle.read_exact(&mut buffer))
+                    file.read_exact_at(&mut buffer, start)
                         .map_err(spill_error)?;
                     for position in first..=last {
                         let span = (offsets[position] - start) as usize
@@ -1617,7 +1974,7 @@ impl Streams {
                 sqlite::fetch(
                     &target.source,
                     &target.binding,
-                    &snapshot.conn,
+                    &snapshot.conn(),
                     &target.reference,
                     &target.admission,
                     cancel,
@@ -1643,7 +2000,7 @@ impl Streams {
         id: &str,
         size: usize,
         cancel: &AtomicBool,
-        each: &mut dyn FnMut(usize, &[Row]) -> Result<()>,
+        each: &mut dyn FnMut(usize, Vec<Row>) -> Result<()>,
     ) -> Result<()> {
         let deferred = self
             .sources
@@ -1669,10 +2026,14 @@ impl Streams {
                     .snapshots
                     .get(binding.path.as_os_str().as_encoded_bytes())
                     .ok_or_else(|| err("SOURCE_ACCESS", "SQLite snapshot is not open"))?;
+                // Batches query targets in this file, and another output may
+                // read this anchor, while this read is still under way: it has
+                // a connection of its own on the same bytes, and holds no lock.
+                let own = sqlite::open(&snapshot.bytes)?;
                 sqlite::read(
                     source,
                     binding,
-                    &snapshot.conn,
+                    &own,
                     reference,
                     policy,
                     cancel,
@@ -3994,7 +4355,7 @@ pub fn inspect_schemas_with_cancel(
             sqlite::inspect_connection(
                 source,
                 binding,
-                &snapshots[binding.path.as_os_str().as_encoded_bytes()].conn,
+                &snapshots[binding.path.as_os_str().as_encoded_bytes()].conn(),
                 if policy.placement == Placement::RequireSource {
                     plan.reductions
                         .keys()
@@ -4045,7 +4406,7 @@ fn inspect_schema(
     };
     match binding.adapter.as_str() {
         "sqlite" => {
-            let bytes = read_bytes(binding, policy, total, cancel)?;
+            let bytes = read_bytes(binding, policy, total, None, cancel)?;
             sqlite::inspect(
                 source,
                 binding,
@@ -4059,7 +4420,7 @@ fn inspect_schema(
         }
         "csv" => {
             let dialect = CsvDialect::from_binding(binding)?;
-            let bytes = read_bytes(binding, policy, total, cancel)?;
+            let bytes = read_bytes(binding, policy, total, None, cancel)?;
             let mut reader = CsvRecords::new(&bytes, &dialect, policy.limits.field_bytes, cancel);
             let headers = reader
                 .next_record()?
@@ -4077,7 +4438,7 @@ fn inspect_schema(
         }
         "xlsx" => {
             let settings = xlsx_settings(source, binding)?;
-            let bytes = read_bytes(binding, policy, total, cancel)?;
+            let bytes = read_bytes(binding, policy, total, None, cancel)?;
             xlsx_preflight(&bytes, &policy.limits, expanded, cancel)?;
             let mut book: Xlsx<_> = calamine::open_workbook_from_rs(Cursor::new(&bytes[..]))
                 .map_err(xlsx_reader_error)?;
@@ -4134,7 +4495,7 @@ fn inspect_schema(
             {
                 json_pointer_tokens(path)?;
             }
-            let bytes = read_bytes(binding, policy, total, cancel)?;
+            let bytes = read_bytes(binding, policy, total, None, cancel)?;
             json_preflight(&bytes, &policy.limits, cancel)?;
             let root: &serde_json::value::RawValue =
                 serde_json::from_slice(&bytes).map_err(|e| err("INVALID_JSON", e.to_string()))?;
@@ -4834,7 +5195,7 @@ mod tests {
             .unwrap();
         let bytes = std::fs::read(&smaller).unwrap();
         for snapshot in streams.snapshots.values_mut() {
-            snapshot.conn = sqlite::open(&bytes).unwrap();
+            snapshot.conn = sqlite::open(&bytes).unwrap().into();
         }
         assert_changed(streams.fetch("customers", &keys, &[1, 2], &AtomicBool::new(false)));
     }

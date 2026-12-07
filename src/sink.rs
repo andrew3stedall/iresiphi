@@ -355,19 +355,26 @@ fn writer_error(message: String) -> Error {
 /// CSV text for one value: `\N` is null and a leading backslash on any non-null
 /// representation is doubled, so empty text and literal `\N` stay distinct.
 fn csv_text(value: &Value) -> String {
+    let mut text = Vec::new();
+    push_csv_text(&mut text, value);
+    String::from_utf8(text).expect("CSV text of a value is UTF-8")
+}
+
+/// Append [`csv_text`] of `value` to `into`.
+pub(crate) fn push_csv_text(into: &mut Vec<u8>, value: &Value) {
     let text = match value {
-        Value::Null => return "\\N".into(),
-        Value::Boolean { value } => value.to_string(),
+        Value::Null => return into.extend_from_slice(b"\\N"),
+        Value::Boolean { value: true } => "true",
+        Value::Boolean { value: false } => "false",
         Value::Int64 { value }
         | Value::String { value }
         | Value::Decimal { value, .. }
-        | Value::Date { value } => value.clone(),
+        | Value::Date { value } => value,
     };
     if text.starts_with('\\') {
-        format!("\\{text}")
-    } else {
-        text
+        into.push(b'\\');
     }
+    into.extend_from_slice(text.as_bytes());
 }
 
 pub(crate) fn schema_columns(schema: &serde_json::Value, table: &str) -> Result<Vec<String>> {
@@ -509,6 +516,26 @@ impl<'a> Staged<'a> {
             },
         );
         Ok(())
+    }
+    /// The columns of a table that has begun.
+    pub(crate) fn columns(&self, table: &str) -> Option<&[String]> {
+        self.tables.get(table).map(|file| file.columns.as_slice())
+    }
+    /// Append one row, already the CSV text of each column, to a begun table.
+    pub(crate) fn row_text<'t>(
+        &mut self,
+        table: &str,
+        fields: &mut dyn Iterator<Item = &'t str>,
+    ) -> Result<()> {
+        if self.cancel.flag().load(Ordering::Acquire) {
+            return Err(fail("CANCELLED", "cancelled writing CSV"));
+        }
+        self.tables
+            .get_mut(table)
+            .ok_or_else(|| fail("INVALID_SCHEMA", format!("table {table} has not begun")))?
+            .writer
+            .write_record(fields)
+            .map_err(|e| writer_error(e.to_string()))
     }
     /// Append one row to a table that has begun.
     pub(crate) fn row(&mut self, table: &str, row: &BTreeMap<String, Value>) -> Result<()> {

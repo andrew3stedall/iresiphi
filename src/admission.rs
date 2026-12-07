@@ -1,11 +1,22 @@
 //! Run admission, resource accounting and bundle delivery (decision 13).
 //!
 //! The default profile is one active run per execution context, two execution
-//! partitions, batches of at most `batch_rows`, and pull-based producers. Adapters
-//! produce batches only when pulled and engine repartitioning is disabled, so no
-//! producer queues more than [`QUEUED_BATCHES`] batches. These budgets are admission
-//! choices, not a process RSS ceiling: the manifest reports tracked engine
-//! reservations separately from measured peak RSS.
+//! partitions for engine joins, batches of at most `batch_rows`, and pull-based
+//! producers. Adapters produce batches only when pulled and engine repartitioning is
+//! disabled, so no producer queues more than [`QUEUED_BATCHES`] batches.
+//!
+//! Outside the engine a run reads independent sources at the same time and builds
+//! output lines and allocation entries on up to `workers` threads: the CPUs the
+//! process may use, at most eight (`workers` in the manifest; 1 means the run stays
+//! on its thread). Each large file being read, and each streamed anchor being
+//! decoded, may have one more thread feeding it. At most two chunks of lines per
+//! worker wait to be written, each at most 512 lines of one batch. Sources read at
+//! the same time share the `input_bytes` and `retained_bytes` budgets, workbooks
+//! are expanded one at a time, and results, limits and diagnostics are those of
+//! reading and writing in order. Every thread ends before the run returns.
+//!
+//! These budgets are admission choices, not a process RSS ceiling: the manifest
+//! reports tracked engine reservations separately from measured peak RSS.
 use crate::{
     cancel::Cancellation,
     engine::{RunReport, failed},
@@ -46,7 +57,10 @@ pub(crate) fn run_id() -> String {
 }
 fn admission(policy: &Policy) -> serde_json::Value {
     json!({"active_runs_per_context":1,"partitions":PARTITIONS,"batch_rows":engine_batch_rows(policy),
-        "queued_batches_per_producer":QUEUED_BATCHES,"producer_model":"pull","spill":false})
+        "queued_batches_per_producer":QUEUED_BATCHES,"producer_model":"pull","spill":false,
+        "workers":crate::parallel::workers(),
+        "line_chunk_rows":engine_batch_rows(policy).min(crate::engine::LINE_CHUNK),
+        "queued_chunks_per_worker":crate::parallel::QUEUED_PER_WORKER})
 }
 /// The report for an attempt refused because the context already has an active run.
 pub(crate) fn busy(policy: &Policy) -> RunReport {
