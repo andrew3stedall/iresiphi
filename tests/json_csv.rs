@@ -154,6 +154,68 @@ fn json_header_fields_carry_onto_each_array_record_without_cartesian_product() {
 }
 
 #[test]
+fn json_header_fields_resolve_wherever_they_appear_in_the_document() {
+    // Header values written after the record array, and a header that points
+    // into the array itself, reach every record.
+    let one = One::new(
+        "json",
+        br#"{"lines":[{"id":"1"},{"id":"2"}],"meta":{"supplier":"A"}}"#,
+        Some("/lines"),
+        json!({
+            "id":string("/id"),
+            "supplier":header(string("/meta/supplier")),
+            "first":header(string("/lines/0/id")),
+        }),
+    );
+    let rows = one.read().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row.fields["supplier"], s("A"));
+        assert_eq!(row.fields["first"], s("1"));
+    }
+}
+
+#[test]
+fn json_structural_errors_after_the_records_fail_the_whole_source() {
+    // Records are decoded only once the whole document has parsed, so an error
+    // after the array is reported as that error, not after some rows.
+    for (doc, code) in [
+        (
+            br#"{"lines":[{"id":"1"},{"id":"x","v":"bad"}],"tail":{"k":1,"k":2}}"#.as_slice(),
+            "DUPLICATE_JSON_KEY",
+        ),
+        (
+            br#"{"lines":[{"id":"1"}],"tail":[1,]}"#.as_slice(),
+            "INVALID_JSON",
+        ),
+        (
+            b"{\"lines\":[{\"id\":\"1\"}],\"tail\":\"\xff\"}".as_slice(),
+            "INVALID_JSON",
+        ),
+    ] {
+        let one = One::new(
+            "json",
+            doc,
+            Some("/lines"),
+            json!({"id":string("/id"),"v":nullable(dec("/v"))}),
+        );
+        assert_eq!(one.code(), code, "{}", String::from_utf8_lossy(doc));
+    }
+}
+
+#[test]
+fn json_key_spelled_like_the_serde_json_number_marker_is_an_ordinary_key() {
+    let one = One::new(
+        "json",
+        br#"{"lines":[{"id":"1","$serde_json::private::Number":"x"}]}"#,
+        Some("/lines"),
+        json!({"id":string("/id"),"odd":string("/$serde_json::private::Number")}),
+    );
+    let rows = one.read().unwrap();
+    assert_eq!(rows[0].fields["odd"], s("x"));
+}
+
+#[test]
 fn json_whole_document_projection_uses_the_root_pointer() {
     let one = One::new(
         "json",

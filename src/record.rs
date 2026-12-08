@@ -82,6 +82,15 @@ impl<V> FieldMap<V> {
         debug_assert_eq!(names.len(), values.len());
         Self { names, values }
     }
+    /// Append the value of the next shared name. Adapters that fill a record in
+    /// name order use this instead of comparing and cloning each name.
+    pub(crate) fn push_next(&mut self, value: V) {
+        assert!(
+            self.values.len() < self.names.len(),
+            "record already holds a value for every shared name"
+        );
+        self.values.push(value);
+    }
     /// Set `name` to `value`, returning the previous value.
     pub fn insert(&mut self, name: String, value: V) -> Option<V> {
         let next = self.values.len();
