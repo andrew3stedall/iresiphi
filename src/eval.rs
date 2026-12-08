@@ -144,6 +144,13 @@ where
 {
     // Inference first ensures an unselected case branch cannot hide unsupported semantics.
     expression_type(expr, recipe)?;
+    eval_validated(expr, recipe, resolver)
+}
+
+pub(crate) fn eval_validated<F>(expr: &Expr, recipe: &Recipe, resolver: &mut F) -> Result<Value>
+where
+    F: FnMut(&str, &str, &[String]) -> Result<Value>,
+{
     evaluate(expr, recipe, resolver, 0)
 }
 fn evaluate<F>(expr: &Expr, r: &Recipe, resolver: &mut F, depth: usize) -> Result<Value>

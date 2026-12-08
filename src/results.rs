@@ -219,7 +219,7 @@ impl Encoder {
         }
     }
     pub(crate) fn row(&mut self, values: BTreeMap<String, Value>) -> Result<Encoded> {
-        let bytes = size(&values)?;
+        let bytes = crate::admission::result_row_size(&values);
         // A row that does not match its columns is passed on as values, for
         // the destination to refuse it.
         let Some(columns) = self.columns.as_deref().filter(|columns| {

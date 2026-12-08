@@ -43,6 +43,16 @@ fn standard_1904(b2: &str) -> Parts {
     workbook_parts(&sheet_xml(Some("A1:C2"), &one_row(b2)), true)
 }
 
+fn dense_inline() -> Parts {
+    let mut parts = workbook_parts(&sheet_xml(None, &one_row(&inline("B2", "1.25"))), false);
+    set_part(
+        &mut parts,
+        "xl/workbook.xml",
+        r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Review" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+    );
+    parts
+}
+
 struct Case {
     _dir: tempfile::TempDir,
     recipe: Recipe,
@@ -147,6 +157,28 @@ fn date(value: &str) -> Value {
 }
 fn number(b2: &str) -> String {
     format!(r#"<c r="B2"><v>{b2}</v></c>"#)
+}
+
+#[test]
+fn dense_inline_cells_keep_the_original_and_count_toward_the_range_limit() {
+    let mut case = Case::new(&dense_inline());
+    let rows = case.read().unwrap();
+    assert_eq!(rows[0].fields["amount"], decimal("1.25"));
+    assert_eq!(rows[0].raw["amount"]["cell"], "Review!B2");
+    assert_eq!(rows[0].raw["amount"]["observed"], "1.25");
+    case.policy.limits.worksheet_cells = 5;
+    assert_eq!(case.code(), "RESOURCE_LIMIT");
+}
+
+#[test]
+fn dense_inline_cells_are_read_only_from_the_declared_sheets_part() {
+    let mut parts = dense_inline();
+    set_part(
+        &mut parts,
+        "xl/_rels/workbook.xml.rels",
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/missing.xml"/></Relationships>"#,
+    );
+    assert_eq!(Case::new(&parts).code(), "INVALID_XLSX");
 }
 
 // ---------------------------------------------------------------------------

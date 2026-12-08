@@ -441,9 +441,11 @@ fn batch(
     RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).map_err(engine_error)
 }
 
+type Candidates = smallvec::SmallVec<[usize; 2]>;
+
 #[derive(Default)]
 struct Matches {
-    candidates: BTreeMap<String, Vec<Vec<usize>>>,
+    candidates: BTreeMap<String, Vec<Candidates>>,
     shared_detail: BTreeMap<String, std::collections::BTreeSet<usize>>,
 }
 
@@ -679,7 +681,11 @@ pub(crate) fn recipient_eligible(recipe: &Recipe, p: &Population, row: &Row) -> 
     ))
 }
 
-type SpillProjections = BTreeMap<String, crate::spill::Projection>;
+struct CalculationReads<'a> {
+    /// Relationships an expression walks, including those providing details.
+    relationships: BTreeSet<&'a str>,
+    projections: BTreeMap<String, crate::spill::Projection>,
+}
 
 /// Plan the typed fields to read from spill files for one calculation. A
 /// population reads its fields from the recipient projection and adds its
@@ -689,28 +695,37 @@ fn spill_projections<'a>(
     streams: &crate::adapters::Streams,
     expressions: impl IntoIterator<Item = &'a Expr>,
     identity: (&'a str, &'a [String]),
-) -> SpillProjections {
+) -> CalculationReads<'a> {
     fn collect<'a>(
         expr: &'a Expr,
         recipe: &'a Recipe,
         fields: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
+        relationships: &mut BTreeSet<&'a str>,
         features: &mut BTreeSet<&'a str>,
     ) {
         match expr {
-            Expr::Field { source, field, .. } => {
+            Expr::Field {
+                source,
+                field,
+                path,
+            } => {
                 fields.entry(source).or_default().insert(field);
+                relationships.extend(path.iter().map(String::as_str));
             }
             Expr::Aggregate {
                 relationship,
-                field: Some(field),
+                field,
                 ..
             } => {
-                let rel = recipe
-                    .relationships
-                    .iter()
-                    .find(|r| r.id == *relationship)
-                    .expect("validated detail aggregation");
-                fields.entry(&rel.to).or_default().insert(field);
+                relationships.insert(relationship);
+                if let Some(field) = field {
+                    let rel = recipe
+                        .relationships
+                        .iter()
+                        .find(|r| r.id == *relationship)
+                        .expect("validated detail aggregation");
+                    fields.entry(&rel.to).or_default().insert(field);
+                }
             }
             Expr::Feature { id } if features.insert(id) => {
                 let feature = recipe
@@ -718,20 +733,21 @@ fn spill_projections<'a>(
                     .iter()
                     .find(|feature| feature.id == *id)
                     .expect("validated feature reference");
-                collect(&feature.expr, recipe, fields, features);
+                collect(&feature.expr, recipe, fields, relationships, features);
             }
             _ => {}
         }
         for child in crate::validation::children(expr) {
-            collect(child, recipe, fields, features);
+            collect(child, recipe, fields, relationships, features);
         }
     }
 
     let mut fields = BTreeMap::new();
     fields.insert(identity.0, identity.1.iter().map(String::as_str).collect());
+    let mut relationships = BTreeSet::new();
     let mut features = BTreeSet::new();
     for expr in expressions {
-        collect(expr, recipe, &mut fields, &mut features);
+        collect(expr, recipe, &mut fields, &mut relationships, &mut features);
     }
     for population in &recipe.populations {
         if let Some(read) = fields.remove(population.id.as_str()) {
@@ -741,7 +757,7 @@ fn spill_projections<'a>(
                 .extend(read);
         }
     }
-    recipe
+    let projections = recipe
         .sources
         .iter()
         .filter_map(|source| {
@@ -752,7 +768,11 @@ fn spill_projections<'a>(
                 })
                 .map(|projection| (source.id.clone(), projection))
         })
-        .collect()
+        .collect();
+    CalculationReads {
+        relationships,
+        projections,
+    }
 }
 
 /// Read the records that anchor lines `lines` of `anchor` read and the
@@ -768,7 +788,7 @@ fn fetch_batch(
     matches: &Matches,
     streams: &crate::adapters::Streams,
     populations: &Populations,
-    (anchor, projections): (&str, Option<&SpillProjections>),
+    (anchor, projection): (&str, Option<&CalculationReads<'_>>),
     lines: std::ops::Range<usize>,
     cancel: &AtomicBool,
 ) -> Result<Fetched> {
@@ -781,7 +801,10 @@ fn fetch_batch(
         BTreeMap::from([(anchor, lines.iter().copied().collect())]);
     let mut next: Vec<(&str, Vec<usize>)> = vec![(anchor, lines)];
     while let Some((source, positions)) = next.pop() {
-        for rel in recipe.relationships.iter().filter(|r| r.from == source) {
+        for rel in recipe.relationships.iter().filter(|r| {
+            r.from == source
+                && projection.is_none_or(|reads| reads.relationships.contains(r.id.as_str()))
+        }) {
             let Some(found) = matches.candidates.get(&rel.id) else {
                 continue;
             };
@@ -824,7 +847,7 @@ fn fetch_batch(
                 source,
                 &sources[source],
                 &positions,
-                projections.and_then(|projections| projections.get(source)),
+                projection.and_then(|reads| reads.projections.get(source)),
                 cancel,
             )
             .map_err(|e| {
@@ -848,7 +871,7 @@ fn fetch_batch(
                     Some(rows) => &rows[&at],
                     None => &held[at],
                 };
-                let member = if projections.is_some() {
+                let member = if projection.is_some() {
                     found.key(n, recipient)
                 } else {
                     found.build(n, recipient)
@@ -1229,7 +1252,7 @@ fn rows_agree_on_fields(
 #[allow(clippy::too_many_arguments)]
 fn candidates_agree_for_rel(
     rel: &Relationship,
-    found: &[Vec<usize>],
+    found: &[Candidates],
     shared: &[bool],
     read_fields: &std::collections::BTreeSet<String>,
     sources: &BTreeMap<String, Vec<Row>>,
@@ -1938,6 +1961,7 @@ fn execute(
             None => (rel, &targets[..]),
         };
         let mut effective_left = populations.every(&sources, &rel.from);
+        let mut bridge_slots = false;
         let mut blocked: Vec<Option<Outcome>> = vec![None; effective_left.len()];
         let mut resolved_bridge_keys = std::collections::BTreeSet::new();
         for key_name in rel
@@ -1962,6 +1986,34 @@ fn execute(
                     .collect();
                 let last_targets =
                     populations.every(&sources, &hops.last().expect("non-empty path").to);
+                if !bridge_slots {
+                    // Only these fields are read during matching. Allocate
+                    // the dotted slots up front so every row shares its layout.
+                    let mut fields = BTreeSet::new();
+                    fields.extend(rel.from_keys.iter().cloned());
+                    fields.extend(rel.range_keys.iter().map(|rk| rk.value.clone()));
+                    fields.extend(rel.validity.as_ref().map(|v| v.date.clone()));
+                    let fields: crate::record::FieldNames = Arc::new(fields.into_iter().collect());
+                    effective_left = Cow::Owned(
+                        effective_left
+                            .iter()
+                            .map(|row| Row {
+                                fields: crate::record::FieldMap::from_values(
+                                    fields.clone(),
+                                    fields
+                                        .iter()
+                                        .map(|key| {
+                                            row.fields.get(key).cloned().unwrap_or(Value::Null)
+                                        })
+                                        .collect(),
+                                ),
+                                raw: crate::record::FieldMap::new(),
+                                reference: row.reference.clone(),
+                            })
+                            .collect(),
+                    );
+                    bridge_slots = true;
+                }
                 for (i, row) in effective_left.to_mut().iter_mut().enumerate() {
                     let mut position = i;
                     let mut value = Value::Null;
@@ -1991,13 +2043,13 @@ fn execute(
                                 .unwrap_or(Value::Null);
                         }
                     }
-                    row.fields.insert(key_name.clone(), value);
+                    *row.fields.get_mut(key_name).expect("join field reserved") = value;
                 }
             }
         }
         let left = &effective_left;
-        let mut index_by_key: std::collections::HashMap<crate::scalar::MatchKey<'_>, Vec<usize>> =
-            std::collections::HashMap::new();
+        let mut index_by_key =
+            std::collections::HashMap::<_, Candidates, _>::with_hasher(ahash::RandomState::new());
         for (i, row) in right.iter().enumerate() {
             if let Some(k) = crate::scalar::match_key(row, &rel.to_keys)? {
                 index_by_key.entry(k).or_default().push(i);
@@ -2009,28 +2061,35 @@ fn execute(
         let reservation =
             datafusion::execution::memory_pool::MemoryConsumer::new("local relationship index")
                 .register(&cancel.memory_pool());
+        let largest_bucket = index_by_key
+            .values()
+            .map(|rows| rows.len())
+            .max()
+            .unwrap_or(0);
+        let pair_bound = left.len().saturating_mul(largest_bucket);
+        let pair_limit = policy.limits.candidate_pairs.saturating_sub(total);
         let local = if rel.range_keys.is_empty() && left.len().max(right.len()) >= LINE_CHUNK {
-            let largest_bucket = index_by_key.values().map(Vec::len).max().unwrap_or(0);
-            let pair_limit = policy.limits.candidate_pairs.saturating_sub(total);
-            let max_pairs = pair_limit.min(left.len().saturating_mul(largest_bucket));
+            let max_pairs = pair_limit.min(pair_bound);
             let index_bytes = index_by_key
                 .capacity()
                 .saturating_mul(
-                    std::mem::size_of::<(crate::scalar::MatchKey<'_>, Vec<usize>)>() + 2,
+                    std::mem::size_of::<(crate::scalar::MatchKey<'_>, Candidates)>() + 2,
                 )
                 .saturating_add(
                     index_by_key
                         .iter()
                         .map(|(k, v)| {
-                            k.allocated_bytes().saturating_add(
-                                v.capacity().saturating_mul(std::mem::size_of::<usize>()),
-                            )
+                            k.allocated_bytes().saturating_add(if v.spilled() {
+                                v.capacity().saturating_mul(std::mem::size_of::<usize>())
+                            } else {
+                                0
+                            })
                         })
                         .sum::<usize>(),
                 );
             let result_bytes = left
                 .len()
-                .saturating_mul(std::mem::size_of::<Vec<usize>>())
+                .saturating_mul(std::mem::size_of::<Candidates>())
                 .saturating_add(max_pairs.saturating_mul(4 * std::mem::size_of::<usize>()));
             reservation
                 .try_grow(index_bytes.saturating_add(result_bytes).max(1))
@@ -2038,33 +2097,76 @@ fn execute(
         } else {
             false
         };
-        let mut local_pairs = local.then(|| vec![Vec::new(); left.len()]);
-        let mut key_candidates = vec![0usize; left.len()];
-        for (l, row) in left.iter().enumerate() {
-            if l % LINE_CHUNK == 0 {
-                check(cancel)?;
-            }
-            if let Some(candidates) =
-                crate::scalar::match_key(row, &rel.from_keys)?.and_then(|k| index_by_key.get(&k))
-            {
-                key_candidates[l] = candidates.len();
-                for candidate in candidates {
-                    if qualified(rel, row, &right[*candidate])? {
-                        total += 1;
-                        if total > policy.limits.candidate_pairs {
-                            return Err(evidence_budget(format!(
-                                "qualified lookup candidates exceed limits.candidate_pairs ({}); candidate evidence would be incomplete",
-                                policy.limits.candidate_pairs
-                            ))
-                            .with_subject(subject.clone()));
-                        }
-                        if let Some(pairs) = &mut local_pairs {
-                            pairs[l].push(*candidate);
+        let candidates_for = |row| {
+            crate::scalar::match_key(row, &rel.from_keys)
+                .map(|key| key.and_then(|key| index_by_key.get(&key)))
+        };
+        let (local_pairs, key_candidates) = if local
+            && pair_bound <= pair_limit
+            && left.len() > 8192
+        {
+            // The upper bound fits the reservation and remaining pair budget.
+            let mut pairs = Vec::with_capacity(left.len());
+            let mut key_candidates = Vec::with_capacity(left.len());
+            parallel::ordered(
+                parallel::workers(),
+                |chunk: &[Row]| {
+                    check(flag)?;
+                    chunk
+                        .iter()
+                        .map(|row| {
+                            let mut pairs = Candidates::new();
+                            let candidates = candidates_for(row)?;
+                            if let Some(candidates) = candidates {
+                                for &candidate in candidates {
+                                    if qualified(rel, row, &right[candidate])? {
+                                        pairs.push(candidate);
+                                    }
+                                }
+                            }
+                            Ok((pairs, candidates.map_or(0, |rows| rows.len())))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                },
+                |submit| left.chunks(LINE_CHUNK).try_for_each(submit),
+                |chunk| {
+                    for (row, count) in chunk? {
+                        total += row.len();
+                        pairs.push(row);
+                        key_candidates.push(count);
+                    }
+                    Ok(())
+                },
+            )?;
+            (Some(pairs), key_candidates)
+        } else {
+            let mut local_pairs = local.then(|| vec![Candidates::new(); left.len()]);
+            let mut key_candidates = vec![0usize; left.len()];
+            for (l, row) in left.iter().enumerate() {
+                if l % LINE_CHUNK == 0 {
+                    check(cancel)?;
+                }
+                if let Some(candidates) = candidates_for(row)? {
+                    key_candidates[l] = candidates.len();
+                    for candidate in candidates {
+                        if qualified(rel, row, &right[*candidate])? {
+                            total += 1;
+                            if total > policy.limits.candidate_pairs {
+                                return Err(evidence_budget(format!(
+                                    "qualified lookup candidates exceed limits.candidate_pairs ({}); candidate evidence would be incomplete",
+                                    policy.limits.candidate_pairs
+                                ))
+                                .with_subject(subject.clone()));
+                            }
+                            if let Some(pairs) = &mut local_pairs {
+                                pairs[l].push(*candidate);
+                            }
                         }
                     }
                 }
             }
-        }
+            (local_pairs, key_candidates)
+        };
         drop(index_by_key);
         let found = if let Some(pairs) = local_pairs {
             cancel.entered(RunPhase::Join);
@@ -2144,7 +2246,7 @@ fn execute(
                 });
             }
             cancel.entered(RunPhase::Join);
-            let mut found = vec![vec![]; left.len()];
+            let mut found = vec![Candidates::new(); left.len()];
             rt.block_on(async {
             let work = async {
                 let frame = left_frame.join(right_frame, JoinType::Inner,
@@ -2200,9 +2302,12 @@ fn execute(
         };
         drop(reservation);
         // One-to-one and one-to-many targets belong to at most one anchor.
-        let mut uses = vec![0usize; right.len()];
-        for &r in found.iter().flatten() {
-            uses[r] += 1;
+        let mut uses = Vec::new();
+        if rel.cardinality != Cardinality::ManyToOne {
+            uses.resize(right.len(), 0usize);
+            for &r in found.iter().flatten() {
+                uses[r] += 1;
+            }
         }
         let shared: Vec<bool> = found
             .iter()
@@ -2490,7 +2595,7 @@ fn execute(
     let mut population_reports: BTreeMap<String, serde_json::Value> = BTreeMap::new();
     // Distinct anchor lines of primary outputs, resolved only if resolved in every
     // output that selects them; a line read by several outputs is counted once.
-    let mut lines: BTreeMap<(&str, usize), bool> = BTreeMap::new();
+    let mut lines: BTreeMap<&str, Vec<Option<bool>>> = BTreeMap::new();
     let mut evidence_time = std::time::Duration::ZERO;
     let mut asserted_lines = 0usize;
     let mut agreed_duplicate_recorded = 0usize;
@@ -2507,6 +2612,11 @@ fn execute(
             // A streamed anchor's key records stand one for one for its records,
             // and a population counts its members.
             let anchor_records = populations.count(&sources, &output.anchor);
+            let mut resolved_lines = (!output.detail).then(|| {
+                lines
+                    .entry(output.anchor.as_str())
+                    .or_insert_with(|| vec![None; anchor_records])
+            });
             // Under a pushed eligibility the source holds more records than were scanned.
             let anchor_source_rows = progress
                 .reads
@@ -2591,7 +2701,7 @@ fn execute(
                         }));
                     spill_projections(recipe, &streams, expressions, (&output.anchor, &[]))
                 })
-                .filter(|projections| !projections.is_empty() || !populations.is_empty());
+                .filter(|reads| !reads.projections.is_empty() || !populations.is_empty());
             let projections = projections.as_ref();
             // One anchor line. A streamed anchor's line reads its record from the
             // current batch (docs/spec/slice-7.md, phase 3). Lines share nothing:
@@ -2657,7 +2767,7 @@ fn execute(
                 };
                 if let Some(predicate) = &output.eligibility {
                     if !matches!(
-                        crate::eval::eval(
+                        crate::eval::eval_validated(
                             predicate,
                             recipe,
                             &mut |s: &str, f: &str, p: &[String]| {
@@ -2700,9 +2810,14 @@ fn execute(
                             &column.name,
                         )
                     })?;
+                    let evaluate = if rewrite {
+                        crate::eval::eval
+                    } else {
+                        crate::eval::eval_validated
+                    };
                     values.insert(
                         column.name.clone(),
-                        crate::eval::eval(
+                        evaluate(
                             prepared.as_ref(),
                             recipe,
                             &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
@@ -3205,10 +3320,10 @@ fn execute(
                         for (status, count) in made.statuses {
                             *statuses.entry(status).or_default() += count;
                         }
-                        for (row_index, matched) in made.resolved {
-                            *lines
-                                .entry((output.anchor.as_str(), row_index))
-                                .or_insert(true) &= matched;
+                        if let Some(lines) = &mut resolved_lines {
+                            for (row_index, matched) in made.resolved {
+                                *lines[row_index].get_or_insert(true) &= matched;
+                            }
                         }
                         for location in made.locations {
                             if !locations.insert(location) {
@@ -3323,8 +3438,17 @@ fn execute(
             if full_evidence { " and evidence" } else { "" }
         ),
     );
-    let resolved = lines.values().filter(|r| **r).count();
-    let unresolved = lines.len() - resolved;
+    let (resolved, unresolved) =
+        lines
+            .values()
+            .flatten()
+            .flatten()
+            .fold((0, 0), |(resolved, unresolved), &matched| {
+                (
+                    resolved + usize::from(matched),
+                    unresolved + usize::from(!matched),
+                )
+            });
     if !allocation_summaries.is_empty() {
         let partitions = results.count(Record::Allocation);
         progress.pass(

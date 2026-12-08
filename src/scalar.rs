@@ -7,6 +7,16 @@ use std::{cmp::Ordering, fmt};
 /// Maximum significant decimal digits (and maximum fractional scale) supported
 /// by the Decimal128 exact representation.
 pub const MAX_PRECISION: u8 = 38;
+const COEFFICIENT_LIMIT: u128 = 10u128.pow(MAX_PRECISION as u32);
+const POWERS_OF_TEN: [i128; MAX_PRECISION as usize + 1] = {
+    let mut powers = [1; MAX_PRECISION as usize + 1];
+    let mut scale = 1;
+    while scale < powers.len() {
+        powers[scale] = powers[scale - 1] * 10;
+        scale += 1;
+    }
+    powers
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Decimal {
@@ -152,7 +162,26 @@ impl Decimal {
     }
 
     fn valid(self) -> Result<(), ScalarError> {
-        Self::from_big(BigInt::from(self.coefficient), self.scale).map(|_| ())
+        if self.scale > MAX_PRECISION {
+            return Err(overflow("decimal scale exceeds maximum of 38"));
+        }
+        if self.coefficient.unsigned_abs() >= COEFFICIENT_LIMIT {
+            return Err(overflow("decimal exceeds maximum precision of 38 digits"));
+        }
+        Ok(())
+    }
+
+    fn rescale(self, scale: u8) -> Option<i128> {
+        let factor = *POWERS_OF_TEN.get(usize::from(scale - self.scale))?;
+        self.coefficient.checked_mul(factor)
+    }
+
+    fn from_coefficient(coefficient: Option<i128>, scale: u8) -> Result<Self, ScalarError> {
+        let coefficient = coefficient
+            .ok_or_else(|| overflow("decimal exceeds maximum precision of 38 digits"))?;
+        let value = Self { coefficient, scale };
+        value.valid()?;
+        Ok(value)
     }
 
     /// Number of integer digits in `|self|` (0 when `|self| < 1`).
@@ -183,6 +212,9 @@ impl Decimal {
     /// Exact comparison by mathematical value, never overflowing.
     pub fn cmp_value(self, other: Self) -> Ordering {
         let s = self.scale.max(other.scale);
+        if let (Some(left), Some(right)) = (self.rescale(s), other.rescale(s)) {
+            return left.cmp(&right);
+        }
         let left = BigInt::from(self.coefficient) * power(s - self.scale);
         let right = BigInt::from(other.coefficient) * power(s - other.scale);
         left.cmp(&right)
@@ -192,6 +224,15 @@ impl Decimal {
         self.valid()?;
         other.valid()?;
         let out_scale = self.scale.max(other.scale);
+        if let (Some(left), Some(right)) = (self.rescale(out_scale), other.rescale(out_scale)) {
+            let coefficient = if subtract {
+                left.checked_sub(right)
+            } else {
+                left.checked_add(right)
+            };
+            return Self::from_coefficient(coefficient, out_scale);
+        }
+        // An intermediate can exceed i128 even when the two terms cancel.
         let left = BigInt::from(self.coefficient) * power(out_scale - self.scale);
         let right = BigInt::from(other.coefficient) * power(out_scale - other.scale);
         Self::from_big(
@@ -216,10 +257,7 @@ impl Decimal {
             .checked_add(other.scale)
             .filter(|&s| s <= MAX_PRECISION)
             .ok_or_else(|| overflow("decimal product scale exceeds maximum of 38"))?;
-        Self::from_big(
-            BigInt::from(self.coefficient) * BigInt::from(other.coefficient),
-            out_scale,
-        )
+        Self::from_coefficient(self.coefficient.checked_mul(other.coefficient), out_scale)
     }
 
     pub fn quantize(self, scale: u8, rounding: Rounding) -> Result<Self, ScalarError> {
@@ -227,13 +265,24 @@ impl Decimal {
         if scale > MAX_PRECISION {
             return Err(overflow("decimal scale exceeds maximum of 38"));
         }
-        let coefficient = BigInt::from(self.coefficient);
         if scale >= self.scale {
-            return Self::from_big(coefficient * power(scale - self.scale), scale);
+            return Self::from_coefficient(self.rescale(scale), scale);
         }
-        let divisor = power(self.scale - scale);
-        let quotient = div_round(&coefficient, &divisor, rounding);
-        Self::from_big(quotient, scale)
+        let divisor = POWERS_OF_TEN[usize::from(self.scale - scale)];
+        let quotient = self.coefficient / divisor;
+        let remainder = (self.coefficient % divisor).abs();
+        let move_away = remainder != 0
+            && match rounding {
+                Rounding::TowardZero => false,
+                Rounding::HalfEven => {
+                    let half = divisor / 2;
+                    remainder > half || (remainder == half && quotient % 2 != 0)
+                }
+                Rounding::Ceiling => self.coefficient > 0,
+                Rounding::AwayFromZero => true,
+            };
+        let coefficient = quotient + i128::from(move_away) * self.coefficient.signum();
+        Ok(Self { coefficient, scale })
     }
 }
 
@@ -706,4 +755,22 @@ mod canonical_key_tests {
         println!("COUNCIL_BENCH canonical_key_wide8_1m {w:.3} ms");
         println!("COUNCIL_BENCH canonical_key_escaped_1m {e:.3} ms");
     }
+}
+#[test]
+fn decimal_sum_can_fit_when_an_aligned_operand_exceeds_i128() {
+    let positive = Decimal {
+        coefficient: 18 * 10i128.pow(36),
+        scale: 0,
+    };
+    let negative = Decimal {
+        coefficient: -9 * 10i128.pow(37),
+        scale: 1,
+    };
+    assert_eq!(
+        positive.checked_add(negative).unwrap(),
+        Decimal {
+            coefficient: 9 * 10i128.pow(37),
+            scale: 1
+        },
+    );
 }

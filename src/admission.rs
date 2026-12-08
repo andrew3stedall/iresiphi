@@ -182,7 +182,7 @@ const ESCAPE_EXTRA: [u8; 256] = {
 
 /// Quoted, escaped length of a JSON string as `serde_json` writes it.
 #[inline]
-fn string_size(text: &str) -> u128 {
+pub(crate) fn string_size(text: &str) -> u128 {
     let bytes = text.as_bytes();
     let size = bytes.len() as u128 + 2;
     let Some(last) = bytes.last_chunk::<16>() else {
@@ -211,11 +211,10 @@ fn escape_extra(block: &[u8]) -> usize {
         .sum()
 }
 
-/// Size of the public JSON row representation, including original evidence.
-pub(crate) fn row_json_size(row: &Row) -> usize {
-    let fields = container_size(
-        row.fields.len(),
-        row.fields.iter().map(|(name, value)| {
+fn typed_map_size<'a>(len: usize, entries: impl Iterator<Item = (&'a String, &'a Value)>) -> u128 {
+    container_size(
+        len,
+        entries.map(|(name, value)| {
             let value = match value {
                 Value::Null => br#"{"kind":"null"}"#.len() as u128,
                 Value::Boolean { value: true } => {
@@ -239,13 +238,23 @@ pub(crate) fn row_json_size(row: &Row) -> usize {
             };
             string_size(name) + 1 + value
         }),
-    );
+    )
+}
+
+/// Size of the public JSON row representation, including original evidence.
+pub(crate) fn row_json_size(row: &Row) -> usize {
     let raw = container_size(
         row.raw.len(),
         row.raw
             .iter()
             .map(|(name, value)| string_size(name) + 1 + json_size(value)),
     );
+    row_json_size_with_originals(row, raw)
+}
+
+/// Size of a row whose originals have already been measured.
+pub(crate) fn row_json_size_with_originals(row: &Row, raw: u128) -> usize {
+    let fields = typed_map_size(row.fields.len(), row.fields.iter());
     let reference = &row.reference;
     let size =
         br#"{"fields":,"reference":{"source":,"binding":,"fingerprint":,"location":},"raw":}"#.len()
@@ -257,6 +266,11 @@ pub(crate) fn row_json_size(row: &Row) -> usize {
             + string_size(&reference.fingerprint)
             + string_size(&reference.location);
     usize::try_from(size).unwrap_or(usize::MAX)
+}
+
+/// Size of a typed result row in the public JSON transport.
+pub(crate) fn result_row_size(row: &BTreeMap<String, Value>) -> usize {
+    usize::try_from(typed_map_size(row.len(), row.iter())).unwrap_or(usize::MAX)
 }
 
 /// Typed schema shared by memory results and bundle tables.
