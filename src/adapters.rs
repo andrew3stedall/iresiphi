@@ -4,7 +4,6 @@ use crate::{
     scalar::{Decimal, MAX_PRECISION, Rounding},
 };
 use calamine::{Data, Reader, Xlsx};
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
@@ -22,6 +21,8 @@ use std::{
     },
 };
 
+#[path = "json_source.rs"]
+mod json_source;
 #[path = "sqlite.rs"]
 mod sqlite;
 #[path = "xlsx_inline.rs"]
@@ -3257,164 +3258,76 @@ fn normalize_decimal_core<'a, O: DecimalOutput<'a>, const CHECK_PRECISION: bool>
     )))
 }
 
-// A validation pass catches duplicate keys even in unprojected subtrees. Parsing into
-// serde_json::Value alone would silently overwrite them.
-struct UniqueJson;
-struct JsonKey<'a>(Cow<'a, str>);
-impl<'de> Deserialize<'de> for JsonKey<'de> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct KeyVisitor;
-        impl<'de> Visitor<'de> for KeyVisitor {
-            type Value = JsonKey<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a JSON key")
-            }
-            fn visit_borrowed_str<E: de::Error>(
-                self,
-                key: &'de str,
-            ) -> std::result::Result<Self::Value, E> {
-                Ok(JsonKey(Cow::Borrowed(key)))
-            }
-            fn visit_str<E: de::Error>(self, key: &str) -> std::result::Result<Self::Value, E> {
-                Ok(JsonKey(Cow::Owned(key.to_owned())))
-            }
+/// Index of the first `"` or `\\` at or after `from`, or `bytes.len()`. Scans
+/// eight bytes at a time; on little-endian words the lowest flagged byte of the
+/// zero-byte test is exact.
+fn string_stop(bytes: &[u8], mut from: usize) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let zero = |v: u64| v.wrapping_sub(ONES) & !v & HIGHS;
+    while let Some(word) = bytes.get(from..from + 8) {
+        let word = u64::from_le_bytes(word.try_into().expect("eight bytes"));
+        let found = zero(word ^ (ONES * u64::from(b'"'))) | zero(word ^ (ONES * u64::from(b'\\')));
+        if found != 0 {
+            return from + (found.trailing_zeros() / 8) as usize;
         }
-        d.deserialize_str(KeyVisitor)
+        from += 8;
     }
+    bytes
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .position(|&b| b == b'"' || b == b'\\')
+        .map_or(bytes.len(), |at| from + at)
 }
-/// serde_json's reader API lets cancellation interrupt both parsing passes,
-/// including a large unprojected subtree, rather than waiting for a whole tree.
-struct JsonReader<'a> {
-    bytes: &'a [u8],
-    cancel: &'a AtomicBool,
-}
-impl Read for JsonReader<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(std::io::Error::other("source read cancelled"));
-        }
-        self.bytes.read(buffer)
-    }
-}
-fn parse_json<T: serde::de::DeserializeOwned>(bytes: &[u8], cancel: &AtomicBool) -> Result<T> {
-    check_cancel(cancel)?;
-    // On bounded documents the slice parser avoids a reader call per byte.
-    // Larger parses continue to check cancellation as the parser reads.
-    let result = if bytes.len() <= 8 << 20 {
-        serde_json::from_slice(bytes)
-    } else {
-        serde_json::from_reader(JsonReader { bytes, cancel })
-    };
-    check_cancel(cancel)?;
-    result.map_err(|error| {
-        if cancel.load(Ordering::Relaxed) {
-            err("CANCELLED", "source read cancelled")
-        } else if error.to_string().contains("duplicate JSON key") {
-            err("DUPLICATE_JSON_KEY", error.to_string())
-        } else {
-            err("INVALID_JSON", error.to_string())
-        }
-    })
-}
-impl<'de> Deserialize<'de> for UniqueJson {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = UniqueJson;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("JSON with unique object keys")
-            }
-            fn visit_map<M: MapAccess<'de>>(
-                self,
-                mut map: M,
-            ) -> std::result::Result<UniqueJson, M::Error> {
-                let mut inline = smallvec::SmallVec::<[Cow<'de, str>; 8]>::new();
-                let mut wide: Option<BTreeSet<_>> = None;
-                while let Some(JsonKey(key)) = map.next_key()? {
-                    if inline.len() == inline.inline_size() {
-                        wide = Some(inline.drain(..).collect());
-                    }
-                    let unique = if let Some(keys) = &mut wide {
-                        keys.insert(key)
-                    } else if inline.contains(&key) {
-                        false
-                    } else {
-                        inline.push(key);
-                        true
-                    };
-                    if !unique {
-                        return Err(de::Error::custom("duplicate JSON key"));
-                    }
-                    map.next_value::<UniqueJson>()?;
-                }
-                Ok(UniqueJson)
-            }
-            fn visit_seq<S: SeqAccess<'de>>(
-                self,
-                mut seq: S,
-            ) -> std::result::Result<UniqueJson, S::Error> {
-                while seq.next_element::<UniqueJson>()?.is_some() {}
-                Ok(UniqueJson)
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<UniqueJson, E> {
-                Ok(UniqueJson)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<UniqueJson, E> {
-                Ok(UniqueJson)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<UniqueJson, E> {
-                Ok(UniqueJson)
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<UniqueJson, E> {
-                Ok(UniqueJson)
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<UniqueJson, E> {
-                Ok(UniqueJson)
-            }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<UniqueJson, E> {
-                Ok(UniqueJson)
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
+/// Bound nesting depth and token bytes before any parser allocates. A string's
+/// token is its raw content between the quotes, escapes included; any other
+/// token is a run of bytes between structural characters and whitespace.
 fn json_preflight(bytes: &[u8], limits: &Limits, cancel: &AtomicBool) -> Result<()> {
+    const CHECK_EVERY: usize = 65536;
     let (mut depth, mut token) = (0usize, 0usize);
-    let (mut string, mut escaped) = (false, false);
-    for (i, &b) in bytes.iter().enumerate() {
-        if i % 65536 == 0 {
+    let mut next_check = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if i >= next_check {
             check_cancel(cancel)?;
+            next_check = i + CHECK_EVERY;
         }
-        if string {
-            token += 1;
-            if escaped {
-                escaped = false
-            } else if b == b'\\' {
-                escaped = true
-            } else if b == b'"' {
-                string = false;
+        match bytes[i] {
+            b'"' => {
+                // Find the closing quote, stepping over each escaped byte.
+                let start = i + 1;
+                let mut at = start;
+                let close = loop {
+                    at = string_stop(bytes, at);
+                    match bytes.get(at) {
+                        Some(b'\\') => at += 2,
+                        Some(_) => break Some(at),
+                        None => break None,
+                    }
+                };
+                let end = close.unwrap_or(bytes.len());
+                limit(end - start <= limits.field_bytes, "JSON token bytes")?;
                 token = 0;
+                i = end + 1;
+                continue;
             }
-        } else {
-            match b {
-                b'"' => {
-                    string = true;
-                    token = 0
-                }
-                b'{' | b'[' => {
-                    depth += 1;
-                    token = 0;
-                    limit(depth <= limits.json_depth, "JSON nesting depth")?
-                }
-                b'}' | b']' => {
-                    depth = depth.saturating_sub(1);
-                    token = 0
-                }
-                b',' | b':' | b' ' | b'\n' | b'\r' | b'\t' => token = 0,
-                _ => token += 1,
+            b'{' | b'[' => {
+                depth += 1;
+                token = 0;
+                limit(depth <= limits.json_depth, "JSON nesting depth")?
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                token = 0
+            }
+            b',' | b':' | b' ' | b'\n' | b'\r' | b'\t' => token = 0,
+            _ => {
+                token += 1;
+                limit(token <= limits.field_bytes, "JSON token bytes")?;
             }
         }
-        limit(token <= limits.field_bytes, "JSON token bytes")?;
+        i += 1;
     }
     Ok(())
 }
@@ -3449,49 +3362,6 @@ fn json_pointer_tokens(pointer: &str) -> Result<Vec<String>> {
         })
         .collect()
 }
-/// Resolve a pointer. `None` means absent: an object lacks the key, an array lacks the
-/// index, or an ancestor is null. Descending into a present scalar is malformed data.
-fn json_lookup<'v>(
-    root: &'v serde_json::Value,
-    pointer: &str,
-    tokens: &[String],
-) -> Result<Option<&'v serde_json::Value>> {
-    let mut current = root;
-    for token in tokens {
-        current = match current {
-            serde_json::Value::Object(map) => match map.get(token) {
-                Some(next) => next,
-                None => return Ok(None),
-            },
-            serde_json::Value::Array(items) => {
-                let index = (!token.is_empty()
-                    && token.bytes().all(|b| b.is_ascii_digit())
-                    && (token == "0" || !token.starts_with('0')))
-                .then(|| token.parse::<usize>().ok())
-                .flatten()
-                .ok_or_else(|| {
-                    err(
-                        "INVALID_VALUE",
-                        format!("{pointer} indexes an array with {token:?}"),
-                    )
-                })?;
-                match items.get(index) {
-                    Some(next) => next,
-                    None => return Ok(None),
-                }
-            }
-            serde_json::Value::Null => return Ok(None),
-            _ => {
-                return Err(err(
-                    "INVALID_VALUE",
-                    format!("{pointer} descends into a JSON scalar"),
-                ));
-            }
-        };
-    }
-    Ok(Some(current))
-}
-
 /// Inspect pointers using borrowed JSON spans. Array records remain raw spans;
 /// schema-only validation never allocates their objects or decodes their values.
 fn raw_json_lookup<'a>(
@@ -3549,211 +3419,29 @@ fn read_json(
     split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
-    let array = source
+    for path in source
         .projection
         .array
-        .as_deref()
-        .map(|path| Ok((path, json_pointer_tokens(path)?)))
-        .transpose()?;
-    let fields = source
-        .projection
-        .fields
         .iter()
-        .map(|(name, field)| Ok((name, field, json_pointer_tokens(&field.path)?)))
-        .collect::<Result<Vec<_>>>()?;
+        .chain(source.projection.fields.values().map(|field| &field.path))
+    {
+        json_pointer_tokens(path)?;
+    }
+    // Without limits this is a streamed anchor rereading immutable bytes its
+    // first read already checked, so it skips the preflight and the key checks
+    // outside its projection.
     if let Some(limits) = limits {
         json_preflight(bytes, limits, cancel)?;
     }
-    let invalid_array = || {
-        err(
-            "INVALID_PROJECTION",
-            "declared JSON array is missing or not an array",
-        )
-    };
-    let shared = Shared::new(source, reference);
-    // A large array can be split into borrowed record spans. Workers parse
-    // their own spans, so the full document's object tree never has to exist.
-    // Use the general reader for unusual document roots or very large inputs,
-    // where its incremental cancellation checks are needed.
-    if let Some((path, tokens)) = &array
-        && tokens.len() == 1
-        && (SPLIT_BYTES..=8 << 20).contains(&bytes.len())
-        && split.threads > 1
-        && let Ok(root) =
-            serde_json::from_slice::<BTreeMap<String, &serde_json::value::RawValue>>(bytes)
-        && !root.contains_key("$serde_json::private::Number")
-        && let Some(records) = root.get(&tokens[0])
-        && records.get().starts_with('[')
-    {
-        if limits.is_some() {
-            parse_json::<UniqueJson>(bytes, cancel)?;
-        }
-        let records: Vec<&serde_json::value::RawValue> =
-            serde_json::from_str(records.get()).map_err(|e| err("INVALID_JSON", e.to_string()))?;
-        let headers: Vec<_> = fields
-            .iter()
-            .map(|(_, field, tokens)| {
-                if !field.header || tokens.is_empty() {
-                    return Ok(None);
-                }
-                root.get(&tokens[0])
-                    .map(|raw| {
-                        let value = serde_json::from_str(raw.get())
-                            .map_err(|e| err("INVALID_JSON", e.to_string()))?;
-                        json_lookup(&value, &field.path, &tokens[1..]).map(|found| found.cloned())
-                    })
-                    .transpose()
-                    .map(Option::flatten)
-            })
-            .collect();
-        return decode_records(
-            split,
-            runs(records.len()),
-            |mut run, emit| {
-                let shared = shared.copy();
-                run.try_for_each(|index| {
-                    check_cancel(cancel)?;
-                    let record = serde_json::from_str(records[index].get())
-                        .map_err(|e| err("INVALID_JSON", e.to_string()))?;
-                    project_json_record(
-                        &shared,
-                        Some(path),
-                        index,
-                        &fields,
-                        |i, field, tokens| {
-                            if field.header {
-                                // A document object cannot itself be a scalar field.
-                                if tokens.is_empty() {
-                                    return Err(err(
-                                        "INVALID_VALUE",
-                                        "JSON value type differs from declared scalar type",
-                                    ));
-                                }
-                                headers[i]
-                                    .as_ref()
-                                    .map(|v| v.as_ref())
-                                    .map_err(Clone::clone)
-                            } else {
-                                json_lookup(&record, &field.path, tokens)
-                            }
-                        },
-                        emit,
-                    )
-                })
-            },
-            cancel,
-            rows,
-        );
-    }
-    let root = if limits.is_some() {
-        parse_unique(bytes, cancel, split.beside)?
-    } else {
-        // A streamed anchor rereads the immutable bytes its first pass checked.
-        parse_json(bytes, cancel)?
-    };
-    let records = match &array {
-        Some((path, tokens)) => json_lookup(&root, path, tokens)?
-            .and_then(|v| v.as_array())
-            .map(Vec::as_slice)
-            .ok_or_else(invalid_array)?,
-        None => std::slice::from_ref(&root),
-    };
-    let build = |shared: &Shared, index: usize, emit: &mut dyn FnMut(Decoded) -> Result<()>| {
-        check_cancel(cancel)?;
-        project_json_record(
-            shared,
-            source.projection.array.as_deref(),
-            index,
-            &fields,
-            |_, field, tokens| {
-                json_lookup(
-                    if field.header { &root } else { &records[index] },
-                    &field.path,
-                    tokens,
-                )
-            },
-            emit,
-        )
-    };
-    decode_records(
-        split,
-        runs(records.len()),
-        |mut run, emit| {
-            let shared = shared.copy();
-            run.try_for_each(|index| build(&shared, index, emit))
-        },
+    json_source::decode(
+        source,
+        bytes,
+        reference,
         cancel,
+        limits.is_none(),
+        split,
         rows,
     )
-}
-
-fn project_json_record<'a>(
-    shared: &Shared,
-    array: Option<&str>,
-    index: usize,
-    fields: &[(&String, &Field, Vec<String>)],
-    mut value: impl FnMut(usize, &Field, &[String]) -> Result<Option<&'a serde_json::Value>>,
-    emit: &mut dyn FnMut(Decoded) -> Result<()>,
-) -> Result<()> {
-    let mut row = shared.blank();
-    row.reference.location = array.map(|p| format!("{p}/{index}")).unwrap_or_default();
-    let filled = (|| -> Result<()> {
-        for (i, (name, field, tokens)) in fields.iter().enumerate() {
-            let raw = value(i, field, tokens)?.unwrap_or(&serde_json::Value::Null);
-            let text = match raw {
-                serde_json::Value::Null => None,
-                serde_json::Value::String(s) => Some(s.as_str()),
-                serde_json::Value::Number(n)
-                    if matches!(field.data_type, Type::Int64 | Type::Decimal) =>
-                {
-                    Some(n.as_str())
-                }
-                serde_json::Value::Bool(b) if field.data_type == Type::Boolean => {
-                    Some(if *b { "true" } else { "false" })
-                }
-                _ => {
-                    return Err(err(
-                        "INVALID_VALUE",
-                        "JSON value type differs from declared scalar type",
-                    ));
-                }
-            };
-            if matches!(field.data_type, Type::String) && !raw.is_string() && !raw.is_null() {
-                return Err(err("INVALID_VALUE", "JSON string required"));
-            }
-            let value = value_from_text(text, name, field)?;
-            row.raw.insert_borrowed(name, raw.clone());
-            row.fields.insert_borrowed(name, value);
-        }
-        Ok(())
-    })();
-    emit(match filled {
-        Ok(()) => Ok(row.into()),
-        Err(error) => Err(Box::new((error, row.reference))),
-    })
-}
-
-/// [`parse_json`] of a document with unique object keys. With `beside` both
-/// passes run at once; the check of the keys still reports first.
-fn parse_unique(bytes: &[u8], cancel: &AtomicBool, beside: bool) -> Result<serde_json::Value> {
-    if !beside {
-        parse_json::<UniqueJson>(bytes, cancel)?;
-        return parse_json(bytes, cancel);
-    }
-    std::thread::scope(|scope| {
-        let unique =
-            crate::parallel::spawn(scope, || parse_json::<UniqueJson>(bytes, cancel).map(drop));
-        let Some(unique) = unique else {
-            parse_json::<UniqueJson>(bytes, cancel)?;
-            return parse_json(bytes, cancel);
-        };
-        let root = parse_json(bytes, cancel);
-        match unique.join() {
-            Ok(unique) => unique?,
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
-        root
-    })
 }
 
 fn setting_byte(binding: &Binding, key: &str, default: u8) -> Result<u8> {
