@@ -9,6 +9,7 @@ mod parallel;
 pub mod record;
 mod results;
 pub mod scalar;
+mod spill;
 pub mod validation;
 pub use model::{Binding, Bindings, Error, Limits, Policy, Recipe};
 pub use validation::{explain, validate};

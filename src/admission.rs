@@ -140,7 +140,6 @@ fn measured<E>(size: std::result::Result<usize, E>) -> Result<usize> {
 
 /// Compact JSON length. A tree owns its storage, and encoding expands it by
 /// at most a constant factor, so u128 can hold the count even on 64-bit hosts.
-#[cfg(any(test, feature = "python"))]
 #[inline]
 fn json_size(value: &serde_json::Value) -> u128 {
     use serde_json::Value;
@@ -161,14 +160,12 @@ fn json_size(value: &serde_json::Value) -> u128 {
 }
 
 // A nonempty container has one fewer comma than children, plus two delimiters.
-#[cfg(any(test, feature = "python"))]
 #[inline(never)]
 fn container_size(len: usize, children: impl Iterator<Item = u128>) -> u128 {
     2 + len.saturating_sub(1) as u128 + children.sum::<u128>()
 }
 
 /// Extra bytes per encoded byte. This is also the cost table for string keys.
-#[cfg(any(test, feature = "python"))]
 const ESCAPE_EXTRA: [u8; 256] = {
     let mut extra = [0; 256];
     let mut byte = 0;
@@ -184,7 +181,6 @@ const ESCAPE_EXTRA: [u8; 256] = {
 };
 
 /// Quoted, escaped length of a JSON string as `serde_json` writes it.
-#[cfg(any(test, feature = "python"))]
 #[inline]
 fn string_size(text: &str) -> u128 {
     let bytes = text.as_bytes();
@@ -208,12 +204,59 @@ fn string_size(text: &str) -> u128 {
 }
 
 /// Sum escape costs for one block or its shorter tail.
-#[cfg(any(test, feature = "python"))]
 fn escape_extra(block: &[u8]) -> usize {
     block
         .iter()
         .map(|&byte| ESCAPE_EXTRA[byte as usize] as usize)
         .sum()
+}
+
+/// Size of the public JSON row representation, including original evidence.
+pub(crate) fn row_json_size(row: &Row) -> usize {
+    let fields = container_size(
+        row.fields.len(),
+        row.fields.iter().map(|(name, value)| {
+            let value = match value {
+                Value::Null => br#"{"kind":"null"}"#.len() as u128,
+                Value::Boolean { value: true } => {
+                    br#"{"kind":"boolean","value":true}"#.len() as u128
+                }
+                Value::Boolean { value: false } => {
+                    br#"{"kind":"boolean","value":false}"#.len() as u128
+                }
+                Value::Int64 { value } => {
+                    br#"{"kind":"int64","value":}"#.len() as u128 + string_size(value)
+                }
+                Value::String { value } => {
+                    br#"{"kind":"string","value":}"#.len() as u128 + string_size(value)
+                }
+                Value::Decimal { value } => {
+                    br#"{"kind":"decimal","value":}"#.len() as u128 + string_size(value)
+                }
+                Value::Date { value } => {
+                    br#"{"kind":"date","value":}"#.len() as u128 + string_size(value)
+                }
+            };
+            string_size(name) + 1 + value
+        }),
+    );
+    let raw = container_size(
+        row.raw.len(),
+        row.raw
+            .iter()
+            .map(|(name, value)| string_size(name) + 1 + json_size(value)),
+    );
+    let reference = &row.reference;
+    let size =
+        br#"{"fields":,"reference":{"source":,"binding":,"fingerprint":,"location":},"raw":}"#.len()
+            as u128
+            + fields
+            + raw
+            + string_size(&reference.source)
+            + string_size(&reference.binding)
+            + string_size(&reference.fingerprint)
+            + string_size(&reference.location);
+    usize::try_from(size).unwrap_or(usize::MAX)
 }
 
 /// Typed schema shared by memory results and bundle tables.

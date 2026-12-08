@@ -853,30 +853,33 @@ fn range_matches(rk: &RangeKey, left: &Row, right: &Row) -> Result<bool> {
     Ok(upper_ok)
 }
 
+fn date_key<'a>(row: &'a Row, name: &str) -> Result<&'a str> {
+    match row.fields.get(name) {
+        Some(Value::Date { value }) => Ok(value),
+        _ => Err(Error::new(
+            "INVALID_DATE",
+            "data",
+            format!("required date {name}"),
+        )),
+    }
+}
+
 fn qualified(rel: &Relationship, left: &Row, right: &Row) -> Result<bool> {
     if let Some(v) = &rel.validity {
-        let date = |r: &Row, k: &str| match r.fields.get(k) {
-            Some(Value::Date { value }) => Ok(value.clone()),
-            _ => Err(Error::new(
-                "INVALID_DATE",
-                "data",
-                format!("required date {k}"),
-            )),
-        };
-        let d = date(left, &v.date)?;
-        let start = date(right, &v.valid_from)?;
+        let d = date_key(left, &v.date)?;
+        let start = date_key(right, &v.valid_from)?;
         let end = match right.fields.get(&v.valid_to) {
             Some(Value::Null) => None,
-            _ => Some(date(right, &v.valid_to)?),
+            _ => Some(date_key(right, &v.valid_to)?),
         };
-        if end.as_ref().is_some_and(|e| e <= &start) {
+        if end.is_some_and(|e| e <= start) {
             return Err(Error::new(
                 "INVALID_INTERVAL",
                 "data",
                 "rate interval must have start < end",
             ));
         }
-        if !(d >= start && end.as_ref().is_none_or(|e| &d < e)) {
+        if !(d >= start && end.is_none_or(|e| d < e)) {
             return Ok(false);
         }
     }
@@ -1705,34 +1708,13 @@ fn execute(
         "data.types",
         format!("full: every projected field of every record read; {rows_read} source records{text_note}"),
     );
-    let records: usize = sources.values().map(Vec::len).sum();
-    parallel::ordered(
-        if records > LINE_CHUNK {
-            parallel::workers()
-        } else {
-            1
-        },
-        |source: &Source| -> Result<&Source> {
-            let rows = &sources[&source.id];
-            let mut seen = std::collections::HashSet::with_capacity(rows.len());
-            for row in rows {
-                let k = key(row, &source.identity)?.ok_or_else(|| {
-                    Error::new("NULL_IDENTITY", "data", source.id.clone())
-                        .with_subject(format!("source:{}", source.id))
-                })?;
-                if !seen.insert(k) {
-                    return Err(Error::new("DUPLICATE_IDENTITY", "data", source.id.clone())
-                        .with_subject(format!("source:{}", source.id)));
-                }
-            }
-            Ok(source)
-        },
-        |submit| declared.sources.iter().try_for_each(submit),
-        |checked| {
-            progress.nodes.push(format!("source:{}", checked?.id));
-            Ok(())
-        },
-    )?;
+    // The source loader has already checked every identity in recipe order.
+    progress.nodes.extend(
+        declared
+            .sources
+            .iter()
+            .map(|source| format!("source:{}", source.id)),
+    );
     check_partitions(recipe, &sources)?;
     progress.pass(
         "data.identity",
@@ -1918,16 +1900,58 @@ fn execute(
             }
         }
         let left = &effective_left;
-        let mut index_by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut index_by_key: std::collections::HashMap<crate::scalar::MatchKey<'_>, Vec<usize>> =
+            std::collections::HashMap::new();
         for (i, row) in right.iter().enumerate() {
-            if let Some(k) = key(row, &rel.to_keys)? {
+            if let Some(k) = crate::scalar::match_key(row, &rel.to_keys)? {
                 index_by_key.entry(k).or_default().push(i);
             }
         }
-        // Count every date-qualified candidate before any selection.
+        // The ordered index walk already qualifies all pairs. Reuse those pairs
+        // when this join needs no engine range representation and its upper
+        // bound fits the engine pool. Tight budgets can use the existing engine
+        // join, which can make smaller reservations.
+        let reservation =
+            datafusion::execution::memory_pool::MemoryConsumer::new("local relationship index")
+                .register(&cancel.memory_pool());
+        let local = if rel.range_keys.is_empty() {
+            let largest_bucket = index_by_key.values().map(Vec::len).max().unwrap_or(0);
+            let pair_limit = policy.limits.candidate_pairs.saturating_sub(total);
+            let max_pairs = pair_limit.min(left.len().saturating_mul(largest_bucket));
+            let index_bytes = index_by_key
+                .capacity()
+                .saturating_mul(
+                    std::mem::size_of::<(crate::scalar::MatchKey<'_>, Vec<usize>)>() + 2,
+                )
+                .saturating_add(
+                    index_by_key
+                        .iter()
+                        .map(|(k, v)| {
+                            k.allocated_bytes().saturating_add(
+                                v.capacity().saturating_mul(std::mem::size_of::<usize>()),
+                            )
+                        })
+                        .sum::<usize>(),
+                );
+            let result_bytes = left
+                .len()
+                .saturating_mul(std::mem::size_of::<Vec<usize>>())
+                .saturating_add(max_pairs.saturating_mul(4 * std::mem::size_of::<usize>()));
+            reservation
+                .try_grow(index_bytes.saturating_add(result_bytes).max(1))
+                .is_ok()
+        } else {
+            false
+        };
+        let mut local_pairs = local.then(|| vec![Vec::new(); left.len()]);
         let mut key_candidates = vec![0usize; left.len()];
         for (l, row) in left.iter().enumerate() {
-            if let Some(candidates) = key(row, &rel.from_keys)?.and_then(|k| index_by_key.get(&k)) {
+            if l % LINE_CHUNK == 0 {
+                check(cancel)?;
+            }
+            if let Some(candidates) =
+                crate::scalar::match_key(row, &rel.from_keys)?.and_then(|k| index_by_key.get(&k))
+            {
                 key_candidates[l] = candidates.len();
                 for candidate in candidates {
                     if qualified(rel, row, &right[*candidate])? {
@@ -1939,83 +1963,94 @@ fn execute(
                             ))
                             .with_subject(subject.clone()));
                         }
+                        if let Some(pairs) = &mut local_pairs {
+                            pairs[l].push(*candidate);
+                        }
                     }
                 }
             }
         }
-        // Candidate pairs come from an engine equi-join; ISO dates compare correctly as text,
-        // and numeric range keys compare as Arrow Int64 or rescaled Decimal128.
-        let range_specs = range_arrow_specs(recipe, rel, left, right)?;
-        let range_cols: Vec<(usize, &RangeKey, RangeArrowSpec)> = rel
-            .range_keys
-            .iter()
-            .zip(range_specs.iter().copied())
-            .enumerate()
-            .map(|(i, (rk, spec))| (i, rk, spec))
-            .collect();
-        let needs_bigint_fallback = range_specs
-            .iter()
-            .any(|s| *s == RangeArrowSpec::ExactBigInt);
-        let left_frame = ctx
-            .read_batch(batch(
-                "l_",
-                left,
-                &rel.from_keys,
-                [rel.validity.as_ref().map(|v| v.date.as_str()), None, None],
-                &range_cols,
-                true,
-            )?)
-            .map_err(engine_error)?;
-        let right_frame = ctx
-            .read_batch(batch(
-                "r_",
-                right,
-                &rel.to_keys,
-                [
-                    None,
-                    rel.validity.as_ref().map(|v| v.valid_from.as_str()),
-                    rel.validity.as_ref().map(|v| v.valid_to.as_str()),
-                ],
-                &range_cols,
-                false,
-            )?)
-            .map_err(engine_error)?;
-        let mut join_filter = rel.validity.as_ref().map(|_| {
-            col("l_date")
-                .gt_eq(col("r_start"))
-                .and(col("r_end").is_null().or(col("l_date").lt(col("r_end"))))
-        });
-        for &(i, rk, spec) in &range_cols {
-            if spec == RangeArrowSpec::ExactBigInt {
-                continue;
-            }
-            let l_col = format!("l_rk_{i}");
-            let lo_col = format!("r_rk_{i}_lo");
-            let hi_col = format!("r_rk_{i}_hi");
-            let lo_cmp = match rk.bounds {
-                RangeBounds::HalfOpen | RangeBounds::Inclusive => col(&l_col).gt_eq(col(&lo_col)),
-                RangeBounds::UpperInclusive | RangeBounds::Exclusive => {
-                    col(&l_col).gt(col(&lo_col))
-                }
-            };
-            let hi_cmp = match rk.bounds {
-                RangeBounds::Inclusive | RangeBounds::UpperInclusive => {
-                    col(&l_col).lt_eq(col(&hi_col))
-                }
-                RangeBounds::HalfOpen | RangeBounds::Exclusive => col(&l_col).lt(col(&hi_col)),
-            };
-            let pred = col(&l_col)
-                .is_not_null()
-                .and(col(&lo_col).is_null().or(lo_cmp))
-                .and(col(&hi_col).is_null().or(hi_cmp));
-            join_filter = Some(match join_filter {
-                Some(prev) => prev.and(pred),
-                None => pred,
+        drop(index_by_key);
+        let found = if let Some(pairs) = local_pairs {
+            cancel.entered(RunPhase::Join);
+            check(cancel)?;
+            pairs
+        } else {
+            // Candidate pairs come from an engine equi-join; ISO dates compare correctly as text,
+            // and numeric range keys compare as Arrow Int64 or rescaled Decimal128.
+            let range_specs = range_arrow_specs(recipe, rel, left, right)?;
+            let range_cols: Vec<(usize, &RangeKey, RangeArrowSpec)> = rel
+                .range_keys
+                .iter()
+                .zip(range_specs.iter().copied())
+                .enumerate()
+                .map(|(i, (rk, spec))| (i, rk, spec))
+                .collect();
+            let needs_bigint_fallback = range_specs
+                .iter()
+                .any(|s| *s == RangeArrowSpec::ExactBigInt);
+            let left_frame = ctx
+                .read_batch(batch(
+                    "l_",
+                    left,
+                    &rel.from_keys,
+                    [rel.validity.as_ref().map(|v| v.date.as_str()), None, None],
+                    &range_cols,
+                    true,
+                )?)
+                .map_err(engine_error)?;
+            let right_frame = ctx
+                .read_batch(batch(
+                    "r_",
+                    right,
+                    &rel.to_keys,
+                    [
+                        None,
+                        rel.validity.as_ref().map(|v| v.valid_from.as_str()),
+                        rel.validity.as_ref().map(|v| v.valid_to.as_str()),
+                    ],
+                    &range_cols,
+                    false,
+                )?)
+                .map_err(engine_error)?;
+            let mut join_filter = rel.validity.as_ref().map(|_| {
+                col("l_date")
+                    .gt_eq(col("r_start"))
+                    .and(col("r_end").is_null().or(col("l_date").lt(col("r_end"))))
             });
-        }
-        cancel.entered(RunPhase::Join);
-        let mut found = vec![vec![]; left.len()];
-        rt.block_on(async {
+            for &(i, rk, spec) in &range_cols {
+                if spec == RangeArrowSpec::ExactBigInt {
+                    continue;
+                }
+                let l_col = format!("l_rk_{i}");
+                let lo_col = format!("r_rk_{i}_lo");
+                let hi_col = format!("r_rk_{i}_hi");
+                let lo_cmp = match rk.bounds {
+                    RangeBounds::HalfOpen | RangeBounds::Inclusive => {
+                        col(&l_col).gt_eq(col(&lo_col))
+                    }
+                    RangeBounds::UpperInclusive | RangeBounds::Exclusive => {
+                        col(&l_col).gt(col(&lo_col))
+                    }
+                };
+                let hi_cmp = match rk.bounds {
+                    RangeBounds::Inclusive | RangeBounds::UpperInclusive => {
+                        col(&l_col).lt_eq(col(&hi_col))
+                    }
+                    RangeBounds::HalfOpen | RangeBounds::Exclusive => col(&l_col).lt(col(&hi_col)),
+                };
+                let pred = col(&l_col)
+                    .is_not_null()
+                    .and(col(&lo_col).is_null().or(lo_cmp))
+                    .and(col(&hi_col).is_null().or(hi_cmp));
+                join_filter = Some(match join_filter {
+                    Some(prev) => prev.and(pred),
+                    None => pred,
+                });
+            }
+            cancel.entered(RunPhase::Join);
+            let mut found = vec![vec![]; left.len()];
+            rt.block_on(async {
             let work = async {
                 let frame = left_frame.join(right_frame, JoinType::Inner,
                     &["l_key"], &["r_key"], join_filter)?.select_columns(&["l_idx", "r_idx"])?;
@@ -2063,9 +2098,12 @@ fn execute(
         }).map_err(|e| if cancel.load(Ordering::Acquire) {
             Error::new("CANCELLED", "execution", "run cancelled")
         } else { engine_error(e) })?;
-        for candidates in &mut found {
-            candidates.sort_unstable();
-        }
+            for candidates in &mut found {
+                candidates.sort_unstable();
+            }
+            found
+        };
+        drop(reservation);
         // One-to-one and one-to-many targets belong to at most one anchor.
         let mut uses = vec![0usize; right.len()];
         for &r in found.iter().flatten() {
@@ -2440,6 +2478,11 @@ fn execute(
                         .map(|s| s.identity.clone())
                 })
                 .flatten();
+            let prepare_columns: Vec<bool> = output
+                .columns
+                .iter()
+                .map(|column| needs_preparation(&column.expr))
+                .collect();
             // One anchor line. A streamed anchor's line reads its record from the
             // current batch (docs/spec/slice-7.md, phase 3). Lines share nothing:
             // what one produces goes to its chunk, and chunks are applied in order.
@@ -2522,16 +2565,21 @@ fn execute(
                 }
                 out.eligible += 1;
                 let mut values = BTreeMap::new();
-                for column in &output.columns {
-                    let prepared = prepare(
-                        Cow::Borrowed(&column.expr),
-                        recipe,
-                        &view,
-                        &matches,
-                        &output.anchor,
-                        row_index,
-                        &output.complete,
-                    )
+                for (column, &rewrite) in output.columns.iter().zip(&prepare_columns) {
+                    let expr = Cow::Borrowed(&column.expr);
+                    let prepared = if rewrite {
+                        prepare(
+                            expr,
+                            recipe,
+                            &view,
+                            &matches,
+                            &output.anchor,
+                            row_index,
+                            &output.complete,
+                        )
+                    } else {
+                        Ok(expr)
+                    }
                     .map_err(|e| {
                         tag_expr(
                             e,
@@ -4136,6 +4184,14 @@ fn reduce(values: &[Value], function: &str) -> Result<Value> {
         )),
     }
 }
+/// Expressions without features or detail aggregates can be evaluated as written.
+fn needs_preparation(expr: &Expr) -> bool {
+    matches!(expr, Expr::Feature { .. } | Expr::Aggregate { .. })
+        || crate::validation::children(expr)
+            .into_iter()
+            .any(needs_preparation)
+}
+
 fn prepare<'a>(
     expr: Cow<'a, Expr>,
     recipe: &Recipe,

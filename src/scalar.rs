@@ -250,6 +250,48 @@ pub(crate) fn canonical_key<'a>(
     Ok((!has_null).then_some(key))
 }
 
+/// A key for matching validated rows. Common short tuples can borrow their
+/// values directly. Decimal tuples still use the normalized representation.
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) enum MatchKey<'a> {
+    Inline([Option<&'a crate::model::Value>; 3]),
+    Canonical(String),
+}
+impl MatchKey<'_> {
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        match self {
+            Self::Inline(_) => 0,
+            Self::Canonical(text) => text.capacity(),
+        }
+    }
+}
+
+pub(crate) fn match_key<'a>(
+    row: &'a crate::model::Row,
+    names: &[String],
+) -> Result<Option<MatchKey<'a>>, crate::model::Error> {
+    use crate::model::Value;
+    let values = || {
+        names
+            .iter()
+            .map(|name| row.fields.get(name).unwrap_or(&Value::Null))
+    };
+    let canonical = || canonical_key(values()).map(|key| key.map(MatchKey::Canonical));
+    if names.len() > 3 {
+        return canonical();
+    }
+    let mut parts = [None; 3];
+    let mut null = false;
+    for (part, value) in parts.iter_mut().zip(values()) {
+        match value {
+            Value::Decimal { .. } => return canonical(),
+            Value::Null => null = true,
+            _ => *part = Some(value),
+        }
+    }
+    Ok((!null).then_some(MatchKey::Inline(parts)))
+}
+
 /// Key text in which nulls are ordinary components, as in group keys.
 pub(crate) fn key_with_nulls<'a>(
     values: impl IntoIterator<Item = &'a crate::model::Value>,

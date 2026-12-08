@@ -498,7 +498,14 @@ impl SourceReader<'_> {
         }
         let expanded = &mut used.expanded;
         let mut decode = |sink: &mut dyn RowSink| match binding.adapter.as_str() {
-            "json" => read_json(source, bytes, &reference, &admission, cancel, sink),
+            "json" => read_json(
+                source,
+                bytes,
+                &reference,
+                Some(&admission.limits),
+                cancel,
+                sink,
+            ),
             "csv" => read_csv(source, binding, bytes, &reference, &admission, cancel, sink),
             "xlsx" => read_xlsx(
                 source, binding, bytes, &reference, &admission, expanded, cancel, sink,
@@ -542,7 +549,7 @@ impl SourceReader<'_> {
             (None, None) => held.bytes,
         };
         used.peak = used.retained.saturating_add(peak);
-        let (mut rows, conversion_us) = match (keyed, target) {
+        let (rows, conversion_us) = match (keyed, target) {
             (Some(keyed), _) => keyed.finish().map_err(subject)?,
             (None, Some(target)) => {
                 let (rows, conversion_us, store, kept) = target.finish().map_err(subject)?;
@@ -568,21 +575,35 @@ impl SourceReader<'_> {
             policy.limits.lookup_rows
         };
         limit(rows.len() <= max, "source row count").map_err(subject)?;
-        let mut identities: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut identities = std::collections::HashMap::with_capacity(rows.len());
+        let mut repeated: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut null_identities = Vec::new();
         let mut batch_bytes = 0usize;
-        for (i, row) in rows.iter_mut().enumerate() {
+        for (i, row) in rows.iter().enumerate() {
             check_cancel(cancel).map_err(subject)?;
-            let key: Vec<_> = source
-                .identity
-                .iter()
-                .map(|id| row.fields.get(id).cloned().unwrap_or(Value::Null))
-                .collect();
-            match crate::scalar::canonical_key(key.iter()).map_err(subject)? {
+            match crate::scalar::match_key(row, &source.identity).map_err(subject)? {
                 None => null_identities.push(i),
-                Some(key) => identities.entry(key).or_default().push(i),
+                Some(key) => {
+                    use std::collections::hash_map::Entry;
+                    match identities.entry(key) {
+                        Entry::Vacant(entry) => {
+                            entry.insert(i);
+                        }
+                        Entry::Occupied(entry) => {
+                            let parts = source
+                                .identity
+                                .iter()
+                                .map(|id| row.fields.get(id).unwrap_or(&Value::Null));
+                            let key = crate::scalar::canonical_key(parts)
+                                .map_err(subject)?
+                                .expect("this identity contained no null");
+                            let first = *entry.get();
+                            repeated.entry(key).or_insert_with(|| vec![first]).push(i);
+                        }
+                    }
+                }
             }
-            let size = crate::admission::serialized_size(row).map_err(io_error)?;
+            let size = crate::admission::row_json_size(row);
             limit(
                 size <= policy.limits.batch_bytes,
                 "single decoded record bytes",
@@ -603,11 +624,8 @@ impl SourceReader<'_> {
                 )?;
             }
         }
-        let duplicates: Vec<usize> = identities
-            .into_values()
-            .filter(|rows| rows.len() > 1)
-            .flatten()
-            .collect();
+        drop(identities);
+        let duplicates: Vec<usize> = repeated.into_values().flatten().collect();
         for (code, affected, what) in [
             (
                 "NULL_IDENTITY",
@@ -1186,7 +1204,7 @@ impl RowSink for RowCollector<'_> {
             self.rows.len() < self.policy.limits.lookup_rows,
             "source row count",
         )?;
-        let size = crate::admission::serialized_size(&row).map_err(io_error)?;
+        let size = crate::admission::row_json_size(&row);
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
         }
@@ -1266,7 +1284,7 @@ fn key_record(row: &Row, keep: &crate::record::FieldNames) -> Row {
     };
     for name in keep.iter() {
         if let Some(value) = row.fields.get(name) {
-            kept.fields.insert(name.clone(), value.clone());
+            kept.fields.insert_borrowed(name, value.clone());
         }
     }
     kept
@@ -1385,6 +1403,7 @@ struct TargetCollector<'a> {
     position: usize,
     fields: Vec<(String, Field)>,
     keep: crate::record::FieldNames,
+    projected: crate::record::FieldNames,
     at_source: bool,
     /// Held records, or key records once spilling.
     rows: Vec<Row>,
@@ -1421,6 +1440,7 @@ impl<'a> TargetCollector<'a> {
                 .map(|(n, f)| (n.clone(), f.clone()))
                 .collect(),
             keep: target_key_fields(recipe, source),
+            projected: projected_names(source),
             at_source,
             rows: Vec::new(),
             spilling: false,
@@ -1459,14 +1479,13 @@ impl<'a> TargetCollector<'a> {
     fn spill(&mut self, row: Row) -> Result<()> {
         if let Some(file) = &mut self.file {
             use std::io::Write;
-            self.buffer.clear();
-            serde_json::to_writer(&mut self.buffer, &row).map_err(io_error)?;
+            crate::spill::encode(&mut self.buffer, &row, &self.projected);
             file.write_all(&self.buffer).map_err(spill_error)?;
             let end = self.offsets[self.offsets.len() - 1] + self.buffer.len() as u64;
             self.offsets.push(end);
         }
         let kept = key_record(&row, &self.keep);
-        let size = crate::admission::serialized_size(&kept).map_err(io_error)?;
+        let size = crate::admission::row_json_size(&kept);
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
@@ -1543,7 +1562,7 @@ impl RowSink for TargetCollector<'_> {
                 }
             }
         }
-        let size = crate::admission::serialized_size(&row).map_err(io_error)?;
+        let size = crate::admission::row_json_size(&row);
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
         }
@@ -1708,7 +1727,7 @@ impl RowSink for KeyCollector<'_> {
             self.rows.len() < self.policy.limits.lookup_rows,
             "source row count",
         )?;
-        let size = crate::admission::serialized_size(&row).map_err(io_error)?;
+        let size = crate::admission::row_json_size(&row);
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
         }
@@ -1718,7 +1737,7 @@ impl RowSink for KeyCollector<'_> {
             "decoded batch bytes",
         )?;
         let kept = key_record(&row, &self.keep);
-        let size = crate::admission::serialized_size(&kept).map_err(io_error)?;
+        let size = crate::admission::row_json_size(&kept);
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
@@ -1921,6 +1940,13 @@ impl Streams {
             Store::File { file, offsets } => {
                 // Reads at an offset: workers share the file.
                 use std::os::unix::fs::FileExt;
+                let names = projected_names(&target.source);
+                let reference = SourceReference {
+                    source: target.reference.source.as_ref().into(),
+                    binding: target.reference.binding.as_ref().into(),
+                    fingerprint: target.reference.fingerprint.as_ref().into(),
+                    location: String::new(),
+                };
                 let mut rows = Vec::with_capacity(positions.len());
                 let mut buffer = Vec::new();
                 let mut i = 0;
@@ -1939,17 +1965,9 @@ impl Streams {
                     for position in first..=last {
                         let span = (offsets[position] - start) as usize
                             ..(offsets[position + 1] - start) as usize;
-                        rows.push(serde_json::from_slice::<Row>(&buffer[span]).map_err(|e| {
-                            if e.is_data() {
-                                changed(format!(
-                                    "has an invalid record format at line {} column {}",
-                                    e.line(),
-                                    e.column()
-                                ))
-                            } else {
-                                changed(format!("did not decode: {e}"))
-                            }
-                        })?);
+                        let row = crate::spill::decode(&buffer[span], &names, &reference)
+                            .ok_or_else(|| changed("has an invalid record format".into()))?;
+                        rows.push(row);
                     }
                     i = end;
                 }
@@ -2047,7 +2065,7 @@ impl Streams {
                 source,
                 &deferred.bytes,
                 reference,
-                policy,
+                None,
                 cancel,
                 &mut batches,
             ),
@@ -2916,11 +2934,12 @@ fn json_pointer_tokens(pointer: &str) -> Result<Vec<String>> {
 fn json_lookup<'v>(
     root: &'v serde_json::Value,
     pointer: &str,
+    tokens: &[String],
 ) -> Result<Option<&'v serde_json::Value>> {
     let mut current = root;
-    for token in json_pointer_tokens(pointer)? {
+    for token in tokens {
         current = match current {
-            serde_json::Value::Object(map) => match map.get(&token) {
+            serde_json::Value::Object(map) => match map.get(token) {
                 Some(next) => next,
                 None => return Ok(None),
             },
@@ -3005,37 +3024,43 @@ fn read_json(
     source: &Source,
     bytes: &[u8],
     reference: &SourceReference,
-    policy: &Policy,
+    limits: Option<&Limits>,
     cancel: &AtomicBool,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
-    for path in source
+    let array = source
         .projection
         .array
+        .as_deref()
+        .map(|path| Ok((path, json_pointer_tokens(path)?)))
+        .transpose()?;
+    let fields = source
+        .projection
+        .fields
         .iter()
-        .chain(source.projection.fields.values().map(|f| &f.path))
-    {
-        json_pointer_tokens(path)?;
+        .map(|(name, field)| Ok((name, field, json_pointer_tokens(&field.path)?)))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(limits) = limits {
+        json_preflight(bytes, limits, cancel)?;
+        parse_json::<UniqueJson>(bytes, cancel)?;
     }
-    json_preflight(bytes, &policy.limits, cancel)?;
-    parse_json::<UniqueJson>(bytes, cancel)?;
+    // A streamed anchor rereads the immutable bytes its first pass checked.
     let root: serde_json::Value = parse_json(bytes, cancel)?;
-    let records: Vec<&serde_json::Value> = match &source.projection.array {
-        Some(path) => json_lookup(&root, path)?
+    let records = match &array {
+        Some((path, tokens)) => json_lookup(&root, path, tokens)?
             .and_then(|v| v.as_array())
+            .map(Vec::as_slice)
             .ok_or_else(|| {
                 err(
                     "INVALID_PROJECTION",
                     "declared JSON array is missing or not an array",
                 )
-            })?
-            .iter()
-            .collect(),
-        None => vec![&root],
+            })?,
+        None => std::slice::from_ref(&root),
     };
     let names = projected_names(source);
     let mut failures = ValueFailures::default();
-    for (index, record) in records.into_iter().enumerate() {
+    for (index, record) in records.iter().enumerate() {
         check_cancel(cancel)?;
         let mut row = blank_row(&names, &reference);
         row.reference.location = source
@@ -3045,20 +3070,23 @@ fn read_json(
             .map(|p| format!("{p}/{index}"))
             .unwrap_or_default();
         let filled = (|| -> Result<()> {
-            for (name, field) in &source.projection.fields {
-                let raw = json_lookup(if field.header { &root } else { record }, &field.path)?
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null);
-                let text = match &raw {
+            for (name, field, tokens) in &fields {
+                let raw = json_lookup(
+                    if field.header { &root } else { record },
+                    &field.path,
+                    tokens,
+                )?
+                .unwrap_or(&serde_json::Value::Null);
+                let text = match raw {
                     serde_json::Value::Null => None,
-                    serde_json::Value::String(s) => Some(s.clone()),
+                    serde_json::Value::String(s) => Some(s.as_str()),
                     serde_json::Value::Number(n)
                         if matches!(field.data_type, Type::Int64 | Type::Decimal) =>
                     {
-                        Some(n.to_string())
+                        Some(n.as_str())
                     }
                     serde_json::Value::Bool(b) if field.data_type == Type::Boolean => {
-                        Some(b.to_string())
+                        Some(if *b { "true" } else { "false" })
                     }
                     _ => {
                         return Err(err(
@@ -3070,9 +3098,9 @@ fn read_json(
                 if matches!(field.data_type, Type::String) && !raw.is_string() && !raw.is_null() {
                     return Err(err("INVALID_VALUE", "JSON string required"));
                 }
-                let value = value_from_text(text.as_deref(), name, field)?;
-                row.raw.insert(name.clone(), raw);
-                row.fields.insert(name.clone(), value);
+                let value = value_from_text(text, name, field)?;
+                row.raw.insert_borrowed(name, raw.clone());
+                row.fields.insert_borrowed(name, value);
             }
             Ok(())
         })();
@@ -3312,9 +3340,9 @@ fn read_csv(
                     Some(decoded)
                 };
                 row.fields
-                    .insert((*name).clone(), value_from_text(text, name, field)?);
+                    .insert_borrowed(name, value_from_text(text, name, field)?);
                 row.raw
-                    .insert((*name).clone(), serde_json::Value::String(original.into()));
+                    .insert_borrowed(name, serde_json::Value::String(original.into()));
             }
             Ok(())
         })();
@@ -3392,6 +3420,7 @@ fn coordinate(text: &str) -> Result<(usize, usize)> {
 }
 /// Workbook facts established by preflight that calamine does not expose.
 struct XlsxPreflight {
+    has_formulas: bool,
     /// A workbook part asks consumers to recalculate on load, so stored formula
     /// results are placeholders whose presence cannot be trusted.
     full_calc_on_load: bool,
@@ -3422,6 +3451,7 @@ fn xlsx_preflight(
     let mut archive =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| err("INVALID_XLSX", e.to_string()))?;
     let mut full_calc_on_load = false;
+    let mut has_formulas = false;
     for i in 0..archive.len() {
         check_cancel(cancel)?;
         let mut entry = archive
@@ -3557,7 +3587,10 @@ fn xlsx_preflight(
                                 "worksheet cell/range limit",
                             )?;
                         }
-                        "f" if in_cell => formula = true,
+                        "f" => {
+                            has_formulas = true;
+                            formula |= in_cell;
+                        }
                         // An empty `<v/>` holds no stored value.
                         "v" if in_cell && !empty => {
                             cache = true;
@@ -3598,7 +3631,10 @@ fn xlsx_preflight(
             }
         }
     }
-    Ok(XlsxPreflight { full_calc_on_load })
+    Ok(XlsxPreflight {
+        full_calc_on_load,
+        has_formulas,
+    })
 }
 fn cell_label(mut col: u32, row: u32) -> String {
     let mut label = String::new();
@@ -3833,7 +3869,10 @@ fn read_xlsx(
     check_cancel(cancel)?;
     let range = book.worksheet_range(sheet).map_err(xlsx_reader_error)?;
     check_cancel(cancel)?;
-    let formulas = book.worksheet_formula(sheet).map_err(xlsx_reader_error)?;
+    let formulas = preflight
+        .has_formulas
+        .then(|| book.worksheet_formula(sheet).map_err(xlsx_reader_error))
+        .transpose()?;
     let Some((_, end_col)) = range.end() else {
         return Err(err("INVALID_PROJECTION", "worksheet has no header"));
     };
@@ -3866,15 +3905,15 @@ fn read_xlsx(
     let mut failures = ValueFailures::default();
     let end_row = range.end().unwrap().0;
     let date_system = if epoch1904 { "1904" } else { "1900" };
-    for row_index in header_row + 1..=end_row {
-        check_cancel(cancel)?;
-        let mut row = blank_row(&names, &reference);
+    let build = |row_index, names: &crate::record::FieldNames, reference: &SourceReference| {
+        let mut row = blank_row(names, reference);
         row.reference.location = format!("{sheet}!{}", row_index + 1);
         let filled = (|| -> Result<()> {
             for (name, field, col) in &columns {
                 let cell = range.get_value((row_index, *col)).unwrap_or(&Data::Empty);
                 let formula = formulas
-                    .get_value((row_index, *col))
+                    .as_ref()
+                    .and_then(|formulas| formulas.get_value((row_index, *col)))
                     .filter(|s| !s.is_empty());
                 if formula.is_some() {
                     if matches!(cell, Data::Empty) {
@@ -3982,25 +4021,80 @@ fn read_xlsx(
                     }
                 };
                 let (cell_type, observed) = xlsx_observed(cell);
-                row.raw.insert(
-                    (*name).clone(),
-                    serde_json::json!({
-                        "cell": format!("{sheet}!{}", cell_label(*col, row_index)),
-                        "cell_type": cell_type,
-                        "observed": observed,
-                        "formula": formula,
-                        "quantization": quant_policy,
-                        "conversion": conversion,
-                        "date_system": date_system,
-                    }),
-                );
-                row.fields.insert((*name).clone(), value);
+                use serde_json::Value as Json;
+                let original = serde_json::Map::from_iter([
+                    (
+                        "cell".into(),
+                        Json::String(format!("{sheet}!{}", cell_label(*col, row_index))),
+                    ),
+                    ("cell_type".into(), Json::from(cell_type)),
+                    ("observed".into(), Json::String(observed)),
+                    (
+                        "formula".into(),
+                        formula.map_or(Json::Null, |s| Json::String(s.clone())),
+                    ),
+                    ("quantization".into(), serde_json::json!(quant_policy)),
+                    (
+                        "conversion".into(),
+                        conversion.map_or(Json::Null, Json::from),
+                    ),
+                    ("date_system".into(), Json::from(date_system)),
+                ]);
+                row.raw.insert_borrowed(name, Json::Object(original));
+                row.fields.insert_borrowed(name, value);
             }
             Ok(())
         })();
         match filled {
-            Ok(()) => rows.push(row)?,
-            Err(error) => failures.record(error, &row.reference)?,
+            Ok(()) => Ok(row),
+            Err(error) => Err((error, row.reference)),
+        }
+    };
+    let first = header_row + 1;
+    let mut consume = |result| match result {
+        Ok(row) => rows.push(row),
+        Err((error, reference)) => failures.record(error, &reference),
+    };
+    // Use the same bounded chunks as the source pipe. Keep small workbooks
+    // and workbooks with large cell values on the single-row path.
+    let threads = crate::parallel::workers().min(4);
+    let parallel = threads > 1
+        && columns.len() <= 32
+        && end_row.saturating_sub(first) >= 8 * PIPE_ROWS as u32
+        && !range
+            .used_cells()
+            .any(|(_, _, cell)| matches!(cell, Data::String(text) if text.len() > 4096));
+    if parallel {
+        let chunk = PIPE_ROWS.min(policy.limits.batch_rows.max(1)) as u32;
+        crate::parallel::ordered(
+            threads,
+            |indices: std::ops::RangeInclusive<u32>| {
+                let names = std::sync::Arc::new(names.as_ref().clone());
+                let reference = SourceReference {
+                    source: reference.source.as_ref().into(),
+                    binding: reference.binding.as_ref().into(),
+                    fingerprint: reference.fingerprint.as_ref().into(),
+                    location: String::new(),
+                };
+                indices
+                    .take_while(|_| !cancel.load(Ordering::Relaxed))
+                    .map(|index| build(index, &names, &reference))
+                    .collect::<Vec<_>>()
+            },
+            |submit| {
+                (first..=end_row)
+                    .step_by(chunk as usize)
+                    .try_for_each(|from| submit(from..=end_row.min(from.saturating_add(chunk - 1))))
+            },
+            |built| {
+                check_cancel(cancel)?;
+                built.into_iter().try_for_each(&mut consume)
+            },
+        )?;
+    } else {
+        for row_index in first..=end_row {
+            check_cancel(cancel)?;
+            consume(build(row_index, &names, reference))?;
         }
     }
     failures.finish()?;
