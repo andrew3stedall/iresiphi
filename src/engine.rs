@@ -1596,6 +1596,22 @@ impl Lines {
     }
 }
 
+/// Every record of `source` has an identity, and no two share one.
+fn check_identity(source: &Source, rows: &[Row]) -> Result<()> {
+    let mut seen = std::collections::HashSet::with_capacity(rows.len());
+    for row in rows {
+        let k = key(row, &source.identity)?.ok_or_else(|| {
+            Error::new("NULL_IDENTITY", "data", source.id.clone())
+                .with_subject(format!("source:{}", source.id))
+        })?;
+        if !seen.insert(k) {
+            return Err(Error::new("DUPLICATE_IDENTITY", "data", source.id.clone())
+                .with_subject(format!("source:{}", source.id)));
+        }
+    }
+    Ok(())
+}
+
 fn execute(
     declared: &Recipe,
     recipe: &Recipe,
@@ -1706,30 +1722,52 @@ fn execute(
         format!("full: every projected field of every record read; {rows_read} source records{text_note}"),
     );
     let records: usize = sources.values().map(Vec::len).sum();
+    // Each source's identities are hashed a chunk at a time on workers and
+    // compared here. A source with a missing identity or two equal hashes is
+    // checked again record by record, which names what is wrong, if anything.
+    let hashing = std::collections::hash_map::RandomState::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut doubtful = false;
     parallel::ordered(
         if records > LINE_CHUNK {
             parallel::workers()
         } else {
             1
         },
-        |source: &Source| -> Result<&Source> {
-            let rows = &sources[&source.id];
-            let mut seen = std::collections::HashSet::with_capacity(rows.len());
-            for row in rows {
-                let k = key(row, &source.identity)?.ok_or_else(|| {
-                    Error::new("NULL_IDENTITY", "data", source.id.clone())
-                        .with_subject(format!("source:{}", source.id))
-                })?;
-                if !seen.insert(k) {
-                    return Err(Error::new("DUPLICATE_IDENTITY", "data", source.id.clone())
-                        .with_subject(format!("source:{}", source.id)));
-                }
-            }
-            Ok(source)
+        |(source, rows, last): (&Source, &[Row], bool)| {
+            let hashes: Vec<Option<u64>> = rows
+                .iter()
+                .map(|row| {
+                    let key = key(row, &source.identity).ok().flatten()?;
+                    Some(std::hash::BuildHasher::hash_one(&hashing, key))
+                })
+                .collect();
+            (source, hashes, last)
         },
-        |submit| declared.sources.iter().try_for_each(submit),
-        |checked| {
-            progress.nodes.push(format!("source:{}", checked?.id));
+        |submit| {
+            declared.sources.iter().try_for_each(|source| {
+                let mut chunks = sources[&source.id].chunks(LINE_CHUNK).peekable();
+                if chunks.peek().is_none() {
+                    return submit((source, &[], true));
+                }
+                while let Some(rows) = chunks.next() {
+                    submit((source, rows, chunks.peek().is_none()))?;
+                }
+                Ok(())
+            })
+        },
+        |(source, hashes, last)| {
+            doubtful |= hashes
+                .into_iter()
+                .any(|hash| !hash.is_some_and(|hash| seen.insert(hash)));
+            if last {
+                if std::mem::take(&mut doubtful) {
+                    check_identity(source, &sources[&source.id])?;
+                }
+                // Identities are unique within one source.
+                seen.clear();
+                progress.nodes.push(format!("source:{}", source.id));
+            }
             Ok(())
         },
     )?;
