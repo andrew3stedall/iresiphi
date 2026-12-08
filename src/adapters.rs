@@ -8,11 +8,10 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashSet, hash_map::RandomState},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::CString,
     fmt,
     fs::File,
-    hash::BuildHasher,
     io::{Cursor, Read},
     os::fd::{AsRawFd, FromRawFd},
     os::unix::fs::MetadataExt,
@@ -639,7 +638,7 @@ impl SourceReader<'_> {
         limit(rows.len() <= max, "source row count").map_err(subject)?;
         // Workers hand over a hash of each identity, so that its text never
         // leaves the thread that made it. Equal hashes are looked into below.
-        let hashing = RandomState::new();
+        let hashing = ahash::RandomState::new();
         let mut seen = HashSet::with_capacity(rows.len());
         let mut repeated = false;
         let mut null_identities = Vec::new();
@@ -1396,8 +1395,18 @@ impl Shared {
     }
 }
 
-/// One decoded record, or the value it failed on and where it is.
-type Decoded = std::result::Result<Row, Box<(Error, SourceReference)>>;
+/// Decoded record and, when originals were encoded directly, its spill bytes
+/// and exact size in the JSON transport.
+struct DecodedRow {
+    row: Row,
+    spill: Option<(Vec<u8>, usize)>,
+}
+impl From<Row> for DecodedRow {
+    fn from(row: Row) -> Self {
+        Self { row, spill: None }
+    }
+}
+type Decoded = std::result::Result<DecodedRow, Box<(Error, SourceReference)>>;
 
 /// One record of a [`Chunk`].
 enum Item {
@@ -1447,8 +1456,8 @@ fn decode_chunk<'a, J>(
     // Records still to be converted, kept only while this job runs.
     let mut dropped = Vec::new();
     let mut ended = decode(job, &mut |record| {
-        let row = match record {
-            Ok(row) => row,
+        let DecodedRow { row, spill } = match record {
+            Ok(record) => record,
             Err(failed) => {
                 items.push(Item::Failed(failed));
                 return Ok(());
@@ -1463,10 +1472,15 @@ fn decode_chunk<'a, J>(
             });
             return Ok(());
         };
-        if prepare.text {
-            crate::spill::encode(&mut text, &row);
-        }
-        let size = crate::admission::row_json_size(&row);
+        let size = if let Some((encoded, size)) = spill {
+            text.extend_from_slice(&encoded);
+            size
+        } else {
+            if prepare.text {
+                crate::spill::encode(&mut text, &row);
+            }
+            crate::admission::row_json_size(&row)
+        };
         uncharged = uncharged.saturating_add(size);
         if uncharged >= CHARGE_BYTES {
             charged = charged.saturating_add(uncharged);
@@ -1547,7 +1561,7 @@ fn decode_records<J: Send>(
     if split.threads < 2 {
         jobs.try_for_each(|job| {
             decode(job, &mut |record| match record {
-                Ok(row) => sink.push(row),
+                Ok(record) => sink.push(record.row),
                 Err(failed) => failures.record(failed.0, &failed.1),
             })
         })?;
@@ -2385,19 +2399,25 @@ impl Streams {
                 let mut rows = Vec::with_capacity(positions.len());
                 let mut buffer = Vec::new();
                 let mut i = 0;
-                // Neighbouring records are read with one read.
+                // A batch often reaches alternating records. Reading through
+                // small gaps saves a separate file read for each record.
+                const MAX_GAP: u64 = 4096;
+                const MAX_READ: u64 = 1 << 20;
                 while i < positions.len() {
                     check_cancel(cancel)?;
+                    let start = offsets[positions[i]];
                     let mut end = i + 1;
-                    while end < positions.len() && positions[end] == positions[end - 1] + 1 {
+                    while end < positions.len()
+                        && offsets[positions[end]] - offsets[positions[end - 1] + 1] <= MAX_GAP
+                        && offsets[positions[end] + 1] - start <= MAX_READ
+                    {
                         end += 1;
                     }
-                    let (first, last) = (positions[i], positions[end - 1]);
-                    let start = offsets[first];
+                    let last = positions[end - 1];
                     buffer.resize((offsets[last + 1] - start) as usize, 0);
                     file.read_exact_at(&mut buffer, start)
                         .map_err(spill_error)?;
-                    for position in first..=last {
+                    for &position in &positions[i..end] {
                         let span = (offsets[position] - start) as usize
                             ..(offsets[position + 1] - start) as usize;
                         let row = crate::spill::decode(
@@ -2480,9 +2500,14 @@ impl Streams {
         let mut expanded = 0;
         // Its records are decoded in order on this thread, beside the workers
         // building output lines.
+        let alongside = deferred.bytes.len() >= SPLIT_BYTES && crate::parallel::workers() > 1;
         let split = Split {
-            threads: 1,
-            beside: deferred.bytes.len() >= SPLIT_BYTES && crate::parallel::workers() > 1,
+            threads: if alongside && binding.adapter == "json" {
+                2
+            } else {
+                1
+            },
+            beside: alongside,
             prepare: None,
         };
         let read = match binding.adapter.as_str() {
@@ -3233,6 +3258,28 @@ fn normalize_decimal_core<'a, O: DecimalOutput<'a>, const CHECK_PRECISION: bool>
 // A validation pass catches duplicate keys even in unprojected subtrees. Parsing into
 // serde_json::Value alone would silently overwrite them.
 struct UniqueJson;
+struct JsonKey<'a>(Cow<'a, str>);
+impl<'de> Deserialize<'de> for JsonKey<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl<'de> Visitor<'de> for KeyVisitor {
+            type Value = JsonKey<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a JSON key")
+            }
+            fn visit_borrowed_str<E: de::Error>(
+                self,
+                key: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(JsonKey(Cow::Borrowed(key)))
+            }
+            fn visit_str<E: de::Error>(self, key: &str) -> std::result::Result<Self::Value, E> {
+                Ok(JsonKey(Cow::Owned(key.to_owned())))
+            }
+        }
+        d.deserialize_str(KeyVisitor)
+    }
+}
 /// serde_json's reader API lets cancellation interrupt both parsing passes,
 /// including a large unprojected subtree, rather than waiting for a whole tree.
 struct JsonReader<'a> {
@@ -3248,7 +3295,16 @@ impl Read for JsonReader<'_> {
     }
 }
 fn parse_json<T: serde::de::DeserializeOwned>(bytes: &[u8], cancel: &AtomicBool) -> Result<T> {
-    serde_json::from_reader(JsonReader { bytes, cancel }).map_err(|error| {
+    check_cancel(cancel)?;
+    // On bounded documents the slice parser avoids a reader call per byte.
+    // Larger parses continue to check cancellation as the parser reads.
+    let result = if bytes.len() <= 8 << 20 {
+        serde_json::from_slice(bytes)
+    } else {
+        serde_json::from_reader(JsonReader { bytes, cancel })
+    };
+    check_cancel(cancel)?;
+    result.map_err(|error| {
         if cancel.load(Ordering::Relaxed) {
             err("CANCELLED", "source read cancelled")
         } else if error.to_string().contains("duplicate JSON key") {
@@ -3270,9 +3326,21 @@ impl<'de> Deserialize<'de> for UniqueJson {
                 self,
                 mut map: M,
             ) -> std::result::Result<UniqueJson, M::Error> {
-                let mut keys = BTreeSet::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    if !keys.insert(key) {
+                let mut inline = smallvec::SmallVec::<[Cow<'de, str>; 8]>::new();
+                let mut wide: Option<BTreeSet<_>> = None;
+                while let Some(JsonKey(key)) = map.next_key()? {
+                    if inline.len() == inline.inline_size() {
+                        wide = Some(inline.drain(..).collect());
+                    }
+                    let unique = if let Some(keys) = &mut wide {
+                        keys.insert(key)
+                    } else if inline.contains(&key) {
+                        false
+                    } else {
+                        inline.push(key);
+                        true
+                    };
+                    if !unique {
                         return Err(de::Error::custom("duplicate JSON key"));
                     }
                     map.next_value::<UniqueJson>()?;
@@ -3491,8 +3559,91 @@ fn read_json(
         .iter()
         .map(|(name, field)| Ok((name, field, json_pointer_tokens(&field.path)?)))
         .collect::<Result<Vec<_>>>()?;
-    let root = if let Some(limits) = limits {
+    if let Some(limits) = limits {
         json_preflight(bytes, limits, cancel)?;
+    }
+    let invalid_array = || {
+        err(
+            "INVALID_PROJECTION",
+            "declared JSON array is missing or not an array",
+        )
+    };
+    let shared = Shared::new(source, reference);
+    // A large array can be split into borrowed record spans. Workers parse
+    // their own spans, so the full document's object tree never has to exist.
+    // Use the general reader for unusual document roots or very large inputs,
+    // where its incremental cancellation checks are needed.
+    if let Some((path, tokens)) = &array
+        && tokens.len() == 1
+        && (SPLIT_BYTES..=8 << 20).contains(&bytes.len())
+        && split.threads > 1
+        && let Ok(root) =
+            serde_json::from_slice::<BTreeMap<String, &serde_json::value::RawValue>>(bytes)
+        && !root.contains_key("$serde_json::private::Number")
+        && let Some(records) = root.get(&tokens[0])
+        && records.get().starts_with('[')
+    {
+        if limits.is_some() {
+            parse_json::<UniqueJson>(bytes, cancel)?;
+        }
+        let records: Vec<&serde_json::value::RawValue> =
+            serde_json::from_str(records.get()).map_err(|e| err("INVALID_JSON", e.to_string()))?;
+        let headers: Vec<_> = fields
+            .iter()
+            .map(|(_, field, tokens)| {
+                if !field.header || tokens.is_empty() {
+                    return Ok(None);
+                }
+                root.get(&tokens[0])
+                    .map(|raw| {
+                        let value = serde_json::from_str(raw.get())
+                            .map_err(|e| err("INVALID_JSON", e.to_string()))?;
+                        json_lookup(&value, &field.path, &tokens[1..]).map(|found| found.cloned())
+                    })
+                    .transpose()
+                    .map(Option::flatten)
+            })
+            .collect();
+        return decode_records(
+            split,
+            runs(records.len()),
+            |mut run, emit| {
+                let shared = shared.copy();
+                run.try_for_each(|index| {
+                    check_cancel(cancel)?;
+                    let record = serde_json::from_str(records[index].get())
+                        .map_err(|e| err("INVALID_JSON", e.to_string()))?;
+                    project_json_record(
+                        &shared,
+                        Some(path),
+                        index,
+                        &fields,
+                        |i, field, tokens| {
+                            if field.header {
+                                // A document object cannot itself be a scalar field.
+                                if tokens.is_empty() {
+                                    return Err(err(
+                                        "INVALID_VALUE",
+                                        "JSON value type differs from declared scalar type",
+                                    ));
+                                }
+                                headers[i]
+                                    .as_ref()
+                                    .map(|v| v.as_ref())
+                                    .map_err(Clone::clone)
+                            } else {
+                                json_lookup(&record, &field.path, tokens)
+                            }
+                        },
+                        emit,
+                    )
+                })
+            },
+            cancel,
+            rows,
+        );
+    }
+    let root = if limits.is_some() {
         parse_unique(bytes, cancel, split.beside)?
     } else {
         // A streamed anchor rereads the immutable bytes its first pass checked.
@@ -3502,67 +3653,25 @@ fn read_json(
         Some((path, tokens)) => json_lookup(&root, path, tokens)?
             .and_then(|v| v.as_array())
             .map(Vec::as_slice)
-            .ok_or_else(|| {
-                err(
-                    "INVALID_PROJECTION",
-                    "declared JSON array is missing or not an array",
-                )
-            })?,
+            .ok_or_else(invalid_array)?,
         None => std::slice::from_ref(&root),
     };
-    let shared = Shared::new(source, reference);
-    let build = |shared: &Shared,
-                 index: usize,
-                 emit: &mut dyn FnMut(Decoded) -> Result<()>|
-     -> Result<()> {
-        let record = &records[index];
+    let build = |shared: &Shared, index: usize, emit: &mut dyn FnMut(Decoded) -> Result<()>| {
         check_cancel(cancel)?;
-        let mut row = shared.blank();
-        row.reference.location = source
-            .projection
-            .array
-            .as_ref()
-            .map(|p| format!("{p}/{index}"))
-            .unwrap_or_default();
-        let filled = (|| -> Result<()> {
-            for (name, field, tokens) in &fields {
-                let raw = json_lookup(
-                    if field.header { &root } else { record },
+        project_json_record(
+            shared,
+            source.projection.array.as_deref(),
+            index,
+            &fields,
+            |_, field, tokens| {
+                json_lookup(
+                    if field.header { &root } else { &records[index] },
                     &field.path,
                     tokens,
-                )?
-                .unwrap_or(&serde_json::Value::Null);
-                let text = match raw {
-                    serde_json::Value::Null => None,
-                    serde_json::Value::String(s) => Some(s.as_str()),
-                    serde_json::Value::Number(n)
-                        if matches!(field.data_type, Type::Int64 | Type::Decimal) =>
-                    {
-                        Some(n.as_str())
-                    }
-                    serde_json::Value::Bool(b) if field.data_type == Type::Boolean => {
-                        Some(if *b { "true" } else { "false" })
-                    }
-                    _ => {
-                        return Err(err(
-                            "INVALID_VALUE",
-                            "JSON value type differs from declared scalar type",
-                        ));
-                    }
-                };
-                if matches!(field.data_type, Type::String) && !raw.is_string() && !raw.is_null() {
-                    return Err(err("INVALID_VALUE", "JSON string required"));
-                }
-                let value = value_from_text(text, name, field)?;
-                row.raw.insert_borrowed(name, raw.clone());
-                row.fields.insert_borrowed(name, value);
-            }
-            Ok(())
-        })();
-        emit(match filled {
-            Ok(()) => Ok(row),
-            Err(error) => Err(Box::new((error, row.reference))),
-        })
+                )
+            },
+            emit,
+        )
     };
     decode_records(
         split,
@@ -3574,6 +3683,52 @@ fn read_json(
         cancel,
         rows,
     )
+}
+
+fn project_json_record<'a>(
+    shared: &Shared,
+    array: Option<&str>,
+    index: usize,
+    fields: &[(&String, &Field, Vec<String>)],
+    mut value: impl FnMut(usize, &Field, &[String]) -> Result<Option<&'a serde_json::Value>>,
+    emit: &mut dyn FnMut(Decoded) -> Result<()>,
+) -> Result<()> {
+    let mut row = shared.blank();
+    row.reference.location = array.map(|p| format!("{p}/{index}")).unwrap_or_default();
+    let filled = (|| -> Result<()> {
+        for (i, (name, field, tokens)) in fields.iter().enumerate() {
+            let raw = value(i, field, tokens)?.unwrap_or(&serde_json::Value::Null);
+            let text = match raw {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(s) => Some(s.as_str()),
+                serde_json::Value::Number(n)
+                    if matches!(field.data_type, Type::Int64 | Type::Decimal) =>
+                {
+                    Some(n.as_str())
+                }
+                serde_json::Value::Bool(b) if field.data_type == Type::Boolean => {
+                    Some(if *b { "true" } else { "false" })
+                }
+                _ => {
+                    return Err(err(
+                        "INVALID_VALUE",
+                        "JSON value type differs from declared scalar type",
+                    ));
+                }
+            };
+            if matches!(field.data_type, Type::String) && !raw.is_string() && !raw.is_null() {
+                return Err(err("INVALID_VALUE", "JSON string required"));
+            }
+            let value = value_from_text(text, name, field)?;
+            row.raw.insert_borrowed(name, raw.clone());
+            row.fields.insert_borrowed(name, value);
+        }
+        Ok(())
+    })();
+    emit(match filled {
+        Ok(()) => Ok(row.into()),
+        Err(error) => Err(Box::new((error, row.reference))),
+    })
 }
 
 /// [`parse_json`] of a document with unique object keys. With `beside` both
@@ -3690,14 +3845,15 @@ impl<'a> CsvRecords<'a> {
         field.push(b);
         Ok(())
     }
-    fn next_record(&mut self) -> Result<Option<Vec<String>>> {
+    fn next_record(&mut self) -> Result<Option<smallvec::SmallVec<[Cow<'a, str>; 8]>>> {
         if self.pos >= self.bytes.len() {
             return Ok(None);
         }
         let (delimiter, quote) = (self.dialect.delimiter, self.dialect.quote);
-        let mut record = Vec::new();
+        let mut record = smallvec::SmallVec::new();
         loop {
             let mut field = Vec::new();
+            let start = self.pos;
             let mut quoted = false;
             if self.bytes.get(self.pos) == Some(&quote) {
                 quoted = true;
@@ -3726,35 +3882,43 @@ impl<'a> CsvRecords<'a> {
                 }
             }
             // After an unquoted run or a closing quote: delimiter, line ending or EOF.
-            let end_of_record = loop {
+            let (end_of_record, end) = loop {
                 if self.pos >= self.next_check {
                     check_cancel(self.cancel)?;
                     self.next_check = self.pos + 65536;
                 }
                 match self.bytes.get(self.pos) {
-                    None => break true,
+                    None => break (true, self.pos),
                     Some(&b) if b == delimiter => {
                         self.pos += 1;
-                        break false;
+                        break (false, self.pos - 1);
                     }
                     Some(b'\n') => {
                         self.pos += 1;
-                        break true;
+                        break (true, self.pos - 1);
                     }
                     Some(b'\r') if self.bytes.get(self.pos + 1) == Some(&b'\n') => {
                         self.pos += 2;
-                        break true;
+                        break (true, self.pos - 2);
                     }
                     Some(b'\r') => return Err(self.invalid("bare carriage return")),
                     Some(_) if quoted => return Err(self.invalid("text after closing quote")),
                     Some(&b) if b == quote => return Err(self.invalid("quote in unquoted field")),
-                    Some(&b) => {
-                        self.push(&mut field, b)?;
+                    Some(_) => {
+                        limit(self.pos - start < self.field_bytes, "CSV field bytes")?;
                         self.pos += 1;
                     }
                 }
             };
-            record.push(String::from_utf8(field).map_err(|_| self.invalid("invalid UTF-8"))?);
+            let field = if quoted {
+                Cow::Owned(String::from_utf8(field).map_err(|_| self.invalid("invalid UTF-8"))?)
+            } else {
+                Cow::Borrowed(
+                    std::str::from_utf8(&self.bytes[start..end])
+                        .map_err(|_| self.invalid("invalid UTF-8"))?,
+                )
+            };
+            record.push(field);
             if end_of_record {
                 return Ok(Some(record));
             }
@@ -3797,7 +3961,7 @@ fn read_csv(
     let shared = Shared::new(source, reference);
     let build = |shared: &Shared,
                  number: usize,
-                 record: Vec<String>,
+                 record: smallvec::SmallVec<[Cow<'_, str>; 8]>,
                  emit: &mut dyn FnMut(Decoded) -> Result<()>|
      -> Result<()> {
         check_cancel(cancel)?;
@@ -3815,7 +3979,7 @@ fn read_csv(
         row.reference.location = format!("record:{number}");
         let filled = (|| -> Result<()> {
             for (name, field, col) in &columns {
-                let original = record[*col].as_str();
+                let original = record[*col].as_ref();
                 let decoded = if original.starts_with("\\\\") {
                     &original[1..]
                 } else {
@@ -3834,7 +3998,7 @@ fn read_csv(
             Ok(())
         })();
         emit(match filled {
-            Ok(()) => Ok(row),
+            Ok(()) => Ok(row.into()),
             Err(error) => Err(Box::new((error, row.reference))),
         })
     };
@@ -3927,15 +4091,17 @@ fn csv_parts(data: &[u8], quote: u8, cancel: &AtomicBool) -> Result<Vec<CsvPart>
     Ok(parts)
 }
 
-fn xml_attr(event: &quick_xml::events::BytesStart<'_>, name: &str) -> Result<Option<String>> {
+fn xml_attr<'a>(
+    event: &'a quick_xml::events::BytesStart<'_>,
+    name: &str,
+) -> Result<Option<Cow<'a, str>>> {
     for attribute in event.attributes() {
         let a = attribute.map_err(|e| err("INVALID_XLSX", e.to_string()))?;
         if a.key.as_ref() == name {
-            return Ok(Some(
-                a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                    .map_err(xlsx_xml_error)?
-                    .into_owned(),
-            ));
+            return a
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map(Some)
+                .map_err(xlsx_xml_error);
         }
     }
     Ok(None)
@@ -4068,7 +4234,7 @@ fn xlsx_preflight(
         let mut reader = quick_xml::Reader::from_reader(data.as_slice());
         let (mut worksheet, mut workbook, mut root_seen) = (false, false, false);
         let (mut max_row, mut max_col, mut cells) = (0usize, 0usize, 0usize);
-        let mut cell_type = String::new();
+        let mut formula_may_cache_empty_string = false;
         let (mut in_cell, mut formula, mut cache, mut cache_text, mut in_value) =
             (false, false, false, false, false);
         // Bytes of the current text-bearing field. Rich-text runs inside a shared or
@@ -4140,7 +4306,8 @@ fn xlsx_preflight(
                             cache = false;
                             cache_text = false;
                             in_value = false;
-                            cell_type = xml_attr(e, "t")?.unwrap_or_default();
+                            formula_may_cache_empty_string =
+                                xml_attr(e, "t")?.as_deref() == Some("str");
                             cells += 1;
                             let reference = xml_attr(e, "r")?.ok_or_else(|| {
                                 err(
@@ -4184,7 +4351,9 @@ fn xlsx_preflight(
                     match local.as_ref() {
                         "v" => in_value = false,
                         "c" if in_cell => {
-                            if formula && (!cache || (!cache_text && cell_type != "str")) {
+                            if formula
+                                && (!cache || (!cache_text && !formula_may_cache_empty_string))
+                            {
                                 return Err(err(
                                     "FORMULA_CACHE_MISSING",
                                     "formula requires an unambiguous stored cached value; formulas are not evaluated",
@@ -4486,6 +4655,15 @@ fn read_xlsx(
         check_cancel(cancel)?;
         let mut row = shared.blank();
         row.reference.location = format!("{sheet}!{}", row_index + 1);
+        let encode_text_cells = split.threads > 1
+            && split
+                .prepare
+                .is_some_and(|prepare| prepare.text && !prepare.takes_rows.load(Ordering::Relaxed))
+            && formulas.is_none()
+            && settings.quantization.is_empty()
+            && columns.iter().all(|(_, _, col)| {
+                matches!(range.get_value((row_index, *col)), Some(Data::String(_)))
+            });
         let filled = (|| -> Result<()> {
             for (name, field, col) in &columns {
                 let cell = range.get_value((row_index, *col)).unwrap_or(&Data::Empty);
@@ -4598,6 +4776,10 @@ fn read_xlsx(
                         ));
                     }
                 };
+                row.fields.insert_borrowed(name, value);
+                if encode_text_cells {
+                    continue;
+                }
                 let (cell_type, observed) = xlsx_observed(cell);
                 use serde_json::Value as Json;
                 let original = serde_json::Map::from_iter([
@@ -4619,12 +4801,25 @@ fn read_xlsx(
                     ("date_system".into(), Json::from(date_system)),
                 ]);
                 row.raw.insert_borrowed(name, Json::Object(original));
-                row.fields.insert_borrowed(name, value);
             }
             Ok(())
         })();
         emit(match filled {
-            Ok(()) => Ok(row),
+            Ok(()) => {
+                let spill = encode_text_cells.then(|| {
+                    let cells = columns.iter().map(|(_, _, col)| {
+                        let Some(Data::String(text)) = range.get_value((row_index, *col)) else {
+                            unreachable!("every projected cell is text");
+                        };
+                        (
+                            format!("{sheet}!{}", cell_label(*col, row_index)),
+                            text.as_str(),
+                        )
+                    });
+                    crate::spill::encode_xlsx_text(&row, date_system, cells)
+                });
+                Ok(DecodedRow { row, spill })
+            }
             Err(error) => Err(Box::new((error, row.reference))),
         })
     };
@@ -5256,7 +5451,9 @@ mod tests {
                 cancel: &cancel,
                 next_check: 0,
             };
-            std::iter::from_fn(move || reader.next_record().unwrap()).collect::<Vec<_>>()
+            std::iter::from_fn(move || reader.next_record().unwrap())
+                .map(|record| record.into_iter().map(Cow::into_owned).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
         };
         // Quoted line endings and quotes fall on either side of a part's end,
         // and the last record has no line ending of its own.
@@ -5319,7 +5516,7 @@ mod tests {
             0..64usize,
             |job, push| {
                 for _ in 0..CHUNK_ROWS {
-                    push(Ok(blank_row(&names, &reference)))?;
+                    push(Ok(blank_row(&names, &reference).into()))?;
                 }
                 match job {
                     0 => Err(err("INVALID_CSV", "the first part fails")),

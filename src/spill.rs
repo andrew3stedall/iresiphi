@@ -90,18 +90,63 @@ fn put_json(to: &mut Vec<u8>, value: &Json) {
 }
 
 /// Append one record to a buffer, which may already hold earlier records.
-pub(crate) fn encode(to: &mut Vec<u8>, row: &Row) {
-    debug_assert!(row.fields.keys().eq(row.raw.keys()));
-    let start = to.len();
+fn encode_fields(to: &mut Vec<u8>, row: &Row) {
     put_text(to, &row.reference.location);
     for value in row.fields.values() {
         put_value(to, value);
     }
+}
+
+pub(crate) fn encode(to: &mut Vec<u8>, row: &Row) {
+    debug_assert!(row.fields.keys().eq(row.raw.keys()));
+    let start = to.len();
+    encode_fields(to, row);
     for value in row.raw.values() {
         put_json(to, value);
     }
     let checksum = crc32fast::hash(&to[start..]);
     to.extend_from_slice(&checksum.to_le_bytes());
+}
+
+/// Encode text-cell observations straight into a file-bound record. The
+/// seven keys and their order are the same as in the normal JSON observation.
+pub(crate) fn encode_xlsx_text<'a>(
+    row: &Row,
+    date_system: &str,
+    cells: impl Iterator<Item = (String, &'a str)>,
+) -> (Vec<u8>, usize) {
+    use crate::admission::{row_json_size_with_originals, string_size};
+    let mut encoded = Vec::with_capacity(128 * row.fields.len());
+    encode_fields(&mut encoded, row);
+    let mut raw_size = 2 + row.fields.len().saturating_sub(1) as u128;
+    for (name, (location, text)) in row.fields.keys().zip(cells) {
+        encoded.push(6);
+        put_len(&mut encoded, 7);
+        raw_size += string_size(name) + 1 + 8;
+        for (key, value) in [
+            ("cell", Some(location.as_str())),
+            ("cell_type", Some("string")),
+            ("conversion", None),
+            ("date_system", Some(date_system)),
+            ("formula", None),
+            ("observed", Some(text)),
+            ("quantization", None),
+        ] {
+            put_text(&mut encoded, key);
+            raw_size += string_size(key) + 1;
+            if let Some(value) = value {
+                encoded.push(3);
+                put_text(&mut encoded, value);
+                raw_size += string_size(value);
+            } else {
+                encoded.push(0);
+                raw_size += 4;
+            }
+        }
+    }
+    let checksum = crc32fast::hash(&encoded);
+    encoded.extend_from_slice(&checksum.to_le_bytes());
+    (encoded, row_json_size_with_originals(row, raw_size))
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -260,6 +305,38 @@ pub(crate) fn decode(
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn directly_spilled_workbook_text_matches_the_complete_observation() {
+        let names = Arc::new(vec!["title".into()]);
+        let location = "Résumé!A2";
+        let text = "A\t\"quote\"";
+        let mut row = Row {
+            fields: FieldMap::from_values(
+                names.clone(),
+                vec![Value::String { value: text.into() }],
+            ),
+            raw: FieldMap::new(),
+            reference: SourceReference {
+                source: "sheet".into(),
+                binding: "workbook".into(),
+                fingerprint: "abc".into(),
+                location: "Résumé!2".into(),
+            },
+        };
+        let (encoded, size) = encode_xlsx_text(&row, "1900", [(location.into(), text)].into_iter());
+        row.raw = FieldMap::from_values(
+            names,
+            vec![serde_json::json!({
+                "cell": location, "cell_type": "string", "conversion": null, "date_system": "1900",
+                "formula": null, "observed": text, "quantization": null,
+            })],
+        );
+        let mut complete = Vec::new();
+        encode(&mut complete, &row);
+        assert_eq!(encoded, complete);
+        assert_eq!(size, serde_json::to_vec(&row).unwrap().len());
+    }
 
     #[test]
     fn positional_spill_preserves_values_and_the_public_row_size() {

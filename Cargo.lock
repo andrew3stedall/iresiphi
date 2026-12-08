@@ -1668,6 +1668,7 @@ dependencies = [
 name = "iresiphi"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "calamine",
  "chrono",
  "crc32fast",
@@ -1683,6 +1684,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smallvec",
  "tempfile",
  "tokio",
  "zip",
