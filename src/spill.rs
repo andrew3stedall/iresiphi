@@ -58,6 +58,62 @@ fn put_value(to: &mut Vec<u8>, value: &Value) {
     }
 }
 
+/// An original workbook text cell has seven public fields. Three vary,
+/// and the workbook date system fits in the tag following the cell tag.
+struct TextCell<'a> {
+    location: &'a str,
+    text: &'a str,
+    date_system: &'a str,
+}
+
+impl<'a> TextCell<'a> {
+    fn from_json(fields: &'a serde_json::Map<String, Json>) -> Option<Self> {
+        if fields.len() != 7
+            || fields.get("cell_type")?.as_str()? != "string"
+            || !["conversion", "formula", "quantization"]
+                .iter()
+                .all(|key| fields.get(*key).is_some_and(Json::is_null))
+        {
+            return None;
+        }
+        let date_system = fields.get("date_system")?.as_str()?;
+        if !matches!(date_system, "1900" | "1904") {
+            return None;
+        }
+        Some(Self {
+            location: fields.get("cell")?.as_str()?,
+            text: fields.get("observed")?.as_str()?,
+            date_system,
+        })
+    }
+
+    fn encode(&self, to: &mut Vec<u8>) {
+        to.push(7);
+        to.push(u8::from(self.date_system == "1904"));
+        put_text(to, self.location);
+        put_text(to, self.text);
+    }
+
+    fn json_size(&self) -> u128 {
+        use crate::admission::string_size;
+        // Both supported date systems have the same length.
+        br#"{"cell":,"cell_type":"string","conversion":null,"date_system":"1900","formula":null,"observed":,"quantization":null}"#.len() as u128
+            + string_size(self.location) + string_size(self.text)
+    }
+
+    fn into_json(self) -> Json {
+        serde_json::json!({
+            "cell": self.location,
+            "cell_type": "string",
+            "conversion": null,
+            "date_system": self.date_system,
+            "formula": null,
+            "observed": self.text,
+            "quantization": null,
+        })
+    }
+}
+
 fn put_json(to: &mut Vec<u8>, value: &Json) {
     match value {
         Json::Null => to.push(0),
@@ -79,6 +135,10 @@ fn put_json(to: &mut Vec<u8>, value: &Json) {
             }
         }
         Json::Object(values) => {
+            if let Some(cell) = TextCell::from_json(values) {
+                cell.encode(to);
+                return;
+            }
             to.push(6);
             put_len(to, values.len());
             for (name, value) in values {
@@ -108,41 +168,25 @@ pub(crate) fn encode(to: &mut Vec<u8>, row: &Row) {
     to.extend_from_slice(&checksum.to_le_bytes());
 }
 
-/// Encode text-cell observations straight into a file-bound record. The
-/// seven keys and their order are the same as in the normal JSON observation.
+/// Encode text cells straight into a file-bound record, retaining the size
+/// of the public JSON observation for admission accounting.
 pub(crate) fn encode_xlsx_text<'a>(
     row: &Row,
     date_system: &str,
     cells: impl Iterator<Item = (String, &'a str)>,
 ) -> (Vec<u8>, usize) {
     use crate::admission::{row_json_size_with_originals, string_size};
-    let mut encoded = Vec::with_capacity(128 * row.fields.len());
+    let mut encoded = Vec::with_capacity(48 * row.fields.len());
     encode_fields(&mut encoded, row);
     let mut raw_size = 2 + row.fields.len().saturating_sub(1) as u128;
     for (name, (location, text)) in row.fields.keys().zip(cells) {
-        encoded.push(6);
-        put_len(&mut encoded, 7);
-        raw_size += string_size(name) + 1 + 8;
-        for (key, value) in [
-            ("cell", Some(location.as_str())),
-            ("cell_type", Some("string")),
-            ("conversion", None),
-            ("date_system", Some(date_system)),
-            ("formula", None),
-            ("observed", Some(text)),
-            ("quantization", None),
-        ] {
-            put_text(&mut encoded, key);
-            raw_size += string_size(key) + 1;
-            if let Some(value) = value {
-                encoded.push(3);
-                put_text(&mut encoded, value);
-                raw_size += string_size(value);
-            } else {
-                encoded.push(0);
-                raw_size += 4;
-            }
-        }
+        let cell = TextCell {
+            location: &location,
+            text,
+            date_system,
+        };
+        cell.encode(&mut encoded);
+        raw_size += string_size(name) + 1 + cell.json_size();
     }
     let checksum = crc32fast::hash(&encoded);
     encoded.extend_from_slice(&checksum.to_le_bytes());
@@ -243,6 +287,19 @@ impl<'a> Reader<'a> {
                 }
                 Json::Object(values)
             }
+            7 => {
+                let date_system = match self.tag()? {
+                    0 => "1900",
+                    1 => "1904",
+                    _ => return None,
+                };
+                TextCell {
+                    location: self.text()?,
+                    text: self.text()?,
+                    date_system,
+                }
+                .into_json()
+            }
             _ => return None,
         })
     }
@@ -326,7 +383,7 @@ mod tests {
         };
         let (encoded, size) = encode_xlsx_text(&row, "1900", [(location.into(), text)].into_iter());
         row.raw = FieldMap::from_values(
-            names,
+            names.clone(),
             vec![serde_json::json!({
                 "cell": location, "cell_type": "string", "conversion": null, "date_system": "1900",
                 "formula": null, "observed": text, "quantization": null,
@@ -336,6 +393,10 @@ mod tests {
         encode(&mut complete, &row);
         assert_eq!(encoded, complete);
         assert_eq!(size, serde_json::to_vec(&row).unwrap().len());
+        assert_eq!(
+            decode(&encoded, &names, &row.reference, None).unwrap().raw,
+            row.raw
+        );
     }
 
     #[test]

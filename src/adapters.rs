@@ -24,6 +24,8 @@ use std::{
 
 #[path = "sqlite.rs"]
 mod sqlite;
+#[path = "xlsx_inline.rs"]
+mod xlsx_inline;
 
 fn err(code: &str, message: impl Into<String>) -> Error {
     Error::new(code, "source", message)
@@ -4162,6 +4164,7 @@ struct XlsxPreflight {
     /// A workbook part asks consumers to recalculate on load, so stored formula
     /// results are placeholders whose presence cannot be trusted.
     full_calc_on_load: bool,
+    inline_sheet: Option<xlsx_inline::InlineSheet>,
 }
 /// Decoded byte length of an XML entity or character reference.
 fn xlsx_reference_bytes(reference: &quick_xml::events::BytesRef<'_>) -> Result<usize> {
@@ -4185,11 +4188,15 @@ fn xlsx_preflight(
     limits: &Limits,
     expanded: &mut usize,
     cancel: &AtomicBool,
+    selected_sheet: Option<&str>,
 ) -> Result<XlsxPreflight> {
     let mut archive =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| err("INVALID_XLSX", e.to_string()))?;
     let mut full_calc_on_load = false;
     let mut has_formulas = false;
+    let inline = selected_sheet
+        .is_some_and(|sheet| xlsx_inline::selects_inline_part(&mut archive, sheet, limits));
+    let mut inline_sheet = None;
     for i in 0..archive.len() {
         check_cancel(cancel)?;
         let mut entry = archive
@@ -4219,6 +4226,15 @@ fn xlsx_preflight(
                 "aggregate actual XLSX decompression bytes",
             )?;
             data.extend_from_slice(&chunk[..n]);
+        }
+        if inline && name == xlsx_inline::SHEET_PART {
+            data = match xlsx_inline::InlineSheet::inspect(data, limits, cancel) {
+                Ok(sheet) => {
+                    inline_sheet = Some(sheet);
+                    continue;
+                }
+                Err(data) => data,
+            };
         }
         // Malformed `.xml` parts fail; other parts only matter if they hold a worksheet.
         let strict = name.to_ascii_lowercase().ends_with(".xml");
@@ -4375,6 +4391,7 @@ fn xlsx_preflight(
     Ok(XlsxPreflight {
         full_calc_on_load,
         has_formulas,
+        inline_sheet,
     })
 }
 fn cell_label(mut col: u32, row: u32) -> String {
@@ -4595,7 +4612,13 @@ fn read_xlsx(
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     let settings = xlsx_settings(source, binding)?;
-    let preflight = xlsx_preflight(bytes, &policy.limits, expanded, cancel)?;
+    let preflight = xlsx_preflight(
+        bytes,
+        &policy.limits,
+        expanded,
+        cancel,
+        Some(&settings.sheet),
+    )?;
     let sheet = settings.sheet.as_str();
     let header_row = settings.header_row;
     let mut book: Xlsx<_> =
@@ -4612,6 +4635,8 @@ fn read_xlsx(
     let (range, formulas) = if preflight.has_formulas {
         let (range, formulas) = xlsx_cells(&mut book, bytes, sheet, cancel, split.beside)?;
         (range, Some(formulas))
+    } else if let Some(inline) = preflight.inline_sheet {
+        (inline.into_range(cancel)?, None)
     } else {
         let range = book.worksheet_range(sheet).map_err(xlsx_reader_error)?;
         check_cancel(cancel)?;
@@ -5338,7 +5363,7 @@ fn inspect_schema(
         "xlsx" => {
             let settings = xlsx_settings(source, binding)?;
             let bytes = read_bytes(binding, policy, total, None, cancel)?;
-            xlsx_preflight(&bytes, &policy.limits, expanded, cancel)?;
+            xlsx_preflight(&bytes, &policy.limits, expanded, cancel, None)?;
             let mut book: Xlsx<_> = calamine::open_workbook_from_rs(Cursor::new(&bytes[..]))
                 .map_err(xlsx_reader_error)?;
             if !book.sheet_names().iter().any(|n| *n == settings.sheet) {
