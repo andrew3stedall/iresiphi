@@ -1908,13 +1908,12 @@ fn execute(
             }
         }
         // The ordered index walk already qualifies all pairs. Reuse those pairs
-        // when this join needs no engine range representation and its upper
-        // bound fits the engine pool. Tight budgets can use the existing engine
-        // join, which can make smaller reservations.
+        // for large joins without range keys when their upper bound fits the
+        // engine pool. The engine join can make smaller reservations.
         let reservation =
             datafusion::execution::memory_pool::MemoryConsumer::new("local relationship index")
                 .register(&cancel.memory_pool());
-        let local = if rel.range_keys.is_empty() {
+        let local = if rel.range_keys.is_empty() && left.len().max(right.len()) >= LINE_CHUNK {
             let largest_bucket = index_by_key.values().map(Vec::len).max().unwrap_or(0);
             let pair_limit = policy.limits.candidate_pairs.saturating_sub(total);
             let max_pairs = pair_limit.min(left.len().saturating_mul(largest_bucket));
