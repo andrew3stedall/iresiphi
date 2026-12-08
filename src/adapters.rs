@@ -574,7 +574,15 @@ impl SourceReader<'_> {
             })
         } else {
             match binding.adapter.as_str() {
-                "json" => read_json(source, bytes, &reference, &admission, cancel, split, sink),
+                "json" => read_json(
+                    source,
+                    bytes,
+                    &reference,
+                    Some(&admission.limits),
+                    cancel,
+                    split,
+                    sink,
+                ),
                 "csv" => read_csv(
                     source, binding, bytes, &reference, &admission, cancel, split, sink,
                 ),
@@ -655,9 +663,10 @@ impl SourceReader<'_> {
                     .iter()
                     .map(|row| {
                         check_cancel(cancel).map_err(subject)?;
-                        let key = identity(row).map_err(subject)?;
+                        let key =
+                            crate::scalar::match_key(row, &source.identity).map_err(subject)?;
                         let key = key.map(|key| hashing.hash_one(key));
-                        let size = crate::admission::serialized_size(row).map_err(io_error)?;
+                        let size = crate::admission::row_json_size(row);
                         Ok::<_, Error>((key, size))
                     })
                     .collect();
@@ -1453,13 +1462,10 @@ fn decode_chunk<'a, J>(
             });
             return Ok(());
         };
-        let size = if prepare.text {
-            let start = text.len();
-            serde_json::to_writer(&mut text, &row).map_err(io_error)?;
-            text.len() - start
-        } else {
-            crate::admission::serialized_size(&row).map_err(io_error)?
-        };
+        if prepare.text {
+            crate::spill::encode(&mut text, &row);
+        }
+        let size = crate::admission::row_json_size(&row);
         uncharged = uncharged.saturating_add(size);
         if uncharged >= CHARGE_BYTES {
             charged = charged.saturating_add(uncharged);
@@ -1474,7 +1480,7 @@ fn decode_chunk<'a, J>(
         let kept = match &keep {
             Some(keep) => {
                 let kept = key_record(&row, keep);
-                let size = crate::admission::serialized_size(&kept).map_err(io_error)?;
+                let size = crate::admission::row_json_size(&kept);
                 Some((kept, size))
             }
             None => None,
@@ -1637,7 +1643,7 @@ impl RowSink for RowCollector<'_> {
         )?;
         let size = match ready.size {
             Some(size) => size,
-            None => crate::admission::serialized_size(&row).map_err(io_error)?,
+            None => crate::admission::row_json_size(&row),
         };
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
@@ -1718,7 +1724,7 @@ fn key_record(row: &Row, keep: &crate::record::FieldNames) -> Row {
     };
     for name in keep.iter() {
         if let Some(value) = row.fields.get(name) {
-            kept.fields.insert(name.clone(), value.clone());
+            kept.fields.insert_borrowed(name, value.clone());
         }
     }
     kept
@@ -1923,8 +1929,7 @@ impl<'a> TargetCollector<'a> {
                 Some(text) => text,
                 None => {
                     self.buffer.clear();
-                    serde_json::to_writer(&mut self.buffer, row.as_ref().ok_or_else(lost)?)
-                        .map_err(io_error)?;
+                    crate::spill::encode(&mut self.buffer, row.as_ref().ok_or_else(lost)?);
                     &self.buffer
                 }
             };
@@ -1936,7 +1941,7 @@ impl<'a> TargetCollector<'a> {
             Some(kept) => kept,
             None => {
                 let kept = key_record(row.as_ref().ok_or_else(lost)?, &self.keep);
-                let size = crate::admission::serialized_size(&kept).map_err(io_error)?;
+                let size = crate::admission::row_json_size(&kept);
                 (kept, size)
             }
         };
@@ -2031,8 +2036,7 @@ impl RowSink for TargetCollector<'_> {
         }
         let size = match ready.size {
             Some(size) => size,
-            None => crate::admission::serialized_size(ready.row.as_ref().ok_or_else(lost)?)
-                .map_err(io_error)?,
+            None => crate::admission::row_json_size(ready.row.as_ref().ok_or_else(lost)?),
         };
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
@@ -2209,8 +2213,7 @@ impl RowSink for KeyCollector<'_> {
         )?;
         let size = match ready.size {
             Some(size) => size,
-            None => crate::admission::serialized_size(row.as_ref().ok_or_else(lost)?)
-                .map_err(io_error)?,
+            None => crate::admission::row_json_size(row.as_ref().ok_or_else(lost)?),
         };
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
@@ -2224,7 +2227,7 @@ impl RowSink for KeyCollector<'_> {
             Some(kept) => kept,
             None => {
                 let kept = key_record(row.as_ref().ok_or_else(lost)?, &self.keep);
-                let size = crate::admission::serialized_size(&kept).map_err(io_error)?;
+                let size = crate::admission::row_json_size(&kept);
                 (kept, size)
             }
         };
@@ -2365,6 +2368,13 @@ impl Streams {
             Store::File { file, offsets } => {
                 // Reads at an offset: workers share the file.
                 use std::os::unix::fs::FileExt;
+                let names = projected_names(&target.source);
+                let reference = SourceReference {
+                    source: target.reference.source.as_ref().into(),
+                    binding: target.reference.binding.as_ref().into(),
+                    fingerprint: target.reference.fingerprint.as_ref().into(),
+                    location: String::new(),
+                };
                 let mut rows = Vec::with_capacity(positions.len());
                 let mut buffer = Vec::new();
                 let mut i = 0;
@@ -2383,17 +2393,9 @@ impl Streams {
                     for position in first..=last {
                         let span = (offsets[position] - start) as usize
                             ..(offsets[position + 1] - start) as usize;
-                        rows.push(serde_json::from_slice::<Row>(&buffer[span]).map_err(|e| {
-                            if e.is_data() {
-                                changed(format!(
-                                    "has an invalid record format at line {} column {}",
-                                    e.line(),
-                                    e.column()
-                                ))
-                            } else {
-                                changed(format!("did not decode: {e}"))
-                            }
-                        })?);
+                        let row = crate::spill::decode(&buffer[span], &names, &reference)
+                            .ok_or_else(|| changed("has an invalid record format".into()))?;
+                        rows.push(row);
                     }
                     i = end;
                 }
@@ -2498,7 +2500,7 @@ impl Streams {
                 source,
                 &deferred.bytes,
                 reference,
-                policy,
+                None,
                 cancel,
                 split,
                 &mut batches,
@@ -3370,11 +3372,12 @@ fn json_pointer_tokens(pointer: &str) -> Result<Vec<String>> {
 fn json_lookup<'v>(
     root: &'v serde_json::Value,
     pointer: &str,
+    tokens: &[String],
 ) -> Result<Option<&'v serde_json::Value>> {
     let mut current = root;
-    for token in json_pointer_tokens(pointer)? {
+    for token in tokens {
         current = match current {
-            serde_json::Value::Object(map) => match map.get(&token) {
+            serde_json::Value::Object(map) => match map.get(token) {
                 Some(next) => next,
                 None => return Ok(None),
             },
@@ -3459,40 +3462,48 @@ fn read_json(
     source: &Source,
     bytes: &[u8],
     reference: &SourceReference,
-    policy: &Policy,
+    limits: Option<&Limits>,
     cancel: &AtomicBool,
     split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
-    for path in source
+    let array = source
         .projection
         .array
+        .as_deref()
+        .map(|path| Ok((path, json_pointer_tokens(path)?)))
+        .transpose()?;
+    let fields = source
+        .projection
+        .fields
         .iter()
-        .chain(source.projection.fields.values().map(|f| &f.path))
-    {
-        json_pointer_tokens(path)?;
-    }
-    json_preflight(bytes, &policy.limits, cancel)?;
-    let root = parse_unique(bytes, cancel, split.beside)?;
-    let records: Vec<&serde_json::Value> = match &source.projection.array {
-        Some(path) => json_lookup(&root, path)?
+        .map(|(name, field)| Ok((name, field, json_pointer_tokens(&field.path)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let root = if let Some(limits) = limits {
+        json_preflight(bytes, limits, cancel)?;
+        parse_unique(bytes, cancel, split.beside)?
+    } else {
+        // A streamed anchor rereads the immutable bytes its first pass checked.
+        parse_json(bytes, cancel)?
+    };
+    let records = match &array {
+        Some((path, tokens)) => json_lookup(&root, path, tokens)?
             .and_then(|v| v.as_array())
+            .map(Vec::as_slice)
             .ok_or_else(|| {
                 err(
                     "INVALID_PROJECTION",
                     "declared JSON array is missing or not an array",
                 )
-            })?
-            .iter()
-            .collect(),
-        None => vec![&root],
+            })?,
+        None => std::slice::from_ref(&root),
     };
     let shared = Shared::new(source, reference);
     let build = |shared: &Shared,
                  index: usize,
                  emit: &mut dyn FnMut(Decoded) -> Result<()>|
      -> Result<()> {
-        let record = records[index];
+        let record = &records[index];
         check_cancel(cancel)?;
         let mut row = shared.blank();
         row.reference.location = source
@@ -3502,20 +3513,23 @@ fn read_json(
             .map(|p| format!("{p}/{index}"))
             .unwrap_or_default();
         let filled = (|| -> Result<()> {
-            for (name, field) in &source.projection.fields {
-                let raw = json_lookup(if field.header { &root } else { record }, &field.path)?
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null);
-                let text = match &raw {
+            for (name, field, tokens) in &fields {
+                let raw = json_lookup(
+                    if field.header { &root } else { record },
+                    &field.path,
+                    tokens,
+                )?
+                .unwrap_or(&serde_json::Value::Null);
+                let text = match raw {
                     serde_json::Value::Null => None,
-                    serde_json::Value::String(s) => Some(s.clone()),
+                    serde_json::Value::String(s) => Some(s.as_str()),
                     serde_json::Value::Number(n)
                         if matches!(field.data_type, Type::Int64 | Type::Decimal) =>
                     {
-                        Some(n.to_string())
+                        Some(n.as_str())
                     }
                     serde_json::Value::Bool(b) if field.data_type == Type::Boolean => {
-                        Some(b.to_string())
+                        Some(if *b { "true" } else { "false" })
                     }
                     _ => {
                         return Err(err(
@@ -3527,9 +3541,9 @@ fn read_json(
                 if matches!(field.data_type, Type::String) && !raw.is_string() && !raw.is_null() {
                     return Err(err("INVALID_VALUE", "JSON string required"));
                 }
-                let value = value_from_text(text.as_deref(), name, field)?;
-                row.raw.insert(name.clone(), raw);
-                row.fields.insert(name.clone(), value);
+                let value = value_from_text(text, name, field)?;
+                row.raw.insert_borrowed(name, raw.clone());
+                row.fields.insert_borrowed(name, value);
             }
             Ok(())
         })();
@@ -3801,9 +3815,9 @@ fn read_csv(
                     Some(decoded)
                 };
                 row.fields
-                    .insert((*name).clone(), value_from_text(text, name, field)?);
+                    .insert_borrowed(name, value_from_text(text, name, field)?);
                 row.raw
-                    .insert((*name).clone(), serde_json::Value::String(original.into()));
+                    .insert_borrowed(name, serde_json::Value::String(original.into()));
             }
             Ok(())
         })();
@@ -3966,6 +3980,7 @@ fn coordinate(text: &str) -> Result<(usize, usize)> {
 }
 /// Workbook facts established by preflight that calamine does not expose.
 struct XlsxPreflight {
+    has_formulas: bool,
     /// A workbook part asks consumers to recalculate on load, so stored formula
     /// results are placeholders whose presence cannot be trusted.
     full_calc_on_load: bool,
@@ -3996,6 +4011,7 @@ fn xlsx_preflight(
     let mut archive =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| err("INVALID_XLSX", e.to_string()))?;
     let mut full_calc_on_load = false;
+    let mut has_formulas = false;
     for i in 0..archive.len() {
         check_cancel(cancel)?;
         let mut entry = archive
@@ -4131,7 +4147,10 @@ fn xlsx_preflight(
                                 "worksheet cell/range limit",
                             )?;
                         }
-                        "f" if in_cell => formula = true,
+                        "f" => {
+                            has_formulas = true;
+                            formula |= in_cell;
+                        }
                         // An empty `<v/>` holds no stored value.
                         "v" if in_cell && !empty => {
                             cache = true;
@@ -4172,7 +4191,10 @@ fn xlsx_preflight(
             }
         }
     }
-    Ok(XlsxPreflight { full_calc_on_load })
+    Ok(XlsxPreflight {
+        full_calc_on_load,
+        has_formulas,
+    })
 }
 fn cell_label(mut col: u32, row: u32) -> String {
     let mut label = String::new();
@@ -4406,7 +4428,14 @@ fn read_xlsx(
     // The date system of the workbook part calamine actually designates and reads.
     let epoch1904 = book.has_1904_epoch();
     check_cancel(cancel)?;
-    let (range, formulas) = xlsx_cells(&mut book, bytes, sheet, cancel, split.beside)?;
+    let (range, formulas) = if preflight.has_formulas {
+        let (range, formulas) = xlsx_cells(&mut book, bytes, sheet, cancel, split.beside)?;
+        (range, Some(formulas))
+    } else {
+        let range = book.worksheet_range(sheet).map_err(xlsx_reader_error)?;
+        check_cancel(cancel)?;
+        (range, None)
+    };
     let Some((_, end_col)) = range.end() else {
         return Err(err("INVALID_PROJECTION", "worksheet has no header"));
     };
@@ -4449,7 +4478,8 @@ fn read_xlsx(
             for (name, field, col) in &columns {
                 let cell = range.get_value((row_index, *col)).unwrap_or(&Data::Empty);
                 let formula = formulas
-                    .get_value((row_index, *col))
+                    .as_ref()
+                    .and_then(|formulas| formulas.get_value((row_index, *col)))
                     .filter(|s| !s.is_empty());
                 if formula.is_some() {
                     if matches!(cell, Data::Empty) {
@@ -4557,19 +4587,27 @@ fn read_xlsx(
                     }
                 };
                 let (cell_type, observed) = xlsx_observed(cell);
-                row.raw.insert(
-                    (*name).clone(),
-                    serde_json::json!({
-                        "cell": format!("{sheet}!{}", cell_label(*col, row_index)),
-                        "cell_type": cell_type,
-                        "observed": observed,
-                        "formula": formula,
-                        "quantization": quant_policy,
-                        "conversion": conversion,
-                        "date_system": date_system,
-                    }),
-                );
-                row.fields.insert((*name).clone(), value);
+                use serde_json::Value as Json;
+                let original = serde_json::Map::from_iter([
+                    (
+                        "cell".into(),
+                        Json::String(format!("{sheet}!{}", cell_label(*col, row_index))),
+                    ),
+                    ("cell_type".into(), Json::from(cell_type)),
+                    ("observed".into(), Json::String(observed)),
+                    (
+                        "formula".into(),
+                        formula.map_or(Json::Null, |s| Json::String(s.clone())),
+                    ),
+                    ("quantization".into(), serde_json::json!(quant_policy)),
+                    (
+                        "conversion".into(),
+                        conversion.map_or(Json::Null, Json::from),
+                    ),
+                    ("date_system".into(), Json::from(date_system)),
+                ]);
+                row.raw.insert_borrowed(name, Json::Object(original));
+                row.fields.insert_borrowed(name, value);
             }
             Ok(())
         })();

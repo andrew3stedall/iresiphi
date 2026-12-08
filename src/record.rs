@@ -65,6 +65,23 @@ impl<V> FieldMap<V> {
     pub fn values(&self) -> std::slice::Iter<'_, V> {
         self.values.iter()
     }
+    /// Fill a declared field without allocating its name for every record.
+    pub(crate) fn insert_borrowed(&mut self, name: &str, value: V) -> Option<V> {
+        if self
+            .names
+            .get(self.values.len())
+            .is_some_and(|next| next == name)
+        {
+            self.values.push(value);
+            return None;
+        }
+        self.insert(name.to_owned(), value)
+    }
+    /// Values decoded in the order of their shared projection.
+    pub(crate) fn from_values(names: FieldNames, values: Vec<V>) -> Self {
+        debug_assert_eq!(names.len(), values.len());
+        Self { names, values }
+    }
     /// Set `name` to `value`, returning the previous value.
     pub fn insert(&mut self, name: String, value: V) -> Option<V> {
         let next = self.values.len();
