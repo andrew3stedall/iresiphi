@@ -31,6 +31,7 @@ fn csv_bindings(root: &Path, files: &[(&str, &str)]) -> (Bindings, Policy) {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Default::default(),
+        spill_directory: None,
     };
     (bindings, policy)
 }

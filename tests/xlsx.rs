@@ -84,6 +84,7 @@ impl Case {
             placement: Default::default(),
             transfers: Default::default(),
             evidence: iresiphi::model::Evidence::Full,
+            spill_directory: None,
         };
         Case {
             _dir: dir,
@@ -228,6 +229,7 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));

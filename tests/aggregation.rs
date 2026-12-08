@@ -123,6 +123,7 @@ fn ledger() -> Ledger {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     Ledger {
         _root: root,

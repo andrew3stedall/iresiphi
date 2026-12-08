@@ -2237,6 +2237,13 @@ fn bound_feasibility(
     if policy.allowed_read_roots.is_empty() {
         return Err(error("POLICY_DENIED", "no allowed read roots"));
     }
+    crate::sink::check_spill_directory(policy, "validation")?;
+    if inspect && let Some(directory) = &policy.spill_directory {
+        crate::sink::open_spill_directory(directory, policy).map_err(|mut e| {
+            e.phase = "validation".into();
+            e
+        })?;
+    }
     // A placement the policy requires but the plan cannot give is infeasible
     // before any source is opened.
     crate::placement::plan(recipe, bindings, policy)?;

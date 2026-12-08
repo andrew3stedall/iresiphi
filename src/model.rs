@@ -394,6 +394,11 @@ pub struct Policy {
     /// that did not resolve unless stated.
     #[serde(default)]
     pub evidence: Evidence,
+    /// Directory spilled lookup targets write their temporary files in
+    /// (docs/spec/slice-7.md). It must lie under an allowed output root. The
+    /// system temporary directory unless stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spill_directory: Option<PathBuf>,
 }
 /// How much per-line evidence a run records. It is run policy, never recipe
 /// meaning: output rows, counts, totals and diagnostics are the same either way.
@@ -595,7 +600,7 @@ pub fn default_check(code: &str, phase: &str) -> String {
         "CONTEXT_NOT_CONSTANT" => "aggregate.context".into(),
         "INVALID_PROJECTION" | "INVALID_BINDING" => "source_schema".into(),
         "POLICY_DENIED" | "SOURCE_ACCESS" | "MISSING_BINDING" | "SOURCE_CHANGED" => "access".into(),
-        "RESOURCE_LIMIT" => "budget".into(),
+        "RESOURCE_LIMIT" | "SPILL_NO_SPACE" => "budget".into(),
         "CANCELLED" => "cancellation".into(),
         _ => phase.into(),
     }
@@ -682,6 +687,9 @@ pub fn default_remediation(code: &str) -> &'static str {
         }
         "RESOURCE_LIMIT" => {
             "Raise the named policy limit explicitly or reduce the selected population; results are never truncated."
+        }
+        "SPILL_NO_SPACE" => {
+            "Free space in the named directory, point policy.spill_directory at a directory under an allowed output root with room, or raise limits.target_bytes so the target is held in memory."
         }
         "CANCELLED" => "Re-run when cancellation is no longer requested.",
         "MISSING_BINDING" | "SOURCE_ACCESS" | "SOURCE_CHANGED" => {

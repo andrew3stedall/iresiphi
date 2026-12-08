@@ -169,6 +169,7 @@ fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     let ok = ExecutionContext::default().run(&recipe, &bindings, &policy, &go());
     assert_eq!(ok.status, "succeeded", "{:?}", ok.diagnostics);

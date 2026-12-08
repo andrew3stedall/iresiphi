@@ -1923,7 +1923,7 @@ impl<'a> TargetCollector<'a> {
     fn begin(&mut self) -> Result<()> {
         self.spilling = true;
         if !self.at_source {
-            self.file = Some(std::io::BufWriter::new(spill_file()?));
+            self.file = Some(std::io::BufWriter::new(spill_file(self.policy)?));
         }
         self.held_peak = self.bytes;
         if let Some(meter) = self.meter {
@@ -1951,7 +1951,8 @@ impl<'a> TargetCollector<'a> {
                     &self.buffer
                 }
             };
-            file.write_all(text).map_err(spill_error)?;
+            file.write_all(text)
+                .map_err(|e| spill_write_error(&e, &spill_directory(self.policy)))?;
             let end = self.offsets[self.offsets.len() - 1] + text.len() as u64;
             self.offsets.push(end);
         }
@@ -2007,7 +2008,9 @@ impl<'a> TargetCollector<'a> {
         }
         let store = match self.file {
             Some(writer) => Store::File {
-                file: writer.into_inner().map_err(|e| spill_error(e.error()))?,
+                file: writer
+                    .into_inner()
+                    .map_err(|e| spill_write_error(e.error(), &spill_directory(self.policy)))?,
                 offsets: self.offsets,
             },
             None => Store::Snapshot,
@@ -2095,28 +2098,80 @@ fn spill_error(e: impl fmt::Display) -> Error {
     )
 }
 
-/// A new file in the system temporary directory, readable only by this user
-/// and removed from the directory as soon as it is open: it holds a lookup
-/// target's serialized records for one run and disappears when it is closed.
-fn spill_file() -> Result<File> {
+/// The directory spill files are created in: the policy's
+/// `spill_directory`, or the system temporary directory.
+fn spill_directory(policy: &Policy) -> std::path::PathBuf {
+    policy
+        .spill_directory
+        .clone()
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// A failure creating or writing a spill file in `directory`. A full disk or
+/// an exhausted quota is `SPILL_NO_SPACE` naming the directory; anything else
+/// is the generic temporary file failure.
+fn spill_write_error(e: &std::io::Error, directory: &std::path::Path) -> Error {
+    match e.raw_os_error() {
+        Some(libc::ENOSPC | libc::EDQUOT) => err(
+            "SPILL_NO_SPACE",
+            format!(
+                "no space for the temporary file of a source over limits.target_bytes in {}: {e}",
+                directory.display()
+            ),
+        ),
+        _ => spill_error(e),
+    }
+}
+
+/// A new file in the spill directory, readable only by this user and removed
+/// from the directory as soon as it is open: it holds a lookup target's
+/// serialized records for one run and disappears when it is closed. A stated
+/// `policy.spill_directory` is opened below its output root without following
+/// any symlink.
+fn spill_file(policy: &Policy) -> Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let path = std::env::temp_dir().join(format!(
+    let name = format!(
         "iresiphi-spill-{}-{}-{stamp}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(spill_error)?;
-    std::fs::remove_file(&path).map_err(spill_error)?;
+    );
+    let Some(directory) = &policy.spill_directory else {
+        let directory = std::env::temp_dir();
+        let path = directory.join(name);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| spill_write_error(&e, &directory))?;
+        std::fs::remove_file(&path).map_err(spill_error)?;
+        return Ok(file);
+    };
+    let handle = crate::sink::open_spill_directory(directory, policy)?;
+    let name = std::ffi::CString::new(name).map_err(spill_error)?;
+    let fd = unsafe {
+        libc::openat(
+            handle.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(spill_write_error(
+            &std::io::Error::last_os_error(),
+            directory,
+        ));
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    if unsafe { libc::unlinkat(handle.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(spill_error(std::io::Error::last_os_error()));
+    }
     Ok(file)
 }
 
@@ -5146,6 +5201,26 @@ fn inspect_schema(
 mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;
+    /// A full disk or exhausted quota while spilling names the directory
+    /// under its own code; any other failure keeps the generic one.
+    #[test]
+    fn spill_space_failures_name_the_directory() {
+        let directory = std::path::Path::new("/data/spill");
+        for errno in [libc::ENOSPC, libc::EDQUOT] {
+            let e = spill_write_error(&std::io::Error::from_raw_os_error(errno), directory);
+            assert_eq!(e.code, "SPILL_NO_SPACE");
+            assert!(e.message.contains("/data/spill"), "{}", e.message);
+            let completed = e.completed();
+            assert_eq!(completed.check.as_deref(), Some("budget"));
+            assert!(completed.remediation.unwrap().contains("spill_directory"));
+        }
+        let e = spill_write_error(&std::io::Error::from_raw_os_error(libc::EIO), directory);
+        assert_eq!(e.code, "RESOURCE_LIMIT");
+        assert!(
+            e.message
+                .starts_with("temporary file for a source over limits.target_bytes: ")
+        );
+    }
 
     #[test]
     fn csv_parts_read_the_records_of_one_pass() {
@@ -5807,6 +5882,7 @@ mod tests {
             placement,
             transfers: Transfers::None,
             evidence: Evidence::Full,
+            spill_directory: None,
         };
         policy.limits.target_bytes = 0;
         let (mut rows, _, streams) = read_for_run(
