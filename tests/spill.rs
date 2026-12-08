@@ -327,6 +327,48 @@ fn a_sqlite_target_is_queried_at_its_source_unless_placement_is_local() {
     }
 }
 
+/// A streamed SQLite anchor is still being read while its batches query a
+/// target spilled in the same file, on one thread or on several (#82).
+#[test]
+fn a_streamed_sqlite_anchor_reads_beside_a_queried_target_in_its_file() {
+    let (dir, recipe, mut bindings, policy) = orders_and_customers();
+    let orders = 3000;
+    let values: Vec<String> = (0..orders)
+        .map(|i| format!("('{i}','{}')", ["A", "B", "C", "Z"][i % 4]))
+        .collect();
+    rusqlite::Connection::open(dir.path().join("crm.db"))
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TABLE orders (order_no TEXT, cust TEXT); INSERT INTO orders VALUES {};",
+            values.join(",")
+        ))
+        .unwrap();
+    let customers = bindings["customers"].clone();
+    bindings.insert(
+        "orders".into(),
+        Binding {
+            settings: BTreeMap::from([("table".into(), json!("orders"))]),
+            ..customers
+        },
+    );
+    let cancel = AtomicBool::new(false);
+    let context = ExecutionContext::default();
+    let mut policy = policy;
+    policy.placement = Placement::PreferSource;
+    let held = context.run(&recipe, &bindings, &policy, &cancel);
+    assert_ne!(held.status, "failed", "{:?}", held.diagnostics);
+    for batch_rows in [8192, 700, 64] {
+        let mut policy = policy.clone();
+        policy.limits.target_bytes = 0;
+        policy.limits.batch_rows = batch_rows;
+        let report = context.run(&recipe, &bindings, &policy, &cancel);
+        same_results(&report, &held);
+        let sources = &report.manifest["sources"];
+        assert!(sources["orders"].get("streamed").is_some());
+        assert_eq!(sources["customers"]["spilled"]["store"], "source");
+    }
+}
+
 // --- Phase 5: one-to-many details and anchored targets -------------------------
 
 /// A per-line aggregate over a one-to-many detail relationship.

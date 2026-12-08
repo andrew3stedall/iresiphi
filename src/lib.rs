@@ -5,6 +5,7 @@ pub mod cancel;
 pub mod eval;
 mod json_string;
 pub mod model;
+mod parallel;
 pub mod record;
 mod results;
 pub mod scalar;

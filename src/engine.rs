@@ -1,8 +1,11 @@
 use crate::{
-    admission::{PARTITIONS, RunControl, WORKER_THREAD, busy, engine_batch_rows, run_id},
+    admission::{
+        PARTITIONS, QUEUED_BATCHES, RunControl, WORKER_THREAD, busy, engine_batch_rows, run_id,
+    },
     cancel::{Cancellation, RunPhase},
     model::*,
-    results::{Record, Results, Retained, Rows},
+    parallel,
+    results::{Encoded, Encoder, Record, Results, Retained, Rows},
 };
 use datafusion::{
     arrow::{
@@ -26,6 +29,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::Instant,
 };
@@ -1478,6 +1482,120 @@ fn check_uniqueness(
     Ok(uniqueness)
 }
 
+/// Anchor lines, or allocation members, one worker takes at a time: a part of
+/// one batch of `limits.batch_rows`.
+pub(crate) const LINE_CHUNK: usize = 512;
+
+/// One chunk of an anchor's lines for a worker.
+struct LineJob {
+    /// A streamed anchor's current batch: the position of its first record and
+    /// its records.
+    batch: Option<(usize, Arc<Vec<Row>>)>,
+    lines: std::ops::Range<usize>,
+    /// Every line of the batch this chunk is part of.
+    whole: std::ops::Range<usize>,
+}
+
+/// A thread decoding one streamed anchor's records into batches, at most
+/// [`QUEUED_BATCHES`] ahead of the lines.
+struct Decoder<'scope> {
+    batches: mpsc::Receiver<(usize, Vec<Row>)>,
+    thread: std::thread::ScopedJoinHandle<'scope, Result<()>>,
+}
+impl<'scope> Decoder<'scope> {
+    /// `None` when the system refuses a thread; the caller then decodes.
+    fn start<'env>(
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        streams: &'env crate::adapters::Streams,
+        anchor: &'env str,
+        batch_rows: usize,
+        cancel: &'env AtomicBool,
+    ) -> Option<Self> {
+        let (send, batches) = mpsc::sync_channel(QUEUED_BATCHES);
+        let thread = parallel::spawn(scope, move || {
+            streams.read(anchor, batch_rows, cancel, &mut |first, rows| {
+                // Nobody receives once the run has failed.
+                send.send((first, rows))
+                    .map_err(|_| Error::new("CANCELLED", "execution", "run cancelled"))
+            })
+        })?;
+        Some(Self { batches, thread })
+    }
+    /// Give each batch to `each`, then the decoding's own result.
+    fn drain(self, mut each: impl FnMut(usize, Vec<Row>) -> Result<()>) -> Result<()> {
+        let taken = self
+            .batches
+            .iter()
+            .try_for_each(|(first, rows)| each(first, rows));
+        // Closing the channel stops a decoder whose batches are not wanted.
+        drop(self.batches);
+        let decoded = match self.thread.join() {
+            Ok(decoded) => decoded,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+        taken.and(decoded)
+    }
+}
+
+/// What a chunk of anchor lines produced, applied to the run in line order.
+struct Lines {
+    /// Rows and evidence records in the order the lines made them.
+    items: Vec<Encoded>,
+    encoder: Encoder,
+    /// The error that ended the chunk, after everything in `items`.
+    failure: Option<Error>,
+    /// Whether `failure` came from reading the chunk's spilled records.
+    fetch_failed: bool,
+    /// Every line of the chunk's batch, and whether this is its last chunk.
+    whole: std::ops::Range<usize>,
+    last: bool,
+    eligible: usize,
+    selected: usize,
+    /// Selected lines whose evidence the policy does not ask for.
+    unrecorded: usize,
+    agreed_duplicate_recorded: usize,
+    statuses: BTreeMap<&'static str, usize>,
+    /// Each selected line of a primary output, and whether it resolved.
+    resolved: Vec<(usize, bool)>,
+    /// The source location of each selected line.
+    locations: Vec<String>,
+    members: Vec<Member>,
+    totals: ScopeTotals,
+    recording: std::time::Duration,
+}
+impl Lines {
+    fn new(columns: Option<Arc<[String]>>, job: &LineJob) -> Self {
+        Self {
+            items: Vec::new(),
+            encoder: Encoder::new(columns),
+            failure: None,
+            fetch_failed: false,
+            whole: job.whole.clone(),
+            last: job.lines.end == job.whole.end,
+            eligible: 0,
+            selected: 0,
+            unrecorded: 0,
+            agreed_duplicate_recorded: 0,
+            statuses: BTreeMap::new(),
+            resolved: Vec::new(),
+            locations: Vec::new(),
+            members: Vec::new(),
+            totals: ScopeTotals::default(),
+            recording: std::time::Duration::ZERO,
+        }
+    }
+    fn row(&mut self, row: BTreeMap<String, Value>) -> Result<()> {
+        let item = self.encoder.row(row)?;
+        self.items.push(item);
+        Ok(())
+    }
+    fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()> {
+        let item = self.encoder.record(kind, record)?;
+        self.items.push(item);
+        Ok(())
+    }
+}
+
 fn execute(
     declared: &Recipe,
     recipe: &Recipe,
@@ -1490,6 +1608,8 @@ fn execute(
     check(cancel)?;
     cancel.entered(RunPhase::Parse);
     let phase = Instant::now();
+    // Workers see the run's cancellation flag; phases stay on this thread.
+    let flag: &AtomicBool = cancel;
     // Anchors read only as anchors are streamed: `sources` holds their key
     // records, and `streams` reads their records again for each output.
     // Relationship targets over limits.target_bytes, lookup targets and
@@ -1518,6 +1638,21 @@ fn execute(
         }
     }
     progress.reads = reads;
+    // Sources read at the same time each time their own read, so together they
+    // can exceed the wall time of reading them; the phases share that time.
+    let read_wall = crate::adapters::micros(phase);
+    let read_phases = ["source_access", "parse", "conversion"];
+    let summed: u64 = read_phases
+        .iter()
+        .filter_map(|name| progress.phases.get(name))
+        .sum();
+    if summed > read_wall {
+        for name in read_phases {
+            if let Some(us) = progress.phases.get_mut(name) {
+                *us = (u128::from(*us) * u128::from(read_wall) / u128::from(summed)) as u64;
+            }
+        }
+    }
     let validating = Instant::now();
     let rows_read: usize = sources.values().map(Vec::len).sum::<usize>() + streams.period_records();
     // Checks over anchor records cover what was scanned; say so when a source
@@ -1570,21 +1705,34 @@ fn execute(
         "data.types",
         format!("full: every projected field of every record read; {rows_read} source records{text_note}"),
     );
-    for source in &declared.sources {
-        let rows = &sources[&source.id];
-        let mut seen = std::collections::HashSet::new();
-        for row in rows {
-            let k = key(row, &source.identity)?.ok_or_else(|| {
-                Error::new("NULL_IDENTITY", "data", source.id.clone())
-                    .with_subject(format!("source:{}", source.id))
-            })?;
-            if !seen.insert(k) {
-                return Err(Error::new("DUPLICATE_IDENTITY", "data", source.id.clone())
-                    .with_subject(format!("source:{}", source.id)));
+    let records: usize = sources.values().map(Vec::len).sum();
+    parallel::ordered(
+        if records > LINE_CHUNK {
+            parallel::workers()
+        } else {
+            1
+        },
+        |source: &Source| -> Result<&Source> {
+            let rows = &sources[&source.id];
+            let mut seen = std::collections::HashSet::with_capacity(rows.len());
+            for row in rows {
+                let k = key(row, &source.identity)?.ok_or_else(|| {
+                    Error::new("NULL_IDENTITY", "data", source.id.clone())
+                        .with_subject(format!("source:{}", source.id))
+                })?;
+                if !seen.insert(k) {
+                    return Err(Error::new("DUPLICATE_IDENTITY", "data", source.id.clone())
+                        .with_subject(format!("source:{}", source.id)));
+                }
             }
-        }
-        progress.nodes.push(format!("source:{}", source.id));
-    }
+            Ok(source)
+        },
+        |submit| declared.sources.iter().try_for_each(submit),
+        |checked| {
+            progress.nodes.push(format!("source:{}", checked?.id));
+            Ok(())
+        },
+    )?;
     check_partitions(recipe, &sources)?;
     progress.pass(
         "data.identity",
@@ -2214,173 +2362,175 @@ fn execute(
     let mut asserted_lines = 0usize;
     let mut agreed_duplicate_recorded = 0usize;
     let full_evidence = policy.evidence == crate::model::Evidence::Full;
-    for output in &recipe.outputs {
-        progress.nodes.push(format!("output:{}", output.id));
-        let parents = output
-            .detail
-            .then(|| detail_parents(recipe, &sources, &matches, &output.anchor));
-        // A streamed anchor's key records stand one for one for its records,
-        // and a population counts its members.
-        let anchor_records = populations.count(&sources, &output.anchor);
-        // Under a pushed eligibility the source holds more records than were scanned.
-        let anchor_source_rows = progress
-            .reads
-            .get(&output.anchor)
-            .map_or(anchor_records, |read| read.rows);
-        let grouped = !output.aggregates.is_empty();
-        results.begin(&output.id)?;
-        let mut members: Vec<Member> = vec![];
-        let mut eligible = 0usize;
-        let mut statuses: BTreeMap<&'static str, usize> = BTreeMap::new();
-        let evidence_before = results.count(Record::Primary);
-        // Selected lines whose evidence the policy does not ask for.
-        let mut unrecorded = 0usize;
-        let mut selected = 0usize;
-        // Selected lines whose source location was already selected.
-        let mut repeated = 0usize;
-        let mut locations = std::collections::HashSet::new();
-        // Allocation runs over every member before any row is selected, so the
-        // output filter never changes a denominator.
-        let mut allocations = vec![];
-        // Every allocation of this output keeps its entries until its lines
-        // are produced; they count toward limits.retained_bytes (phase 6).
-        let mut retained = population_retained;
-        for a in &output.allocations {
-            check(cancel)?;
-            let (members, weight_reasons, entry_bytes) = allocation_members(
-                recipe,
-                (&sources, &streams, &populations),
-                &matches,
-                &outcomes,
-                (output, a),
-                policy,
-                &mut retained,
-                cancel,
-            )?;
-            let mut outcome = crate::allocation::allocate(
-                output,
-                a,
-                &sources[&a.quantity.source],
-                &members,
-                policy,
-                cancel,
-            )?;
-            outcome.summary["entries"] = members.len().into();
-            outcome.summary["entry_bytes"] = entry_bytes.into();
-            diagnostics.append(&mut outcome.warnings);
-            for partition in std::mem::take(&mut outcome.partitions) {
-                results.record(Record::Allocation, partition)?;
-            }
-            allocation_summaries
-                .entry(output.id.clone())
-                .or_insert_with(|| serde_json::json!({}))[a.name.as_str()] =
-                outcome.summary.clone();
-            allocations.push((a, outcome, weight_reasons));
-        }
-        let member_identity = crate::validation::population_output(recipe, output)
-            .then(|| {
-                recipe
-                    .sources
-                    .iter()
-                    .find(|s| s.id == output.anchor)
-                    .map(|s| s.identity.clone())
-            })
-            .flatten();
-        // One anchor line. A streamed anchor's line reads its record from the
-        // current batch (docs/spec/slice-7.md, phase 3).
-        let mut line = |row_index: usize,
-                        batch: Option<(usize, &[Row])>,
-                        fetched: &Fetched|
-         -> Result<()> {
-            let view = View {
-                held: &sources,
-                batch: batch.map(|(first, rows)| (output.anchor.as_str(), first, rows)),
-                fetched,
-            };
-            let row = view.row(&output.anchor, row_index);
-            check(cancel)?;
-            let mut reasons: Vec<Outcome> = vec![];
-            let mut extra_hops: Vec<(String, usize)> = vec![];
-            let mut resolve = |reasons: &mut Vec<Outcome>,
-                               source: &str,
-                               field: &str,
-                               path: &[String]|
-             -> Result<Value> {
-                resolve_path(
+    // A streamed anchor is decoded on a thread of its own, started while the
+    // output before it still runs.
+    std::thread::scope(|scope| -> Result<()> {
+        let mut ahead: Option<(usize, Decoder<'_>)> = None;
+        for (position, output) in recipe.outputs.iter().enumerate() {
+            progress.nodes.push(format!("output:{}", output.id));
+            let parents = output
+                .detail
+                .then(|| detail_parents(recipe, &sources, &matches, &output.anchor));
+            // A streamed anchor's key records stand one for one for its records,
+            // and a population counts its members.
+            let anchor_records = populations.count(&sources, &output.anchor);
+            // Under a pushed eligibility the source holds more records than were scanned.
+            let anchor_source_rows = progress
+                .reads
+                .get(&output.anchor)
+                .map_or(anchor_records, |read| read.rows);
+            let grouped = !output.aggregates.is_empty();
+            results.begin(&output.id)?;
+            let columns: Option<Arc<[String]>> = results.columns(&output.id).map(Arc::from);
+            let kinds = totals.kinds(&output.id);
+            let mut members: Vec<Member> = vec![];
+            let mut eligible = 0usize;
+            let mut statuses: BTreeMap<&'static str, usize> = BTreeMap::new();
+            let evidence_before = results.count(Record::Primary);
+            // Selected lines whose evidence the policy does not ask for.
+            let mut unrecorded = 0usize;
+            let mut selected = 0usize;
+            // Selected lines whose source location was already selected.
+            let mut repeated = 0usize;
+            let mut locations = std::collections::HashSet::new();
+            // Allocation runs over every member before any row is selected, so the
+            // output filter never changes a denominator.
+            let mut allocations = vec![];
+            // Every allocation of this output keeps its entries until its lines
+            // are produced; they count toward limits.retained_bytes (phase 6).
+            let mut retained = population_retained;
+            for a in &output.allocations {
+                check(cancel)?;
+                let (members, weight_reasons, entry_bytes) = allocation_members(
                     recipe,
-                    &view,
+                    (&sources, &streams, &populations),
                     &matches,
                     &outcomes,
-                    (&output.anchor, row_index),
-                    reasons,
-                    &mut extra_hops,
-                    (source, field, path),
-                )
-            };
-            // Selection predicates read lookups but do not redefine the line's status.
-            let select = |predicate: &Expr, values: &BTreeMap<String, Value>| -> Result<bool> {
-                let bound = bind_line(
-                    predicate, recipe, &view, &matches, output, row_index, values,
+                    (output, a),
+                    policy,
+                    &mut retained,
+                    cancel,
                 )?;
-                let mut ignored_hops = vec![];
-                Ok(matches!(
-                    crate::eval::eval(&bound, recipe, &mut |s: &str, f: &str, p: &[String]| {
-                        resolve_path(
-                            recipe,
-                            &view,
-                            &matches,
-                            &outcomes,
-                            (&output.anchor, row_index),
-                            &mut vec![],
-                            &mut ignored_hops,
-                            (s, f, p),
-                        )
-                    })?,
-                    Value::Boolean { value: true }
-                ))
-            };
-            if let Some(predicate) = &output.eligibility {
-                if !matches!(
-                    crate::eval::eval(predicate, recipe, &mut |s: &str, f: &str, p: &[String]| {
-                        resolve(&mut reasons, s, f, p)
-                    })
-                    .map_err(|e| {
-                        tag_expr(
-                            e,
-                            format!("output:{}/eligibility", output.id),
-                            "eligibility",
-                        )
-                    })?,
-                    Value::Boolean { value: true }
-                ) {
-                    return Ok(());
+                let mut outcome = crate::allocation::allocate(
+                    output,
+                    a,
+                    &sources[&a.quantity.source],
+                    &members,
+                    policy,
+                    cancel,
+                )?;
+                outcome.summary["entries"] = members.len().into();
+                outcome.summary["entry_bytes"] = entry_bytes.into();
+                diagnostics.append(&mut outcome.warnings);
+                for partition in std::mem::take(&mut outcome.partitions) {
+                    results.record(Record::Allocation, partition)?;
                 }
+                allocation_summaries
+                    .entry(output.id.clone())
+                    .or_insert_with(|| serde_json::json!({}))[a.name.as_str()] =
+                    outcome.summary.clone();
+                allocations.push((a, outcome, weight_reasons));
             }
-            eligible += 1;
-            let mut values = BTreeMap::new();
-            for column in &output.columns {
-                let prepared = prepare(
-                    Cow::Borrowed(&column.expr),
-                    recipe,
-                    &view,
-                    &matches,
-                    &output.anchor,
-                    row_index,
-                    &output.complete,
-                )
-                .map_err(|e| {
-                    tag_expr(
-                        e,
-                        format!("output:{}/column:{}", output.id, column.name),
-                        &column.name,
-                    )
-                })?;
-                values.insert(
-                    column.name.clone(),
-                    crate::eval::eval(
-                        prepared.as_ref(),
+            let member_identity = crate::validation::population_output(recipe, output)
+                .then(|| {
+                    recipe
+                        .sources
+                        .iter()
+                        .find(|s| s.id == output.anchor)
+                        .map(|s| s.identity.clone())
+                })
+                .flatten();
+            // One anchor line. A streamed anchor's line reads its record from the
+            // current batch (docs/spec/slice-7.md, phase 3). Lines share nothing:
+            // what one produces goes to its chunk, and chunks are applied in order.
+            let line = |row_index: usize,
+                        batch: Option<(usize, &[Row])>,
+                        fetched: &Fetched,
+                        out: &mut Lines|
+             -> Result<()> {
+                let view = View {
+                    held: &sources,
+                    batch: batch.map(|(first, rows)| (output.anchor.as_str(), first, rows)),
+                    fetched,
+                };
+                let row = view.row(&output.anchor, row_index);
+                check(flag)?;
+                let mut reasons: Vec<Outcome> = vec![];
+                let mut extra_hops: Vec<(String, usize)> = vec![];
+                let mut resolve = |reasons: &mut Vec<Outcome>,
+                                   source: &str,
+                                   field: &str,
+                                   path: &[String]|
+                 -> Result<Value> {
+                    resolve_path(
                         recipe,
-                        &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
+                        &view,
+                        &matches,
+                        &outcomes,
+                        (&output.anchor, row_index),
+                        reasons,
+                        &mut extra_hops,
+                        (source, field, path),
+                    )
+                };
+                // Selection predicates read lookups but do not redefine the line's status.
+                let select = |predicate: &Expr, values: &BTreeMap<String, Value>| -> Result<bool> {
+                    let bound = bind_line(
+                        predicate, recipe, &view, &matches, output, row_index, values,
+                    )?;
+                    let mut ignored_hops = vec![];
+                    Ok(matches!(
+                        crate::eval::eval(
+                            &bound,
+                            recipe,
+                            &mut |s: &str, f: &str, p: &[String]| {
+                                resolve_path(
+                                    recipe,
+                                    &view,
+                                    &matches,
+                                    &outcomes,
+                                    (&output.anchor, row_index),
+                                    &mut vec![],
+                                    &mut ignored_hops,
+                                    (s, f, p),
+                                )
+                            }
+                        )?,
+                        Value::Boolean { value: true }
+                    ))
+                };
+                if let Some(predicate) = &output.eligibility {
+                    if !matches!(
+                        crate::eval::eval(
+                            predicate,
+                            recipe,
+                            &mut |s: &str, f: &str, p: &[String]| {
+                                resolve(&mut reasons, s, f, p)
+                            }
+                        )
+                        .map_err(|e| {
+                            tag_expr(
+                                e,
+                                format!("output:{}/eligibility", output.id),
+                                "eligibility",
+                            )
+                        })?,
+                        Value::Boolean { value: true }
+                    ) {
+                        return Ok(());
+                    }
+                }
+                out.eligible += 1;
+                let mut values = BTreeMap::new();
+                for column in &output.columns {
+                    let prepared = prepare(
+                        Cow::Borrowed(&column.expr),
+                        recipe,
+                        &view,
+                        &matches,
+                        &output.anchor,
+                        row_index,
+                        &output.complete,
                     )
                     .map_err(|e| {
                         tag_expr(
@@ -2388,449 +2538,594 @@ fn execute(
                             format!("output:{}/column:{}", output.id, column.name),
                             &column.name,
                         )
-                    })?,
-                );
-            }
-            // Measure inputs at line grain; the lookups they read are part of the
-            // line's status.
-            let mut inputs = Vec::with_capacity(output.aggregates.len());
-            for aggregate in &output.aggregates {
-                let bound = bind_line(
-                    &aggregate.expr,
-                    recipe,
-                    &view,
-                    &matches,
-                    output,
-                    row_index,
-                    &values,
-                )
-                .map_err(|e| {
-                    tag_expr(
-                        e,
-                        format!("output:{}/aggregate:{}", output.id, aggregate.name),
-                        &aggregate.name,
+                    })?;
+                    values.insert(
+                        column.name.clone(),
+                        crate::eval::eval(
+                            prepared.as_ref(),
+                            recipe,
+                            &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
+                        )
+                        .map_err(|e| {
+                            tag_expr(
+                                e,
+                                format!("output:{}/column:{}", output.id, column.name),
+                                &column.name,
+                            )
+                        })?,
+                    );
+                }
+                // Measure inputs at line grain; the lookups they read are part of the
+                // line's status.
+                let mut inputs = Vec::with_capacity(output.aggregates.len());
+                for aggregate in &output.aggregates {
+                    let bound = bind_line(
+                        &aggregate.expr,
+                        recipe,
+                        &view,
+                        &matches,
+                        output,
+                        row_index,
+                        &values,
                     )
-                })?;
-                inputs.push(Some(
-                    crate::eval::eval(&bound, recipe, &mut |s: &str, f: &str, p: &[String]| {
-                        resolve(&mut reasons, s, f, p)
-                    })
                     .map_err(|e| {
                         tag_expr(
                             e,
                             format!("output:{}/aggregate:{}", output.id, aggregate.name),
                             &aggregate.name,
                         )
-                    })?,
-                ));
-            }
-            let mut parent_reference = None;
-            if let Some(parents) = &parents {
-                let found = &parents[row_index];
-                let (status, detail) = match found.len() {
-                    1 => ("matched", None),
-                    0 => ("unmatched", Some("no parent line".to_string())),
-                    n => ("ambiguous", Some(format!("{n} parent lines"))),
-                };
-                reasons.insert(
-                    0,
-                    Outcome {
-                        status,
-                        reason: detail.map(|d| format!("parent {status}: {d}")),
-                        inherited: false,
-                        agreed_duplicates: false,
-                    },
-                );
-                let parent = match found.as_slice() {
-                    [(rel, index)] => {
-                        let parent_source = recipe.sources.iter().find(|s| s.id == rel.from);
-                        let row = populations.record(&sources, &rel.from, *index);
-                        parent_reference = Some(row.reference.clone());
-                        let identity = parent_source
-                            .map(|s| key_values(&row, &s.identity))
-                            .unwrap_or_default();
-                        Value::String {
+                    })?;
+                    inputs.push(Some(
+                        crate::eval::eval(&bound, recipe, &mut |s: &str, f: &str, p: &[String]| {
+                            resolve(&mut reasons, s, f, p)
+                        })
+                        .map_err(|e| {
+                            tag_expr(
+                                e,
+                                format!("output:{}/aggregate:{}", output.id, aggregate.name),
+                                &aggregate.name,
+                            )
+                        })?,
+                    ));
+                }
+                let mut parent_reference = None;
+                if let Some(parents) = &parents {
+                    let found = &parents[row_index];
+                    let (status, detail) = match found.len() {
+                        1 => ("matched", None),
+                        0 => ("unmatched", Some("no parent line".to_string())),
+                        n => ("ambiguous", Some(format!("{n} parent lines"))),
+                    };
+                    reasons.insert(
+                        0,
+                        Outcome {
+                            status,
+                            reason: detail.map(|d| format!("parent {status}: {d}")),
+                            inherited: false,
+                            agreed_duplicates: false,
+                        },
+                    );
+                    let parent = match found.as_slice() {
+                        [(rel, index)] => {
+                            let parent_source = recipe.sources.iter().find(|s| s.id == rel.from);
+                            let row = populations.record(&sources, &rel.from, *index);
+                            parent_reference = Some(row.reference.clone());
+                            let identity = parent_source
+                                .map(|s| key_values(&row, &s.identity))
+                                .unwrap_or_default();
+                            Value::String {
                             value: serde_json::json!({"relationship":rel.id,"source":rel.from,"identity":identity}).to_string(),
                         }
+                        }
+                        _ => Value::Null,
+                    };
+                    values.insert("_parent".into(), parent);
+                }
+                for (a, outcome, weight_reasons) in &allocations {
+                    let assignment = &outcome.members[row_index];
+                    values.insert(a.name.clone(), assignment.value.clone());
+                    reasons.extend(weight_reasons[row_index].iter().cloned());
+                    if let Some(reason) = &assignment.unresolved {
+                        reasons.push(Outcome {
+                            status: "unmatched",
+                            reason: Some(reason.clone()),
+                            inherited: false,
+                            agreed_duplicates: false,
+                        });
                     }
-                    _ => Value::Null,
+                }
+                let (dup_source_id, dup_row_index) = match populations.get(&output.anchor) {
+                    Some(m) => (m.recipients.as_str(), m.recipient(row_index)),
+                    None => (output.anchor.as_str(), row_index),
                 };
-                values.insert("_parent".into(), parent);
-            }
-            for (a, outcome, weight_reasons) in &allocations {
-                let assignment = &outcome.members[row_index];
-                values.insert(a.name.clone(), assignment.value.clone());
-                reasons.extend(weight_reasons[row_index].iter().cloned());
-                if let Some(reason) = &assignment.unresolved {
+                let clashes: &[DuplicateClash] = uniqueness
+                    .get(dup_source_id)
+                    .map(|rows| rows[dup_row_index].as_slice())
+                    .unwrap_or(&[]);
+                for clash in clashes {
+                    let others = clash.group.len() - 1;
+                    let word = if others == 1 { "record" } else { "records" };
                     reasons.push(Outcome {
-                        status: "unmatched",
-                        reason: Some(reason.clone()),
+                        status: "duplicate",
+                        reason: Some(format!(
+                            "{} duplicate: shares key with {others} other {word}",
+                            clash.check_id
+                        )),
                         inherited: false,
                         agreed_duplicates: false,
                     });
                 }
-            }
-            let (dup_source_id, dup_row_index) = match populations.get(&output.anchor) {
-                Some(m) => (m.recipients.as_str(), m.recipient(row_index)),
-                None => (output.anchor.as_str(), row_index),
-            };
-            let clashes: &[DuplicateClash] = uniqueness
-                .get(dup_source_id)
-                .map(|rows| rows[dup_row_index].as_slice())
-                .unwrap_or(&[]);
-            for clash in clashes {
-                let others = clash.group.len() - 1;
-                let word = if others == 1 { "record" } else { "records" };
-                reasons.push(Outcome {
-                    status: "duplicate",
-                    reason: Some(format!(
-                        "{} duplicate: shares key with {others} other {word}",
-                        clash.check_id
-                    )),
-                    inherited: false,
-                    agreed_duplicates: false,
-                });
-            }
-            reasons.retain(|o| o.status != "matched" || o.agreed_duplicates);
-            let has_agreed_duplicates = reasons.iter().any(|o| o.agreed_duplicates);
-            let status = if reasons.iter().any(|o| o.status == "duplicate") {
-                "duplicate"
-            } else if reasons.iter().any(|o| o.status == "ambiguous") {
-                "ambiguous"
-            } else if reasons.iter().any(|o| o.status == "unmatched") {
-                "unmatched"
-            } else {
-                "matched"
-            };
-            let mut texts: Vec<String> = vec![];
-            for text in reasons.iter().filter_map(|o| o.reason.clone()) {
-                if !texts.contains(&text) {
-                    texts.push(text);
-                }
-            }
-            values.insert(
-                "_status".into(),
-                Value::String {
-                    value: status.into(),
-                },
-            );
-            values.insert(
-                "_reason".into(),
-                if texts.is_empty() {
-                    Value::Null
+                reasons.retain(|o| o.status != "matched" || o.agreed_duplicates);
+                let has_agreed_duplicates = reasons.iter().any(|o| o.agreed_duplicates);
+                let status = if reasons.iter().any(|o| o.status == "duplicate") {
+                    "duplicate"
+                } else if reasons.iter().any(|o| o.status == "ambiguous") {
+                    "ambiguous"
+                } else if reasons.iter().any(|o| o.status == "unmatched") {
+                    "unmatched"
                 } else {
+                    "matched"
+                };
+                let mut texts: Vec<String> = vec![];
+                for text in reasons.iter().filter_map(|o| o.reason.clone()) {
+                    if !texts.contains(&text) {
+                        texts.push(text);
+                    }
+                }
+                values.insert(
+                    "_status".into(),
                     Value::String {
-                        value: texts.join("; "),
-                    }
-                },
-            );
-            if grouped {
-                // Aggregate input predicates apply before grouping, per measure.
-                for (input, aggregate) in inputs.iter_mut().zip(&output.aggregates) {
-                    if let Some(predicate) = &aggregate.filter {
-                        if !select(predicate, &values)? {
-                            *input = None;
-                        }
-                    }
-                }
-            } else if let Some(predicate) = &output.filter {
-                // Final selection of lines.
-                if !select(predicate, &values)? {
-                    return Ok(());
-                }
-            }
-            *statuses.entry(status).or_default() += 1;
-            if !output.detail {
-                let resolved = lines
-                    .entry((output.anchor.as_str(), row_index))
-                    .or_insert(true);
-                *resolved &= status == "matched";
-            }
-            let recording = Instant::now();
-            // Resolved lines are counted, not recorded, unless the policy asks
-            // for full evidence (docs/spec/slice-6.md) or the line resolved
-            // through agreeing duplicate lookup candidates.
-            let record_line = full_evidence || status != "matched" || has_agreed_duplicates;
-            if !full_evidence && status == "matched" && has_agreed_duplicates {
-                agreed_duplicate_recorded += 1;
-            }
-            let mut lookups = vec![];
-            let mut steps: Vec<_> = recipe
-                .relationships
-                .iter()
-                .filter(|rel| record_line && rel.from == output.anchor)
-                .map(|rel| (rel, row_index))
-                .collect();
-            if record_line {
-                for (hop_id, hop_pos) in &extra_hops {
-                    if let Some(hop) = recipe.relationships.iter().find(|r| &r.id == hop_id) {
-                        steps.push((hop, *hop_pos));
-                    }
-                }
-            }
-            let mut recorded = std::collections::BTreeSet::new();
-            let mut step = 0;
-            while step < steps.len() {
-                let (rel, position) = steps[step];
-                step += 1;
-                if !recorded.insert((&rel.id, position)) {
-                    continue;
-                }
-                for key in rel
-                    .from_keys
-                    .iter()
-                    .chain(rel.range_keys.iter().map(|rk| &rk.value))
-                {
-                    let mut source_row = position;
-                    for id in crate::validation::key_path(recipe, &rel.from, key).0 {
-                        let hop = recipe
-                            .relationships
-                            .iter()
-                            .find(|r| r.id == id)
-                            .expect("validated key path");
-                        steps.push((hop, source_row));
-                        if outcomes[id][source_row].status != "matched" {
-                            break;
-                        }
-                        source_row = matches.candidates[id][source_row][0];
-                    }
-                }
-                let found = &matches.candidates[&rel.id][position];
-                let outcome = &outcomes[&rel.id][position];
-                let to_one = rel.cardinality != Cardinality::OneToMany;
-                let references = |ids: &[usize]| {
-                    ids.iter()
-                        .map(|i| &view.row(&rel.to, *i).reference)
-                        .collect::<Vec<_>>()
-                };
-                for &candidate in found {
-                    let target = view.row(&rel.to, candidate);
-                    if to_one {
-                        let mut entry = serde_json::json!({"output":output.id,"relationship":rel.id,"anchor":row.reference,"status":outcome.status,"candidate_count":found.len(),"selected":outcome.status == "matched","candidate":target.reference,"original":target.raw});
-                        if outcome.agreed_duplicates {
-                            entry["agreed"] = serde_json::Value::Bool(true);
-                        }
-                        results.record(Record::Candidate, entry)?;
+                        value: status.into(),
+                    },
+                );
+                values.insert(
+                    "_reason".into(),
+                    if texts.is_empty() {
+                        Value::Null
                     } else {
-                        results.record(Record::Detail, serde_json::json!({"output":output.id,"relationship":rel.id,"parent":row.reference,"detail":target.reference,"original":target.raw}))?;
+                        Value::String {
+                            value: texts.join("; "),
+                        }
+                    },
+                );
+                if grouped {
+                    // Aggregate input predicates apply before grouping, per measure.
+                    for (input, aggregate) in inputs.iter_mut().zip(&output.aggregates) {
+                        if let Some(predicate) = &aggregate.filter {
+                            if !select(predicate, &values)? {
+                                *input = None;
+                            }
+                        }
+                    }
+                } else if let Some(predicate) = &output.filter {
+                    // Final selection of lines.
+                    if !select(predicate, &values)? {
+                        return Ok(());
                     }
                 }
-                let selected = (to_one && outcome.status == "matched")
-                    .then(|| &view.row(&rel.to, found[0]).reference);
-                let ambiguous = if to_one && outcome.status == "ambiguous" {
-                    references(found)
-                } else {
-                    vec![]
-                };
-                let mut lookup_entry = serde_json::json!({"relationship":rel.id,"cardinality":rel.cardinality,"status":outcome.status,"reason":outcome.reason,"candidate_count":found.len(),"selected":selected,"ambiguous_references":ambiguous,"candidates":found.iter().map(|i|view.row(&rel.to, *i)).collect::<Vec<_>>()});
-                if to_one && outcome.agreed_duplicates {
-                    lookup_entry["agreed_references"] = serde_json::json!(references(found));
+                *out.statuses.entry(status).or_default() += 1;
+                if !output.detail {
+                    out.resolved.push((row_index, status == "matched"));
                 }
-                lookups.push(lookup_entry);
-            }
-            let mut record = if record_line {
-                serde_json::json!({"output":output.id,"source":row.reference,"original":row.raw,"status":status,"reason":values["_reason"],"relationships":lookups})
-            } else {
-                serde_json::Value::Null
-            };
-            if record_line && output.detail {
-                record["parent"] = serde_json::json!(parent_reference);
-            }
-            if record_line && !clashes.is_empty() {
-                let dup_source = declared.sources.iter().find(|s| s.id == dup_source_id);
-                let dup_rows = &sources[dup_source_id];
-                let dup_entries: Vec<serde_json::Value> = clashes
-                    .iter()
-                    .map(|clash| {
-                        let others: Vec<serde_json::Value> = clash
-                            .group
-                            .iter()
-                            .copied()
-                            .filter(|&idx| idx != dup_row_index)
-                            .map(|idx| {
-                                let sibling = &dup_rows[idx];
-                                let identity = dup_source
-                                    .map(|s| key_values(sibling, &s.identity))
-                                    .unwrap_or(serde_json::Value::Null);
-                                serde_json::json!({
-                                    "reference": sibling.reference,
-                                    "identity": identity,
-                                })
-                            })
-                            .collect();
-                        serde_json::json!({
-                            "check": clash.check_id,
-                            "keys": clash.keys,
-                            "group_size": clash.group.len(),
-                            "other_records": others,
-                        })
-                    })
-                    .collect();
-                record["duplicates"] = serde_json::json!(dup_entries);
-            }
-            if let (true, Some(identity)) = (record_line, &member_identity) {
-                record["member"] = key_values(row, identity);
-                if !allocations.is_empty() {
-                    record["allocations"] = allocations
-                        .iter()
-                        .map(|(a, outcome, _)| {
-                            (a.name.clone(), outcome.members[row_index].evidence.clone())
-                        })
-                        .collect::<serde_json::Map<_, _>>()
-                        .into();
+                let recording = Instant::now();
+                // Resolved lines are counted, not recorded, unless the policy asks
+                // for full evidence (docs/spec/slice-6.md) or the line resolved
+                // through agreeing duplicate lookup candidates.
+                let record_line = full_evidence || status != "matched" || has_agreed_duplicates;
+                if !full_evidence && status == "matched" && has_agreed_duplicates {
+                    out.agreed_duplicate_recorded += 1;
                 }
-            }
-            if grouped {
-                let keys: BTreeMap<String, Value> = output
-                    .group_by
+                let mut lookups = vec![];
+                let mut steps: Vec<_> = recipe
+                    .relationships
                     .iter()
-                    .map(|k| (k.clone(), values.get(k).cloned().unwrap_or(Value::Null)))
+                    .filter(|rel| record_line && rel.from == output.anchor)
+                    .map(|rel| (rel, row_index))
                     .collect();
                 if record_line {
-                    record["group"] = keys
-                        .iter()
-                        .map(|(k, v)| (k.clone(), crate::adapters::plain_value(v)))
-                        .collect::<serde_json::Map<_, _>>()
-                        .into();
-                    record["aggregate_inputs"] = output
-                        .aggregates
-                        .iter()
-                        .zip(&inputs)
-                        .map(|(a, input)| (a.name.clone(), input.is_some().into()))
-                        .collect::<serde_json::Map<_, _>>()
-                        .into();
-                }
-                members.push(Member {
-                    key: group_key(keys.values())?,
-                    keys,
-                    matched: status == "matched",
-                    inputs,
-                    reference: row.reference.clone(),
-                });
-            } else {
-                if !output.detail {
-                    totals.add(&output.id, &values, status == "matched")?;
-                }
-                results.row(&output.id, values)?;
-            }
-            if record_line {
-                results.record(Record::Primary, record)?;
-            } else {
-                unrecorded += 1;
-            }
-            selected += 1;
-            if !locations.insert(row.reference.location.clone()) {
-                repeated += 1;
-            }
-            evidence_time += recording.elapsed();
-            Ok(())
-        };
-        // Lines run in batches of limits.batch_rows; each batch first fetches
-        // the spilled records and builds the members its lines read (phases 4
-        // to 7).
-        if streams.contains(&output.anchor) {
-            streams.read(
-                &output.anchor,
-                policy.limits.batch_rows,
-                cancel,
-                &mut |first: usize, rows: &[Row]| -> Result<()> {
-                    let fetched = fetch_batch(
-                        recipe,
-                        &sources,
-                        &matches,
-                        &streams,
-                        &populations,
-                        &output.anchor,
-                        first..first + rows.len(),
-                        cancel,
-                    )?;
-                    for offset in 0..rows.len() {
-                        line(first + offset, Some((first, rows)), &fetched)?;
+                    for (hop_id, hop_pos) in &extra_hops {
+                        if let Some(hop) = recipe.relationships.iter().find(|r| &r.id == hop_id) {
+                            steps.push((hop, *hop_pos));
+                        }
                     }
-                    Ok(())
-                },
-            )?;
-        } else {
-            let size = policy.limits.batch_rows.max(1);
-            let mut first = 0;
-            while first < anchor_records {
-                let end = anchor_records.min(first + size);
-                let fetched = fetch_batch(
+                }
+                let mut recorded = std::collections::BTreeSet::new();
+                let mut step = 0;
+                while step < steps.len() {
+                    let (rel, position) = steps[step];
+                    step += 1;
+                    if !recorded.insert((&rel.id, position)) {
+                        continue;
+                    }
+                    for key in rel
+                        .from_keys
+                        .iter()
+                        .chain(rel.range_keys.iter().map(|rk| &rk.value))
+                    {
+                        let mut source_row = position;
+                        for id in crate::validation::key_path(recipe, &rel.from, key).0 {
+                            let hop = recipe
+                                .relationships
+                                .iter()
+                                .find(|r| r.id == id)
+                                .expect("validated key path");
+                            steps.push((hop, source_row));
+                            if outcomes[id][source_row].status != "matched" {
+                                break;
+                            }
+                            source_row = matches.candidates[id][source_row][0];
+                        }
+                    }
+                    let found = &matches.candidates[&rel.id][position];
+                    let outcome = &outcomes[&rel.id][position];
+                    let to_one = rel.cardinality != Cardinality::OneToMany;
+                    let references = |ids: &[usize]| {
+                        ids.iter()
+                            .map(|i| &view.row(&rel.to, *i).reference)
+                            .collect::<Vec<_>>()
+                    };
+                    for &candidate in found {
+                        let target = view.row(&rel.to, candidate);
+                        if to_one {
+                            let mut entry = serde_json::json!({"output":output.id,"relationship":rel.id,"anchor":row.reference,"status":outcome.status,"candidate_count":found.len(),"selected":outcome.status == "matched","candidate":target.reference,"original":target.raw});
+                            if outcome.agreed_duplicates {
+                                entry["agreed"] = serde_json::Value::Bool(true);
+                            }
+                            out.record(Record::Candidate, entry)?;
+                        } else {
+                            out.record(Record::Detail, serde_json::json!({"output":output.id,"relationship":rel.id,"parent":row.reference,"detail":target.reference,"original":target.raw}))?;
+                        }
+                    }
+                    let selected = (to_one && outcome.status == "matched")
+                        .then(|| &view.row(&rel.to, found[0]).reference);
+                    let ambiguous = if to_one && outcome.status == "ambiguous" {
+                        references(found)
+                    } else {
+                        vec![]
+                    };
+                    let mut lookup_entry = serde_json::json!({"relationship":rel.id,"cardinality":rel.cardinality,"status":outcome.status,"reason":outcome.reason,"candidate_count":found.len(),"selected":selected,"ambiguous_references":ambiguous,"candidates":found.iter().map(|i|view.row(&rel.to, *i)).collect::<Vec<_>>()});
+                    if to_one && outcome.agreed_duplicates {
+                        lookup_entry["agreed_references"] = serde_json::json!(references(found));
+                    }
+                    lookups.push(lookup_entry);
+                }
+                let mut record = if record_line {
+                    serde_json::json!({"output":output.id,"source":row.reference,"original":row.raw,"status":status,"reason":values["_reason"],"relationships":lookups})
+                } else {
+                    serde_json::Value::Null
+                };
+                if record_line && output.detail {
+                    record["parent"] = serde_json::json!(parent_reference);
+                }
+                if record_line && !clashes.is_empty() {
+                    let dup_source = declared.sources.iter().find(|s| s.id == dup_source_id);
+                    let dup_rows = &sources[dup_source_id];
+                    let dup_entries: Vec<serde_json::Value> = clashes
+                        .iter()
+                        .map(|clash| {
+                            let others: Vec<serde_json::Value> = clash
+                                .group
+                                .iter()
+                                .copied()
+                                .filter(|&idx| idx != dup_row_index)
+                                .map(|idx| {
+                                    let sibling = &dup_rows[idx];
+                                    let identity = dup_source
+                                        .map(|s| key_values(sibling, &s.identity))
+                                        .unwrap_or(serde_json::Value::Null);
+                                    serde_json::json!({
+                                        "reference": sibling.reference,
+                                        "identity": identity,
+                                    })
+                                })
+                                .collect();
+                            serde_json::json!({
+                                "check": clash.check_id,
+                                "keys": clash.keys,
+                                "group_size": clash.group.len(),
+                                "other_records": others,
+                            })
+                        })
+                        .collect();
+                    record["duplicates"] = serde_json::json!(dup_entries);
+                }
+                if let (true, Some(identity)) = (record_line, &member_identity) {
+                    record["member"] = key_values(row, identity);
+                    if !allocations.is_empty() {
+                        record["allocations"] = allocations
+                            .iter()
+                            .map(|(a, outcome, _)| {
+                                (a.name.clone(), outcome.members[row_index].evidence.clone())
+                            })
+                            .collect::<serde_json::Map<_, _>>()
+                            .into();
+                    }
+                }
+                if grouped {
+                    let keys: BTreeMap<String, Value> = output
+                        .group_by
+                        .iter()
+                        .map(|k| (k.clone(), values.get(k).cloned().unwrap_or(Value::Null)))
+                        .collect();
+                    if record_line {
+                        record["group"] = keys
+                            .iter()
+                            .map(|(k, v)| (k.clone(), crate::adapters::plain_value(v)))
+                            .collect::<serde_json::Map<_, _>>()
+                            .into();
+                        record["aggregate_inputs"] = output
+                            .aggregates
+                            .iter()
+                            .zip(&inputs)
+                            .map(|(a, input)| (a.name.clone(), input.is_some().into()))
+                            .collect::<serde_json::Map<_, _>>()
+                            .into();
+                    }
+                    out.members.push(Member {
+                        key: group_key(keys.values())?,
+                        keys,
+                        matched: status == "matched",
+                        inputs,
+                        reference: row.reference.clone(),
+                    });
+                } else {
+                    if let Some(kinds) = &kinds {
+                        out.totals.add(kinds, &values, status == "matched")?;
+                    }
+                    out.row(values)?;
+                }
+                if record_line {
+                    out.record(Record::Primary, record)?;
+                } else {
+                    out.unrecorded += 1;
+                }
+                out.selected += 1;
+                out.locations.push(row.reference.location.clone());
+                out.recording += recording.elapsed();
+                Ok(())
+            };
+            // Lines run in batches of limits.batch_rows, each batch in chunks that
+            // workers take. A chunk first fetches the spilled records and builds
+            // the members its lines read (phases 4 to 7). This thread decodes a
+            // streamed anchor and writes what the chunks made, in line order.
+            let work = |job: LineJob| -> Lines {
+                let mut out = Lines::new(columns.clone(), &job);
+                let batch = job
+                    .batch
+                    .as_ref()
+                    .map(|(first, rows)| (*first, rows.as_slice()));
+                match fetch_batch(
                     recipe,
                     &sources,
                     &matches,
                     &streams,
                     &populations,
                     &output.anchor,
-                    first..end,
-                    cancel,
-                )?;
-                for row_index in first..end {
-                    line(row_index, None, &fetched)?;
+                    job.lines.clone(),
+                    flag,
+                ) {
+                    Ok(fetched) => {
+                        out.failure = job
+                            .lines
+                            .clone()
+                            .try_for_each(|row_index| line(row_index, batch, &fetched, &mut out))
+                            .err();
+                    }
+                    Err(error) => {
+                        out.fetch_failed = true;
+                        out.failure = Some(error);
+                    }
                 }
-                first = end;
-            }
-        }
-        check_population(
-            output,
-            anchor_records,
-            selected,
-            repeated,
-            eligible,
-            results.count(Record::Primary) - evidence_before + unrecorded,
-            if grouped {
-                members.len()
+                out
+            };
+            let size = policy.limits.batch_rows.max(1);
+            let chunk = size.min(LINE_CHUNK);
+            let threads = if anchor_records > chunk {
+                parallel::workers()
             } else {
-                results.rows_in(&output.id)
-            },
-        )?;
-        asserted_lines += selected;
+                1
+            };
+            let mut recorded_by_workers = std::time::Duration::ZERO;
+            let mut decoder = None;
+            if threads > 1 {
+                let start = |anchor| {
+                    Decoder::start(scope, &streams, anchor, policy.limits.batch_rows, flag)
+                };
+                decoder = match ahead.take_if(|(at, _)| *at == position) {
+                    Some((_, started)) => Some(started),
+                    None if streams.contains(&output.anchor) => start(&output.anchor),
+                    None => None,
+                };
+                if ahead.is_none() {
+                    ahead = recipe
+                        .outputs
+                        .iter()
+                        .enumerate()
+                        .skip(position + 1)
+                        .find(|(_, next)| {
+                            streams.contains(&next.anchor) && sources[&next.anchor].len() > chunk
+                        })
+                        .and_then(|(at, next)| Some((at, start(&next.anchor)?)));
+                }
+            }
+            parallel::ordered(
+                threads,
+                work,
+                |submit| {
+                    if streams.contains(&output.anchor) {
+                        let mut each = |first: usize, rows: Vec<Row>| -> Result<()> {
+                            let end = first + rows.len();
+                            let rows = Arc::new(rows);
+                            (first..end).step_by(chunk).try_for_each(|from| {
+                                submit(LineJob {
+                                    batch: Some((first, rows.clone())),
+                                    lines: from..end.min(from + chunk),
+                                    whole: first..end,
+                                })
+                            })
+                        };
+                        return match decoder {
+                            Some(decoder) => decoder.drain(each),
+                            None => streams.read(
+                                &output.anchor,
+                                policy.limits.batch_rows,
+                                flag,
+                                &mut each,
+                            ),
+                        };
+                    }
+                    let mut first = 0;
+                    while first < anchor_records {
+                        let end = anchor_records.min(first + size);
+                        for from in (first..end).step_by(chunk) {
+                            submit(LineJob {
+                                batch: None,
+                                lines: from..end.min(from + chunk),
+                                whole: first..end,
+                            })?;
+                        }
+                        first = end;
+                    }
+                    Ok(())
+                },
+                {
+                    // The sequential run reads a whole batch's spilled records
+                    // before its first line, so a failed read outranks every
+                    // line error and budget of that batch. Chunks are applied
+                    // as they come; an error is held until the batch's last
+                    // chunk shows that none of its reads failed.
+                    let (sources, matches, streams, populations) =
+                        (&sources, &matches, &streams, &populations);
+                    let mut held: Option<Error> = None;
+                    let mut apply = |made: Lines| -> Result<()> {
+                        check(flag)?;
+                        let recording = Instant::now();
+                        for (n, item) in made.items.into_iter().enumerate() {
+                            if n % LINE_CHUNK == LINE_CHUNK - 1 {
+                                check(flag)?;
+                            }
+                            results.encoded(&output.id, item, &made.encoder)?;
+                        }
+                        if let Some(error) = made.failure {
+                            return Err(error);
+                        }
+                        eligible += made.eligible;
+                        selected += made.selected;
+                        unrecorded += made.unrecorded;
+                        agreed_duplicate_recorded += made.agreed_duplicate_recorded;
+                        for (status, count) in made.statuses {
+                            *statuses.entry(status).or_default() += count;
+                        }
+                        for (row_index, matched) in made.resolved {
+                            *lines
+                                .entry((output.anchor.as_str(), row_index))
+                                .or_insert(true) &= matched;
+                        }
+                        for location in made.locations {
+                            if !locations.insert(location) {
+                                repeated += 1;
+                            }
+                        }
+                        members.extend(made.members);
+                        totals.merge(&output.id, made.totals);
+                        recorded_by_workers += made.recording;
+                        evidence_time += recording.elapsed();
+                        Ok(())
+                    };
+                    move |made: Lines| -> Result<()> {
+                        check(flag)?;
+                        if made.fetch_failed {
+                            fetch_batch(
+                                recipe,
+                                sources,
+                                matches,
+                                streams,
+                                populations,
+                                &output.anchor,
+                                made.whole.clone(),
+                                flag,
+                            )?;
+                            // Only this chunk's own read failed; report it.
+                            return Err(made.failure.expect("the read's error"));
+                        }
+                        let last = made.last;
+                        if held.is_none() {
+                            held = apply(made).err();
+                        }
+                        match held.take() {
+                            Some(error) if last => Err(error),
+                            error => {
+                                held = error;
+                                Ok(())
+                            }
+                        }
+                    }
+                },
+            )?;
+            // Workers record at the same time; their share of the wall time.
+            evidence_time += recorded_by_workers / threads.max(1) as u32;
+            check_population(
+                output,
+                anchor_records,
+                selected,
+                repeated,
+                eligible,
+                results.count(Record::Primary) - evidence_before + unrecorded,
+                if grouped {
+                    members.len()
+                } else {
+                    results.rows_in(&output.id)
+                },
+            )?;
+            asserted_lines += selected;
 
-        let tally = |s: &str| statuses.get(s).copied().unwrap_or(0);
-        let anchor_dup_source = populations
-            .get(&output.anchor)
-            .map(|m| m.recipients.as_str())
-            .unwrap_or(output.anchor.as_str());
-        let has_unique = uniqueness.contains_key(anchor_dup_source);
-        let mut count = if grouped {
-            let grouping = group(recipe, output, &members, policy)?;
-            let output_rows = grouping.rows.len();
-            for row in grouping.rows {
-                results.row(&output.id, row)?;
-            }
-            serde_json::json!({
-                "source_rows": anchor_source_rows,
-                "eligible_rows": eligible,
-                "output_rows": output_rows,
-                "group_rows": grouping.groups,
-                "resolved_rows": tally("matched"),
-                "unresolved_rows": members.len() - tally("matched"),
-                "aggregate_null_inputs": grouping.null_inputs,
-            })
-        } else {
-            let output_rows = results.rows_in(&output.id);
-            let mut count = serde_json::json!({"source_rows":anchor_source_rows,"eligible_rows":eligible,"output_rows":output_rows});
-            if output.detail {
-                count["parented_rows"] = tally("matched").into();
-                count["orphan_rows"] = tally("unmatched").into();
-                count["ambiguous_parent_rows"] = tally("ambiguous").into();
+            let tally = |s: &str| statuses.get(s).copied().unwrap_or(0);
+            let anchor_dup_source = populations
+                .get(&output.anchor)
+                .map(|m| m.recipients.as_str())
+                .unwrap_or(output.anchor.as_str());
+            let has_unique = uniqueness.contains_key(anchor_dup_source);
+            let mut count = if grouped {
+                let grouping = group(recipe, output, &members, policy)?;
+                let output_rows = grouping.rows.len();
+                for row in grouping.rows {
+                    results.row(&output.id, row)?;
+                }
+                serde_json::json!({
+                    "source_rows": anchor_source_rows,
+                    "eligible_rows": eligible,
+                    "output_rows": output_rows,
+                    "group_rows": grouping.groups,
+                    "resolved_rows": tally("matched"),
+                    "unresolved_rows": members.len() - tally("matched"),
+                    "aggregate_null_inputs": grouping.null_inputs,
+                })
             } else {
-                count["resolved_rows"] = tally("matched").into();
-                count["unresolved_rows"] = (output_rows - tally("matched")).into();
+                let output_rows = results.rows_in(&output.id);
+                let mut count = serde_json::json!({"source_rows":anchor_source_rows,"eligible_rows":eligible,"output_rows":output_rows});
+                if output.detail {
+                    count["parented_rows"] = tally("matched").into();
+                    count["orphan_rows"] = tally("unmatched").into();
+                    count["ambiguous_parent_rows"] = tally("ambiguous").into();
+                } else {
+                    count["resolved_rows"] = tally("matched").into();
+                    count["unresolved_rows"] = (output_rows - tally("matched")).into();
+                }
+                count
+            };
+            if has_unique {
+                count["duplicate_rows"] = tally("duplicate").into();
             }
-            count
-        };
-        if has_unique {
-            count["duplicate_rows"] = tally("duplicate").into();
+            counts.insert(output.id.clone(), count);
+            if let Some(p) = crate::validation::population(recipe, &output.anchor) {
+                let mut report = population_info[&p.id].clone();
+                report["activity"] =
+                    population_activity(recipe, output, &sources, &populations, &matches);
+                population_reports.insert(output.id.clone(), report);
+            }
         }
-        counts.insert(output.id.clone(), count);
-        if let Some(p) = crate::validation::population(recipe, &output.anchor) {
-            let mut report = population_info[&p.id].clone();
-            report["activity"] =
-                population_activity(recipe, output, &sources, &populations, &matches);
-            population_reports.insert(output.id.clone(), report);
-        }
-    }
+        Ok(())
+    })?;
     progress.pass(
         "output.population",
         format!(
@@ -2852,7 +3147,9 @@ fn execute(
     let budgeting = Instant::now();
     let result_bytes = results.finish()?;
     evidence_time += budgeting.elapsed();
-    let evidence_us = u64::try_from(evidence_time.as_micros()).unwrap_or(u64::MAX);
+    let evidence_us = u64::try_from(evidence_time.as_micros())
+        .unwrap_or(u64::MAX)
+        .min(crate::adapters::micros(executing));
     *progress.phases.entry("evidence").or_default() += evidence_us;
     *progress.phases.entry("execution").or_default() +=
         crate::adapters::micros(executing).saturating_sub(evidence_us);
@@ -2918,6 +3215,80 @@ struct ScopeTotals {
     rows: [usize; 3],
     columns: BTreeMap<String, ColumnTotals>,
 }
+impl ScopeTotals {
+    /// Add one output row; `matched` rows are comparable.
+    fn add(
+        &mut self,
+        names: &BTreeMap<String, Numeric>,
+        row: &BTreeMap<String, Value>,
+        matched: bool,
+    ) -> Result<()> {
+        self.rows[0] += 1;
+        self.rows[if matched { 1 } else { 2 }] += 1;
+        for (name, &kind) in names {
+            if !self.columns.contains_key(name) {
+                self.columns.insert(name.clone(), ColumnTotals::default());
+            }
+            let column = self.columns.get_mut(name).expect("just inserted");
+            let subset = if matched {
+                &mut column.comparable
+            } else {
+                &mut column.unresolved
+            };
+            match (&row[name], kind) {
+                (Value::Null, Numeric::Int) => {
+                    add_int(&mut column.population, None);
+                    add_int(subset, None);
+                }
+                (Value::Null, Numeric::Decimal) => {
+                    add_decimal(&mut column.population, None);
+                    add_decimal(subset, None);
+                }
+                (Value::Int64 { value }, Numeric::Int) => {
+                    let v = value.parse::<i128>().map_err(engine_error)?;
+                    add_int(&mut column.population, Some(v));
+                    add_int(subset, Some(v));
+                }
+                (Value::Decimal { value }, Numeric::Decimal) => {
+                    let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
+                    let v = (d.coefficient, d.scale);
+                    add_decimal(&mut column.population, Some(v));
+                    add_decimal(subset, Some(v));
+                }
+                _ => return Err(engine_error("numeric column holds a non-numeric value")),
+            }
+        }
+        Ok(())
+    }
+    /// Add the totals of other rows of the same columns. Sums are exact, so
+    /// the grouping of rows does not change them.
+    fn merge(&mut self, other: &ScopeTotals) {
+        for (total, rows) in self.rows.iter_mut().zip(other.rows) {
+            *total += rows;
+        }
+        for (name, column) in &other.columns {
+            let total = self.columns.entry(name.clone()).or_default();
+            total.population.merge(&column.population);
+            total.comparable.merge(&column.comparable);
+            total.unresolved.merge(&column.unresolved);
+        }
+    }
+}
+impl Sum {
+    fn merge(&mut self, other: &Sum) {
+        let ten = |digits: u8| num_bigint::BigInt::from(10).pow(u32::from(digits));
+        self.nulls += other.nulls;
+        if other.scale > self.scale {
+            self.value *= ten(other.scale - self.scale);
+            self.scale = other.scale;
+        }
+        if other.scale == self.scale {
+            self.value += &other.value;
+        } else {
+            self.value += &other.value * ten(self.scale - other.scale);
+        }
+    }
+}
 fn add_int(sum: &mut Sum, value: Option<i128>) {
     match value {
         None => sum.nulls += 1,
@@ -2927,6 +3298,8 @@ fn add_int(sum: &mut Sum, value: Option<i128>) {
 fn add_decimal(sum: &mut Sum, value: Option<(i128, u8)>) {
     match value {
         None => sum.nulls += 1,
+        // The common case: the scale the sum already has.
+        Some((coeff, scale)) if scale == sum.scale => sum.value += coeff,
         Some((coeff, scale)) => {
             if scale > sum.scale {
                 let factor = num_bigint::BigInt::from(10).pow(u32::from(scale - sum.scale));
@@ -3079,75 +3452,19 @@ impl ReviewTotals {
             combined_kinds,
         }
     }
-    /// Add one output row; `matched` rows are comparable.
-    fn add(&mut self, output: &str, row: &BTreeMap<String, Value>, matched: bool) -> Result<()> {
+    /// The columns totalled for `output`, if it is totalled.
+    fn kinds(&self, output: &str) -> Option<BTreeMap<String, Numeric>> {
+        self.outputs.get(output).map(|totals| totals.kinds.clone())
+    }
+    /// Add the totals of a chunk of `output`'s rows.
+    fn merge(&mut self, output: &str, chunk: ScopeTotals) {
         let Some(totals) = self.outputs.get_mut(output) else {
-            return Ok(());
+            return;
         };
-        let add_columns =
-            |target: &mut ScopeTotals, names: &BTreeMap<String, Numeric>| -> Result<()> {
-                target.rows[0] += 1;
-                target.rows[if matched { 1 } else { 2 }] += 1;
-                for (name, &kind) in names {
-                    let column = target.columns.entry(name.clone()).or_default();
-                    match (&row[name], kind) {
-                        (Value::Null, Numeric::Int) => {
-                            add_int(&mut column.population, None);
-                            add_int(
-                                if matched {
-                                    &mut column.comparable
-                                } else {
-                                    &mut column.unresolved
-                                },
-                                None,
-                            );
-                        }
-                        (Value::Null, Numeric::Decimal) => {
-                            add_decimal(&mut column.population, None);
-                            add_decimal(
-                                if matched {
-                                    &mut column.comparable
-                                } else {
-                                    &mut column.unresolved
-                                },
-                                None,
-                            );
-                        }
-                        (Value::Int64 { value }, Numeric::Int) => {
-                            let v = value.parse::<i128>().map_err(engine_error)?;
-                            add_int(&mut column.population, Some(v));
-                            add_int(
-                                if matched {
-                                    &mut column.comparable
-                                } else {
-                                    &mut column.unresolved
-                                },
-                                Some(v),
-                            );
-                        }
-                        (Value::Decimal { value }, Numeric::Decimal) => {
-                            let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
-                            let v = (d.coefficient, d.scale);
-                            add_decimal(&mut column.population, Some(v));
-                            add_decimal(
-                                if matched {
-                                    &mut column.comparable
-                                } else {
-                                    &mut column.unresolved
-                                },
-                                Some(v),
-                            );
-                        }
-                        _ => return Err(engine_error("numeric column holds a non-numeric value")),
-                    }
-                }
-                Ok(())
-            };
-        add_columns(&mut totals.totals, &totals.kinds)?;
+        totals.totals.merge(&chunk);
         if self.disjoint_anchors && !totals.members {
-            add_columns(&mut self.combined, &totals.kinds)?;
+            self.combined.merge(&chunk);
         }
-        Ok(())
     }
     fn finish(
         self,
@@ -4291,61 +4608,147 @@ fn allocation_members(
     let mut weight_reasons = Vec::with_capacity(count);
     let mut entry_bytes = 0usize;
     let size = policy.limits.batch_rows.max(1);
-    let mut first = 0;
-    while first < count {
-        let end = count.min(first + size);
-        let fetched = fetch_batch(
+    let chunk = size.min(LINE_CHUNK);
+    // Entries of a chunk in member order, and the error that ended it.
+    type Entry = (crate::allocation::Member, Vec<Outcome>, usize);
+    struct Made {
+        entries: Vec<Entry>,
+        failure: Option<Error>,
+        /// Whether `failure` came from reading the chunk's spilled records.
+        fetch_failed: bool,
+        /// Every member of the chunk's batch, and whether this is its last chunk.
+        whole: std::ops::Range<usize>,
+        last: bool,
+    }
+    let work = |(range, whole): (std::ops::Range<usize>, std::ops::Range<usize>)| -> Made {
+        let mut entries = Vec::with_capacity(range.len());
+        let last = range.end == whole.end;
+        let mut fetch_failed = false;
+        let outcome = fetch_batch(
             recipe,
             sources,
             matches,
             streams,
             populations,
             &output.anchor,
-            first..end,
+            range.clone(),
             cancel,
-        )?;
-        let view = View {
-            held: sources,
-            batch: None,
-            fetched: &fetched,
-        };
-        for index in first..end {
-            if index % 1024 == 0 {
-                check(cancel)?;
+        )
+        .inspect_err(|_| fetch_failed = true)
+        .and_then(|fetched| {
+            let view = View {
+                held: sources,
+                batch: None,
+                fetched: &fetched,
+            };
+            for index in range {
+                if index % LINE_CHUNK == 0 {
+                    check(cancel)?;
+                }
+                let row = view.row(&output.anchor, index);
+                let (member, reasons) = allocation_member(
+                    recipe,
+                    &view,
+                    matches,
+                    outcomes,
+                    (output, a),
+                    (index, row),
+                    identity.as_slice(),
+                )?;
+                let bytes = entry_size(&member, &reasons)?;
+                entries.push((member, reasons, bytes));
             }
-            let row = view.row(&output.anchor, index);
-            let (member, reasons) = allocation_member(
-                recipe,
-                &view,
-                matches,
-                outcomes,
-                (output, a),
-                (index, row),
-                identity.as_slice(),
-            )?;
-            let bytes = entry_size(&member, &reasons)?;
-            entry_bytes = entry_bytes.saturating_add(bytes);
-            *retained = retained.saturating_add(bytes);
-            if *retained > policy.limits.retained_bytes {
-                return Err(Error::new(
-                    "RESOURCE_LIMIT",
-                    "execution",
-                    format!(
-                        "entries of allocation {} bring retained source and allocation bytes to {}, more than limits.retained_bytes ({}); {} entries were created",
-                        a.name,
-                        *retained,
-                        policy.limits.retained_bytes,
-                        members.len()
-                    ),
-                )
-                .with_subject(format!("output:{}/allocation:{}", output.id, a.name))
-                .with_check("budget"));
-            }
-            members.push(member);
-            weight_reasons.push(reasons);
+            Ok(())
+        });
+        Made {
+            entries,
+            failure: outcome.err(),
+            fetch_failed,
+            whole,
+            last,
         }
-        first = end;
-    }
+    };
+    // The sequential run reads a whole batch's spilled records before its
+    // first member, so a failed read outranks every member error and budget of
+    // that batch. Chunks are applied as they come; an error is held until the
+    // batch's last chunk shows that none of its reads failed.
+    let mut held: Option<Error> = None;
+    parallel::ordered(
+        if count > chunk {
+            parallel::workers()
+        } else {
+            1
+        },
+        work,
+        |submit| {
+            let mut first = 0;
+            while first < count {
+                let end = count.min(first + size);
+                for from in (first..end).step_by(chunk) {
+                    submit((from..end.min(from + chunk), first..end))?;
+                }
+                first = end;
+            }
+            Ok(())
+        },
+        |made: Made| {
+            check(cancel)?;
+            if made.fetch_failed {
+                fetch_batch(
+                    recipe,
+                    sources,
+                    matches,
+                    streams,
+                    populations,
+                    &output.anchor,
+                    made.whole.clone(),
+                    cancel,
+                )?;
+                // Only this chunk's own read failed; report it.
+                return Err(made.failure.expect("the read's error"));
+            }
+            let Made {
+                entries,
+                failure,
+                last,
+                ..
+            } = made;
+            if held.is_none() {
+                held = (|| -> Result<()> {
+                    for (member, reasons, bytes) in entries {
+                        entry_bytes = entry_bytes.saturating_add(bytes);
+                        *retained = retained.saturating_add(bytes);
+                        if *retained > policy.limits.retained_bytes {
+                            return Err(Error::new(
+                            "RESOURCE_LIMIT",
+                            "execution",
+                            format!(
+                                "entries of allocation {} bring retained source and allocation bytes to {}, more than limits.retained_bytes ({}); {} entries were created",
+                                a.name,
+                                *retained,
+                                policy.limits.retained_bytes,
+                                members.len()
+                            ),
+                        )
+                        .with_subject(format!("output:{}/allocation:{}", output.id, a.name))
+                        .with_check("budget"));
+                        }
+                        members.push(member);
+                        weight_reasons.push(reasons);
+                    }
+                    failure.map_or(Ok(()), Err)
+                })()
+                .err();
+            }
+            match held.take() {
+                Some(error) if last => Err(error),
+                error => {
+                    held = error;
+                    Ok(())
+                }
+            }
+        },
+    )?;
     Ok((members, weight_reasons, entry_bytes))
 }
 

@@ -12,7 +12,7 @@ use crate::{
     sink::Staged,
 };
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 /// The evidence tables, in the order of the memory result's evidence fields.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +52,32 @@ pub(crate) trait Rows {
     fn begin(&mut self, table: &str) -> Result<()>;
     fn row(&mut self, table: &str, row: BTreeMap<String, Value>) -> Result<()>;
     fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()>;
+    /// The columns of a begun table whose rows this destination also takes as
+    /// text ([`Encoder`]); `None` when it keeps values.
+    fn columns(&self, _table: &str) -> Option<Vec<String>> {
+        None
+    }
+    /// A row as the CSV text of each column, from an [`Encoder`] given
+    /// [`Rows::columns`].
+    fn row_text<'t>(
+        &mut self,
+        _table: &str,
+        _fields: &mut dyn Iterator<Item = &'t str>,
+    ) -> Result<()> {
+        Err(Error::new(
+            "INTERNAL_ERROR",
+            "execution",
+            "this destination keeps values",
+        ))
+    }
+    /// A record as its compact JSON text.
+    fn record_text(&mut self, _kind: Record, _record: &str) -> Result<()> {
+        Err(Error::new(
+            "INTERNAL_ERROR",
+            "execution",
+            "this destination keeps values",
+        ))
+    }
 }
 
 /// Rows kept in memory for the caller: what `collect()` and `ExecutionContext::run`
@@ -129,6 +155,110 @@ impl Rows for Bundled<'_> {
         )]);
         self.staged.row(kind.table(), &row)
     }
+    fn columns(&self, table: &str) -> Option<Vec<String>> {
+        self.staged.columns(table).map(<[String]>::to_vec)
+    }
+    fn row_text<'t>(
+        &mut self,
+        table: &str,
+        fields: &mut dyn Iterator<Item = &'t str>,
+    ) -> Result<()> {
+        self.staged.row_text(table, fields)
+    }
+    fn record_text(&mut self, kind: Record, record: &str) -> Result<()> {
+        self.staged
+            .begin(kind.table(), vec!["record_json".into()])?;
+        // A JSON record never starts with the backslash CSV text doubles.
+        self.staged
+            .row_text(kind.table(), &mut std::iter::once(record))
+    }
+}
+
+/// One row or record ready for its destination, with its serialized size.
+pub(crate) enum Encoded {
+    Row {
+        bytes: usize,
+        values: BTreeMap<String, Value>,
+    },
+    /// Column `i` is `ends[first + i - 1]..ends[first + i]` of the encoder's
+    /// text, the first column starting at `start`.
+    RowText {
+        bytes: usize,
+        start: usize,
+        ends: Range<usize>,
+    },
+    Record {
+        kind: Record,
+        bytes: usize,
+        record: serde_json::Value,
+    },
+    RecordText {
+        kind: Record,
+        text: Range<usize>,
+    },
+}
+
+/// Serializes the rows and records of one chunk of lines away from the
+/// destination, so a worker does all of a line's work but the writing. A
+/// destination that takes text gets one shared buffer per chunk.
+pub(crate) struct Encoder {
+    /// Columns of the output table when rows and records are encoded as text.
+    columns: Option<Arc<[String]>>,
+    text: Vec<u8>,
+    ends: Vec<usize>,
+}
+fn size(value: &impl serde::Serialize) -> Result<usize> {
+    serialized_size(value).map_err(|e| Error::new("INTERNAL_ERROR", "execution", e.to_string()))
+}
+impl Encoder {
+    pub(crate) fn new(columns: Option<Arc<[String]>>) -> Self {
+        Self {
+            columns,
+            text: Vec::new(),
+            ends: Vec::new(),
+        }
+    }
+    pub(crate) fn row(&mut self, values: BTreeMap<String, Value>) -> Result<Encoded> {
+        let bytes = size(&values)?;
+        // A row that does not match its columns is passed on as values, for
+        // the destination to refuse it.
+        let Some(columns) = self.columns.as_deref().filter(|columns| {
+            values.len() == columns.len() && columns.iter().all(|c| values.contains_key(c))
+        }) else {
+            return Ok(Encoded::Row { bytes, values });
+        };
+        let start = self.text.len();
+        let first = self.ends.len();
+        for column in columns {
+            crate::sink::push_csv_text(&mut self.text, &values[column]);
+            self.ends.push(self.text.len());
+        }
+        Ok(Encoded::RowText {
+            bytes,
+            start,
+            ends: first..self.ends.len(),
+        })
+    }
+    pub(crate) fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<Encoded> {
+        if self.columns.is_none() {
+            return Ok(Encoded::Record {
+                kind,
+                bytes: size(&record)?,
+                record,
+            });
+        }
+        let start = self.text.len();
+        serde_json::to_writer(&mut self.text, &record)
+            .map_err(|e| Error::new("INTERNAL_ERROR", "execution", e.to_string()))?;
+        Ok(Encoded::RecordText {
+            kind,
+            text: start..self.text.len(),
+        })
+    }
+    fn text(&self, range: Range<usize>) -> Result<&str> {
+        std::str::from_utf8(&self.text[range])
+            .map_err(|e| Error::new("INTERNAL_ERROR", "execution", e.to_string()))
+    }
 }
 
 /// Count and size of the items of one JSON array.
@@ -193,18 +323,76 @@ impl<'r> Results<'r> {
         error.phase = "delivery".into();
         error
     }
+    /// The columns rows of `table` are encoded for, if the destination takes text.
+    pub(crate) fn columns(&self, table: &str) -> Option<Vec<String>> {
+        self.rows.columns(table)
+    }
     pub(crate) fn row(&mut self, table: &str, row: BTreeMap<String, Value>) -> Result<()> {
-        let bytes = serialized_size(&row)
-            .map_err(|e| Error::new("INTERNAL_ERROR", "execution", e.to_string()))?;
-        self.add(bytes)?;
-        let items = self.tables.entry(table.to_owned()).or_default();
-        items.count += 1;
-        items.bytes += bytes;
+        let bytes = size(&row)?;
+        self.count_row(table, bytes)?;
         self.rows.row(table, row)
     }
+    fn count_row(&mut self, table: &str, bytes: usize) -> Result<()> {
+        self.add(bytes)?;
+        match self.tables.get_mut(table) {
+            Some(items) => {
+                items.count += 1;
+                items.bytes += bytes;
+            }
+            None => {
+                self.tables
+                    .insert(table.to_owned(), Items { count: 1, bytes });
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()> {
-        let bytes = serialized_size(&record)
-            .map_err(|e| Error::new("INTERNAL_ERROR", "execution", e.to_string()))?;
+        self.count_record(kind, size(&record)?)?;
+        self.rows.record(kind, record)
+    }
+    /// Pass on what `encoder` made, counted and bounded as [`Results::row`] and
+    /// [`Results::record`] count it.
+    pub(crate) fn encoded(&mut self, table: &str, item: Encoded, encoder: &Encoder) -> Result<()> {
+        match item {
+            Encoded::Row { bytes, values } => {
+                self.count_row(table, bytes)?;
+                self.rows.row(table, values)
+            }
+            Encoded::RowText {
+                bytes,
+                mut start,
+                ends,
+            } => {
+                self.count_row(table, bytes)?;
+                // Check the row's text once, then cut its columns out of it.
+                let from = start;
+                let end = encoder.ends[ends.clone()].last().copied().unwrap_or(start);
+                let row = encoder.text(from..end)?;
+                self.rows.row_text(
+                    table,
+                    &mut encoder.ends[ends].iter().map(|&end| {
+                        let field = &row[start - from..end - from];
+                        start = end;
+                        field
+                    }),
+                )
+            }
+            Encoded::Record {
+                kind,
+                bytes,
+                record,
+            } => {
+                self.count_record(kind, bytes)?;
+                self.rows.record(kind, record)
+            }
+            Encoded::RecordText { kind, text } => {
+                // The text is the record's compact JSON, which is its size.
+                self.count_record(kind, text.len())?;
+                self.rows.record_text(kind, encoder.text(text)?)
+            }
+        }
+    }
+    fn count_record(&mut self, kind: Record, bytes: usize) -> Result<()> {
         self.add(bytes)?;
         let items = &mut self.records[kind.index()];
         items.count += 1;
@@ -216,7 +404,7 @@ impl<'r> Results<'r> {
                 self.candidate_pairs
             )));
         }
-        self.rows.record(kind, record)
+        Ok(())
     }
     pub(crate) fn count(&self, kind: Record) -> usize {
         self.records[kind.index()].count
