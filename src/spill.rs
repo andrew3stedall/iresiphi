@@ -62,10 +62,9 @@ fn put_json(to: &mut Vec<u8>, value: &Json) {
     }
 }
 
-pub(crate) fn encode(to: &mut Vec<u8>, row: &Row, names: &FieldNames) {
-    debug_assert!(row.fields.keys().eq(names.iter()));
-    debug_assert!(row.raw.keys().eq(names.iter()));
-    to.clear();
+/// Append one record to a buffer, which may already hold earlier records.
+pub(crate) fn encode(to: &mut Vec<u8>, row: &Row) {
+    debug_assert!(row.fields.keys().eq(row.raw.keys()));
     put_text(to, &row.reference.location);
     for value in row.fields.values() {
         put_value(to, value);
@@ -233,7 +232,7 @@ mod tests {
         };
         let original = serde_json::to_vec(&row).unwrap();
         let mut encoded = Vec::new();
-        encode(&mut encoded, &row, &names);
+        encode(&mut encoded, &row);
         let decoded = decode(&encoded, &names, &reference).unwrap();
         assert_eq!(original, serde_json::to_vec(&decoded).unwrap());
         assert_eq!(original.len(), crate::admission::row_json_size(&row));

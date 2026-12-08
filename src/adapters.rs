@@ -8,18 +8,18 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet, hash_map::RandomState},
     ffi::CString,
     fmt,
     fs::File,
+    hash::BuildHasher,
     io::{Cursor, Read},
     os::fd::{AsRawFd, FromRawFd},
     os::unix::fs::MetadataExt,
     path::{Component, Path},
     sync::{
         Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -69,6 +69,19 @@ struct Meters {
     retained: AtomicUsize,
     /// Workbooks are expanded one at a time.
     workbook: Mutex<()>,
+    /// [`decode_weight`] of the sources large enough to decode on several
+    /// threads, which share the workers in proportion to it.
+    decoding: u64,
+}
+
+/// How long a file takes to decode, relative to other files, from its size: a
+/// workbook is compressed.
+fn decode_weight(binding: &Binding, bytes: u64) -> u64 {
+    if binding.adapter == "xlsx" {
+        bytes.saturating_mul(4)
+    } else {
+        bytes
+    }
 }
 
 /// Open below an approved root without following any path-component symlink.
@@ -488,6 +501,46 @@ impl SourceReader<'_> {
             (None, Some(target)) => target,
             (None, None) => &mut held,
         };
+        // A large file of a source read speculatively is decoded on several
+        // threads, which also do each record's share of its collector's work.
+        let threads = match meters.filter(|_| bytes.len() >= SPLIT_BYTES) {
+            Some(meters) => {
+                let workers = crate::parallel::workers();
+                let share = decode_weight(binding, bytes.len() as u64)
+                    .saturating_mul(workers as u64)
+                    .div_ceil(meters.decoding.max(1));
+                (share as usize).max(2).min(workers)
+            }
+            None => 1,
+        };
+        let prepare = meters.filter(|_| threads > 1).map(|m| {
+            let spills = spilling && bytes.len() > policy.limits.target_bytes / 16;
+            Prepare {
+                fields: source
+                    .projection
+                    .fields
+                    .iter()
+                    .map(|(n, f)| (n.clone(), f.clone()))
+                    .collect(),
+                keep: if streaming || period_only {
+                    Some(key_fields(recipe, source))
+                } else {
+                    spills.then(|| target_key_fields(recipe, source))
+                },
+                text: spills && !at_source,
+                // Collectors that keep key records convert whole records.
+                convert: streaming || period_only || spills,
+                takes_rows: AtomicBool::new(true),
+                held: &m.retained,
+                max: policy.limits.retained_bytes,
+                conversion_us: AtomicU64::new(0),
+            }
+        });
+        let split = Split {
+            threads,
+            beside: threads > 1,
+            prepare: prepare.as_ref(),
+        };
         // Workbook expansion is bounded across the sources read at once by
         // reading one workbook at a time.
         let _workbook = meters
@@ -496,22 +549,6 @@ impl SourceReader<'_> {
         if !matches!(binding.adapter.as_str(), "sqlite" | "json" | "csv" | "xlsx") {
             return Err(err("UNSUPPORTED_CAPABILITY", "unsupported source adapter"));
         }
-        let expanded = &mut used.expanded;
-        let mut decode = |sink: &mut dyn RowSink| match binding.adapter.as_str() {
-            "json" => read_json(
-                source,
-                bytes,
-                &reference,
-                Some(&admission.limits),
-                cancel,
-                sink,
-            ),
-            "csv" => read_csv(source, binding, bytes, &reference, &admission, cancel, sink),
-            "xlsx" => read_xlsx(
-                source, binding, bytes, &reference, &admission, expanded, cancel, sink,
-            ),
-            _ => unreachable!("the adapter was checked above"),
-        };
         if binding.adapter == "sqlite" {
             sqlite::read(
                 source,
@@ -535,10 +572,33 @@ impl SourceReader<'_> {
                 }
                 scan = Some((read.total_rows, read.placement));
             })
-        } else if meters.is_some() && bytes.len() >= PIPE_BYTES {
-            piped(decode, sink, cancel)
         } else {
-            decode(sink)
+            match binding.adapter.as_str() {
+                "json" => read_json(
+                    source,
+                    bytes,
+                    &reference,
+                    Some(&admission.limits),
+                    cancel,
+                    split,
+                    sink,
+                ),
+                "csv" => read_csv(
+                    source, binding, bytes, &reference, &admission, cancel, split, sink,
+                ),
+                "xlsx" => read_xlsx(
+                    source,
+                    binding,
+                    bytes,
+                    &reference,
+                    &admission,
+                    &mut used.expanded,
+                    cancel,
+                    split,
+                    sink,
+                ),
+                _ => unreachable!("the adapter was checked above"),
+            }
         }
         .map_err(subject)?;
         let mut spill = None;
@@ -549,6 +609,7 @@ impl SourceReader<'_> {
             (None, None) => held.bytes,
         };
         used.peak = used.retained.saturating_add(peak);
+        let workers_us = prepare.map_or(0, |p| p.conversion_us.into_inner() / threads as u64);
         let (rows, conversion_us) = match (keyed, target) {
             (Some(keyed), _) => keyed.finish().map_err(subject)?,
             (None, Some(target)) => {
@@ -559,6 +620,7 @@ impl SourceReader<'_> {
             }
             (None, None) => (held.rows, 0),
         };
+        let conversion_us = conversion_us.saturating_add(workers_us);
         let max = if recipe
             .outputs
             .iter()
@@ -575,57 +637,91 @@ impl SourceReader<'_> {
             policy.limits.lookup_rows
         };
         limit(rows.len() <= max, "source row count").map_err(subject)?;
-        let mut identities = std::collections::HashMap::with_capacity(rows.len());
-        let mut repeated: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        // Workers hand over a hash of each identity, so that its text never
+        // leaves the thread that made it. Equal hashes are looked into below.
+        let hashing = RandomState::new();
+        let mut seen = HashSet::with_capacity(rows.len());
+        let mut repeated = false;
         let mut null_identities = Vec::new();
         let mut batch_bytes = 0usize;
-        for (i, row) in rows.iter().enumerate() {
-            check_cancel(cancel).map_err(subject)?;
-            match crate::scalar::match_key(row, &source.identity).map_err(subject)? {
-                None => null_identities.push(i),
-                Some(key) => {
-                    use std::collections::hash_map::Entry;
-                    match identities.entry(key) {
-                        Entry::Vacant(entry) => {
-                            entry.insert(i);
-                        }
-                        Entry::Occupied(entry) => {
-                            let parts = source
-                                .identity
-                                .iter()
-                                .map(|id| row.fields.get(id).unwrap_or(&Value::Null));
-                            let key = crate::scalar::canonical_key(parts)
-                                .map_err(subject)?
-                                .expect("this identity contained no null");
-                            let first = *entry.get();
-                            repeated.entry(key).or_insert_with(|| vec![first]).push(i);
-                        }
+        let identity = |row: &Row| {
+            crate::scalar::canonical_key(
+                source
+                    .identity
+                    .iter()
+                    .map(|id| row.fields.get(id).unwrap_or(&Value::Null)),
+            )
+        };
+        crate::parallel::ordered(
+            if meters.is_some() && rows.len() > CHUNK_ROWS {
+                crate::parallel::workers()
+            } else {
+                1
+            },
+            |(first, chunk): (usize, &[Row])| {
+                let measured: Vec<_> = chunk
+                    .iter()
+                    .map(|row| {
+                        check_cancel(cancel).map_err(subject)?;
+                        let key =
+                            crate::scalar::match_key(row, &source.identity).map_err(subject)?;
+                        let key = key.map(|key| hashing.hash_one(key));
+                        let size = crate::admission::row_json_size(row);
+                        Ok::<_, Error>((key, size))
+                    })
+                    .collect();
+                (first, measured)
+            },
+            |submit| {
+                rows.chunks(CHUNK_ROWS)
+                    .enumerate()
+                    .try_for_each(|(n, chunk)| submit((n * CHUNK_ROWS, chunk)))
+            },
+            |(first, measured)| {
+                for (i, measured) in (first..).zip(measured) {
+                    let (key, size) = measured?;
+                    match key {
+                        None => null_identities.push(i),
+                        Some(key) => repeated |= !seen.insert(key),
+                    }
+                    limit(
+                        size <= policy.limits.batch_bytes,
+                        "single decoded record bytes",
+                    )?;
+                    if i % policy.limits.batch_rows.max(1) == 0 {
+                        batch_bytes = 0;
+                    }
+                    batch_bytes = batch_bytes.saturating_add(size);
+                    limit(
+                        batch_bytes <= policy.limits.batch_bytes,
+                        "decoded batch bytes",
+                    )?;
+                    if !period_only {
+                        used.retained = used.retained.saturating_add(size);
+                        limit(
+                            used.retained <= policy.limits.retained_bytes,
+                            "retained source materialization bytes",
+                        )?;
                     }
                 }
+                Ok(())
+            },
+        )?;
+        // Which records share an identity is only worked out when some may.
+        let mut duplicates = Vec::new();
+        if repeated {
+            let mut identities: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for (i, row) in rows.iter().enumerate() {
+                if let Some(key) = identity(row).map_err(subject)? {
+                    identities.entry(key).or_default().push(i);
+                }
             }
-            let size = crate::admission::row_json_size(row);
-            limit(
-                size <= policy.limits.batch_bytes,
-                "single decoded record bytes",
-            )?;
-            if i % policy.limits.batch_rows.max(1) == 0 {
-                batch_bytes = 0;
-            }
-            batch_bytes = batch_bytes.saturating_add(size);
-            limit(
-                batch_bytes <= policy.limits.batch_bytes,
-                "decoded batch bytes",
-            )?;
-            if !period_only {
-                used.retained = used.retained.saturating_add(size);
-                limit(
-                    used.retained <= policy.limits.retained_bytes,
-                    "retained source materialization bytes",
-                )?;
-            }
+            duplicates = identities
+                .into_values()
+                .filter(|rows| rows.len() > 1)
+                .flatten()
+                .collect();
         }
-        drop(identities);
-        let duplicates: Vec<usize> = repeated.into_values().flatten().collect();
         for (code, affected, what) in [
             (
                 "NULL_IDENTITY",
@@ -849,18 +945,29 @@ fn materialize_sources(
                 .get(&source.id)
                 .is_some_and(|b| b.adapter != "sqlite")
     };
-    let files: u64 = ordered
+    let sizes: Vec<(&Binding, u64)> = ordered
         .iter()
         .filter(|s| independent(s))
-        .filter_map(|s| std::fs::symlink_metadata(&bindings[&s.id].path).ok())
-        .map(|m| m.len())
-        .sum();
+        .filter_map(|s| {
+            let binding = &bindings[&s.id];
+            let size = std::fs::symlink_metadata(&binding.path).ok()?.len();
+            Some((binding, size))
+        })
+        .collect();
+    let files: u64 = sizes.iter().map(|(_, size)| size).sum();
     let threads = if files >= CONCURRENT_BYTES {
         crate::parallel::workers()
     } else {
         1
     };
-    let meters = Meters::default();
+    let meters = Meters {
+        decoding: sizes
+            .iter()
+            .filter(|(_, size)| *size >= SPLIT_BYTES as u64)
+            .map(|(binding, size)| decode_weight(binding, *size))
+            .sum(),
+        ..Meters::default()
+    };
     meters.input.store(total, Ordering::Relaxed);
     let speculate = |source: &Source| -> Option<Result<Load>> {
         (threads > 1 && independent(source)).then(|| {
@@ -1177,6 +1284,330 @@ pub(crate) fn blank_row(names: &crate::record::FieldNames, reference: &SourceRef
 /// Where an adapter delivers the records it decodes, in source order.
 pub(crate) trait RowSink {
     fn push(&mut self, row: Row) -> Result<()>;
+    /// [`RowSink::push`] of a record a worker has done this sink's share of
+    /// work on.
+    fn push_ready(&mut self, ready: Ready<'_>) -> Result<()> {
+        match ready.row {
+            Some(row) => self.push(row),
+            None => Err(err("INTERNAL_ERROR", "a decoded record was not kept")),
+        }
+    }
+    /// Whether [`RowSink::push_ready`] reads the whole record. Once false it
+    /// stays false, and workers drop the records they have worked on.
+    fn takes_rows(&self) -> bool {
+        true
+    }
+}
+
+/// A record a worker decoded, with what it worked out so that the thread
+/// collecting the records in source order only has to count and keep them.
+/// Whatever is absent the collector works out itself.
+pub(crate) struct Ready<'a> {
+    /// The record, unless the collector no longer takes whole records.
+    row: Option<Row>,
+    /// Serialized size of the record.
+    size: Option<usize>,
+    /// Its key record, and that record's serialized size.
+    kept: Option<(Row, usize)>,
+    /// Its serialized form, as a spill file holds it.
+    text: Option<&'a [u8]>,
+    /// Whether it has passed typed conversion.
+    converted: bool,
+}
+impl Ready<'_> {
+    /// A record nothing has been worked out about.
+    fn only(row: Row) -> Self {
+        Self {
+            row: Some(row),
+            size: None,
+            kept: None,
+            text: None,
+            converted: false,
+        }
+    }
+}
+
+/// What decoding workers do for the collector of one speculative read. Such a
+/// read is repeated in order when it fails, so which error a worker returns
+/// does not matter, only that it fails when the read in order would.
+struct Prepare<'a> {
+    fields: Vec<(String, Field)>,
+    /// The fields of the key records the collector keeps, if it keeps any.
+    keep: Option<crate::record::FieldNames>,
+    /// Whether the collector writes records to a spill file.
+    text: bool,
+    /// Whether the collector discards records, which must be converted first.
+    convert: bool,
+    /// [`RowSink::takes_rows`] of the collector.
+    takes_rows: AtomicBool,
+    /// Bytes of decoded records the sources being read at the same time hold,
+    /// those still waiting for their collector included.
+    held: &'a AtomicUsize,
+    max: usize,
+    conversion_us: AtomicU64,
+}
+
+/// Records of one source a worker decodes at a time, and the smallest file
+/// decoded on more than one thread.
+const CHUNK_ROWS: usize = 512;
+const SPLIT_BYTES: usize = 256 << 10;
+/// Bytes a worker decodes between charges of the shared meter.
+const CHARGE_BYTES: usize = 64 << 10;
+
+/// How one read of a source spreads over threads.
+#[derive(Clone, Copy)]
+struct Split<'a> {
+    /// Threads decoding records.
+    threads: usize,
+    /// Whether the two passes a JSON document or a worksheet is read in run at
+    /// the same time.
+    beside: bool,
+    prepare: Option<&'a Prepare<'a>>,
+}
+
+/// What the records of one source share. Each job's records share a copy of
+/// their own, so that workers do not contend for one set of reference counts.
+struct Shared {
+    names: crate::record::FieldNames,
+    reference: SourceReference,
+}
+impl Shared {
+    fn new(source: &Source, reference: &SourceReference) -> Self {
+        Self {
+            names: projected_names(source),
+            reference: reference.clone(),
+        }
+    }
+    fn copy(&self) -> Self {
+        let reference = &self.reference;
+        Self {
+            names: std::sync::Arc::new(self.names.to_vec()),
+            reference: SourceReference {
+                source: (*reference.source).into(),
+                binding: (*reference.binding).into(),
+                fingerprint: (*reference.fingerprint).into(),
+                location: reference.location.clone(),
+            },
+        }
+    }
+    fn blank(&self) -> Row {
+        blank_row(&self.names, &self.reference)
+    }
+}
+
+/// One decoded record, or the value it failed on and where it is.
+type Decoded = std::result::Result<Row, Box<(Error, SourceReference)>>;
+
+/// One record of a [`Chunk`].
+enum Item {
+    Record {
+        row: Option<Row>,
+        size: usize,
+        kept: Option<(Row, usize)>,
+        /// End of its serialized form in the chunk's text.
+        end: usize,
+    },
+    Failed(Box<(Error, SourceReference)>),
+}
+
+/// The records one job decoded, and the error that ended it.
+struct Chunk<'a> {
+    items: Vec<Item>,
+    text: Vec<u8>,
+    /// Bytes charged to `held` for these records, given back when the chunk is
+    /// collected or dropped unread after an earlier chunk failed.
+    charged: usize,
+    held: Option<&'a AtomicUsize>,
+    ended: Result<()>,
+}
+impl Drop for Chunk<'_> {
+    fn drop(&mut self) {
+        if let Some(held) = self.held {
+            held.fetch_sub(std::mem::take(&mut self.charged), Ordering::Relaxed);
+        }
+    }
+}
+
+fn decode_chunk<'a, J>(
+    split: Split<'a>,
+    job: J,
+    decode: &impl Fn(J, &mut dyn FnMut(Decoded) -> Result<()>) -> Result<()>,
+) -> Chunk<'a> {
+    let prepare = split.prepare;
+    let mut items = Vec::with_capacity(CHUNK_ROWS);
+    let mut text = Vec::new();
+    let (mut charged, mut uncharged) = (0usize, 0usize);
+    let keep = prepare
+        .and_then(|p| p.keep.as_ref())
+        .map(|keep| std::sync::Arc::new(keep.to_vec()));
+    // A record is dropped here once its collector has no use for it.
+    let drop_rows =
+        keep.is_some() && prepare.is_some_and(|p| !p.takes_rows.load(Ordering::Relaxed));
+    // Records still to be converted, kept only while this job runs.
+    let mut dropped = Vec::new();
+    let mut ended = decode(job, &mut |record| {
+        let row = match record {
+            Ok(row) => row,
+            Err(failed) => {
+                items.push(Item::Failed(failed));
+                return Ok(());
+            }
+        };
+        let Some(prepare) = prepare else {
+            items.push(Item::Record {
+                row: Some(row),
+                size: 0,
+                kept: None,
+                end: 0,
+            });
+            return Ok(());
+        };
+        if prepare.text {
+            crate::spill::encode(&mut text, &row);
+        }
+        let size = crate::admission::row_json_size(&row);
+        uncharged = uncharged.saturating_add(size);
+        if uncharged >= CHARGE_BYTES {
+            charged = charged.saturating_add(uncharged);
+            let bytes = std::mem::take(&mut uncharged);
+            charge(
+                Some(prepare.held),
+                bytes,
+                prepare.max,
+                "retained source materialization bytes",
+            )?;
+        }
+        let kept = match &keep {
+            Some(keep) => {
+                let kept = key_record(&row, keep);
+                let size = crate::admission::row_json_size(&kept);
+                Some((kept, size))
+            }
+            None => None,
+        };
+        let row = if drop_rows {
+            dropped.push(row);
+            None
+        } else {
+            Some(row)
+        };
+        items.push(Item::Record {
+            row,
+            size,
+            kept,
+            end: text.len(),
+        });
+        Ok(())
+    });
+    if let Some(prepare) = prepare {
+        charged = charged.saturating_add(uncharged);
+        ended = ended.and(charge(
+            Some(prepare.held),
+            uncharged,
+            prepare.max,
+            "retained source materialization bytes",
+        ));
+        if prepare.convert {
+            let converting = std::time::Instant::now();
+            let rows = dropped
+                .iter()
+                .chain(items.iter().filter_map(|item| match item {
+                    Item::Record { row, .. } => row.as_ref(),
+                    Item::Failed(_) => None,
+                }));
+            ended = ended.and(typed_columns(&prepare.fields, rows).map(drop));
+            prepare
+                .conversion_us
+                .fetch_add(micros(converting), Ordering::Relaxed);
+        }
+    }
+    Chunk {
+        items,
+        text,
+        charged,
+        held: prepare.map(|p| p.held),
+        ended,
+    }
+}
+
+/// Decode the records of `jobs`, consecutive parts of one source, on up to
+/// `split.threads` threads and hand them to `sink` in source order. Whatever a
+/// job decoded reaches the sink before the error that ended it, so a source
+/// fails as it does when one thread decodes it.
+fn decode_records<J: Send>(
+    split: Split<'_>,
+    jobs: impl Iterator<Item = J>,
+    decode: impl Fn(J, &mut dyn FnMut(Decoded) -> Result<()>) -> Result<()> + Sync,
+    cancel: &AtomicBool,
+    sink: &mut dyn RowSink,
+) -> Result<()> {
+    let mut failures = ValueFailures::default();
+    let mut jobs = jobs;
+    if split.threads < 2 {
+        jobs.try_for_each(|job| {
+            decode(job, &mut |record| match record {
+                Ok(row) => sink.push(row),
+                Err(failed) => failures.record(failed.0, &failed.1),
+            })
+        })?;
+        return failures.finish();
+    }
+    if let Some(prepare) = split.prepare {
+        prepare
+            .takes_rows
+            .store(sink.takes_rows(), Ordering::Relaxed);
+    }
+    crate::parallel::ordered(
+        split.threads,
+        |job| decode_chunk(split, job, &decode),
+        |submit| jobs.try_for_each(submit),
+        |mut chunk: Chunk| {
+            check_cancel(cancel)?;
+            // The collector counts what it keeps of these records.
+            if let Some(held) = chunk.held {
+                held.fetch_sub(std::mem::take(&mut chunk.charged), Ordering::Relaxed);
+            }
+            let mut start = 0;
+            for item in std::mem::take(&mut chunk.items) {
+                match item {
+                    Item::Record { row: Some(row), .. } if split.prepare.is_none() => {
+                        sink.push(row)?
+                    }
+                    Item::Record {
+                        row,
+                        size,
+                        kept,
+                        end,
+                    } => {
+                        let prepare = split.prepare;
+                        sink.push_ready(Ready {
+                            row,
+                            size: prepare.map(|_| size),
+                            kept,
+                            text: prepare.filter(|p| p.text).map(|_| &chunk.text[start..end]),
+                            converted: prepare.is_some_and(|p| p.convert),
+                        })?;
+                        start = end;
+                    }
+                    Item::Failed(failed) => failures.record(failed.0, &failed.1)?,
+                }
+            }
+            if let Some(prepare) = split.prepare {
+                prepare
+                    .takes_rows
+                    .store(sink.takes_rows(), Ordering::Relaxed);
+            }
+            std::mem::replace(&mut chunk.ended, Ok(()))
+        },
+    )?;
+    failures.finish()
+}
+
+/// Positions `0..count` cut into runs of at most [`CHUNK_ROWS`].
+fn runs(count: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    (0..count)
+        .step_by(CHUNK_ROWS)
+        .map(move |first| first..count.min(first.saturating_add(CHUNK_ROWS)))
 }
 
 /// Holds every admitted record of a source.
@@ -1200,11 +1631,20 @@ impl<'a> RowCollector<'a> {
 }
 impl RowSink for RowCollector<'_> {
     fn push(&mut self, row: Row) -> Result<()> {
+        self.push_ready(Ready::only(row))
+    }
+    fn push_ready(&mut self, ready: Ready<'_>) -> Result<()> {
+        let Some(row) = ready.row else {
+            return Err(err("INTERNAL_ERROR", "a decoded record was not kept"));
+        };
         limit(
             self.rows.len() < self.policy.limits.lookup_rows,
             "source row count",
         )?;
-        let size = crate::admission::row_json_size(&row);
+        let size = match ready.size {
+            Some(size) => size,
+            None => crate::admission::row_json_size(&row),
+        };
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
         }
@@ -1403,7 +1843,6 @@ struct TargetCollector<'a> {
     position: usize,
     fields: Vec<(String, Field)>,
     keep: crate::record::FieldNames,
-    projected: crate::record::FieldNames,
     at_source: bool,
     /// Held records, or key records once spilling.
     rows: Vec<Row>,
@@ -1420,6 +1859,8 @@ struct TargetCollector<'a> {
     meter: Option<&'a AtomicUsize>,
     /// The most `bytes` reached before spilling replaced the held records.
     held_peak: usize,
+    /// Whether workers convert this source's records.
+    converted: bool,
 }
 impl<'a> TargetCollector<'a> {
     fn new(recipe: &'a Recipe, source: &Source, policy: &'a Policy, at_source: bool) -> Self {
@@ -1440,7 +1881,6 @@ impl<'a> TargetCollector<'a> {
                 .map(|(n, f)| (n.clone(), f.clone()))
                 .collect(),
             keep: target_key_fields(recipe, source),
-            projected: projected_names(source),
             at_source,
             rows: Vec::new(),
             spilling: false,
@@ -1454,6 +1894,7 @@ impl<'a> TargetCollector<'a> {
             conversion_us: 0,
             meter: None,
             held_peak: 0,
+            converted: false,
         }
     }
     /// The most `limits.retained_bytes` this collector counted.
@@ -1472,20 +1913,38 @@ impl<'a> TargetCollector<'a> {
         }
         self.bytes = 0;
         for row in std::mem::take(&mut self.rows) {
-            self.spill(row)?;
+            self.spill(Ready {
+                converted: self.converted,
+                ..Ready::only(row)
+            })?;
         }
         Ok(())
     }
-    fn spill(&mut self, row: Row) -> Result<()> {
+    fn spill(&mut self, ready: Ready<'_>) -> Result<()> {
+        let lost = || err("INTERNAL_ERROR", "a decoded record was not kept");
+        let row = ready.row;
         if let Some(file) = &mut self.file {
             use std::io::Write;
-            crate::spill::encode(&mut self.buffer, &row, &self.projected);
-            file.write_all(&self.buffer).map_err(spill_error)?;
-            let end = self.offsets[self.offsets.len() - 1] + self.buffer.len() as u64;
+            let text = match ready.text {
+                Some(text) => text,
+                None => {
+                    self.buffer.clear();
+                    crate::spill::encode(&mut self.buffer, row.as_ref().ok_or_else(lost)?);
+                    &self.buffer
+                }
+            };
+            file.write_all(text).map_err(spill_error)?;
+            let end = self.offsets[self.offsets.len() - 1] + text.len() as u64;
             self.offsets.push(end);
         }
-        let kept = key_record(&row, &self.keep);
-        let size = crate::admission::row_json_size(&kept);
+        let (kept, size) = match ready.kept {
+            Some(kept) => kept,
+            None => {
+                let kept = key_record(row.as_ref().ok_or_else(lost)?, &self.keep);
+                let size = crate::admission::row_json_size(&kept);
+                (kept, size)
+            }
+        };
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
@@ -1498,9 +1957,11 @@ impl<'a> TargetCollector<'a> {
             "retained source materialization bytes",
         )?;
         self.rows.push(kept);
-        self.pending.push(row);
-        if self.pending.len() >= self.policy.limits.batch_rows.max(1) {
-            self.convert()?;
+        if !ready.converted {
+            self.pending.push(row.ok_or_else(lost)?);
+            if self.pending.len() >= self.policy.limits.batch_rows.max(1) {
+                self.convert()?;
+            }
         }
         Ok(())
     }
@@ -1547,22 +2008,36 @@ pub(crate) type Eligible = std::result::Result<Vec<usize>, Error>;
 
 impl RowSink for TargetCollector<'_> {
     fn push(&mut self, row: Row) -> Result<()> {
+        self.push_ready(Ready::only(row))
+    }
+    /// Spilled records are read again from the spill; only a population's
+    /// filter still needs them whole.
+    fn takes_rows(&self) -> bool {
+        !self.spilling || !self.populations.is_empty()
+    }
+    fn push_ready(&mut self, ready: Ready<'_>) -> Result<()> {
+        let lost = || err("INTERNAL_ERROR", "a decoded record was not kept");
         limit(
             self.rows.len() < self.policy.limits.lookup_rows,
             "source row count",
         )?;
         let position = self.position;
         self.position += 1;
+        self.converted |= ready.converted;
         for (population, eligible) in &mut self.populations {
             if let Ok(positions) = eligible {
-                match crate::engine::recipient_eligible(self.recipe, *population, &row) {
+                let row = ready.row.as_ref().ok_or_else(lost)?;
+                match crate::engine::recipient_eligible(self.recipe, *population, row) {
                     Ok(true) => positions.push(position),
                     Ok(false) => {}
                     Err(e) => *eligible = Err(e),
                 }
             }
         }
-        let size = crate::admission::row_json_size(&row);
+        let size = match ready.size {
+            Some(size) => size,
+            None => crate::admission::row_json_size(ready.row.as_ref().ok_or_else(lost)?),
+        };
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
         }
@@ -1576,8 +2051,9 @@ impl RowSink for TargetCollector<'_> {
             self.begin()?;
         }
         if self.spilling {
-            return self.spill(row);
+            return self.spill(ready);
         }
+        let row = ready.row.ok_or_else(lost)?;
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
@@ -1723,11 +2199,22 @@ impl<'a> KeyCollector<'a> {
 }
 impl RowSink for KeyCollector<'_> {
     fn push(&mut self, row: Row) -> Result<()> {
+        self.push_ready(Ready::only(row))
+    }
+    fn takes_rows(&self) -> bool {
+        false
+    }
+    fn push_ready(&mut self, ready: Ready<'_>) -> Result<()> {
+        let lost = || err("INTERNAL_ERROR", "a decoded record was not kept");
+        let row = ready.row;
         limit(
             self.rows.len() < self.policy.limits.lookup_rows,
             "source row count",
         )?;
-        let size = crate::admission::row_json_size(&row);
+        let size = match ready.size {
+            Some(size) => size,
+            None => crate::admission::row_json_size(row.as_ref().ok_or_else(lost)?),
+        };
         if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
         }
@@ -1736,8 +2223,14 @@ impl RowSink for KeyCollector<'_> {
             self.batch_bytes <= self.policy.limits.batch_bytes,
             "decoded batch bytes",
         )?;
-        let kept = key_record(&row, &self.keep);
-        let size = crate::admission::row_json_size(&kept);
+        let (kept, size) = match ready.kept {
+            Some(kept) => kept,
+            None => {
+                let kept = key_record(row.as_ref().ok_or_else(lost)?, &self.keep);
+                let size = crate::admission::row_json_size(&kept);
+                (kept, size)
+            }
+        };
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
@@ -1750,9 +2243,11 @@ impl RowSink for KeyCollector<'_> {
             "retained source materialization bytes",
         )?;
         self.rows.push(kept);
-        self.pending.push(row);
-        if self.pending.len() >= self.policy.limits.batch_rows.max(1) {
-            self.convert()?;
+        if !ready.converted {
+            self.pending.push(row.ok_or_else(lost)?);
+            if self.pending.len() >= self.policy.limits.batch_rows.max(1) {
+                self.convert()?;
+            }
         }
         Ok(())
     }
@@ -1787,75 +2282,8 @@ impl RowSink for Batches<'_> {
     }
 }
 
-/// Records a decoding thread hands its collecting thread at a time, and how
-/// many such handfuls may wait.
-const PIPE_ROWS: usize = 512;
-const PIPE_QUEUE: usize = 4;
-/// Smallest file decoded on a thread of its own, and smallest bound files for
-/// which sources are read at the same time at all.
-const PIPE_BYTES: usize = 256 << 10;
+/// Smallest bound files for which sources are read at the same time at all.
 const CONCURRENT_BYTES: u64 = 64 << 10;
-
-/// The decoding end of a pipe.
-struct Piped {
-    rows: Vec<Row>,
-    send: mpsc::SyncSender<Vec<Row>>,
-}
-impl Piped {
-    fn flush(&mut self) -> Result<()> {
-        let rows = std::mem::replace(&mut self.rows, Vec::with_capacity(PIPE_ROWS));
-        self.send
-            .send(rows)
-            .map_err(|_| err("CANCELLED", "source read abandoned"))
-    }
-}
-impl RowSink for Piped {
-    fn push(&mut self, row: Row) -> Result<()> {
-        self.rows.push(row);
-        if self.rows.len() >= PIPE_ROWS {
-            self.flush()?;
-        }
-        Ok(())
-    }
-}
-
-/// Run `decode` on its own thread and `sink` on this one. Only used for a read
-/// that is repeated in order when it fails, so which error is returned does not
-/// matter.
-fn piped(
-    decode: impl FnOnce(&mut dyn RowSink) -> Result<()> + Send,
-    sink: &mut dyn RowSink,
-    cancel: &AtomicBool,
-) -> Result<()> {
-    std::thread::scope(|scope| {
-        let (send, receive) = mpsc::sync_channel::<Vec<Row>>(PIPE_QUEUE);
-        let decoder = crate::parallel::spawn(scope, move || {
-            let mut pipe = Piped {
-                rows: Vec::with_capacity(PIPE_ROWS),
-                send,
-            };
-            decode(&mut pipe)?;
-            pipe.flush()
-        })
-        .ok_or_else(|| err("RESOURCE_LIMIT", "no thread to decode a source"))?;
-        let collected = (|| -> Result<()> {
-            for rows in &receive {
-                check_cancel(cancel)?;
-                for row in rows {
-                    sink.push(row)?;
-                }
-            }
-            Ok(())
-        })();
-        // Closing the pipe stops a decoder whose records are no longer wanted.
-        drop(receive);
-        let decoded = match decoder.join() {
-            Ok(decoded) => decoded,
-            Err(panic) => std::panic::resume_unwind(panic),
-        };
-        collected.and(decoded)
-    })
-}
 
 /// What a later read of one streamed anchor needs: its declarations, the bytes
 /// the first read fingerprinted (a SQLite source reads its open snapshot), the
@@ -2038,6 +2466,13 @@ impl Streams {
         );
         // A later read never charges the workbook expansion budget again.
         let mut expanded = 0;
+        // Its records are decoded in order on this thread, beside the workers
+        // building output lines.
+        let split = Split {
+            threads: 1,
+            beside: deferred.bytes.len() >= SPLIT_BYTES && crate::parallel::workers() > 1,
+            prepare: None,
+        };
         let read = match binding.adapter.as_str() {
             "sqlite" => {
                 let snapshot = self
@@ -2067,6 +2502,7 @@ impl Streams {
                 reference,
                 None,
                 cancel,
+                split,
                 &mut batches,
             ),
             "csv" => read_csv(
@@ -2076,6 +2512,7 @@ impl Streams {
                 reference,
                 policy,
                 cancel,
+                split,
                 &mut batches,
             ),
             "xlsx" => read_xlsx(
@@ -2086,6 +2523,7 @@ impl Streams {
                 policy,
                 &mut expanded,
                 cancel,
+                split,
                 &mut batches,
             ),
             _ => Err(err("UNSUPPORTED_CAPABILITY", "unsupported source adapter")),
@@ -3026,6 +3464,7 @@ fn read_json(
     reference: &SourceReference,
     limits: Option<&Limits>,
     cancel: &AtomicBool,
+    split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     let array = source
@@ -3040,12 +3479,13 @@ fn read_json(
         .iter()
         .map(|(name, field)| Ok((name, field, json_pointer_tokens(&field.path)?)))
         .collect::<Result<Vec<_>>>()?;
-    if let Some(limits) = limits {
+    let root = if let Some(limits) = limits {
         json_preflight(bytes, limits, cancel)?;
-        parse_json::<UniqueJson>(bytes, cancel)?;
-    }
-    // A streamed anchor rereads the immutable bytes its first pass checked.
-    let root: serde_json::Value = parse_json(bytes, cancel)?;
+        parse_unique(bytes, cancel, split.beside)?
+    } else {
+        // A streamed anchor rereads the immutable bytes its first pass checked.
+        parse_json(bytes, cancel)?
+    };
     let records = match &array {
         Some((path, tokens)) => json_lookup(&root, path, tokens)?
             .and_then(|v| v.as_array())
@@ -3058,11 +3498,14 @@ fn read_json(
             })?,
         None => std::slice::from_ref(&root),
     };
-    let names = projected_names(source);
-    let mut failures = ValueFailures::default();
-    for (index, record) in records.iter().enumerate() {
+    let shared = Shared::new(source, reference);
+    let build = |shared: &Shared,
+                 index: usize,
+                 emit: &mut dyn FnMut(Decoded) -> Result<()>|
+     -> Result<()> {
+        let record = &records[index];
         check_cancel(cancel)?;
-        let mut row = blank_row(&names, &reference);
+        let mut row = shared.blank();
         row.reference.location = source
             .projection
             .array
@@ -3104,13 +3547,44 @@ fn read_json(
             }
             Ok(())
         })();
-        match filled {
-            Ok(()) => rows.push(row)?,
-            Err(error) => failures.record(error, &row.reference)?,
-        }
+        emit(match filled {
+            Ok(()) => Ok(row),
+            Err(error) => Err(Box::new((error, row.reference))),
+        })
+    };
+    decode_records(
+        split,
+        runs(records.len()),
+        |mut run, emit| {
+            let shared = shared.copy();
+            run.try_for_each(|index| build(&shared, index, emit))
+        },
+        cancel,
+        rows,
+    )
+}
+
+/// [`parse_json`] of a document with unique object keys. With `beside` both
+/// passes run at once; the check of the keys still reports first.
+fn parse_unique(bytes: &[u8], cancel: &AtomicBool, beside: bool) -> Result<serde_json::Value> {
+    if !beside {
+        parse_json::<UniqueJson>(bytes, cancel)?;
+        return parse_json(bytes, cancel);
     }
-    failures.finish()?;
-    Ok(())
+    std::thread::scope(|scope| {
+        let unique =
+            crate::parallel::spawn(scope, || parse_json::<UniqueJson>(bytes, cancel).map(drop));
+        let Some(unique) = unique else {
+            parse_json::<UniqueJson>(bytes, cancel)?;
+            return parse_json(bytes, cancel);
+        };
+        let root = parse_json(bytes, cancel);
+        match unique.join() {
+            Ok(unique) => unique?,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+        root
+    })
 }
 
 fn setting_byte(binding: &Binding, key: &str, default: u8) -> Result<u8> {
@@ -3283,6 +3757,7 @@ fn read_csv(
     reference: &SourceReference,
     policy: &Policy,
     cancel: &AtomicBool,
+    split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     let dialect = CsvDialect::from_binding(binding)?;
@@ -3307,13 +3782,13 @@ fn read_csv(
                 .ok_or_else(|| err("INVALID_PROJECTION", format!("missing CSV column {path}")))
         })
         .collect::<Result<_>>()?;
-    let names = projected_names(source);
-    let mut failures = ValueFailures::default();
-    let mut index = 0usize;
-    while let Some(record) = reader.next_record()? {
+    let shared = Shared::new(source, reference);
+    let build = |shared: &Shared,
+                 number: usize,
+                 record: Vec<String>,
+                 emit: &mut dyn FnMut(Decoded) -> Result<()>|
+     -> Result<()> {
         check_cancel(cancel)?;
-        let number = index + 2;
-        index += 1;
         if record.len() != headers.len() {
             return Err(err(
                 "INVALID_CSV",
@@ -3324,7 +3799,7 @@ fn read_csv(
                 ),
             ));
         }
-        let mut row = blank_row(&names, &reference);
+        let mut row = shared.blank();
         row.reference.location = format!("record:{number}");
         let filled = (|| -> Result<()> {
             for (name, field, col) in &columns {
@@ -3346,13 +3821,98 @@ fn read_csv(
             }
             Ok(())
         })();
-        match filled {
-            Ok(()) => rows.push(row)?,
-            Err(error) => failures.record(error, &row.reference)?,
+        emit(match filled {
+            Ok(()) => Ok(row),
+            Err(error) => Err(Box::new((error, row.reference))),
+        })
+    };
+    // One job reads on from the header; several read parts of the file that end
+    // with a line ending. A part that reads without error ended between two
+    // records, which is where the next one starts.
+    let jobs = if split.threads < 2 {
+        vec![(reader, 0, None)]
+    } else {
+        let data = &reader.bytes[reader.pos..];
+        csv_parts(data, dialect.quote, cancel)?
+            .into_iter()
+            .map(|part| {
+                let reader = CsvRecords {
+                    bytes: &data[part.bytes],
+                    pos: 0,
+                    dialect: &dialect,
+                    field_bytes: policy.limits.field_bytes,
+                    cancel,
+                    next_check: 0,
+                };
+                (reader, part.first, Some(part.records))
+            })
+            .collect()
+    };
+    decode_records(
+        split,
+        jobs.into_iter(),
+        |(mut reader, first, records): (CsvRecords<'_>, usize, Option<usize>), emit| {
+            let shared = shared.copy();
+            let mut read = 0;
+            while let Some(record) = reader.next_record()? {
+                // The header is record 1.
+                build(&shared, first + read + 2, record, emit)?;
+                read += 1;
+            }
+            if records.is_some_and(|records| records != read) {
+                return Err(reader.invalid("a part of the file did not split into its records"));
+            }
+            Ok(())
+        },
+        cancel,
+        rows,
+    )
+}
+
+/// A run of whole records of a CSV file.
+struct CsvPart {
+    bytes: std::ops::Range<usize>,
+    /// Position of its first record among all data records, and how many it has.
+    first: usize,
+    records: usize,
+}
+
+/// Cut `data` into parts of [`CHUNK_ROWS`] records. A line ending outside quotes ends a
+/// record; in a file [`CsvRecords`] rejects the parts may be wrong, and reading
+/// them fails.
+fn csv_parts(data: &[u8], quote: u8, cancel: &AtomicBool) -> Result<Vec<CsvPart>> {
+    let mut parts = Vec::new();
+    let (mut start, mut first, mut records) = (0, 0, 0);
+    let mut quoted = false;
+    for (n, block) in data.chunks(1 << 16).enumerate() {
+        check_cancel(cancel)?;
+        for (i, &b) in block.iter().enumerate() {
+            if b == quote {
+                quoted = !quoted;
+            } else if b == b'\n' && !quoted {
+                records += 1;
+                if records == CHUNK_ROWS {
+                    let end = (n << 16) + i + 1;
+                    parts.push(CsvPart {
+                        bytes: start..end,
+                        first,
+                        records,
+                    });
+                    (start, first, records) = (end, first + records, 0);
+                }
+            }
         }
     }
-    failures.finish()?;
-    Ok(())
+    if start < data.len() {
+        // The last record may have no line ending.
+        records += usize::from(data.last() != Some(&b'\n'));
+        parts.push(CsvPart {
+            bytes: start..data.len(),
+            first,
+            records,
+        });
+    }
+    Ok(parts)
 }
 
 fn xml_attr(event: &quick_xml::events::BytesStart<'_>, name: &str) -> Result<Option<String>> {
@@ -3850,6 +4410,7 @@ fn read_xlsx(
     policy: &Policy,
     expanded: &mut usize,
     cancel: &AtomicBool,
+    split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     let settings = xlsx_settings(source, binding)?;
@@ -3867,12 +4428,14 @@ fn read_xlsx(
     // The date system of the workbook part calamine actually designates and reads.
     let epoch1904 = book.has_1904_epoch();
     check_cancel(cancel)?;
-    let range = book.worksheet_range(sheet).map_err(xlsx_reader_error)?;
-    check_cancel(cancel)?;
-    let formulas = preflight
-        .has_formulas
-        .then(|| book.worksheet_formula(sheet).map_err(xlsx_reader_error))
-        .transpose()?;
+    let (range, formulas) = if preflight.has_formulas {
+        let (range, formulas) = xlsx_cells(&mut book, bytes, sheet, cancel, split.beside)?;
+        (range, Some(formulas))
+    } else {
+        let range = book.worksheet_range(sheet).map_err(xlsx_reader_error)?;
+        check_cancel(cancel)?;
+        (range, None)
+    };
     let Some((_, end_col)) = range.end() else {
         return Err(err("INVALID_PROJECTION", "worksheet has no header"));
     };
@@ -3901,12 +4464,15 @@ fn read_xlsx(
                 })
         })
         .collect::<Result<_>>()?;
-    let names = projected_names(source);
-    let mut failures = ValueFailures::default();
+    let shared = Shared::new(source, reference);
     let end_row = range.end().unwrap().0;
     let date_system = if epoch1904 { "1904" } else { "1900" };
-    let build = |row_index, names: &crate::record::FieldNames, reference: &SourceReference| {
-        let mut row = blank_row(names, reference);
+    let build = |shared: &Shared,
+                 row_index: u32,
+                 emit: &mut dyn FnMut(Decoded) -> Result<()>|
+     -> Result<()> {
+        check_cancel(cancel)?;
+        let mut row = shared.blank();
         row.reference.location = format!("{sheet}!{}", row_index + 1);
         let filled = (|| -> Result<()> {
             for (name, field, col) in &columns {
@@ -4045,60 +4611,57 @@ fn read_xlsx(
             }
             Ok(())
         })();
-        match filled {
+        emit(match filled {
             Ok(()) => Ok(row),
-            Err(error) => Err((error, row.reference)),
-        }
+            Err(error) => Err(Box::new((error, row.reference))),
+        })
     };
-    let first = header_row + 1;
-    let mut consume = |result| match result {
-        Ok(row) => rows.push(row),
-        Err((error, reference)) => failures.record(error, &reference),
-    };
-    // Use the same bounded chunks as the source pipe. Keep small workbooks
-    // and workbooks with large cell values on the single-row path.
-    let threads = crate::parallel::workers().min(4);
-    let parallel = threads > 1
-        && columns.len() <= 32
-        && end_row.saturating_sub(first) >= 8 * PIPE_ROWS as u32
-        && !range
-            .used_cells()
-            .any(|(_, _, cell)| matches!(cell, Data::String(text) if text.len() > 4096));
-    if parallel {
-        let chunk = PIPE_ROWS.min(policy.limits.batch_rows.max(1)) as u32;
-        crate::parallel::ordered(
-            threads,
-            |indices: std::ops::RangeInclusive<u32>| {
-                let names = std::sync::Arc::new(names.as_ref().clone());
-                let reference = SourceReference {
-                    source: reference.source.as_ref().into(),
-                    binding: reference.binding.as_ref().into(),
-                    fingerprint: reference.fingerprint.as_ref().into(),
-                    location: String::new(),
-                };
-                indices
-                    .take_while(|_| !cancel.load(Ordering::Relaxed))
-                    .map(|index| build(index, &names, &reference))
-                    .collect::<Vec<_>>()
-            },
-            |submit| {
-                (first..=end_row)
-                    .step_by(chunk as usize)
-                    .try_for_each(|from| submit(from..=end_row.min(from.saturating_add(chunk - 1))))
-            },
-            |built| {
-                check_cancel(cancel)?;
-                built.into_iter().try_for_each(&mut consume)
-            },
-        )?;
-    } else {
-        for row_index in first..=end_row {
-            check_cancel(cancel)?;
-            consume(build(row_index, &names, reference))?;
-        }
-    }
-    failures.finish()?;
-    Ok(())
+    let first = header_row.saturating_add(1);
+    let count = (end_row as usize + 1).saturating_sub(header_row as usize + 1);
+    decode_records(
+        split,
+        runs(count),
+        |mut run, emit| {
+            let shared = shared.copy();
+            run.try_for_each(|n| build(&shared, first + n as u32, emit))
+        },
+        cancel,
+        rows,
+    )
+}
+
+/// The cells and formulas of `sheet`. With `beside` the formulas are taken from
+/// a reader of their own at the same time; the cells' error still reports first.
+fn xlsx_cells(
+    book: &mut Xlsx<Cursor<&[u8]>>,
+    bytes: &[u8],
+    sheet: &str,
+    cancel: &AtomicBool,
+    beside: bool,
+) -> Result<(calamine::Range<Data>, calamine::Range<String>)> {
+    std::thread::scope(|scope| {
+        let ahead = beside
+            .then(|| {
+                crate::parallel::spawn(scope, move || {
+                    let mut book: Xlsx<_> = calamine::open_workbook_from_rs(Cursor::new(bytes))
+                        .map_err(xlsx_reader_error)?;
+                    book.worksheet_formula(sheet).map_err(xlsx_reader_error)
+                })
+            })
+            .flatten();
+        let range = book.worksheet_range(sheet).map_err(xlsx_reader_error);
+        let formulas = ahead.map(|thread| match thread.join() {
+            Ok(formulas) => formulas,
+            Err(panic) => std::panic::resume_unwind(panic),
+        });
+        let range = range?;
+        check_cancel(cancel)?;
+        let formulas = match formulas {
+            Some(formulas) => formulas?,
+            None => book.worksheet_formula(sheet).map_err(xlsx_reader_error)?,
+        };
+        Ok((range, formulas))
+    })
 }
 
 /// One owned typed batch and its source observations. Exact decimals and dates use
@@ -4135,6 +4698,19 @@ impl Iterator for SourceBatches<'_> {
 }
 
 fn typed_batch(fields: &[(String, Field)], observations: Vec<Row>) -> Result<AdapterBatch> {
+    let batch = typed_columns(fields, observations.iter())?;
+    Ok(AdapterBatch {
+        batch,
+        observations,
+    })
+}
+
+/// The typed columns of `observations`; also the typed conversion check of
+/// records that stay where they are.
+fn typed_columns<'r>(
+    fields: &[(String, Field)],
+    observations: impl Iterator<Item = &'r Row> + Clone,
+) -> Result<datafusion::arrow::record_batch::RecordBatch> {
     use datafusion::arrow::{
         array::{ArrayRef, BooleanArray, Date32Array, Decimal128Array, Int64Array, StringArray},
         datatypes::{DataType, Field as ArrowField, Schema},
@@ -4145,7 +4721,7 @@ fn typed_batch(fields: &[(String, Field)], observations: Vec<Row>) -> Result<Ada
     let mut schema = Vec::new();
     for (name, field) in fields {
         let values: Vec<_> = observations
-            .iter()
+            .clone()
             .map(|r| r.fields.get(name).unwrap_or(&Value::Null))
             .collect();
         let (data_type, array): (DataType, ArrayRef) = match field.data_type {
@@ -4268,12 +4844,8 @@ fn typed_batch(fields: &[(String, Field)], observations: Vec<Row>) -> Result<Ada
         schema.push(ArrowField::new(name, data_type, field.nullable));
         arrays.push(array);
     }
-    let batch = RecordBatch::try_new(Arc::new(Schema::new(schema)), arrays)
-        .map_err(|e| err("INVALID_SCHEMA", e.to_string()))?;
-    Ok(AdapterBatch {
-        batch,
-        observations,
-    })
+    RecordBatch::try_new(Arc::new(Schema::new(schema)), arrays)
+        .map_err(|e| err("INVALID_SCHEMA", e.to_string()))
 }
 
 /// Open all requested local sources as owned, typed pull-delivery iterators.
@@ -4398,14 +4970,40 @@ pub(crate) fn read_for_run(
         .iter()
         .filter_map(|id| rows.remove_entry(id))
         .collect();
-    let sources = into_batches(recipe, policy, cancel, rows)?;
-    for (id, batches) in sources {
+    // Each batch crosses the typed-batch boundary where it is, on workers; the
+    // records are returned as they were read.
+    let held: usize = rows.values().map(Vec::len).sum();
+    let threads = if held > CHUNK_ROWS {
+        crate::parallel::workers()
+    } else {
+        1
+    };
+    for (id, rows) in rows {
         let converted = std::time::Instant::now();
-        let mut rows = Vec::new();
-        for batch in batches {
-            check_cancel(cancel)?;
-            rows.extend(batch?.observations);
-        }
+        let source = recipe
+            .sources
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| err("INVALID_SOURCE", "missing source declaration"))?;
+        let fields: Vec<(String, Field)> = source
+            .projection
+            .fields
+            .iter()
+            .map(|(n, f)| (n.clone(), f.clone()))
+            .collect();
+        crate::parallel::ordered(
+            threads,
+            |rows: &[Row]| {
+                check_cancel(cancel)?;
+                typed_columns(&fields, rows.iter()).map(drop)
+            },
+            |submit| {
+                rows.chunks(policy.limits.batch_rows.max(1))
+                    .try_for_each(submit)
+            },
+            |converted| converted,
+        )?;
+        check_cancel(cancel)?;
         if let Some(read) = reads.get_mut(&id) {
             read.conversion_us = micros(converted);
         }
@@ -4628,6 +5226,100 @@ fn inspect_schema(
 mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;
+
+    #[test]
+    fn csv_parts_read_the_records_of_one_pass() {
+        let dialect = CsvDialect {
+            delimiter: b',',
+            quote: b'"',
+            nulls: Vec::new(),
+        };
+        let cancel = AtomicBool::new(false);
+        let records = |bytes: &[u8]| {
+            let mut reader = CsvRecords {
+                bytes,
+                pos: 0,
+                dialect: &dialect,
+                field_bytes: 100,
+                cancel: &cancel,
+                next_check: 0,
+            };
+            std::iter::from_fn(move || reader.next_record().unwrap()).collect::<Vec<_>>()
+        };
+        // Quoted line endings and quotes fall on either side of a part's end,
+        // and the last record has no line ending of its own.
+        let mut data = String::new();
+        for i in 0..3 * CHUNK_ROWS + 7 {
+            match i % 3 {
+                0 => data.push_str(&format!("{i},\"a\nb\r\n\"\"c\"\r\n")),
+                1 => data.push_str(&format!("{i},\u{feff}plain\n")),
+                _ => data.push_str(&format!("\"{i}\n\",\n")),
+            }
+        }
+        data.push_str("last,\"x\"");
+        let parts = csv_parts(data.as_bytes(), b'"', &cancel).unwrap();
+        assert_eq!(parts.len(), 4);
+        let mut read = Vec::new();
+        for part in parts {
+            assert_eq!(part.first, read.len());
+            let found = records(&data.as_bytes()[part.bytes]);
+            assert_eq!(found.len(), part.records);
+            read.extend(found);
+        }
+        assert_eq!(read, records(data.as_bytes()));
+    }
+
+    #[test]
+    fn chunks_dropped_after_a_failed_chunk_give_back_their_charge() {
+        struct Keep(Vec<Row>);
+        impl RowSink for Keep {
+            fn push(&mut self, row: Row) -> Result<()> {
+                self.0.push(row);
+                Ok(())
+            }
+        }
+        let held = AtomicUsize::new(0);
+        let prepare = Prepare {
+            fields: Vec::new(),
+            keep: None,
+            text: false,
+            convert: false,
+            takes_rows: AtomicBool::new(true),
+            held: &held,
+            max: usize::MAX,
+            conversion_us: AtomicU64::new(0),
+        };
+        let split = Split {
+            threads: 4,
+            beside: false,
+            prepare: Some(&prepare),
+        };
+        let names: crate::record::FieldNames = std::sync::Arc::new(Vec::new());
+        let reference = SourceReference {
+            source: "s".into(),
+            binding: "b".into(),
+            fingerprint: "f".into(),
+            location: String::new(),
+        };
+        let cancel = AtomicBool::new(false);
+        let read = decode_records(
+            split,
+            0..64usize,
+            |job, push| {
+                for _ in 0..CHUNK_ROWS {
+                    push(Ok(blank_row(&names, &reference)))?;
+                }
+                match job {
+                    0 => Err(err("INVALID_CSV", "the first part fails")),
+                    _ => Ok(()),
+                }
+            },
+            &cancel,
+            &mut Keep(Vec::new()),
+        );
+        assert!(read.is_err());
+        assert_eq!(held.load(Ordering::Relaxed), 0);
+    }
 
     fn decimal_field() -> Field {
         Field {
