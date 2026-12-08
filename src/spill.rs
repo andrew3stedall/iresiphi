@@ -6,8 +6,35 @@ use crate::{
 };
 use serde_json::Value as Json;
 
+/// Fields needed by a calculation, in the order they are stored in each row.
+pub(crate) struct Projection {
+    names: FieldNames,
+    selected: Vec<bool>,
+}
+
+impl Projection {
+    pub(crate) fn new(names: &FieldNames, mut needed: impl FnMut(&str) -> bool) -> Self {
+        let selected: Vec<bool> = names.iter().map(|name| needed(name)).collect();
+        let names = names
+            .iter()
+            .zip(&selected)
+            .filter(|(_, selected)| **selected)
+            .map(|(name, _)| name.clone())
+            .collect();
+        Self {
+            names: std::sync::Arc::new(names),
+            selected,
+        }
+    }
+}
+
 fn put_len(to: &mut Vec<u8>, len: usize) {
-    to.extend_from_slice(&(len as u64).to_le_bytes());
+    // Most projected values and locations fit in one byte of length.
+    let short = len.min(u8::MAX as usize) as u8;
+    to.push(short);
+    if short == u8::MAX {
+        to.extend_from_slice(&(len as u64).to_le_bytes());
+    }
 }
 
 fn put_text(to: &mut Vec<u8>, text: &str) {
@@ -65,6 +92,7 @@ fn put_json(to: &mut Vec<u8>, value: &Json) {
 /// Append one record to a buffer, which may already hold earlier records.
 pub(crate) fn encode(to: &mut Vec<u8>, row: &Row) {
     debug_assert!(row.fields.keys().eq(row.raw.keys()));
+    let start = to.len();
     put_text(to, &row.reference.location);
     for value in row.fields.values() {
         put_value(to, value);
@@ -72,6 +100,8 @@ pub(crate) fn encode(to: &mut Vec<u8>, row: &Row) {
     for value in row.raw.values() {
         put_json(to, value);
     }
+    let checksum = crc32fast::hash(&to[start..]);
+    to.extend_from_slice(&checksum.to_le_bytes());
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -88,12 +118,31 @@ impl<'a> Reader<'a> {
     }
 
     fn len(&mut self) -> Option<usize> {
+        let short = self.tag()?;
+        if short != u8::MAX {
+            return Some(short.into());
+        }
         usize::try_from(u64::from_le_bytes(self.take(8)?.try_into().ok()?)).ok()
     }
 
     fn text(&mut self) -> Option<&'a str> {
+        std::str::from_utf8(self.text_bytes()?).ok()
+    }
+
+    fn text_bytes(&mut self) -> Option<&'a [u8]> {
         let len = self.len()?;
-        std::str::from_utf8(self.take(len)?).ok()
+        self.take(len)
+    }
+
+    fn skip_value(&mut self) -> Option<()> {
+        match self.tag()? {
+            0..=2 => {}
+            3..=6 => {
+                self.text_bytes()?;
+            }
+            _ => return None,
+        }
+        Some(())
     }
 
     fn value(&mut self) -> Option<Value> {
@@ -154,22 +203,56 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(crate) fn decode(bytes: &[u8], names: &FieldNames, shared: &SourceReference) -> Option<Row> {
+pub(crate) fn decode(
+    bytes: &[u8],
+    names: &FieldNames,
+    shared: &SourceReference,
+    projection: Option<&Projection>,
+) -> Option<Row> {
+    // Even projected reads check the original bytes they skip.
+    let (bytes, checksum) = bytes.split_last_chunk::<4>()?;
+    if crc32fast::hash(bytes) != u32::from_le_bytes(*checksum) {
+        return None;
+    }
     let mut reader = Reader(bytes);
     let location = reader.text()?.to_owned();
-    let fields = (0..names.len())
-        .map(|_| reader.value())
-        .collect::<Option<_>>()?;
-    let raw = (0..names.len())
-        .map(|_| reader.json(0))
-        .collect::<Option<_>>()?;
-    reader.0.is_empty().then(|| Row {
-        fields: FieldMap::from_values(names.clone(), fields),
+    let (fields, raw) = if let Some(projection) = projection {
+        let mut fields = Vec::with_capacity(projection.names.len());
+        for &selected in &projection.selected {
+            if selected {
+                fields.push(reader.value()?);
+            } else {
+                reader.skip_value()?;
+            }
+        }
+        // The original observations follow all typed fields. Only evidence
+        // reads them, or requires typed fields outside the calculation.
+        (
+            FieldMap::from_values(projection.names.clone(), fields),
+            FieldMap::new(),
+        )
+    } else {
+        let fields = (0..names.len())
+            .map(|_| reader.value())
+            .collect::<Option<_>>()?;
+        let raw = (0..names.len())
+            .map(|_| reader.json(0))
+            .collect::<Option<_>>()?;
+        if !reader.0.is_empty() {
+            return None;
+        }
+        (
+            FieldMap::from_values(names.clone(), fields),
+            FieldMap::from_values(names.clone(), raw),
+        )
+    };
+    Some(Row {
+        fields,
         reference: SourceReference {
             location,
             ..shared.clone()
         },
-        raw: FieldMap::from_values(names.clone(), raw),
+        raw,
     })
 }
 
@@ -203,7 +286,7 @@ mod tests {
                     Value::Boolean { value: false },
                     Value::Boolean { value: true },
                     Value::String {
-                        value: "🧾\u{1f}\t".into(),
+                        value: format!("🧾\u{1f}\t{}", "x".repeat(255)),
                     },
                     Value::Int64 {
                         value: "9007199254740993".into(),
@@ -233,9 +316,26 @@ mod tests {
         let original = serde_json::to_vec(&row).unwrap();
         let mut encoded = Vec::new();
         encode(&mut encoded, &row);
-        let decoded = decode(&encoded, &names, &reference).unwrap();
+        let decoded = decode(&encoded, &names, &reference, None).unwrap();
         assert_eq!(original, serde_json::to_vec(&decoded).unwrap());
         assert_eq!(original.len(), crate::admission::row_json_size(&row));
-        assert!(decode(&encoded[..encoded.len() - 1], &names, &reference).is_none());
+        assert!(decode(&encoded[..encoded.len() - 1], &names, &reference, None).is_none());
+
+        let projection = Projection::new(&names, |name| matches!(name, "c" | "e" | "g"));
+        let projected = decode(&encoded, &names, &reference, Some(&projection)).unwrap();
+        assert_eq!(projected.reference, reference);
+        assert_eq!(
+            projected.fields.iter().collect::<Vec<_>>(),
+            row.fields
+                .iter()
+                .filter(|(name, _)| matches!(name.as_str(), "c" | "e" | "g"))
+                .collect::<Vec<_>>()
+        );
+        assert!(projected.raw.is_empty());
+
+        // Corruption in the raw tail is detected even without decoding it.
+        let last_raw_byte = encoded.len() - 5;
+        encoded[last_raw_byte] ^= 0x80;
+        assert!(decode(&encoded, &names, &reference, Some(&projection)).is_none());
     }
 }

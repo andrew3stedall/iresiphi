@@ -25,7 +25,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -679,6 +679,82 @@ pub(crate) fn recipient_eligible(recipe: &Recipe, p: &Population, row: &Row) -> 
     ))
 }
 
+type SpillProjections = BTreeMap<String, crate::spill::Projection>;
+
+/// Plan the typed fields to read from spill files for one calculation. A
+/// population reads its fields from the recipient projection and adds its
+/// period when the member is built.
+fn spill_projections<'a>(
+    recipe: &'a Recipe,
+    streams: &crate::adapters::Streams,
+    expressions: impl IntoIterator<Item = &'a Expr>,
+    identity: (&'a str, &'a [String]),
+) -> SpillProjections {
+    fn collect<'a>(
+        expr: &'a Expr,
+        recipe: &'a Recipe,
+        fields: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
+        features: &mut BTreeSet<&'a str>,
+    ) {
+        match expr {
+            Expr::Field { source, field, .. } => {
+                fields.entry(source).or_default().insert(field);
+            }
+            Expr::Aggregate {
+                relationship,
+                field: Some(field),
+                ..
+            } => {
+                let rel = recipe
+                    .relationships
+                    .iter()
+                    .find(|r| r.id == *relationship)
+                    .expect("validated detail aggregation");
+                fields.entry(&rel.to).or_default().insert(field);
+            }
+            Expr::Feature { id } if features.insert(id) => {
+                let feature = recipe
+                    .features
+                    .iter()
+                    .find(|feature| feature.id == *id)
+                    .expect("validated feature reference");
+                collect(&feature.expr, recipe, fields, features);
+            }
+            _ => {}
+        }
+        for child in crate::validation::children(expr) {
+            collect(child, recipe, fields, features);
+        }
+    }
+
+    let mut fields = BTreeMap::new();
+    fields.insert(identity.0, identity.1.iter().map(String::as_str).collect());
+    let mut features = BTreeSet::new();
+    for expr in expressions {
+        collect(expr, recipe, &mut fields, &mut features);
+    }
+    for population in &recipe.populations {
+        if let Some(read) = fields.remove(population.id.as_str()) {
+            fields
+                .entry(&population.recipients)
+                .or_default()
+                .extend(read);
+        }
+    }
+    recipe
+        .sources
+        .iter()
+        .filter_map(|source| {
+            let fields = fields.get(source.id.as_str());
+            streams
+                .spill_projection(&source.id, |field| {
+                    fields.is_some_and(|f| f.contains(field))
+                })
+                .map(|projection| (source.id.clone(), projection))
+        })
+        .collect()
+}
+
 /// Read the records that anchor lines `lines` of `anchor` read and the
 /// executor does not hold (docs/spec/slice-7.md, phases 4 to 7): the lines'
 /// own records when the anchor spilled or is a population, and those the
@@ -692,7 +768,7 @@ fn fetch_batch(
     matches: &Matches,
     streams: &crate::adapters::Streams,
     populations: &Populations,
-    anchor: &str,
+    (anchor, projections): (&str, Option<&SpillProjections>),
     lines: std::ops::Range<usize>,
     cancel: &AtomicBool,
 ) -> Result<Fetched> {
@@ -744,7 +820,13 @@ fn fetch_batch(
         }
         let positions: Vec<usize> = positions.into_iter().collect();
         let rows = streams
-            .fetch(source, &sources[source], &positions, cancel)
+            .fetch(
+                source,
+                &sources[source],
+                &positions,
+                projections.and_then(|projections| projections.get(source)),
+                cancel,
+            )
             .map_err(|e| {
                 // Cancellation noticed while reading is the run's cancellation.
                 if e.code == "CANCELLED" {
@@ -766,7 +848,12 @@ fn fetch_batch(
                     Some(rows) => &rows[&at],
                     None => &held[at],
                 };
-                (n, found.build(n, recipient))
+                let member = if projections.is_some() {
+                    found.key(n, recipient)
+                } else {
+                    found.build(n, recipient)
+                };
+                (n, member)
             })
             .collect();
         fetched.insert(found.id.to_string(), built);
@@ -1180,6 +1267,8 @@ fn candidates_agree_for_rel(
         }
         return Ok(agreed);
     }
+    let source = pop.map_or(rel.to.as_str(), |members| members.recipients.as_str());
+    let projection = streams.spill_projection(source, |field| read_fields.contains(field));
     let batch_size = policy.limits.batch_rows.max(1);
     for chunk in multi.chunks(batch_size) {
         check(cancel)?;
@@ -1192,7 +1281,13 @@ fn candidates_agree_for_rel(
                     .into_iter()
                     .collect();
                 let fetched_rows = streams
-                    .fetch(&rel.to, &sources[&rel.to], &positions, cancel)
+                    .fetch(
+                        &rel.to,
+                        &sources[&rel.to],
+                        &positions,
+                        projection.as_ref(),
+                        cancel,
+                    )
                     .map_err(|e| {
                         if e.code == "CANCELLED" {
                             Error::new("CANCELLED", "execution", "run cancelled")
@@ -1219,6 +1314,7 @@ fn candidates_agree_for_rel(
                         &members.recipients,
                         &sources[&members.recipients],
                         &recipient_positions,
+                        projection.as_ref(),
                         cancel,
                     )
                     .map_err(|e| {
@@ -2482,12 +2578,31 @@ fn execute(
                 .iter()
                 .map(|column| needs_preparation(&column.expr))
                 .collect();
+            let projections = (!full_evidence && (streams.spills() || !populations.is_empty()))
+                .then(|| {
+                    let expressions = output
+                        .columns
+                        .iter()
+                        .map(|column| &column.expr)
+                        .chain(output.eligibility.iter())
+                        .chain(output.filter.iter())
+                        .chain(output.aggregates.iter().flat_map(|aggregate| {
+                            std::iter::once(&aggregate.expr).chain(aggregate.filter.iter())
+                        }));
+                    spill_projections(recipe, &streams, expressions, (&output.anchor, &[]))
+                })
+                .filter(|projections| !projections.is_empty() || !populations.is_empty());
+            let projections = projections.as_ref();
             // One anchor line. A streamed anchor's line reads its record from the
             // current batch (docs/spec/slice-7.md, phase 3). Lines share nothing:
             // what one produces goes to its chunk, and chunks are applied in order.
             let line = |row_index: usize,
                         batch: Option<(usize, &[Row])>,
                         fetched: &Fetched,
+                        (chunk, evidence_records): (
+                &std::ops::Range<usize>,
+                &mut Option<Fetched>,
+            ),
                         out: &mut Lines|
              -> Result<()> {
                 let view = View {
@@ -2495,7 +2610,6 @@ fn execute(
                     batch: batch.map(|(first, rows)| (output.anchor.as_str(), first, rows)),
                     fetched,
                 };
-                let row = view.row(&output.anchor, row_index);
                 check(flag)?;
                 let mut reasons: Vec<Outcome> = vec![];
                 let mut extra_hops: Vec<(String, usize)> = vec![];
@@ -2759,6 +2873,25 @@ fn execute(
                 // for full evidence (docs/spec/slice-6.md) or the line resolved
                 // through agreeing duplicate lookup candidates.
                 let record_line = full_evidence || status != "matched" || has_agreed_duplicates;
+                // Fetch complete rows once for a chunk that records evidence.
+                // Its lines often share candidates, so keep the reads batched.
+                if record_line && projections.is_some() && evidence_records.is_none() {
+                    *evidence_records = Some(fetch_batch(
+                        recipe,
+                        &sources,
+                        &matches,
+                        &streams,
+                        &populations,
+                        (&output.anchor, None),
+                        chunk.clone(),
+                        flag,
+                    )?);
+                }
+                let view = View {
+                    fetched: evidence_records.as_ref().unwrap_or(fetched),
+                    ..view
+                };
+                let row = view.row(&output.anchor, row_index);
                 if !full_evidence && status == "matched" && has_agreed_duplicates {
                     out.agreed_duplicate_recorded += 1;
                 }
@@ -2947,15 +3080,24 @@ fn execute(
                     &matches,
                     &streams,
                     &populations,
-                    &output.anchor,
+                    (&output.anchor, projections),
                     job.lines.clone(),
                     flag,
                 ) {
                     Ok(fetched) => {
+                        let mut evidence_records = None;
                         out.failure = job
                             .lines
                             .clone()
-                            .try_for_each(|row_index| line(row_index, batch, &fetched, &mut out))
+                            .try_for_each(|row_index| {
+                                line(
+                                    row_index,
+                                    batch,
+                                    &fetched,
+                                    (&job.lines, &mut evidence_records),
+                                    &mut out,
+                                )
+                            })
                             .err();
                     }
                     Err(error) => {
@@ -3088,7 +3230,7 @@ fn execute(
                                 matches,
                                 streams,
                                 populations,
-                                &output.anchor,
+                                (&output.anchor, projections),
                                 made.whole.clone(),
                                 flag,
                             )?;
@@ -4659,6 +4801,12 @@ fn allocation_members(
         .find(|s| s.id == output.anchor)
         .map(|s| s.identity.clone())
         .unwrap_or_default();
+    let projections = spill_projections(
+        recipe,
+        streams,
+        std::iter::once(&a.weight).chain(a.recipient_filter.iter()),
+        (&output.anchor, &identity),
+    );
     let mut members = Vec::with_capacity(count);
     let mut weight_reasons = Vec::with_capacity(count);
     let mut entry_bytes = 0usize;
@@ -4685,7 +4833,7 @@ fn allocation_members(
             matches,
             streams,
             populations,
-            &output.anchor,
+            (&output.anchor, Some(&projections)),
             range.clone(),
             cancel,
         )
@@ -4755,7 +4903,7 @@ fn allocation_members(
                     matches,
                     streams,
                     populations,
-                    &output.anchor,
+                    (&output.anchor, Some(&projections)),
                     made.whole.clone(),
                     cancel,
                 )?;

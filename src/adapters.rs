@@ -1042,6 +1042,7 @@ fn materialize_sources(
                 targets.insert(
                     source.id.clone(),
                     Target {
+                        names: projected_names(source),
                         source: source.clone(),
                         binding: binding.clone(),
                         reference: reference.clone(),
@@ -2141,6 +2142,7 @@ impl Store {
 /// A spilled relationship target of one run (docs/spec/slice-7.md, phases 4
 /// and 5).
 struct Target {
+    names: crate::record::FieldNames,
     source: Source,
     binding: Binding,
     reference: SourceReference,
@@ -2344,13 +2346,25 @@ impl Streams {
     pub(crate) fn spilled(&self, id: &str) -> bool {
         self.targets.contains_key(id)
     }
-    /// The records of spilled target `id` at `positions` (ascending, distinct),
-    /// exactly as its first read decoded them. `keys` are its key records.
+    /// Select calculations' fields for a temporary file. Snapshot reads use
+    /// the source adapter's projection.
+    pub(crate) fn spill_projection(
+        &self,
+        id: &str,
+        needed: impl FnMut(&str) -> bool,
+    ) -> Option<crate::spill::Projection> {
+        let target = self.targets.get(id)?;
+        matches!(&target.store, Store::File { .. })
+            .then(|| crate::spill::Projection::new(&target.names, needed))
+    }
+    /// The records of spilled target `id` at `positions` (ascending, distinct).
+    /// `keys` are its key records. A projected file read omits originals.
     pub(crate) fn fetch(
         &self,
         id: &str,
         keys: &[Row],
         positions: &[usize],
+        projection: Option<&crate::spill::Projection>,
         cancel: &AtomicBool,
     ) -> Result<Vec<Row>> {
         let target = self
@@ -2368,13 +2382,6 @@ impl Streams {
             Store::File { file, offsets } => {
                 // Reads at an offset: workers share the file.
                 use std::os::unix::fs::FileExt;
-                let names = projected_names(&target.source);
-                let reference = SourceReference {
-                    source: target.reference.source.as_ref().into(),
-                    binding: target.reference.binding.as_ref().into(),
-                    fingerprint: target.reference.fingerprint.as_ref().into(),
-                    location: String::new(),
-                };
                 let mut rows = Vec::with_capacity(positions.len());
                 let mut buffer = Vec::new();
                 let mut i = 0;
@@ -2393,8 +2400,13 @@ impl Streams {
                     for position in first..=last {
                         let span = (offsets[position] - start) as usize
                             ..(offsets[position + 1] - start) as usize;
-                        let row = crate::spill::decode(&buffer[span], &names, &reference)
-                            .ok_or_else(|| changed("has an invalid record format".into()))?;
+                        let row = crate::spill::decode(
+                            &buffer[span],
+                            &target.names,
+                            &target.reference,
+                            projection,
+                        )
+                        .ok_or_else(|| changed("has an invalid record format".into()))?;
                         rows.push(row);
                     }
                     i = end;
@@ -5924,7 +5936,7 @@ mod tests {
     fn an_undamaged_spilled_record_reads_again() {
         let (_dir, keys, streams) = spilled_customers("csv", Placement::Local);
         let rows = streams
-            .fetch("customers", &keys, &[0, 2], &AtomicBool::new(false))
+            .fetch("customers", &keys, &[0, 2], None, &AtomicBool::new(false))
             .unwrap();
         let locations: Vec<_> = rows.iter().map(|r| r.reference.location.clone()).collect();
         assert_eq!(
@@ -5939,7 +5951,7 @@ mod tests {
         let (file, offsets) = file_store(&mut streams);
         let start = offsets[1];
         file.write_all_at(b"\xff\xff\xff", start).unwrap();
-        assert_changed(streams.fetch("customers", &keys, &[1], &AtomicBool::new(false)));
+        assert_changed(streams.fetch("customers", &keys, &[1], None, &AtomicBool::new(false)));
     }
 
     #[test]
@@ -5948,7 +5960,7 @@ mod tests {
         let (file, offsets) = file_store(&mut streams);
         file.write_all_at(br#""SECRET-SPILL""#, offsets[1]).unwrap();
         let error = streams
-            .fetch("customers", &keys, &[1], &AtomicBool::new(false))
+            .fetch("customers", &keys, &[1], None, &AtomicBool::new(false))
             .unwrap_err();
         assert_eq!(error.code, "SOURCE_CHANGED");
         assert!(error.message.contains("invalid record format"));
@@ -5961,7 +5973,16 @@ mod tests {
         let (_, offsets) = file_store(&mut streams);
         // Record 0's span now holds record 1, which decodes but is elsewhere.
         offsets.remove(0);
-        assert_changed(streams.fetch("customers", &keys, &[0], &AtomicBool::new(false)));
+        let projection = streams.spill_projection("customers", |_| false).unwrap();
+        for projection in [None, Some(&projection)] {
+            assert_changed(streams.fetch(
+                "customers",
+                &keys,
+                &[0],
+                projection,
+                &AtomicBool::new(false),
+            ));
+        }
     }
 
     #[test]
@@ -5983,6 +6004,6 @@ mod tests {
         for snapshot in streams.snapshots.values_mut() {
             snapshot.conn = sqlite::open(&bytes).unwrap().into();
         }
-        assert_changed(streams.fetch("customers", &keys, &[1, 2], &AtomicBool::new(false)));
+        assert_changed(streams.fetch("customers", &keys, &[1, 2], None, &AtomicBool::new(false)));
     }
 }
