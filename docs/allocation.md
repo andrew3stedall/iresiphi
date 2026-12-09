@@ -15,7 +15,16 @@ cargo run --example customer_month -- /tmp/iresiphi-customer-month
 The directory must not exist yet. The program writes the three CSV inputs there, then validates and runs the recipe. On the development machine it printed:
 
 ```text
-EXAMPLE_OUTPUT
+CustNo month    sales  transactions target_context allocated_target
+A      2026-01     100             2            900           225.00
+B      2026-01     200             1            900           675.00
+C      2026-01      50             1            300           300.00
+A      2026-02       0             0            800           200.00
+B      2026-02     120             1            800           600.00
+C      2026-02       0             0            400           400.00
+total sales: "470"
+allocated_target: assigned "2400.00" of source total "2400.00", residual "0.00"
+excluded from totals: target_context
 ```
 
 North's January goal of 900 splits 1:3 between A and B. C is the only South recipient and gets all 300. The target context column repeats each region's goal on every row. Its six-row sum would be 4100, which is not a target total, so the run leaves that column out of the totals and lists it under `excluded`.

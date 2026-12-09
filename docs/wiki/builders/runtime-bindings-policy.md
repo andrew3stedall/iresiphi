@@ -1,0 +1,156 @@
+# Runtime Bindings & Policy Builders
+
+[Home](../README.md) · [Builders](README.md) · **Runtime Bindings & Policy**
+
+Runtime inputs kept strictly outside the `.iresiphi` recipe document so the same recipe can be re-run against different files, formats, and environments without changing its [`Recipe.hash`](../classes/recipe.md#hash).
+
+| Builder | Summary |
+| --- | --- |
+| [`binding`](#binding) | Bind one recipe source ID to a concrete local file or SQLite table with adapter settings. |
+| [`policy`](#policy) | Declare allowed read/output roots, resource budgets, placement, key transfers, and evidence policy. |
+
+---
+
+## `binding`
+
+Bind a single declared [`source`](sources-and-schema.md#source) ID to a local file or database table at runtime.
+
+### Syntax
+
+```python
+iresiphi.build.binding(
+    path: str | os.PathLike,
+    adapter: str,
+    **settings,
+) -> dict
+```
+
+### Arguments
+
+- **`path`** *(required)*: Path to the local file or SQLite database. Must reside inside `policy["allowed_read_roots"]`.
+- **`adapter`** *(required)*: One of the four supported adapters in `0.1.0`: `"json"`, `"csv"`, `"xlsx"`, or `"sqlite"`.
+- **`**settings`** *(optional, adapter-specific)*: Explicit dialect and source settings. Unknown or misspelled settings fail immediately with `INVALID_BINDING` rather than silently falling back.
+
+### Supported Adapters & Settings
+
+| Adapter | Required Settings | Optional Settings | Notes |
+| --- | --- | --- | --- |
+| `"json"` | *(none)* | *(none — any setting raises `INVALID_BINDING`)* | Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`). Use `array="/..."` on [`source`](sources-and-schema.md#source) for nested arrays and `header=True` on [`field`](sources-and-schema.md#field) for header fields. |
+| `"csv"` | *(none)* | `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["", "\\N"]`) | Header names must match declared `field(path=...)`. |
+| `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
+| `"sqlite"` | `table` (`str`, table or view name) | *(none)* | Supports source-side eligibility filtering (`placement`) and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
+
+### Returns
+
+`{"path": path, "adapter": adapter, "settings": settings}`.
+
+### Example
+
+```python
+from pathlib import Path
+from iresiphi import build as b
+
+root = Path("/data/reconciliation")
+bindings = {
+    "a": b.binding(root / "supplier_a.json", "json"),
+    "rates": b.binding(root / "rates.csv", "csv", delimiter=",", null_tokens=["", "\\N"]),
+    "enrichment": b.binding(root / "enrichment.xlsx", "xlsx", sheet="Review", header_row=1),
+    "orders": b.binding(root / "sales.sqlite", "sqlite", table="orders"),
+}
+```
+
+### See Also
+
+- [`policy`](#policy) · [`source`](sources-and-schema.md#source) · [SQLite sources and source placement](../../sqlite.md)
+
+---
+
+## `policy`
+
+Declare runtime security boundaries (allowed read/output roots), memory and size budgets, execution placement, key-transfer permission, diagnostic value redaction, and per-line evidence detail.
+
+### Syntax
+
+```python
+iresiphi.build.policy(
+    read_roots: Sequence[str | os.PathLike],
+    output_roots: Sequence[str | os.PathLike] = (),
+    limits: Mapping[str, int] | None = None,
+    diagnostic_values: bool = False,
+    placement: str | None = None,
+    transfers: str | None = None,
+    evidence: str | None = None,
+) -> dict
+```
+
+### Arguments
+
+- **`read_roots`** *(required)*: Sequence of directory paths that source bindings are permitted to read from. Accessing any path outside `read_roots` fails with `POLICY_DENIED`.
+- **`output_roots`** *(optional, default `()`)*: Sequence of directory paths where bundle runs (`destination=...`) and [`cleanup_staging`](../functions/README.md#cleanup_staging) are permitted to write.
+- **`limits`** *(optional, default `None`)*: Dictionary overriding any subset of the 17 resource limits (see table below). Exceeding a limit fails with `RESOURCE_LIMIT` rather than truncating results.
+- **`diagnostic_values`** *(optional, default `False`)*: When `False`, diagnostic records never include raw source data values. Set `True` to opt in to populating `record["values"]` on diagnostics.
+- **`placement`** *(optional, default `None` → `"local"`)*: Where eligible operations may run (never changes recipe meaning):
+  - `"local"` *(default)* — every operation runs in the local Rust executor.
+  - `"prefer_source"` — pushes eligible operations (e.g., SQLite `eligibility` filters) to the source when supported, otherwise runs locally.
+  - `"require_source"` — eligibility on a capable source must run at the source, or planning fails.
+- **`transfers`** *(optional, default `None` → `"none"`)*: Whether lookup keys may be sent to a lookup target's source to reduce transferred rows:
+  - `"none"` *(default)* — nothing moves between sources.
+  - `"keys"` — allows sending delivered lookup key values to a capable target source (e.g., SQLite) up to `limits["transfer_keys"]`.
+- **`evidence`** *(optional, default `None` → `"problems"`)*: Controls per-line evidence retention (never changes output rows, counts, totals, or diagnostics):
+  - `"problems"` *(default)* — records primary, candidate, and detail evidence only for lines whose `_status != "matched"`.
+  - `"full"` — records evidence for every selected line.
+
+### Resource Limits (`limits`)
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `engine_bytes` | `268_435_456` (256 MiB) | Overall engine memory budget. |
+| `file_bytes` | `67_108_864` (64 MiB) | Maximum encoded size of a single input file. |
+| `input_bytes` | `268_435_456` (256 MiB) | Aggregate input bytes across all bindings in a run. |
+| `xlsx_bytes` | `268_435_456` (256 MiB) | Maximum decompressed bytes across XLSX archive parts. |
+| `worksheet_cells` | `1_000_000` | Maximum cell count / declared range cells per XLSX worksheet. |
+| `field_bytes` | `1_048_576` (1 MiB) | Maximum byte length of a single decoded field value. |
+| `json_depth` | `64` | Maximum nesting depth in JSON inputs. |
+| `anchor_rows` | `100_000` | Maximum anchor rows (or population members) per output. |
+| `component_rows` | `1_000_000` | Maximum one-to-many detail / component rows. |
+| `lookup_rows` | `100_000` | Maximum rows per lookup target source. |
+| `candidate_pairs` | `1_000_000` | Maximum lookup candidate pairs evaluated. |
+| `output_bytes` | `268_435_456` (256 MiB) | Maximum serialized output bytes written. |
+| `retained_bytes` | `268_435_456` (256 MiB) | Maximum memory retained by an in-memory `RunResult`. |
+| `batch_rows` | `8_192` | Per-batch row limit for [`RunResult.batch`](../classes/run-result.md#batch) (clamped to `1..=MAX_BATCH_ROWS`). |
+| `batch_bytes` | `16_777_216` (16 MiB) | Per-batch decoded byte budget for Python batch copies. |
+| `transfer_keys` | `10_000` | Maximum distinct key values sent in one key transfer (`transfers="keys"`). |
+| `target_bytes` | `16_777_216` (16 MiB) | Serialized bytes of one relationship target held in memory before spilling to a temporary file. |
+
+### Returns
+
+A runtime policy `dict`.
+
+### Usage Notes
+
+- Policy never alters semantic results (output values, totals, or recipe hash); it only governs security boundaries, operational budgets, execution placement, and diagnostic/evidence verbosity.
+- Setting `limits={"target_bytes": 0}` forces target spilling to temporary files (useful for testing low-memory execution).
+
+### Example
+
+```python
+from pathlib import Path
+from iresiphi import build as b
+
+data_dir = Path("/data/inputs")
+out_dir = Path("/data/outputs")
+
+policy = b.policy(
+    read_roots=[data_dir],
+    output_roots=[out_dir],
+    limits={"anchor_rows": 500_000, "batch_rows": 1000},
+    diagnostic_values=False,
+    placement="prefer_source",
+    transfers="keys",
+    evidence="problems",
+)
+```
+
+### See Also
+
+- [`binding`](#binding) · [`ExecutionContext.run`](../classes/execution-context.md#run) · [`cleanup_staging`](../functions/README.md#cleanup_staging) · [`RunResult.batch_row_limit`](../classes/run-result.md#batch_row_limit)
