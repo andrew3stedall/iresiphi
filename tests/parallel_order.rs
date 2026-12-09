@@ -34,6 +34,7 @@ fn policy(root: &Path) -> Policy {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Evidence::Problems,
+        spill_directory: None,
     }
 }
 

@@ -145,8 +145,10 @@ The policy sets allowed read and output roots and these limits. The values below
 | `retained_bytes` | 256 MiB | Retained source materialization and memory results (a streamed anchor or spilled source counts its key records; a bundle run retains no results) |
 | `batch_rows` | 8,192 | Rows per batch |
 | `batch_bytes` | 16 MiB | Decoded bytes per batch; one larger record is rejected |
-| `target_bytes` | 16 MiB | Serialized records of one lookup target or one-to-many detail held in memory; a larger one keeps its key records and reads the rest from a temporary file or its SQLite snapshot |
+| `target_bytes` | 16 MiB | Serialized records of one lookup target or one-to-many detail held in memory; a larger one keeps its key records and reads the rest from a temporary file in `policy.spill_directory` or its SQLite snapshot |
 | `transfer_keys` | 10,000 | Key values one transfer may send to a lookup target (see [key transfer](sqlite.md#key-transfer-to-a-lookup-target)); never more than 32,766 |
+
+`policy.spill_directory` names the directory those temporary files are created in. It must be an absolute path under an allowed output root and is opened without following symlinks; without it the files go to the system temporary directory. A spill that runs out of disk space or quota fails with `SPILL_NO_SPACE` naming the directory.
 
 A run that exceeds a limit fails with `RESOURCE_LIMIT` and publishes nothing. Each execution context runs one run at a time, and another attempt gets `RUN_BUSY`. Engine joins use two partitions. Independent sources are read, large files decoded and output lines built on worker threads, up to eight for each of those jobs (fewer on smaller machines); the bundle, limits and diagnostics are the same as on one thread.
 

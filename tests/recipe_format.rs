@@ -312,6 +312,7 @@ fn saved_recipes_carry_no_bindings_paths_or_secrets() {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     let before = recipe.to_json().unwrap();
     let report =
@@ -342,6 +343,7 @@ fn missing_bindings_fail_only_at_bound_validation_and_run() {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     let bound = validate_bound(&recipe, &Bindings::new(), &policy, "none");
     assert_eq!(first_error(&bound).as_deref(), Some("MISSING_BINDING"));
@@ -729,6 +731,7 @@ fn bound_fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     (dir, load(&document()).unwrap(), bindings, policy)
 }
@@ -766,6 +769,7 @@ fn schema_only_json_checks_escaped_headers_and_nested_array_pointers() {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     std::fs::write(
         &path,

@@ -319,14 +319,18 @@ def binding(path, adapter, **settings):
 
 
 def policy(read_roots, output_roots=(), limits=None, diagnostic_values=False, placement=None,
-           transfers=None, evidence=None):
+           transfers=None, evidence=None, spill_directory=None):
     """`placement` is "local" (the default), "prefer_source" or "require_source".
 
     `transfers` is "none" (the default) or "keys": whether lookup key values may
     be sent to a lookup target's source to reduce what it returns.
 
     `evidence` is "problems" (the default) or "full": whether a run records
-    evidence only for lines that did not resolve, or for every line."""
+    evidence only for lines that did not resolve, or for every line.
+
+    `spill_directory` is where lookup targets over `limits.target_bytes` write
+    their temporary files. It must lie under one of `output_roots`; the system
+    temporary directory is used when it is not given."""
     declared = {"allowed_read_roots": list(read_roots),
                 "allowed_output_roots": list(output_roots),
                 "diagnostic_values": diagnostic_values}
@@ -336,6 +340,8 @@ def policy(read_roots, output_roots=(), limits=None, diagnostic_values=False, pl
         declared["transfers"] = transfers
     if evidence is not None:
         declared["evidence"] = evidence
+    if spill_directory is not None:
+        declared["spill_directory"] = spill_directory
     if limits:
         declared["limits"] = dict(limits)
     return declared

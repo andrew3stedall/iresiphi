@@ -125,6 +125,7 @@ fn fixture(root: &std::path::Path) -> (Recipe, Bindings, Policy) {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     (recipe, bindings, policy)
 }

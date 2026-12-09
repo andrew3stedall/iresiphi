@@ -21,6 +21,7 @@ fn fixture(adapter: &str, contents: &[u8]) -> (tempfile::TempDir, Recipe, Bindin
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     (dir, recipe, bindings, policy)
 }

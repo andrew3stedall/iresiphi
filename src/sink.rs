@@ -47,28 +47,49 @@ fn directory_at(parent: i32, name: &CStr) -> Result<File> {
         )
     };
     if fd < 0 {
-        return Err(io_error(std::io::Error::last_os_error()));
+        let error = std::io::Error::last_os_error();
+        // O_NOFOLLOW refuses a symlink, with ELOOP or, alongside O_DIRECTORY,
+        // ENOTDIR. The policy forbids it rather than the disk.
+        if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            let found = unsafe {
+                libc::fstatat(
+                    parent,
+                    name.as_ptr(),
+                    stat.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if found == 0 && unsafe { stat.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFLNK {
+                return Err(fail("POLICY_DENIED", "path contains symlink"));
+            }
+        }
+        return Err(io_error(error));
     }
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 /// Open `directory` below an approved output root without following any symlink.
-fn approved_directory(directory: &Path, policy: &Policy) -> Result<File> {
-    if !directory.is_absolute()
-        || directory
+fn lexical(directory: &Path) -> bool {
+    directory.is_absolute()
+        && !directory
             .components()
             .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-    {
+}
+fn under_output_root(directory: &Path, policy: &Policy) -> bool {
+    policy.allowed_output_roots.iter().any(|root| {
+        root.is_absolute()
+            && directory.starts_with(root)
+            && !root.components().any(|c| matches!(c, Component::ParentDir))
+    })
+}
+fn approved_directory(directory: &Path, policy: &Policy) -> Result<File> {
+    if !lexical(directory) {
         return Err(fail(
             "POLICY_DENIED",
             "output must be an absolute path without parent traversal",
         ));
     }
-    let approved = policy.allowed_output_roots.iter().any(|root| {
-        root.is_absolute()
-            && directory.starts_with(root)
-            && !root.components().any(|c| matches!(c, Component::ParentDir))
-    });
-    if !approved {
+    if !under_output_root(directory, policy) {
         return Err(fail("POLICY_DENIED", "output is outside approved roots"));
     }
     let mut handle = directory_at(libc::AT_FDCWD, &name(b"/")?)?;
@@ -78,6 +99,31 @@ fn approved_directory(directory: &Path, policy: &Policy) -> Result<File> {
         }
     }
     Ok(handle)
+}
+/// Check that `policy.spill_directory`, when stated, is an absolute path
+/// under an allowed output root. Nothing on disk is read.
+pub(crate) fn check_spill_directory(policy: &Policy, phase: &str) -> Result<()> {
+    match &policy.spill_directory {
+        Some(directory) if !lexical(directory) || !under_output_root(directory, policy) => {
+            Err(Error::new(
+                "POLICY_DENIED",
+                phase,
+                format!(
+                    "spill_directory {} must be an absolute path without parent traversal under an allowed output root",
+                    directory.display()
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+/// Open the stated spill directory without following any symlink.
+pub(crate) fn open_spill_directory(directory: &Path, policy: &Policy) -> Result<File> {
+    approved_directory(directory, policy).map_err(|mut e| {
+        e.phase = "source".into();
+        e.message = format!("spill_directory {}: {}", directory.display(), e.message);
+        e
+    })
 }
 fn approved_parent(destination: &Path, policy: &Policy) -> Result<(File, CString)> {
     let parent = destination

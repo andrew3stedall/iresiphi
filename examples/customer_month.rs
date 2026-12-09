@@ -67,6 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Default::default(),
+        spill_directory: None,
     };
     let recipe = Recipe::from_json(RECIPE)?;
     let report = iresiphi::validate(&recipe);

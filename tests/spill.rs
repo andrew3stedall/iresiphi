@@ -203,6 +203,7 @@ fn wide_target(held_anchor: bool) -> (tempfile::TempDir, Recipe, Bindings, Polic
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Default::default(),
+        spill_directory: None,
     };
     (dir, recipe, bindings, policy)
 }
@@ -386,6 +387,7 @@ fn local_policy(dir: &Path) -> Policy {
         placement: Placement::Local,
         transfers: Transfers::None,
         evidence: Evidence::Full,
+        spill_directory: None,
     }
 }
 
@@ -1227,4 +1229,109 @@ fn a_detail_output_takes_derived_members_as_parents() {
         policy.limits.batch_rows = batch_rows;
         same_population_results(&run_fixture(&fixture, &policy), &held);
     }
+}
+
+/// The code of a failed run's first diagnostic.
+fn failure(report: &RunReport) -> (&str, &str) {
+    assert_eq!(report.status, "failed", "{:?}", report.diagnostics);
+    let diagnostic = &report.diagnostics[0];
+    (&diagnostic.code, &diagnostic.message)
+}
+
+/// A policy's spill directory under an output root takes the spill files: a
+/// run that spills writes and removes them there and gives the same results,
+/// and the same run fails when that directory refuses new files.
+#[test]
+fn spill_files_are_written_in_the_policy_spill_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (recipe, bindings, mut policy) = invoice::fixture(root.path());
+    let held = invoice::run(&recipe, &bindings, &policy);
+    assert_ne!(held.status, "failed", "{:?}", held.diagnostics);
+    let spill = root.path().join("spill");
+    std::fs::create_dir(&spill).unwrap();
+    policy.limits.target_bytes = 0;
+    policy.spill_directory = Some(spill.clone());
+
+    let before = std::fs::metadata(&spill).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let spilled = invoice::run(&recipe, &bindings, &policy);
+    same_results(&spilled, &held);
+    assert_eq!(
+        spilled.manifest["sources"]["enrichment"]["spilled"]["store"],
+        "temporary_file"
+    );
+    assert_eq!(
+        spilled.manifest["policy"]["spill_directory"],
+        json!(spill.to_str().unwrap())
+    );
+    // Creating and removing the files changed the directory, and left it empty.
+    assert!(std::fs::metadata(&spill).unwrap().modified().unwrap() > before);
+    assert_eq!(std::fs::read_dir(&spill).unwrap().count(), 0);
+
+    // Nothing is created in a directory that refuses new files, so the run
+    // fails instead of spilling elsewhere. Root ignores the mode.
+    if unsafe { libc::geteuid() } != 0 {
+        std::fs::set_permissions(&spill, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = invoice::run(&recipe, &bindings, &policy);
+        std::fs::set_permissions(&spill, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (code, message) = failure(&refused);
+        assert_eq!(code, "RESOURCE_LIMIT");
+        assert!(message.contains("temporary file"), "{message}");
+    }
+
+    // A symlinked spill directory is not followed.
+    let link = root.path().join("spill-link");
+    std::os::unix::fs::symlink(&spill, &link).unwrap();
+    policy.spill_directory = Some(link);
+    let linked = invoice::run(&recipe, &bindings, &policy);
+    let (code, message) = failure(&linked);
+    assert_eq!(code, "POLICY_DENIED", "{message}");
+    assert!(message.contains("spill_directory"), "{message}");
+}
+
+/// A spill directory outside the allowed output roots fails bound validation
+/// and every run before any source is read, whether or not a target spills.
+#[test]
+fn a_spill_directory_outside_the_output_roots_is_denied() {
+    let root = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (recipe, bindings, mut policy) = invoice::fixture(root.path());
+    for directory in [
+        elsewhere.path().to_owned(),
+        root.path().join("spill/../.."),
+        "spill".into(),
+    ] {
+        policy.spill_directory = Some(directory.clone());
+        let report = iresiphi::validation::validate_bound(&recipe, &bindings, &policy, "none");
+        assert!(!report.valid, "{directory:?}");
+        let access = report.checks.iter().find(|c| c.id == "access").unwrap();
+        let diagnostic = access.diagnostic.as_ref().unwrap();
+        assert_eq!(diagnostic.code, "POLICY_DENIED");
+        assert!(diagnostic.message.contains("spill_directory"));
+
+        let run = invoice::run(&recipe, &bindings, &policy);
+        let (code, message) = failure(&run);
+        assert_eq!(code, "POLICY_DENIED");
+        assert!(message.contains("spill_directory"), "{message}");
+        assert!(
+            run.manifest["sources"]
+                .as_object()
+                .is_none_or(|s| s.is_empty())
+        );
+    }
+}
+
+/// A stated spill directory under an output root that does not exist fails
+/// bound validation, which opens it, but not static checks.
+#[test]
+fn a_missing_spill_directory_fails_bound_validation() {
+    let root = tempfile::tempdir().unwrap();
+    let (recipe, bindings, mut policy) = invoice::fixture(root.path());
+    policy.spill_directory = Some(root.path().join("missing"));
+    let report = iresiphi::validation::validate_bound(&recipe, &bindings, &policy, "none");
+    assert!(!report.valid);
+    let access = report.checks.iter().find(|c| c.id == "access").unwrap();
+    let message = &access.diagnostic.as_ref().unwrap().message;
+    assert!(message.contains("spill_directory"), "{message}");
 }

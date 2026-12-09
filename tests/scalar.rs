@@ -759,6 +759,7 @@ fn json_run(
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false))
 }
@@ -1252,6 +1253,7 @@ fn mixed_scale_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_r
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
@@ -1428,6 +1430,7 @@ fn coalesce_over_empty_detail_aggregate_sums_across_mixed_scales() {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
+        spill_directory: None,
     };
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
