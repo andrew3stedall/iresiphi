@@ -2683,10 +2683,15 @@ fn execute(
                         .map(|s| s.identity.clone())
                 })
                 .flatten();
-            let prepare_columns: Vec<bool> = output
+            let features: BTreeMap<_, _> = recipe
+                .features
+                .iter()
+                .map(|feature| (feature.id.as_str(), &feature.expr))
+                .collect();
+            let prepared_columns: Vec<_> = output
                 .columns
                 .iter()
-                .map(|column| needs_preparation(&column.expr))
+                .map(|column| OutputExpression::new(&column.expr, recipe, output, &features))
                 .collect();
             let projections = (!full_evidence && (streams.spills() || !populations.is_empty()))
                 .then(|| {
@@ -2788,39 +2793,15 @@ fn execute(
                 }
                 out.eligible += 1;
                 let mut values = BTreeMap::new();
-                for (column, &rewrite) in output.columns.iter().zip(&prepare_columns) {
-                    let expr = Cow::Borrowed(&column.expr);
-                    let prepared = if rewrite {
-                        prepare(
-                            expr,
+                let mut aggregate_values = Vec::new();
+                for (column, prepared) in output.columns.iter().zip(&prepared_columns) {
+                    let value = prepared
+                        .evaluate(
                             recipe,
-                            &view,
-                            &matches,
-                            &output.anchor,
-                            row_index,
-                            &output.complete,
-                        )
-                    } else {
-                        Ok(expr)
-                    }
-                    .map_err(|e| {
-                        tag_expr(
-                            e,
-                            format!("output:{}/column:{}", output.id, column.name),
-                            &column.name,
-                        )
-                    })?;
-                    let evaluate = if rewrite {
-                        crate::eval::eval
-                    } else {
-                        crate::eval::eval_validated
-                    };
-                    values.insert(
-                        column.name.clone(),
-                        evaluate(
-                            prepared.as_ref(),
-                            recipe,
-                            &mut |s: &str, f: &str, p: &[String]| resolve(&mut reasons, s, f, p),
+                            &features,
+                            (&view, &matches, row_index),
+                            &mut aggregate_values,
+                            &mut |s, f, p| resolve(&mut reasons, s, f, p),
                         )
                         .map_err(|e| {
                             tag_expr(
@@ -2828,8 +2809,8 @@ fn execute(
                                 format!("output:{}/column:{}", output.id, column.name),
                                 &column.name,
                             )
-                        })?,
-                    );
+                        })?;
+                    values.insert(column.name.clone(), value);
                 }
                 // Measure inputs at line grain; the lookups they read are part of the
                 // line's status.
@@ -4235,7 +4216,7 @@ fn group(
             }
             result.insert(
                 aggregate.name.clone(),
-                reduce(&values, &aggregate.function).map_err(|e| {
+                reduce(values.iter(), &aggregate.function).map_err(|e| {
                     tag_expr(
                         e,
                         format!("output:{}/aggregate:{}", output.id, aggregate.name),
@@ -4367,33 +4348,33 @@ fn bind_line(
     )
     .map(Cow::into_owned)
 }
-fn reduce(values: &[Value], function: &str) -> Result<Value> {
+fn reduce<'a>(values: impl ExactSizeIterator<Item = &'a Value>, function: &str) -> Result<Value> {
     if function == "count_records" {
         return Ok(Value::Int64 {
             value: values.len().to_string(),
         });
     }
-    let values: Vec<_> = values.iter().filter(|v| **v != Value::Null).collect();
+    let mut values = values.filter(|v| **v != Value::Null).peekable();
     if function == "count_non_null" {
         return Ok(Value::Int64 {
-            value: values.len().to_string(),
+            value: values.count().to_string(),
         });
     }
-    let Some(first) = values.first() else {
+    let Some(first) = values.peek() else {
         return Ok(Value::Null);
     };
     match function {
         "min" | "max" => {
-            let mut chosen = (*first).clone();
-            for value in values.into_iter().skip(1) {
-                let cmp = crate::eval::compare(value, &chosen)?;
+            let mut chosen = *first;
+            for value in values.skip(1) {
+                let cmp = crate::eval::compare(value, chosen)?;
                 if (function == "min" && cmp == Some(std::cmp::Ordering::Less))
                     || (function == "max" && cmp == Some(std::cmp::Ordering::Greater))
                 {
-                    chosen = value.clone();
+                    chosen = value;
                 }
             }
-            Ok(chosen)
+            Ok(chosen.clone())
         }
         "sum" => match first {
             Value::Int64 { .. } => {
@@ -4414,7 +4395,7 @@ fn reduce(values: &[Value], function: &str) -> Result<Value> {
                 })
             }
             Value::Decimal { .. } => {
-                let mut parsed = Vec::with_capacity(values.len());
+                let mut parsed = smallvec::SmallVec::<[crate::scalar::Decimal; 4]>::new();
                 let mut max_scale = 0u8;
                 for value in values {
                     if let Value::Decimal { value } = value {
@@ -4449,14 +4430,6 @@ fn reduce(values: &[Value], function: &str) -> Result<Value> {
         )),
     }
 }
-/// Expressions without features or detail aggregates can be evaluated as written.
-fn needs_preparation(expr: &Expr) -> bool {
-    matches!(expr, Expr::Feature { .. } | Expr::Aggregate { .. })
-        || crate::validation::children(expr)
-            .into_iter()
-            .any(needs_preparation)
-}
-
 fn prepare<'a>(
     expr: Cow<'a, Expr>,
     recipe: &Recipe,
@@ -4500,54 +4473,15 @@ fn prepare<'a>(
                         "aggregate must start at anchor",
                     ));
                 }
-                let mut values = vec![];
-                for candidate in &matches.candidates[relationship][row_index] {
-                    let row = sources.row(&rel.to, *candidate);
-                    if let Some(p) = filter {
-                        let v = crate::eval::eval(p, recipe, &mut |source, f, path| {
-                            if source != rel.to || !path.is_empty() {
-                                return Err(Error::new(
-                                    "INVALID_PATH",
-                                    "aggregate",
-                                    "aggregate filter must refer to detail source",
-                                ));
-                            }
-                            Ok(row.fields.get(f).cloned().unwrap_or(Value::Null))
-                        })?;
-                        if v != (Value::Boolean { value: true }) {
-                            continue;
-                        }
-                    }
-                    if matches
-                        .shared_detail
-                        .get(relationship)
-                        .is_some_and(|children| children.contains(candidate))
-                    {
-                        let mut error = Error::new(
-                            "DETAIL_MULTIPLE_PARENTS",
-                            "aggregate",
-                            "cannot aggregate a detail record claimed by multiple parents",
-                        )
-                        .with_subject(format!("relationship:{relationship}"))
-                        .with_check("aggregate.detail_parent");
-                        error.samples.push(row.reference.clone());
-                        return Err(error);
-                    }
-                    let value = field
-                        .as_ref()
-                        .and_then(|f| row.fields.get(f))
-                        .cloned()
-                        .unwrap_or(Value::Null);
-                    values.push(value);
-                }
-                // Declared-complete activity: a member with no records has
-                // observed nothing, so its sum is zero rather than unknown.
-                let reduced =
-                    if values.is_empty() && function == "sum" && complete.contains(relationship) {
-                        zero_sum(recipe, rel, field.as_deref())
-                    } else {
-                        reduce(&values, function)?
-                    };
+                let reduced = DetailAggregate::new(
+                    recipe,
+                    rel,
+                    function,
+                    field.as_deref(),
+                    filter.as_deref(),
+                    complete,
+                )
+                .evaluate(recipe, sources, matches, row_index)?;
                 let replacement = if reduced == Value::Null {
                     crate::validation::typed_null(crate::validation::expression_type(
                         &expr, recipe,
@@ -4586,6 +4520,222 @@ fn prepare<'a>(
     serde_json::from_value(value)
         .map(Cow::Owned)
         .map_err(engine_error)
+}
+
+struct DetailAggregate<'a> {
+    rel: &'a Relationship,
+    function: &'a str,
+    field: Option<&'a str>,
+    filter: Option<&'a Expr>,
+    empty_sum: Option<Value>,
+}
+
+impl<'a> DetailAggregate<'a> {
+    fn new(
+        recipe: &Recipe,
+        rel: &'a Relationship,
+        function: &'a str,
+        field: Option<&'a str>,
+        filter: Option<&'a Expr>,
+        complete: &[String],
+    ) -> Self {
+        let empty_sum =
+            (function == "sum" && complete.contains(&rel.id)).then(|| zero_sum(recipe, rel, field));
+        Self {
+            rel,
+            function,
+            field,
+            filter,
+            empty_sum,
+        }
+    }
+
+    fn evaluate(
+        &self,
+        recipe: &Recipe,
+        sources: &View<'_>,
+        matches: &Matches,
+        row_index: usize,
+    ) -> Result<Value> {
+        let Self {
+            rel,
+            function,
+            field,
+            filter,
+            empty_sum,
+        } = self;
+        let relationship = &rel.id;
+        let candidates = &matches.candidates[relationship][row_index];
+        let shared = matches.shared_detail.get(relationship);
+        if *function == "count_records" && filter.is_none() && shared.is_none() {
+            return Ok(Value::Int64 {
+                value: candidates.len().to_string(),
+            });
+        }
+        let mut values = smallvec::SmallVec::<[&Value; 4]>::new();
+        for candidate in candidates {
+            let row = sources.row(&rel.to, *candidate);
+            if let Some(p) = filter {
+                let v = crate::eval::eval_validated(p, recipe, &mut |source, f, path| {
+                    if source != rel.to || !path.is_empty() {
+                        return Err(Error::new(
+                            "INVALID_PATH",
+                            "aggregate",
+                            "aggregate filter must refer to detail source",
+                        ));
+                    }
+                    Ok(row.fields.get(f).cloned().unwrap_or(Value::Null))
+                })?;
+                if v != (Value::Boolean { value: true }) {
+                    continue;
+                }
+            }
+            if shared.is_some_and(|children| children.contains(candidate)) {
+                let mut error = Error::new(
+                    "DETAIL_MULTIPLE_PARENTS",
+                    "aggregate",
+                    "cannot aggregate a detail record claimed by multiple parents",
+                )
+                .with_subject(format!("relationship:{relationship}"))
+                .with_check("aggregate.detail_parent");
+                error.samples.push(row.reference.clone());
+                return Err(error);
+            }
+            let value = field
+                .and_then(|f| row.fields.get(f))
+                .unwrap_or(&Value::Null);
+            values.push(value);
+        }
+        // No observed records in declared-complete activity means zero.
+        if values.is_empty()
+            && let Some(zero) = empty_sum
+        {
+            return Ok(zero.clone());
+        }
+        let value = reduce(values.into_iter(), function)?;
+        // The numeric reducers build canonical text themselves. An extremum
+        // comes directly from the source, so normalize it as a literal would.
+        if matches!(*function, "min" | "max") {
+            crate::validation::canonical_value(&value)
+        } else {
+            Ok(value)
+        }
+    }
+}
+
+/// The detail aggregates a column needs, in the order preparation checks them.
+struct OutputExpression<'a> {
+    expr: &'a Expr,
+    aggregates: Vec<(&'a Expr, DetailAggregate<'a>)>,
+}
+
+impl<'a> OutputExpression<'a> {
+    fn new(
+        expr: &'a Expr,
+        recipe: &'a Recipe,
+        output: &Output,
+        features: &BTreeMap<&'a str, &'a Expr>,
+    ) -> Self {
+        let mut plan = Self {
+            expr,
+            aggregates: Vec::new(),
+        };
+        plan.collect_aggregates(expr, recipe, output, features, &mut BTreeSet::new());
+        plan
+    }
+
+    fn collect_aggregates(
+        &mut self,
+        expr: &'a Expr,
+        recipe: &'a Recipe,
+        output: &Output,
+        features: &BTreeMap<&'a str, &'a Expr>,
+        seen_features: &mut BTreeSet<&'a str>,
+    ) {
+        match expr {
+            Expr::Feature { id } => {
+                if seen_features.insert(id) {
+                    self.collect_aggregates(
+                        features[id.as_str()],
+                        recipe,
+                        output,
+                        features,
+                        seen_features,
+                    );
+                }
+            }
+            Expr::Aggregate {
+                relationship,
+                function,
+                field,
+                filter,
+            } => {
+                let rel = recipe
+                    .relationships
+                    .iter()
+                    .find(|r| r.id == *relationship)
+                    .unwrap();
+                let aggregate = DetailAggregate::new(
+                    recipe,
+                    rel,
+                    function,
+                    field.as_deref(),
+                    filter.as_deref(),
+                    &output.complete,
+                );
+                self.aggregates.push((expr, aggregate));
+            }
+            Expr::Case {
+                condition,
+                then,
+                otherwise,
+            } => {
+                // Preparation used sorted JSON object keys to order competing failures.
+                for child in [condition, otherwise, then] {
+                    self.collect_aggregates(child, recipe, output, features, seen_features);
+                }
+            }
+            _ => {
+                for child in crate::validation::children(expr) {
+                    self.collect_aggregates(child, recipe, output, features, seen_features);
+                }
+            }
+        }
+    }
+
+    fn evaluate(
+        &self,
+        recipe: &Recipe,
+        features: &BTreeMap<&str, &Expr>,
+        (sources, matches, row_index): (&View<'_>, &Matches, usize),
+        values: &mut Vec<Value>,
+        resolver: &mut impl FnMut(&str, &str, &[String]) -> Result<Value>,
+    ) -> Result<Value> {
+        if let [(node, aggregate)] = self.aggregates.as_slice()
+            && std::ptr::eq(*node, self.expr)
+        {
+            return aggregate.evaluate(recipe, sources, matches, row_index);
+        }
+        // Check every detail reduction before scalar evaluation, including
+        // aggregates inside branches CASE and COALESCE might skip.
+        values.clear();
+        for (_, aggregate) in &self.aggregates {
+            values.push(aggregate.evaluate(recipe, sources, matches, row_index)?);
+        }
+        crate::eval::eval_bound(
+            self.expr,
+            &|id| features.get(id).copied(),
+            resolver,
+            &mut |expr| {
+                let slot = self
+                    .aggregates
+                    .iter()
+                    .position(|(node, _)| std::ptr::eq(*node, expr))
+                    .expect("every aggregate evaluated by this expression has a slot");
+                Ok(values[slot].clone())
+            },
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
