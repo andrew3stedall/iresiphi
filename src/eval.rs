@@ -151,16 +151,45 @@ pub(crate) fn eval_validated<F>(expr: &Expr, recipe: &Recipe, resolver: &mut F) 
 where
     F: FnMut(&str, &str, &[String]) -> Result<Value>,
 {
-    evaluate(expr, recipe, resolver, 0)
+    eval_bound(
+        expr,
+        &|id| recipe.features.iter().find(|f| f.id == id).map(|f| &f.expr),
+        resolver,
+        &mut |_| {
+            Err(fail(
+                "UNSUPPORTED_OPERATION",
+                "aggregate requires executor population context",
+            ))
+        },
+    )
 }
-fn evaluate<F>(expr: &Expr, r: &Recipe, resolver: &mut F, depth: usize) -> Result<Value>
+
+pub(crate) fn eval_bound<'a, F>(
+    expr: &'a Expr,
+    feature: &impl Fn(&str) -> Option<&'a Expr>,
+    resolver: &mut F,
+    aggregate: &mut impl FnMut(&Expr) -> Result<Value>,
+) -> Result<Value>
+where
+    F: FnMut(&str, &str, &[String]) -> Result<Value>,
+{
+    evaluate(expr, feature, resolver, aggregate, 0)
+}
+
+fn evaluate<'a, F>(
+    expr: &'a Expr,
+    feature: &impl Fn(&str) -> Option<&'a Expr>,
+    resolver: &mut F,
+    aggregate: &mut impl FnMut(&Expr) -> Result<Value>,
+    depth: usize,
+) -> Result<Value>
 where
     F: FnMut(&str, &str, &[String]) -> Result<Value>,
 {
     if depth > 256 {
         return Err(fail("RESOURCE_LIMIT", "expression depth exceeds 256"));
     }
-    let mut next = |e: &Expr| evaluate(e, r, resolver, depth + 1);
+    let mut next = |e: &'a Expr| evaluate(e, feature, resolver, aggregate, depth + 1);
     use Expr::*;
     match expr {
         Literal { value } => canonical_value(value),
@@ -169,14 +198,7 @@ where
             field,
             path,
         } => resolver(source, field, path),
-        Feature { id } => {
-            let f = r
-                .features
-                .iter()
-                .find(|f| f.id == *id)
-                .ok_or_else(|| fail("MISSING_REFERENCE", id))?;
-            next(&f.expr)
-        }
+        Feature { id } => next(feature(id).ok_or_else(|| fail("MISSING_REFERENCE", id))?),
         Add { left, right } | Subtract { left, right } | Multiply { left, right } => {
             let a = next(left)?;
             let b = next(right)?;
@@ -304,9 +326,6 @@ where
                 .quantize(*scale, *rounding)
                 .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?))
         }
-        Aggregate { .. } => Err(fail(
-            "UNSUPPORTED_OPERATION",
-            "aggregate requires executor population context",
-        )),
+        Aggregate { .. } => aggregate(expr),
     }
 }
