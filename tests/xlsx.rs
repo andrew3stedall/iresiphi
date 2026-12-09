@@ -266,6 +266,146 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
     assert_eq!(candidate["raw"]["amount"]["cell_type"], "string");
 }
 
+/// A lookup target large enough to be decoded on several threads gives the
+/// same tables and evidence whether its records are held as decoded, held in
+/// their spill encoding until the run ends, or spilled.
+#[test]
+fn a_large_dense_workbook_target_reads_alike_held_and_spilled() {
+    let root = tempfile::tempdir().unwrap();
+    let lines = 30_000u32;
+    // An unprojected column of text that hardly compresses makes the workbook
+    // large beside its decoded records.
+    let mut seed = 1u64;
+    let mut note = || {
+        (0..96)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                char::from(b"0123456789abcdefghijklmnopqrstuv"[(seed >> 59) as usize])
+            })
+            .collect::<String>()
+    };
+    let mut rows = format!(
+        r#"<row r="1">{}{}{}{}</row>"#,
+        inline("A1", "id"),
+        inline("B1", "amount"),
+        inline("C1", "supplier"),
+        inline("D1", "note")
+    );
+    for line in 1..=lines {
+        let row = line + 1;
+        let supplier = if line % 2 == 0 { "B" } else { "A" };
+        rows.push_str(&format!(
+            r#"<row r="{row}">{}{}{}{}</row>"#,
+            inline(&format!("A{row}"), &line.to_string()),
+            inline(
+                &format!("B{row}"),
+                &format!("{}.{:02}", line % 977, line % 100)
+            ),
+            inline(&format!("C{row}"), supplier),
+            inline(&format!("D{row}"), &note()),
+        ));
+    }
+    let mut parts = dense_inline();
+    set_part(
+        &mut parts,
+        "xl/worksheets/sheet1.xml",
+        sheet_xml(None, &rows),
+    );
+    std::fs::write(root.path().join("enrichment.xlsx"), package(&parts)).unwrap();
+    let ids = [1, 2, 4097, lines - 1, lines];
+    let invoice = json!({"lines": ids.iter().map(|id| json!({"id": id.to_string(), "supplier": if id % 2 == 0 { "B" } else { "A" }})).collect::<Vec<_>>()});
+    std::fs::write(root.path().join("invoice.json"), invoice.to_string()).unwrap();
+    let field = |source: &str, name: &str, path: &[&str]| json!({"op":"field","source":source,"field":name,"path":path});
+    let recipe = Recipe::from_json(&json!({"format_version":"0.1","name":"xlsx target","sources":[
+        {"id":"invoice","identity":["supplier","id"],"grain":["supplier","id"],"projection":{"array":"/lines","fields":{"supplier":{"path":"/supplier","data_type":{"kind":"string"}},"id":{"path":"/id","data_type":{"kind":"string"}}}}},
+        {"id":"enrichment","identity":["supplier","id"],"grain":["supplier","id"],"projection":{"fields":{"id":{"path":"id","data_type":{"kind":"string"}},"supplier":{"path":"supplier","data_type":{"kind":"string"}},"amount":{"path":"amount","data_type":{"kind":"decimal"}}}}}],
+        "relationships":[{"id":"enrich","from":"invoice","to":"enrichment","from_keys":["supplier","id"],"to_keys":["supplier","id"],"cardinality":"many_to_one"}],
+        "outputs":[{"id":"review","anchor":"invoice","columns":[{"name":"id","expr":field("invoice","id",&[])},{"name":"enriched","expr":field("enrichment","amount",&["enrich"])}]}]}).to_string()).unwrap();
+    let binding =
+        |file: &str, adapter: &str, settings: BTreeMap<String, serde_json::Value>| Binding {
+            path: root.path().join(file),
+            adapter: adapter.into(),
+            settings,
+        };
+    let bindings = BTreeMap::from([
+        (
+            "invoice".to_string(),
+            binding("invoice.json", "json", BTreeMap::new()),
+        ),
+        (
+            "enrichment".to_string(),
+            binding(
+                "enrichment.xlsx",
+                "xlsx",
+                BTreeMap::from([
+                    ("sheet".into(), json!("Review")),
+                    ("header_row".into(), json!(1)),
+                ]),
+            ),
+        ),
+    ]);
+    let run = |target_bytes: usize| {
+        let mut limits = Limits::default();
+        limits.target_bytes = target_bytes;
+        let policy = Policy {
+            allowed_read_roots: vec![root.path().into()],
+            allowed_output_roots: vec![root.path().into()],
+            limits,
+            diagnostic_values: false,
+            placement: Default::default(),
+            transfers: Default::default(),
+            evidence: iresiphi::model::Evidence::Full,
+        };
+        let report =
+            ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
+        assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+        report
+    };
+    let workbook = std::fs::metadata(root.path().join("enrichment.xlsx"))
+        .unwrap()
+        .len() as usize;
+    // Far over the workbook's size, so records are held as they decode.
+    let held = run(usize::MAX);
+    // Within reach of the workbook, so a multi-threaded read hands over spill
+    // encodings, but over the decoded records, which are then held.
+    let encoded = run(workbook * 16 - 1);
+    // Under the decoded records, so they are spilled.
+    let spilled = run(workbook);
+    for (name, report) in [("encoded", &encoded), ("spilled", &spilled)] {
+        assert_eq!(report.tables, held.tables, "{name}");
+        assert_eq!(report.evidence, held.evidence, "{name}");
+        assert_eq!(report.candidate_evidence, held.candidate_evidence, "{name}");
+        assert_eq!(
+            report.manifest["sources"]["enrichment"]["rows"],
+            json!(lines),
+            "{name}"
+        );
+    }
+    let spill = |report: &iresiphi::RunReport| {
+        report.manifest["sources"]["enrichment"]
+            .get("spilled")
+            .is_some()
+    };
+    assert!(!spill(&held) && !spill(&encoded) && spill(&spilled));
+    let last = held
+        .evidence
+        .iter()
+        .find(|e| e["original"]["id"] == json!(lines.to_string()))
+        .expect("evidence for the last line");
+    let candidate = &last["relationships"][0]["candidates"][0];
+    assert_eq!(
+        candidate["reference"]["location"],
+        format!("Review!{}", lines + 1)
+    );
+    assert_eq!(
+        candidate["raw"]["amount"]["cell"],
+        format!("Review!B{}", lines + 1)
+    );
+    assert_eq!(candidate["raw"]["amount"]["observed"], "690.00");
+}
+
 // ---------------------------------------------------------------------------
 // Declared sheet, header row and typed columns
 
