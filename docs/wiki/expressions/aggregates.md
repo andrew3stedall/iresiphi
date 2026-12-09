@@ -1,0 +1,154 @@
+# Aggregates Reference
+
+[Home](../README.md) · [Expressions](README.md) · **Aggregates**
+
+Iresiphi makes grain changes explicit through two aggregation mechanisms:
+1. **Per-record detail aggregates** via [`build.aggregate`](#aggregate) — summarize a `one_to_many` relationship at parent (or population member) grain without fan-out.
+2. **Grouped output aggregates** via [`output(..., group_by=[...], aggregates=[...])`](#grouped-output-aggregates-groupaggregate) — summarize an entire anchor output into grouped summary rows.
+
+---
+
+## Supported Aggregate Functions
+
+Both mechanisms support the exact same five aggregate functions:
+
+| Function | `field` / `expr` Required? | Input Types | Return Type | Empty Set Result |
+| --- | --- | --- | --- | --- |
+| `"count_records"` | Optional (`None` in `aggregate`) | Any | `int64` | `0` |
+| `"count_non_null"` | Required | Any | `int64` | `0` |
+| `"sum"` | Required | `int64` or `decimal` | Same as input | `None` (or `0` when listed in `output(..., complete=[...])`) |
+| `"min"` | Required | Any comparable scalar type | Same as input | `None` |
+| `"max"` | Required | Any comparable scalar type | Same as input | `None` |
+
+---
+
+## `aggregate`
+
+Summarize records across a `one_to_many` [`relationship`](../builders/relationships.md#relationship) into a single scalar value at the parent or population member grain.
+
+### Syntax
+
+```python
+iresiphi.build.aggregate(
+    relationship: str,
+    function: str,
+    field: str | None = None,
+    filter: dict | None = None,
+) -> dict
+```
+
+### Arguments
+
+- **`relationship`** *(required)*: ID of a `one_to_many` [`relationship`](../builders/relationships.md#relationship) starting from the output's anchor.
+- **`function`** *(required)*: One of `"count_records"`, `"count_non_null"`, `"sum"`, `"min"`, or `"max"`.
+- **`field`** *(optional, default `None`)*: Name of the target source field to aggregate. Required for `"count_non_null"`, `"sum"`, `"min"`, and `"max"`; omit (`None`) for `"count_records"`.
+- **`filter`** *(optional, default `None`)*: Optional Boolean predicate evaluated on each target detail record before aggregation. Only detail records where `filter` is `True` contribute to the aggregate.
+
+### Returns
+
+`{"op": "aggregate", "relationship": relationship, "function": function, ...}`.
+
+### Usage Notes
+
+- **Prevents fan-out**: Combining two independent `one_to_many` collections (such as payments and shipments for an order) via two `aggregate(...)` columns summarizes each collection independently at order grain instead of forming a Cartesian product.
+- **Empty groups & completeness**: By default, an anchor record with zero matching detail records gets `0` for `count_records`/`count_non_null` and `None` for `sum`, `min`, `max`. On a population-anchored output, listing the relationship ID in [`output(..., complete=[...])`](../builders/outputs-features-recipes.md#output) makes `sum` return `0` when no records exist (while keeping `None` if records exist with all-null values).
+- **Detail parent integrity**: If a detail record matches multiple parents under the same `one_to_many` relationship, execution fails with `DETAIL_MULTIPLE_PARENTS`.
+
+### Example
+
+```python
+from decimal import Decimal
+from iresiphi import build as b
+
+# Order grain output combining independent payments and shipments
+order_summary = b.output(
+    id="order_summary",
+    anchor="orders",
+    columns=[
+        b.column("order_id", b.ref("orders", "order")),
+        b.column("payment_count", b.aggregate("order_payments", "count_records")),
+        b.column("paid_total", b.aggregate("order_payments", "sum", field="amount")),
+        b.column(
+            "large_payment_total",
+            b.aggregate(
+                "order_payments",
+                "sum",
+                field="amount",
+                filter=b.less_equal(b.lit(Decimal("50.00")), b.ref("payments", "amount")),
+            ),
+        ),
+        b.column("units_shipped", b.aggregate("order_shipments", "sum", field="units")),
+    ],
+)
+```
+
+### See Also
+
+- [`build.relationship`](../builders/relationships.md#relationship) · [`build.output`](../builders/outputs-features-recipes.md#output) · [Dataset modeling guide](../../modeling.md#scenario-2-combine-payments-and-shipments-at-order-grain)
+
+---
+
+## Grouped Output Aggregates (`GroupAggregate`)
+
+When a source-anchored [`output`](../builders/outputs-features-recipes.md#output) specifies `group_by=[...]`, each measure in `aggregates=[...]` is declared as a dictionary with the `GroupAggregate` schema:
+
+### Schema
+
+```python
+{
+    "name": str,            # required: output measure column name
+    "function": str,        # required: "count_records" | "count_non_null" | "sum" | "min" | "max"
+    "expr": dict,           # required: expression at anchor (line) grain
+    "filter": dict,         # optional: line-level predicate for this measure only
+    "context": bool,        # optional (default False): constant-check reduction for broadcast min/max
+}
+```
+
+### Usage Notes
+
+- **Referencing line columns**: Inside `expr` and `filter`, you can reference the output's own line-level `columns`—including `"_status"`—using `b.ref("<output_id>", "<column_name>")`.
+- **Measure-local `filter`**: Excludes lines from that specific measure without removing groups or changing the group population.
+- **Broadcast protection (`context=True`)**:
+  - Summing a broadcast column (one read across a to-one relationship) in a grouped output is rejected statically to prevent double-counting.
+  - Taking `"min"` or `"max"` of a broadcast value requires `"context": True`, which verifies at runtime that every non-null value within each group is identical (failing with `CONTEXT_NOT_CONSTANT` otherwise).
+- Not allowed on population-anchored outputs.
+
+### Example
+
+```python
+from iresiphi import build as b
+
+summary = b.output(
+    id="by_currency",
+    anchor="lines",
+    columns=[
+        b.column("currency", b.ref("lines", "currency")),
+        b.column("billed", b.ref("lines", "billed")),
+        b.column("expected", b.feature("expected_charge")),
+    ],
+    group_by=["currency"],
+    aggregates=[
+        {
+            "name": "all_lines",
+            "function": "count_records",
+            "expr": b.ref("by_currency", "billed"),
+        },
+        {
+            "name": "matched_billed",
+            "function": "sum",
+            "expr": b.ref("by_currency", "billed"),
+            "filter": b.equal(b.ref("by_currency", "_status"), b.lit("matched")),
+        },
+        {
+            "name": "matched_expected",
+            "function": "sum",
+            "expr": b.ref("by_currency", "expected"),
+            "filter": b.equal(b.ref("by_currency", "_status"), b.lit("matched")),
+        },
+    ],
+)
+```
+
+### See Also
+
+- [`build.output`](../builders/outputs-features-recipes.md#output) · [`build.ref`](references-and-literals.md#ref) · [Exceptions & Error Codes](../exceptions/README.md#common-error-codes)

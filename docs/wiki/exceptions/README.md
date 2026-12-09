@@ -1,0 +1,179 @@
+# Exceptions & Diagnostic Records
+
+[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Classes](../classes/README.md) · [Functions](../functions/README.md) · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · [Types](../types/README.md) · **Exceptions**
+
+Every Iresiphi error carries a structured diagnostic record produced by Rust. Programmatic callers should inspect **`code`**, **`phase`**, and **`context`** (the stable interface), rather than parsing human-readable `message` text.
+
+---
+
+## Exception Hierarchy
+
+```text
+Exception
+└── IresiphiError
+    ├── HandleClosedError
+    └── RunCancelled
+        └── RunInterrupted (also inherits from KeyboardInterrupt)
+```
+
+| Exception | Trigger | Stable Code(s) | Carries `report`? |
+| --- | --- | --- | --- |
+| [`IresiphiError`](#iresiphierror) | Static validation, portability, binding, policy, execution, or budget failure. | Any stable code (see [Error Codes](#common-error-codes)) | On run failures (`RunResult`) |
+| [`HandleClosedError`](#handleclosederror) | Accessing a closed [`Recipe`](../classes/recipe.md), [`Catalog`](../classes/catalog.md), or [`RunResult`](../classes/run-result.md) (or its [`BatchIterator`](../classes/batch-iterator.md)). | `"HANDLE_CLOSED"` | No (`None`) |
+| [`RunCancelled`](#runcancelled) | Run stopped cooperatively via a [`CancellationToken`](../classes/cancellation-token.md). | `"CANCELLED"` | Yes (`RunResult`) |
+| [`RunInterrupted`](#runinterrupted) | `KeyboardInterrupt` (Ctrl-C) during a run. | `"CANCELLED"` or `"INTERRUPTED"` | Yes (`RunResult`) |
+
+---
+
+## `IresiphiError`
+
+Base exception class for all structured Iresiphi errors.
+
+### Syntax
+
+```python
+iresiphi.IresiphiError(
+    record: dict,
+    report: RunResult | None = None,
+    report_id: str | None = None,
+)
+```
+
+### Attributes
+
+| Attribute | Type | Description |
+| --- | --- | --- |
+| `code` | `str \| None` | Stable machine-readable error code (e.g., `"MISSING_BINDING"`, `"TYPE_MISMATCH"`). |
+| `phase` | `str \| None` | Lifecycle phase where the error arose (`"validation"`, `"portability"`, `"binding"`, `"policy"`, `"execution"`, `"python"`, `"cancellation"`, etc.). |
+| `message` | `str \| None` | Human-readable explanation (never contains source data values; not a stable API contract). |
+| `context` | `str \| None` | Optional structured context text from Rust. |
+| `severity` | `str \| None` | `"error"` or `"warning"`. |
+| `subject` | `str \| None` | Declaration identifier affected (e.g., `"source:rates"`, `"relationship:a_rate"`, `"output:review"`, `"population:customer_month"`). |
+| `check` | `str \| None` | Check identifier that produced the diagnostic (e.g., `"data.types"`, `"data.identity"`, `"budget"`). |
+| `remediation` | `str \| None` | Suggested user action to resolve the problem. |
+| `record` | `dict` | Full Rust diagnostic record, including `affected_outputs`, `affected_count`, `count_status` (`"exact"` or `"unknown"`), `samples` (up to 20 source references), `samples_truncated`, `values` (only if `policy.diagnostic_values=True`), and `report_id`. |
+| `report` | [`RunResult`](../classes/run-result.md) `\| None` | Owning [`RunResult`](../classes/run-result.md) handle for failed/cancelled runs. Retains `manifest` and `diagnostics`; close it when finished. |
+| `report_id` | `str \| None` | Run ID of the owning report, if any. |
+
+### Usage Notes
+
+- `str(err)` formats as `"{code} [{phase}]: {message}"`.
+- `IresiphiError` supports pickling (`__reduce__`); note that the live `report` handle is dropped (`None`) when pickled, while `record` and `report_id` are preserved.
+- Always close `err.report` when catching run failures if `err.report is not None`.
+
+### Example
+
+```python
+import iresiphi
+from iresiphi import build as b
+
+try:
+    b.lit(3.14)  # binary float is rejected
+except iresiphi.IresiphiError as err:
+    print("code:", err.code)
+    print("phase:", err.phase)
+    print("remediation:", err.remediation)
+# code: NON_PORTABLE
+# phase: portability
+# remediation: Use int, decimal.Decimal, datetime.date, str, bool or None.
+```
+
+---
+
+## `HandleClosedError`
+
+Subclass of [`IresiphiError`](#iresiphierror) raised with `code == "HANDLE_CLOSED"` when any operation is attempted on a closed [`Recipe`](../classes/recipe.md), [`Catalog`](../classes/catalog.md), [`RunResult`](../classes/run-result.md), or on a [`BatchIterator`](../classes/batch-iterator.md) whose owning `RunResult` was closed.
+
+### Example
+
+```python
+import iresiphi
+from iresiphi import build as b
+
+doc = b.recipe(
+    "demo",
+    [b.source("s", {"id": b.field("id", b.string_type())}, ["id"])],
+    [b.output("o", "s", [b.column("id", b.ref("s", "id"))])],
+)
+recipe = iresiphi.Recipe(doc)
+recipe.close()
+
+try:
+    _ = recipe.hash
+except iresiphi.HandleClosedError as err:
+    assert err.code == "HANDLE_CLOSED"
+```
+
+---
+
+## `RunCancelled`
+
+Subclass of [`IresiphiError`](#iresiphierror) raised when a run stops cooperatively because its [`CancellationToken`](../classes/cancellation-token.md) was cancelled.
+
+### Usage Notes
+
+- `err.report` holds the [`RunResult`](../classes/run-result.md) with `err.report.status == "cancelled"`, its `manifest`, and its `diagnostics`.
+- Remember to call `err.report.close()` (or use `with err.report:`) after inspecting it.
+
+### Example
+
+```python
+import iresiphi
+
+token = iresiphi.CancellationToken()
+token.cancel_at("parse")
+
+try:
+    iresiphi.run(recipe, bindings, policy, cancel=token)
+except iresiphi.RunCancelled as err:
+    with err.report as report:
+        print(err.code, report.status, report.run_id)
+```
+
+---
+
+## `RunInterrupted`
+
+Subclass of **both** [`RunCancelled`](#runcancelled) and Python's built-in `KeyboardInterrupt`, raised when Ctrl-C arrives during [`ExecutionContext.run`](../classes/execution-context.md#run) or [`iresiphi.run`](../functions/README.md#run).
+
+### Usage Notes
+
+- Because it inherits from `KeyboardInterrupt`, standard `except KeyboardInterrupt:` handlers catch it naturally; catching `except iresiphi.RunInterrupted as err:` also gives access to `err.report`.
+- If the interrupt arrived **after** the Rust worker already finished and committed its bundle, `err.code` is `"INTERRUPTED"` and `err.report.status` reflects the real terminal status (`"succeeded"` or `"succeeded_with_unresolved"`): **committed results are never revoked**.
+
+### Example
+
+```python
+import iresiphi
+
+try:
+    with iresiphi.run(recipe, bindings, policy, destination=bundle_dir) as result:
+        print(result.status)
+except iresiphi.RunInterrupted as err:
+    with err.report as report:
+        if report.status in ("succeeded", "succeeded_with_unresolved"):
+            print("Run already committed before Ctrl-C:", report.status)
+        else:
+            print("Run cancelled on Ctrl-C:", err.code)
+```
+
+---
+
+## Common Error Codes
+
+| Category | Codes | Typical Cause |
+| --- | --- | --- |
+| **Portability & Recipe** | `NON_PORTABLE`, `INVALID_RECIPE`, `DUPLICATE_ID`, `DUPLICATE_JSON_KEY`, `MISSING_REFERENCE`, `NAME_CONFLICT`, `UNSUPPORTED_VERSION`, `UNSUPPORTED_OPERATION`, `UNSUPPORTED_CAPABILITY`, `UNDECLARED_CAPABILITY` | Invalid builder value (e.g., `float`), unknown field, missing `"population"` / `"allocation"` in `required_capabilities`, or catalog alias collision. |
+| **Types & Expressions** | `TYPE_MISMATCH`, `INVALID_PATH`, `GRAIN_VIOLATION`, `INVALID_CAST`, `PRECISION_OVERFLOW`, `ARITHMETIC_OVERFLOW`, `CONTEXT_NOT_CONSTANT` | Type mismatch, ambiguous/undeclared relationship path, reading a finer source without aggregating, or exceeding 38 decimal digits. |
+| **Data & Source Integrity** | `INVALID_VALUE`, `INVALID_DECIMAL`, `INVALID_DATE`, `NULL_REQUIRED`, `NULL_IDENTITY`, `DUPLICATE_IDENTITY`, `DUPLICATE_BUSINESS_KEY`, `INVALID_INTERVAL`, `INVALID_PROJECTION`, `INVALID_CSV`, `INVALID_JSON`, `INVALID_XLSX`, `XLSX_CELL_ERROR`, `FORMULA_CACHE_MISSING`, `FORMULA_CACHE_UNCERTAIN`, `XLSX_QUANTIZATION_REQUIRED` | Corrupt input data, missing/duplicate source identity, business-key duplicate (`unique_key`), bad date interval (`valid_from >= valid_to`), or uncached XLSX formula. |
+| **Lookups & Details** | `CARDINALITY_VIOLATION`, `LOOKUP_AMBIGUOUS`, `LOOKUP_DUPLICATE_CANDIDATES`, `LOOKUP_UNMATCHED`, `ORPHAN_DETAIL`, `DETAIL_MULTIPLE_PARENTS` | Strict lookup violation, ambiguous or agreeing-duplicate lookup candidates, unmatched lookup keys, or detail parent issues. |
+| **Populations & Allocations** | `INVALID_POPULATION`, `INVALID_PERIOD`, `POPULATION_UNMATCHED`, `INVALID_ALLOCATION`, `ALLOCATION_NULL_WEIGHT`, `ALLOCATION_NEGATIVE_WEIGHT`, `ALLOCATION_ZERO_WEIGHT`, `ALLOCATION_NO_RECIPIENTS`, `ALLOCATION_MISSING_QUANTITY`, `ALLOCATION_CONSERVATION` | Bad `YYYY-MM` period, unmatched activity rows (warning), missing/negative/zero weights, or conservation failure. |
+| **Access, Runtime & Handles** | `MISSING_BINDING`, `INVALID_BINDING`, `UNSUPPORTED_ADAPTER`, `INVALID_POLICY`, `POLICY_DENIED`, `SOURCE_ACCESS`, `SOURCE_CHANGED`, `RESOURCE_LIMIT`, `RUN_BUSY`, `UNKNOWN_OUTPUT`, `HANDLE_CLOSED`, `CANCELLED`, `INTERRUPTED` | File outside allowed roots, unknown adapter setting, policy limit exceeded, concurrent runs on one `ExecutionContext`, or closed handle access. |
+
+---
+
+## See Also
+
+- [`RunResult.diagnostics`](../classes/run-result.md#diagnostics) — inspecting warnings and errors from a completed run
+- [`build.policy`](../builders/runtime-bindings-policy.md#policy) — enabling `diagnostic_values=True` and tuning `limits`
+- [`CancellationToken`](../classes/cancellation-token.md) — cooperative cancellation

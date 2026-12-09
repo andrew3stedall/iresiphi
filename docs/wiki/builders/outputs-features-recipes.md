@@ -1,0 +1,265 @@
+# Outputs, Features & Recipes Builders
+
+[Home](../README.md) · [Builders](README.md) · **Outputs, Features & Recipes**
+
+Builders for reusable named features, output columns, output tables (line-level, detail, grouped, or population-anchored), and the top-level `.iresiphi` recipe document.
+
+| Builder | Summary |
+| --- | --- |
+| [`feature_declaration`](#feature_declaration) | Declare a named reusable expression inside a recipe. |
+| [`column`](#column) | Declare one named column expression on an output. |
+| [`output`](#output) | Declare an output table anchored at a source or population. |
+| [`recipe`](#recipe) | Assemble a complete portable `.iresiphi` format `0.1` recipe dictionary. |
+
+---
+
+## `feature_declaration`
+
+Declare a named reusable expression in a recipe's `features` list, referenced elsewhere via [`build.feature(id)`](../expressions/references-and-literals.md#feature).
+
+### Syntax
+
+```python
+iresiphi.build.feature_declaration(
+    id: str,
+    expr: dict,
+) -> dict
+```
+
+### Arguments
+
+- **`id`** *(required)*: Unique declaration identifier across the recipe.
+- **`expr`** *(required)*: Any valid scalar expression built with [`iresiphi.build`](../expressions/README.md).
+
+### Returns
+
+`{"id": id, "expr": expr}`.
+
+### Usage Notes
+
+- Features are evaluated in the context of the anchor where they are referenced; circular feature references are rejected statically.
+- Reusable features can also be stored in a [`Catalog`](../classes/catalog.md) and bundled into recipes via [`Recipe.bundle_from`](../classes/recipe.md#bundle_from).
+
+### Example
+
+```python
+from iresiphi import build as b
+
+expected_feat = b.feature_declaration(
+    "expected_charge",
+    b.quantize(
+        b.multiply(b.ref("a", "quantity"), b.ref("rates", "rate", path=["a_rate"])),
+        scale=2,
+    ),
+)
+
+# Reference the feature in multiple output columns:
+cols = [
+    b.column("expected", b.feature("expected_charge")),
+    b.column("variance", b.subtract(b.ref("a", "billed"), b.feature("expected_charge"))),
+]
+```
+
+### See Also
+
+- [`build.feature`](../expressions/references-and-literals.md#feature) · [`Catalog`](../classes/catalog.md) · [`recipe`](#recipe)
+
+---
+
+## `column`
+
+Declare one named column on an [`output`](#output).
+
+### Syntax
+
+```python
+iresiphi.build.column(
+    name: str,
+    expr: dict,
+) -> dict
+```
+
+### Arguments
+
+- **`name`** *(required)*: Output column name (must be unique within the output, and must not collide with allocation column names or system columns like `_status`).
+- **`expr`** *(required)*: Expression computing the column value at the output's anchor grain (see [Expressions Reference](../expressions/README.md)).
+
+### Returns
+
+`{"name": name, "expr": expr}`.
+
+### Example
+
+```python
+from iresiphi import build as b
+
+b.column("variance", b.subtract(b.ref("invoice", "billed"), b.ref("invoice", "expected")))
+```
+
+### See Also
+
+- [`output`](#output) · [Expressions Reference](../expressions/README.md)
+
+---
+
+## `output`
+
+Declare a result table anchored at a [`source`](sources-and-schema.md#source) or [`population`](populations-and-allocation.md#population).
+
+### Syntax
+
+```python
+iresiphi.build.output(
+    id: str,
+    anchor: str,
+    columns: Sequence[dict],
+    eligibility: dict | None = None,
+    filter: dict | None = None,
+    detail: bool = False,
+    group_by: Sequence[str] = (),
+    aggregates: Sequence[dict] = (),
+    complete: Sequence[str] = (),
+    allocations: Sequence[dict] = (),
+) -> dict
+```
+
+### Arguments
+
+- **`id`** *(required)*: Unique output table name across the recipe. Used when reading results via [`RunResult.batch(id)`](../classes/run-result.md#batch) or [`read_bundle`](../functions/README.md#read_bundle).
+- **`anchor`** *(required)*: ID of the [`source`](sources-and-schema.md#source) or [`population`](populations-and-allocation.md#population) defining one row's starting grain.
+- **`columns`** *(required)*: Sequence of [`column()`](#column) dicts.
+- **`eligibility`** *(optional, default `None`)*: Boolean expression evaluated on the anchor source *before* joins to select the eligible anchor population. On SQLite bindings with `placement="prefer_source"` or `"require_source"`, eligibility filters can execute directly at the source (see [SQLite guide](../../sqlite.md)). Not allowed on population-anchored outputs (use `population(..., filter=...)` instead).
+- **`filter`** *(optional, default `None`)*: Boolean post-lookup row filter expression.
+- **`detail`** *(optional, default `False`)*: If `True`, marks this output as a detail-grain table (preserving finer-grained records linked to parent records, checking `ORPHAN_DETAIL` / `DETAIL_MULTIPLE_PARENTS`). Not allowed on population-anchored outputs.
+- **`group_by`** *(optional, default `()`)*: Sequence of column names (declared in `columns`) to group rows by. When non-empty, the output becomes a grouped summary table; combine with `aggregates`. Not allowed on population-anchored outputs.
+- **`aggregates`** *(optional, default `()`)*: Sequence of grouped-output measure dicts (`GroupAggregate`) computed over each `group_by` group. Each dict has:
+  - `name` (`str`, *required*): Output measure column name.
+  - `function` (`str`, *required*): `"count_records"`, `"count_non_null"`, `"sum"`, `"min"`, or `"max"`.
+  - `expr` (`dict`, *required*): Expression evaluated at anchor (line) grain; may reference this output's own line columns (including `"_status"`) via `b.ref(output_id, col_name)`.
+  - `filter` (`dict`, *optional*): Per-measure line predicate (excludes lines from this measure only without changing the group population).
+  - `context` (`bool`, *optional*, default `False`): Named context reduction for `"min"`/`"max"` of a broadcast value; verifies every non-null value in the group is equal (`CONTEXT_NOT_CONSTANT` otherwise).
+  See [Aggregates Reference](../expressions/aggregates.md#grouped-output-aggregates-groupaggregate) for details.
+- **`complete`** *(optional, default `()`)*: For population-anchored outputs only: sequence of `one_to_many` relationship IDs from the anchor population declared complete, so members with zero joined records yield `0` for `sum` instead of `None`.
+- **`allocations`** *(optional, default `()`)*: For population-anchored outputs only: sequence of [`allocation()`](populations-and-allocation.md#allocation) dicts.
+
+### Returns
+
+An output declaration `dict`.
+
+### Usage Notes
+
+- Standard source-anchored outputs automatically include `_status` and `_reason` columns reflecting lookup resolution and `unique_key` checks.
+- Columns read along a to-one relationship path are tracked as `"broadcast"` ownership in `result.schema(id)` and are excluded from summed totals on population outputs (and guarded against double-counting in grouped `aggregates`).
+
+### Example
+
+```python
+from iresiphi import build as b
+
+# 1. Line-level invoice review with eligibility filter
+open_orders = b.output(
+    id="open_orders",
+    anchor="orders",
+    columns=[
+        b.column("order_no", b.ref("orders", "order_no")),
+        b.column("net", b.ref("orders", "net")),
+        b.column("area", b.ref("customers", "SalesArea", path=["order_customer"])),
+    ],
+    eligibility=b.ref("orders", "open"),
+)
+
+# 2. Grouped summary output by currency
+by_currency = b.output(
+    id="summary_by_currency",
+    anchor="invoice",
+    columns=[
+        b.column("currency", b.ref("invoice", "currency")),
+        b.column("billed", b.ref("invoice", "billed")),
+    ],
+    group_by=["currency"],
+    aggregates=[
+        {
+            "name": "line_count",
+            "function": "count_records",
+            "expr": b.ref("summary_by_currency", "billed"),
+        },
+        {
+            "name": "total_billed",
+            "function": "sum",
+            "expr": b.ref("summary_by_currency", "billed"),
+        },
+    ],
+)
+```
+
+### See Also
+
+- [`column`](#column) · [`allocation`](populations-and-allocation.md#allocation) · [`population`](populations-and-allocation.md#population) · [Aggregates Reference](../expressions/aggregates.md)
+
+---
+
+## `recipe`
+
+Assemble a complete portable `.iresiphi` format `0.1` recipe dictionary.
+
+### Syntax
+
+```python
+iresiphi.build.recipe(
+    name: str,
+    sources: Sequence[dict],
+    outputs: Sequence[dict],
+    relationships: Sequence[dict] = (),
+    features: Sequence[dict] = (),
+    required_capabilities: Sequence[str] = (),
+    annotations: Mapping[str, Any] | None = None,
+    populations: Sequence[dict] = (),
+) -> dict
+```
+
+### Arguments
+
+- **`name`** *(required)*: Human-readable recipe name (exposed as [`Recipe.name`](../classes/recipe.md#name)).
+- **`sources`** *(required)*: Sequence of [`source()`](sources-and-schema.md#source) declarations.
+- **`outputs`** *(required)*: Sequence of [`output()`](#output) declarations.
+- **`relationships`** *(optional, default `()`)*: Sequence of [`relationship()`](relationships.md#relationship) declarations.
+- **`features`** *(optional, default `()`)*: Sequence of [`feature_declaration()`](#feature_declaration) declarations.
+- **`required_capabilities`** *(optional, default `()`)*: Sequence of capability names required by this recipe. Supported capabilities in `0.1.0`:
+  `"sqlite"`, `"population"`, `"allocation"`, `"local"`, `"json"`, `"csv"`, `"xlsx"`, `"exact_decimal"`, `"date"`, `"lookup"`, `"aggregate"`, `"broadcast"`, `"memory"`, `"bundle"`.
+  - Must include `"population"` whenever `populations` is non-empty.
+  - Must include `"allocation"` whenever any output has `allocations`.
+- **`annotations`** *(optional, default `None`)*: Arbitrary JSON-serializable metadata dictionary (e.g., author, ticket ID, description). Must not contain machine-local filesystem paths.
+- **`populations`** *(optional, default `()`)*: Sequence of [`population()`](populations-and-allocation.md#population) declarations.
+
+### Returns
+
+A recipe `dict` with `"format_version": "0.1"` ready to pass to [`iresiphi.Recipe(doc)`](../classes/recipe.md).
+
+### Usage Notes
+
+- Empty `populations`, `required_capabilities`, and `annotations` are omitted so recipes not using them preserve identical canonical JSON and [`Recipe.hash`](../classes/recipe.md#hash).
+- All IDs across `sources`, `relationships`, `features`, and `outputs` must be non-empty and globally unique within the recipe (`DUPLICATE_ID`).
+
+### Example
+
+```python
+import iresiphi
+from iresiphi import build as b
+
+doc = b.recipe(
+    name="customer_month_targets",
+    sources=[customers, transactions, targets],
+    relationships=[sales, region_target],
+    populations=[customer_month],
+    outputs=[customer_targets],
+    required_capabilities=["population", "allocation"],
+    annotations={"owner": "revops", "version_note": "FY26 Q1"},
+)
+
+with iresiphi.Recipe(doc) as compiled:
+    print(compiled.name, compiled.hash)
+```
+
+### See Also
+
+- [`Recipe`](../classes/recipe.md) · [`source`](sources-and-schema.md#source) · [`relationship`](relationships.md#relationship) · [`output`](#output) · [`population`](populations-and-allocation.md#population)

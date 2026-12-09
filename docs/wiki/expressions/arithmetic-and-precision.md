@@ -1,0 +1,242 @@
+# Arithmetic, Rounding & Casting
+
+[Home](../README.md) · [Expressions](README.md) · **Arithmetic & Precision**
+
+| Builder | Summary |
+| --- | --- |
+| [`add`](#add) | Exact integer or decimal addition (`left + right`). |
+| [`subtract`](#subtract) | Exact integer or decimal subtraction (`left - right`). |
+| [`multiply`](#multiply) | Exact integer or decimal multiplication (`left * right`). |
+| [`quantize`](#quantize) | Explicit decimal rounding to a target scale and rounding mode. |
+| [`cast`](#cast) | Explicit scalar type conversion. |
+
+> **Note on Division**: General scalar division is deferred in recipe format `0.1` (`UNSUPPORTED_OPERATION`). Exact share division is supported inside [`build.allocation`](../builders/populations-and-allocation.md#allocation).
+
+---
+
+## `add`
+
+Add two expressions of the same numeric type (`int64` + `int64` or `decimal` + `decimal`).
+
+### Syntax
+
+```python
+iresiphi.build.add(left: dict, right: dict) -> dict
+```
+
+### Arguments
+
+- **`left`** *(required)*: Numeric expression (`int64` or `decimal`).
+- **`right`** *(required)*: Numeric expression of the **same** type as `left`.
+
+### Returns
+
+`{"op": "add", "left": left, "right": right}`.
+
+### Usage Notes
+
+- Returns null if either operand is null.
+- Mixed `int64` and `decimal` fails with `TYPE_MISMATCH`; convert first with [`cast`](#cast).
+- Decimal results use the maximum scale of the two operands; overflow beyond 38 digits (or 64-bit integer bounds) fails with `ARITHMETIC_OVERFLOW`.
+
+### Example
+
+```python
+from iresiphi import build as b
+
+total_charge = b.add(b.ref("invoice", "base_charge"), b.ref("invoice", "fuel_surcharge"))
+```
+
+### See Also
+
+- [`subtract`](#subtract) · [`multiply`](#multiply) · [`cast`](#cast)
+
+---
+
+## `subtract`
+
+Subtract `right` from `left` (`left - right`) for matching numeric types (`int64` or `decimal`).
+
+### Syntax
+
+```python
+iresiphi.build.subtract(left: dict, right: dict) -> dict
+```
+
+### Arguments
+
+- **`left`** *(required)*: Numeric expression (`int64` or `decimal`).
+- **`right`** *(required)*: Numeric expression of the same type as `left`.
+
+### Returns
+
+`{"op": "subtract", "left": left, "right": right}`.
+
+### Usage Notes
+
+- Returns null if either operand is null.
+- Overflow raises `ARITHMETIC_OVERFLOW`.
+
+### Example
+
+```python
+from iresiphi import build as b
+
+variance = b.subtract(b.ref("a", "billed"), b.feature("expected_charge"))
+```
+
+### See Also
+
+- [`add`](#add) · [`multiply`](#multiply) · [`quantize`](#quantize)
+
+---
+
+## `multiply`
+
+Multiply two expressions of the same numeric type (`int64` or `decimal`).
+
+### Syntax
+
+```python
+iresiphi.build.multiply(left: dict, right: dict) -> dict
+```
+
+### Arguments
+
+- **`left`** *(required)*: Numeric expression (`int64` or `decimal`).
+- **`right`** *(required)*: Numeric expression of the same type as `left`.
+
+### Returns
+
+`{"op": "multiply", "left": left, "right": right}`.
+
+### Usage Notes
+
+- Returns null if either operand is null.
+- Exact decimal multiplication adds the scales of both operands (e.g., scale `3` × scale `4` = scale `7`). Wrap with [`quantize`](#quantize) to round money or totals to an explicit scale and avoid exceeding the 38-digit limit (`ARITHMETIC_OVERFLOW` / `PRECISION_OVERFLOW`).
+
+### Example
+
+```python
+from iresiphi import build as b
+
+raw_expected = b.multiply(
+    b.ref("invoice", "chargeable_kg"),
+    b.ref("rates", "rate", path=["invoice_rate"]),
+)
+expected_cents = b.quantize(raw_expected, scale=2)
+```
+
+### See Also
+
+- [`quantize`](#quantize) · [`add`](#add) · [`subtract`](#subtract)
+
+---
+
+## `quantize`
+
+Round a [`decimal_type`](../types/README.md#decimal_type) expression to an explicit number of decimal places using a named rounding mode.
+
+### Syntax
+
+```python
+iresiphi.build.quantize(
+    expr: dict,
+    scale: int,
+    rounding: str = "half_even",
+) -> dict
+```
+
+### Arguments
+
+- **`expr`** *(required)*: A `decimal` expression.
+- **`scale`** *(required)*: Non-negative integer number of decimal places (`0` to `38`).
+- **`rounding`** *(optional, default `"half_even"`)*: Rounding mode:
+  - `"half_even"` *(default)* — banker's rounding (ties to even digit).
+  - `"toward_zero"` — truncate fractional digits past `scale`.
+  - `"ceiling"` — round toward $+\infty$.
+  - `"away_from_zero"` — round ties and non-zero remainders away from zero.
+
+### Returns
+
+`{"op": "quantize", "expr": expr, "scale": scale, "rounding": rounding}`.
+
+### Usage Notes
+
+- Returns null if `expr` evaluates to null.
+- Preserves trailing zeros up to `scale` (e.g., `Decimal("10")` quantized to scale `2` produces `Decimal("10.00")`).
+- Non-decimal input fails static validation with `TYPE_MISMATCH`.
+
+### Example
+
+```python
+from decimal import Decimal
+from iresiphi import build as b
+
+# Round expected charge to 2 decimal places (banker's rounding)
+expected = b.quantize(
+    b.multiply(b.ref("a", "quantity"), b.ref("rates", "rate", path=["a_rate"])),
+    scale=2,
+    rounding="half_even",
+)
+
+# Round chargeable weight up to whole kilograms
+billed_kg = b.quantize(b.ref("invoice", "actual_kg"), scale=0, rounding="ceiling")
+```
+
+### See Also
+
+- [`multiply`](#multiply) · [`decimal_type`](../types/README.md#decimal_type) · [`build.allocation`](../builders/populations-and-allocation.md#allocation)
+
+---
+
+## `cast`
+
+Explicitly convert an expression to a target scalar type.
+
+### Syntax
+
+```python
+iresiphi.build.cast(expr: dict, data_type: dict) -> dict
+```
+
+### Arguments
+
+- **`expr`** *(required)*: Any scalar expression.
+- **`data_type`** *(required)*: Target type descriptor from [Data Types](../types/README.md): [`string_type()`](../types/README.md#string_type), [`int64_type()`](../types/README.md#int64_type), [`decimal_type()`](../types/README.md#decimal_type), [`date_type()`](../types/README.md#date_type), or [`boolean_type()`](../types/README.md#boolean_type).
+
+### Returns
+
+`{"op": "cast", "expr": expr, "data_type": data_type}`.
+
+### Supported Conversions
+
+| Target Type | Accepted Input Types & Rules |
+| --- | --- |
+| `string` | Any scalar type (`string`, `date`, `int64`, `decimal`, `boolean` → `"true"` / `"false"`). |
+| `int64` | `int64`, valid integer `string`, or **exact** whole-number `decimal` (fractional decimals fail with `INVALID_CAST`; out-of-range fails with `ARITHMETIC_OVERFLOW`). |
+| `decimal` | `decimal`, `int64`, or valid decimal `string` (overflow fails with `ARITHMETIC_OVERFLOW`, invalid syntax with `INVALID_CAST`). |
+| `date` | `date`, or strict ISO `YYYY-MM-DD` `string` (`INVALID_CAST` otherwise). |
+| `boolean` | `boolean`, or `string` strictly equal to `"true"` or `"false"` (`INVALID_CAST` otherwise). |
+
+### Usage Notes
+
+- Casting null to any type returns null.
+- Unlike SQL casts that silently truncate decimals to integers, `cast(decimal, int64_type())` rejects non-integer decimals with `INVALID_CAST`; call [`quantize(..., scale=0)`](#quantize) first if you want explicit rounding.
+
+### Example
+
+```python
+from iresiphi import build as b
+
+# Promote an int64 count to decimal before multiplying by a decimal rate
+qty_decimal = b.cast(b.ref("orders", "units"), b.decimal_type())
+charge = b.multiply(qty_decimal, b.ref("rates", "unit_rate", path=["order_rate"]))
+
+# Parse an ISO date stored in a string column
+parsed_date = b.cast(b.ref("raw_events", "event_date_str"), b.date_type())
+```
+
+### See Also
+
+- [Data Types & Exact Values](../types/README.md) · [`quantize`](#quantize)

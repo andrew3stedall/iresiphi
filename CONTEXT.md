@@ -19,6 +19,9 @@ The declared interpretation of a source as records and fields used in calculatio
 **Relationship**:
 A declared connection between records from different sources, with a matching rule and expected cardinality.
 
+**Cardinality**:
+The expected multiplicity of matches between the two sides of a relationship, measured from its starting source.
+
 **Relationship path**:
 The sequence of declared relationships used to interpret a field relative to an output's records. Different paths may give the field different meanings, such as a purchase region versus a customer's current region.
 
@@ -26,7 +29,10 @@ The sequence of declared relationships used to interpret a field relative to an 
 A selected raw field or a named transformation of fields.
 
 **Grain**:
-The entities and dimensions that identify one record, such as customer by month.
+What one record represents, expressed by its business entities and dimensions, such as customer by month.
+
+**Record identity**:
+The field values that uniquely identify one record within a source. A rate row can have a rate ID as its identity and carrier, service, zone, weight band, and effective date as its grain.
 
 **Recipe**:
 A reusable specification of source dependencies, relationships, calculations, granularity changes, and a requested output.
@@ -78,3 +84,12 @@ The output records whose required comparisons are resolved, distinct from the fu
 
 **Measure ownership**:
 The grain at which a measure has its original meaning; repeating it as context at a finer grain does not make it additive there.
+
+**Broadcast**:
+The use of an equal- or coarser-grained value as context on each related output record. The value keeps its original measure ownership.
+
+**Aggregation**:
+A rule for summarising values from finer records at a named grain, such as summing payments by order.
+
+**Allocation**:
+A rule for distributing an owned quantity among eligible recipients so that assigned amounts and any residual equal the original quantity.

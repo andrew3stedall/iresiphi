@@ -1,0 +1,407 @@
+# `RunResult`
+
+[Home](../README.md) · [Classes](README.md) · **`RunResult`**
+
+A Rust-owned handle representing a finished run: its run ID, terminal status, manifest, diagnostics, and (for in-memory runs) bounded access to result tables and evidence records.
+
+Returned by [`iresiphi.run`](../functions/README.md#run), [`ExecutionContext.run`](execution-context.md#run), [`Pipeline.collect`](pipeline.md#collect), and [`Pipeline.run`](pipeline.md#run). Also attached as `error.report` on [`IresiphiError`](../exceptions/README.md#iresiphierror), [`RunCancelled`](../exceptions/README.md#runcancelled), and [`RunInterrupted`](../exceptions/README.md#runinterrupted) when a run fails or is cancelled.
+
+Supports Python's context manager protocol (`with iresiphi.run(...) as result:`).
+
+---
+
+## Exact Python Values in Rows
+
+When [`batch()`](#batch) or [`batches()`](#batches) copies rows from Rust into Python, each field is materialized as an exact Python value (never binary `float`):
+
+| Iresiphi Type | Python Type |
+| --- | --- |
+| [`string_type`](../types/README.md#string_type) | `str` |
+| [`int64_type`](../types/README.md#int64_type) | `int` |
+| [`decimal_type`](../types/README.md#decimal_type) | `decimal.Decimal` (preserving exact scale) |
+| [`date_type`](../types/README.md#date_type) | `datetime.date` |
+| [`boolean_type`](../types/README.md#boolean_type) | `bool` |
+| Null | `None` |
+
+Standard line outputs also include system status columns such as `_status` (e.g., `"matched"`, `"unmatched"`, `"ambiguous"`, `"duplicate"`) and `_reason`.
+
+---
+
+## Properties
+
+| Property | Type | Description |
+| --- | --- | --- |
+| [`run_id`](#run_id) | `str` | Unique identifier assigned to this run. |
+| [`status`](#status) | `str` | Terminal run status: `"succeeded"`, `"succeeded_with_unresolved"`, `"failed"`, or `"cancelled"`. |
+| [`manifest`](#manifest) | `dict` | Complete run manifest (recipe hash, sources, counts, totals, reconciliation, populations, allocations, schema). |
+| [`diagnostics`](#diagnostics) | `list[dict]` | List of structured diagnostic records emitted during the run (warnings and errors). |
+| [`outputs`](#outputs) | `list[str]` | Names of memory result tables held by this handle (empty for bundle `destination` runs). |
+| [`batch_row_limit`](#batch_row_limit) | `int` | Effective maximum rows per batch (`min(policy.limits.batch_rows, MAX_BATCH_ROWS)`). |
+| [`closed`](#closed) | `bool` | `True` after [`close()`](#close) has been called; `False` while open. |
+
+### `run_id`
+
+```python
+result.run_id -> str
+```
+
+Returns the run's unique identifier string. Raises [`HandleClosedError`](../exceptions/README.md#handleclosederror) if closed.
+
+### `status`
+
+```python
+result.status -> str
+```
+
+Returns one of:
+- `"succeeded"` — all rows resolved cleanly with no unresolved lines.
+- `"succeeded_with_unresolved"` — run completed and published results, with one or more unmatched, ambiguous, or duplicate lines recorded in outputs and evidence.
+- `"failed"` — run aborted with one or more error diagnostics (accessed via `error.report`).
+- `"cancelled"` — run stopped via a [`CancellationToken`](cancellation-token.md) or interrupt (accessed via `error.report`).
+
+### `manifest`
+
+```python
+result.manifest -> dict
+```
+
+Returns a copied Python dictionary containing run metadata, including:
+- `run_id`, `recipe_hash`, `status`
+- `resolved_rows`, `unresolved_rows`
+- `sources` (fingerprints, row counts, scanned rows, spill store info, shared SQLite reads)
+- `counts`, `totals` (`combined` and `by_output`, with `population`, `comparable`, `unresolved`, and `excluded` broadcast columns)
+- `reconciliation` (`status`, column totals)
+- `schema` (typed column schemas and ownership metadata)
+- `populations` and `allocations` (when declared)
+
+### `diagnostics`
+
+```python
+result.diagnostics -> list[dict]
+```
+
+Returns a list of structured diagnostic record dicts (same schema as [`IresiphiError.record`](../exceptions/README.md#iresiphierror)). Empty list `[]` when no warnings or errors occurred.
+
+### `outputs`
+
+```python
+result.outputs -> list[str]
+```
+
+Returns the names of in-memory result tables available to [`batch()`](#batch) and [`batches()`](#batches). For a `destination` bundle run, rows were streamed to disk so `outputs` is empty; read them via [`iresiphi.read_bundle`](../functions/README.md#read_bundle).
+
+### `batch_row_limit`
+
+```python
+result.batch_row_limit -> int
+```
+
+Returns the effective per-batch row cap for this run (`policy.limits.batch_rows` clamped to `1..=8192`). Safe to read even after close.
+
+### `closed`
+
+```python
+result.closed -> bool
+```
+
+Returns `True` if [`close()`](#close) has been called, else `False`. Safe to read after close.
+
+---
+
+## Methods
+
+| Method | Signature | Description |
+| --- | --- | --- |
+| [`schema`](#schema) | `result.schema(table)` | Return the typed column schema of an in-memory result table. |
+| [`row_count`](#row_count) | `result.row_count(table)` | Return the total number of rows in an in-memory result table. |
+| [`batch`](#batch) | `result.batch(table, offset=0, rows=None)` | Copy one bounded batch of rows from `table`. |
+| [`batches`](#batches) | `result.batches(table, rows=None)` | Return a [`BatchIterator`](batch-iterator.md) over all rows of `table`. |
+| [`evidence_count`](#evidence_count) | `result.evidence_count(kind="primary")` | Return the number of recorded evidence entries of `kind`. |
+| [`evidence`](#evidence) | `result.evidence(kind="primary", offset=0, rows=None)` | Copy one bounded batch of evidence records of `kind`. |
+| [`evidence_batches`](#evidence_batches) | `result.evidence_batches(kind="primary", rows=None)` | Return a [`BatchIterator`](batch-iterator.md) over evidence records of `kind`. |
+| [`close`](#close) | `result.close()` | Release Rust-retained tables, evidence, and report data. |
+
+---
+
+### `schema`
+
+Return the typed column schema list for an in-memory output table.
+
+#### Syntax
+
+```python
+result.schema(table: str) -> list[dict]
+```
+
+#### Arguments
+
+- **`table`** *(required)*: Name of an output table in [`result.outputs`](#outputs).
+
+#### Returns
+
+A list of column descriptor dicts, each containing `"name"`, `"type"` (`{"kind": ...}`), and `"ownership"` (e.g., `"owned"`, `"broadcast"`).
+
+#### Usage Notes
+
+- Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`UNKNOWN_OUTPUT`) if `table` is not present in memory.
+
+#### Example
+
+```python
+for col in result.schema("totals"):
+    print(col["name"], col["type"]["kind"], col["ownership"])
+```
+
+---
+
+### `row_count`
+
+Return the total number of rows in an in-memory output table.
+
+#### Syntax
+
+```python
+result.row_count(table: str) -> int
+```
+
+#### Arguments
+
+- **`table`** *(required)*: Name of an output table in [`result.outputs`](#outputs).
+
+#### Returns
+
+Row count as `int`. Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`UNKNOWN_OUTPUT`) if `table` does not exist in memory.
+
+#### Example
+
+```python
+print("total rows:", result.row_count("totals"))
+```
+
+---
+
+### `batch`
+
+Copy a single bounded slice of rows from an in-memory output table into Python dicts.
+
+#### Syntax
+
+```python
+result.batch(
+    table: str,
+    offset: int = 0,
+    rows: int | None = None,
+) -> list[dict]
+```
+
+#### Arguments
+
+- **`table`** *(required)*: Name of an output table in [`result.outputs`](#outputs).
+- **`offset`** *(optional, default `0`)*: Zero-based starting row index. If `offset >= row_count(table)`, returns `[]`.
+- **`rows`** *(optional, default `None`)*: Maximum rows to copy. Defaults to [`result.batch_row_limit`](#batch_row_limit). Must be between `1` and `batch_row_limit`.
+
+#### Returns
+
+`list[dict]` mapping column names (in declared schema order) to exact Python values.
+
+#### Usage Notes
+
+- Requesting `rows == 0` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`INVALID_ARGUMENT`).
+- Requesting `rows > result.batch_row_limit` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`RESOURCE_LIMIT`).
+- Also enforces `policy.limits.batch_bytes`: a batch stops before exceeding the decoded byte budget (returning fewer than `rows`), and if a single row alone exceeds `batch_bytes`, raises `RESOURCE_LIMIT` rather than truncating.
+- For reading an entire table across multiple batches, prefer [`batches()`](#batches).
+
+#### Example
+
+```python
+first_ten = result.batch("totals", offset=0, rows=10)
+next_ten = result.batch("totals", offset=10, rows=10)
+```
+
+---
+
+### `batches`
+
+Create a lazy [`BatchIterator`](batch-iterator.md) that yields copied batches of rows from `table` until exhausted.
+
+#### Syntax
+
+```python
+result.batches(
+    table: str,
+    rows: int | None = None,
+) -> BatchIterator
+```
+
+#### Arguments
+
+- **`table`** *(required)*: Name of an output table in [`result.outputs`](#outputs).
+- **`rows`** *(optional, default `None`)*: Maximum rows per yielded batch (`1..=result.batch_row_limit`).
+
+#### Returns
+
+A [`BatchIterator`](batch-iterator.md) yielding `list[dict]` per iteration step.
+
+#### Usage Notes
+
+- Validates `table` and `rows` eagerly when `batches()` is called.
+- Each `next()` call copies one bounded batch while respecting both `rows` and `policy.limits.batch_bytes`.
+- Advancing a [`BatchIterator`](batch-iterator.md) after [`result.close()`](#close) raises [`HandleClosedError`](../exceptions/README.md#handleclosederror).
+
+#### Example
+
+```python
+all_rows = [row for batch in result.batches("totals", rows=100) for row in batch]
+print(len(all_rows))
+```
+
+---
+
+### `evidence_count`
+
+Return the number of evidence records of the specified kind retained for this run.
+
+#### Syntax
+
+```python
+result.evidence_count(kind: str = "primary") -> int
+```
+
+#### Arguments
+
+- **`kind`** *(optional, default `"primary"`)*: Evidence stream to inspect:
+  - `"primary"` — per-line primary resolution and status evidence.
+  - `"candidate"` — lookup candidate records (ambiguities, duplicate agreeing candidates).
+  - `"detail"` — one-to-many detail linkage evidence.
+  - `"allocation"` — per-partition and per-recipient allocation conservation evidence.
+
+#### Returns
+
+Record count as `int`.
+
+#### Usage Notes
+
+- Passing an unknown `kind` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`INVALID_ARGUMENT`).
+- By default (`policy.evidence == "problems"`), `"primary"`, `"candidate"`, and `"detail"` evidence records only unresolved lines; pass `evidence="full"` to [`build.policy`](../builders/runtime-bindings-policy.md#policy) to record evidence for every selected line.
+
+#### Example
+
+```python
+print("primary:", result.evidence_count("primary"))
+print("candidates:", result.evidence_count("candidate"))
+```
+
+---
+
+### `evidence`
+
+Copy one bounded batch of evidence records as plain JSON-shaped Python dicts.
+
+#### Syntax
+
+```python
+result.evidence(
+    kind: str = "primary",
+    offset: int = 0,
+    rows: int | None = None,
+) -> list[dict]
+```
+
+#### Arguments
+
+- **`kind`** *(optional, default `"primary"`)*: `"primary"`, `"candidate"`, `"detail"`, or `"allocation"`.
+- **`offset`** *(optional, default `0`)*: Zero-based starting record index.
+- **`rows`** *(optional, default `None`)*: Maximum records to copy (`1..=result.batch_row_limit`).
+
+#### Returns
+
+`list[dict]` of evidence records.
+
+#### Usage Notes
+
+- Unlike table rows from [`batch()`](#batch), scalar values inside evidence records stay in exact tagged JSON form (`{"kind": ..., "value": ...}`); decode them with [`iresiphi.from_tagged`](../functions/README.md#from_tagged) if needed.
+- Subject to the same `batch_rows` and `batch_bytes` limits as [`batch()`](#batch).
+
+#### Example
+
+```python
+ambiguous = [
+    rec for rec in result.evidence("candidate")
+    if rec.get("status") == "ambiguous"
+]
+print("ambiguous candidates:", len(ambiguous))
+```
+
+---
+
+### `evidence_batches`
+
+Create a lazy [`BatchIterator`](batch-iterator.md) over evidence records of `kind`.
+
+#### Syntax
+
+```python
+result.evidence_batches(
+    kind: str = "primary",
+    rows: int | None = None,
+) -> BatchIterator
+```
+
+#### Arguments
+
+- **`kind`** *(optional, default `"primary"`)*: `"primary"`, `"candidate"`, `"detail"`, or `"allocation"`.
+- **`rows`** *(optional, default `None`)*: Maximum records per batch (`1..=result.batch_row_limit`).
+
+#### Returns
+
+A [`BatchIterator`](batch-iterator.md) yielding `list[dict]`.
+
+#### Example
+
+```python
+records = [
+    rec
+    for batch in result.evidence_batches("primary", rows=500)
+    for rec in batch
+]
+print(len(records))
+```
+
+---
+
+### `close`
+
+Release the Rust-owned run report, memory tables, and evidence buffers.
+
+#### Syntax
+
+```python
+result.close() -> None
+```
+
+#### Usage Notes
+
+- Idempotent: repeated calls are harmless.
+- Automatically called at the end of a `with` block.
+- Any rows, manifests, schemas, diagnostics, or evidence already copied into Python remain valid after `close()`.
+- `repr(result)` returns `"<iresiphi.RunResult closed>"` after closing (and `"<iresiphi.RunResult <run_id> <status>>"` while open).
+
+#### Example
+
+```python
+with iresiphi.run(recipe, bindings, policy) as result:
+    rows = result.batch("totals")
+    manifest = result.manifest
+assert result.closed is True
+assert len(rows) >= 0  # already copied into Python
+```
+
+---
+
+## See Also
+
+- [`BatchIterator`](batch-iterator.md) — iterator returned by `batches()` and `evidence_batches()`
+- [`build.policy`](../builders/runtime-bindings-policy.md#policy) — configuring `evidence`, `batch_rows`, and `batch_bytes`
+- [`iresiphi.read_bundle`](../functions/README.md#read_bundle) — reading tables from a bundle run
+- [`iresiphi.from_tagged`](../functions/README.md#from_tagged) — decoding tagged scalar values inside evidence records
+- [`HandleClosedError`](../exceptions/README.md#handleclosederror) — raised on closed handle access

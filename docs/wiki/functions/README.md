@@ -1,0 +1,426 @@
+# Top-Level Functions & Constants
+
+[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Classes](../classes/README.md) · **Functions** · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · [Types](../types/README.md) · [Exceptions](../exceptions/README.md)
+
+Module-level entry points exported directly from `import iresiphi`.
+
+---
+
+## Function Summary
+
+| Function | Signature | Purpose |
+| --- | --- | --- |
+| [`plan`](#plan) | `plan(recipe, bindings, policy)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening sources. |
+| [`validate`](#validate) | `validate(recipe, bindings=None, policy=None, data_checks="none")` | Run static or bound validation checks on a recipe. |
+| [`explain`](#explain) | `explain(recipe, bindings=None, policy=None)` | Inspect a recipe's logical plan, lineage, and bound execution plan. |
+| [`run`](#run) | `run(recipe, bindings, policy, cancel=None, destination=None)` | Execute a recipe on a fresh [`ExecutionContext`](../classes/execution-context.md). |
+| [`load`](#load) | `load(path)` | Load and validate a saved `.iresiphi` file from disk. |
+| [`save`](#save) | `save(recipe, path)` | Write a [`Recipe`](../classes/recipe.md) to a new `.iresiphi` file on disk. |
+| [`read_bundle`](#read_bundle) | `read_bundle(path)` | Read a committed output bundle directory into exact Python rows. |
+| [`cleanup_staging`](#cleanup_staging) | `cleanup_staging(directory, policy)` | Remove abandoned run-owned staging directories under an allowed output root. |
+| [`from_tagged`](#from_tagged) | `from_tagged(value)` | Decode one tagged exact JSON value into its Python scalar equivalent. |
+
+---
+
+## Constants
+
+| Constant | Value (`0.1.0`) | Description |
+| --- | --- | --- |
+| `iresiphi.__version__` | `"0.1.0"` | Installed Iresiphi package version (from Rust crate version). |
+| `iresiphi.FORMAT_VERSION` | `"0.1"` | Supported `.iresiphi` recipe format version. Also exposed as [`build.FORMAT_VERSION`](../builders/README.md#format_version). |
+| `iresiphi.MAX_BATCH_ROWS` | `8192` | Hard ceiling on rows copied in a single [`RunResult.batch`](../classes/run-result.md#batch) or [`BatchIterator`](../classes/batch-iterator.md) step, regardless of `policy.limits.batch_rows`. |
+
+---
+
+## `plan`
+
+Bind a [`Recipe`](../classes/recipe.md), source bindings, and runtime policy into a deferred [`Pipeline`](../classes/pipeline.md) without opening files or executing work.
+
+### Syntax
+
+```python
+iresiphi.plan(recipe: Recipe, bindings: dict, policy: dict) -> Pipeline
+```
+
+### Arguments
+
+- **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
+- **`bindings`** *(required)*: Mapping of source IDs to [`build.binding`](../builders/runtime-bindings-policy.md#binding) dicts.
+- **`policy`** *(required)*: Runtime [`build.policy`](../builders/runtime-bindings-policy.md#policy) dict.
+
+### Returns
+
+A [`Pipeline`](../classes/pipeline.md) instance.
+
+### Usage Notes
+
+- Snapshots `recipe` and deep-copies `bindings` and `policy` immediately.
+- Equivalent to `iresiphi.Pipeline(recipe, bindings, policy)`.
+
+### Example
+
+```python
+import iresiphi
+
+pipeline = iresiphi.plan(recipe, bindings, policy)
+print("feasible:", pipeline.explain()["bound"]["feasible"])
+with pipeline.collect() as result:
+    print(result.status, result.outputs)
+```
+
+### See Also
+
+- [`Pipeline`](../classes/pipeline.md) · [`run`](#run) · [`explain`](#explain)
+
+---
+
+## `validate`
+
+Run static validation on a [`Recipe`](../classes/recipe.md), or bound validation (access, schemas, and optionally full data checks) when `bindings` and `policy` are supplied.
+
+### Syntax
+
+```python
+iresiphi.validate(
+    recipe: Recipe,
+    bindings: dict | None = None,
+    policy: dict | None = None,
+    data_checks: str = "none",
+) -> dict
+```
+
+### Arguments
+
+- **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
+- **`bindings`** *(optional)*: Source bindings dict. Must be provided together with `policy`.
+- **`policy`** *(optional)*: Runtime policy dict. Must be provided together with `bindings`.
+- **`data_checks`** *(optional, default `"none"`)*: `"none"` (access and schema checks only) or `"full"` (also reads and checks source data).
+
+### Returns
+
+A validation report `dict` containing `valid` (`bool`) and `checks` (`list[dict]`).
+
+### Usage Notes
+
+- Thin wrapper around [`Recipe.validate`](../classes/recipe.md#validate).
+- Supplying `data_checks="full"` without `bindings` and `policy` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`MISSING_BINDING`).
+
+### Example
+
+```python
+import iresiphi
+
+report = iresiphi.validate(recipe, bindings, policy, data_checks="full")
+assert report["valid"] is True
+```
+
+### See Also
+
+- [`Recipe.validate`](../classes/recipe.md#validate) · [`explain`](#explain)
+
+---
+
+## `explain`
+
+Inspect a recipe's logical plan, column lineage, and—when bound—execution placement, key transfers, and feasibility.
+
+### Syntax
+
+```python
+iresiphi.explain(
+    recipe: Recipe,
+    bindings: dict | None = None,
+    policy: dict | None = None,
+) -> dict
+```
+
+### Arguments
+
+- **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
+- **`bindings`** *(optional)*: Source bindings dict. Must be provided together with `policy`.
+- **`policy`** *(optional)*: Runtime policy dict. Must be provided together with `bindings`.
+
+### Returns
+
+An explanation `dict` with `nodes` and (when bound) `bound` (`feasible`, `placement`, `transfers`, source capabilities).
+
+### Usage Notes
+
+- Thin wrapper around [`Recipe.explain`](../classes/recipe.md#explain).
+- Never reads source data rows.
+
+### Example
+
+```python
+import iresiphi
+
+info = iresiphi.explain(recipe, bindings, policy)
+print("nodes:", len(info["nodes"]), "feasible:", info["bound"]["feasible"])
+```
+
+### See Also
+
+- [`Recipe.explain`](../classes/recipe.md#explain) · [`Pipeline.explain`](../classes/pipeline.md#explain)
+
+---
+
+## `run`
+
+Execute a [`Recipe`](../classes/recipe.md) on a fresh [`ExecutionContext`](../classes/execution-context.md) and return a [`RunResult`](../classes/run-result.md).
+
+### Syntax
+
+```python
+iresiphi.run(
+    recipe: Recipe,
+    bindings: dict,
+    policy: dict,
+    cancel: CancellationToken | None = None,
+    destination: str | os.PathLike | None = None,
+) -> RunResult
+```
+
+### Arguments
+
+- **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
+- **`bindings`** *(required)*: Mapping of source IDs to [`build.binding`](../builders/runtime-bindings-policy.md#binding) dicts.
+- **`policy`** *(required)*: Runtime [`build.policy`](../builders/runtime-bindings-policy.md#policy) dict.
+- **`cancel`** *(optional)*: [`CancellationToken`](../classes/cancellation-token.md) for cooperative cancellation.
+- **`destination`** *(optional)*: New directory path for writing a committed bundle. Omit (`None`) to collect results in memory.
+
+### Returns
+
+A [`RunResult`](../classes/run-result.md) handle (for status `"succeeded"` or `"succeeded_with_unresolved"`).
+
+### Usage Notes
+
+- Equivalent to `ExecutionContext().run(recipe, bindings, policy, cancel=cancel, destination=destination)`.
+- Raises [`IresiphiError`](../exceptions/README.md#iresiphierror), [`RunCancelled`](../exceptions/README.md#runcancelled), or [`RunInterrupted`](../exceptions/README.md#runinterrupted) on failure, cancellation, or Ctrl-C, with `error.report` holding the run report.
+- Always close the returned [`RunResult`](../classes/run-result.md) (use a `with` block).
+
+### Example
+
+```python
+import iresiphi
+
+with iresiphi.run(recipe, bindings, policy) as result:
+    print(result.run_id, result.status)
+    rows = result.batch("totals")
+```
+
+### See Also
+
+- [`ExecutionContext.run`](../classes/execution-context.md#run) · [`RunResult`](../classes/run-result.md) · [`CancellationToken`](../classes/cancellation-token.md)
+
+---
+
+## `load`
+
+Open a saved `.iresiphi` UTF-8 JSON file from disk and validate it fully in Rust.
+
+### Syntax
+
+```python
+iresiphi.load(path: str | os.PathLike) -> Recipe
+```
+
+### Arguments
+
+- **`path`** *(required)*: Path to an existing `.iresiphi` file.
+
+### Returns
+
+A validated [`Recipe`](../classes/recipe.md) handle.
+
+### Usage Notes
+
+- Reads the file as UTF-8 and delegates to [`Recipe.from_json`](../classes/recipe.md#from_json).
+- Raises `OSError` / `FileNotFoundError` for filesystem errors, or [`IresiphiError`](../exceptions/README.md#iresiphierror) if the recipe JSON is invalid.
+
+### Example
+
+```python
+import iresiphi
+
+with iresiphi.load("examples/customer_month.iresiphi") as recipe:
+    print(recipe.name, recipe.hash)
+```
+
+### See Also
+
+- [`save`](#save) · [`Recipe.from_json`](../classes/recipe.md#from_json)
+
+---
+
+## `save`
+
+Write a [`Recipe`](../classes/recipe.md) to a **new** `.iresiphi` file using Rust's exact UTF-8 JSON serializer.
+
+### Syntax
+
+```python
+iresiphi.save(recipe: Recipe, path: str | os.PathLike) -> None
+```
+
+### Arguments
+
+- **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md) handle.
+- **`path`** *(required)*: Destination file path. **Must not already exist.**
+
+### Returns
+
+`None`.
+
+### Usage Notes
+
+- Opens `path` with mode `"x"` (exclusive creation), so existing files are never silently overwritten (`FileExistsError` is raised if `path` exists).
+- Reopening the saved file with [`load`](#load) produces the exact same [`Recipe.hash`](../classes/recipe.md#hash).
+
+### Example
+
+```python
+from pathlib import Path
+import iresiphi
+
+out_file = Path(work_dir) / "order_totals.iresiphi"
+iresiphi.save(recipe, out_file)
+
+with iresiphi.load(out_file) as reopened:
+    assert reopened.hash == recipe.hash
+```
+
+### See Also
+
+- [`load`](#load) · [`Recipe.to_json`](../classes/recipe.md#to_json)
+
+---
+
+## `read_bundle`
+
+Read a committed output directory bundle (created by `run(..., destination=...)` or `Pipeline.run(...)`) back into exact Python row dictionaries.
+
+### Syntax
+
+```python
+iresiphi.read_bundle(path: str | os.PathLike) -> dict[str, list[dict]]
+```
+
+### Arguments
+
+- **`path`** *(required)*: Path to a committed Iresiphi output bundle directory.
+
+### Returns
+
+A `dict` mapping each table name (including system tables prefixed with `_`, such as `_reconciliation`) to a `list[dict]` of rows containing exact Python values (`str`, `int`, `Decimal`, `datetime.date`, `bool`, `None`).
+
+### Usage Notes
+
+- Runs with the Python GIL released during Rust bundle decoding.
+- Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) if the bundle is missing, corrupt, or uncommitted.
+
+### Example
+
+```python
+import iresiphi
+
+tables = iresiphi.read_bundle(bundle_dir)
+for name, rows in tables.items():
+    if not name.startswith("_"):
+        print(name, len(rows), rows[:1])
+```
+
+### See Also
+
+- [`Pipeline.run`](../classes/pipeline.md#run) · [`ExecutionContext.run`](../classes/execution-context.md#run) · [`cleanup_staging`](#cleanup_staging)
+
+---
+
+## `cleanup_staging`
+
+Explicitly remove abandoned run-owned staging directories (left behind, for example, after an abrupt process crash) inside an approved output root.
+
+### Syntax
+
+```python
+iresiphi.cleanup_staging(
+    directory: str | os.PathLike,
+    policy: dict,
+) -> dict
+```
+
+### Arguments
+
+- **`directory`** *(required)*: Directory to scan (non-recursively) for abandoned staging entries. Must lie inside `policy["allowed_output_roots"]`.
+- **`policy`** *(required)*: Runtime [`build.policy`](../builders/runtime-bindings-policy.md#policy) dict authorizing `directory` as an output root.
+
+### Returns
+
+A cleanup report `dict` with keys:
+- `removed` (`list[str]`): Paths of abandoned staging directories removed.
+- `skipped` (`list[dict]`): Entries matching `.iresiphi-<32 hex>` that were left alone, each with `{"path": ..., "reason": ...}` (e.g., locked by an active run, unexpected user files, wrong permissions).
+- `leftovers` (`list[dict]`): Any remaining entries that could not be removed.
+
+### Usage Notes
+
+- Only removes real directories named `.iresiphi-<32 hex chars>` that are owned by the current OS user with `0700` permissions, not locked by a live run, and containing only staging files.
+- Never follows symlinks or deletes caller-created files.
+- Calling `cleanup_staging` on a path outside `policy["allowed_output_roots"]` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`POLICY_DENIED`).
+
+### Example
+
+```python
+import iresiphi
+from iresiphi import build as b
+
+policy = b.policy(read_roots=[output_dir], output_roots=[output_dir])
+report = iresiphi.cleanup_staging(output_dir, policy)
+print("removed:", report["removed"])
+print("skipped:", report["skipped"])
+```
+
+### See Also
+
+- [`build.policy`](../builders/runtime-bindings-policy.md#policy) · [`ExecutionContext.run`](../classes/execution-context.md#run)
+
+---
+
+## `from_tagged`
+
+Convert a single tagged exact JSON value (`{"kind": ..., "value": ...}` or `{"kind": "null"}`) into its exact Python scalar equivalent.
+
+### Syntax
+
+```python
+iresiphi.from_tagged(value: dict) -> str | int | Decimal | datetime.date | bool | None
+```
+
+### Arguments
+
+- **`value`** *(required)*: A tagged scalar dictionary produced by [`build.tagged`](../types/README.md#tagged), [`Recipe.to_dict`](../classes/recipe.md#to_dict), or [`RunResult.evidence`](../classes/run-result.md#evidence).
+
+### Returns
+
+The exact Python scalar (`str`, `int`, `decimal.Decimal`, `datetime.date`, `bool`, or `None`).
+
+### Usage Notes
+
+- Validates and canonicalizes the value through Rust before conversion.
+- Invalid tags, out-of-range dates (e.g., `"0000-01-01"`), or malformed decimals raise [`IresiphiError`](../exceptions/README.md#iresiphierror) (`INVALID_VALUE` or `INVALID_DATE`).
+- Inverse of [`build.tagged`](../types/README.md#tagged).
+
+### Example
+
+```python
+import datetime
+from decimal import Decimal
+import iresiphi
+
+assert iresiphi.from_tagged({"kind": "int64", "value": "-9223372036854775808"}) == -(2**63)
+assert iresiphi.from_tagged({"kind": "decimal", "value": "+007.50"}) == Decimal("7.50")
+assert iresiphi.from_tagged({"kind": "date", "value": "2026-11-12"}) == datetime.date(2026, 11, 12)
+assert iresiphi.from_tagged({"kind": "null"}) is None
+```
+
+### See Also
+
+- [`build.tagged`](../types/README.md#tagged) · [Data Types & Exact Values](../types/README.md) · [`RunResult.evidence`](../classes/run-result.md#evidence)

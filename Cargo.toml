@@ -18,6 +18,8 @@ include = [
     "/scripts/third_party_notices.py",
     "/python/**",
     "/docs/preview.md",
+    "/docs/reconciliation.md",
+    "/docs/modeling.md",
     "/docs/allocation.md",
     "/docs/sqlite.md",
     "/docs/measurements/**",

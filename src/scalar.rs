@@ -211,6 +211,9 @@ impl Decimal {
 
     /// Exact comparison by mathematical value, never overflowing.
     pub fn cmp_value(self, other: Self) -> Ordering {
+        if self.scale == other.scale {
+            return self.coefficient.cmp(&other.coefficient);
+        }
         let s = self.scale.max(other.scale);
         if let (Some(left), Some(right)) = (self.rescale(s), other.rescale(s)) {
             return left.cmp(&right);

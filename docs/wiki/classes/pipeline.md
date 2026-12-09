@@ -1,0 +1,161 @@
+# `Pipeline`
+
+[Home](../README.md) · [Classes](README.md) · **`Pipeline`**
+
+A deferred combination of a [`Recipe`](recipe.md), runtime source [`binding`](../builders/runtime-bindings-policy.md#binding)s, and a [`policy`](../builders/runtime-bindings-policy.md#policy).
+
+Constructing a `Pipeline` (directly or via [`iresiphi.plan`](../functions/README.md#plan)) does not open any source files or execute any computation. Each call to [`collect()`](#collect) or [`run()`](#run) observes the current files on disk.
+
+---
+
+## Constructor
+
+### `Pipeline(recipe, bindings, policy)`
+
+```python
+iresiphi.Pipeline(recipe: Recipe, bindings: dict, policy: dict) -> Pipeline
+```
+
+#### Arguments
+
+- **`recipe`** *(required)*: An open [`Recipe`](recipe.md) handle.
+- **`bindings`** *(required)*: Mapping of source IDs to [`build.binding`](../builders/runtime-bindings-policy.md#binding) dicts.
+- **`policy`** *(required)*: Runtime policy dict built with [`build.policy`](../builders/runtime-bindings-policy.md#policy).
+
+#### Returns
+
+A [`Pipeline`](pipeline.md) instance.
+
+#### Usage Notes
+
+- Snapshots `recipe` (via `Recipe.from_json(recipe.to_json())`) and deep-copies `bindings` and `policy` at construction time, so later mutations to those dicts or closing the original `recipe` do not alter the pipeline.
+- Does not open files, inspect schemas, or read data until [`explain()`](#explain), [`collect()`](#collect), or [`run()`](#run) is called.
+- Prefer the module-level constructor [`iresiphi.plan`](../functions/README.md#plan) for concise readability.
+
+#### Example
+
+```python
+import iresiphi
+from iresiphi import build as b
+
+pipeline = iresiphi.plan(recipe, bindings, policy)
+# Equivalent to: iresiphi.Pipeline(recipe, bindings, policy)
+```
+
+---
+
+## Methods
+
+| Method | Signature | Description |
+| --- | --- | --- |
+| [`explain`](#explain) | `pipeline.explain()` | Return the bound execution explanation without reading rows. |
+| [`collect`](#collect) | `pipeline.collect(cancel=None)` | Execute and retain result tables in memory inside a [`RunResult`](run-result.md). |
+| [`run`](#run) | `pipeline.run(destination, cancel=None)` | Execute and stream results into a new directory bundle at `destination`. |
+
+---
+
+### `explain`
+
+Explain the bound pipeline (logical nodes, lineage, placement, transfers, and feasibility) without reading data rows.
+
+#### Syntax
+
+```python
+pipeline.explain() -> dict
+```
+
+#### Returns
+
+An explanation `dict` identical to [`recipe.explain(bindings, policy)`](recipe.md#explain).
+
+#### Example
+
+```python
+info = pipeline.explain()
+print("feasible:", info["bound"]["feasible"])
+```
+
+---
+
+### `collect`
+
+Execute the pipeline on a fresh [`ExecutionContext`](execution-context.md) and return an in-memory [`RunResult`](run-result.md).
+
+#### Syntax
+
+```python
+pipeline.collect(cancel: CancellationToken | None = None) -> RunResult
+```
+
+#### Arguments
+
+- **`cancel`** *(optional)*: A [`CancellationToken`](cancellation-token.md) for cooperative cancellation.
+
+#### Returns
+
+A [`RunResult`](run-result.md) holding in-memory output tables, manifest, diagnostics, and evidence. Remember to close it (or use `with`).
+
+#### Usage Notes
+
+- Calls [`iresiphi.run`](../functions/README.md#run) with `destination=None`.
+- Raises [`IresiphiError`](../exceptions/README.md#iresiphierror), [`RunCancelled`](../exceptions/README.md#runcancelled), or [`RunInterrupted`](../exceptions/README.md#runinterrupted) on failure or cancellation.
+
+#### Example
+
+```python
+with pipeline.collect() as result:
+    for row in result.batch("totals"):
+        print(row)
+```
+
+---
+
+### `run`
+
+Execute the pipeline and write a committed directory bundle at a **new** `destination` path.
+
+#### Syntax
+
+```python
+pipeline.run(
+    destination: str | os.PathLike,
+    cancel: CancellationToken | None = None,
+) -> RunResult
+```
+
+#### Arguments
+
+- **`destination`** *(required)*: Path to a **non-existent** directory inside an `output_roots` directory permitted by `policy`.
+- **`cancel`** *(optional)*: A [`CancellationToken`](cancellation-token.md) for cooperative cancellation.
+
+#### Returns
+
+A [`RunResult`](run-result.md) carrying the manifest, status, and diagnostics for the delivered bundle. (Output rows are written to disk rather than retained in memory; read them with [`iresiphi.read_bundle`](../functions/README.md#read_bundle).)
+
+#### Usage Notes
+
+- `destination` must not already exist and must lie within `policy["allowed_output_roots"]`; otherwise raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`POLICY_DENIED` or sink error).
+- Writes atomically through a run-owned staging directory; failed or cancelled runs publish nothing.
+
+#### Example
+
+```python
+from pathlib import Path
+import iresiphi
+
+bundle_dir = Path(root) / "output_bundle"
+with pipeline.run(bundle_dir) as result:
+    print(result.status, result.manifest["resolved_rows"])
+
+tables = iresiphi.read_bundle(bundle_dir)
+print(tables["totals"])
+```
+
+---
+
+## See Also
+
+- [`iresiphi.plan`](../functions/README.md#plan) — factory function returning a `Pipeline`
+- [`ExecutionContext`](execution-context.md) — serialized execution engine
+- [`RunResult`](run-result.md) — inspecting collected or delivered results
+- [`iresiphi.read_bundle`](../functions/README.md#read_bundle) — reading a delivered directory bundle
