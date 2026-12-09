@@ -138,3 +138,33 @@ not a descendant. To sample, start the workload through a wrapper that calls
 `prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)` before `exec`, then run
 `eu-stack -p PID -n 60` in a loop until it exits. Without debug info, inlined
 functions are attributed to their callers.
+
+## Full evidence follow-up
+
+[#89](https://github.com/andrew3stedall/iresiphi/issues/89) writes evidence
+from borrowed source records. Workers combine JSON serialization and CSV
+escaping, then hand off one buffer per evidence table in each chunk. The
+bundle format, including the repeated candidate observations, is unchanged.
+
+Measured on the same x86_64 machine with the same generated 100,000-line
+invoice fixture. All runs used release builds, the workload example, full
+evidence, a 1 GiB output limit, and a fresh destination on the same filesystem.
+The immediate baseline and new writer alternated for three runs each. The
+historical commit was rerun once.
+
+| Build | End-to-end time | Evidence phase |
+| --- | ---: | ---: |
+| Original profile commit `e6ea456` | 26.26 s | 15.02 s |
+| Immediate baseline `c4ec9c3`, median | 7.29 s | 6.46 s |
+| Direct evidence writer, median | 2.40 s | 1.29 s |
+
+The direct writer ran in 2.31–2.50 s, compared with 6.52–8.09 s on the
+immediate baseline. The medians give a 3.0× end-to-end speedup and a 5.0×
+speedup in the manifest's estimate of evidence phase time. The full
+pipeline was 10.9× faster than the original profile commit, including
+the improvements already merged before #89.
+
+Each run wrote 803,504,163 bytes of CSV, with 100,000 primary, 299,998
+candidate and 150,000 detail evidence records. All six tables and
+`schema.json` matched byte for byte across the three builds. Reconciliation
+totals matched as well. Run manifests contain timing and run identity fields.

@@ -3,6 +3,7 @@ use crate::{
         PARTITIONS, QUEUED_BATCHES, RunControl, WORKER_THREAD, busy, engine_batch_rows, run_id,
     },
     cancel::{Cancellation, RunPhase},
+    evidence,
     model::*,
     parallel,
     results::{Encoded, Encoder, Record, Results, Retained, Rows},
@@ -1714,8 +1715,8 @@ impl Lines {
         self.items.push(item);
         Ok(())
     }
-    fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()> {
-        let item = self.encoder.record(kind, record)?;
+    fn record(&mut self, kind: Record, record: impl Serialize) -> Result<()> {
+        let item = self.encoder.record(kind, &record)?;
         self.items.push(item);
         Ok(())
     }
@@ -2603,12 +2604,43 @@ fn execute(
     let mut asserted_lines = 0usize;
     let mut agreed_duplicate_recorded = 0usize;
     let full_evidence = policy.evidence == crate::model::Evidence::Full;
+    let evidence_paths: BTreeMap<&str, Vec<Vec<&Relationship>>> = recipe
+        .relationships
+        .iter()
+        .map(|rel| {
+            let paths = rel
+                .from_keys
+                .iter()
+                .chain(rel.range_keys.iter().map(|key| &key.value))
+                .filter_map(|key| {
+                    let (path, _) = crate::validation::key_path(recipe, &rel.from, key);
+                    (!path.is_empty()).then(|| {
+                        path.into_iter()
+                            .map(|id| {
+                                recipe
+                                    .relationships
+                                    .iter()
+                                    .find(|hop| hop.id == id)
+                                    .expect("validated key path")
+                            })
+                            .collect()
+                    })
+                })
+                .collect();
+            (rel.id.as_str(), paths)
+        })
+        .collect();
     // A streamed anchor is decoded on a thread of its own, started while the
     // output before it still runs.
     std::thread::scope(|scope| -> Result<()> {
         let mut ahead: Option<(usize, Decoder<'_>)> = None;
         for (position, output) in recipe.outputs.iter().enumerate() {
             progress.nodes.push(format!("output:{}", output.id));
+            let anchor_relationships: Vec<_> = recipe
+                .relationships
+                .iter()
+                .filter(|rel| rel.from == output.anchor)
+                .collect();
             let parents = output
                 .detail
                 .then(|| detail_parents(recipe, &sources, &matches, &output.anchor));
@@ -2994,92 +3026,94 @@ fn execute(
                 if !full_evidence && status == "matched" && has_agreed_duplicates {
                     out.agreed_duplicate_recorded += 1;
                 }
-                let mut lookups = vec![];
-                let mut steps: Vec<_> = recipe
-                    .relationships
-                    .iter()
-                    .filter(|rel| record_line && rel.from == output.anchor)
-                    .map(|rel| (rel, row_index))
-                    .collect();
+                let mut lookups = smallvec::SmallVec::new();
+                let mut steps = smallvec::SmallVec::<[(&Relationship, usize); 8]>::new();
                 if record_line {
+                    steps.extend(anchor_relationships.iter().map(|&rel| (rel, row_index)));
                     for (hop_id, hop_pos) in &extra_hops {
                         if let Some(hop) = recipe.relationships.iter().find(|r| &r.id == hop_id) {
                             steps.push((hop, *hop_pos));
                         }
                     }
                 }
-                let mut recorded = std::collections::BTreeSet::new();
+                let mut recorded = BTreeSet::new();
                 let mut step = 0;
                 while step < steps.len() {
                     let (rel, position) = steps[step];
                     step += 1;
-                    if !recorded.insert((&rel.id, position)) {
+                    if !recorded.insert((rel.id.as_str(), position)) {
                         continue;
                     }
-                    for key in rel
-                        .from_keys
-                        .iter()
-                        .chain(rel.range_keys.iter().map(|rk| &rk.value))
-                    {
+                    for path in &evidence_paths[rel.id.as_str()] {
                         let mut source_row = position;
-                        for id in crate::validation::key_path(recipe, &rel.from, key).0 {
-                            let hop = recipe
-                                .relationships
-                                .iter()
-                                .find(|r| r.id == id)
-                                .expect("validated key path");
+                        for &hop in path {
                             steps.push((hop, source_row));
-                            if outcomes[id][source_row].status != "matched" {
+                            if outcomes[&hop.id][source_row].status != "matched" {
                                 break;
                             }
-                            source_row = matches.candidates[id][source_row][0];
+                            source_row = matches.candidates[&hop.id][source_row][0];
                         }
                     }
                     let found = &matches.candidates[&rel.id][position];
                     let outcome = &outcomes[&rel.id][position];
                     let to_one = rel.cardinality != Cardinality::OneToMany;
-                    let references = |ids: &[usize]| {
-                        ids.iter()
-                            .map(|i| &view.row(&rel.to, *i).reference)
-                            .collect::<Vec<_>>()
+                    let references = || {
+                        found
+                            .iter()
+                            .map(|i| (&view.row(&rel.to, *i).reference).into())
+                            .collect()
                     };
                     for &candidate in found {
                         let target = view.row(&rel.to, candidate);
                         if to_one {
-                            let mut entry = serde_json::json!({"output":output.id,"relationship":rel.id,"anchor":row.reference,"status":outcome.status,"candidate_count":found.len(),"selected":outcome.status == "matched","candidate":target.reference,"original":target.raw});
-                            if outcome.agreed_duplicates {
-                                entry["agreed"] = serde_json::Value::Bool(true);
-                            }
-                            out.record(Record::Candidate, entry)?;
+                            out.record(
+                                Record::Candidate,
+                                evidence::Candidate {
+                                    agreed: outcome.agreed_duplicates.then_some(true),
+                                    anchor: (&row.reference).into(),
+                                    candidate: (&target.reference).into(),
+                                    candidate_count: found.len(),
+                                    original: &target.raw,
+                                    output: &output.id,
+                                    relationship: &rel.id,
+                                    selected: outcome.status == "matched",
+                                    status: outcome.status,
+                                },
+                            )?;
                         } else {
-                            out.record(Record::Detail, serde_json::json!({"output":output.id,"relationship":rel.id,"parent":row.reference,"detail":target.reference,"original":target.raw}))?;
+                            out.record(
+                                Record::Detail,
+                                evidence::Detail {
+                                    detail: (&target.reference).into(),
+                                    original: &target.raw,
+                                    output: &output.id,
+                                    parent: (&row.reference).into(),
+                                    relationship: &rel.id,
+                                },
+                            )?;
                         }
                     }
-                    let selected = (to_one && outcome.status == "matched")
-                        .then(|| &view.row(&rel.to, found[0]).reference);
-                    let ambiguous = if to_one && outcome.status == "ambiguous" {
-                        references(found)
-                    } else {
-                        vec![]
-                    };
-                    let mut lookup_entry = serde_json::json!({"relationship":rel.id,"cardinality":rel.cardinality,"status":outcome.status,"reason":outcome.reason,"candidate_count":found.len(),"selected":selected,"ambiguous_references":ambiguous,"candidates":found.iter().map(|i|view.row(&rel.to, *i)).collect::<Vec<_>>()});
-                    if to_one && outcome.agreed_duplicates {
-                        lookup_entry["agreed_references"] = serde_json::json!(references(found));
-                    }
-                    lookups.push(lookup_entry);
+                    lookups.push(evidence::Lookup {
+                        agreed_references: (to_one && outcome.agreed_duplicates).then(references),
+                        ambiguous_references: if to_one && outcome.status == "ambiguous" {
+                            references()
+                        } else {
+                            vec![]
+                        },
+                        candidate_count: found.len(),
+                        candidates: found.iter().map(|i| view.row(&rel.to, *i).into()).collect(),
+                        cardinality: &rel.cardinality,
+                        reason: outcome.reason.as_deref(),
+                        relationship: &rel.id,
+                        selected: (to_one && outcome.status == "matched")
+                            .then(|| (&view.row(&rel.to, found[0]).reference).into()),
+                        status: outcome.status,
+                    });
                 }
-                let mut record = if record_line {
-                    serde_json::json!({"output":output.id,"source":row.reference,"original":row.raw,"status":status,"reason":values["_reason"],"relationships":lookups})
-                } else {
-                    serde_json::Value::Null
-                };
-                if record_line && output.detail {
-                    record["parent"] = serde_json::json!(parent_reference);
-                }
-                if record_line && !clashes.is_empty() {
+                let duplicates = if record_line && !clashes.is_empty() {
                     let dup_source = declared.sources.iter().find(|s| s.id == dup_source_id);
                     let dup_rows = &sources[dup_source_id];
-                    let dup_entries: Vec<serde_json::Value> = clashes
+                    clashes
                         .iter()
                         .map(|clash| {
                             let others: Vec<serde_json::Value> = clash
@@ -3105,21 +3139,23 @@ fn execute(
                                 "other_records": others,
                             })
                         })
-                        .collect();
-                    record["duplicates"] = serde_json::json!(dup_entries);
-                }
-                if let (true, Some(identity)) = (record_line, &member_identity) {
-                    record["member"] = key_values(row, identity);
-                    if !allocations.is_empty() {
-                        record["allocations"] = allocations
-                            .iter()
-                            .map(|(a, outcome, _)| {
-                                (a.name.clone(), outcome.members[row_index].evidence.clone())
-                            })
-                            .collect::<serde_json::Map<_, _>>()
-                            .into();
-                    }
-                }
+                        .collect()
+                } else {
+                    vec![]
+                };
+                let member = member_identity.as_ref().filter(|_| record_line);
+                let member_values = member.map(|identity| key_values(row, identity));
+                let allocation_values = (member.is_some() && !allocations.is_empty()).then(|| {
+                    allocations
+                        .iter()
+                        .map(|(a, outcome, _)| {
+                            (a.name.as_str(), &outcome.members[row_index].evidence)
+                        })
+                        .collect()
+                });
+                let reason = record_line.then(|| values["_reason"].clone());
+                let mut group = None;
+                let mut aggregate_inputs = None;
                 if grouped {
                     let keys: BTreeMap<String, Value> = output
                         .group_by
@@ -3127,18 +3163,19 @@ fn execute(
                         .map(|k| (k.clone(), values.get(k).cloned().unwrap_or(Value::Null)))
                         .collect();
                     if record_line {
-                        record["group"] = keys
-                            .iter()
-                            .map(|(k, v)| (k.clone(), crate::adapters::plain_value(v)))
-                            .collect::<serde_json::Map<_, _>>()
-                            .into();
-                        record["aggregate_inputs"] = output
-                            .aggregates
-                            .iter()
-                            .zip(&inputs)
-                            .map(|(a, input)| (a.name.clone(), input.is_some().into()))
-                            .collect::<serde_json::Map<_, _>>()
-                            .into();
+                        group = Some(
+                            keys.iter()
+                                .map(|(k, v)| (k.clone(), crate::adapters::plain_value(v)))
+                                .collect(),
+                        );
+                        aggregate_inputs = Some(
+                            output
+                                .aggregates
+                                .iter()
+                                .zip(&inputs)
+                                .map(|(a, input)| (a.name.as_str(), input.is_some()))
+                                .collect(),
+                        );
                     }
                     out.members.push(Member {
                         key: group_key(keys.values())?,
@@ -3153,8 +3190,26 @@ fn execute(
                     }
                     out.row(values)?;
                 }
-                if record_line {
-                    out.record(Record::Primary, record)?;
+                if let Some(reason) = reason {
+                    out.record(
+                        Record::Primary,
+                        evidence::Primary {
+                            aggregate_inputs,
+                            allocations: allocation_values,
+                            duplicates,
+                            group,
+                            member: member_values,
+                            original: &row.raw,
+                            output: &output.id,
+                            parent: output
+                                .detail
+                                .then(|| parent_reference.as_ref().map(Into::into)),
+                            reason,
+                            relationships: lookups,
+                            source: (&row.reference).into(),
+                            status,
+                        },
+                    )?;
                 } else {
                     out.unrecorded += 1;
                 }
@@ -3207,7 +3262,14 @@ fn execute(
                 out
             };
             let size = policy.limits.batch_rows.max(1);
-            let chunk = size.min(LINE_CHUNK);
+            // Full evidence chunks produce more bytes per line than ordinary
+            // output. Smaller jobs keep the queued buffers and the work at the
+            // end of each batch smaller.
+            let chunk = size.min(if full_evidence && columns.is_some() {
+                LINE_CHUNK / 2
+            } else {
+                LINE_CHUNK
+            });
             let threads = if anchor_records > chunk {
                 parallel::workers()
             } else {
@@ -3288,12 +3350,13 @@ fn execute(
                     let mut apply = |made: Lines| -> Result<()> {
                         check(flag)?;
                         let recording = Instant::now();
-                        for (n, item) in made.items.into_iter().enumerate() {
+                        let items = made.items.into_iter().enumerate().map(|(n, item)| {
                             if n % LINE_CHUNK == LINE_CHUNK - 1 {
                                 check(flag)?;
                             }
-                            results.encoded(&output.id, item, &made.encoder)?;
-                        }
+                            Ok(item)
+                        });
+                        results.encoded_chunk(&output.id, items, &made.encoder)?;
                         if let Some(error) = made.failure {
                             return Err(error);
                         }

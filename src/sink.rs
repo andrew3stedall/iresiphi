@@ -15,7 +15,7 @@ use std::{
     collections::BTreeMap,
     ffi::{CStr, CString},
     fs::File,
-    io::{Read, Write},
+    io::{BufWriter, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::ffi::OsStrExt,
@@ -354,23 +354,36 @@ impl Drop for Stage {
     }
 }
 
-/// Every file of one bundle shares one byte budget, `limits.output_bytes`.
+/// Every file of one bundle shares `limits.output_bytes`. Evidence rows move
+/// from pending to written as their chunk reaches the file.
 struct BudgetWriter<'a> {
     file: File,
     total: Rc<Cell<usize>>,
+    pending_evidence: Rc<Cell<usize>>,
     limit: usize,
     cancel: &'a AtomicBool,
+    evidence: bool,
 }
 impl Write for BudgetWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(std::io::Error::other("CANCELLED"));
         }
-        if bytes.len() > self.limit.saturating_sub(self.total.get()) {
+        let total = self.total.get();
+        let pending = self.pending_evidence.get();
+        let remaining = if self.evidence {
+            pending.min(self.limit.saturating_sub(total))
+        } else {
+            self.limit.saturating_sub(total).saturating_sub(pending)
+        };
+        if bytes.len() > remaining {
             return Err(std::io::Error::other("RESOURCE_LIMIT"));
         }
         let count = self.file.write(bytes)?;
-        self.total.set(self.total.get() + count);
+        self.total.set(total + count);
+        if self.evidence {
+            self.pending_evidence.set(pending - count);
+        }
         Ok(count)
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -445,10 +458,15 @@ pub(crate) fn schema_columns(schema: &serde_json::Value, table: &str) -> Result<
         .collect()
 }
 
-/// One table being written: its CSV writer, the columns every row must have and
-/// the staging file it writes until commit names it.
+/// Output tables take CSV fields. Evidence tables take complete CSV rows.
+enum TableWriter<'a> {
+    Csv(csv::Writer<BudgetWriter<'a>>),
+    Evidence(BufWriter<BudgetWriter<'a>>),
+}
+
+/// One staged table, with its column order and temporary filename.
 struct TableFile<'a> {
-    writer: csv::Writer<BudgetWriter<'a>>,
+    writer: TableWriter<'a>,
     columns: Vec<String>,
     filename: String,
 }
@@ -467,6 +485,7 @@ pub(crate) struct Staged<'a> {
     stage: Option<Stage>,
     tables: BTreeMap<String, TableFile<'a>>,
     total: Rc<Cell<usize>>,
+    pending_evidence: Rc<Cell<usize>>,
     limit: usize,
     cancel: &'a dyn Cancellation,
 }
@@ -504,6 +523,7 @@ impl<'a> Staged<'a> {
             stage: None,
             tables: BTreeMap::new(),
             total: Rc::new(Cell::new(0)),
+            pending_evidence: Rc::new(Cell::new(0)),
             limit: policy.limits.output_bytes,
             cancel,
         })
@@ -538,15 +558,7 @@ impl<'a> Staged<'a> {
         if self.has(table) {
             return Ok(());
         }
-        self.start()?;
-        let filename = format!("part-{}.csv", self.tables.len());
-        let stage = self.stage.as_mut().expect("started");
-        let budget = BudgetWriter {
-            file: stage.file(&filename)?,
-            total: self.total.clone(),
-            limit: self.limit,
-            cancel: self.cancel.flag(),
-        };
+        let (filename, budget) = self.table_file(false)?;
         let mut writer = csv::WriterBuilder::new()
             .terminator(csv::Terminator::Any(b'\n'))
             .from_writer(budget);
@@ -556,13 +568,89 @@ impl<'a> Staged<'a> {
         self.tables.insert(
             table.to_owned(),
             TableFile {
-                writer,
+                writer: TableWriter::Csv(writer),
                 columns,
                 filename,
             },
         );
         Ok(())
     }
+
+    fn table_file(&mut self, evidence: bool) -> Result<(String, BudgetWriter<'a>)> {
+        self.start()?;
+        let filename = format!("part-{}.csv", self.tables.len());
+        let stage = self.stage.as_mut().expect("started");
+        let budget = BudgetWriter {
+            file: stage.file(&filename)?,
+            total: self.total.clone(),
+            pending_evidence: self.pending_evidence.clone(),
+            limit: self.limit,
+            cancel: self.cancel.flag(),
+            evidence,
+        };
+        Ok((filename, budget))
+    }
+
+    pub(crate) fn begin_evidence(&mut self, table: &str) -> Result<()> {
+        if self.has(table) {
+            return Ok(());
+        }
+        const HEADER: &[u8] = b"record_json\n";
+        let (filename, budget) = self.table_file(true)?;
+        self.charge_evidence_bytes(HEADER.len())?;
+        let mut writer = BufWriter::with_capacity(128 * 1024, budget);
+        writer
+            .write_all(HEADER)
+            .map_err(|e| writer_error(e.to_string()))?;
+        self.tables.insert(
+            table.to_owned(),
+            TableFile {
+                writer: TableWriter::Evidence(writer),
+                columns: vec!["record_json".into()],
+                filename,
+            },
+        );
+        Ok(())
+    }
+
+    /// Charge each evidence row in line order, even when several rows will
+    /// share a write. Chunk size cannot change when the byte limit is checked.
+    pub(crate) fn charge_evidence_bytes(&self, bytes: usize) -> Result<()> {
+        if self.cancel.flag().load(Ordering::Acquire) {
+            return Err(fail("CANCELLED", "cancelled writing CSV"));
+        }
+        let pending = self.pending_evidence.get();
+        if bytes
+            > self
+                .limit
+                .saturating_sub(self.total.get())
+                .saturating_sub(pending)
+        {
+            return Err(writer_error("RESOURCE_LIMIT".into()));
+        }
+        self.pending_evidence.set(pending + bytes);
+        Ok(())
+    }
+
+    /// Append complete, already quoted single-cell CSV rows that were charged
+    /// to the output budget when the caller accepted them.
+    pub(crate) fn evidence_rows(&mut self, table: &str, rows: &[u8]) -> Result<()> {
+        if self.cancel.flag().load(Ordering::Acquire) {
+            return Err(fail("CANCELLED", "cancelled writing CSV"));
+        }
+        let Some(TableWriter::Evidence(writer)) =
+            self.tables.get_mut(table).map(|file| &mut file.writer)
+        else {
+            return Err(fail(
+                "INVALID_SCHEMA",
+                format!("evidence table {table} has not begun"),
+            ));
+        };
+        writer
+            .write_all(rows)
+            .map_err(|e| writer_error(e.to_string()))
+    }
+
     /// The columns of a table that has begun.
     pub(crate) fn columns(&self, table: &str) -> Option<&[String]> {
         self.tables.get(table).map(|file| file.columns.as_slice())
@@ -576,10 +664,15 @@ impl<'a> Staged<'a> {
         if self.cancel.flag().load(Ordering::Acquire) {
             return Err(fail("CANCELLED", "cancelled writing CSV"));
         }
-        self.tables
-            .get_mut(table)
-            .ok_or_else(|| fail("INVALID_SCHEMA", format!("table {table} has not begun")))?
-            .writer
+        let Some(TableWriter::Csv(writer)) =
+            self.tables.get_mut(table).map(|file| &mut file.writer)
+        else {
+            return Err(fail(
+                "INVALID_SCHEMA",
+                format!("CSV table {table} has not begun"),
+            ));
+        };
+        writer
             .write_record(fields)
             .map_err(|e| writer_error(e.to_string()))
     }
@@ -600,7 +693,10 @@ impl<'a> Staged<'a> {
                 "output row does not match declared columns",
             ));
         }
-        file.writer
+        let TableWriter::Csv(writer) = &mut file.writer else {
+            return Err(fail("INVALID_SCHEMA", "expected a CSV output table"));
+        };
+        writer
             .write_record(file.columns.iter().map(|column| csv_text(&row[column])))
             .map_err(|e| writer_error(e.to_string()))
     }
@@ -609,8 +705,10 @@ impl<'a> Staged<'a> {
         let writer = BudgetWriter {
             file: stage.file(filename)?,
             total: self.total.clone(),
+            pending_evidence: self.pending_evidence.clone(),
             limit: self.limit,
             cancel: self.cancel.flag(),
+            evidence: false,
         };
         serde_json::to_writer(writer, value).map_err(|e| writer_error(e.to_string()))
     }
@@ -627,11 +725,11 @@ impl<'a> Staged<'a> {
             let TableFile {
                 writer, filename, ..
             } = file;
-            drop(
-                writer
-                    .into_inner()
-                    .map_err(|e| writer_error(e.to_string()))?,
-            );
+            match writer {
+                TableWriter::Csv(mut writer) => writer.flush(),
+                TableWriter::Evidence(mut writer) => writer.flush(),
+            }
+            .map_err(|e| writer_error(e.to_string()))?;
             let published = format!("table-{index}.csv");
             self.stage
                 .as_mut()
