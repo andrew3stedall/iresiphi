@@ -94,12 +94,9 @@ impl<'a> TextCell<'a> {
         put_text(to, self.text);
     }
 
-    fn json_size(&self) -> u128 {
-        use crate::admission::string_size;
-        // Both supported date systems have the same length.
-        br#"{"cell":,"cell_type":"string","conversion":null,"date_system":"1900","formula":null,"observed":,"quantization":null}"#.len() as u128
-            + string_size(self.location) + string_size(self.text)
-    }
+    /// JSON size of a text cell's observation apart from its two strings.
+    /// Both supported date systems have the same length.
+    const FIXED_SIZE: u128 = br#"{"cell":,"cell_type":"string","conversion":null,"date_system":"1900","formula":null,"observed":,"quantization":null}"#.len() as u128;
 
     fn into_json(self) -> Json {
         serde_json::json!({
@@ -149,6 +146,20 @@ fn put_json(to: &mut Vec<u8>, value: &Json) {
     }
 }
 
+/// The decimal digits of `n`, written at the end of `buffer`.
+pub(crate) fn decimal_digits(mut n: u32, buffer: &mut [u8; 10]) -> &str {
+    let mut start = buffer.len();
+    loop {
+        start -= 1;
+        buffer[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buffer[start..]).expect("ASCII digits")
+}
+
 /// Append one record to a buffer, which may already hold earlier records.
 fn encode_fields(to: &mut Vec<u8>, row: &Row) {
     put_text(to, &row.reference.location);
@@ -170,23 +181,37 @@ pub(crate) fn encode(to: &mut Vec<u8>, row: &Row) {
 
 /// Encode text cells straight into a file-bound record, retaining the size
 /// of the public JSON observation for admission accounting.
+///
+/// Each cell is given as the start of its address up to the row number
+/// (`Sheet!B`), that text's size as a JSON string, and the cell's text. The
+/// row number is shared by every cell and never needs escaping.
 pub(crate) fn encode_xlsx_text<'a>(
     row: &Row,
     date_system: &str,
-    cells: impl Iterator<Item = (String, &'a str)>,
+    row_number: u32,
+    cells: impl Iterator<Item = (&'a str, u128, &'a str)>,
 ) -> (Vec<u8>, usize) {
     use crate::admission::{row_json_size_with_originals, string_size};
     let mut encoded = Vec::with_capacity(48 * row.fields.len());
     encode_fields(&mut encoded, row);
+    let mut digits = [0u8; 10];
+    let digits = decimal_digits(row_number, &mut digits);
+    let date_system = u8::from(date_system == "1904");
     let mut raw_size = 2 + row.fields.len().saturating_sub(1) as u128;
-    for (name, (location, text)) in row.fields.keys().zip(cells) {
-        let cell = TextCell {
-            location: &location,
-            text,
-            date_system,
-        };
-        cell.encode(&mut encoded);
-        raw_size += string_size(name) + 1 + cell.json_size();
+    for (name, (prefix, prefix_size, text)) in row.fields.keys().zip(cells) {
+        // As `TextCell::encode` writes the cell `{prefix}{digits}`.
+        encoded.push(7);
+        encoded.push(date_system);
+        put_len(&mut encoded, prefix.len() + digits.len());
+        encoded.extend_from_slice(prefix.as_bytes());
+        encoded.extend_from_slice(digits.as_bytes());
+        put_text(&mut encoded, text);
+        raw_size += string_size(name)
+            + 1
+            + TextCell::FIXED_SIZE
+            + prefix_size
+            + digits.len() as u128
+            + string_size(text);
     }
     let checksum = crc32fast::hash(&encoded);
     encoded.extend_from_slice(&checksum.to_le_bytes());
@@ -381,7 +406,10 @@ mod tests {
                 location: "Résumé!2".into(),
             },
         };
-        let (encoded, size) = encode_xlsx_text(&row, "1900", [(location.into(), text)].into_iter());
+        let prefix = "Résumé!A";
+        let prefix_size = crate::admission::string_size(prefix);
+        let (encoded, size) =
+            encode_xlsx_text(&row, "1900", 2, [(prefix, prefix_size, text)].into_iter());
         row.raw = FieldMap::from_values(
             names.clone(),
             vec![serde_json::json!({

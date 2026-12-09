@@ -498,11 +498,6 @@ impl SourceReader<'_> {
         if let Some(target) = target.as_mut() {
             target.meter = meter;
         }
-        let sink: &mut dyn RowSink = match (keyed.as_mut(), target.as_mut()) {
-            (Some(keyed), _) => keyed,
-            (None, Some(target)) => target,
-            (None, None) => &mut held,
-        };
         // A large file of a source read speculatively is decoded on several
         // threads, which also do each record's share of its collector's work.
         let threads = match meters.filter(|_| bytes.len() >= SPLIT_BYTES) {
@@ -543,6 +538,15 @@ impl SourceReader<'_> {
             beside: threads > 1,
             prepare: prepare.as_ref(),
         };
+        if let (Some(target), Some(prepare)) = (target.as_mut(), prepare.as_ref()) {
+            target.encoded = prepare.text && prepare.keep.is_some() && prepare.convert;
+        }
+        let sink: &mut dyn RowSink = match (keyed.as_mut(), target.as_mut()) {
+            (Some(keyed), _) => keyed,
+            (None, Some(target)) => target,
+            (None, None) => &mut held,
+        };
+
         // Workbook expansion is bounded across the sources read at once by
         // reading one workbook at a time.
         let _workbook = meters
@@ -1280,7 +1284,8 @@ pub(crate) fn projected_names(source: &Source) -> crate::record::FieldNames {
 pub(crate) fn blank_row(names: &crate::record::FieldNames, reference: &SourceReference) -> Row {
     Row {
         fields: crate::record::FieldMap::with_names(names.clone()),
-        raw: crate::record::FieldMap::with_names(names.clone()),
+        // Allocated on the first original; records spilled as text have none.
+        raw: crate::record::FieldMap::empty(names.clone()),
         reference: reference.clone(),
     }
 }
@@ -1495,7 +1500,8 @@ fn decode_chunk<'a, J>(
                 "retained source materialization bytes",
             )?;
         }
-        let kept = match &keep {
+        // A dropped record's key record is taken from it once it is converted.
+        let kept = match keep.as_ref().filter(|_| !drop_rows) {
             Some(keep) => {
                 let kept = key_record(&row, keep);
                 let size = crate::admission::row_json_size(&kept);
@@ -1517,6 +1523,12 @@ fn decode_chunk<'a, J>(
         });
         Ok(())
     });
+    debug_assert!(
+        !drop_rows
+            || items
+                .iter()
+                .all(|item| matches!(item, Item::Record { row: None, .. } | Item::Failed(_)))
+    );
     if let Some(prepare) = prepare {
         charged = charged.saturating_add(uncharged);
         ended = ended.and(charge(
@@ -1537,6 +1549,17 @@ fn decode_chunk<'a, J>(
             prepare
                 .conversion_us
                 .fetch_add(micros(converting), Ordering::Relaxed);
+        }
+    }
+    if let Some(keep) = keep.as_ref().filter(|_| drop_rows) {
+        let records = items.iter_mut().filter_map(|item| match item {
+            Item::Record { kept, .. } => Some(kept),
+            Item::Failed(_) => None,
+        });
+        for (kept, row) in records.zip(dropped) {
+            let key = take_key_record(row, keep);
+            let size = crate::admission::row_json_size(&key);
+            *kept = Some((key, size));
         }
     }
     Chunk {
@@ -1737,7 +1760,7 @@ pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::Fie
 fn key_record(row: &Row, keep: &crate::record::FieldNames) -> Row {
     let mut kept = Row {
         fields: crate::record::FieldMap::with_names(keep.clone()),
-        raw: crate::record::FieldMap::new(),
+        raw: crate::record::FieldMap::empty(keep.clone()),
         reference: row.reference.clone(),
     };
     for name in keep.iter() {
@@ -1746,6 +1769,18 @@ fn key_record(row: &Row, keep: &crate::record::FieldNames) -> Row {
         }
     }
     kept
+}
+
+/// [`key_record`] of a record that is no longer needed, moving its values.
+fn take_key_record(row: Row, keep: &crate::record::FieldNames) -> Row {
+    let Row {
+        fields, reference, ..
+    } = row;
+    Row {
+        fields: fields.retain_names(keep),
+        raw: crate::record::FieldMap::empty(keep.clone()),
+        reference,
+    }
 }
 
 /// Fields of source `id` that populations take their periods from.
@@ -1879,6 +1914,17 @@ struct TargetCollector<'a> {
     held_peak: usize,
     /// Whether workers convert this source's records.
     converted: bool,
+    /// Whether workers hand over each record's spill encoding and key record
+    /// in place of the record. Records are then held in that encoding until
+    /// spilling begins, and decoded again only if it never does.
+    encoded: bool,
+    /// Spill encodings of the held records, one after another.
+    held: Vec<u8>,
+    /// End of each held record in `held`, and its key record and that
+    /// record's size.
+    held_ends: Vec<(usize, Row, usize)>,
+    /// Field names of the held encodings, to decode them.
+    names: crate::record::FieldNames,
 }
 impl<'a> TargetCollector<'a> {
     fn new(recipe: &'a Recipe, source: &Source, policy: &'a Policy, at_source: bool) -> Self {
@@ -1913,6 +1959,10 @@ impl<'a> TargetCollector<'a> {
             meter: None,
             held_peak: 0,
             converted: false,
+            encoded: false,
+            held: Vec::new(),
+            held_ends: Vec::new(),
+            names: projected_names(source),
         }
     }
     /// The most `limits.retained_bytes` this collector counted.
@@ -1923,7 +1973,10 @@ impl<'a> TargetCollector<'a> {
     fn begin(&mut self) -> Result<()> {
         self.spilling = true;
         if !self.at_source {
-            self.file = Some(std::io::BufWriter::new(spill_file(self.policy)?));
+            self.file = Some(std::io::BufWriter::with_capacity(
+                SPILL_BUFFER_BYTES,
+                spill_file(self.policy)?,
+            ));
         }
         self.held_peak = self.bytes;
         if let Some(meter) = self.meter {
@@ -1935,6 +1988,18 @@ impl<'a> TargetCollector<'a> {
                 converted: self.converted,
                 ..Ready::only(row)
             })?;
+        }
+        let held = std::mem::take(&mut self.held);
+        let mut start = 0;
+        for (end, kept, size) in std::mem::take(&mut self.held_ends) {
+            self.spill(Ready {
+                row: None,
+                size: None,
+                kept: Some((kept, size)),
+                text: Some(&held[start..end]),
+                converted: true,
+            })?;
+            start = end;
         }
         Ok(())
     }
@@ -2004,6 +2069,18 @@ impl<'a> TargetCollector<'a> {
             .map(|(p, eligible)| (p.id.clone(), eligible))
             .collect();
         if !self.spilling {
+            let mut start = 0;
+            for (end, kept, _) in std::mem::take(&mut self.held_ends) {
+                let row = crate::spill::decode(
+                    &self.held[start..end],
+                    &self.names,
+                    &kept.reference,
+                    None,
+                )
+                .ok_or_else(|| err("INTERNAL_ERROR", "a held record did not decode"))?;
+                self.rows.push(row);
+                start = end;
+            }
             return Ok((self.rows, 0, None, eligible));
         }
         let store = match self.file {
@@ -2034,12 +2111,12 @@ impl RowSink for TargetCollector<'_> {
     /// Spilled records are read again from the spill; only a population's
     /// filter still needs them whole.
     fn takes_rows(&self) -> bool {
-        !self.spilling || !self.populations.is_empty()
+        (!self.spilling && !self.encoded) || !self.populations.is_empty()
     }
     fn push_ready(&mut self, ready: Ready<'_>) -> Result<()> {
         let lost = || err("INTERNAL_ERROR", "a decoded record was not kept");
         limit(
-            self.rows.len() < self.policy.limits.lookup_rows,
+            self.rows.len() + self.held_ends.len() < self.policy.limits.lookup_rows,
             "source row count",
         )?;
         let position = self.position;
@@ -2074,7 +2151,6 @@ impl RowSink for TargetCollector<'_> {
         if self.spilling {
             return self.spill(ready);
         }
-        let row = ready.row.ok_or_else(lost)?;
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
@@ -2086,10 +2162,40 @@ impl RowSink for TargetCollector<'_> {
             self.policy.limits.retained_bytes,
             "retained source materialization bytes",
         )?;
-        self.rows.push(row);
+        if !self.encoded {
+            self.rows.push(ready.row.ok_or_else(lost)?);
+            return Ok(());
+        }
+        // Held in the spill encoding, in order with the records before it.
+        let kept = match (ready.text, ready.kept, ready.row) {
+            (Some(text), Some(kept), _) if ready.converted => {
+                self.held.extend_from_slice(text);
+                kept
+            }
+            (_, kept, row) => {
+                let row = row.ok_or_else(lost)?;
+                crate::spill::encode(&mut self.held, &row);
+                let kept = kept.unwrap_or_else(|| {
+                    let kept = key_record(&row, &self.keep);
+                    let size = crate::admission::row_json_size(&kept);
+                    (kept, size)
+                });
+                if !ready.converted {
+                    self.pending.push(row);
+                    if self.pending.len() >= self.policy.limits.batch_rows.max(1) {
+                        self.convert()?;
+                    }
+                }
+                kept
+            }
+        };
+        self.held_ends.push((self.held.len(), kept.0, kept.1));
         Ok(())
     }
 }
+
+/// Bytes of spilled records gathered before each write to the spill file.
+const SPILL_BUFFER_BYTES: usize = 256 << 10;
 
 fn spill_error(e: impl fmt::Display) -> Error {
     err(
@@ -4137,7 +4243,8 @@ fn xlsx_preflight(
         inline_sheet,
     })
 }
-fn cell_label(mut col: u32, row: u32) -> String {
+/// Letters of the zero-based column, as in `AB`.
+fn column_letters(mut col: u32) -> String {
     let mut label = String::new();
     loop {
         label.insert(0, (b'A' + (col % 26) as u8) as char);
@@ -4146,7 +4253,7 @@ fn cell_label(mut col: u32, row: u32) -> String {
         }
         col = col / 26 - 1;
     }
-    format!("{label}{}", row + 1)
+    label
 }
 fn excel_date(serial: f64, epoch1904: bool) -> Result<Value> {
     if !serial.is_finite()
@@ -4343,6 +4450,43 @@ fn xlsx_observed(cell: &Data) -> (&'static str, String) {
         Data::DurationIso(text) => ("iso_duration", text.clone()),
     }
 }
+/// The cells of the declared worksheet: calamine's range, or a dense sheet
+/// of plain text read in place.
+enum Cells {
+    Range(calamine::Range<Data>),
+    Inline(xlsx_inline::InlineSheet),
+}
+/// One cell of [`Cells`]. Text cells of either kind are [`Cell::Text`].
+#[derive(Clone, Copy)]
+enum Cell<'a> {
+    Text(&'a str),
+    Data(&'a Data),
+}
+impl Cells {
+    fn end(&self) -> Option<(u32, u32)> {
+        match self {
+            Cells::Range(range) => range.end(),
+            Cells::Inline(sheet) => Some(sheet.end()),
+        }
+    }
+    fn get(&self, row: u32, col: u32) -> Cell<'_> {
+        match self {
+            Cells::Range(range) => match range.get_value((row, col)) {
+                Some(Data::String(text)) => Cell::Text(text),
+                Some(data) => Cell::Data(data),
+                None => Cell::Data(&Data::Empty),
+            },
+            Cells::Inline(sheet) => sheet
+                .text(row, col)
+                .map_or(Cell::Data(&Data::Empty), Cell::Text),
+        }
+    }
+}
+/// Append the decimal digits of `n`.
+fn push_number(text: &mut String, n: u32) {
+    let mut digits = [0u8; 10];
+    text.push_str(crate::spill::decimal_digits(n, &mut digits));
+}
 fn read_xlsx(
     source: &Source,
     binding: &Binding,
@@ -4377,21 +4521,21 @@ fn read_xlsx(
     check_cancel(cancel)?;
     let (range, formulas) = if preflight.has_formulas {
         let (range, formulas) = xlsx_cells(&mut book, bytes, sheet, cancel, split.beside)?;
-        (range, Some(formulas))
+        (Cells::Range(range), Some(formulas))
     } else if let Some(inline) = preflight.inline_sheet {
-        (inline.into_range(cancel)?, None)
+        (Cells::Inline(inline), None)
     } else {
         let range = book.worksheet_range(sheet).map_err(xlsx_reader_error)?;
         check_cancel(cancel)?;
-        (range, None)
+        (Cells::Range(range), None)
     };
     let Some((_, end_col)) = range.end() else {
         return Err(err("INVALID_PROJECTION", "worksheet has no header"));
     };
     let mut headers = BTreeMap::new();
     for col in 0..=end_col {
-        if let Some(Data::String(name)) = range.get_value((header_row, col)) {
-            if headers.insert(name.clone(), col).is_some() {
+        if let Cell::Text(name) = range.get(header_row, col) {
+            if headers.insert(name.to_owned(), col).is_some() {
                 return Err(err("INVALID_XLSX", "duplicate worksheet header"));
             }
         }
@@ -4416,31 +4560,48 @@ fn read_xlsx(
     let shared = Shared::new(source, reference);
     let end_row = range.end().unwrap().0;
     let date_system = if epoch1904 { "1904" } else { "1900" };
+    // Each projected column's address up to its row number, and that text's
+    // size as a JSON string.
+    let labels: Vec<(String, u128)> = columns
+        .iter()
+        .map(|(_, _, col)| {
+            let prefix = format!("{sheet}!{}", column_letters(*col));
+            let size = crate::admission::string_size(&prefix);
+            (prefix, size)
+        })
+        .collect();
+    let sheet_prefix = &format!("{sheet}!");
+    let address = |prefix: &str, row_index: u32| {
+        let mut text = String::with_capacity(prefix.len() + 10);
+        text.push_str(prefix);
+        push_number(&mut text, row_index + 1);
+        text
+    };
     let build = |shared: &Shared,
                  row_index: u32,
                  emit: &mut dyn FnMut(Decoded) -> Result<()>|
      -> Result<()> {
         check_cancel(cancel)?;
         let mut row = shared.blank();
-        row.reference.location = format!("{sheet}!{}", row_index + 1);
+        row.reference.location = address(sheet_prefix, row_index);
         let encode_text_cells = split.threads > 1
             && split
                 .prepare
                 .is_some_and(|prepare| prepare.text && !prepare.takes_rows.load(Ordering::Relaxed))
             && formulas.is_none()
             && settings.quantization.is_empty()
-            && columns.iter().all(|(_, _, col)| {
-                matches!(range.get_value((row_index, *col)), Some(Data::String(_)))
-            });
+            && columns
+                .iter()
+                .all(|(_, _, col)| matches!(range.get(row_index, *col), Cell::Text(_)));
         let filled = (|| -> Result<()> {
-            for (name, field, col) in &columns {
-                let cell = range.get_value((row_index, *col)).unwrap_or(&Data::Empty);
+            for ((name, field, col), (prefix, _)) in columns.iter().zip(&labels) {
+                let cell = range.get(row_index, *col);
                 let formula = formulas
                     .as_ref()
                     .and_then(|formulas| formulas.get_value((row_index, *col)))
                     .filter(|s| !s.is_empty());
                 if formula.is_some() {
-                    if matches!(cell, Data::Empty) {
+                    if matches!(cell, Cell::Data(Data::Empty)) {
                         return Err(err(
                             "FORMULA_CACHE_MISSING",
                             "formula requires a stored cached value; formulas are not evaluated",
@@ -4474,87 +4635,92 @@ fn read_xlsx(
                 };
                 let mut conversion = None;
                 let value = match cell {
-                    Data::Empty => value_from_text(None, name, field)?,
-                    Data::Error(_) => return Err(err("XLSX_CELL_ERROR", "spreadsheet error cell")),
-                    Data::String(text) => {
+                    Cell::Text(text) => {
                         limit(text.len() <= policy.limits.field_bytes, "XLSX field bytes")?;
                         value_from_text(Some(text), name, field)?
                     }
-                    Data::Bool(value) if field.data_type == Type::Boolean => {
-                        Value::Boolean { value: *value }
-                    }
-                    Data::Int(value) if field.data_type == Type::Int64 => Value::Int64 {
-                        value: value.to_string(),
+                    Cell::Data(data) => match data {
+                        Data::Empty => value_from_text(None, name, field)?,
+                        Data::Error(_) => {
+                            return Err(err("XLSX_CELL_ERROR", "spreadsheet error cell"));
+                        }
+                        Data::Bool(value) if field.data_type == Type::Boolean => {
+                            Value::Boolean { value: *value }
+                        }
+                        Data::Int(value) if field.data_type == Type::Int64 => Value::Int64 {
+                            value: value.to_string(),
+                        },
+                        Data::Float(value) if field.data_type == Type::Int64 => {
+                            // Beyond 2^53 a stored double no longer identifies one integer.
+                            if !value.is_finite()
+                                || value.fract() != 0.0
+                                || value.abs() >= 9007199254740992.0
+                            {
+                                return Err(err(
+                                    "INVALID_VALUE",
+                                    "XLSX integer is fractional or not exactly representable",
+                                ));
+                            }
+                            Value::Int64 {
+                                value: (*value as i64).to_string(),
+                            }
+                        }
+                        Data::Int(value) if field.data_type == Type::Decimal => {
+                            let q = quantization()?;
+                            let scaled = num_bigint::BigInt::from(*value)
+                                * num_bigint::BigInt::from(10).pow(u32::from(q.scale));
+                            let d = Decimal::from_big(scaled, q.scale).map_err(|e| {
+                                err("PRECISION_OVERFLOW", format!("field {name}: {e}"))
+                            })?;
+                            Value::Decimal {
+                                value: d.to_string(),
+                            }
+                        }
+                        Data::Float(value) if field.data_type == Type::Decimal => {
+                            let q = quantization()?;
+                            conversion = Some("shortest_roundtrip_decimal");
+                            numeric_decimal(*value, name, q)?
+                        }
+                        Data::DateTime(value) if field.data_type == Type::Date => {
+                            declared_date()?;
+                            if value.is_duration() {
+                                return Err(err(
+                                    "INVALID_VALUE",
+                                    "XLSX duration cell is not a calendar date",
+                                ));
+                            }
+                            excel_date(value.as_f64(), epoch1904)?
+                        }
+                        Data::DateTimeIso(value) if field.data_type == Type::Date => {
+                            value_from_text(Some(value), name, field)?
+                        }
+                        Data::Int(value) if field.data_type == Type::Date => {
+                            declared_date()?;
+                            excel_date(*value as f64, epoch1904)?
+                        }
+                        Data::Float(value) if field.data_type == Type::Date => {
+                            declared_date()?;
+                            excel_date(*value, epoch1904)?
+                        }
+                        _ => {
+                            return Err(err(
+                                "INVALID_VALUE",
+                                "XLSX cell type differs from declared field",
+                            ));
+                        }
                     },
-                    Data::Float(value) if field.data_type == Type::Int64 => {
-                        // Beyond 2^53 a stored double no longer identifies one integer.
-                        if !value.is_finite()
-                            || value.fract() != 0.0
-                            || value.abs() >= 9007199254740992.0
-                        {
-                            return Err(err(
-                                "INVALID_VALUE",
-                                "XLSX integer is fractional or not exactly representable",
-                            ));
-                        }
-                        Value::Int64 {
-                            value: (*value as i64).to_string(),
-                        }
-                    }
-                    Data::Int(value) if field.data_type == Type::Decimal => {
-                        let q = quantization()?;
-                        let scaled = num_bigint::BigInt::from(*value)
-                            * num_bigint::BigInt::from(10).pow(u32::from(q.scale));
-                        let d = Decimal::from_big(scaled, q.scale)
-                            .map_err(|e| err("PRECISION_OVERFLOW", format!("field {name}: {e}")))?;
-                        Value::Decimal {
-                            value: d.to_string(),
-                        }
-                    }
-                    Data::Float(value) if field.data_type == Type::Decimal => {
-                        let q = quantization()?;
-                        conversion = Some("shortest_roundtrip_decimal");
-                        numeric_decimal(*value, name, q)?
-                    }
-                    Data::DateTime(value) if field.data_type == Type::Date => {
-                        declared_date()?;
-                        if value.is_duration() {
-                            return Err(err(
-                                "INVALID_VALUE",
-                                "XLSX duration cell is not a calendar date",
-                            ));
-                        }
-                        excel_date(value.as_f64(), epoch1904)?
-                    }
-                    Data::DateTimeIso(value) if field.data_type == Type::Date => {
-                        value_from_text(Some(value), name, field)?
-                    }
-                    Data::Int(value) if field.data_type == Type::Date => {
-                        declared_date()?;
-                        excel_date(*value as f64, epoch1904)?
-                    }
-                    Data::Float(value) if field.data_type == Type::Date => {
-                        declared_date()?;
-                        excel_date(*value, epoch1904)?
-                    }
-                    _ => {
-                        return Err(err(
-                            "INVALID_VALUE",
-                            "XLSX cell type differs from declared field",
-                        ));
-                    }
                 };
                 row.fields.insert_borrowed(name, value);
                 if encode_text_cells {
                     continue;
                 }
-                let (cell_type, observed) = xlsx_observed(cell);
+                let (cell_type, observed) = match cell {
+                    Cell::Text(text) => ("string", text.to_owned()),
+                    Cell::Data(data) => xlsx_observed(data),
+                };
                 use serde_json::Value as Json;
                 let original = serde_json::Map::from_iter([
-                    (
-                        "cell".into(),
-                        Json::String(format!("{sheet}!{}", cell_label(*col, row_index))),
-                    ),
+                    ("cell".into(), Json::String(address(prefix, row_index))),
                     ("cell_type".into(), Json::from(cell_type)),
                     ("observed".into(), Json::String(observed)),
                     (
@@ -4575,16 +4741,16 @@ fn read_xlsx(
         emit(match filled {
             Ok(()) => {
                 let spill = encode_text_cells.then(|| {
-                    let cells = columns.iter().map(|(_, _, col)| {
-                        let Some(Data::String(text)) = range.get_value((row_index, *col)) else {
-                            unreachable!("every projected cell is text");
-                        };
-                        (
-                            format!("{sheet}!{}", cell_label(*col, row_index)),
-                            text.as_str(),
-                        )
-                    });
-                    crate::spill::encode_xlsx_text(&row, date_system, cells)
+                    let cells = columns
+                        .iter()
+                        .zip(&labels)
+                        .map(|((_, _, col), (prefix, size))| {
+                            let Cell::Text(text) = range.get(row_index, *col) else {
+                                unreachable!("every projected cell is text");
+                            };
+                            (prefix.as_str(), *size, text)
+                        });
+                    crate::spill::encode_xlsx_text(&row, date_system, row_index + 1, cells)
                 });
                 Ok(DecodedRow { row, spill })
             }

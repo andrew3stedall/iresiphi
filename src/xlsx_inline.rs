@@ -2,7 +2,6 @@
 //! other package, coordinate layout or cell representation uses Calamine.
 
 use crate::model::Limits;
-use calamine::{Data, Range};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
@@ -134,8 +133,9 @@ fn single_leaf<'a>(xml: &'a [u8], parents: &[&str], leaf: &str) -> Option<BytesS
     matches!(reader.read_event().ok()?, Event::Eof).then_some(child)
 }
 
+/// A dense worksheet whose every cell is plain text, read in place.
 pub(super) struct InlineSheet {
-    data: Vec<u8>,
+    data: String,
     cells: Vec<Span<usize>>,
     rows: u32,
     columns: u32,
@@ -150,9 +150,11 @@ impl InlineSheet {
         limits: &Limits,
         cancel: &AtomicBool,
     ) -> Result<Self, Vec<u8>> {
-        match inspect(&data, limits, cancel) {
+        let parts = (data.len() / PART_BYTES).clamp(1, crate::parallel::workers());
+        match inspect(&data, limits, cancel, parts) {
+            // The accepted grammar is ASCII throughout.
             Some((cells, rows, columns)) => Ok(Self {
-                data,
+                data: String::from_utf8(data).expect("validated ASCII worksheet"),
                 cells,
                 rows,
                 columns,
@@ -161,18 +163,18 @@ impl InlineSheet {
         }
     }
 
-    pub(super) fn into_range(self, cancel: &AtomicBool) -> crate::model::Result<Range<Data>> {
-        let mut range = Range::new((0, 0), (self.rows - 1, self.columns - 1));
-        for (index, bytes) in self.cells.into_iter().enumerate() {
-            if index % super::CHUNK_ROWS == 0 {
-                super::check_cancel(cancel)?;
-            }
-            let row = (index / self.columns as usize) as u32;
-            let column = (index % self.columns as usize) as u32;
-            let text = std::str::from_utf8(&self.data[bytes]).expect("validated ASCII cell");
-            range.set_value((row, column), Data::String(text.to_owned()));
+    /// Zero-based last row and column.
+    pub(super) fn end(&self) -> (u32, u32) {
+        (self.rows - 1, self.columns - 1)
+    }
+
+    /// Text of the zero-based cell, if it lies inside the sheet.
+    pub(super) fn text(&self, row: u32, column: u32) -> Option<&str> {
+        if row >= self.rows || column >= self.columns {
+            return None;
         }
-        Ok(range)
+        let index = row as usize * self.columns as usize + column as usize;
+        Some(&self.data[self.cells[index].clone()])
     }
 }
 
@@ -206,38 +208,148 @@ fn column_number(input: &mut &[u8]) -> Option<u32> {
     (column > 0).then_some(column)
 }
 
+const HEAD: &[u8] =
+    br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#;
+const TAIL: &[u8] = b"</sheetData></worksheet>";
+const ROW: &[u8] = br#"<row r=""#;
+/// Smallest part of a worksheet's rows that one thread inspects.
+const PART_BYTES: usize = 1 << 20;
+
+/// The cells of a worksheet made only of dense rows of plain inline text, its
+/// row count and its width.
+///
+/// The rows are inspected in parts on several threads. Text in an accepted
+/// cell never contains `<`, so every `<row r="` of an accepted sheet starts a
+/// row, and the parts are cut there. Each part must hold whole consecutive
+/// rows of the first row's width, and each part must start at the row after
+/// the last of the part before it, so a sheet is accepted exactly when one
+/// pass over all of it accepts it.
 fn inspect(
     data: &[u8],
     limits: &Limits,
     cancel: &AtomicBool,
+    parts: usize,
 ) -> Option<(Vec<Span<usize>>, u32, u32)> {
-    let mut rest = data;
-    consume(&mut rest, br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#)?;
-    let (mut row, mut width) = (0u32, 0u32);
+    let body = HEAD.len()..data.len().checked_sub(TAIL.len())?;
+    if !data.starts_with(HEAD) || !data.ends_with(TAIL) || body.start > body.end {
+        return None;
+    }
+    // The first row sets the width every row must have.
+    let width = {
+        let mut rest = &data[body.clone()];
+        let mut cells = Vec::new();
+        rows(data, &mut rest, 1, None, limits, cancel, &mut cells)?.1
+    };
+    let mut cuts = vec![body.start];
+    for n in 1..parts {
+        let from = (body.start + body.len() * n / parts).max(*cuts.last()?);
+        match data[from..body.end]
+            .windows(ROW.len())
+            .position(|w| w == ROW)
+        {
+            Some(at) if from + at > *cuts.last()? => cuts.push(from + at),
+            _ => {}
+        }
+    }
+    cuts.push(body.end);
+    let inspect_part = |part: Span<usize>| {
+        let mut rest = &data[part];
+        let mut cells = Vec::new();
+        let first = {
+            let mut peek = rest.strip_prefix(ROW)?;
+            row_number(&mut peek)?
+        };
+        let (last, _) = rows(
+            data,
+            &mut rest,
+            first,
+            Some(width),
+            limits,
+            cancel,
+            &mut cells,
+        )?;
+        rest.is_empty().then_some((first, last, cells))
+    };
+    let inspected: Vec<Option<(u32, u32, Vec<Span<usize>>)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cuts
+            .windows(2)
+            .skip(1)
+            .map(|cut| {
+                let part = cut[0]..cut[1];
+                let run = part.clone();
+                crate::parallel::spawn(scope, move || inspect_part(run)).ok_or(part)
+            })
+            .collect();
+        let mut inspected = vec![inspect_part(cuts[0]..cuts[1])];
+        for handle in handles {
+            inspected.push(match handle {
+                Ok(thread) => thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(part) => inspect_part(part),
+            });
+        }
+        inspected
+    });
+    let mut next = 1u32;
     let mut cells = Vec::new();
-    while rest.starts_with(b"<row ") {
+    for part in inspected {
+        let (first, last, part_cells) = part?;
+        if first != next {
+            return None;
+        }
+        next = last.checked_add(1)?;
+        if cells.is_empty() {
+            cells = part_cells;
+        } else {
+            cells.extend_from_slice(&part_cells);
+        }
+    }
+    let rows = next - 1;
+    ((rows as usize).checked_mul(width as usize)? <= limits.worksheet_cells)
+        .then_some((cells, rows, width))
+}
+
+/// Inspect the consecutive rows numbered from `row` at the start of `rest`,
+/// each `width` cells wide, or only the first row when no width is given.
+/// Cells are recorded as spans of `data`, which `rest` is part of. Returns
+/// the last row's number and width.
+fn rows(
+    data: &[u8],
+    rest: &mut &[u8],
+    mut row: u32,
+    width: Option<u32>,
+    limits: &Limits,
+    cancel: &AtomicBool,
+    cells: &mut Vec<Span<usize>>,
+) -> Option<(u32, u32)> {
+    let most = if width.is_some() { u32::MAX } else { 1 };
+    let mut inspected = None;
+    for _ in 0..most {
+        if !rest.starts_with(b"<row ") {
+            break;
+        }
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        row = row.checked_add(1)?;
-        consume(&mut rest, br#"<row r=""#)?;
-        if row_number(&mut rest)? != row {
+        consume(rest, ROW)?;
+        if row_number(rest)? != row {
             return None;
         }
-        consume(&mut rest, br#"">"#)?;
+        consume(rest, br#"">"#)?;
         let mut column = 0u32;
         while rest.starts_with(b"<c ") {
             column = column.checked_add(1)?;
             if (row as usize).checked_mul(column as usize)? > limits.worksheet_cells
-                || (row > 1 && column > width)
+                || width.is_some_and(|width| column > width)
             {
                 return None;
             }
-            consume(&mut rest, br#"<c r=""#)?;
-            if column_number(&mut rest)? != column || row_number(&mut rest)? != row {
+            consume(rest, br#"<c r=""#)?;
+            if column_number(rest)? != column || row_number(rest)? != row {
                 return None;
             }
-            consume(&mut rest, br#"" t="inlineStr"><is><t>"#)?;
+            consume(rest, br#"" t="inlineStr"><is><t>"#)?;
             // Only plain ASCII text without XML or OOXML escapes and without
             // whitespace at the ends is identical to a borrowed cell value.
             let length = rest[..rest.len().min(limits.field_bytes.saturating_add(1))]
@@ -252,19 +364,121 @@ fn inspect(
             {
                 return None;
             }
-            let at = data.len() - rest.len();
+            let at = rest.as_ptr() as usize - data.as_ptr() as usize;
             cells.push(at..at + length);
-            rest = &rest[length..];
-            consume(&mut rest, b"</t></is></c>")?;
+            *rest = &rest[length..];
+            consume(rest, b"</t></is></c>")?;
         }
-        if row == 1 {
-            width = column;
-        }
-        if column != width || column == 0 {
+        if column == 0 || width.is_some_and(|width| column != width) {
             return None;
         }
-        consume(&mut rest, b"</row>")?;
+        consume(rest, b"</row>")?;
+        inspected = Some((row, column));
+        row = row.checked_add(1)?;
     }
-    consume(&mut rest, b"</sheetData></worksheet>")?;
-    (row > 0 && rest.is_empty()).then_some((cells, row, width))
+    inspected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dense sheet of `rows` rows (the first a header) of three text
+    /// cells, with `edit` applied to each row's XML.
+    fn sheet(rows: u32, edit: impl Fn(u32, String) -> String) -> Vec<u8> {
+        let mut xml = String::from_utf8(HEAD.to_vec()).unwrap();
+        for row in 1..=rows {
+            let cells: String = ["A", "B", "C"]
+                .iter()
+                .map(|column| {
+                    format!(
+                        r#"<c r="{column}{row}" t="inlineStr"><is><t>{column} {row}</t></is></c>"#
+                    )
+                })
+                .collect();
+            xml.push_str(&edit(row, format!(r#"<row r="{row}">{cells}</row>"#)));
+        }
+        xml.push_str(std::str::from_utf8(TAIL).unwrap());
+        xml.into_bytes()
+    }
+
+    fn inspected(data: &[u8], limits: &Limits, parts: usize) -> Option<(Vec<String>, u32, u32)> {
+        let (cells, rows, width) = inspect(data, limits, &AtomicBool::new(false), parts)?;
+        let text = cells
+            .into_iter()
+            .map(|span| String::from_utf8(data[span].to_vec()).unwrap())
+            .collect();
+        Some((text, rows, width))
+    }
+
+    /// Inspection in parts accepts and rejects exactly the sheets one pass
+    /// does, and finds the same cells.
+    #[test]
+    fn parts_agree_with_one_pass() {
+        let limits = Limits::default();
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("dense", sheet(400, |_, row| row)),
+            ("one row", sheet(1, |_, row| row)),
+            (
+                "a missing row",
+                sheet(400, |row, xml| if row == 250 { String::new() } else { xml }),
+            ),
+            (
+                "a narrower row",
+                sheet(400, |row, xml| {
+                    if row == 300 {
+                        xml.replace(r#"<c r="C300" t="inlineStr"><is><t>C 300</t></is></c>"#, "")
+                    } else {
+                        xml
+                    }
+                }),
+            ),
+            (
+                "an escaped cell",
+                sheet(400, |row, xml| {
+                    if row == 350 {
+                        xml.replace("B 350", "B &amp; 350")
+                    } else {
+                        xml
+                    }
+                }),
+            ),
+            (
+                "text after the rows",
+                sheet(400, |row, xml| if row == 400 { xml + "<x/>" } else { xml }),
+            ),
+            ("no rows", sheet(0, |_, row| row)),
+        ];
+        for (name, data) in cases {
+            let whole = inspected(&data, &limits, 1);
+            for parts in [2, 3, 7, 64] {
+                assert_eq!(
+                    inspected(&data, &limits, parts),
+                    whole,
+                    "{name} in {parts} parts"
+                );
+            }
+            assert_eq!(
+                whole.is_some(),
+                matches!(name, "dense" | "one row"),
+                "{name}"
+            );
+        }
+        let (cells, rows, width) = inspected(&sheet(400, |_, row| row), &limits, 7).unwrap();
+        assert_eq!((rows, width, cells.len()), (400, 3, 1200));
+        assert_eq!(cells[3..6], ["A 2", "B 2", "C 2"]);
+        assert_eq!(cells[1199], "C 400");
+    }
+
+    #[test]
+    fn parts_count_every_cell_toward_the_range_limit() {
+        let data = sheet(400, |_, row| row);
+        let mut limits = Limits::default();
+        limits.worksheet_cells = 1200;
+        assert!(inspected(&data, &limits, 4).is_some());
+        limits.worksheet_cells = 1199;
+        for parts in [1, 4] {
+            assert_eq!(inspected(&data, &limits, parts), None);
+        }
+    }
 }

@@ -353,6 +353,35 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
 }
 
 #[test]
+fn detail_aggregates_in_unselected_feature_branches_still_check_parentage() {
+    let mut l = ledger();
+    l.doc["relationships"][1]["from_keys"] = json!(["customer"]);
+    l.write("components", "id,line,amount\nk1,C1,100\n");
+    l.doc["features"] = json!([{
+        "id": "component_cost",
+        "expr": detail("line_components", "sum", Some("amount"))
+    }]);
+    let cost = json!({"op": "feature", "id": "component_cost"});
+    l.add_column(
+        "cost",
+        json!({
+            "op": "case",
+            "condition": {"op": "literal", "value": {"kind": "boolean", "value": false}},
+            "then": {"op": "add", "left": cost, "right": cost},
+            "otherwise": dec("0")
+        }),
+    );
+
+    let report = l.run();
+    assert_eq!(report.status, "failed");
+    assert!(report.diagnostics.iter().any(|error| {
+        error.code == "DETAIL_MULTIPLE_PARENTS"
+            && error.check.as_deref() == Some("aggregate.detail_parent")
+            && error.severity == "error"
+    }));
+}
+
+#[test]
 fn independent_detail_collections_aggregate_separately_before_combining() {
     let mut l = ledger();
     for (name, relationship, function, field) in [
