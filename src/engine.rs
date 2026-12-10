@@ -2104,13 +2104,16 @@ fn execute(
                 if rel.range_keys.is_empty()
                     && largest_bucket >= temporal::MIN_HISTORY
                     && left.len() >= temporal::MIN_HISTORY
+                    && temporal::samples_long_history(left.len(), |i| {
+                        candidates_for(&left[i]).map(|bucket| bucket.map(|rows| rows.len()))
+                    })
                     && reservation.try_grow(index_bytes()).is_ok() =>
             {
                 let result = temporal::sweep(
                     (rel, validity),
                     (left, right),
                     |i| candidates_for(&left[i]),
-                    (largest_bucket, pair_limit),
+                    pair_limit,
                     &reservation,
                     cancel,
                 )?;
