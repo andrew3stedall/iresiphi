@@ -130,6 +130,142 @@ fn candidate_pairs_are_capped_exactly_at_the_budget() {
     assert_failed_without_results(&over, "failed", "RESOURCE_LIMIT");
 }
 
+fn long_rate_history() -> Fixture {
+    let mut f = fixture();
+    f.recipe.relationships.retain(|rel| rel.id == "rate");
+    f.recipe.outputs[0]
+        .columns
+        .retain(|col| col.name != "components");
+    f.recipe.sources.retain(|source| source.id != "components");
+    f.bindings.remove("components");
+    let mut rates = String::from(
+        "id,code,rate,start,end\n\
+         late,A,4.00,2026-03-01,\\N\n\
+         early,A,2.00,2026-02-01,2026-03-01\n\
+         overlap,A,3.00,2026-02-15,2026-04-01\n\
+         narrow,A,5.00,2026-02-18,2026-02-20\n\
+         other,B,9.00,2026-03-01,\\N\n",
+    );
+    for id in 0..32 {
+        rates.push_str(&format!("expired{id},A,1.00,2025-01-01,2025-02-01\n"));
+    }
+    std::fs::write(f.root().join("rates.csv"), rates).unwrap();
+    let dates = [
+        ("A", "2026-03-01"),
+        ("A", "2026-02-01"),
+        ("A", "2026-05-01"),
+        ("A", "2026-01-01"),
+        ("A", "2026-02-18"),
+        ("A", "2026-03-01"),
+        ("B", "2026-03-01"),
+    ];
+    let lines: Vec<_> = dates
+        .into_iter()
+        .chain(std::iter::repeat_n(("Z", "2026-03-01"), 16))
+        .enumerate()
+        .map(|(i, (code, date))| {
+            json!({
+                "id": i.to_string(), "code": code, "date": date, "qty": "1", "note": ""
+            })
+        })
+        .collect();
+    std::fs::write(
+        f.root().join("lines.json"),
+        serde_json::to_vec(&lines).unwrap(),
+    )
+    .unwrap();
+    f
+}
+
+#[test]
+fn date_qualification_preserves_unsorted_rows_and_source_order_evidence() {
+    let f = long_rate_history();
+    let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
+    assert_eq!(
+        report.status, "succeeded_with_unresolved",
+        "{:?}",
+        report.diagnostics
+    );
+    let expected: [&[&str]; 7] = [
+        &["late", "overlap"],
+        &["early"],
+        &["late"],
+        &[],
+        &["early", "overlap", "narrow"],
+        &["late", "overlap"],
+        &["other"],
+    ];
+    let rows = &report.tables["review"];
+    assert_eq!(rows.len(), 23);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row["id"],
+            Value::String {
+                value: i.to_string()
+            }
+        );
+        let location = format!("/{i}");
+        let candidates: Vec<_> = report
+            .candidate_evidence
+            .iter()
+            .filter(|c| c["anchor"]["location"] == location)
+            .map(|c| c["original"]["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            candidates.as_slice(),
+            expected.get(i).copied().unwrap_or_default(),
+            "{location}"
+        );
+    }
+    let unmatched = &report.evidence[3]["relationships"][0];
+    assert_eq!(unmatched["status"], "unmatched");
+    assert_eq!(
+        unmatched["reason"],
+        "rate unmatched: 36 key candidates, none valid on date"
+    );
+}
+
+#[test]
+fn long_rate_history_counts_only_qualified_pairs_against_the_limit() {
+    let mut f = long_rate_history();
+    let context = ExecutionContext::default();
+    f.policy.limits.candidate_pairs = 10;
+    let fits = context.run(&f.recipe, &f.bindings, &f.policy, &go());
+    assert_eq!(
+        fits.status, "succeeded_with_unresolved",
+        "{:?}",
+        fits.diagnostics
+    );
+    assert_eq!(fits.candidate_evidence.len(), 10);
+
+    f.policy.limits.candidate_pairs = 9;
+    let over = context.run_bundle(&f.recipe, &f.bindings, &f.policy, &f.destination(), &go());
+    assert_failed_without_results(&over, "failed", "RESOURCE_LIMIT");
+    assert_eq!(
+        over.diagnostics[0].subject.as_deref(),
+        Some("relationship:rate")
+    );
+    assert!(!f.destination().exists());
+}
+
+#[test]
+fn cancellation_at_date_join_entry_precedes_candidate_limit_failure() {
+    let mut f = long_rate_history();
+    f.policy.limits.candidate_pairs = 1;
+
+    let stop = CancellationToken::new();
+    stop.cancel_at(RunPhase::Join);
+    let report = ExecutionContext::default().run_bundle(
+        &f.recipe,
+        &f.bindings,
+        &f.policy,
+        &f.destination(),
+        &stop,
+    );
+    assert_failed_without_results(&report, "cancelled", "CANCELLED");
+    assert!(!f.destination().exists());
+}
+
 #[test]
 fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
     let dir = tempfile::tempdir().unwrap();
