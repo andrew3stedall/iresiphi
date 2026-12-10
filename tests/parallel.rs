@@ -309,9 +309,11 @@ fn the_first_failing_line_decides_the_error_across_batches() {
 #[test]
 fn an_output_byte_budget_fails_where_the_sequential_run_fails() {
     let mut fixture = generate(&["--lines", "1200", "--evidence", "full"]);
-    limits(
-        &mut fixture,
-        json!({"batch_rows": 64, "output_bytes": 400_000}),
-    );
-    failure_case("output_bytes", &fixture);
+    for batch_rows in [1, 64, 512] {
+        limits(
+            &mut fixture,
+            json!({"batch_rows": batch_rows, "output_bytes": 400_000}),
+        );
+        failure_case("output_bytes", &fixture);
+    }
 }

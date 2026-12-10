@@ -195,3 +195,32 @@ fn the_default_level_fits_a_budget_full_evidence_exceeds() {
     assert_eq!(refused.diagnostics[0].code, "RESOURCE_LIMIT");
     assert!(refused.tables.is_empty());
 }
+
+#[test]
+fn escaped_evidence_counts_toward_the_physical_bundle_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let (recipe, bindings, mut policy) = fixture(root.path());
+    policy.evidence = Evidence::Full;
+    let context = ExecutionContext::default();
+    let cancel = AtomicBool::new(false);
+    let destination = root.path().join("full");
+    let full = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
+    assert_eq!(full.status, "succeeded_with_unresolved");
+    let csv_bytes: u64 = std::fs::read_dir(&destination)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "csv"))
+        .map(|entry| entry.metadata().unwrap().len())
+        .sum();
+    assert!(csv_bytes > full.manifest["retained_result_bytes"].as_u64().unwrap());
+
+    // The logical result fits. The escaped CSV alone exceeds the limit.
+    policy.limits.output_bytes = usize::try_from(csv_bytes - 1).unwrap();
+    let destination = root.path().join("over");
+    let failed = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.diagnostics[0].code, "RESOURCE_LIMIT");
+    assert_eq!(failed.manifest["delivery"]["committed"], false);
+    assert!(!destination.exists());
+    assert_eq!(failed.manifest["cleanup"]["leftovers"], json!([]));
+}
