@@ -1,3 +1,5 @@
+mod temporal;
+
 use crate::{
     admission::{
         PARTITIONS, QUEUED_BATCHES, RunControl, WORKER_THREAD, busy, engine_batch_rows, run_id,
@@ -2052,16 +2054,18 @@ fn execute(
             }
         }
         let left = &effective_left;
+        cancel.entered(RunPhase::Join);
+        check(cancel)?;
         let mut index_by_key =
             std::collections::HashMap::<_, Candidates, _>::with_hasher(ahash::RandomState::new());
         for (i, row) in right.iter().enumerate() {
+            if i % LINE_CHUNK == 0 {
+                check(cancel)?;
+            }
             if let Some(k) = crate::scalar::match_key(row, &rel.to_keys)? {
                 index_by_key.entry(k).or_default().push(i);
             }
         }
-        // The ordered index walk already qualifies all pairs. Reuse those pairs
-        // for large joins without range keys when their upper bound fits the
-        // engine pool. The engine join can make smaller reservations.
         let reservation =
             datafusion::execution::memory_pool::MemoryConsumer::new("local relationship index")
                 .register(&cancel.memory_pool());
@@ -2072,9 +2076,8 @@ fn execute(
             .unwrap_or(0);
         let pair_bound = left.len().saturating_mul(largest_bucket);
         let pair_limit = policy.limits.candidate_pairs.saturating_sub(total);
-        let local = if rel.range_keys.is_empty() && left.len().max(right.len()) >= LINE_CHUNK {
-            let max_pairs = pair_limit.min(pair_bound);
-            let index_bytes = index_by_key
+        let index_bytes = || {
+            index_by_key
                 .capacity()
                 .saturating_mul(
                     std::mem::size_of::<(crate::scalar::MatchKey<'_>, Candidates)>() + 2,
@@ -2090,25 +2093,54 @@ fn execute(
                             })
                         })
                         .sum::<usize>(),
-                );
-            let result_bytes = left
-                .len()
-                .saturating_mul(std::mem::size_of::<Candidates>())
-                .saturating_add(max_pairs.saturating_mul(4 * std::mem::size_of::<usize>()));
-            reservation
-                .try_grow(index_bytes.saturating_add(result_bytes).max(1))
-                .is_ok()
-        } else {
-            false
+                )
         };
         let candidates_for = |row| {
             crate::scalar::match_key(row, &rel.from_keys)
                 .map(|key| key.and_then(|key| index_by_key.get(&key)))
         };
-        let (local_pairs, key_candidates) = if local
-            && pair_bound <= pair_limit
-            && left.len() > 8192
-        {
+        let swept = match &rel.validity {
+            Some(validity)
+                if rel.range_keys.is_empty()
+                    && largest_bucket >= temporal::MIN_HISTORY
+                    && left.len() >= temporal::MIN_HISTORY
+                    && reservation.try_grow(index_bytes()).is_ok() =>
+            {
+                let result = temporal::sweep(
+                    (rel, validity),
+                    (left, right),
+                    |i| candidates_for(&left[i]),
+                    (largest_bucket, pair_limit),
+                    &reservation,
+                    cancel,
+                )?;
+                if result.is_none() {
+                    reservation.free();
+                }
+                result
+            }
+            _ => None,
+        };
+        // Reuse pairs from the ordered scan for large joins without range keys
+        // when the upper bound fits the pool. The engine join can make smaller
+        // reservations when it does not fit.
+        let local = swept.is_none()
+            && rel.range_keys.is_empty()
+            && left.len().max(right.len()) >= LINE_CHUNK
+            && {
+                let max_pairs = pair_limit.min(pair_bound);
+                let result_bytes = left
+                    .len()
+                    .saturating_mul(std::mem::size_of::<Candidates>())
+                    .saturating_add(max_pairs.saturating_mul(4 * std::mem::size_of::<usize>()));
+                reservation
+                    .try_grow(index_bytes().saturating_add(result_bytes).max(1))
+                    .is_ok()
+            };
+        let (local_pairs, key_candidates) = if let Some(swept) = swept {
+            total += swept.count;
+            (Some(swept.pairs), swept.key_counts)
+        } else if local && pair_bound <= pair_limit && left.len() > 8192 {
             // The upper bound fits the reservation and remaining pair budget.
             let mut pairs = Vec::with_capacity(left.len());
             let mut key_candidates = Vec::with_capacity(left.len());
@@ -2173,7 +2205,6 @@ fn execute(
         };
         drop(index_by_key);
         let found = if let Some(pairs) = local_pairs {
-            cancel.entered(RunPhase::Join);
             check(cancel)?;
             pairs
         } else {
@@ -2249,7 +2280,7 @@ fn execute(
                     None => pred,
                 });
             }
-            cancel.entered(RunPhase::Join);
+            check(cancel)?;
             let mut found = vec![Candidates::new(); left.len()];
             rt.block_on(async {
             let work = async {
