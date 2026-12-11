@@ -224,6 +224,47 @@ output with missing expected and variance values because its item has no
 mapping. See the [invoice reconciliation quickstart](docs/reconciliation.md)
 for how to trace those results back to the inputs.
 
+### Detailed date-qualified join measurements
+
+The benchmark task is a complete invoice reconciliation: read JSON, CSV and
+XLSX inputs, match 100,000 invoice lines against date-qualified rate histories,
+build results and evidence, and write a bundle. Each figure is wall time for
+the full `run_bundle` operation on the recorded x86_64 runner; the experimental
+join trials used the same release binary with the sweep path switched off or on.
+
+| Measurement | Task / fixture | Full bundle time |
+| --- | --- | ---: |
+| Original invoice fixture | 100,000 lines, one rate per supplier | 2.15 s current path; 2.03 s sweep with reuse |
+| Longer rate history | 100,000 lines, 256 versions per supplier, one probe date | 4.49 s; 2.19 s |
+| Long rate history | 100,000 lines, 2,048 versions per supplier, one probe date | 23.59 s; 2.17 s |
+| Shuffled dates | 100,000 lines, 2,048 versions per supplier | 23.93 s; 1.96 s |
+| Overlaps and gaps | 100,000 lines, 2,047 versions per supplier | 23.93 s; 1.96 s |
+
+Times are shown as current path → sweep with reuse. The long-history fixtures
+show the cost of scanning many versions per lookup: the sweep reduced complete
+bundle time by up to 12.2× while preserving CSVs, schema, diagnostics and
+totals. The original fixture has short histories and changed little. These are
+measurements on one machine, not performance guarantees. The results and setup
+are in the [date-qualified join benchmark record](docs/measurements/temporal-join.md).
+
+The benchmark invokes the public Rust API like this:
+
+```rust
+let report = ExecutionContext::default().run_bundle(
+    &recipe,
+    &bindings,
+    &policy,
+    Path::new(bundle_destination),
+    &cancel,
+);
+```
+
+Here, `recipe` describes invoice reconciliation, `bindings` point to its JSON,
+CSV and XLSX inputs, `policy` sets allowed reads and resource limits, and the
+bundle destination receives result and evidence tables. See the full
+[workload runner](examples/workload.rs) and [fixture generator](scripts/generate_fixture.py)
+to run the same class of task.
+
 ## Illustrative API
 
 The preview's real API is in [docs/preview.md](docs/preview.md), [examples/run.rs](examples/run.rs) and [examples/run.py](examples/run.py). The examples below show the longer-term naming direction only and do not run.
