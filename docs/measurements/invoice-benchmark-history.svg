@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 345" role="img" aria-labelledby="title desc">
+<title id="title">100,000-line invoice reconciliation over time</title>
+<desc id="desc">December baseline (e6ea456): 9.837 seconds; Parallel source reads (#92): 5 seconds; Parallel decoding within a source (#93): 4.882 seconds; One-pass inline XLSX path (#96): 2.2 seconds; Before the XLSX reader update (#98): 2.338 seconds; Faster XLSX reader (#98): 1.885 seconds</desc>
+<rect width="720" height="345" rx="12" fill="#f0f5fa"/>
+<g font-family="system-ui,sans-serif" fill="#14283c">
+<text x="20" y="31" font-size="20" font-weight="700">100,000-line invoice reconciliation over time</text>
+<text x="20" y="55" font-size="14">Elapsed seconds to write the complete bundle</text>
+<line x1="320" x2="320" y1="72" y2="305" stroke="#c6d3e0"/>
+<text x="320" y="325" text-anchor="middle" font-size="13">0</text>
+<line x1="384" x2="384" y1="72" y2="305" stroke="#c6d3e0"/>
+<text x="384" y="325" text-anchor="middle" font-size="13">2</text>
+<line x1="448" x2="448" y1="72" y2="305" stroke="#c6d3e0"/>
+<text x="448" y="325" text-anchor="middle" font-size="13">4</text>
+<line x1="512" x2="512" y1="72" y2="305" stroke="#c6d3e0"/>
+<text x="512" y="325" text-anchor="middle" font-size="13">6</text>
+<line x1="576" x2="576" y1="72" y2="305" stroke="#c6d3e0"/>
+<text x="576" y="325" text-anchor="middle" font-size="13">8</text>
+<line x1="640" x2="640" y1="72" y2="305" stroke="#c6d3e0"/>
+<text x="640" y="325" text-anchor="middle" font-size="13">10</text>
+<text x="20" y="97" font-size="14">December baseline (e6ea456)</text>
+<rect x="320" y="81" width="314.784" height="22" rx="3" fill="#176a95"/>
+<text x="642.784" y="97" font-size="14">9.837 s</text>
+<text x="20" y="135" font-size="14">Parallel source reads (#92)</text>
+<rect x="320" y="119" width="160.000" height="22" rx="3" fill="#176a95"/>
+<text x="488.000" y="135" font-size="14">5 s</text>
+<text x="20" y="173" font-size="14">Parallel decoding within a source (#93)</text>
+<rect x="320" y="157" width="156.224" height="22" rx="3" fill="#176a95"/>
+<text x="484.224" y="173" font-size="14">4.882 s</text>
+<text x="20" y="211" font-size="14">One-pass inline XLSX path (#96)</text>
+<rect x="320" y="195" width="70.400" height="22" rx="3" fill="#176a95"/>
+<text x="398.400" y="211" font-size="14">2.2 s</text>
+<text x="20" y="249" font-size="14">Before the XLSX reader update (#98)</text>
+<rect x="320" y="233" width="74.816" height="22" rx="3" fill="#176a95"/>
+<text x="402.816" y="249" font-size="14">2.338 s</text>
+<text x="20" y="287" font-size="14">Faster XLSX reader (#98)</text>
+<rect x="320" y="271" width="60.320" height="22" rx="3" fill="#176a95"/>
+<text x="388.320" y="287" font-size="14">1.885 s</text>
+</g>
+</svg>
