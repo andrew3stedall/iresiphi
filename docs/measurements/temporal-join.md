@@ -6,7 +6,7 @@ standard Rust workload example through `ExecutionContext::run_bundle` on the
 candidates. It still reads the same inputs, performs reconciliation and writes
 the complete bundle.
 
-## Merge candidate
+## Original sweep release measurements
 
 Release builds on the same x86_64 runner and six CPUs. The baseline is
 `d843c70`. All comparisons matched bundle CSVs, schema, diagnostics, and totals.
@@ -31,19 +31,22 @@ unsorted records, source-ordered evidence, open and touching validity
 boundaries, exact candidate limits, and cancellation at join entry through
 the public runner.
 
-The engine can use the sweep for a validity relationship with equality keys
-with at least 16 anchor rows when sampled anchors reach a bucket with at
-least 16 target versions. Inputs can arrive unsorted. The engine sorts the dates and interval boundaries
-internally, then writes output rows and candidate evidence in source order.
-Short histories and relationships with numeric range predicates use the
-existing paths.
+## Sweep behavior after the follow-up
+
+The engine checks the equality buckets reached by the anchors and can use the
+sweep when at least 16 anchors feed the relationship and a reached bucket has
+at least 16 target versions. Inputs can arrive unsorted. The engine sorts dates
+and interval boundaries internally, then writes output rows and candidate
+evidence in source order. For a dated relationship with numeric range keys
+such as weight bands, it applies those comparisons to the active date
+candidates before emitting them.
 
 The sweep reserves its probe and event buffers, result headers, and heap-backed
-candidate lists against `limits.engine_bytes`. If it cannot reserve the space
-or would exceed the remaining qualified-pair limit, it releases the reservation
-and uses the existing join, which keeps the original diagnostics. Join entry
-notifies the caller before index construction and checks cancellation during
-the sweep.
+candidate lists against `limits.engine_bytes`. If the space cannot be
+reserved, it releases the reservation and uses the existing join. If the
+qualified pair count exceeds `limits.candidate_pairs`, it returns the usual
+resource-limit diagnostic without repeating the join. It checks cancellation
+at join entry and during the sweep.
 
 ## Why the rate join matters
 

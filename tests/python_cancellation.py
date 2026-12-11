@@ -18,10 +18,9 @@ import iresiphi
 
 import python_support as support
 
-# Every long run is cancelled 0.5 to 1 s in, so it must outlast that on any
-# runner. 2,000 lines took 0.28 s on a 12-core x86 machine and let the run
-# finish first; 50,000 lines take about 5.6 s there.
-LONG_LINES = 50000
+# Five signal deliveries 200 ms apart need an active run for over a second.
+# The 50,000-line workload can now complete sooner in a release wheel.
+LONG_LINES = 200_000
 
 
 def note(message):
@@ -35,6 +34,7 @@ class Cancellation(unittest.TestCase):
         root = Path(cls.directory.name)
         cls.long_root = root / "long"
         text, cls.long_bindings, cls.long_policy = support.generated(cls.long_root, LONG_LINES)
+        cls.long_policy["limits"]["anchor_rows"] = LONG_LINES
         cls.long_recipe = iresiphi.Recipe(text)
         cls.tiny_root = root / "tiny"
         cls.tiny_root.mkdir()

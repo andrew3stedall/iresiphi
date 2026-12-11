@@ -2,8 +2,8 @@
 //! Inputs can arrive in any order. We sort dates within each bucket and put the
 //! qualified target positions back in source order for cardinality and evidence.
 
-use super::{Candidates, LINE_CHUNK, Row, check, date_key, qualified};
-use crate::model::{Relationship, Result, Validity, Value};
+use super::{Candidates, LINE_CHUNK, Row, check, date_key, qualified, ranges_qualified};
+use crate::model::{Error, Relationship, Result, Validity, Value};
 use datafusion::execution::memory_pool::MemoryReservation;
 use std::sync::atomic::AtomicBool;
 
@@ -21,17 +21,28 @@ struct Boundary<'a> {
     starts: bool,
 }
 
-/// Sample positions across the left input before paying for the sweep. A long
-/// history alone gives no benefit if the left keys mostly reach short buckets.
-/// The sample only selects a plan. The join still validates every key.
-pub(super) fn samples_long_history(
+/// Check reached buckets in source order and stop at the first long history.
+pub(super) fn reaches_long_history(
     rows: usize,
     lookup: impl Fn(usize) -> Result<Option<usize>>,
-) -> bool {
-    let stride = rows.div_ceil(LINE_CHUNK).max(1);
-    (0..rows)
-        .step_by(stride)
-        .any(|i| matches!(lookup(i), Ok(Some(len)) if len >= MIN_HISTORY))
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    for i in 0..rows {
+        if i % LINE_CHUNK == 0 {
+            check(cancel)?;
+        }
+        if matches!(lookup(i), Ok(Some(len)) if len >= MIN_HISTORY) {
+            return Ok(true);
+        }
+    }
+    // The full join still reports key errors in source order.
+    Ok(false)
+}
+
+pub(super) struct Budget<'a> {
+    pub remaining: usize,
+    pub reservation: &'a MemoryReservation,
+    pub pair_limit_error: &'a dyn Fn() -> Error,
 }
 
 pub(super) struct Matches {
@@ -42,44 +53,40 @@ pub(super) struct Matches {
 
 impl Matches {
     /// Reserve space before giving a row a heap-backed candidate list.
-    fn set(
-        &mut self,
-        row: usize,
-        candidates: &[usize],
-        remaining: usize,
-        reservation: &MemoryReservation,
-    ) -> bool {
-        if candidates.len() > remaining - self.count {
-            return false;
+    fn set(&mut self, row: usize, candidates: &[usize], budget: &Budget<'_>) -> Result<bool> {
+        if candidates.len() > budget.remaining - self.count {
+            return Err((budget.pair_limit_error)());
         }
         if candidates.len() > self.pairs[row].inline_size()
-            && reservation
+            && budget
+                .reservation
                 .try_grow(std::mem::size_of_val(candidates))
                 .is_err()
         {
-            return false;
+            return Ok(false);
         }
         let mut positions = Candidates::with_capacity(candidates.len());
         positions.extend_from_slice(candidates);
         self.pairs[row] = positions;
         self.count += candidates.len();
-        true
+        Ok(true)
     }
 }
 
-/// None leaves the relationship to the existing join. The caller releases the
-/// reservation before falling back, including when the pair limit is exceeded.
-/// The existing join then reports errors in source order.
+/// The dates and numeric fields have already passed source and interval
+/// validation. Return the qualified pair limit error as soon as the count
+/// exceeds it. None signals that the reservation was refused and the caller
+/// can release it and try the existing join.
 pub(super) fn sweep<'a>(
     (rel, validity): (&Relationship, &Validity),
     (left, right): (&[Row], &[Row]),
     lookup: impl Fn(usize) -> Result<Option<&'a Candidates>>,
-    remaining: usize,
-    reservation: &MemoryReservation,
+    budget: Budget<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Matches>> {
     let row_bytes = size_of::<Probe>() + size_of::<Candidates>() + size_of::<usize>();
-    if reservation
+    if budget
+        .reservation
         .try_grow(left.len().saturating_mul(row_bytes))
         .is_err()
     {
@@ -114,15 +121,18 @@ pub(super) fn sweep<'a>(
                     hits.push(position);
                 }
             }
-            if !found.set(i, &hits, remaining, reservation) {
+            if !found.set(i, &hits, &budget)? {
                 return Ok(None);
             }
         }
     }
 
     // Reserve the reusable event buffers for one reached bucket at a time.
-    let target_bytes = 2 * size_of::<Boundary>() + 3 * size_of::<usize>();
-    if reservation
+    let has_ranges = !rel.range_keys.is_empty();
+    let target_bytes =
+        2 * size_of::<Boundary>() + (3 + usize::from(has_ranges)) * size_of::<usize>();
+    if budget
+        .reservation
         .try_grow(largest_probed.saturating_mul(target_bytes))
         .is_err()
     {
@@ -136,6 +146,7 @@ pub(super) fn sweep<'a>(
     // so expiring an interval only moves the last item.
     let mut active_slots = vec![0; largest_probed];
     let mut ordered = Vec::with_capacity(largest_probed);
+    let mut filtered = Vec::with_capacity(if has_ranges { largest_probed } else { 0 });
     for group in probes.chunk_by(|a, b| a.bucket == b.bucket) {
         let first_date = group[0].date;
         let last_date = group[group.len() - 1].date;
@@ -204,7 +215,21 @@ pub(super) fn sweep<'a>(
                 ordered.extend(active.iter().map(|&slot| bucket[slot]));
                 ordered.sort_unstable();
             }
-            if !found.set(probe.row, &ordered, remaining, reservation) {
+            let candidates = if has_ranges {
+                filtered.clear();
+                for (i, &position) in ordered.iter().enumerate() {
+                    if i % LINE_CHUNK == 0 {
+                        check(cancel)?;
+                    }
+                    if ranges_qualified(rel, &left[probe.row], &right[position])? {
+                        filtered.push(position);
+                    }
+                }
+                &filtered
+            } else {
+                &ordered
+            };
+            if !found.set(probe.row, candidates, &budget)? {
                 return Ok(None);
             }
         }
