@@ -7,7 +7,9 @@ manylinux_2_28 wheels have passed workflow build, audit and clean-install checks
 see the [commit-specific evidence](measurements/ci-x86.md). Each subsequent code
 change must pass those gates again before it is treated as verified.
 
-Checks run on x86_64 through the local script; ARM is not supported. See [Local checks](ci.md).
+Linux checks run on x86_64 through the local script; ARM is not supported. See [Local checks](ci.md).
+Windows source-build instructions and the current verification boundary are in
+[windows.md](windows.md).
 
 ## Lookup keys through bridges
 
@@ -75,7 +77,7 @@ Node.js 22/24 source bindings: [build and use the Node package](node.md).
 | Area | In this preview | Deferred |
 | --- | --- | --- |
 | Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 and 3.13; source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; abi3, free-threaded CPython, PyPy |
-| Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Node addon: Linux glibc x86_64, subject to CI evidence | macOS, Windows and ARM, for Python and Node |
+| Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Windows x86_64 Rust/Python source build is implemented and cross-checked; native Windows runtime verification is pending. Node addon: Linux glibc x86_64, subject to CI evidence | macOS and ARM; Windows Node addon |
 | Inputs | Local UTF-8 JSON with one declared array and header fields; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)) | Dataframes, SQL text, database servers, Snowflake, Spark, NDJSON, XML, arbitrary text, Parquet, remote stores, network reads |
 | Execution | One local executor; DataFusion 55.2.0 produces lookup candidate pairs; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy ([sqlite.md](sqlite.md)) | Other pushdown, remote staging, transfers, spill to disk |
 | Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date | Floating point, timestamps and time zones |
@@ -105,8 +107,9 @@ under `streamed`. See [slice 7, phase 3](spec/slice-7.md#contract-for-phase-3).
 A relationship target, either a lookup target or a one-to-many detail, is held
 until its records' serialized bytes pass `limits.target_bytes`. Over that budget
 it keeps only each record's identity and relationship key fields and its
-reference, the same as a streamed anchor. Its records are written to a temporary
-file that has no name in any directory, and each batch of anchor lines reads
+reference, the same as a streamed anchor. On Unix, its records are written to a
+temporary file that has no name in any directory. On Windows, a temporary file
+uses a current-user ACL and delete-on-close. Each batch of anchor lines reads
 back the records it reaches. An output anchored at such a source, a detail
 output included, reads its own records back in the same batches. Under placement
 `prefer_source` or `require_source`, a SQLite source is queried again at its
@@ -148,7 +151,7 @@ The policy sets allowed read and output roots and these limits. The values below
 | `target_bytes` | 16 MiB | Serialized records of one lookup target or one-to-many detail held in memory; a larger one keeps its key records and reads the rest from a temporary file in `policy.spill_directory` or its SQLite snapshot |
 | `transfer_keys` | 10,000 | Key values one transfer may send to a lookup target (see [key transfer](sqlite.md#key-transfer-to-a-lookup-target)); never more than 32,766 |
 
-`policy.spill_directory` names the directory those temporary files are created in. It must be an absolute path under an allowed output root and is opened without following symlinks; without it the files go to the system temporary directory. A spill that runs out of disk space or quota fails with `SPILL_NO_SPACE` naming the directory.
+`policy.spill_directory` names the directory those temporary files are created in. It must be an absolute path under an allowed output root and is opened without following symlinks or Windows reparse points; without it the files go to the system temporary directory. Windows spill files use a current-user ACL and are deleted when closed. A spill that runs out of disk space or quota fails with `SPILL_NO_SPACE` naming the directory.
 
 A run that exceeds a limit fails with `RESOURCE_LIMIT` and publishes nothing. Each execution context runs one run at a time, and another attempt gets `RUN_BUSY`. Engine joins use two partitions. Independent sources are read, large files decoded and output lines built on worker threads, up to eight for each of those jobs (fewer on smaller machines); the bundle, limits and diagnostics are the same as on one thread.
 

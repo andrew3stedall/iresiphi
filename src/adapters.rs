@@ -5,20 +5,25 @@ use crate::{
 };
 use calamine::{Data, Reader, Xlsx};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashSet},
-    ffi::CString,
     fmt,
     fs::File,
     io::{Cursor, Read},
-    os::fd::{AsRawFd, FromRawFd},
-    os::unix::fs::MetadataExt,
     path::{Component, Path},
     sync::{
         Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+};
+#[cfg(unix)]
+use std::{
+    ffi::CString,
+    os::fd::{AsRawFd, FromRawFd},
+    os::unix::fs::MetadataExt,
 };
 
 #[path = "json_source.rs"]
@@ -87,6 +92,7 @@ fn decode_weight(binding: &Binding, bytes: u64) -> u64 {
 }
 
 /// Open below an approved root without following any path-component symlink.
+#[cfg(unix)]
 fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
     let absolute = if path.is_absolute() {
         path.to_owned()
@@ -151,6 +157,111 @@ fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
     ))
 }
 
+/// Open a source from an approved Windows root. The handle is opened with
+/// `OPEN_REPARSE_POINT`, then checked by its final path so a junction or other
+/// reparse point cannot redirect the read outside the approved root.
+#[cfg(windows)]
+fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN, FILE_NAME_NORMALIZED,
+        GetFinalPathNameByHandleW,
+    };
+
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir().map_err(io_error)?.join(path)
+    };
+    if absolute
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(err("POLICY_DENIED", "parent path components are forbidden"));
+    }
+    for root in roots {
+        let root = std::fs::canonicalize(root).map_err(io_error)?;
+        if !absolute.starts_with(&root) {
+            continue;
+        }
+        let relative = absolute.strip_prefix(&root).map_err(io_error)?;
+        if relative.as_os_str().is_empty()
+            || relative
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(err("SOURCE_ACCESS", "source must be a regular file"));
+        }
+        let mut current = root.clone();
+        for component in relative.components() {
+            current.push(component.as_os_str());
+            let metadata = std::fs::symlink_metadata(&current).map_err(io_error)?;
+            if metadata.file_type().is_symlink() || is_windows_reparse(&metadata) {
+                return Err(err("POLICY_DENIED", "source path contains a reparse point"));
+            }
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN);
+        let file = options.open(&absolute).map_err(io_error)?;
+        let metadata = file.metadata().map_err(io_error)?;
+        if !metadata.is_file() || is_windows_reparse(&metadata) {
+            return Err(err("SOURCE_ACCESS", "source must be a regular file"));
+        }
+
+        let mut final_path = vec![0u16; 32768];
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle() as _,
+                final_path.as_mut_ptr(),
+                final_path.len() as u32,
+                FILE_NAME_NORMALIZED,
+            )
+        } as usize;
+        if length == 0 || length >= final_path.len() {
+            return Err(io_error(std::io::Error::last_os_error()));
+        }
+        let mut final_path = std::ffi::OsString::from_wide(&final_path[..length]);
+        let text = final_path.to_string_lossy().into_owned();
+        let normalized = text
+            .strip_prefix("\\\\?\\UNC\\")
+            .map(|tail| format!("\\\\{tail}"))
+            .or_else(|| text.strip_prefix("\\\\?\\").map(str::to_owned))
+            .unwrap_or(text);
+        final_path = normalized.into();
+        let final_text = final_path.to_string_lossy();
+        let root_folded = root
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase();
+        let final_folded = final_text.to_lowercase();
+        let contained = final_folded == root_folded
+            || (final_folded.starts_with(&root_folded)
+                && final_folded
+                    .as_bytes()
+                    .get(root_folded.len())
+                    .is_some_and(|byte| *byte == b'\\' || *byte == b'/'));
+        if !contained {
+            return Err(err(
+                "POLICY_DENIED",
+                "source lies outside allowed read roots",
+            ));
+        }
+        return Ok(file);
+    }
+    Err(err(
+        "POLICY_DENIED",
+        "source lies outside allowed read roots",
+    ))
+}
+
+#[cfg(windows)]
+fn is_windows_reparse(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
 fn read_bytes(
     binding: &Binding,
     policy: &Policy,
@@ -160,6 +271,19 @@ fn read_bytes(
 ) -> Result<Vec<u8>> {
     let mut file = open_permitted(&binding.path, &policy.allowed_read_roots)?;
     let before = file.metadata().map_err(io_error)?;
+    #[cfg(unix)]
+    let before_signature = (
+        before.len(),
+        before.mtime(),
+        before.mtime_nsec(),
+        before.ctime(),
+        before.ctime_nsec(),
+    );
+    #[cfg(windows)]
+    let before_signature = {
+        use std::os::windows::fs::MetadataExt;
+        (before.file_size(), before.last_write_time())
+    };
     limit(
         before.len() <= policy.limits.file_bytes as u64,
         "encoded file bytes",
@@ -190,19 +314,20 @@ fn read_bytes(
         bytes.extend_from_slice(&chunk[..n]);
     }
     let after = file.metadata().map_err(io_error)?;
-    if (
-        before.len(),
-        before.mtime(),
-        before.mtime_nsec(),
-        before.ctime(),
-        before.ctime_nsec(),
-    ) != (
+    #[cfg(unix)]
+    let after_signature = (
         after.len(),
         after.mtime(),
         after.mtime_nsec(),
         after.ctime(),
         after.ctime_nsec(),
-    ) {
+    );
+    #[cfg(windows)]
+    let after_signature = {
+        use std::os::windows::fs::MetadataExt;
+        (after.file_size(), after.last_write_time())
+    };
+    if before_signature != after_signature {
         return Err(err(
             "SOURCE_CHANGED",
             "source changed while reading; materialization is not certified",
@@ -2217,23 +2342,24 @@ fn spill_directory(policy: &Policy) -> std::path::PathBuf {
 /// an exhausted quota is `SPILL_NO_SPACE` naming the directory; anything else
 /// is the generic temporary file failure.
 fn spill_write_error(e: &std::io::Error, directory: &std::path::Path) -> Error {
-    match e.raw_os_error() {
-        Some(libc::ENOSPC | libc::EDQUOT) => err(
+    #[cfg(unix)]
+    let out_of_space = matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT));
+    #[cfg(windows)]
+    let out_of_space = matches!(e.raw_os_error(), Some(39 | 112 | 1816));
+    if out_of_space {
+        err(
             "SPILL_NO_SPACE",
             format!(
                 "no space for the temporary file of a source over limits.target_bytes in {}: {e}",
                 directory.display()
             ),
-        ),
-        _ => spill_error(e),
+        )
+    } else {
+        spill_error(e)
     }
 }
 
-/// A new file in the spill directory, readable only by this user and removed
-/// from the directory as soon as it is open: it holds a lookup target's
-/// serialized records for one run and disappears when it is closed. A stated
-/// `policy.spill_directory` is opened below its output root without following
-/// any symlink.
+#[cfg(unix)]
 fn spill_file(policy: &Policy) -> Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2281,9 +2407,31 @@ fn spill_file(policy: &Policy) -> Result<File> {
     Ok(file)
 }
 
+#[cfg(windows)]
+fn spill_file(policy: &Policy) -> Result<File> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let name = format!(
+        "iresiphi-spill-{}-{}-{stamp}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let directory = policy
+        .spill_directory
+        .clone()
+        .unwrap_or_else(std::env::temp_dir);
+    if policy.spill_directory.is_some() {
+        crate::sink::open_spill_directory(&directory, policy)?;
+    }
+    crate::sink::create_private_temporary_file(&directory.join(name))
+        .map_err(|error| spill_write_error(&error, &directory))
+}
+
 /// Where a spilled source's records are read again.
 pub(crate) enum Store {
-    /// Each record's serialized form in an unnamed temporary file; record `i`
+    /// Each record's serialized form in a delete-on-close temporary file; record `i`
     /// is the bytes `offsets[i]..offsets[i + 1]`.
     File { file: File, offsets: Vec<u64> },
     /// The SQLite snapshot the first read queried, by rowid.
@@ -2306,7 +2454,11 @@ impl Store {
             Store::File { offsets, .. } => {
                 described["store"] = "temporary_file".into();
                 described["spilled_bytes"] = offsets[offsets.len() - 1].into();
-                described["statement"] = "The target's records exceeded limits.target_bytes. Only the identity and relationship key fields of each record and its reference are held; every record was written to a temporary file that has no name in any directory, and each batch of anchor records reads the records it needs from there: its own when an output is anchored here, and those it reached through relationships.".into();
+                #[cfg(unix)]
+                let statement = "The target's records exceeded limits.target_bytes. Only the identity and relationship key fields of each record and its reference are held; every record was written to a temporary file that has no name in any directory, and each batch of anchor records reads the records it needs from there: its own when an output is anchored here, and those it reached through relationships.";
+                #[cfg(windows)]
+                let statement = "The target's records exceeded limits.target_bytes. Only the identity and relationship key fields of each record and its reference are held; every record was written to a private delete-on-close temporary file, and each batch of anchor records reads the records it needs from there: its own when an output is anchored here, and those it reached through relationships.";
+                described["statement"] = statement.into();
             }
             Store::Snapshot => {
                 described["store"] = "source".into();
@@ -2559,7 +2711,6 @@ impl Streams {
         let rows = match &target.store {
             Store::File { file, offsets } => {
                 // Reads at an offset: workers share the file.
-                use std::os::unix::fs::FileExt;
                 let mut rows = Vec::with_capacity(positions.len());
                 let mut buffer = Vec::new();
                 let mut i = 0;
@@ -2579,8 +2730,7 @@ impl Streams {
                     }
                     let last = positions[end - 1];
                     buffer.resize((offsets[last + 1] - start) as usize, 0);
-                    file.read_exact_at(&mut buffer, start)
-                        .map_err(spill_error)?;
+                    read_exact_at(file, &mut buffer, start).map_err(spill_error)?;
                     for &position in &positions[i..end] {
                         let span = (offsets[position] - start) as usize
                             ..(offsets[position + 1] - start) as usize;
@@ -2749,6 +2899,26 @@ impl Streams {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buffer, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buffer.is_empty() {
+        let read = file.seek_read(buffer, offset)?;
+        if read == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        }
+        offset += read as u64;
+        buffer = &mut buffer[read..];
+    }
+    Ok(())
 }
 
 #[inline]
@@ -5363,7 +5533,7 @@ fn inspect_schema(
 /// A spilled record read again must be the record the first read stored
 /// (docs/spec/slice-7.md, phase 4 clause 5). A source changed on disk is never
 /// seen, so these tests damage the run's own store to reach the guard.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::FileExt;

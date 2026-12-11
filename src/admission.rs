@@ -79,6 +79,7 @@ pub(crate) fn busy(policy: &Policy) -> RunReport {
 }
 
 /// Peak resident set size of this process, where the platform reports it.
+#[cfg(not(windows))]
 fn peak_rss() -> serde_json::Value {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -93,6 +94,28 @@ fn peak_rss() -> serde_json::Value {
                 "scope":"process lifetime high-water mark; includes allocations outside run accounting"})
         })
         .unwrap_or_else(|| json!({"status":"unknown","reason":"peak RSS is not measurable here"}))
+}
+
+#[cfg(windows)]
+fn peak_rss() -> serde_json::Value {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    let mut counters = std::mem::MaybeUninit::<PROCESS_MEMORY_COUNTERS>::zeroed();
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            counters.as_mut_ptr(),
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+    };
+    if ok == 0 {
+        return json!({"status":"unknown","reason":"peak RSS is not measurable here"});
+    }
+    let bytes = unsafe { counters.assume_init() }.PeakWorkingSetSize as u64;
+    json!({"bytes":bytes,"source":"GetProcessMemoryInfo PeakWorkingSetSize",
+        "scope":"process lifetime high-water mark; includes allocations outside run accounting"})
 }
 
 /// Byte count of a serialization without materializing it.

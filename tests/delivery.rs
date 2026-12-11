@@ -8,9 +8,10 @@ use iresiphi::{
     sink::{cleanup_staging, read_bundle},
 };
 use run_fixture::*;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{
     collections::BTreeMap,
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
     sync::{Mutex, atomic::AtomicBool},
 };
@@ -118,6 +119,7 @@ fn memory_and_bundle_share_typed_schema_and_manifest_and_csv_round_trips_exactly
 }
 
 #[test]
+#[cfg(unix)]
 fn staging_is_owner_only_unpredictable_and_inside_the_approved_parent() {
     let _serial = serial();
     let f = fixture();
@@ -286,6 +288,7 @@ fn post_commit_reporting_failure_leaves_a_discoverable_bundle_with_its_run_id() 
 }
 
 #[test]
+#[cfg(unix)]
 fn existing_destinations_are_refused_on_every_retry_without_overwrite_or_merge() {
     let _serial = serial();
     let f = fixture();
@@ -349,6 +352,7 @@ fn destination_created_during_staging_is_not_replaced() {
 /// When owned staging cannot be removed, the report names the exact leftover path and
 /// error; the explicit cleanup removes it later once the run is inactive.
 #[test]
+#[cfg(unix)]
 fn cleanup_failure_is_reported_with_leftover_paths_and_recoverable() {
     let _serial = serial();
     let f = fixture();
@@ -390,6 +394,7 @@ fn cleanup_failure_is_reported_with_leftover_paths_and_recoverable() {
 /// Explicit cleanup removes only recognizable, inactive run-owned staging and never
 /// recurses into or follows caller-owned look-alikes.
 #[test]
+#[cfg(unix)]
 fn explicit_cleanup_removes_only_inactive_run_owned_staging() {
     let _serial = serial();
     let f = fixture();

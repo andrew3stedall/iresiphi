@@ -646,6 +646,7 @@ fn null_or_duplicate_identity_fails_before_publication() {
 // ------------------------------------------------------------------------ read roots
 
 #[test]
+#[cfg(unix)]
 fn read_roots_refuse_escapes_before_access() {
     let one = One::new("json", br#"{"id":"1"}"#, None, json!({"id":string("/id")}));
     let root = one.dir.path();
@@ -679,6 +680,7 @@ fn read_roots_refuse_escapes_before_access() {
 }
 
 #[test]
+#[cfg(unix)]
 fn non_regular_files_are_refused_without_blocking() {
     let one = One::new("csv", b"id\n1\n", None, json!({"id":string("id")}));
     let fifo = one.dir.path().join("fifo");

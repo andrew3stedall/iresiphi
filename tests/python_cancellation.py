@@ -141,6 +141,10 @@ class Cancellation(unittest.TestCase):
         note(f"Python thread ran {ticks} loop iterations during 1s of Rust execution")
         self.assertGreater(ticks, 10_000)
 
+    @unittest.skipUnless(
+        hasattr(signal, "SIGUSR1") and hasattr(signal, "pthread_kill"),
+        "requires POSIX user signals",
+    )
     def test_signal_handlers_run_at_most_about_100ms_apart_while_waiting(self):
         received, sent = [], []
         token = iresiphi.CancellationToken()
@@ -227,6 +231,10 @@ class Cancellation(unittest.TestCase):
         report = iresiphi.validate(self.tiny_recipe, *self.tiny(), data_checks="none")
         self.assertTrue(report["valid"])
 
+    @unittest.skipUnless(
+        hasattr(signal, "SIGUSR1") and hasattr(signal, "pthread_kill"),
+        "requires POSIX user signals",
+    )
     def test_signal_handlers_run_while_full_validation_waits(self):
         received, sent = [], []
         previous = signal.signal(signal.SIGUSR1, lambda *_: received.append(time.monotonic()))
@@ -255,6 +263,7 @@ class Cancellation(unittest.TestCase):
         self.assertEqual(len(received), 3)
         self.assertLess(max(latencies), 0.25)
 
+    @unittest.skipUnless(hasattr(signal, "SIGUSR1"), "requires POSIX user signals")
     def test_raising_signal_handler_keeps_full_validation_report(self):
         class HandlerError(Exception):
             pass

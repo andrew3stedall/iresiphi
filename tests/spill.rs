@@ -1242,6 +1242,7 @@ fn failure(report: &RunReport) -> (&str, &str) {
 /// run that spills writes and removes them there and gives the same results,
 /// and the same run fails when that directory refuses new files.
 #[test]
+#[cfg(unix)]
 fn spill_files_are_written_in_the_policy_spill_directory() {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();

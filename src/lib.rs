@@ -17,6 +17,10 @@ pub use validation::{explain, validate};
 pub mod engine;
 pub use cancel::{Cancellation, CancellationToken, RunPhase};
 pub use engine::{ExecutionContext, RunReport};
+#[cfg(unix)]
+pub mod sink;
+#[cfg(windows)]
+#[path = "sink_windows.rs"]
 pub mod sink;
 
 pub mod adapters;

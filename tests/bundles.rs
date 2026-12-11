@@ -110,6 +110,7 @@ fn cancelled_and_over_budget_runs_publish_nothing_and_leave_no_staging() {
     }));
 }
 #[test]
+#[cfg(unix)]
 fn bundle_rejects_symlink_parent_and_outside_roots() {
     let (dir, recipe, bindings, policy) = fixture();
     let other = tempfile::tempdir().unwrap();
@@ -658,6 +659,7 @@ fn visitor_refuses_incomplete_bundles_before_any_row() {
 /// in the measured process. Run this test alone to get peak read RSS.
 #[test]
 #[ignore]
+#[cfg(unix)]
 fn council_bench_read_workload_bundle() {
     let bundle = std::env::var_os("IRESIPHI_BENCH_BUNDLE").unwrap();
     let expected_rows: usize = std::env::var("IRESIPHI_BENCH_ROWS")
@@ -810,6 +812,7 @@ fn council_bench_read_bundle_extra() {
 
 #[test]
 #[ignore]
+#[cfg(unix)]
 fn council_bench_visit_workload_bundle() {
     let bundle = std::env::var_os("IRESIPHI_BENCH_BUNDLE").unwrap();
     let expected_rows: usize = std::env::var("IRESIPHI_BENCH_ROWS")

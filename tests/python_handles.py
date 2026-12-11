@@ -1,6 +1,5 @@
 """Ticket #23: handle ownership, bounded batches, close semantics and error records."""
 import datetime
-import fcntl
 import os
 import tempfile
 import threading
@@ -12,6 +11,11 @@ import iresiphi
 from iresiphi import build as b
 
 import python_support as support
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 RECORD_FIELDS = {
     "code", "phase", "message", "context", "severity", "subject", "check",
@@ -51,6 +55,7 @@ class Handles(unittest.TestCase):
     def run_lines(self, **limits):
         return iresiphi.run(iresiphi.Recipe(lines_recipe()), self.bindings, self.policy(**limits))
 
+    @unittest.skipIf(fcntl is None, "the Unix directory-lock fixture is not portable")
     def test_cleanup_removes_only_inactive_run_owned_staging_within_policy(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Issue #82: cancelling a run while sources are read, or while output lines
 //! are built, publishes nothing, and no thread the run started outlives it.
 //!
