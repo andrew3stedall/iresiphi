@@ -999,6 +999,10 @@ fn qualified(rel: &Relationship, left: &Row, right: &Row) -> Result<bool> {
             return Ok(false);
         }
     }
+    ranges_qualified(rel, left, right)
+}
+
+fn ranges_qualified(rel: &Relationship, left: &Row, right: &Row) -> Result<bool> {
     for rk in &rel.range_keys {
         if !range_matches(rk, left, right)? {
             return Ok(false);
@@ -2076,6 +2080,13 @@ fn execute(
             .unwrap_or(0);
         let pair_bound = left.len().saturating_mul(largest_bucket);
         let pair_limit = policy.limits.candidate_pairs.saturating_sub(total);
+        let pair_limit_error = || {
+            evidence_budget(format!(
+                "qualified lookup candidates exceed limits.candidate_pairs ({}); candidate evidence would be incomplete",
+                policy.limits.candidate_pairs
+            ))
+            .with_subject(subject.clone())
+        };
         let index_bytes = || {
             index_by_key
                 .capacity()
@@ -2101,20 +2112,25 @@ fn execute(
         };
         let swept = match &rel.validity {
             Some(validity)
-                if rel.range_keys.is_empty()
-                    && largest_bucket >= temporal::MIN_HISTORY
+                if largest_bucket >= temporal::MIN_HISTORY
                     && left.len() >= temporal::MIN_HISTORY
-                    && temporal::samples_long_history(left.len(), |i| {
-                        candidates_for(&left[i]).map(|bucket| bucket.map(|rows| rows.len()))
-                    })
+                    && (rel.range_keys.is_empty() || populations.get(&rel.to).is_none())
+                    && temporal::reaches_long_history(
+                        left.len(),
+                        |i| candidates_for(&left[i]).map(|bucket| bucket.map(|rows| rows.len())),
+                        cancel,
+                    )?
                     && reservation.try_grow(index_bytes()).is_ok() =>
             {
                 let result = temporal::sweep(
                     (rel, validity),
                     (left, right),
                     |i| candidates_for(&left[i]),
-                    pair_limit,
-                    &reservation,
+                    temporal::Budget {
+                        remaining: pair_limit,
+                        reservation: &reservation,
+                        pair_limit_error: &pair_limit_error,
+                    },
                     cancel,
                 )?;
                 if result.is_none() {
@@ -2191,11 +2207,7 @@ fn execute(
                         if qualified(rel, row, &right[*candidate])? {
                             total += 1;
                             if total > policy.limits.candidate_pairs {
-                                return Err(evidence_budget(format!(
-                                    "qualified lookup candidates exceed limits.candidate_pairs ({}); candidate evidence would be incomplete",
-                                    policy.limits.candidate_pairs
-                                ))
-                                .with_subject(subject.clone()));
+                                return Err(pair_limit_error());
                             }
                             if let Some(pairs) = &mut local_pairs {
                                 pairs[l].push(*candidate);

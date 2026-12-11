@@ -30,15 +30,10 @@ workload run passed. Evidence is linked in the
 [x86 record](measurements/ci-x86.md); known contract limitations remain in
 [unmet.md](measurements/unmet.md).
 
-The subsequent consolidation adopts the shared requirement for ARM and x86
-passes at the same commit, and declares the workload's 1 GiB byte limits during
-fixture generation. Its own architecture passes gate completion; issue states
-and workflow results record the current acceptance outcome.
-
-Both architectures have hosted CI jobs at the exact PR head. Native ARM CI
-provides the full workload verification when a local run cannot finish; local
-ARM development remains available. Neither interrupted local workload attempt
-at `72ffd6c` is counted as a pass.
+Earlier consolidation used hosted ARM and x86 verification and generated the
+full-evidence workload with 1 GiB byte limits. The two interrupted local runs
+at `72ffd6c` supplied no passing evidence. Current builds and acceptance
+checks run locally on x86_64. [Current check jobs](ci.md)
 
 ## Slice 3: SQLite source and source placement
 

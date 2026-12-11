@@ -249,6 +249,88 @@ fn long_rate_history_counts_only_qualified_pairs_against_the_limit() {
 }
 
 #[test]
+fn date_and_weight_filters_share_the_qualified_candidate_budget() {
+    let mut f = long_rate_history();
+    let field = |path: &str| Field {
+        path: path.into(),
+        data_type: Type::Int64,
+        nullable: true,
+        header: false,
+    };
+    f.recipe.sources[0]
+        .projection
+        .fields
+        .insert("weight".into(), field("/weight"));
+    for name in ["min_kg", "max_kg"] {
+        f.recipe.sources[1]
+            .projection
+            .fields
+            .insert(name.into(), field(name));
+    }
+    f.recipe.relationships[0].range_keys.push(RangeKey {
+        value: "weight".into(),
+        lower: "min_kg".into(),
+        upper: "max_kg".into(),
+        bounds: RangeBounds::HalfOpen,
+    });
+    let mut rates = String::from(
+        "id,code,rate,start,end,min_kg,max_kg\n\
+         late,A,4.00,2026-03-01,\\N,3,\\N\n\
+         early,A,2.00,2026-02-01,2026-03-01,0,3\n\
+         overlap,A,3.00,2026-02-15,2026-04-01,10,20\n\
+         narrow,A,5.00,2026-02-18,2026-02-20,3,4\n\
+         other,B,9.00,2026-03-01,\\N,\\N,4\n",
+    );
+    for id in 0..32 {
+        rates.push_str(&format!("expired{id},A,1.00,2025-01-01,2025-02-01,0,10\n"));
+    }
+    std::fs::write(&f.bindings["rates"].path, rates).unwrap();
+    let path = &f.bindings["lines"].path;
+    let mut lines: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let weights = [Some(3), Some(3), None, Some(4), Some(3), Some(2), Some(3)];
+    for (line, weight) in lines.iter_mut().zip(weights) {
+        line["weight"] = json!(weight);
+    }
+    std::fs::write(path, serde_json::to_vec(&lines).unwrap()).unwrap();
+
+    let ctx = ExecutionContext::default();
+    f.policy.limits.candidate_pairs = 3;
+    let held = ctx.run(&f.recipe, &f.bindings, &f.policy, &go());
+    assert_eq!(
+        held.status, "succeeded_with_unresolved",
+        "{:?}",
+        held.diagnostics
+    );
+    let ids: Vec<_> = held
+        .candidate_evidence
+        .iter()
+        .map(|c| c["original"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["late", "narrow", "other"]);
+    let null_weight = &held.evidence[2]["relationships"][0];
+    assert_eq!(
+        null_weight["reason"],
+        "rate unmatched: null range key weight"
+    );
+
+    f.policy.limits.target_bytes = 1;
+    let spilled = ctx.run(&f.recipe, &f.bindings, &f.policy, &go());
+    assert_eq!(spilled.status, held.status, "{:?}", spilled.diagnostics);
+    assert_eq!(spilled.tables, held.tables);
+    assert_eq!(spilled.candidate_evidence, held.candidate_evidence);
+
+    f.policy.limits.candidate_pairs = 2;
+    let over = ctx.run_bundle(&f.recipe, &f.bindings, &f.policy, &f.destination(), &go());
+    assert_failed_without_results(&over, "failed", "RESOURCE_LIMIT");
+    assert_eq!(
+        over.diagnostics[0].subject.as_deref(),
+        Some("relationship:rate")
+    );
+    assert!(!f.destination().exists());
+}
+
+#[test]
 fn cancellation_at_date_join_entry_precedes_candidate_limit_failure() {
     let mut f = long_rate_history();
     f.policy.limits.candidate_pairs = 1;
