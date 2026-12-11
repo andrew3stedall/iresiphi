@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Issue #82: a bundle run over independent sources uses more than one core.
 //!
 //! The run's CPU time is compared with its wall time. Process CPU time counts

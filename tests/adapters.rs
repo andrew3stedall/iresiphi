@@ -295,6 +295,7 @@ fn xlsx_decompression_and_range_limits_fail() {
     );
 }
 #[test]
+#[cfg(unix)]
 fn symlink_escape_is_rejected_even_from_inside_root() {
     let (dir, r, mut b, p) = fixture("json", b"{}");
     let link = dir.path().join("link");

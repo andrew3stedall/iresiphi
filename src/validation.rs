@@ -2276,7 +2276,7 @@ fn bound_feasibility(
                 current.push(part.as_os_str());
                 let metadata = std::fs::symlink_metadata(&current)
                     .map_err(|e| error("SOURCE_ACCESS", e.to_string()))?;
-                if metadata.file_type().is_symlink() {
+                if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
                     return Err(error("POLICY_DENIED", "source path contains symlink"));
                 }
             }
@@ -2294,6 +2294,17 @@ fn bound_feasibility(
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_: &std::fs::Metadata) -> bool {
+    false
 }
 /// Data-check categories reported by full bound validation, with the run
 /// diagnostic codes that establish a failure in each category.

@@ -2,10 +2,11 @@
 //! the sequential executor; the council evaluators found candidates that
 //! reported a later failure, or hung. Every run has a watchdog, so a deadlock
 //! fails the test instead of the suite.
-use iresiphi::{Cancellation, ExecutionContext, RunPhase, RunReport, model::*};
+#[cfg(unix)]
+use iresiphi::RunPhase;
+use iresiphi::{Cancellation, ExecutionContext, RunReport, model::*};
 use serde_json::{Value as Json, json};
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, mpsc},
     time::Duration,
@@ -203,10 +204,12 @@ fn an_output_budget_spent_before_a_bad_line_wins() {
 
 /// Cuts the spill file of the rates target at the record keyed `marker` when
 /// the run enters its join phase, so fetching that record fails later.
+#[cfg(unix)]
 struct CutSpill {
     flag: AtomicBool,
     marker: String,
 }
+#[cfg(unix)]
 impl Cancellation for CutSpill {
     fn flag(&self) -> &AtomicBool {
         &self.flag
@@ -241,6 +244,7 @@ impl Cancellation for CutSpill {
 
 /// 1,200 JSON lines with a spilled rate per line; line 0 fails its cast and
 /// the spilled rate of line 700 cannot be read.
+#[cfg(unix)]
 fn spilled(batch_rows: usize) -> (Fx, CutSpill) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_owned();
@@ -305,6 +309,7 @@ fn spilled(batch_rows: usize) -> (Fx, CutSpill) {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_failed_read_of_spilled_records_outranks_earlier_lines_of_its_batch() {
     // One batch: the sequential run reads every spilled rate of the batch
     // before its first line.

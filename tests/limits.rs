@@ -404,6 +404,7 @@ fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
 
 /// `/proc` files report a size of zero, so only counting while reading can bound them.
 #[test]
+#[cfg(unix)]
 fn unknown_size_input_is_counted_while_reading_and_aborts() {
     let root = std::path::PathBuf::from(format!("/proc/{}", std::process::id()));
     let status = root.join("status");
@@ -462,7 +463,10 @@ fn engine_reservations_are_tracked_separately_from_measured_rss() {
     match rss.get("bytes") {
         Some(bytes) => {
             assert!(bytes.as_u64().unwrap() > 0);
+            #[cfg(not(windows))]
             assert_eq!(rss["source"], "/proc/self/status VmHWM");
+            #[cfg(windows)]
+            assert_eq!(rss["source"], "GetProcessMemoryInfo PeakWorkingSetSize");
         }
         None => assert_eq!(rss["status"], "unknown"),
     }

@@ -154,6 +154,9 @@ pub fn staging_entries(dir: &Path) -> Vec<String> {
 
 /// Live engine worker threads owned by runs in this process.
 pub fn engine_threads() -> usize {
+    #[cfg(windows)]
+    return 0;
+    #[cfg(not(windows))]
     std::fs::read_dir("/proc/self/task")
         .map(|tasks| {
             tasks

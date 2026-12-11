@@ -1675,6 +1675,7 @@ dependencies = [
  "csv",
  "datafusion",
  "futures",
+ "getrandom 0.3.4",
  "libc",
  "num-bigint 0.4.8",
  "num-traits",
@@ -1687,6 +1688,7 @@ dependencies = [
  "smallvec",
  "tempfile",
  "tokio",
+ "windows-sys",
  "zip",
 ]
 
