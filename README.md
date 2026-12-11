@@ -25,44 +25,94 @@ The [dataset modeling guide](docs/modeling.md) shows how to choose the output gr
 
 ## Benchmarks over time
 
-The benchmark task is a complete invoice reconciliation: read JSON, CSV and
-XLSX inputs, match 100,000 invoice lines against date-qualified rate histories,
-build results and evidence, and write a bundle. Each figure is wall time for
-the full `run_bundle` operation on the recorded x86_64 runner; the experimental
-join trials used the same release binary with the sweep path switched off or on.
+The chart follows the standard 100,000-line invoice fixture through the
+December performance reviews. Each bar measures elapsed time to read the
+sources, reconcile the invoices, and write the bundle on x86_64.
 
-| Measurement | Task / fixture | Full bundle time |
-| --- | --- | ---: |
-| Original invoice fixture | 100,000 lines, one rate per supplier | 2.15 s current path; 2.03 s sweep with reuse |
-| Longer rate history | 100,000 lines, 256 versions per supplier, one probe date | 4.49 s; 2.19 s |
-| Long rate history | 100,000 lines, 2,048 versions per supplier, one probe date | 23.59 s; 2.17 s |
-| Shuffled dates | 100,000 lines, 2,048 versions per supplier | 23.93 s; 1.96 s |
-| Overlaps and gaps | 100,000 lines, 2,047 versions per supplier | 23.93 s; 1.96 s |
+![Standard invoice workload, in milestone order: 9.837, 5.00, 4.882, 2.20, 2.338, and 1.885 seconds](docs/measurements/invoice-benchmark-history.svg)
 
-Times are shown as current path → sweep with reuse. The long-history fixtures
-show the cost of scanning many versions per lookup: the sweep reduced complete
-bundle time by up to 12.2× while preserving CSVs, schema, diagnostics and
-totals. The original fixture has short histories and changed little. These are
-measurements on one machine, not performance guarantees. The results and setup
-are in the [date-qualified join benchmark record](docs/measurements/temporal-join.md).
+The bars come from separate review runs with different machine loads and
+temporary storage settings. For a controlled comparison, the XLSX review
+reran the December baseline and the two latest points together using disk
+for temporary files. The median fell from 9.837 s at the December baseline
+to 2.338 s before that change and 1.885 s after it.
 
-The benchmark invokes the public Rust API like this:
+Sources: [parallel reads](https://github.com/andrew3stedall/iresiphi/pull/92),
+[parallel decoding](https://github.com/andrew3stedall/iresiphi/pull/93),
+[one-pass XLSX path](https://github.com/andrew3stedall/iresiphi/pull/96),
+and [XLSX reader comparison](https://github.com/andrew3stedall/iresiphi/pull/98).
 
-```rust
-let report = ExecutionContext::default().run_bundle(
-    &recipe,
-    &bindings,
-    &policy,
-    Path::new(bundle_destination),
-    &cancel,
-);
+The standard fixture has one rate per supplier. A separate benchmark with
+2,048 rates per supplier and shuffled invoice dates went from 22.76 s to
+1.80 s after the date join changed. That benchmark also times the entire
+bundle. See the [date-qualified join measurements](docs/measurements/temporal-join.md).
+
+## Invoice reconciliation in Python
+
+The small fixture runs the same recipe as the standard benchmark. Here is one
+line from supplier A's `a.json`:
+
+```json
+{"supplier":"A","date":"2026-11-12","currency":"AUD","lines":[
+  {"invoice":"A1","id":"1","item":"service A","quantity":"2","billed":"110"}
+]}
 ```
 
-Here, `recipe` describes invoice reconciliation, `bindings` point to its JSON,
-CSV and XLSX inputs, `policy` sets allowed reads and resource limits, and the
-bundle destination receives result and evidence tables. See the full
-[workload runner](examples/workload.rs) and [fixture generator](scripts/generate_fixture.py)
-to run the same class of task.
+The recipe joins the description to an item code in `mapping.csv`, then
+uses the supplier and item code to find the rate in `rates.csv` whose window
+contains the invoice date (`start <= date < end`).
+
+| Source | Sample row |
+| --- | --- |
+| `mapping.csv` | Supplier `A`, raw description `service A`, item `shared` |
+| `rates.csv` | Supplier `A`, item `shared`, unit rate `50`, valid from `2026-01-01` to `2030-01-01` |
+| `enrichment.xlsx` | Supplier `A`, line `1`, amount `7.00` |
+
+From the repository root, with the Python package installed, generate the
+fixture into a new directory:
+
+```sh
+python3 scripts/generate_fixture.py invoice-demo
+```
+
+Then run this Python code from the same directory. The destination must be
+new each time.
+
+```python
+import json
+from pathlib import Path
+
+import iresiphi as rsp
+
+root = Path("invoice-demo").resolve()
+recipe = rsp.load(root / "recipe.iresiphi")
+bindings = json.loads((root / "bindings.json").read_text(encoding="utf-8"))
+policy = json.loads((root / "policy.json").read_text(encoding="utf-8"))
+bundle = root / "bundle"
+
+with rsp.ExecutionContext().run(recipe, bindings, policy, destination=str(bundle)) as result:
+    print(result.status)
+
+tables = rsp.read_bundle(bundle)
+for table in ("a_review", "b_review"):
+    for row in tables[table]:
+        print(*(row[key] for key in ("invoice", "id", "billed", "expected", "variance")))
+```
+
+The projected output is:
+
+```text
+succeeded_with_unresolved
+A1 1 110 100.00 10.00
+A1 3 20 None None
+B1 2 50 45.00 5.00
+```
+
+For line 1, the recipe multiplies the unit rate by the quantity
+(`50 × 2 = 100.00 AUD`) and subtracts the expected charge from the billed
+amount. Line 3 stays in the output with missing expected and variance values
+because its item has no mapping. The [invoice reconciliation quickstart](docs/reconciliation.md)
+shows both suppliers' raw layouts and how to trace the result.
 
 ## Illustrative API
 
