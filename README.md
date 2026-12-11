@@ -6,7 +6,7 @@ Instead of repeatedly reshaping every source into a standard schema, define reus
 
 The planned implementation has a Rust core with Python and TypeScript interfaces. A developer preview, version 0.1.0, implements one workflow in Rust and Python: an auditable invoice review over local JSON, CSV and XLSX files. Use the [invoice reconciliation quickstart](docs/reconciliation.md) to run a review and trace an invoice line through its mapping and rate. See the [preview guide](docs/preview.md) for supported features and limits. [docs/allocation.md](docs/allocation.md) adds explicit output populations and allocation of a coarse quantity onto them. Source-built Node.js bindings with TypeScript declarations are available; the broader design below remains illustrative.
 
-Rust is preferred for validation, planning, and local execution, with thin language bindings. Performance work will cover complete recipes, including data movement and memory use, while retaining execution in databases or Spark where the plan calls for it. No performance advantage has been measured yet.
+Rust is preferred for validation, planning, and local execution, with thin language bindings. Performance work will cover complete recipes, including data movement and memory use, while retaining execution in databases or Spark where the plan calls for it. The [date-qualified join benchmarks](docs/measurements/temporal-join.md) record complete recipe times for invoice lookups across different rate histories.
 
 ## Design direction
 
@@ -22,6 +22,47 @@ Rust is preferred for validation, planning, and local execution, with thin langu
 The cooking metaphor is a guide to the concepts: datasets and fields are ingredients, a recipe records the steps, and the specified output is the finished dish. Technical terms remain preferred where the metaphor would make behavior less clear.
 
 The [dataset modeling guide](docs/modeling.md) shows how to choose the output grain, connect sources, and read the results in three runnable scenarios.
+
+## Benchmarks over time
+
+The benchmark task is a complete invoice reconciliation: read JSON, CSV and
+XLSX inputs, match 100,000 invoice lines against date-qualified rate histories,
+build results and evidence, and write a bundle. Each figure is wall time for
+the full `run_bundle` operation on the recorded x86_64 runner; the experimental
+join trials used the same release binary with the sweep path switched off or on.
+
+| Measurement | Task / fixture | Full bundle time |
+| --- | --- | ---: |
+| Original invoice fixture | 100,000 lines, one rate per supplier | 2.15 s current path; 2.03 s sweep with reuse |
+| Longer rate history | 100,000 lines, 256 versions per supplier, one probe date | 4.49 s; 2.19 s |
+| Long rate history | 100,000 lines, 2,048 versions per supplier, one probe date | 23.59 s; 2.17 s |
+| Shuffled dates | 100,000 lines, 2,048 versions per supplier | 23.93 s; 1.96 s |
+| Overlaps and gaps | 100,000 lines, 2,047 versions per supplier | 23.93 s; 1.96 s |
+
+Times are shown as current path → sweep with reuse. The long-history fixtures
+show the cost of scanning many versions per lookup: the sweep reduced complete
+bundle time by up to 12.2× while preserving CSVs, schema, diagnostics and
+totals. The original fixture has short histories and changed little. These are
+measurements on one machine, not performance guarantees. The results and setup
+are in the [date-qualified join benchmark record](docs/measurements/temporal-join.md).
+
+The benchmark invokes the public Rust API like this:
+
+```rust
+let report = ExecutionContext::default().run_bundle(
+    &recipe,
+    &bindings,
+    &policy,
+    Path::new(bundle_destination),
+    &cancel,
+);
+```
+
+Here, `recipe` describes invoice reconciliation, `bindings` point to its JSON,
+CSV and XLSX inputs, `policy` sets allowed reads and resource limits, and the
+bundle destination receives result and evidence tables. See the full
+[workload runner](examples/workload.rs) and [fixture generator](scripts/generate_fixture.py)
+to run the same class of task.
 
 ## Illustrative API
 
