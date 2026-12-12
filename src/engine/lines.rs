@@ -1,0 +1,437 @@
+//! Calculate an output's lines, a chunk at a time, on worker threads.
+use super::{
+    at_record,
+    batches::{Failure, LINE_CHUNK, Part},
+    checks::Uniqueness,
+    expressions::OutputExpression,
+    groups::Member,
+    lookups::{Matches, Outcome, detail_parents},
+    records::{CalculationReads, Fetched, Records, View, fetch_batch, spill_projections},
+    summaries::FinishedRow,
+    totals::{Numeric, ScopeTotals},
+};
+use crate::admission::QUEUED_BATCHES;
+use crate::model::*;
+use crate::parallel;
+use crate::results::{Encoded, Encoder, Record};
+use serde::Serialize;
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, mpsc};
+
+/// What calculating any output reads. Nothing in it changes while outputs run, so
+/// worker threads share it.
+#[derive(Clone, Copy)]
+pub(super) struct Inputs<'a> {
+    /// The recipe as written. `records.recipe` also declares its populations and
+    /// the outputs that others read as sources.
+    pub(super) declared: &'a Recipe,
+    pub(super) records: Records<'a>,
+    pub(super) matches: &'a Matches,
+    pub(super) uniqueness: &'a Uniqueness,
+    /// For each relationship, the lookups each of its keys is read through.
+    pub(super) key_paths: &'a BTreeMap<&'a str, Vec<Vec<&'a Relationship>>>,
+    pub(super) policy: &'a Policy,
+    pub(super) cancel: &'a AtomicBool,
+}
+
+impl Inputs<'_> {
+    /// Whether every line is recorded as evidence, not only those with a problem.
+    pub(super) fn full_evidence(&self) -> bool {
+        self.policy.evidence == Evidence::Full
+    }
+
+    /// The source whose records `anchor`'s uniqueness checks cover: itself, or the
+    /// recipients of a population.
+    pub(super) fn checked_source<'s>(&'s self, anchor: &'s str) -> &'s str {
+        match self.records.populations.get(anchor) {
+            Some(members) => &members.recipients,
+            None => anchor,
+        }
+    }
+}
+
+/// An allocation that ran, and why the weight of each member did not resolve.
+pub(super) struct Allocated<'a> {
+    pub(super) declared: &'a Allocation,
+    pub(super) outcome: crate::allocation::Outcome,
+    pub(super) weight_reasons: Vec<Vec<Outcome>>,
+}
+
+/// How to calculate the lines of one output, decided once for all of them.
+pub(super) struct LinePlan<'a> {
+    pub(super) inputs: Inputs<'a>,
+    pub(super) output: &'a Output,
+    /// The relationships that start from the output's anchor.
+    pub(super) relationships: Vec<&'a Relationship>,
+    /// For each record of a detail output, the lines it belongs to.
+    pub(super) parents: Option<Vec<Vec<(&'a Relationship, usize)>>>,
+    pub(super) allocations: Vec<Allocated<'a>>,
+    /// Features by name.
+    pub(super) features: BTreeMap<&'a str, &'a Expr>,
+    pub(super) expressions: Vec<OutputExpression<'a>>,
+    /// The fields the calculation reads back from disk, when that is not all.
+    projections: Option<CalculationReads<'a>>,
+    /// The table's columns when its destination takes encoded rows.
+    pub(super) columns: Option<Arc<[String]>>,
+    /// The numeric columns whose totals are reported.
+    pub(super) kinds: Option<BTreeMap<String, Numeric>>,
+    /// The columns a later output reads.
+    pub(super) kept_names: Option<crate::record::FieldNames>,
+    /// Whether a line's values can go straight to the encoder, in column order.
+    /// Grouping, filters and allocations need them by name.
+    pub(super) ordered: bool,
+    /// The positions of the columns in `kinds`, for ordered lines.
+    pub(super) numeric_slots: Vec<usize>,
+    /// Identity fields of the population the output has a line per member of.
+    pub(super) member_identity: Option<Vec<String>>,
+    /// Whether two records can never have the same location.
+    pub(super) unique_locations: bool,
+}
+
+impl<'a> LinePlan<'a> {
+    pub(super) fn new(
+        inputs: Inputs<'a>,
+        output: &'a Output,
+        allocations: Vec<Allocated<'a>>,
+        columns: Option<Arc<[String]>>,
+        kinds: Option<BTreeMap<String, Numeric>>,
+        kept_names: Option<crate::record::FieldNames>,
+        unique_locations: bool,
+    ) -> Self {
+        let Inputs {
+            records, matches, ..
+        } = inputs;
+        let recipe = records.recipe;
+        let features = recipe
+            .features
+            .iter()
+            .map(|feature| (feature.id.as_str(), &feature.expr))
+            .collect();
+        let mut expressions: Vec<_> = output
+            .columns
+            .iter()
+            .map(|column| OutputExpression::new(&column.expr, recipe, output, &features))
+            .collect();
+        share_totals(&mut expressions);
+        let written = output.columns.iter().map(|c| c.name.as_str());
+        let ordered = output.aggregates.is_empty()
+            && kept_names.is_none()
+            && !output.detail
+            && output.filter.is_none()
+            && output.allocations.is_empty()
+            && columns.as_ref().is_some_and(|names| {
+                let names = names.iter().map(String::as_str);
+                names.eq(written.chain(["_status", "_reason"]))
+            });
+        Self {
+            inputs,
+            output,
+            relationships: recipe
+                .relationships
+                .iter()
+                .filter(|rel| rel.from == output.anchor)
+                .collect(),
+            parents: output
+                .detail
+                .then(|| detail_parents(records, matches, &output.anchor)),
+            allocations,
+            features,
+            expressions,
+            projections: calculation_reads(inputs, output),
+            numeric_slots: kinds
+                .iter()
+                .flat_map(|kinds| kinds.keys())
+                .filter_map(|name| output.columns.iter().position(|c| &c.name == name))
+                .collect(),
+            columns,
+            kinds,
+            kept_names,
+            ordered,
+            member_identity: crate::validation::population_output(recipe, output)
+                .then(|| recipe.sources.iter().find(|s| s.id == output.anchor))
+                .flatten()
+                .map(|source| source.identity.clone()),
+            unique_locations,
+        }
+    }
+
+    pub(super) fn grouped(&self) -> bool {
+        !self.output.aggregates.is_empty()
+    }
+
+    /// Whether a later output reads this one's lines.
+    pub(super) fn kept(&self) -> bool {
+        self.kept_names.is_some()
+    }
+
+    /// How many lines a worker takes at a time, out of a batch of `batch` lines.
+    pub(super) fn chunk(&self, batch: usize) -> usize {
+        // Full evidence chunks produce more bytes per line than ordinary
+        // output. Smaller jobs keep the queued buffers and the work at the
+        // end of each batch smaller.
+        let chunk = batch.min(if self.inputs.full_evidence() && self.columns.is_some() {
+            LINE_CHUNK / 2
+        } else {
+            LINE_CHUNK
+        });
+        // A handful of parents can reach hundreds of thousands of details.
+        // Bound the average detail work per job as well as the parent count.
+        let parents = self.inputs.records.count(&self.output.anchor).max(1);
+        self.relationships
+            .iter()
+            .filter(|r| r.cardinality == Cardinality::OneToMany)
+            .fold(chunk, |limit, rel| {
+                let found = &self.inputs.matches.candidates[&rel.id];
+                let children: usize = found.iter().map(|rows| rows.len()).sum();
+                limit.min((8192 / children.div_ceil(parents).max(1)).max(1))
+            })
+    }
+
+    /// The records that calculating `lines` reads and the run does not hold.
+    pub(super) fn fetch(&self, lines: std::ops::Range<usize>) -> Result<Fetched> {
+        self.fetch_fields(lines, self.projections.as_ref())
+    }
+
+    fn fetch_fields(
+        &self,
+        lines: std::ops::Range<usize>,
+        fields: Option<&CalculationReads<'_>>,
+    ) -> Result<Fetched> {
+        fetch_batch(
+            self.inputs.records,
+            self.inputs.matches,
+            (&self.output.anchor, fields),
+            lines,
+            self.inputs.cancel,
+        )
+    }
+
+    /// Calculate one chunk of lines. Lines share nothing: what one produces goes to
+    /// its chunk, and chunks are applied in order.
+    pub(super) fn calculate(&self, job: LineJob) -> Lines {
+        let mut out = Lines::new(self.columns.clone(), job.part.clone());
+        let fetched = match self.fetch(job.part.lines.clone()) {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                out.failure = Some(Failure::Read(error));
+                return out;
+            }
+        };
+        let chunk = Chunk {
+            job: &job,
+            fetched,
+            complete: OnceCell::new(),
+        };
+        for index in job.part.lines.clone() {
+            if let Err(error) = self.line(index, &chunk, &mut out) {
+                let view = chunk.view(self);
+                let reference = &view.row(&self.output.anchor, index).reference;
+                out.failure = Some(Failure::Line(at_record(error, reference)));
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// The totals a column shows and its variance reads are often the same. Give equal
+/// ones of an output one slot, in evaluation order, so that each is added up once.
+fn share_totals(expressions: &mut [OutputExpression<'_>]) {
+    let mut slots = BTreeMap::new();
+    let mut next = 0;
+    let mut take = || {
+        next += 1;
+        next - 1
+    };
+    for (_, total, slot) in expressions.iter_mut().flat_map(|e| &mut e.aggregates) {
+        let simple = total.filter.is_none() && total.calculation.is_none();
+        *slot = if simple {
+            let key = (&total.rel.id, total.function, total.field);
+            *slots.entry(key).or_insert_with(&mut take)
+        } else {
+            take()
+        };
+    }
+}
+
+/// The fields that calculating `output` reads from records the run does not hold,
+/// or `None` when it has to read them whole.
+fn calculation_reads<'a>(inputs: Inputs<'a>, output: &'a Output) -> Option<CalculationReads<'a>> {
+    let Records {
+        streams,
+        populations,
+        ..
+    } = inputs.records;
+    if inputs.full_evidence() || !(streams.spills() || !populations.is_empty()) {
+        return None;
+    }
+    let measures = output
+        .aggregates
+        .iter()
+        .flat_map(|aggregate| std::iter::once(&aggregate.expr).chain(&aggregate.filter));
+    let expressions = output
+        .columns
+        .iter()
+        .map(|column| &column.expr)
+        .chain(&output.eligibility)
+        .chain(&output.filter)
+        .chain(measures);
+    let reads = spill_projections(inputs.records, expressions, (&output.anchor, &[]));
+    (!reads.projections.is_empty() || !populations.is_empty()).then_some(reads)
+}
+
+/// The records one chunk of lines reads.
+pub(super) struct Chunk<'j> {
+    job: &'j LineJob,
+    /// Records read back from disk, with only the fields calculating needs.
+    fetched: Fetched,
+    /// The same records whole, read when a line first records evidence. Lines of a
+    /// chunk often share candidates, so they are read together.
+    complete: OnceCell<Fetched>,
+}
+
+impl Chunk<'_> {
+    /// The records as lines calculate from them.
+    pub(super) fn view<'v>(&'v self, plan: &'v LinePlan<'_>) -> View<'v> {
+        View {
+            held: plan.inputs.records.sources,
+            batch: self
+                .job
+                .batch
+                .as_ref()
+                .map(|(first, rows)| (plan.output.anchor.as_str(), *first, rows.as_slice())),
+            fetched: &self.fetched,
+        }
+    }
+
+    /// The records as evidence shows them: whole.
+    pub(super) fn complete_view<'v>(&'v self, plan: &'v LinePlan<'_>) -> Result<View<'v>> {
+        let view = self.view(plan);
+        if plan.projections.is_none() {
+            return Ok(view);
+        }
+        if self.complete.get().is_none() {
+            let read = plan.fetch_fields(self.job.part.lines.clone(), None)?;
+            let _ = self.complete.set(read);
+        }
+        Ok(View {
+            fetched: self.complete.get().unwrap_or(&self.fetched),
+            ..view
+        })
+    }
+}
+
+/// One chunk of an anchor's lines for a worker.
+pub(super) struct LineJob {
+    /// A streamed anchor's current batch: the position of its first record and
+    /// its records.
+    pub(super) batch: Option<(usize, Arc<Vec<Row>>)>,
+    pub(super) part: Part,
+}
+
+/// A thread decoding one streamed anchor's records into batches, at most
+/// [`QUEUED_BATCHES`] ahead of the lines.
+pub(super) struct Decoder<'scope> {
+    pub(super) batches: mpsc::Receiver<(usize, Vec<Row>)>,
+    pub(super) thread: std::thread::ScopedJoinHandle<'scope, Result<()>>,
+}
+
+impl<'scope> Decoder<'scope> {
+    /// `None` when the system refuses a thread; the caller then decodes.
+    pub(super) fn start(
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        streams: &'scope crate::adapters::Streams,
+        anchor: &'scope str,
+        batch_rows: usize,
+        cancel: &'scope AtomicBool,
+    ) -> Option<Self> {
+        let (send, batches) = mpsc::sync_channel(QUEUED_BATCHES);
+        let thread = parallel::spawn(scope, move || {
+            streams.read(anchor, batch_rows, cancel, &mut |first, rows| {
+                // Nobody receives once the run has failed.
+                send.send((first, rows))
+                    .map_err(|_| Error::new("CANCELLED", "execution", "run cancelled"))
+            })
+        })?;
+        Some(Self { batches, thread })
+    }
+    /// Give each batch to `each`, then the decoding's own result.
+    pub(super) fn drain(self, mut each: impl FnMut(usize, Vec<Row>) -> Result<()>) -> Result<()> {
+        let taken = self
+            .batches
+            .iter()
+            .try_for_each(|(first, rows)| each(first, rows));
+        // Closing the channel stops a decoder whose batches are not wanted.
+        drop(self.batches);
+        let decoded = match self.thread.join() {
+            Ok(decoded) => decoded,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+        taken.and(decoded)
+    }
+}
+
+/// What a chunk of anchor lines produced, applied to the run in line order.
+pub(super) struct Lines {
+    /// Rows and evidence records in the order the lines made them.
+    pub(super) items: Vec<Encoded>,
+    pub(super) encoder: Encoder,
+    /// The error that ended the chunk, after everything in `items`.
+    pub(super) failure: Option<Failure>,
+    pub(super) part: Part,
+    pub(super) eligible: usize,
+    pub(super) selected: usize,
+    /// Selected lines whose evidence the policy does not ask for.
+    pub(super) unrecorded: usize,
+    pub(super) agreed_duplicate_recorded: usize,
+    pub(super) statuses: BTreeMap<&'static str, usize>,
+    /// Each selected line of a primary output, and whether it resolved.
+    pub(super) resolved: Vec<(usize, bool)>,
+    /// The source location of each selected line.
+    pub(super) locations: Vec<String>,
+    pub(super) members: Vec<Member>,
+    pub(super) totals: ScopeTotals,
+    /// Rows that a later output reads.
+    pub(super) finished: Vec<FinishedRow>,
+    /// Lines the final filter left out that did not resolve, and the evidence
+    /// records of every line it left out.
+    pub(super) excluded_unresolved: usize,
+    pub(super) excluded_recorded: usize,
+    pub(super) recording: std::time::Duration,
+}
+
+impl Lines {
+    pub(super) fn new(columns: Option<Arc<[String]>>, part: Part) -> Self {
+        Self {
+            items: Vec::new(),
+            encoder: Encoder::new(columns),
+            failure: None,
+            part,
+            eligible: 0,
+            selected: 0,
+            unrecorded: 0,
+            agreed_duplicate_recorded: 0,
+            statuses: BTreeMap::new(),
+            resolved: Vec::new(),
+            locations: Vec::new(),
+            members: Vec::new(),
+            totals: ScopeTotals::default(),
+            finished: Vec::new(),
+            excluded_unresolved: 0,
+            excluded_recorded: 0,
+            recording: std::time::Duration::ZERO,
+        }
+    }
+    pub(super) fn row(&mut self, row: BTreeMap<String, Value>) -> Result<()> {
+        let item = self.encoder.row(row)?;
+        self.items.push(item);
+        Ok(())
+    }
+    pub(super) fn record(&mut self, kind: Record, record: impl Serialize) -> Result<()> {
+        let item = self.encoder.record(kind, &record)?;
+        self.items.push(item);
+        Ok(())
+    }
+}

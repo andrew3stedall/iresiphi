@@ -2,8 +2,12 @@
 //! Inputs can arrive in any order. We sort dates within each bucket and put the
 //! qualified target positions back in source order for cardinality and evidence.
 
-use super::{Candidates, LINE_CHUNK, Row, check, date_key, qualified, ranges_qualified};
-use crate::model::{Error, Relationship, Result, Validity, Value};
+use super::{
+    LINE_CHUNK, check,
+    lookups::Candidates,
+    qualify::{date_key, qualified, ranges_qualified},
+};
+use crate::model::{Error, Relationship, Result, Row, Validity, Value};
 use datafusion::execution::memory_pool::MemoryReservation;
 use std::sync::atomic::AtomicBool;
 
@@ -45,13 +49,14 @@ pub(super) struct Budget<'a> {
     pub pair_limit_error: &'a dyn Fn() -> Error,
 }
 
-pub(super) struct Matches {
+/// What the sweep found, for each left row.
+pub(super) struct Swept {
     pub pairs: Vec<Candidates>,
     pub key_counts: Vec<usize>,
     pub count: usize,
 }
 
-impl Matches {
+impl Swept {
     /// Reserve space before giving a row a heap-backed candidate list.
     fn set(&mut self, row: usize, candidates: &[usize], budget: &Budget<'_>) -> Result<bool> {
         if candidates.len() > budget.remaining - self.count {
@@ -83,7 +88,7 @@ pub(super) fn sweep<'a>(
     lookup: impl Fn(usize) -> Result<Option<&'a Candidates>>,
     budget: Budget<'_>,
     cancel: &AtomicBool,
-) -> Result<Option<Matches>> {
+) -> Result<Option<Swept>> {
     let row_bytes = size_of::<Probe>() + size_of::<Candidates>() + size_of::<usize>();
     if budget
         .reservation
@@ -93,7 +98,7 @@ pub(super) fn sweep<'a>(
         return Ok(None);
     }
 
-    let mut found = Matches {
+    let mut found = Swept {
         pairs: vec![Candidates::new(); left.len()],
         key_counts: vec![0; left.len()],
         count: 0,
