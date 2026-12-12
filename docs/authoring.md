@@ -178,7 +178,7 @@ writing a function, as the [invoice review](../examples/authoring/invoice_review
 - Given columns of an earlier output, such as `[review.customer]`, the output is
   a summary. Each of its columns is a total, or is calculated from totals. A total is
   `sum`, `min`, `max`, `count`, or `single` for a looked-up value that every row of the
-  group shares.
+  group shares. `one_row_per=[]` gives one row for everything.
 
 The difference of two totals is not always the total of the differences:
 

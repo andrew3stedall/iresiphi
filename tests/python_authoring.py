@@ -368,6 +368,18 @@ class Running(unittest.TestCase):
                 self.assertEqual(result.status, "succeeded_with_unresolved")
                 self.assertEqual(result.manifest["counts"]["review"]["excluded_unresolved_rows"], 1)
 
+    def test_one_row_for_everything(self):
+        price = priced()
+        review = rsp.output("review", one_row_per=lines, columns={
+            "sku": lines.sku, "quantity": lines.quantity, "cost": lines.quantity * price.price})
+        total = rsp.output("total", one_row_per=[], columns={
+            "lines": rsp.count(review), "quantity": review.quantity.sum(), "left": 100 - review.quantity.sum()})
+        by_sku = rsp.output("by_sku", one_row_per=review.sku, columns={"most": review.quantity.max()})
+        skus = rsp.output("skus", one_row_per=[], columns={"skus": rsp.count(by_sku), "most": by_sku.most.max()})
+        out = collect(rsp.recipe("totals", [review, total, by_sku, skus]), lines=LINES, prices=PRICES)
+        self.assertEqual(out["total"], [{"lines": 4, "quantity": D(11), "left": D(89), "_status": "unresolved"}])
+        self.assertEqual(out["skus"], [{"skus": 3, "most": D(5), "_status": "unresolved"}])
+
     def test_summary_of_details(self):
         refund = lines.details(refunds, on={"line": lines.id})
         place = refund.lookup(reasons, on={"code": refund.reason})
@@ -581,6 +593,13 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "columns of one earlier output",
                    lambda: rsp.output("x", one_row_per=rsp.status(review), columns={"n": rsp.count(review)}))
         self.fails(TypeError, "x totals nothing; give it a column such as count(by_sku)", lambda: summary({}, by_sku))
+        self.fails(TypeError, "x totals nothing; give it a column such as count(lines)",
+                   lambda: rsp.output("x", one_row_per=[], columns={"n": 1}))
+        self.fails(TypeError, "has many values", lambda: rsp.output("x", one_row_per=[], columns={"n": review.sku}))
+        self.fails(TypeError, "is not read from review", lambda: rsp.output(
+            "x", one_row_per=[], columns={"n": rsp.count(review), "m": rsp.count(by_sku)}))
+        self.fails(TypeError, "or columns of one earlier output",
+                   lambda: rsp.output("x", one_row_per=[], columns={"sku": lines.sku}))
         again = summary({"skus": rsp.count(by_sku)}, by_sku)
         last = rsp.output("last", one_row_per=again.skus, columns={"n": rsp.count(again)})
         self.fails(ValueError, "last summarises the rows of x, which the recipe does not make; write "

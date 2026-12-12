@@ -45,4 +45,9 @@ regions = rsp.output("regions_to_check", one_row_per=customers.region, columns={
     "largest": customers.difference.max(),
 })
 
-recipe = rsp.recipe("Order totals", [orders, customers, regions])
+everything = rsp.output("total_to_check", one_row_per=[], columns={
+    "orders": rsp.count(orders),
+    "difference": orders.difference.sum(),
+})
+
+recipe = rsp.recipe("Order totals", [orders, customers, regions, everything])
