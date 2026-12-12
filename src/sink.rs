@@ -38,6 +38,23 @@ fn io_error(error: std::io::Error) -> Error {
 fn name(bytes: &[u8]) -> Result<CString> {
     CString::new(bytes).map_err(|_| fail("POLICY_DENIED", "path contains NUL"))
 }
+/// Whether opening `name` under `parent` with O_NOFOLLOW failed because it is a
+/// symlink: ELOOP or, alongside O_DIRECTORY, ENOTDIR.
+pub(crate) fn refused_symlink(cause: &std::io::Error, parent: i32, name: &CStr) -> bool {
+    if !matches!(cause.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+        return false;
+    }
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let found = unsafe {
+        libc::fstatat(
+            parent,
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    found == 0 && unsafe { stat.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFLNK
+}
 fn directory_at(parent: i32, name: &CStr) -> Result<File> {
     let fd = unsafe {
         libc::openat(
@@ -48,21 +65,9 @@ fn directory_at(parent: i32, name: &CStr) -> Result<File> {
     };
     if fd < 0 {
         let error = std::io::Error::last_os_error();
-        // O_NOFOLLOW refuses a symlink, with ELOOP or, alongside O_DIRECTORY,
-        // ENOTDIR. The policy forbids it rather than the disk.
-        if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
-            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-            let found = unsafe {
-                libc::fstatat(
-                    parent,
-                    name.as_ptr(),
-                    stat.as_mut_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            };
-            if found == 0 && unsafe { stat.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFLNK {
-                return Err(fail("POLICY_DENIED", "path contains symlink"));
-            }
+        // The policy forbids a symlink rather than the disk.
+        if refused_symlink(&error, parent, name) {
+            return Err(fail("POLICY_DENIED", "path contains symlink"));
         }
         return Err(io_error(error));
     }

@@ -57,7 +57,8 @@ iresiphi.IresiphiError(
 
 ### Usage Notes
 
-- `str(err)` formats as `"{code} [{phase}]: {message}"`.
+- `str(err)` formats as `"{code} [{phase}] {subject}: {message}"`, followed by a `How to fix: {remediation}` line. The subject and the fix are left out when the record has none.
+- A bound file that does not exist or cannot be opened is `SOURCE_ACCESS`. `POLICY_DENIED` means the policy refused the path: it is outside the allowed roots or goes through a symlink. Messages name the source and never print its path.
 - `IresiphiError` supports pickling (`__reduce__`); note that the live `report` handle is dropped (`None`) when pickled, while `record` and `report_id` are preserved.
 - Always close `err.report` when catching run failures if `err.report is not None`.
 
@@ -168,7 +169,7 @@ except iresiphi.RunInterrupted as err:
 | **Data & Source Integrity** | `INVALID_VALUE`, `INVALID_DECIMAL`, `INVALID_DATE`, `NULL_REQUIRED`, `NULL_IDENTITY`, `DUPLICATE_IDENTITY`, `DUPLICATE_BUSINESS_KEY`, `INVALID_INTERVAL`, `INVALID_PROJECTION`, `INVALID_CSV`, `INVALID_JSON`, `INVALID_XLSX`, `XLSX_CELL_ERROR`, `FORMULA_CACHE_MISSING`, `FORMULA_CACHE_UNCERTAIN`, `XLSX_QUANTIZATION_REQUIRED` | Corrupt input data, missing/duplicate source identity, business-key duplicate (`unique_key`), bad date interval (`valid_from >= valid_to`), or uncached XLSX formula. |
 | **Lookups & Details** | `CARDINALITY_VIOLATION`, `LOOKUP_AMBIGUOUS`, `LOOKUP_DUPLICATE_CANDIDATES`, `LOOKUP_UNMATCHED`, `ORPHAN_DETAIL`, `DETAIL_MULTIPLE_PARENTS` | Strict lookup violation, ambiguous or agreeing-duplicate lookup candidates, unmatched lookup keys, or detail parent issues. |
 | **Populations & Allocations** | `INVALID_POPULATION`, `INVALID_PERIOD`, `POPULATION_UNMATCHED`, `INVALID_ALLOCATION`, `ALLOCATION_NULL_WEIGHT`, `ALLOCATION_NEGATIVE_WEIGHT`, `ALLOCATION_ZERO_WEIGHT`, `ALLOCATION_NO_RECIPIENTS`, `ALLOCATION_MISSING_QUANTITY`, `ALLOCATION_CONSERVATION` | Bad `YYYY-MM` period, unmatched activity rows (warning), missing/negative/zero weights, or conservation failure. |
-| **Access, Runtime & Handles** | `MISSING_BINDING`, `INVALID_BINDING`, `UNSUPPORTED_ADAPTER`, `INVALID_POLICY`, `POLICY_DENIED`, `SOURCE_ACCESS`, `SOURCE_CHANGED`, `RESOURCE_LIMIT`, `RUN_BUSY`, `UNKNOWN_OUTPUT`, `HANDLE_CLOSED`, `CANCELLED`, `INTERRUPTED` | File outside allowed roots, unknown adapter setting, policy limit exceeded, concurrent runs on one `ExecutionContext`, or closed handle access. |
+| **Access, Runtime & Handles** | `MISSING_BINDING`, `INVALID_BINDING`, `UNSUPPORTED_ADAPTER`, `INVALID_POLICY`, `POLICY_DENIED`, `SOURCE_ACCESS`, `SOURCE_CHANGED`, `RESOURCE_LIMIT`, `RUN_BUSY`, `UNKNOWN_OUTPUT`, `HANDLE_CLOSED`, `CANCELLED`, `INTERRUPTED` | Missing or unreadable bound file (`SOURCE_ACCESS`), file outside allowed roots (`POLICY_DENIED`), unknown adapter setting, policy limit exceeded, concurrent runs on one `ExecutionContext`, or closed handle access. |
 
 ---
 

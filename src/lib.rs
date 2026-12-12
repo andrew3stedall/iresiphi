@@ -7,6 +7,7 @@ mod evidence;
 mod json_string;
 pub mod model;
 mod parallel;
+mod recipe_fault;
 pub mod record;
 mod results;
 pub mod scalar;

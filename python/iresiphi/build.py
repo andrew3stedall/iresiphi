@@ -12,6 +12,8 @@ binary floating point cannot carry an exact decimal value.
 
 import datetime
 import decimal
+import os
+from collections.abc import Mapping
 
 from .errors import IresiphiError
 
@@ -26,6 +28,16 @@ def _non_portable(message):
         "severity": "error",
         "remediation": "Use int, decimal.Decimal, datetime.date, str, bool or None.",
     })
+
+
+def _list(value):
+    """``value`` as a list, where one name, path or declaration means a list of one.
+
+    Iterating a string would yield its characters, so a lone ``"/data"`` read root
+    would otherwise allow ``"/"``."""
+    if isinstance(value, (str, bytes, os.PathLike, Mapping)):
+        return [value]
+    return list(value)
 
 
 # -- types -------------------------------------------------------------------
@@ -90,7 +102,7 @@ def lit(value):
 
 def ref(source, field, path=()):
     """A field reference, optionally through named relationship ``path`` steps."""
-    return {"op": "field", "source": source, "field": field, "path": list(path)}
+    return {"op": "field", "source": source, "field": field, "path": _list(path)}
 
 
 def feature(id):
@@ -172,17 +184,17 @@ def unique_key(id, keys):
     Every record sharing a non-null key tuple with another record of the same
     source is flagged per line with status ``duplicate`` and evidence listing
     the clashing siblings, without failing the run."""
-    return {"id": id, "keys": list(keys)}
+    return {"id": id, "keys": _list(keys)}
 
 
 def source(id, fields, identity, grain=None, array=None, unique=()):
     projection = {"fields": dict(fields)}
     if array is not None:
         projection["array"] = array
-    declared = {"id": id, "projection": projection, "identity": list(identity),
-                "grain": list(identity if grain is None else grain)}
+    declared = {"id": id, "projection": projection, "identity": _list(identity),
+                "grain": _list(identity if grain is None else grain)}
     if unique:
-        declared["unique"] = list(unique)
+        declared["unique"] = _list(unique)
     return declared
 
 
@@ -206,8 +218,8 @@ def relationship(id, from_, to, from_keys, to_keys, cardinality, validity=None, 
     """A keyed relationship. ``period`` (see ``period_match``) adds a derived period key
     to a relationship from a population. ``range_keys`` (see ``range_key``) adds numeric
     range qualification such as weight breaks or price bands."""
-    declared = {"id": id, "from": from_, "to": to, "from_keys": list(from_keys),
-                "to_keys": list(to_keys), "cardinality": cardinality}
+    declared = {"id": id, "from": from_, "to": to, "from_keys": _list(from_keys),
+                "to_keys": _list(to_keys), "cardinality": cardinality}
     if validity is not None:
         declared["validity"] = validity
     if strict:
@@ -215,7 +227,7 @@ def relationship(id, from_, to, from_keys, to_keys, cardinality, validity=None, 
     if period is not None:
         declared["period"] = period
     if range_keys:
-        declared["range_keys"] = list(range_keys)
+        declared["range_keys"] = _list(range_keys)
     return declared
 
 
@@ -226,7 +238,7 @@ def months(field, values=None, from_=None):
     of a named field of a named source. Nothing infers the period set."""
     declared = {"field": field, "calendar": "month"}
     if values is not None:
-        declared["values"] = list(values)
+        declared["values"] = _list(values)
     if from_ is not None:
         source_id, source_field = from_
         declared["from"] = {"source": source_id, "field": source_field}
@@ -258,7 +270,7 @@ def allocation(name, quantity, partition, via, weight, scale, residual,
     and ``unallocated="report"`` are the declared alternatives to an error."""
     source_id, field_name = quantity
     declared = {"name": name, "quantity": {"source": source_id, "field": field_name},
-                "partition": list(partition), "via": via, "weight": weight,
+                "partition": _list(partition), "via": via, "weight": weight,
                 "scale": scale, "residual": residual}
     if recipient_filter is not None:
         declared["recipient_filter"] = recipient_filter
@@ -279,7 +291,7 @@ def column(name, expr):
 
 def output(id, anchor, columns, eligibility=None, filter=None, detail=False,
            group_by=(), aggregates=(), complete=(), allocations=()):
-    declared = {"id": id, "anchor": anchor, "columns": list(columns)}
+    declared = {"id": id, "anchor": anchor, "columns": _list(columns)}
     if eligibility is not None:
         declared["eligibility"] = eligibility
     if filter is not None:
@@ -287,25 +299,25 @@ def output(id, anchor, columns, eligibility=None, filter=None, detail=False,
     if detail:
         declared["detail"] = True
     if group_by:
-        declared["group_by"] = list(group_by)
+        declared["group_by"] = _list(group_by)
     if aggregates:
-        declared["aggregates"] = list(aggregates)
+        declared["aggregates"] = _list(aggregates)
     if complete:
-        declared["complete"] = list(complete)
+        declared["complete"] = _list(complete)
     if allocations:
-        declared["allocations"] = list(allocations)
+        declared["allocations"] = _list(allocations)
     return declared
 
 
 def recipe(name, sources, outputs, relationships=(), features=(),
            required_capabilities=(), annotations=None, populations=()):
-    declared = {"format_version": FORMAT_VERSION, "name": name, "sources": list(sources),
-                "relationships": list(relationships), "features": list(features),
-                "outputs": list(outputs)}
+    declared = {"format_version": FORMAT_VERSION, "name": name, "sources": _list(sources),
+                "relationships": _list(relationships), "features": _list(features),
+                "outputs": _list(outputs)}
     if populations:
-        declared["populations"] = list(populations)
+        declared["populations"] = _list(populations)
     if required_capabilities:
-        declared["required_capabilities"] = list(required_capabilities)
+        declared["required_capabilities"] = _list(required_capabilities)
     if annotations:
         declared["annotations"] = dict(annotations)
     return declared
@@ -320,7 +332,10 @@ def binding(path, adapter, **settings):
 
 def policy(read_roots, output_roots=(), limits=None, diagnostic_values=False, placement=None,
            transfers=None, evidence=None, spill_directory=None):
-    """`placement` is "local" (the default), "prefer_source" or "require_source".
+    """`read_roots` and `output_roots` are the directories a run may read from and
+    write to: one path, or a list of paths.
+
+    `placement` is "local" (the default), "prefer_source" or "require_source".
 
     `transfers` is "none" (the default) or "keys": whether lookup key values may
     be sent to a lookup target's source to reduce what it returns.
@@ -331,8 +346,8 @@ def policy(read_roots, output_roots=(), limits=None, diagnostic_values=False, pl
     `spill_directory` is where lookup targets over `limits.target_bytes` write
     their temporary files. It must lie under one of `output_roots`; the system
     temporary directory is used when it is not given."""
-    declared = {"allowed_read_roots": list(read_roots),
-                "allowed_output_roots": list(output_roots),
+    declared = {"allowed_read_roots": _list(read_roots),
+                "allowed_output_roots": _list(output_roots),
                 "diagnostic_values": diagnostic_values}
     if placement is not None:
         declared["placement"] = placement

@@ -2180,14 +2180,14 @@ impl Recipe {
             if message.contains(DUPLICATE_KEY) {
                 error("DUPLICATE_KEY", message)
             } else {
-                error("INVALID_RECIPE", message)
+                crate::recipe_fault::not_json(&e)
             }
         })?;
         let value: Json =
             serde_json::from_str(text).map_err(|e| error("INVALID_RECIPE", e.to_string()))?;
         deferred(&value, "")?;
-        let r: Self =
-            serde_json::from_str(text).map_err(|e| error("INVALID_RECIPE", e.to_string()))?;
+        let r: Self = serde_json::from_str(text)
+            .map_err(|e| crate::recipe_fault::not_a_recipe(&value, &e))?;
         static_checks(&r)?;
         Ok(r)
     }
@@ -2231,6 +2231,10 @@ pub fn hex(bytes: &[u8]) -> String {
 // ---------------------------------------------------------------------------
 // Bound validation and explain.
 
+fn unreadable(cause: &std::io::Error, source: &str) -> Error {
+    error("SOURCE_ACCESS", crate::adapters::unreadable(cause))
+        .with_subject(format!("source:{source}"))
+}
 fn bound_feasibility(
     recipe: &Recipe,
     bindings: &Bindings,
@@ -2253,7 +2257,7 @@ fn bound_feasibility(
     for source in &recipe.sources {
         let binding = bindings
             .get(&source.id)
-            .ok_or_else(|| error("MISSING_BINDING", &source.id))?;
+            .ok_or_else(|| error("MISSING_BINDING", format!("missing binding {}", source.id)))?;
         if !["json", "csv", "xlsx", "sqlite"].contains(&binding.adapter.as_str()) {
             return Err(error("UNSUPPORTED_ADAPTER", &binding.adapter));
         }
@@ -2277,14 +2281,14 @@ fn bound_feasibility(
             let mut current = std::path::PathBuf::new();
             for part in binding.path.components() {
                 current.push(part.as_os_str());
-                let metadata = std::fs::symlink_metadata(&current)
-                    .map_err(|e| error("SOURCE_ACCESS", e.to_string()))?;
+                let metadata =
+                    std::fs::symlink_metadata(&current).map_err(|e| unreadable(&e, &source.id))?;
                 if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
                     return Err(error("POLICY_DENIED", "source path contains symlink"));
                 }
             }
-            let metadata = std::fs::metadata(&binding.path)
-                .map_err(|e| error("SOURCE_ACCESS", e.to_string()))?;
+            let metadata =
+                std::fs::metadata(&binding.path).map_err(|e| unreadable(&e, &source.id))?;
             if !metadata.is_file() {
                 return Err(error("SOURCE_ACCESS", "source must be a file"));
             }
