@@ -2891,7 +2891,7 @@ fn execute(
             for column in &mut prepared_columns {
                 for (_, aggregate, slot) in &mut column.aggregates {
                     let key = (&aggregate.rel.id, aggregate.function, aggregate.field);
-                    *slot = if aggregate.filter.is_none() {
+                    *slot = if aggregate.filter.is_none() && aggregate.calculation.is_none() {
                         *slots.entry(key).or_insert_with(|| {
                             next_slot += 1;
                             next_slot - 1
@@ -4783,6 +4783,7 @@ fn prepare<'a>(
                 relationship,
                 function,
                 field,
+                expr: calculation,
                 filter,
             } = &expr
             {
@@ -4802,7 +4803,7 @@ fn prepare<'a>(
                     recipe,
                     rel,
                     function,
-                    field.as_deref(),
+                    (field.as_deref(), calculation.as_deref()),
                     filter.as_deref(),
                     complete,
                 )
@@ -4851,6 +4852,8 @@ struct DetailAggregate<'a> {
     rel: &'a Relationship,
     function: &'a str,
     field: Option<&'a str>,
+    /// Reduced instead of `field`.
+    calculation: Option<&'a Expr>,
     filter: Option<&'a Expr>,
     empty_sum: Option<Value>,
 }
@@ -4860,16 +4863,17 @@ impl<'a> DetailAggregate<'a> {
         recipe: &Recipe,
         rel: &'a Relationship,
         function: &'a str,
-        field: Option<&'a str>,
+        (field, calculation): (Option<&'a str>, Option<&'a Expr>),
         filter: Option<&'a Expr>,
         complete: &[String],
     ) -> Self {
-        let empty_sum =
-            (function == "sum" && complete.contains(&rel.id)).then(|| zero_sum(recipe, rel, field));
+        let empty_sum = (function == "sum" && complete.contains(&rel.id))
+            .then(|| zero_sum(recipe, rel, field, calculation));
         Self {
             rel,
             function,
             field,
+            calculation,
             filter,
             empty_sum,
         }
@@ -4886,6 +4890,7 @@ impl<'a> DetailAggregate<'a> {
             rel,
             function,
             field,
+            calculation,
             filter,
             empty_sum,
         } = self;
@@ -4897,21 +4902,23 @@ impl<'a> DetailAggregate<'a> {
                 value: candidates.len().to_string(),
             });
         }
-        let mut values = smallvec::SmallVec::<[&Value; 4]>::new();
+        let mut values = smallvec::SmallVec::<[Cow<'_, Value>; 4]>::new();
         for candidate in candidates {
             let row = sources.row(&rel.to, *candidate);
-            if let Some(p) = filter {
-                let v = crate::eval::eval_validated(p, recipe, &mut |source, f, path| {
+            let read = |e: &Expr| {
+                crate::eval::eval_validated(e, recipe, &mut |source, f, path| {
                     if source != rel.to || !path.is_empty() {
                         return Err(Error::new(
                             "INVALID_PATH",
                             "aggregate",
-                            "aggregate filter must refer to detail source",
+                            "an aggregate must read its detail source",
                         ));
                     }
                     Ok(row.fields.get(f).cloned().unwrap_or(Value::Null))
-                })?;
-                if v != (Value::Boolean { value: true }) {
+                })
+            };
+            if let Some(p) = filter {
+                if read(p)? != (Value::Boolean { value: true }) {
                     continue;
                 }
             }
@@ -4926,10 +4933,14 @@ impl<'a> DetailAggregate<'a> {
                 error.samples.push(row.reference.clone());
                 return Err(error);
             }
-            let value = field
-                .and_then(|f| row.fields.get(f))
-                .unwrap_or(&Value::Null);
-            values.push(value);
+            values.push(match calculation {
+                Some(e) => Cow::Owned(read(e)?),
+                None => Cow::Borrowed(
+                    field
+                        .and_then(|f| row.fields.get(f))
+                        .unwrap_or(&Value::Null),
+                ),
+            });
         }
         // No observed records in declared-complete activity means zero.
         if values.is_empty()
@@ -4937,7 +4948,7 @@ impl<'a> DetailAggregate<'a> {
         {
             return Ok(zero.clone());
         }
-        let value = reduce(values.into_iter(), function)?;
+        let value = reduce(values.iter().map(AsRef::as_ref), function)?;
         // The numeric reducers build canonical text themselves. An extremum
         // comes directly from the source, so normalize it as a literal would.
         if matches!(*function, "min" | "max") {
@@ -4993,6 +5004,7 @@ impl<'a> OutputExpression<'a> {
                 relationship,
                 function,
                 field,
+                expr: calculation,
                 filter,
             } => {
                 let rel = recipe
@@ -5004,7 +5016,7 @@ impl<'a> OutputExpression<'a> {
                     recipe,
                     rel,
                     function,
-                    field.as_deref(),
+                    (field.as_deref(), calculation.as_deref()),
                     filter.as_deref(),
                     &output.complete,
                 );
@@ -5686,13 +5698,21 @@ fn population_activity(
 
 /// The sum of no records of a declared-complete activity, typed as the sum of
 /// `field` would be.
-fn zero_sum(recipe: &Recipe, rel: &Relationship, field: Option<&str>) -> Value {
-    let data_type = recipe
-        .sources
-        .iter()
-        .find(|s| s.id == rel.to)
-        .and_then(|s| field.and_then(|f| s.projection.fields.get(f)))
-        .map(|f| f.data_type.clone());
+fn zero_sum(
+    recipe: &Recipe,
+    rel: &Relationship,
+    field: Option<&str>,
+    calculation: Option<&Expr>,
+) -> Value {
+    let data_type = match calculation {
+        Some(e) => crate::validation::expression_type(e, recipe).ok().flatten(),
+        None => recipe
+            .sources
+            .iter()
+            .find(|s| s.id == rel.to)
+            .and_then(|s| field.and_then(|f| s.projection.fields.get(f)))
+            .map(|f| f.data_type.clone()),
+    };
     match data_type {
         Some(Type::Decimal) => Value::Decimal { value: "0".into() },
         _ => Value::Int64 { value: "0".into() },

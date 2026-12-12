@@ -157,13 +157,16 @@ def valid_on(date, valid_from, valid_to):
     return {"op": "valid_on", "date": date, "valid_from": valid_from, "valid_to": valid_to}
 
 
-def aggregate(relationship, function, field=None, filter=None):
-    expr = {"op": "aggregate", "relationship": relationship, "function": function}
+def aggregate(relationship, function, field=None, filter=None, expr=None):
+    """Reduce the detail records of one line: their ``field``, or ``expr`` calculated for each."""
+    declared = {"op": "aggregate", "relationship": relationship, "function": function}
     if field is not None:
-        expr["field"] = field
+        declared["field"] = field
+    if expr is not None:
+        declared["expr"] = expr
     if filter is not None:
-        expr["filter"] = filter
-    return expr
+        declared["filter"] = filter
+    return declared
 
 
 # -- declarations ----------------------------------------------------------------

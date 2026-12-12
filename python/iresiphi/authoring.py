@@ -281,9 +281,14 @@ def _total(function: str, value: Expr | None, scope: _Scope | None, where: Expr 
                             ".single(), or total it in an output of the rows it comes from")
         declared = {"op": "total", "function": function, "value": reads, "where": condition, "context": context}
     else:
-        if reads is not None and (reads["op"] != "field" or reads["path"]):
-            raise TypeError(f"a total over detail rows reads one of their own fields, and {value} is not one")
-        declared = b.aggregate(scope.through.id, function, reads and reads["field"], condition)
+        for part in (value, where):
+            if part is not None and part._uses:
+                raise TypeError(f"a total over detail rows reads their own fields, and {part} reads a lookup or another "
+                                f"total; make an output with one_row_per the {scope.through.target.id} source, "
+                                "then total its column")
+        plain = reads is not None and reads["op"] == "field"
+        declared = b.aggregate(scope.through.id, function, reads["field"] if plain else None, condition,
+                               None if plain else reads)
         uses += (scope.through,)
     return Expr(kind, declared, text, scope.parent, uses)
 

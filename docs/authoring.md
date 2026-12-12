@@ -88,9 +88,10 @@ Bo 1 None
 Line 3 has no price. It stays in the review with null values and the status
 `unmatched`, and the summary leaves it out of the variance.
 
-[examples/authoring](../examples/authoring) has four larger recipes: an
+[examples/authoring](../examples/authoring) has five larger recipes: an
 [invoice review](../examples/authoring/invoice_review.py), a
 [summary of it](../examples/authoring/supplier_summary.py),
+[order totals](../examples/authoring/order_totals.py),
 [sales and targets by customer and month](../examples/authoring/customer_month.py),
 and [nested JSON invoices](../examples/authoring/nested_invoices.py).
 
@@ -131,8 +132,12 @@ There are many, so total them:
 refund = lines.details(refunds, on={"line": lines.id})
 refund.amount.sum()
 refund.amount.sum(where=refund.reason == "damaged")
+(refund.quantity * refund.unit_price).sum()
 rsp.count(refund)
 ```
+
+A total like these reads the `target` rows' own fields. To total something a
+`target` row looks up, make an output with one row per `target` row first.
 
 To list them instead, pass `one_row_per=refund`.
 
@@ -239,8 +244,6 @@ allows only certain directories whatever files a caller names.
 
 Each of these raises an error on the line where you write it.
 
-- A total of a calculation over detail rows
-  ([#114](https://github.com/andrew3stedall/iresiphi/issues/114)). Total a field.
 - A summary of a filtered output, a summary or a population
   ([#115](https://github.com/andrew3stedall/iresiphi/issues/115)).
 

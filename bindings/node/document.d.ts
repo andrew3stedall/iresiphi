@@ -18,7 +18,7 @@ export type Expression =
   | {op: 'case'; condition: Expression; then: Expression; otherwise: Expression}
   | {op: 'cast'; expr: Expression; data_type: DataType}
   | {op: 'quantize'; expr: Expression; scale: number | bigint; rounding: Rounding}
-  | {op: 'aggregate'; relationship: string; function: AggregateFunction; field?: string | null; filter?: Expression | null};
+  | {op: 'aggregate'; relationship: string; function: AggregateFunction; field?: string | null; expr?: Expression; filter?: Expression | null};
 export type AggregateFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null';
 
 export interface SourceDeclaration {

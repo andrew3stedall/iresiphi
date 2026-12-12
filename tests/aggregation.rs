@@ -792,6 +792,135 @@ fn recipes_without_computed_columns_keep_their_document() {
     assert!(!written.contains("computed") && !written.contains("hidden"));
 }
 
+/// An aggregate over a calculation on each detail record.
+fn detail_of(relationship: &str, function: &str, expr: Json) -> Json {
+    json!({"op":"aggregate","relationship":relationship,"function":function,"expr":expr})
+}
+fn square(source: &str) -> Json {
+    json!({"op":"multiply","left":field(source,"amount"),"right":field(source,"amount")})
+}
+
+#[test]
+fn a_detail_total_may_be_of_a_calculation() {
+    let mut l = ledger();
+    let squares = detail_of("line_components", "sum", square("components"));
+    l.add_column("squares", squares.clone());
+    let mut large = squares.clone();
+    large["filter"] = json!({"op":"less","left":dec("30"),"right":field("components","amount")});
+    l.add_column("large_squares", large);
+    l.add_column(
+        "largest",
+        detail_of("line_components", "max", square("components")),
+    );
+    l.add_column("plain", detail("line_components", "sum", Some("amount")));
+    let doubled = json!({"op":"add","left":field("adjustments","amount"),"right":field("adjustments","amount")});
+    l.add_column(
+        "doubled",
+        detail_of("line_adjustments", "sum", doubled.clone()),
+    );
+    l.add_column(
+        "known",
+        detail_of("line_adjustments", "count_non_null", doubled),
+    );
+    // The same total from an output with one row per component.
+    l.doc["outputs"].as_array_mut().unwrap().push(json!({
+        "id":"by_line","anchor":"components","group_by":["line"],
+        "columns":[named("line",field("components","line")), named("square",square("components"))],
+        "aggregates":[measure("squares","sum",field("by_line","square"))],
+    }));
+    assert_eq!(static_code(&l.recipe()), "valid");
+    let report = l.succeeded();
+    let review = &report.tables["review"];
+    let grouped = &report.tables["by_line"];
+    for (id, squares) in [("L1", "14"), ("L2", "16"), ("L3", "4300")] {
+        assert_eq!(text(&row(review, &[("id", id)])["squares"]), squares);
+        assert_eq!(text(&row(grouped, &[("line", id)])["squares"]), squares);
+    }
+    let l3 = row(review, &[("id", "L3")]);
+    assert_eq!(text(&l3["large_squares"]), "2500");
+    assert_eq!(text(&l3["largest"]), "2500");
+    assert_eq!(text(&l3["plain"]), "110");
+    // No detail, and details without an amount, behave as they do for a field.
+    let l4 = row(review, &[("id", "L4")]);
+    assert_eq!(l4["squares"], Value::Null);
+    let l1 = row(review, &[("id", "L1")]);
+    assert_eq!(l1["doubled"], Value::Null);
+    assert_eq!(text(&l1["known"]), "0");
+    assert_eq!(text(&row(review, &[("id", "L2")])["doubled"]), "14");
+
+    let schema = iresiphi::validation::output_schema(&l.recipe());
+    let origin = &schema["review"]["columns"][5]["origins"][0];
+    assert_eq!(schema["review"]["columns"][5]["name"], "squares");
+    assert_eq!(origin["field"], "amount");
+    assert_eq!(origin["transition"], "aggregated");
+
+    // Details kept in a temporary file give the same rows.
+    l.policy.limits.target_bytes = 0;
+    l.policy.limits.batch_rows = 1;
+    for evidence in [
+        iresiphi::model::Evidence::Full,
+        iresiphi::model::Evidence::Problems,
+    ] {
+        l.policy.evidence = evidence;
+        let spilled = l.succeeded();
+        assert!(
+            spilled.manifest["sources"]["components"]
+                .get("spilled")
+                .is_some()
+        );
+        assert_eq!(spilled.tables, report.tables);
+    }
+
+    // A component of two lines has no single line to count for.
+    l.doc["relationships"][1]["from_keys"] = json!(["customer"]);
+    l.write("components", "id,line,amount\nk1,C1,100\n");
+    assert_eq!(failure(&l.run()), "DETAIL_MULTIPLE_PARENTS");
+}
+
+#[test]
+fn a_detail_calculation_reads_the_detail_record_only() {
+    let code = |expr: Json| {
+        let mut l = ledger();
+        l.doc["features"] = json!([{"id":"budget","expr":via("customers","budget",&["customer"])}]);
+        l.add_column("total", expr);
+        static_code(&l.recipe())
+    };
+    let of = |expr: Json| code(detail_of("line_components", "sum", expr));
+    assert_eq!(of(square("components")), "valid");
+    assert_eq!(of(field("lines", "billed")), "INVALID_PATH");
+    assert_eq!(
+        of(via("customers", "budget", &["customer"])),
+        "INVALID_PATH"
+    );
+    assert_eq!(of(json!({"op":"feature","id":"budget"})), "INVALID_PATH");
+    assert_eq!(
+        of(detail("line_adjustments", "sum", Some("amount"))),
+        "GRAIN_VIOLATION"
+    );
+    assert_eq!(of(field("components", "line")), "TYPE_MISMATCH");
+    let mut both = detail_of("line_components", "sum", square("components"));
+    both["field"] = json!("amount");
+    assert_eq!(code(both), "INVALID_RECIPE");
+    assert_eq!(
+        code(detail_of(
+            "line_components",
+            "count_records",
+            square("components")
+        )),
+        "INVALID_RECIPE"
+    );
+    assert_eq!(
+        code(detail("line_components", "sum", None)),
+        "MISSING_REFERENCE"
+    );
+    // A document that totals a field is written as before.
+    let mut l = ledger();
+    l.add_column("total", detail("line_components", "sum", Some("amount")));
+    let written = serde_json::to_value(l.recipe()).unwrap();
+    let total = &written["outputs"][0]["columns"][5]["expr"];
+    assert!(total.get("expr").is_none(), "{total}");
+}
+
 #[test]
 fn detail_input_predicates_apply_before_reduction() {
     let mut l = ledger();

@@ -271,9 +271,10 @@ function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | und
       throw new TypeError(`${value} comes from a lookup, so rows repeat it; read the one value they share with .single(), or total it in an output of the rows it comes from`);
     declared = {op: 'total', function: fn, value: reads, where: where?.declared, context};
   } else {
-    if (reads && (reads.op !== 'field' || reads.path.length))
-      throw new TypeError(`a total over detail rows reads one of their own fields, and ${value} is not one`);
-    declared = stated({op: 'aggregate', relationship: scope.through.id, function: fn, field: reads?.field, filter: where?.declared});
+    for (const part of [value, where]) if (part?.uses.length)
+      throw new TypeError(`a total over detail rows reads their own fields, and ${part} reads a lookup or another total; make an output with oneRowPer the ${scope.through.target.id} source, then total its column`);
+    declared = stated({op: 'aggregate', relationship: scope.through.id, function: fn, filter: where?.declared,
+      ...(reads?.op === 'field' ? {field: reads.field} : {expr: reads})});
     uses.push(scope.through);
   }
   return new Expr(counts ? 'integer' : value!.kind, declared, text, scope.parent, uses);
