@@ -251,8 +251,10 @@ function sameRows(...values: AnyExpr[]): Scope | undefined {
     if (!first || isGroupOf(scope, first.scope)) first = {value, scope}; // a group's filter may read its keys beside its totals
     else if (!sameScope(scope, first.scope) && !isGroupOf(first.scope, scope)) {
       const many = sameScope(first.scope.parent, scope) ? first.value : sameScope(scope.parent, first.scope) ? value : undefined;
+      const sources = [first.scope, scope].every(one => !isOutput(one.of) && !one.through);
       throw new TypeError(`cannot combine ${first.value} and ${value}: one is a value of each ${first.scope.name} row, the other of each ${
-        scope.name} row${many ? `; total ${many} first, such as ${many}.sum()` : ''}`);
+        scope.name} row${many ? `; total ${many} first, such as ${many}.sum()`
+        : sources ? `; match them with .lookup(), and read ${value} from the rows it returns` : ''}`);
     }
   }
   return first?.scope;

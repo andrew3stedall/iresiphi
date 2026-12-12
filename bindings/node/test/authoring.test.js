@@ -316,7 +316,7 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('lines.sku is text, and 1 is not text', () => rsp.case(lines.sku.equals('A'), lines.sku, 1));
   fails('not a number to sum', () => refund.reason.sum());
   // Rows.
-  fails('each lines row, the other of each others row', () => lines.quantity.plus(other.quantity));
+  fails('the other of each others row; match them with .lookup(), and read others.quantity from the rows', () => lines.quantity.plus(other.quantity));
   fails('total refunds.amount first, such as refunds.amount.sum()', () => lines.quantity.plus(refund.amount));
   fails('total them with .sum()', () => oneOutput(lines, {x: refund.amount}));
   fails('this output has one row per lines row', () => oneOutput(lines, {x: other.quantity}));
