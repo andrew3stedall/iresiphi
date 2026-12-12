@@ -120,7 +120,7 @@ When a source-anchored [`output`](../builders/outputs-features-recipes.md#output
 - **Broadcast protection (`context=True`)**:
   - Summing a broadcast column (one read across a to-one relationship) in a grouped output is rejected statically to prevent double-counting.
   - Taking `"min"` or `"max"` of a broadcast value requires `"context": True`, which verifies at runtime that every non-null value within each group is identical (failing with `CONTEXT_NOT_CONSTANT` otherwise).
-- Not allowed on population-anchored outputs.
+- Not allowed on population-anchored outputs. [Anchor another output](../builders/outputs-features-recipes.md#summarise-another-output) at that one to group its rows.
 
 ### Example
 

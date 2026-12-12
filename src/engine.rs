@@ -1,3 +1,4 @@
+mod stages;
 mod temporal;
 
 use crate::{
@@ -26,6 +27,7 @@ use datafusion::{
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use stages::{Finished, FinishedRow};
 use std::borrow::Cow;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1732,6 +1734,12 @@ struct Lines {
     locations: Vec<String>,
     members: Vec<Member>,
     totals: ScopeTotals,
+    /// Rows that a later output reads.
+    finished: Vec<FinishedRow>,
+    /// Lines the final filter left out that did not resolve, and the evidence
+    /// records of every line it left out.
+    excluded_unresolved: usize,
+    excluded_recorded: usize,
     recording: std::time::Duration,
 }
 impl Lines {
@@ -1752,6 +1760,9 @@ impl Lines {
             locations: Vec::new(),
             members: Vec::new(),
             totals: ScopeTotals::default(),
+            finished: Vec::new(),
+            excluded_unresolved: 0,
+            excluded_recorded: 0,
             recording: std::time::Duration::ZERO,
         }
     }
@@ -2735,6 +2746,11 @@ fn execute(
     let mut evidence_time = std::time::Duration::ZERO;
     let mut asserted_lines = 0usize;
     let mut agreed_duplicate_recorded = 0usize;
+    let mut finished = Finished::new(recipe, population_retained, policy);
+    // Outputs of another output's rows, and the evidence records that are not of
+    // a line its output selected.
+    let mut summaries = 0usize;
+    let mut other_evidence = 0usize;
     let full_evidence = policy.evidence == crate::model::Evidence::Full;
     let evidence_paths: BTreeMap<&str, Vec<Vec<&Relationship>>> = recipe
         .relationships
@@ -2768,6 +2784,15 @@ fn execute(
         let mut ahead: Option<(usize, Decoder<'_>)> = None;
         for (position, output) in recipe.outputs.iter().enumerate() {
             progress.nodes.push(format!("output:{}", output.id));
+            if crate::validation::declared_output(recipe, &output.anchor).is_some() {
+                results.begin(&output.id)?;
+                let (count, recorded) =
+                    stages::summarise(recipe, output, &mut finished, &mut results, policy, flag)?;
+                counts.insert(output.id.clone(), count);
+                other_evidence += recorded;
+                summaries += 1;
+                continue;
+            }
             let anchor_relationships: Vec<_> = recipe
                 .relationships
                 .iter()
@@ -2795,7 +2820,10 @@ fn execute(
             let kinds = totals.kinds(&output.id);
             // Ordinary bundle lines can go straight from the expression slots
             // to the encoder. Grouping, filters and allocations need named values.
+            let kept_names = finished.names(&output.id);
+            let kept_names = kept_names.as_ref();
             let ordered_columns = !grouped
+                && kept_names.is_none()
                 && !output.detail
                 && output.filter.is_none()
                 && output.allocations.is_empty()
@@ -2818,6 +2846,8 @@ fn execute(
             // Selected lines whose evidence the policy does not ask for.
             let mut unrecorded = 0usize;
             let mut selected = 0usize;
+            let mut excluded_unresolved = 0usize;
+            let mut excluded_recorded = 0usize;
             // Selected lines whose source location was already selected.
             let mut repeated = 0usize;
             // Every JSON array index is visited once and duplicate object keys
@@ -2832,7 +2862,7 @@ fn execute(
             let mut allocations = vec![];
             // Every allocation of this output keeps its entries until its lines
             // are produced; they count toward limits.retained_bytes (phase 6).
-            let mut retained = population_retained;
+            let before_entries = finished.retained;
             for a in &output.allocations {
                 check(cancel)?;
                 let (members, weight_reasons, entry_bytes) = allocation_members(
@@ -2842,7 +2872,7 @@ fn execute(
                     &outcomes,
                     (output, a),
                     policy,
-                    &mut retained,
+                    &mut finished.retained,
                     cancel,
                 )?;
                 let mut outcome = crate::allocation::allocate(
@@ -2865,6 +2895,7 @@ fn execute(
                     outcome.summary.clone();
                 allocations.push((a, outcome, weight_reasons));
             }
+            let entry_bytes = finished.retained - before_entries;
             let member_identity = crate::validation::population_output(recipe, output)
                 .then(|| {
                     recipe
@@ -3186,14 +3217,25 @@ fn execute(
                             }
                         }
                     }
-                } else if let Some(predicate) = &output.filter {
-                    // Final selection of lines.
-                    if !select(predicate, &values)? {
+                }
+                // Final selection of lines. A summary of the selected lines does not
+                // show the others, so one that did not resolve is still counted and
+                // recorded.
+                let excluded = match &output.filter {
+                    Some(predicate) if !grouped => !select(predicate, &values)?,
+                    _ => false,
+                };
+                if excluded {
+                    let unresolved = status != "matched";
+                    if kept_names.is_none() || !(unresolved || full_evidence) {
                         return Ok(());
                     }
+                    out.excluded_unresolved += usize::from(unresolved);
+                    out.excluded_recorded += 1;
+                } else {
+                    *out.statuses.entry(status).or_default() += 1;
                 }
-                *out.statuses.entry(status).or_default() += 1;
-                if !output.detail {
+                if !output.detail && !(excluded && status == "matched") {
                     out.resolved.push((row_index, status == "matched"));
                 }
                 let recording = Instant::now();
@@ -3220,7 +3262,7 @@ fn execute(
                     ..view
                 };
                 let row = view.row(&output.anchor, row_index);
-                if !full_evidence && status == "matched" && has_agreed_duplicates {
+                if !full_evidence && !excluded && status == "matched" && has_agreed_duplicates {
                     out.agreed_duplicate_recorded += 1;
                 }
                 let mut lookups = smallvec::SmallVec::new();
@@ -3377,11 +3419,11 @@ fn execute(
                     out.members.push(Member {
                         key: group_key(keys.values())?,
                         keys,
-                        matched: status == "matched",
+                        standing: Standing::named(status),
                         inputs,
                         reference: row.reference.clone(),
                     });
-                } else {
+                } else if !excluded {
                     if let Some(kinds) = &kinds {
                         out.totals.add(
                             kinds,
@@ -3398,6 +3440,19 @@ fn execute(
                     if ordered_columns {
                         out.items.push(out.encoder.ordered_row(&ordered));
                     } else {
+                        if let Some(names) = kept_names {
+                            let reference = SourceReference {
+                                source: output.id.as_str().into(),
+                                ..row.reference.clone()
+                            };
+                            out.finished.push(FinishedRow::new(
+                                names,
+                                &values,
+                                status,
+                                reason_value.clone(),
+                                reference,
+                            )?);
+                        }
                         out.row(values)?;
                     }
                 }
@@ -3408,6 +3463,7 @@ fn execute(
                             aggregate_inputs,
                             allocations: allocation_values,
                             duplicates,
+                            excluded: excluded.then_some(true),
                             group,
                             member: member_values,
                             original: &row.raw,
@@ -3424,9 +3480,11 @@ fn execute(
                 } else {
                     out.unrecorded += 1;
                 }
-                out.selected += 1;
-                if !unique_pointers {
-                    out.locations.push(row.reference.location.clone());
+                if !excluded {
+                    out.selected += 1;
+                    if !unique_pointers {
+                        out.locations.push(row.reference.location.clone());
+                    }
                 }
                 out.recording += recording.elapsed();
                 Ok(())
@@ -3604,6 +3662,11 @@ fn execute(
                             }
                         }
                         members.extend(made.members);
+                        for row in made.finished {
+                            finished.keep(&output.id, row)?;
+                        }
+                        excluded_unresolved += made.excluded_unresolved;
+                        excluded_recorded += made.excluded_recorded;
                         totals.merge(&output.id, made.totals);
                         recorded_by_workers += made.recording;
                         evidence_time += recording.elapsed();
@@ -3647,7 +3710,7 @@ fn execute(
                 selected,
                 repeated,
                 eligible,
-                results.count(Record::Primary) - evidence_before + unrecorded,
+                results.count(Record::Primary) - evidence_before - excluded_recorded + unrecorded,
                 if grouped {
                     members.len()
                 } else {
@@ -3655,6 +3718,8 @@ fn execute(
                 },
             )?;
             asserted_lines += selected;
+            other_evidence += excluded_recorded;
+            finished.retained -= entry_bytes;
 
             let tally = |s: &str| statuses.get(s).copied().unwrap_or(0);
             let anchor_dup_source = populations
@@ -3664,19 +3729,17 @@ fn execute(
             let has_unique = uniqueness.contains_key(anchor_dup_source);
             let mut count = if grouped {
                 let grouping = group(recipe, output, &members, policy)?;
-                let output_rows = grouping.rows.len();
-                for row in grouping.rows {
-                    results.row(&output.id, row)?;
-                }
-                serde_json::json!({
+                let count = serde_json::json!({
                     "source_rows": anchor_source_rows,
                     "eligible_rows": eligible,
-                    "output_rows": output_rows,
+                    "output_rows": grouping.rows.len(),
                     "group_rows": grouping.groups,
                     "resolved_rows": tally("matched"),
                     "unresolved_rows": members.len() - tally("matched"),
-                    "aggregate_null_inputs": grouping.null_inputs,
-                })
+                    "aggregate_null_inputs": &grouping.null_inputs,
+                });
+                stages::write_groups(output, grouping, &mut results, &mut finished)?;
+                count
             } else {
                 let output_rows = results.rows_in(&output.id);
                 let mut count = serde_json::json!({"source_rows":anchor_source_rows,"eligible_rows":eligible,"output_rows":output_rows});
@@ -3690,6 +3753,9 @@ fn execute(
                 }
                 count
             };
+            if kept_names.is_some() && !grouped && output.filter.is_some() {
+                count["excluded_unresolved_rows"] = excluded_unresolved.into();
+            }
             if has_unique {
                 count["duplicate_rows"] = tally("duplicate").into();
             }
@@ -3706,9 +3772,14 @@ fn execute(
     progress.pass(
         "output.population",
         format!(
-            "full: {asserted_lines} anchor lines across {} outputs each appear once in their output{}; no line was added, dropped or repeated by lookups or detail",
-            recipe.outputs.len(),
-            if full_evidence { " and evidence" } else { "" }
+            "full: {asserted_lines} anchor lines across {} outputs each appear once in their output{}; no line was added, dropped or repeated by lookups or detail{}",
+            recipe.outputs.len() - summaries,
+            if full_evidence { " and evidence" } else { "" },
+            if summaries == 0 {
+                String::new()
+            } else {
+                format!("; {summaries} outputs each read every row of another output once")
+            }
         ),
     );
     let (resolved, unresolved) =
@@ -3748,12 +3819,12 @@ fn execute(
             } else if agreed_duplicate_recorded == 0 {
                 format!(
                     "problems only: {} of {asserted_lines} selected lines did not resolve and are recorded; resolved lines are counted, not recorded (policy evidence: problems)",
-                    results.count(Record::Primary)
+                    results.count(Record::Primary) - other_evidence
                 )
             } else {
                 format!(
                     "problems only: {} of {asserted_lines} selected lines did not resolve or resolved through agreeing duplicate candidates and are recorded; clean resolved lines are counted, not recorded (policy evidence: problems)",
-                    results.count(Record::Primary)
+                    results.count(Record::Primary) - other_evidence
                 )
             },
             results.count(Record::Primary),
@@ -4120,8 +4191,16 @@ fn outputs_reading(recipe: &Recipe, source: &str) -> Vec<String> {
         .outputs
         .iter()
         .filter(|output| {
-            let mut seen = std::collections::BTreeSet::from([output.anchor.as_str()]);
-            let mut frontier = vec![output.anchor.as_str()];
+            // An output of another output reads what that one read.
+            let mut anchor = output.anchor.as_str();
+            for _ in &recipe.outputs {
+                match crate::validation::declared_output(recipe, anchor) {
+                    Some(read) => anchor = &read.anchor,
+                    None => break,
+                }
+            }
+            let mut seen = std::collections::BTreeSet::from([anchor]);
+            let mut frontier = vec![anchor];
             while let Some(current) = frontier.pop() {
                 for rel in recipe.relationships.iter().filter(|r| r.from == current) {
                     if seen.insert(rel.to.as_str()) {
@@ -4465,11 +4544,36 @@ struct Member {
     /// Canonical text of the group key values.
     key: String,
     keys: BTreeMap<String, Value>,
-    matched: bool,
+    standing: Standing,
     /// Per measure: the line's input value, or `None` when the aggregate input
     /// predicate excluded the line from that measure.
     inputs: Vec<Option<Value>>,
     reference: SourceReference,
+}
+/// How far a group can be trusted, from its least certain line.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    Matched,
+    /// A measure skipped a null input.
+    Incomplete,
+    Unresolved,
+}
+impl Standing {
+    /// The standing of a row with this `_status`.
+    fn named(status: &str) -> Self {
+        match status {
+            "matched" => Standing::Matched,
+            "incomplete" => Standing::Incomplete,
+            _ => Standing::Unresolved,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Standing::Matched => "matched",
+            Standing::Incomplete => "incomplete",
+            Standing::Unresolved => "unresolved",
+        }
+    }
 }
 struct Grouping {
     rows: Table,
@@ -4518,17 +4622,16 @@ fn group(
             );
         }
         // A measure that skipped null inputs is never labelled complete.
-        let status = if lines.iter().any(|m| !m.matched) {
-            "unresolved"
-        } else if skipped_nulls {
-            "incomplete"
+        let skipped = if skipped_nulls {
+            Standing::Incomplete
         } else {
-            "matched"
+            Standing::Matched
         };
+        let status = lines.iter().map(|m| m.standing).fold(skipped, Ord::max);
         result.insert(
             "_status".into(),
             Value::String {
-                value: status.into(),
+                value: status.name().into(),
             },
         );
         // Computed columns and the final predicate read the group row itself.
@@ -5161,10 +5264,15 @@ fn materialize_populations(
     let mut info = BTreeMap::new();
     let mut populations = Populations::default();
     let mut total = 0usize;
-    // Allocation entries continue the sources' `retained_bytes` count,
+    // Allocation entries and kept output rows continue the sources' `retained_bytes` count,
     // measured the same way (serialized record size).
     let mut retained = 0usize;
-    if recipe.outputs.iter().any(|o| !o.allocations.is_empty()) {
+    let keeps_rows = |o: &Output| crate::validation::declared_output(recipe, &o.anchor).is_some();
+    if recipe
+        .outputs
+        .iter()
+        .any(|o| !o.allocations.is_empty() || keeps_rows(o))
+    {
         for (index, row) in sources.values().flatten().enumerate() {
             if index % 1024 == 0 {
                 check(cancel)?;

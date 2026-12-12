@@ -91,7 +91,7 @@ Line 3 has no price. It stays in the review with null values and the status
 [examples/authoring](../examples/authoring) has five larger recipes: an
 [invoice review](../examples/authoring/invoice_review.py), a
 [summary of it](../examples/authoring/supplier_summary.py),
-[order totals](../examples/authoring/order_totals.py),
+[order totals summarised twice](../examples/authoring/order_totals.py),
 [sales and targets by customer and month](../examples/authoring/customer_month.py),
 and [nested JSON invoices](../examples/authoring/nested_invoices.py).
 
@@ -199,6 +199,40 @@ status of the row being written, and any total, whether or not it is a column. I
 `include` names related rows that no column reads, so that the run still
 matches them and lists them in the evidence.
 
+### Summaries of summaries
+
+The earlier output can be any kind: filtered, a summary itself, or one row per
+population or `.details()` row.
+
+```python
+by_customer = rsp.output("by_customer", one_row_per=[review.region, review.customer], columns={
+    "billed": review.billed.sum(),
+})
+by_region = rsp.output("by_region", one_row_per=by_customer.region, columns={
+    "customers": rsp.count(by_customer),
+    "billed": by_customer.billed.sum(),
+    "largest": by_customer.billed.max(),
+})
+recipe = rsp.recipe("billing", [review, by_customer, by_region])
+```
+
+List every output that another one summarises. If one is missing, `recipe` raises an
+error that shows the list to write.
+
+A summary reads the rows that the earlier output's `filter` kept, and their `_status`
+carries over. One `unresolved` row makes its group `unresolved`. Otherwise one
+`incomplete` row, or a null that a total skipped, makes it `incomplete`.
+
+A line that the filter left out and that did not resolve is not in the summary. The
+run still counts it as unresolved and records it in the evidence with `"excluded": true`.
+`result.manifest["counts"]["review"]["excluded_unresolved_rows"]` is how many there are.
+
+A looked-up value stays a repeated one in every later summary, whatever it is called
+and whatever is added to it. Read it with `single`. `sum` of it raises an error.
+
+The finished rows that a later summary reads stay in memory until it has read them, and
+count toward `limits.retained_bytes`.
+
 ## Populations and shares
 
 A population has a row for every record in every month, including months where
@@ -241,11 +275,6 @@ allows only certain directories whatever files a caller names.
 `recipe.save("review.iresiphi")` writes the recipe to a new file, and `rsp.load` opens it.
 
 ## What it cannot say yet
-
-Each of these raises an error on the line where you write it.
-
-- A summary of a filtered output, a summary or a population
-  ([#115](https://github.com/andrew3stedall/iresiphi/issues/115)).
 
 Division is not in recipe format 0.1. Python variables and functions take the
 place of the format's named features. To write those, or to bundle from a

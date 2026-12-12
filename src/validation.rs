@@ -632,7 +632,7 @@ fn computed_type(c: &Column, r: &Recipe, out: &Output) -> Result<Option<Type>> {
 }
 /// The grain a value belongs to, relative to an output anchor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Ownership {
+pub(crate) enum Ownership {
     /// A literal: no grain.
     Constant,
     /// Owned by the recipient (anchor) record, including per-anchor detail aggregates.
@@ -648,12 +648,40 @@ impl Ownership {
             Ownership::Broadcast => "broadcast",
         }
     }
+    /// The ownership [`expand`] recorded for a column that another output reads.
+    fn of_column(r: &Recipe, output: &str, column: &str) -> Self {
+        match field(r, output, column).map(|f| f.path.as_str()) {
+            Ok("constant") => Ownership::Constant,
+            Ok("owned") => Ownership::Owned,
+            _ => Ownership::Broadcast,
+        }
+    }
 }
 /// Ownership of an expression. Any additive broadcast term makes the result
 /// broadcast (summing it would count the context once per recipient), while a
 /// product with a recipient-owned factor is owned by the recipient, such as a line
 /// quantity times a broadcast unit rate.
+///
+/// A column of an output keeps its own ownership when a later output reads it, so
+/// a repeated value does not become additive by being renamed or added to.
 fn ownership(e: &Expr, r: &Recipe, anchor: &str, seen: &mut BTreeSet<String>) -> Ownership {
+    let read = |source: &str, name: &str, path: &[String]| {
+        if !path.is_empty() || source != anchor {
+            Ownership::Broadcast
+        } else if declared_output(r, anchor).is_some() {
+            Ownership::of_column(r, anchor, name)
+        } else {
+            Ownership::Owned
+        }
+    };
+    combined_ownership(e, r, &read, seen)
+}
+fn combined_ownership(
+    e: &Expr,
+    r: &Recipe,
+    read: &dyn Fn(&str, &str, &[String]) -> Ownership,
+    seen: &mut BTreeSet<String>,
+) -> Ownership {
     let combine = |parts: Vec<Ownership>, product: bool| {
         let has = |o| parts.contains(&o);
         match (product, has(Ownership::Owned), has(Ownership::Broadcast)) {
@@ -664,13 +692,11 @@ fn ownership(e: &Expr, r: &Recipe, anchor: &str, seen: &mut BTreeSet<String>) ->
     };
     match e {
         Expr::Literal { .. } => Ownership::Constant,
-        Expr::Field { source, path, .. } => {
-            if path.is_empty() && source == anchor {
-                Ownership::Owned
-            } else {
-                Ownership::Broadcast
-            }
-        }
+        Expr::Field {
+            source,
+            field,
+            path,
+        } => read(source, field, path),
         Expr::Aggregate { .. } => Ownership::Owned,
         Expr::Feature { id } => {
             if !seen.insert(id.clone()) {
@@ -680,14 +706,16 @@ fn ownership(e: &Expr, r: &Recipe, anchor: &str, seen: &mut BTreeSet<String>) ->
                 .features
                 .iter()
                 .find(|f| f.id == *id)
-                .map_or(Ownership::Constant, |f| ownership(&f.expr, r, anchor, seen));
+                .map_or(Ownership::Constant, |f| {
+                    combined_ownership(&f.expr, r, read, seen)
+                });
             seen.remove(id);
             result
         }
         Expr::Multiply { left, right } => combine(
             vec![
-                ownership(left, r, anchor, seen),
-                ownership(right, r, anchor, seen),
+                combined_ownership(left, r, read, seen),
+                combined_ownership(right, r, read, seen),
             ],
             true,
         ),
@@ -695,15 +723,15 @@ fn ownership(e: &Expr, r: &Recipe, anchor: &str, seen: &mut BTreeSet<String>) ->
             then, otherwise, ..
         } => combine(
             vec![
-                ownership(then, r, anchor, seen),
-                ownership(otherwise, r, anchor, seen),
+                combined_ownership(then, r, read, seen),
+                combined_ownership(otherwise, r, read, seen),
             ],
             false,
         ),
         _ => combine(
             children(e)
                 .into_iter()
-                .map(|child| ownership(child, r, anchor, seen))
+                .map(|child| combined_ownership(child, r, read, seen))
                 .collect(),
             false,
         ),
@@ -1097,13 +1125,20 @@ fn check_capabilities(r: &Recipe) -> Result<()> {
 }
 fn check_identifiers(r: &Recipe) -> Result<()> {
     let mut ids = BTreeSet::new();
+    // An output that another one reads is among the sources already.
+    let read: BTreeSet<&String> = r.outputs.iter().map(|o| &o.anchor).collect();
     for id in r
         .sources
         .iter()
         .map(|s| &s.id)
         .chain(r.relationships.iter().map(|s| &s.id))
         .chain(r.features.iter().map(|s| &s.id))
-        .chain(r.outputs.iter().map(|s| &s.id))
+        .chain(
+            r.outputs
+                .iter()
+                .map(|s| &s.id)
+                .filter(|id| !read.contains(id)),
+        )
     {
         if id.is_empty() || !ids.insert(id) {
             return Err(error("DUPLICATE_ID", format!("declaration ID {id:?}")));
@@ -1152,6 +1187,54 @@ fn check_identifiers(r: &Recipe) -> Result<()> {
                 .chain(out.computed.iter().map(|c| &c.name)),
         )?;
     }
+    check_output_order(r)
+}
+/// An output that summarises another one is declared after it.
+fn check_output_order(r: &Recipe) -> Result<()> {
+    let positions: BTreeMap<&str, usize> = r
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(position, out)| (out.id.as_str(), position))
+        .collect();
+    for (position, out) in r.outputs.iter().enumerate() {
+        let Some(&read) = positions.get(out.anchor.as_str()) else {
+            continue;
+        };
+        if read < position {
+            continue;
+        }
+        // Each output reads one anchor, so following them either ends at a source
+        // or returns to this output through every output of the cycle.
+        let mut cycle = vec![out.id.as_str()];
+        let mut next = read;
+        while next != position && cycle.len() <= r.outputs.len() {
+            cycle.push(&r.outputs[next].id);
+            match positions.get(r.outputs[next].anchor.as_str()) {
+                Some(&anchor) => next = anchor,
+                None => break,
+            }
+        }
+        return Err(if next == position {
+            cycle.push(&out.id);
+            error(
+                "DEPENDENCY_CYCLE",
+                format!(
+                    "outputs summarise each other in a cycle: {}",
+                    cycle.join(" reads ")
+                ),
+            )
+        } else {
+            error(
+                "FORWARD_REFERENCE",
+                format!(
+                    "output {} reads output {}, which is declared after it; declare {} first",
+                    out.id, out.anchor, out.anchor
+                ),
+            )
+        }
+        .with_subject(format!("output:{}", out.id)));
+    }
     Ok(())
 }
 fn unique_names<'a>(out: &Output, names: impl Iterator<Item = &'a String>) -> Result<()> {
@@ -1185,6 +1268,10 @@ fn check_bundles(r: &Recipe) -> Result<()> {
 }
 fn check_sources(r: &Recipe) -> Result<()> {
     for s in &r.sources {
+        // The rows of an output, whose columns are checked with it.
+        if declared_output(r, &s.id).is_some() {
+            continue;
+        }
         if !s.projection.each.is_empty() {
             s.projection.check_json_projection()?;
         }
@@ -1234,6 +1321,17 @@ fn check_sources(r: &Recipe) -> Result<()> {
 }
 fn check_relationships(r: &Recipe) -> Result<()> {
     for rel in &r.relationships {
+        for end in [&rel.from, &rel.to] {
+            if declared_output(r, end).is_some() {
+                return Err(error(
+                    "INVALID_RELATIONSHIP",
+                    format!(
+                        "relationship {} joins output {end}, but relationships join sources; a later output reads {end} by anchoring at it",
+                        rel.id
+                    ),
+                ));
+            }
+        }
         source(r, &rel.from)?;
         source(r, &rel.to)?;
         check_period_match(r, rel)?;
@@ -1406,6 +1504,9 @@ fn check_outputs(r: &Recipe) -> Result<()> {
     for out in &r.outputs {
         source(r, &out.anchor)?;
         check_population_output(r, out)?;
+        if declared_output(r, &out.anchor).is_some() {
+            check_summary_of_output(out)?;
+        }
         for c in &out.columns {
             check_output_paths(&c.expr, r, &out.anchor, &mut BTreeSet::new())?;
         }
@@ -1505,6 +1606,29 @@ fn check_outputs(r: &Recipe) -> Result<()> {
                 _ => {}
             }
         }
+    }
+    Ok(())
+}
+/// An output of another output's rows groups them. Everything else about a row was
+/// decided by the output that made it.
+fn check_summary_of_output(out: &Output) -> Result<()> {
+    if out.aggregates.is_empty() {
+        return Err(error(
+            "INVALID_GROUPING",
+            format!(
+                "output {} reads the rows of output {}, so it must summarise them; declare aggregates",
+                out.id, out.anchor
+            ),
+        ));
+    }
+    if out.eligibility.is_some() {
+        return Err(error(
+            "INVALID_GROUPING",
+            format!(
+                "output {} reads the rows of output {}, which are already selected; filter {} or give an aggregate a filter",
+                out.id, out.anchor, out.anchor
+            ),
+        ));
     }
     Ok(())
 }
@@ -1641,8 +1765,10 @@ fn trace(e: &Expr, r: &Recipe, direct: bool, seen: &mut BTreeSet<String>, out: &
             path,
         } => {
             if direct {
-                out.depends_on
-                    .insert(format!("source:{source}/field:{field}"));
+                out.depends_on.insert(match declared_output(r, source) {
+                    Some(read) => output_column_node(read, field),
+                    None => format!("source:{source}/field:{field}"),
+                });
                 out.depends_on
                     .extend(path.iter().map(|p| format!("relationship:{p}")));
             }
@@ -1767,11 +1893,12 @@ fn origin_json(r: &Recipe, (s, f, p): &(String, String, Vec<String>)) -> Json {
         .last()
         .and_then(|id| r.relationships.iter().find(|x| x.id == *id))
     {
+        _ if declared_output(r, s).is_some() => Ownership::of_column(r, s, f).name(),
         _ if p.is_empty() => "owned",
         Some(rel) if rel.cardinality == Cardinality::OneToMany => "aggregated",
         _ => "broadcast",
     };
-    json!({"source":format!("source:{s}"),"field":f,"path":p,"origin_grain":grain,"transition":transition})
+    json!({"source":anchor_node(r, s),"field":f,"path":p,"origin_grain":grain,"transition":transition})
 }
 fn origins(e: &Expr, r: &Recipe) -> Vec<Json> {
     let mut lineage = Lineage::default();
@@ -1875,7 +2002,7 @@ fn output_columns(r: &Recipe, out: &Output) -> Json {
         .map(|c| &c.name)
         .collect();
     let mut schema = json!({
-        "anchor": format!("source:{}", out.anchor),
+        "anchor": anchor_node(r, &out.anchor),
         "anchor_grain": anchor_grain,
         "grain": grain,
         "grouped": grouped,
@@ -1932,7 +2059,7 @@ pub fn explain(declared: &Recipe) -> Json {
     let mut nodes = vec![];
     let mut unsupported = vec![];
     for s in sorted(&r.sources, |s| &s.id) {
-        if population(r, &s.id).is_some() {
+        if population(r, &s.id).is_some() || declared_output(r, &s.id).is_some() {
             continue;
         }
         let mut scan = json!({
@@ -2172,7 +2299,7 @@ pub fn explain(declared: &Recipe) -> Json {
         let mut node = json!({
             "id": base,
             "kind": "output",
-            "anchor": format!("source:{}", out.anchor),
+            "anchor": anchor_node(r, &out.anchor),
             "anchor_grain": anchor_grain,
             "grain": if out.aggregates.is_empty() { json!(anchor_grain) } else { json!(out.group_by) },
             "grain_transitions": transitions,
@@ -2679,10 +2806,108 @@ pub(crate) fn population<'a>(r: &'a Recipe, id: &str) -> Option<&'a Population> 
 pub(crate) fn population_output(r: &Recipe, out: &Output) -> bool {
     population(r, &out.anchor).is_some()
 }
+/// The output declared with `id`, if any.
+pub(crate) fn declared_output<'a>(r: &'a Recipe, id: &str) -> Option<&'a Output> {
+    r.outputs.iter().find(|o| o.id == id)
+}
+/// The node ID of a source, or of the output whose rows are read as one.
+fn anchor_node(r: &Recipe, id: &str) -> String {
+    let kind = declared_output(r, id).map_or("source", |_| "output");
+    format!("{kind}:{id}")
+}
+/// The explain node that makes one column of an output's rows.
+fn output_column_node(out: &Output, name: &str) -> String {
+    let kind = if out.allocations.iter().any(|a| a.name == name) {
+        "allocation"
+    } else if out.computed.iter().any(|c| c.name == name) {
+        "computed"
+    } else if out.aggregates.iter().any(|a| a.name == name) {
+        "aggregate"
+    } else {
+        "column"
+    };
+    format!("output:{}/{kind}:{name}", out.id)
+}
+/// The columns of an output's rows that a later output may read, in result order.
+pub(crate) fn finished_columns(out: &Output) -> Vec<&str> {
+    if out.aggregates.is_empty() {
+        let columns = out.columns.iter().map(|c| c.name.as_str());
+        let allocations = out.allocations.iter().map(|a| a.name.as_str());
+        columns.chain(allocations).collect()
+    } else {
+        let keys = out.group_by.iter().map(String::as_str);
+        let measures = out.aggregates.iter().filter(|a| !a.hidden);
+        keys.chain(measures.map(|a| a.name.as_str()))
+            .chain(out.computed.iter().map(|c| c.name.as_str()))
+            .collect()
+    }
+}
+/// The rows of `out` as a source for a later output. A field's `path` holds its
+/// [`Ownership`], which an output's rows have no other use for. A column whose
+/// type is wrong is left out: checking `out` itself reports it first.
+fn output_rows(r: &Recipe, out: &Output) -> Source {
+    let grouped = !out.aggregates.is_empty();
+    let owner = |e: &Expr| ownership(e, r, &out.anchor, &mut BTreeSet::new());
+    let column = |name: &str| out.columns.iter().find(|c| c.name == name);
+    let in_group = |name: &str| match out.aggregates.iter().find(|a| a.name == name) {
+        Some(a) if a.context => Ownership::Broadcast,
+        Some(_) => Ownership::Owned,
+        None => column(name).map_or(Ownership::Constant, |c| owner(&c.expr)),
+    };
+    let typed = |name: &str| -> Result<(Option<Type>, Ownership)> {
+        if out.allocations.iter().any(|a| a.name == name) {
+            return Ok((Some(Type::Decimal), Ownership::Owned));
+        }
+        if grouped {
+            if let Some(c) = out.computed.iter().find(|c| c.name == name) {
+                let read = |_: &str, name: &str, _: &[String]| in_group(name);
+                let owner = combined_ownership(&c.expr, r, &read, &mut BTreeSet::new());
+                return Ok((computed_type(c, r, out)?, owner));
+            }
+            if let Some(a) = out.aggregates.iter().find(|a| a.name == name) {
+                return Ok((aggregate_type(a, r, out)?, in_group(name)));
+            }
+        }
+        let c = column(name).ok_or_else(|| error("MISSING_REFERENCE", name))?;
+        Ok((expression_type(&c.expr, r)?, owner(&c.expr)))
+    };
+    let fields = finished_columns(out)
+        .into_iter()
+        .filter_map(|name| {
+            let (data_type, owner) = typed(name).ok()?;
+            let rows = Field {
+                path: owner.name().into(),
+                data_type: data_type.unwrap_or(Type::String),
+                nullable: true,
+                header: false,
+            };
+            Some((name.to_owned(), rows))
+        })
+        .collect();
+    let grain = if grouped {
+        out.group_by.clone()
+    } else {
+        source(r, &out.anchor)
+            .map(|s| s.grain.clone())
+            .unwrap_or_default()
+    };
+    Source {
+        id: out.id.clone(),
+        projection: Projection {
+            each: Vec::new(),
+            array: None,
+            fields,
+        },
+        identity: grain.clone(),
+        grain,
+        unique: Vec::new(),
+    }
+}
 /// A copy of `r` in which each population is also a source: the recipient's
 /// fields plus the period field, with the recipient identity and grain extended
 /// by the period. Relationships, expressions and outputs then address members
-/// the same way they address any source. Never serialized: canonical JSON and
+/// the same way they address any source. The rows of an output that another output
+/// reads are a source in the same way. Never serialized: canonical JSON and
 /// hashes come from the declared recipe.
 pub(crate) fn expand(r: &Recipe) -> Recipe {
     let mut expanded = r.clone();
@@ -2716,6 +2941,12 @@ pub(crate) fn expand(r: &Recipe) -> Recipe {
             grain: extend(recipients.map(|s| &s.grain)),
             unique: Vec::new(),
         });
+    }
+    // In declared order, so an output reads what the ones before it finished.
+    let read: BTreeSet<&String> = r.outputs.iter().map(|o| &o.anchor).collect();
+    for out in r.outputs.iter().filter(|o| read.contains(&o.id)) {
+        let rows = output_rows(&expanded, out);
+        expanded.sources.push(rows);
     }
     expanded
 }
@@ -2777,6 +3008,15 @@ fn invalid_allocation(message: impl Into<String>) -> Error {
 /// Population declarations: recipients, period set and recipient filter.
 fn check_populations(r: &Recipe) -> Result<()> {
     for p in &r.populations {
+        let period_source = p.period.from.as_ref().map(|from| &from.source);
+        for id in std::iter::once(&p.recipients).chain(period_source) {
+            if declared_output(r, id).is_some() {
+                return Err(invalid_population(format!(
+                    "population {} must read a declared source, not output {id}",
+                    p.id
+                )));
+            }
+        }
         if population(r, &p.recipients).is_some() {
             return Err(invalid_population(format!(
                 "population {} must cross a declared source, not another population",

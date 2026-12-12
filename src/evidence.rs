@@ -91,6 +91,9 @@ pub(crate) struct Primary<'a> {
     pub(crate) allocations: Option<BTreeMap<&'a str, &'a Json>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) duplicates: Vec<Json>,
+    /// The output's final filter left this line out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) excluded: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) group: Option<BTreeMap<String, Json>>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -341,6 +341,44 @@ class Running(unittest.TestCase):
         self.assertEqual([(row["label"], row["amount"]) for row in out],
                          [("damaged", D("5.50")), ("late", D("2.00"))])
 
+    def test_summary_of_a_filtered_output_and_of_a_summary(self):
+        price = priced()
+        review = rsp.output("review", one_row_per=lines, columns={
+            "sku": lines.sku, "quantity": lines.quantity, "cost": lines.quantity * price.price},
+            filter=lines.quantity * price.price > 1)
+        by_sku = rsp.output("by_sku", one_row_per=review.sku, columns={
+            "lines": rsp.count(review), "cost": review.cost.sum()})
+        by_lines = rsp.output("by_lines", one_row_per=by_sku.lines, columns={
+            "skus": rsp.count(by_sku), "cost": by_sku.cost.sum(),
+            "each": rsp.count(by_sku, where=rsp.status(by_sku) == "matched")}, filter=by_sku.cost.sum() > 0)
+        # Listed in any order, the recipe makes each output after the one it reads.
+        recipe = rsp.recipe("stages", [by_lines, by_sku, review])
+        self.assertEqual([o["id"] for o in recipe.to_dict()["outputs"]], ["review", "by_sku", "by_lines"])
+        self.assertEqual([o["anchor"] for o in recipe.to_dict()["outputs"]], ["lines", "review", "by_sku"])
+        out = collect(recipe, lines=LINES, prices=PRICES)
+        self.assertEqual([(row["sku"], row["lines"], row["cost"]) for row in out["by_sku"]], [("A", 2, D("57.50"))])
+        self.assertEqual(out["by_lines"], [
+            {"lines": 2, "skus": 1, "cost": D("57.50"), "each": 1, "_status": "matched"}])
+        # Line 4 has no price, so the filter leaves it out. The run still reports it.
+        with tempfile.TemporaryDirectory() as folder:
+            files = {"lines": LINES, "prices": PRICES}
+            for name, text in files.items():
+                Path(folder, f"{name}.csv").write_text(text, encoding="utf-8")
+            with rsp.run(recipe, {name: rsp.csv(Path(folder, f"{name}.csv")) for name in files}) as result:
+                self.assertEqual(result.status, "succeeded_with_unresolved")
+                self.assertEqual(result.manifest["counts"]["review"]["excluded_unresolved_rows"], 1)
+
+    def test_summary_of_details(self):
+        refund = lines.details(refunds, on={"line": lines.id})
+        place = refund.lookup(reasons, on={"code": refund.reason})
+        each = rsp.output("each", one_row_per=refund, columns={"why": place.label, "amount": refund.amount})
+        by_reason = rsp.output("by_reason", one_row_per=each.why, columns={"amount": each.amount.sum()})
+        out = collect(rsp.recipe("refunds", [each, by_reason]), lines=LINES, reasons=REASONS,
+                      refunds=REFUNDS + "r4,9,l,1.00\n")["by_reason"]
+        # The last refund is of a line that does not exist.
+        self.assertEqual([(row["why"], row["amount"], row["_status"]) for row in out],
+                         [("damaged", D("5.50"), "matched"), ("late", D("3.00"), "unresolved")])
+
 
 class Populations(unittest.TestCase):
     """A row for every store in every month."""
@@ -387,6 +425,26 @@ class Populations(unittest.TestCase):
         self.assertEqual([(row["id"], row["month"], row["sales"], row["doubled"]) for row in out], [
             ("s1", "2026-01", D("5.00"), D("10.00")), ("s1", "2026-02", D("6.00"), D("12.00")),
             ("s2", "2026-01", D("7.00"), D("14.00")), ("s2", "2026-02", D(0), D(0))])
+
+    def test_shares_add_up_to_what_was_shared(self):
+        calendar = rsp.population("store_months", self.StoreMonth, each=self.stores, months=self.goals.month)
+        goal = calendar.lookup(self.goals, on={"region": calendar.region, "month": calendar.month})
+        shares = rsp.output("shares", one_row_per=calendar, columns={
+            "region": calendar.region, "month": calendar.month, "goal": goal.goal,
+            "share": rsp.allocate(goal.goal, by=calendar.size, scale=2, residual="largest_remainder")})
+        regions = rsp.output("regions", one_row_per=[shares.region, shares.month], columns={
+            "goal": shares.goal.single(), "share": shares.share.sum(),
+            "left": shares.goal.single() - shares.share.sum()})
+        files = {name: self.FILES[name] for name in ("stores", "goals")}
+        out = collect(rsp.recipe("shares", [shares, regions]), **files)["regions"]
+        self.assertEqual([(row["region"], row["month"], row["goal"], row["left"]) for row in sorted(out, key=lambda r: r["region"])],
+                         [("N", "2026-01", D(10), 0), ("N", "2026-02", D(20), 0),
+                          ("S", "2026-01", D(9), 0), ("S", "2026-02", D(9), 0)])
+        # The goal is one number however many stores repeat it, and however it is named.
+        for value in (shares.goal, shares.goal + 0, regions.goal, regions.goal + 0, regions.left):
+            with self.assertRaisesRegex(TypeError, "read the one value they share with .single\\(\\)"):
+                value.sum()
+        regions.share.sum()
 
     def test_allocate(self):
         calendar = rsp.population("store_months", self.StoreMonth, each=self.stores, months=["2026-01"])
@@ -519,15 +577,17 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "x totals nothing", lambda: summary({"q": "none"}))
         for total in (review.price.sum, review.price.max, (review.price + review.quantity).sum):
             self.fails(TypeError, "read the one value they share with .single()", total)
-        detail = rsp.output("detail", one_row_per=self.refund, columns={"reason": self.refund.reason})
-        self.fails(TypeError, "which a summary cannot group",
-                   lambda: rsp.output("x", one_row_per=detail.reason, columns={"n": rsp.count(detail)}))
         self.fails(TypeError, "status is read by where= and filter=", lambda: rsp.status(review).max())
         self.fails(TypeError, "columns of one earlier output",
                    lambda: rsp.output("x", one_row_per=rsp.status(review), columns={"n": rsp.count(review)}))
-        self.fails(TypeError, "by_sku is already a summary", lambda: summary({}, by_sku))
-        kept = rsp.output("kept", one_row_per=lines, columns={"sku": lines.sku}, filter=lines.sku == "A")
-        self.fails(TypeError, "kept is already filtered", lambda: summary({}, kept))
+        self.fails(TypeError, "x totals nothing; give it a column such as count(by_sku)", lambda: summary({}, by_sku))
+        again = summary({"skus": rsp.count(by_sku)}, by_sku)
+        last = rsp.output("last", one_row_per=again.skus, columns={"n": rsp.count(again)})
+        self.fails(ValueError, "last summarises the rows of x, which the recipe does not make; write "
+                               "recipe('all', [review, by_sku, x, last])", lambda: rsp.recipe("all", [review, last]))
+        other = rsp.output("by_sku", one_row_per=review.sku, columns={"n": rsp.count(review)})
+        self.fails(ValueError, "x summarises another output called 'by_sku' than this recipe has",
+                   lambda: rsp.recipe("all", [other, again]))
         self.fails(ValueError, "sku is already a column", lambda: summary({"sku": rsp.count(review)}))
         self.fails(TypeError, "has many values", lambda: summary({"n": rsp.count(review)}, filter=review.quantity > 1))
         self.fails(TypeError, "only filter can read it", lambda: one_output(lines, {"s": rsp.status()}))

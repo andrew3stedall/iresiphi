@@ -1,4 +1,4 @@
-"""What each order's items come to, against the total written on the order."""
+"""Orders whose items do not come to the total written on them, by customer and by region."""
 import iresiphi as rsp
 
 
@@ -21,14 +21,28 @@ item = order.details(rsp.source("items", Item), on={"order": order.id})
 
 items_total = (item.quantity * item.unit_price).sum()
 
-orders = rsp.output("order_totals", one_row_per=order, columns={
+difference = order.total - rsp.coalesce(items_total, 0)
+
+orders = rsp.output("orders_to_check", one_row_per=order, columns={
     "id": order.id,
     "region": order.region,
     "customer": order.customer,
     "total": order.total,
     "items": rsp.count(item),
     "items_total": items_total,
-    "difference": order.total - rsp.coalesce(items_total, 0),
+    "difference": difference,
+}, filter=difference != 0)
+
+customers = rsp.output("customers_to_check", one_row_per=[orders.region, orders.customer], columns={
+    "orders": rsp.count(orders),
+    "difference": orders.difference.sum(),
 })
 
-recipe = rsp.recipe("Order totals", orders)
+regions = rsp.output("regions_to_check", one_row_per=customers.region, columns={
+    "customers": rsp.count(customers),
+    "orders": customers.orders.sum(),
+    "difference": customers.difference.sum(),
+    "largest": customers.difference.max(),
+})
+
+recipe = rsp.recipe("Order totals", [orders, customers, regions])

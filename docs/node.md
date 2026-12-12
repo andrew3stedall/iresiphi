@@ -78,9 +78,9 @@ Join conditions with `.and()`, never `&&`. JavaScript gives `a && b` the value
 of `b` alone, and neither the compiler nor the library can see that.
 
 [bindings/node/examples](../bindings/node/examples) has an invoice review, a
-summary of it, sales and targets by customer and month, and nested JSON invoices.
-Each compiles to the same recipe, with the same hash, as the Python example of
-that name.
+summary of it, order totals summarised twice, sales and targets by customer and
+month, and nested JSON invoices. Each compiles to the same recipe, with the same
+hash, as the Python example of that name.
 
 ## Build and package
 

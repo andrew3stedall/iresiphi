@@ -151,7 +151,7 @@ iresiphi.build.policy(
 | `lookup_rows` | `100_000` | Maximum rows per lookup target source. |
 | `candidate_pairs` | `1_000_000` | Maximum lookup candidate pairs evaluated. |
 | `output_bytes` | `268_435_456` (256 MiB) | Maximum serialized output bytes written. |
-| `retained_bytes` | `268_435_456` (256 MiB) | Maximum memory retained by an in-memory `RunResult`. |
+| `retained_bytes` | `268_435_456` (256 MiB) | Maximum memory retained by an in-memory `RunResult`, and by source records with the rows of outputs that later outputs read. |
 | `batch_rows` | `8_192` | Per-batch row limit for [`RunResult.batch`](../classes/run-result.md#batch) (clamped to `1..=MAX_BATCH_ROWS`). |
 | `batch_bytes` | `16_777_216` (16 MiB) | Per-batch decoded byte budget for Python batch copies. |
 | `transfer_keys` | `10_000` | Maximum distinct key values sent in one key transfer (`transfers="keys"`). |

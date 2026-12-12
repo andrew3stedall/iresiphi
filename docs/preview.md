@@ -147,7 +147,7 @@ The policy sets allowed read and output roots and these limits. The values below
 | `lookup_rows` | 100,000 | Rows of each other source |
 | `candidate_pairs` | 1,000,000 | Qualified lookup candidates, and candidate plus detail evidence records |
 | `output_bytes` | 256 MiB | Serialized results and evidence, and bundle bytes |
-| `retained_bytes` | 256 MiB | Retained source materialization and memory results (a streamed anchor or spilled source counts its key records; a bundle run retains no results) |
+| `retained_bytes` | 256 MiB | Retained source materialization and memory results (a streamed anchor or spilled source counts its key records; a bundle run retains no results), and the rows of an output that a later output still has to read |
 | `batch_rows` | 8,192 | Rows per batch |
 | `batch_bytes` | 16 MiB | Decoded bytes per batch; one larger record is rejected |
 | `target_bytes` | 16 MiB | Serialized records of one lookup target or one-to-many detail held in memory; a larger one keeps its key records and reads the rest from a temporary file in `policy.spill_directory` or its SQLite snapshot |
