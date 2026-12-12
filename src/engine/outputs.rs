@@ -1,0 +1,582 @@
+//! Produce the outputs of a recipe in order: rows and evidence go to their
+//! destination as they are made, and counts and totals stay for the manifest.
+use super::{
+    Execution,
+    allocation_entries::{AllocationMembers, allocation_members},
+    batches::{BatchErrors, LINE_CHUNK, Part},
+    check,
+    checks::check_population,
+    groups::{Member, group},
+    lines::{Allocated, Decoder, Inputs, LineJob, LinePlan, Lines},
+    populations::{Materialized, population_activity},
+    progress::Progress,
+    records::Records,
+    summaries::{self, Finished},
+    totals::ReviewTotals,
+};
+use crate::model::*;
+use crate::parallel;
+use crate::results::{Record, Results, Rows};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Instant;
+use std::{collections::HashSet, time::Duration};
+
+/// What the outputs produced so far.
+struct Written<'a, 'r> {
+    inputs: Inputs<'a>,
+    results: Results<'r>,
+    totals: ReviewTotals,
+    /// Rows that a later output reads.
+    finished: Finished<'a>,
+    diagnostics: Vec<Error>,
+    counts: serde_json::Map<String, serde_json::Value>,
+    /// Per output and allocation, how it divided its quantity.
+    allocations: BTreeMap<String, serde_json::Value>,
+    /// Per output with a line per member of a population, what that population is.
+    populations: BTreeMap<String, serde_json::Value>,
+    /// For each record that anchors an output other than a detail one, whether it
+    /// resolved in every output that selects it. A record that several outputs read
+    /// is counted once.
+    resolved: BTreeMap<&'a str, Vec<Option<bool>>>,
+    /// Lines that the outputs selected.
+    selected: usize,
+    agreed_duplicate_recorded: usize,
+    /// Outputs that summarise another output.
+    summaries: usize,
+    /// Primary evidence records that are not of a line its output selected.
+    other_evidence: usize,
+    evidence_time: Duration,
+}
+
+/// What the lines of one output came to.
+#[derive(Default)]
+struct Tally {
+    eligible: usize,
+    selected: usize,
+    statuses: BTreeMap<&'static str, usize>,
+    /// Selected lines whose evidence the policy does not ask for.
+    unrecorded: usize,
+    excluded_unresolved: usize,
+    excluded_recorded: usize,
+    /// Lines of a grouped output, to group once all of them are known.
+    members: Vec<Member>,
+    locations: HashSet<String>,
+    /// Selected lines whose source location was already selected.
+    repeated: usize,
+    /// Time the workers spent recording, added up.
+    recording: Duration,
+}
+
+impl Tally {
+    fn status(&self, status: &str) -> usize {
+        self.statuses.get(status).copied().unwrap_or(0)
+    }
+}
+
+/// Calculate and write every output, and report what the run checked while doing so.
+pub(super) fn write_outputs(
+    inputs: Inputs<'_>,
+    populations: &Materialized,
+    bindings: &Bindings,
+    rows: &mut dyn Rows,
+    diagnostics: Vec<Error>,
+    executing: Instant,
+    progress: &mut Progress,
+) -> Result<Execution> {
+    let started = Instant::now();
+    let mut written = Written::new(inputs, populations.retained, rows, diagnostics)?;
+    std::thread::scope(|scope| {
+        let mut decoders = Decoders {
+            scope,
+            inputs,
+            ahead: None,
+        };
+        for (position, output) in inputs.records.recipe.outputs.iter().enumerate() {
+            progress.nodes.push(format!("output:{}", output.id));
+            written.results.begin(&output.id)?;
+            if crate::validation::declared_output(inputs.records.recipe, &output.anchor).is_some() {
+                written.summarise(output)?;
+            } else {
+                // Each position of a JSON array is visited once and a repeated object
+                // key is rejected, so a pointer never names two records.
+                let json = bindings
+                    .get(&output.anchor)
+                    .is_some_and(|b| b.adapter == "json");
+                written.lines(position, output, json, &mut decoders, progress)?;
+                written.describe_population(output, &populations.info);
+            }
+        }
+        Ok(())
+    })?;
+    let execution = written.finish(executing, progress)?;
+    progress.took("outputs", started);
+    Ok(execution)
+}
+
+impl<'a, 'r> Written<'a, 'r> {
+    fn new(
+        inputs: Inputs<'a>,
+        retained: usize,
+        rows: &'r mut dyn Rows,
+        diagnostics: Vec<Error>,
+    ) -> Result<Self> {
+        let recipe = inputs.records.recipe;
+        let mut results = Results::new(rows, inputs.policy);
+        results.start()?;
+        Ok(Self {
+            inputs,
+            results,
+            totals: ReviewTotals::new(recipe),
+            finished: Finished::new(recipe, retained, inputs.policy),
+            diagnostics,
+            counts: serde_json::Map::new(),
+            allocations: BTreeMap::new(),
+            populations: BTreeMap::new(),
+            resolved: BTreeMap::new(),
+            selected: 0,
+            agreed_duplicate_recorded: 0,
+            summaries: 0,
+            other_evidence: 0,
+            evidence_time: Duration::ZERO,
+        })
+    }
+
+    /// Write an output that summarises the rows of another.
+    fn summarise(&mut self, output: &'a Output) -> Result<()> {
+        let (count, recorded) = summaries::summarise(
+            self.inputs.records.recipe,
+            output,
+            &mut self.finished,
+            &mut self.results,
+            self.inputs.policy,
+            self.inputs.cancel,
+        )?;
+        self.counts.insert(output.id.clone(), count);
+        self.other_evidence += recorded;
+        self.summaries += 1;
+        Ok(())
+    }
+
+    /// Write an output that has a line per record of a source or member of a
+    /// population, or that groups such lines.
+    fn lines<'s>(
+        &mut self,
+        position: usize,
+        output: &'a Output,
+        json: bool,
+        decoders: &mut Decoders<'s, '_, 'a>,
+        progress: &Progress,
+    ) -> Result<()>
+    where
+        'a: 's,
+    {
+        let records = self.inputs.records;
+        let held = self.finished.retained;
+        let allocations = self.allocate(output)?;
+        let entries = self.finished.retained - held;
+        let plan = LinePlan::new(
+            self.inputs,
+            output,
+            allocations,
+            self.results.columns(&output.id).map(Arc::from),
+            self.totals.kinds(&output.id),
+            self.finished.names(&output.id),
+            json && records.populations.get(&output.anchor).is_none(),
+        );
+        let recorded_before = self.results.count(Record::Primary);
+        let tally = self.calculate(&plan, position, decoders)?;
+        let recorded = self.results.count(Record::Primary) - recorded_before;
+        let anchor_records = records.count(&output.anchor);
+        check_population(
+            output,
+            anchor_records,
+            tally.selected,
+            tally.repeated,
+            tally.eligible,
+            recorded - tally.excluded_recorded + tally.unrecorded,
+            if plan.grouped() {
+                tally.members.len()
+            } else {
+                self.results.rows_in(&output.id)
+            },
+        )?;
+        self.selected += tally.selected;
+        self.other_evidence += tally.excluded_recorded;
+        self.finished.retained -= entries;
+
+        // A source that applied the eligibility itself holds more records than the
+        // run scanned.
+        let read = progress.reads.get(&output.anchor);
+        let source_rows = read.map_or(anchor_records, |read| read.rows);
+        let mut count = if plan.grouped() {
+            self.write_groups(output, &tally, source_rows)?
+        } else {
+            self.count_lines(output, &tally, source_rows)
+        };
+        if plan.kept() && !plan.grouped() && output.filter.is_some() {
+            count["excluded_unresolved_rows"] = tally.excluded_unresolved.into();
+        }
+        let checked = self.inputs.checked_source(&output.anchor);
+        if self.inputs.uniqueness.contains_key(checked) {
+            count["duplicate_rows"] = tally.status("duplicate").into();
+        }
+        self.counts.insert(output.id.clone(), count);
+        Ok(())
+    }
+
+    /// Run the allocations of `output` over every member of its population. No row is
+    /// selected yet, so the output's filter never changes what a share is taken of.
+    /// Their entries count toward `limits.retained_bytes` until the lines are made.
+    fn allocate(&mut self, output: &'a Output) -> Result<Vec<Allocated<'a>>> {
+        let Inputs {
+            records,
+            matches,
+            policy,
+            cancel,
+            ..
+        } = self.inputs;
+        let mut allocations = vec![];
+        for declared in &output.allocations {
+            check(cancel)?;
+            let AllocationMembers {
+                members,
+                weight_reasons,
+                bytes,
+            } = allocation_members(
+                records,
+                matches,
+                (output, declared),
+                policy,
+                &mut self.finished.retained,
+                cancel,
+            )?;
+            let quantities = &records.sources[&declared.quantity.source];
+            let mut outcome = crate::allocation::allocate(
+                output, declared, quantities, &members, policy, cancel,
+            )?;
+            outcome.summary["entries"] = members.len().into();
+            outcome.summary["entry_bytes"] = bytes.into();
+            self.diagnostics.append(&mut outcome.warnings);
+            for partition in std::mem::take(&mut outcome.partitions) {
+                self.results.record(Record::Allocation, partition)?;
+            }
+            let summaries = self.allocations.entry(output.id.clone());
+            let summaries = summaries.or_insert_with(|| serde_json::json!({}));
+            summaries[declared.name.as_str()] = outcome.summary.clone();
+            allocations.push(Allocated {
+                declared,
+                outcome,
+                weight_reasons,
+            });
+        }
+        Ok(allocations)
+    }
+
+    /// Calculate the lines of `plan` on worker threads. This thread decodes the
+    /// records of a streamed anchor and writes what the workers made, in line order.
+    fn calculate<'s>(
+        &mut self,
+        plan: &LinePlan<'a>,
+        position: usize,
+        decoders: &mut Decoders<'s, '_, 'a>,
+    ) -> Result<Tally>
+    where
+        'a: 's,
+    {
+        let anchor = plan.output.anchor.as_str();
+        let count = self.inputs.records.count(anchor);
+        let size = plan.chunk(self.inputs.policy.limits.batch_rows.max(1));
+        let (threads, decoder) = if count > size {
+            (parallel::workers(), decoders.take(position, anchor, size))
+        } else {
+            (1, None)
+        };
+        if !plan.output.detail {
+            let lines = self.resolved.entry(anchor);
+            lines.or_insert_with(|| vec![None; count]);
+        }
+        let mut tally = Tally::default();
+        let mut errors = BatchErrors::default();
+        parallel::ordered(
+            threads,
+            |job| plan.calculate(job),
+            |submit| submit_lines(plan.inputs, anchor, size, decoder, submit),
+            |mut made| {
+                check(plan.inputs.cancel)?;
+                let (part, failure) = (made.part.clone(), made.failure.take());
+                let read = |batch| plan.fetch(batch);
+                errors.apply(&part, failure, read, |failure| {
+                    self.apply(plan.output, &mut tally, made, failure)
+                })
+            },
+        )?;
+        // Workers record at the same time: count their share of the wall time.
+        self.evidence_time += tally.recording / threads.max(1) as u32;
+        Ok(tally)
+    }
+
+    /// Write what one chunk of lines made and count it. `failure` is the error of the
+    /// line the chunk stopped at.
+    fn apply(
+        &mut self,
+        output: &'a Output,
+        tally: &mut Tally,
+        made: Lines,
+        failure: Option<Error>,
+    ) -> Result<()> {
+        let cancel = self.inputs.cancel;
+        check(cancel)?;
+        let recording = Instant::now();
+        let items = made.items.into_iter().enumerate().map(|(n, item)| {
+            if n % LINE_CHUNK == LINE_CHUNK - 1 {
+                check(cancel)?;
+            }
+            Ok(item)
+        });
+        self.results
+            .encoded_chunk(&output.id, items, &made.encoder)?;
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        tally.eligible += made.eligible;
+        tally.selected += made.selected;
+        tally.unrecorded += made.unrecorded;
+        tally.excluded_unresolved += made.excluded_unresolved;
+        tally.excluded_recorded += made.excluded_recorded;
+        tally.recording += made.recording;
+        tally.members.extend(made.members);
+        for (status, count) in made.statuses {
+            *tally.statuses.entry(status).or_default() += count;
+        }
+        for location in made.locations {
+            tally.repeated += usize::from(!tally.locations.insert(location));
+        }
+        if let Some(lines) = self.resolved.get_mut(output.anchor.as_str()) {
+            for (index, matched) in made.resolved {
+                *lines[index].get_or_insert(true) &= matched;
+            }
+        }
+        for row in made.finished {
+            self.finished.keep(&output.id, row)?;
+        }
+        self.totals.merge(&output.id, made.totals);
+        self.agreed_duplicate_recorded += made.agreed_duplicate_recorded;
+        self.evidence_time += recording.elapsed();
+        Ok(())
+    }
+
+    /// Group the lines of `output` and write the groups.
+    fn write_groups(
+        &mut self,
+        output: &'a Output,
+        tally: &Tally,
+        source_rows: usize,
+    ) -> Result<serde_json::Value> {
+        let recipe = self.inputs.records.recipe;
+        let grouping = group(recipe, output, &tally.members, self.inputs.policy)?;
+        let matched = tally.status("matched");
+        let count = serde_json::json!({
+            "source_rows": source_rows,
+            "eligible_rows": tally.eligible,
+            "output_rows": grouping.rows.len(),
+            "group_rows": grouping.groups,
+            "resolved_rows": matched,
+            "unresolved_rows": tally.members.len() - matched,
+            "aggregate_null_inputs": &grouping.null_inputs,
+        });
+        summaries::write_groups(output, grouping, &mut self.results, &mut self.finished)?;
+        Ok(count)
+    }
+
+    fn count_lines(&self, output: &Output, tally: &Tally, source_rows: usize) -> serde_json::Value {
+        let output_rows = self.results.rows_in(&output.id);
+        let mut count = serde_json::json!({
+            "source_rows": source_rows,
+            "eligible_rows": tally.eligible,
+            "output_rows": output_rows,
+        });
+        let matched = tally.status("matched");
+        if output.detail {
+            count["parented_rows"] = matched.into();
+            count["orphan_rows"] = tally.status("unmatched").into();
+            count["ambiguous_parent_rows"] = tally.status("ambiguous").into();
+        } else {
+            count["resolved_rows"] = matched.into();
+            count["unresolved_rows"] = (output_rows - matched).into();
+        }
+        count
+    }
+
+    /// Report the population that `output` has a line per member of, if it has one.
+    fn describe_population(&mut self, output: &Output, info: &BTreeMap<String, serde_json::Value>) {
+        let Inputs {
+            records, matches, ..
+        } = self.inputs;
+        if let Some(population) = crate::validation::population(records.recipe, &output.anchor) {
+            let mut report = info[&population.id].clone();
+            report["activity"] = population_activity(records, output, matches);
+            self.populations.insert(output.id.clone(), report);
+        }
+    }
+
+    /// Finish the tables, and report what held for every output.
+    fn finish(mut self, executing: Instant, progress: &mut Progress) -> Result<Execution> {
+        let recipe = self.inputs.records.recipe;
+        self.report_lines(recipe, progress);
+        if !self.allocations.is_empty() {
+            let partitions = self.results.count(Record::Allocation);
+            progress.pass(
+                "allocation.conservation",
+                format!("full: {partitions} allocation partitions; assigned sum plus residual equals the source quantity exactly in each"),
+            );
+        }
+        let evidence_coverage = self.evidence_coverage();
+        let totals = self.totals.finish(recipe, &self.allocations)?;
+        let finishing = Instant::now();
+        let result_bytes = self.results.finish()?;
+        self.evidence_time += finishing.elapsed();
+        let spent = crate::adapters::micros(executing);
+        let evidence = u64::try_from(self.evidence_time.as_micros()).unwrap_or(u64::MAX);
+        let evidence = evidence.min(spent);
+        *progress.phases.entry("evidence").or_default() += evidence;
+        *progress.phases.entry("execution").or_default() += spent - evidence;
+        progress.pass("evidence", evidence_coverage);
+        let lines = || self.resolved.values().flatten().flatten();
+        Ok(Execution {
+            records: Record::ALL.map(|kind| self.results.count(kind)),
+            result_bytes,
+            resolved: lines().filter(|&&matched| matched).count(),
+            unresolved: lines().filter(|&&matched| !matched).count(),
+            populations: self.populations,
+            allocations: self.allocations,
+            diagnostics: self.diagnostics,
+            counts: self.counts,
+            totals,
+        })
+    }
+
+    fn report_lines(&self, recipe: &Recipe, progress: &mut Progress) {
+        let summaries = self.summaries;
+        let read_again = if summaries == 0 {
+            String::new()
+        } else {
+            format!("; {summaries} outputs each read every row of another output once")
+        };
+        let evidence = if self.inputs.full_evidence() {
+            " and evidence"
+        } else {
+            ""
+        };
+        progress.pass(
+            "output.population",
+            format!(
+                "full: {} anchor lines across {} outputs each appear once in their output{evidence}; no line was added, dropped or repeated by lookups or detail{read_again}",
+                self.selected,
+                recipe.outputs.len() - summaries,
+            ),
+        );
+    }
+
+    fn evidence_coverage(&self) -> String {
+        let [primary, candidates, details] =
+            [Record::Primary, Record::Candidate, Record::Detail].map(|r| self.results.count(r));
+        let recorded = primary - self.other_evidence;
+        let selected = self.selected;
+        let coverage = if self.inputs.full_evidence() {
+            "complete".to_string()
+        } else if self.agreed_duplicate_recorded == 0 {
+            format!(
+                "problems only: {recorded} of {selected} selected lines did not resolve and are recorded; resolved lines are counted, not recorded (policy evidence: problems)"
+            )
+        } else {
+            format!(
+                "problems only: {recorded} of {selected} selected lines did not resolve or resolved through agreeing duplicate candidates and are recorded; clean resolved lines are counted, not recorded (policy evidence: problems)"
+            )
+        };
+        format!(
+            "{coverage}: {primary} primary, {candidates} candidate and {details} detail evidence records within the declared bounds"
+        )
+    }
+}
+
+/// The threads that decode streamed anchors.
+struct Decoders<'scope, 'env, 'a> {
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    inputs: Inputs<'a>,
+    /// The decoder of a later output, by its position. It starts while the output
+    /// before it still runs.
+    ahead: Option<(usize, Decoder<'scope>)>,
+}
+
+impl<'scope, 'a: 'scope> Decoders<'scope, '_, 'a> {
+    /// The decoder for the output at `position`, when its anchor is streamed. Also
+    /// starts the one for the next streamed output of more than `size` lines.
+    fn take(&mut self, position: usize, anchor: &'a str, size: usize) -> Option<Decoder<'scope>> {
+        let Records {
+            recipe,
+            sources,
+            streams,
+            ..
+        } = self.inputs.records;
+        let decoder = match self.ahead.take_if(|(at, _)| *at == position) {
+            Some((_, started)) => Some(started),
+            None if streams.contains(anchor) => self.start(anchor),
+            None => None,
+        };
+        if self.ahead.is_none() {
+            let mut later = recipe.outputs.iter().enumerate().skip(position + 1);
+            self.ahead = later
+                .find(|(_, next)| {
+                    streams.contains(&next.anchor) && sources[&next.anchor].len() > size
+                })
+                .and_then(|(at, next)| Some((at, self.start(&next.anchor)?)));
+        }
+        decoder
+    }
+
+    fn start(&self, anchor: &'a str) -> Option<Decoder<'scope>> {
+        let Inputs {
+            records,
+            policy,
+            cancel,
+            ..
+        } = self.inputs;
+        Decoder::start(
+            self.scope,
+            records.streams,
+            anchor,
+            policy.limits.batch_rows,
+            cancel,
+        )
+    }
+}
+
+/// Submit every line of `anchor`, in chunks of `size`.
+fn submit_lines(
+    inputs: Inputs<'_>,
+    anchor: &str,
+    size: usize,
+    decoder: Option<Decoder<'_>>,
+    submit: &mut dyn FnMut(LineJob) -> Result<()>,
+) -> Result<()> {
+    let Records { streams, .. } = inputs.records;
+    let batch_rows = inputs.policy.limits.batch_rows;
+    if !streams.contains(anchor) {
+        let count = inputs.records.count(anchor);
+        return Part::all(count, batch_rows.max(1), size)
+            .try_for_each(|part| submit(LineJob { batch: None, part }));
+    }
+    let mut submit_batch = |first: usize, rows: Vec<Row>| {
+        let lines = first..first + rows.len();
+        let rows = Arc::new(rows);
+        Part::of(lines, size).try_for_each(|part| {
+            let batch = Some((first, rows.clone()));
+            submit(LineJob { batch, part })
+        })
+    };
+    match decoder {
+        Some(decoder) => decoder.drain(submit_batch),
+        None => streams.read(anchor, batch_rows, inputs.cancel, &mut submit_batch),
+    }
+}

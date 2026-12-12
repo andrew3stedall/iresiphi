@@ -1,7 +1,11 @@
 //! Outputs that summarise another output. The finished rows of the output they
 //! read stay in memory, counted once toward `limits.retained_bytes`, until the
 //! last such output has read them.
-use super::{Grouping, Member, Standing, check, group, group_key, tag_expr};
+use super::{
+    check, engine_error,
+    groups::{Grouping, Member, Standing, group, group_key},
+    tag_expr,
+};
 use crate::{
     evidence,
     model::*,
@@ -36,7 +40,7 @@ impl FinishedRow {
         let values = FieldMap::from_values(names.clone(), values);
         let bytes =
             crate::admission::serialized_size(&(&values, status, &reason, &reference.location))
-                .map_err(super::engine_error)?;
+                .map_err(engine_error)?;
         Ok(Self {
             values,
             status,
@@ -139,7 +143,7 @@ pub(super) fn write_groups<'a>(
                 binding: output.id.as_str().into(),
                 // A group is made from many records, so it has no file of its own.
                 fingerprint: "".into(),
-                location: serde_json::to_string(&keys).map_err(super::engine_error)?,
+                location: serde_json::to_string(&keys).map_err(engine_error)?,
             };
             let status = match &row["_status"] {
                 Value::String { value } => Standing::named(value).name(),
@@ -216,7 +220,7 @@ pub(super) fn summarise<'a>(
             };
             results.record(
                 Record::Primary,
-                serde_json::to_value(record).map_err(super::engine_error)?,
+                serde_json::to_value(record).map_err(engine_error)?,
             )?;
         }
         members.push(member);

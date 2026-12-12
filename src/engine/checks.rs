@@ -1,0 +1,390 @@
+//! Checks over whole sources and whole outputs.
+use super::{
+    check, key, key_values, lookups::Matches, progress::Progress, qualify::range_interval_valid,
+    records::Records,
+};
+use crate::model::*;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+/// Check the intervals of every relationship that matches on dates or ranges.
+pub(super) fn check_every_interval(
+    records: Records<'_>,
+    policy: &Policy,
+    progress: &mut Progress,
+) -> Result<()> {
+    let validating = Instant::now();
+    let relationships = &records.recipe.relationships;
+    let mut checked = 0;
+    for rel in relationships
+        .iter()
+        .filter(|r| r.validity.is_some() || !r.range_keys.is_empty())
+    {
+        let targets = records.every(&rel.to);
+        check_intervals(rel, &targets, policy)?;
+        checked += targets.len();
+    }
+    let ranged = relationships.iter().any(|r| !r.range_keys.is_empty());
+    let what = if ranged {
+        "every validity and range interval of every qualified lookup target"
+    } else {
+        "every validity interval of every date-qualified lookup target"
+    };
+    progress.pass(
+        "data.rate_validity",
+        format!("full: {what}; {checked} interval records"),
+    );
+    progress.time("data_validation", validating);
+    Ok(())
+}
+
+/// Every validity interval and range interval of a lookup target must be
+/// non-empty and non-inverted (or have a null open bound), whether or not any
+/// line selects it.
+fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<()> {
+    if let Some(v) = &rel.validity {
+        let bad: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| match row.fields.get(&v.valid_from) {
+                Some(Value::Date { value: start }) => !matches!(
+                    row.fields.get(&v.valid_to),
+                    Some(Value::Null) | None
+                ) && !matches!(row.fields.get(&v.valid_to), Some(Value::Date { value: end }) if end > start),
+                _ => true,
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if !bad.is_empty() {
+            let values = bad
+                .iter()
+                .take(Error::SAMPLE_CAP)
+                .map(|&i| key_values(&rows[i], &[v.valid_from.clone(), v.valid_to.clone()]))
+                .collect();
+            return Err(Error::new(
+                "INVALID_INTERVAL",
+                "data",
+                format!(
+                    "{} {} records have an empty or inverted validity interval; valid_from must be before valid_to, or valid_to null for an open upper bound",
+                    bad.len(),
+                    rel.to
+                ),
+            )
+            .with_subject(format!("source:{}", rel.to))
+            .with_check("data.rate_validity")
+            .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
+            .with_values(policy.diagnostic_values, values));
+        }
+    }
+    for rk in &rel.range_keys {
+        let mut bad = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            if !range_interval_valid(rk, row)? {
+                bad.push(i);
+            }
+        }
+        if !bad.is_empty() {
+            let values = bad
+                .iter()
+                .take(Error::SAMPLE_CAP)
+                .map(|&i| key_values(&rows[i], &[rk.lower.clone(), rk.upper.clone()]))
+                .collect();
+            let rule = match rk.bounds {
+                RangeBounds::Inclusive => format!("{} <= {}", rk.lower, rk.upper),
+                RangeBounds::HalfOpen | RangeBounds::UpperInclusive | RangeBounds::Exclusive => {
+                    format!("{} < {}", rk.lower, rk.upper)
+                }
+            };
+            return Err(Error::new(
+                "INVALID_INTERVAL",
+                "data",
+                format!(
+                    "{} {} records have an empty or inverted range interval; {rule}, or null for an open bound",
+                    bad.len(),
+                    rel.to
+                ),
+            )
+            .with_subject(format!("source:{}", rel.to))
+            .with_check("data.rate_validity")
+            .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
+            .with_values(policy.diagnostic_values, values));
+        }
+    }
+    Ok(())
+}
+
+/// One clashing uniqueness check that a source record participates in.
+#[derive(Clone)]
+pub(super) struct DuplicateClash {
+    pub(super) check_id: String,
+    pub(super) keys: Vec<String>,
+    /// All record positions in the clashing group, in source read order (`len >= 2`).
+    pub(super) group: Arc<Vec<usize>>,
+}
+
+pub(super) type Uniqueness = BTreeMap<String, Vec<Vec<DuplicateClash>>>;
+
+/// Check every declared business-key uniqueness rule on every source. Records
+/// sharing a non-null key tuple are collected into clashing groups and reported
+/// as warnings without failing the run; records with any null key component do
+/// not clash.
+pub(super) fn check_uniqueness(
+    declared: &Recipe,
+    sources: &BTreeMap<String, Vec<Row>>,
+    policy: &Policy,
+    cancel: &AtomicBool,
+    progress: &mut Progress,
+    diagnostics: &mut Vec<Error>,
+) -> Result<Uniqueness> {
+    let mut uniqueness = Uniqueness::new();
+    let mut total_checks = 0usize;
+    let mut checked_rows = 0usize;
+    let mut clashing_records = 0usize;
+    for source in declared.sources.iter().filter(|s| !s.unique.is_empty()) {
+        let rows = &sources[&source.id];
+        checked_rows += rows.len();
+        let mut per_row: Vec<Vec<DuplicateClash>> = vec![vec![]; rows.len()];
+        let mut source_clashed = vec![false; rows.len()];
+        for u in &source.unique {
+            total_checks += 1;
+            let mut groups: std::collections::HashMap<String, Vec<usize>> =
+                std::collections::HashMap::new();
+            for (i, row) in rows.iter().enumerate() {
+                if i % 1024 == 0 {
+                    check(cancel)?;
+                }
+                if let Some(k) = key(row, &u.keys)? {
+                    groups.entry(k).or_default().push(i);
+                }
+            }
+            let mut affected_flags = vec![false; rows.len()];
+            for indices in groups.into_values() {
+                if indices.len() <= 1 {
+                    continue;
+                }
+                let group = Arc::new(indices);
+                for &idx in group.iter() {
+                    affected_flags[idx] = true;
+                    source_clashed[idx] = true;
+                    per_row[idx].push(DuplicateClash {
+                        check_id: u.id.clone(),
+                        keys: u.keys.clone(),
+                        group: group.clone(),
+                    });
+                }
+            }
+            let affected: Vec<usize> = affected_flags
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &hit)| hit.then_some(i))
+                .collect();
+            if !affected.is_empty() {
+                let sample_values: Vec<serde_json::Value> = affected
+                    .iter()
+                    .take(Error::SAMPLE_CAP)
+                    .map(|&i| key_values(&rows[i], &u.keys))
+                    .collect();
+                diagnostics.push(
+                    Error::new(
+                        "DUPLICATE_BUSINESS_KEY",
+                        "source",
+                        format!(
+                            "{} {} records share duplicate values for declared unique key {} ({}); each affected anchor line is marked duplicate",
+                            affected.len(),
+                            source.id,
+                            u.id,
+                            u.keys.join(", ")
+                        ),
+                    )
+                    .warning()
+                    .with_subject(format!("source:{}/unique:{}", source.id, u.id))
+                    .with_check("source.uniqueness")
+                    .with_affected(affected.len(), affected.iter().map(|&i| &rows[i].reference))
+                    .with_values(policy.diagnostic_values, sample_values),
+                );
+            }
+        }
+        clashing_records += source_clashed.into_iter().filter(|&b| b).count();
+        uniqueness.insert(source.id.clone(), per_row);
+    }
+    if total_checks > 0 {
+        progress.pass(
+            "source.uniqueness",
+            format!(
+                "full: {total_checks} declared uniqueness checks across {checked_rows} source records; {clashing_records} records in clashing groups"
+            ),
+        );
+    }
+    Ok(uniqueness)
+}
+
+/// Population and identity invariants of one output, asserted after execution
+/// (decision #11): every selected anchor line appears exactly once, in both the
+/// output (or its group members) and the evidence, and a line-grain output without
+/// a final filter keeps every eligible line.
+pub(super) fn check_population(
+    output: &Output,
+    anchor_records: usize,
+    selected: usize,
+    repeated: usize,
+    eligible: usize,
+    evidence_rows: usize,
+    output_lines: usize,
+) -> Result<()> {
+    let kept_all = output.filter.is_some() || !output.aggregates.is_empty() || selected == eligible;
+    if repeated == 0
+        && evidence_rows == selected
+        && output_lines == selected
+        && eligible <= anchor_records
+        && kept_all
+    {
+        return Ok(());
+    }
+    Err(Error::new(
+        "POPULATION_INVARIANT",
+        "execution",
+        format!(
+            "output {} broke its population: {anchor_records} anchor records, {eligible} eligible, {selected} selected, {output_lines} output lines, {evidence_rows} evidence records, {repeated} repeated",
+            output.id
+        ),
+    )
+    .with_subject(format!("output:{}", output.id))
+    .with_check("output.population"))
+}
+
+/// Detail records that no one-to-many relationship attaches to any parent are reported
+/// as source diagnostics (bounded reference samples, no values); they never become lines.
+pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Error> {
+    let recipe = records.recipe;
+    let mut attached: BTreeMap<&str, Vec<bool>> = BTreeMap::new();
+    for rel in &recipe.relationships {
+        if rel.cardinality != Cardinality::OneToMany {
+            continue;
+        }
+        let seen = attached
+            .entry(rel.to.as_str())
+            .or_insert_with(|| vec![false; records.count(&rel.to)]);
+        for &child in matches.candidates[&rel.id].iter().flatten() {
+            seen[child] = true;
+        }
+    }
+    attached
+        .into_iter()
+        .filter_map(|(detail, seen)| {
+            let details = records.every(detail);
+            let orphans: Vec<_> = seen
+                .iter()
+                .enumerate()
+                .filter(|(_, attached)| !**attached)
+                .map(|(i, _)| &details[i].reference)
+                .collect();
+            if orphans.is_empty() {
+                return None;
+            }
+            // Finer records of a population's activity that match no member.
+            let activity = recipe.relationships.iter().any(|r| {
+                r.to == detail
+                    && r.cardinality == Cardinality::OneToMany
+                    && crate::validation::population(recipe, &r.from).is_some()
+            });
+            let (code, phase, check, message) = if activity {
+                (
+                    "POPULATION_UNMATCHED",
+                    "population",
+                    "population.coverage",
+                    format!(
+                        "{} {detail} records match no member of the explicit population; they are counted here and never widen it",
+                        orphans.len()
+                    ),
+                )
+            } else {
+                (
+                    "ORPHAN_DETAIL",
+                    "source",
+                    "detail.parent",
+                    format!(
+                        "{} {detail} detail records have no parent line; they are not output lines",
+                        orphans.len()
+                    ),
+                )
+            };
+            let mut diagnostic = Error::new(code, phase, message)
+                .warning()
+                .with_subject(format!("source:{detail}"))
+                .with_check(check)
+                .with_affected(orphans.len(), orphans.iter().copied());
+            diagnostic.context = Some(
+                serde_json::json!({"severity":"warning","source":detail,"count":orphans.len(),"samples":orphans.iter().take(Error::SAMPLE_CAP).collect::<Vec<_>>(),"truncated":orphans.len() > Error::SAMPLE_CAP})
+                    .to_string(),
+            );
+            Some(diagnostic)
+        })
+        .collect()
+}
+
+/// What the checks of detail records and population activity covered.
+pub(super) fn report_details(recipe: &Recipe, progress: &mut Progress) {
+    progress.pass(
+        "detail.parent",
+        "full: every detail record checked for a parent line",
+    );
+    if !recipe.populations.is_empty() {
+        progress.pass(
+            "population.coverage",
+            "full: every finer record of every population activity joined one member or was counted as unmatched; unmatched records never widen a population",
+        );
+    }
+}
+
+/// Allocation partitions are the quantity source's grain keys. Like any identity
+/// they must be present and unique, whatever the source's declared identity.
+pub(super) fn check_partitions(
+    recipe: &Recipe,
+    sources: &BTreeMap<String, Vec<Row>>,
+) -> Result<()> {
+    for output in &recipe.outputs {
+        for a in &output.allocations {
+            let rows = &sources[&a.quantity.source];
+            let mut seen = std::collections::HashSet::new();
+            let (mut nulls, mut repeated) = (vec![], vec![]);
+            for row in rows {
+                match key(row, &a.partition)? {
+                    None => nulls.push(&row.reference),
+                    Some(k) => {
+                        if !seen.insert(k) {
+                            repeated.push(&row.reference);
+                        }
+                    }
+                }
+            }
+            for (code, references, what) in [
+                ("NULL_IDENTITY", nulls, "have a null partition key"),
+                (
+                    "DUPLICATE_IDENTITY",
+                    repeated,
+                    "repeat the partition keys of an earlier record",
+                ),
+            ] {
+                if !references.is_empty() {
+                    return Err(Error::new(
+                        code,
+                        "data",
+                        format!(
+                            "{} {} records {what} {:?} of allocation {}; each partition must be exactly one record",
+                            references.len(),
+                            a.quantity.source,
+                            a.partition,
+                            a.name
+                        ),
+                    )
+                    .with_subject(format!("source:{}", a.quantity.source))
+                    .with_check("data.identity")
+                    .with_affected(references.len(), references));
+                }
+            }
+        }
+    }
+    Ok(())
+}
