@@ -786,6 +786,7 @@ impl SourceReader<'_> {
             }
         });
         let split = Split {
+            policy,
             threads,
             beside: threads > 1,
             prepare: prepare.as_ref(),
@@ -1503,6 +1504,8 @@ struct ValueFailures {
     codes: BTreeSet<String>,
     count: usize,
     samples: Vec<SourceReference>,
+    /// What each sample holds, for a policy that asks for diagnostic values.
+    values: Vec<serde_json::Value>,
 }
 impl ValueFailures {
     /// Codes that describe one record's value rather than the source's structure.
@@ -1515,7 +1518,7 @@ impl ValueFailures {
         "XLSX_CELL_ERROR",
     ];
     /// Count a record whose value failed, or return any other error unchanged.
-    fn record(&mut self, error: Error, reference: &SourceReference) -> Result<()> {
+    fn record(&mut self, mut error: Error, reference: &SourceReference) -> Result<()> {
         if !Self::CODES.contains(&error.code.as_str()) {
             return Err(error);
         }
@@ -1523,29 +1526,41 @@ impl ValueFailures {
         self.codes.insert(error.code.clone());
         if self.samples.len() < Error::SAMPLE_CAP {
             self.samples.push(reference.clone());
+            self.values.push(error.found.take().unwrap_or_default());
         }
         self.first.get_or_insert(error);
         Ok(())
     }
-    /// Preserve a homogeneous failure code; mixed kinds get a source-wide code.
-    fn finish(self) -> Result<()> {
-        match self.first {
-            None => Ok(()),
-            Some(error) => {
-                let error = if self.codes.len() > 1 {
-                    err(
-                        "INVALID_VALUE",
-                        format!(
-                            "source records have multiple value error kinds: {}",
-                            self.codes.into_iter().collect::<Vec<_>>().join(", ")
-                        ),
-                    )
-                } else {
-                    error
-                };
-                Err(error.with_affected(self.count, self.samples.iter()))
-            }
+    /// One error for the source: what is wrong with the first record that
+    /// failed, where it is, and how many failed. Its code is kept when every
+    /// failure has it; mixed kinds get a source-wide code and are listed.
+    fn finish(self, policy: &Policy) -> Result<()> {
+        let Some(mut error) = self.first else {
+            return Ok(());
+        };
+        // `record:2`, `rowid:2`, `Sheet!2` or a JSON pointer, as text.
+        let at = self.samples[0].location.as_str();
+        let place = if at.is_empty() {
+            String::new()
+        } else if at.starts_with('/') {
+            format!("{at}, ")
+        } else if let Some((sheet, row)) = at.rsplit_once('!') {
+            format!("{sheet} row {row}, ")
+        } else {
+            format!("{}, ", at.replacen(':', " ", 1))
+        };
+        error.message.insert_str(0, &place);
+        if self.count > 1 {
+            error.message += &format!("; {} records failed", self.count);
         }
+        if self.codes.len() > 1 {
+            let codes: Vec<_> = self.codes.into_iter().collect();
+            error.message += &format!(", with {}", codes.join(", "));
+            error.code = "INVALID_VALUE".into();
+        }
+        Err(error
+            .with_affected(self.count, self.samples.iter())
+            .with_values(policy.diagnostic_values, self.values))
     }
 }
 
@@ -1639,6 +1654,7 @@ const CHARGE_BYTES: usize = 64 << 10;
 /// How one read of a source spreads over threads.
 #[derive(Clone, Copy)]
 struct Split<'a> {
+    policy: &'a Policy,
     /// Threads decoding records.
     threads: usize,
     /// Whether the two passes a JSON document or a worksheet is read in run at
@@ -1865,7 +1881,7 @@ fn decode_records<J: Send>(
                 Err(failed) => failures.record(failed.0, &failed.1),
             })
         })?;
-        return failures.finish();
+        return failures.finish(split.policy);
     }
     if let Some(prepare) = split.prepare {
         prepare
@@ -1915,7 +1931,7 @@ fn decode_records<J: Send>(
             std::mem::replace(&mut chunk.ended, Ok(()))
         },
     )?;
-    failures.finish()
+    failures.finish(split.policy)
 }
 
 /// Positions `0..count` cut into runs of at most [`CHUNK_ROWS`].
@@ -2965,6 +2981,7 @@ impl Streams {
         // building output lines.
         let alongside = deferred.bytes.len() >= SPLIT_BYTES && crate::parallel::workers() > 1;
         let split = Split {
+            policy,
             threads: if alongside && binding.adapter == "json" {
                 2
             } else {
@@ -3070,19 +3087,56 @@ fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> std::io
     Ok(())
 }
 
+/// What a field of this type accepts, as an error names it.
+fn expected(data_type: &Type) -> &'static str {
+    match data_type {
+        Type::String => "text",
+        Type::Boolean => "true or false",
+        Type::Int64 => "a whole number",
+        Type::Decimal => "a decimal number such as 12.50",
+        Type::Date => "a date written YYYY-MM-DD",
+    }
+}
+
+/// The error for a stored value that does not fit its field. `instead` says
+/// what kind of thing is stored there, without quoting it: the value itself
+/// stays in `found`, which only a policy with diagnostic values publishes.
+#[cold]
+fn misfit(name: &str, field: &Field, instead: &str, found: impl Into<String>) -> Error {
+    let expected = expected(&field.data_type);
+    let mut error = err(
+        "INVALID_VALUE",
+        match instead {
+            "" => format!("field {name}: expected {expected}"),
+            _ => format!("field {name}: expected {expected}, not {instead}"),
+        },
+    )
+    .with_remediation(
+        "Correct the value in the file, or declare the field with the type that the file holds.",
+    );
+    error.found = Some(serde_json::json!({ name: found.into() }));
+    error
+}
+
 #[inline]
 fn value_from_text(text: Option<&str>, field_name: &str, field: &Field) -> Result<Value> {
     let Some(text) = text else {
         return if field.nullable {
             Ok(Value::Null)
         } else {
-            Err(err("NULL_REQUIRED", "required field is missing or null"))
+            Err(err(
+                "NULL_REQUIRED",
+                format!("field {field_name}: the value is missing, and the field is not nullable"),
+            )
+            .with_remediation("Supply the value in the file, or declare the field nullable."))
         };
     };
     let bad = || {
-        err(
-            "INVALID_VALUE",
-            "source value does not satisfy declared type",
+        if !text.is_empty() {
+            return misfit(field_name, field, "", text);
+        }
+        misfit(field_name, field, "empty text", text).with_remediation(
+            "Empty text is not a missing value. Where the value is missing, write a null: \\N or one of the null_tokens in CSV, null in JSON, an empty cell in XLSX. Then declare the field nullable.",
         )
     };
     Ok(match field.data_type {
@@ -3106,7 +3160,21 @@ fn value_from_text(text: Option<&str>, field_name: &str, field: &Field) -> Resul
         Type::Decimal => Value::Decimal {
             value: match normalize_decimal_core::<String, true>(text) {
                 Ok(value) => value,
-                Err(cause) => return Err(decimal_error(field_name, cause)),
+                // "ten" has an e, so which part failed to parse says little.
+                Err(
+                    DecimalError::Malformed
+                    | DecimalError::InvalidExponentMantissa
+                    | DecimalError::InvalidExponent,
+                ) => {
+                    let mut error = bad();
+                    error.code = "INVALID_DECIMAL".into();
+                    return Err(error);
+                }
+                Err(cause) => {
+                    let mut error = decimal_error(field_name, cause);
+                    error.found = Some(serde_json::json!({ field_name: text }));
+                    return Err(error);
+                }
             },
         },
         Type::Date => {
@@ -4640,7 +4708,12 @@ fn column_letters(mut col: u32) -> String {
     }
     label
 }
-fn excel_date(serial: f64, epoch1904: bool) -> Result<Value> {
+fn excel_date(field_name: &str, serial: f64, epoch1904: bool) -> Result<Value> {
+    let invalid = |problem: &str| {
+        let mut error = err("INVALID_DATE", format!("field {field_name}: {problem}"));
+        error.found = Some(serde_json::json!({ field_name: serial.to_string() }));
+        error
+    };
     if !serial.is_finite()
         || serial.fract() != 0.0
         // Serial 0 in the 1900 system is the fictitious 1900-01-00.
@@ -4648,9 +4721,8 @@ fn excel_date(serial: f64, epoch1904: bool) -> Result<Value> {
         || serial > 3_000_000.0
         || (!epoch1904 && serial == 60.0)
     {
-        return Err(err(
-            "INVALID_DATE",
-            "invalid or fractional Excel date serial",
+        return Err(invalid(
+            "the number is not a whole day of the Excel calendar",
         ));
     }
     let epoch = chrono::NaiveDate::from_ymd_opt(
@@ -4662,13 +4734,10 @@ fn excel_date(serial: f64, epoch1904: bool) -> Result<Value> {
     let days = serial as i64 - if !epoch1904 && serial > 60.0 { 1 } else { 0 };
     let date = epoch
         .checked_add_signed(chrono::Duration::days(days))
-        .ok_or_else(|| err("INVALID_DATE", "Excel date out of range"))?;
+        .ok_or_else(|| invalid("Excel date out of range"))?;
     let text = date.format("%Y-%m-%d").to_string();
     if text.len() != 10 {
-        return Err(err(
-            "INVALID_DATE",
-            "Excel date outside ISO four-digit year range",
-        ));
+        return Err(invalid("Excel date outside ISO four-digit year range"));
     }
     Ok(Value::Date { value: text })
 }
@@ -4989,7 +5058,9 @@ fn read_xlsx(
                     if matches!(cell, Cell::Data(Data::Empty)) {
                         return Err(err(
                             "FORMULA_CACHE_MISSING",
-                            "formula requires a stored cached value; formulas are not evaluated",
+                            format!(
+                                "field {name}: formula requires a stored cached value; formulas are not evaluated"
+                            ),
                         ));
                     }
                     if preflight.full_calc_on_load {
@@ -5004,7 +5075,9 @@ fn read_xlsx(
                     quant_policy.ok_or_else(|| {
                         err(
                             "XLSX_QUANTIZATION_REQUIRED",
-                            "numeric decimal cell requires explicit quantization policy",
+                            format!(
+                                "field {name}: a decimal read from a number cell needs its scale and rounding in decimal_quantization"
+                            ),
                         )
                     })
                 };
@@ -5014,7 +5087,9 @@ fn read_xlsx(
                     } else {
                         Err(err(
                             "INVALID_BINDING",
-                            "numeric date requires excel_dates field declaration",
+                            format!(
+                                "field {name}: a date read from a number cell must be listed in excel_dates"
+                            ),
                         ))
                     }
                 };
@@ -5027,7 +5102,13 @@ fn read_xlsx(
                     Cell::Data(data) => match data {
                         Data::Empty => value_from_text(None, name, field)?,
                         Data::Error(_) => {
-                            return Err(err("XLSX_CELL_ERROR", "spreadsheet error cell"));
+                            return Err(err(
+                                "XLSX_CELL_ERROR",
+                                format!("field {name}: the cell holds a spreadsheet error"),
+                            )
+                            .with_remediation(
+                                "Correct the cell, or the formula that fills it, and save the workbook again.",
+                            ));
                         }
                         Data::Bool(value) if field.data_type == Type::Boolean => {
                             Value::Boolean { value: *value }
@@ -5041,9 +5122,11 @@ fn read_xlsx(
                                 || value.fract() != 0.0
                                 || value.abs() >= 9007199254740992.0
                             {
-                                return Err(err(
-                                    "INVALID_VALUE",
-                                    "XLSX integer is fractional or not exactly representable",
+                                return Err(misfit(
+                                    name,
+                                    field,
+                                    "a fraction or a number too large to be stored exactly",
+                                    value.to_string(),
                                 ));
                             }
                             Value::Int64 {
@@ -5069,28 +5152,33 @@ fn read_xlsx(
                         Data::DateTime(value) if field.data_type == Type::Date => {
                             declared_date()?;
                             if value.is_duration() {
-                                return Err(err(
-                                    "INVALID_VALUE",
-                                    "XLSX duration cell is not a calendar date",
+                                return Err(misfit(
+                                    name,
+                                    field,
+                                    "a duration",
+                                    value.as_f64().to_string(),
                                 ));
                             }
-                            excel_date(value.as_f64(), epoch1904)?
+                            excel_date(name, value.as_f64(), epoch1904)?
                         }
                         Data::DateTimeIso(value) if field.data_type == Type::Date => {
                             value_from_text(Some(value), name, field)?
                         }
                         Data::Int(value) if field.data_type == Type::Date => {
                             declared_date()?;
-                            excel_date(*value as f64, epoch1904)?
+                            excel_date(name, *value as f64, epoch1904)?
                         }
                         Data::Float(value) if field.data_type == Type::Date => {
                             declared_date()?;
-                            excel_date(*value, epoch1904)?
+                            excel_date(name, *value, epoch1904)?
                         }
                         _ => {
-                            return Err(err(
-                                "INVALID_VALUE",
-                                "XLSX cell type differs from declared field",
+                            let (cell_type, observed) = xlsx_observed(data);
+                            return Err(misfit(
+                                name,
+                                field,
+                                &format!("a {} cell", cell_type.replace('_', " ")),
+                                observed,
                             ));
                         }
                     },
@@ -5849,7 +5937,12 @@ mod tests {
             max: usize::MAX,
             conversion_us: AtomicU64::new(0),
         };
+        let policy = serde_json::from_value(
+            serde_json::json!({"allowed_read_roots": [], "allowed_output_roots": []}),
+        )
+        .unwrap();
         let split = Split {
+            policy: &policy,
             threads: 4,
             beside: false,
             prepare: Some(&prepare),
@@ -6115,10 +6208,13 @@ mod tests {
                 (Ok(a), Ok(e)) => assert_eq!(a, e, "bounded Ok mismatch for {text:?}"),
                 (Err(a), Err(e)) => {
                     assert_eq!(a.code, e.code, "bounded Err code mismatch for {text:?}");
-                    assert_eq!(
-                        a.message, e.message,
-                        "bounded Err message mismatch for {text:?}"
-                    );
+                    // A run names the format it expects, and not which part is malformed.
+                    if e.code != "INVALID_DECIMAL" {
+                        assert_eq!(
+                            a.message, e.message,
+                            "bounded Err message mismatch for {text:?}"
+                        );
+                    }
                 }
                 (a, e) => panic!("bounded outcome mismatch for {text:?}: {a:?} vs {e:?}"),
             }

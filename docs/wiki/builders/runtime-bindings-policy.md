@@ -123,7 +123,7 @@ iresiphi.build.policy(
 - **`read_roots`** *(optional)*: One path, or a sequence of them, that source bindings are permitted to read from. Each is an absolute path to a directory or to one file. Without `read_roots` and `output_roots`, a run may read the files its bindings name and write to its `destination`, and nothing else. Accessing any path outside `read_roots` fails with `POLICY_DENIED`.
 - **`output_roots`** *(optional, default `()`)*: One directory path, or a sequence of them, where bundle runs (`destination=...`) and [`cleanup_staging`](../functions/README.md#cleanup_staging) are permitted to write. It needs `read_roots`.
 - **`limits`** *(optional, default `None`)*: Dictionary overriding any subset of the 17 resource limits (see table below). Exceeding a limit fails with `RESOURCE_LIMIT` rather than truncating results.
-- **`diagnostic_values`** *(optional, default `False`)*: When `False`, diagnostic records never include raw source data values. Set `True` to opt in to populating `record["values"]` on diagnostics.
+- **`diagnostic_values`** *(optional, default `False`)*: When `False`, diagnostic records never include raw source data values. Set `True` to opt in to populating `record["values"]` on diagnostics. An error that has them prints the first three on a `Found:` line.
 - **`placement`** *(optional, default `None` → `"local"`)*: Where eligible operations may run (never changes recipe meaning):
   - `"local"` *(default)* — every operation runs in the local Rust executor.
   - `"prefer_source"` — pushes eligible operations (e.g., SQLite `eligibility` filters) to the source when supported, otherwise runs locally.

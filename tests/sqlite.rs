@@ -551,15 +551,47 @@ fn values_convert_by_storage_class_and_never_through_a_float() {
     let nets: Vec<_> = rows(&f.succeeded()).into_iter().map(|r| r.1).collect();
     assert_eq!(nets, ["60", "0.10"]);
 
-    for (bad, code) in [
-        ("(1,'A','2026-01-05',60.5,1)", "INVALID_VALUE"), // REAL decimal
-        ("(1,'A','2026-01-05',x'3630',1)", "INVALID_VALUE"), // BLOB
-        ("('1','A','2026-01-05','60.00',1)", "INVALID_VALUE"), // TEXT in an int64 field
-        ("(1,7,'2026-01-05','60.00',1)", "INVALID_VALUE"), // INTEGER in a string field
-        ("(1,'A','2026-01-05','60.00',2)", "INVALID_VALUE"), // Boolean other than 0 or 1
-        ("(1,'A','05/01/2026','60.00',1)", "INVALID_VALUE"), // not an ISO date
-        ("(1,'A','2026-01-05','sixty',1)", "INVALID_DECIMAL"),
-        ("(1,'A','2026-01-05',NULL,1)", "NULL_REQUIRED"),
+    for (bad, code, message) in [
+        (
+            "(1,'A','2026-01-05',60.5,1)",
+            "INVALID_VALUE",
+            "field net: expected a decimal number such as 12.50, not a REAL, which is not exact",
+        ), // REAL decimal
+        (
+            "(1,'A','2026-01-05',x'3630',1)",
+            "INVALID_VALUE",
+            "field net: expected a decimal number such as 12.50, not a BLOB",
+        ), // BLOB
+        (
+            "('1','A','2026-01-05','60.00',1)",
+            "INVALID_VALUE",
+            "field order_no: expected a whole number, not TEXT",
+        ), // TEXT in an int64 field
+        (
+            "(1,7,'2026-01-05','60.00',1)",
+            "INVALID_VALUE",
+            "field cust: expected text, not an INTEGER",
+        ), // INTEGER in a string field
+        (
+            "(1,'A','2026-01-05','60.00',2)",
+            "INVALID_VALUE",
+            "field open: expected true or false, not an INTEGER",
+        ), // Boolean other than 0 or 1
+        (
+            "(1,'A','05/01/2026','60.00',1)",
+            "INVALID_VALUE",
+            "field booked: expected a date written YYYY-MM-DD",
+        ), // not an ISO date
+        (
+            "(1,'A','2026-01-05','sixty',1)",
+            "INVALID_DECIMAL",
+            "field net: expected a decimal number such as 12.50",
+        ),
+        (
+            "(1,'A','2026-01-05',NULL,1)",
+            "NULL_REQUIRED",
+            "field net: the value is missing, and the field is not nullable",
+        ),
     ] {
         for placement in [Placement::Local, Placement::PreferSource] {
             let insert = format!(
@@ -571,6 +603,7 @@ fn values_convert_by_storage_class_and_never_through_a_float() {
                 .placed(placement)
                 .failure();
             assert_eq!(error.code, code, "{bad} {placement:?}");
+            assert_eq!(error.message, format!("rowid 1, {message}"), "{bad}");
             assert_eq!(error.affected_count, Some(1), "{bad}");
             assert_eq!(error.samples[0].location, "rowid:1", "{bad}");
             assert_eq!(error.subject.as_deref(), Some("source:orders"));

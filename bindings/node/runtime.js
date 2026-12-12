@@ -9,7 +9,10 @@ class IresiphiError extends Error {
   constructor(record, report) {
     const where = record.subject ? ` ${record.subject}` : '';
     const fix = record.remediation ? `\nHow to fix: ${record.remediation}` : '';
-    super(`${record.code} [${record.phase}]${where}: ${record.message}${fix}`);
+    // Only a policy with diagnostic_values puts values in the record.
+    const values = (record.values ?? []).slice(0, 3).map(value => json.stringify(value)).join(', ');
+    const found = values ? `\nFound: ${values}${record.values.length > 3 ? ', ...' : ''}` : '';
+    super(`${record.code} [${record.phase}]${where}: ${record.message}${found}${fix}`);
     this.record = {...record, report_id: report?.runId ?? null};
     const {message, ...fields} = this.record;
     // Not enumerable, so that printing the error does not repeat what its message says.

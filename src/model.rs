@@ -496,6 +496,10 @@ pub struct Error {
     /// Offending values, present only when the policy opted in to diagnostic values.
     #[serde(default)]
     pub values: Option<Vec<serde_json::Value>>,
+    /// The value a source record holds, kept beside its error until the policy
+    /// is known. It is never serialized: [`Error::with_values`] publishes it.
+    #[serde(skip)]
+    pub(crate) found: Option<serde_json::Value>,
 }
 fn default_severity() -> String {
     "error".into()
@@ -522,6 +526,7 @@ impl Error {
             samples_truncated: false,
             remediation: None,
             values: None,
+            found: None,
         }
     }
     pub fn warning(mut self) -> Self {

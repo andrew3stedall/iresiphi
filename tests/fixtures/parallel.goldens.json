@@ -16,7 +16,7 @@
       {
         "affected_count": 1,
         "code": "INVALID_DECIMAL",
-        "message": "field amount: malformed decimal",
+        "message": "record 451, field amount: expected a decimal number such as 12.50",
         "phase": "source",
         "subject": "source:components"
       }

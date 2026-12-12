@@ -925,6 +925,21 @@ fn iso_dates_are_explicit_and_not_locale_guessed() {
     }
 }
 
+#[test]
+fn a_cell_that_does_not_fit_names_its_field_and_what_was_expected() {
+    let message = |case: Case| case.read().unwrap_err().message;
+    let number = || Case::new(&standard(r#"<c r="B2"><v>12.5</v></c>"#));
+    assert_eq!(
+        message(number().amount_type(Type::String)),
+        "Review row 2, field amount: expected text, not a number cell"
+    );
+    assert_eq!(
+        message(Case::new(&standard(&inline("B2", "12/11/2026"))).amount_type(Type::Date)),
+        "Review row 2, field amount: expected a date written YYYY-MM-DD"
+    );
+    assert!(message(number()).starts_with("field amount: "));
+}
+
 /// The date system comes from the workbook part the package actually designates,
 /// not from a conventional path.
 #[test]

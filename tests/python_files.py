@@ -111,6 +111,15 @@ class Files(unittest.TestCase):
         self.refused("MISSING_BINDING", rsp.run, recipe, {})
         self.assertIn("csv(path)", self.refused("INVALID_BINDING", rsp.run, recipe, {"items": str(self.items)}))
 
+    def test_a_value_that_does_not_fit_is_located_and_shown_only_on_request(self):
+        bad = rsp.csv(self.write("bad.csv", "id,amount\n1,1.50\n2,ten\n"))
+        # bindings/node/test/files.test.js expects the same text.
+        where = "INVALID_DECIMAL [source] source:items: record 3, field amount: expected a decimal number such as 12.50\n"
+        fix = "How to fix: Correct the value in the file, or declare the field with the type that the file holds."
+        self.assertEqual(self.refused("INVALID_DECIMAL", rsp.run, recipe, {"items": bad}), where + fix)
+        self.assertEqual(self.refused("INVALID_DECIMAL", rsp.run, recipe, {"items": bad}, rsp.policy(diagnostic_values=True)),
+                         where + 'Found: {"amount":"ten"}\n' + fix)
+
     def test_a_policy_with_roots_decides_alone(self):
         inside = self.root / "allowed"
         inside.mkdir()

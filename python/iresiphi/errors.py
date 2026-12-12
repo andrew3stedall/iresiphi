@@ -4,6 +4,7 @@ Every exception carries the full Rust diagnostic record. ``code``, ``phase``
 and ``context`` are the stable interface; ``message`` (and any engine text in it)
 is human detail only.
 """
+import json
 
 __all__ = [
     "IresiphiError",
@@ -44,6 +45,11 @@ class IresiphiError(Exception):
         self.report_id = report_id if report_id is not None else record.get("report_id")
         where = f" {self.subject}" if self.subject else ""
         text = f"{self.code} [{self.phase}]{where}: {self.message}"
+        # Only a policy with diagnostic_values puts values in the record.
+        values = record.get("values") or []
+        if values:
+            shown = ", ".join(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str) for value in values[:3])
+            text += f"\nFound: {shown}{', ...' if len(values) > 3 else ''}"
         if self.remediation:
             text += f"\nHow to fix: {self.remediation}"
         super().__init__(text)
