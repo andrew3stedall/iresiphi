@@ -342,7 +342,8 @@ function oneKind(what: string, values: AnyExpr[]): void {
  * Whether a row resolved: "matched", "unmatched", "ambiguous" or "duplicate".
  *
  * `status(lines)` is the status of each row of the output `lines`, for use in `where`.
- * `status()` is the status of the row being written, for use in an output's `filter`.
+ * `status()` is the status of the row being written, for use in an output's `filter`
+ * and in the columns of a summary.
  * A grouped row is "unresolved" when any of its rows did not resolve.
  */
 export function status(rows?: AnyOutput): Expr<'text'> {
@@ -657,7 +658,8 @@ function outputOf(table: AnyOutput, what: string): Finished {
  *
  * `oneRowPer` says what a row stands for: the rows of a source, a population or `details()`,
  * or the distinct values of columns of an earlier output. With columns, the output is a
- * summary: those columns come first and each of `columns` is a total.
+ * summary: those columns come first, and each of `columns` is a total or is calculated
+ * from totals, such as `lines.billed.sum().minus(lines.expected.sum())`.
  */
 export function output<C extends Columns>(id: string, {oneRowPer, columns, eligible, filter, include = []}: {
   oneRowPer: AnyRows | Expr<any> | readonly Expr<any>[];
@@ -750,6 +752,19 @@ function rowOutput(id: string, {source: anchor, path, scope}: Place, columns: Ma
   return {id, columns, declared: {...declared, columns: plain}, anchor, uses};
 }
 
+/** A readable name for a total that is not a column, such as "sum(billed)". */
+function totalName({function: fn, value, where, context}: Json): string {
+  const name = context ? 'single' : fn.startsWith('count') ? 'count' : fn;
+  return `${name}(${value ? value.op === 'field' ? value.field : 'value' : ''}${where ? ' where' : ''})`;
+}
+
+function unused(name: string, taken: Set<string>): string {
+  let found = name;
+  for (let n = 2; taken.has(found); n++) found = `${name} ${n}`;
+  taken.add(found);
+  return found;
+}
+
 function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, filter: Condition | undefined): Omit<Finished, 'scope'> {
   const lines = keys[0]!.scope?.of;
   if (!lines || !isOutput(lines) || keys.some(key => !sameScope(key.scope, lines.scope) || !lines.columns.has(key.declared.field)))
@@ -763,29 +778,37 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
   for (const name of names) if (columns.has(name)) throw new TypeError(`${name} is already a column, from oneRowPer`);
   const lineValue = (value?: Json) => replace(value, operation =>
     operation.op === 'field' && operation.source === lines.id ? ref(id, operation.field) : undefined);
-  const groupValue = (value?: Json) => replace(value, operation => {
-    if (operation.op === 'status') return ref(id, '_status');
-    if (operation.op === 'total') {
-      for (const [name, {declared}] of columns) if (JSON.stringify(declared) === JSON.stringify(operation)) return ref(id, name);
-      throw new TypeError('filter: a total must also be a column before a filter can read it');
-    }
-    if (operation.op !== 'field') return undefined;
-    if (names.includes(operation.field)) return ref(id, operation.field);
-    throw new TypeError(`filter: ${lines.id}.${operation.field} has many values for each row; read a total, or a column named in oneRowPer`);
-  });
-  const aggregates = [...columns].map(([name, value]) => {
-    const {op, function: fn, value: reads, where, context} = value.declared;
-    if (op !== 'total' || !sameScope(value.scope, group))
-      throw new TypeError(`${name}: ${value} is not a single total of ${lines.id}; calculate in a column there, then total that column`);
-    return stated({name, function: fn, expr: reads ? lineValue(reads) : ref(id, names[0]!), filter: lineValue(where), context});
-  });
-  if (filter?.scope && !sameScope(filter.scope, lines.scope) && !sameScope(filter.scope, group))
-    throw new TypeError(`filter: ${filter} is not read from ${lines.id}`);
+  const aggregates: Json[] = [], taken = new Set([...names, ...columns.keys()]);
+  const known = new Map<string, string>(); // each total, and the measure that holds it
+  const measure = (declared: Json, name: string, hidden = false): string => {
+    const {function: fn, value, where, context} = declared;
+    aggregates.push(stated({name, function: fn, expr: value ? lineValue(value) : ref(id, names[0]!), filter: lineValue(where), context, hidden}));
+    known.set(JSON.stringify(declared), name);
+    return name;
+  };
+  /** `value` read from the finished group row. A total that is not a column becomes a hidden measure. */
+  const groupValue = (value: AnyExpr, what: string): Json => {
+    if (value.scope && !sameScope(value.scope, lines.scope) && !sameScope(value.scope, group))
+      throw new TypeError(`${what}: ${value} is not read from ${lines.id}`);
+    return replace(value.declared, operation => {
+      if (operation.op === 'status') return ref(id, '_status');
+      if (operation.op === 'total')
+        return ref(id, known.get(JSON.stringify(operation)) ?? measure(operation, unused(totalName(operation), taken), true));
+      if (operation.op !== 'field') return undefined;
+      if (operation.source === lines.id && names.includes(operation.field)) return ref(id, operation.field);
+      throw new TypeError(`${what}: ${value} has many values for each row; total it, such as with .sum(), or read a column named in oneRowPer`);
+    });
+  };
+  const isTotal = (value: AnyExpr) => value.declared.op === 'total' && sameScope(value.scope, group);
+  for (const [name, value] of columns) if (isTotal(value)) measure(value.declared, name);
+  const computed = [...columns].filter(([, value]) => !isTotal(value)).map(([name, value]) => ({name, expr: groupValue(value, name)}));
+  const kept = filter && groupValue(filter, 'filter');
+  if (!aggregates.length) throw new TypeError(`${id} totals nothing; give it a column such as count(${lines.id})`);
   // Every line column is kept, so that a row resolves here exactly when it does in the earlier output.
   return {id, anchor: lines.anchor, uses: lines.uses,
     columns: new Map([...names.map(name => [name, lines.columns.get(name)!] as const), ...columns]),
-    declared: stated({id, anchor: lines.declared.anchor, eligibility: lines.declared.eligibility, filter: groupValue(filter?.declared),
-      columns: lines.declared.columns, group_by: names, aggregates})};
+    declared: stated({id, anchor: lines.declared.anchor, eligibility: lines.declared.eligibility, filter: kept,
+      columns: lines.declared.columns, group_by: names, aggregates, computed})};
 }
 
 // ---------------------------------------------------------------- recipes

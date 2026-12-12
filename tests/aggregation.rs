@@ -645,6 +645,153 @@ fn a_measure_may_share_the_name_of_the_line_column_it_reads() {
     assert_eq!(static_code(&l.recipe()), "DUPLICATE_ID");
 }
 
+/// Two lines of a group match no customer, so their expected amount is null.
+fn ledger_with_totals() -> Ledger {
+    let mut l = ledger();
+    l.write(
+        "lines",
+        "id,customer,currency,month,billed,quantity\nL1,C1,AUD,2026-01,1100,1\nL2,C9,AUD,2026-01,40,2\nL3,C2,USD,2026-03,400,1\n",
+    );
+    l.add_column(
+        "expected",
+        json!({"op":"multiply","left":field("lines","quantity"),"right":via("customers","budget",&["customer"])}),
+    );
+    let own = |name: &str| field("review", name);
+    l.add_column(
+        "variance",
+        json!({"op":"subtract","left":field("lines","billed"),"right":json!({"op":"multiply","left":field("lines","quantity"),"right":via("customers","budget",&["customer"])})}),
+    );
+    let mut expected = measure("expected", "sum", own("expected"));
+    expected["hidden"] = json!(true);
+    l.group(
+        &["currency"],
+        vec![
+            measure("billed", "sum", own("billed")),
+            expected,
+            measure("line_variance", "sum", own("variance")),
+        ],
+    );
+    l.output()["computed"] = json!([named(
+        "variance",
+        json!({"op":"subtract","left":own("billed"),"right":own("expected")})
+    )]);
+    l
+}
+
+#[test]
+fn computed_columns_combine_the_totals_of_a_group() {
+    let mut l = ledger_with_totals();
+    assert_eq!(static_code(&l.recipe()), "valid");
+    let report = l.succeeded();
+    let table = &report.tables["review"];
+    let aud = row(table, &[("currency", "AUD")]);
+    // 1140 was billed, and the known expected amounts add up to 1000. The line
+    // without one is missing from the total of the differences altogether.
+    assert_eq!(text(&aud["variance"]), "140");
+    assert_eq!(text(&aud["line_variance"]), "100");
+    assert_eq!(text(&aud["_status"]), "unresolved");
+    let usd = row(table, &[("currency", "USD")]);
+    assert_eq!(text(&usd["variance"]), "-100");
+    assert_eq!(text(&usd["_status"]), "matched");
+
+    // A hidden measure is not a result column, but it is accounted for.
+    assert!(!aud.contains_key("expected"));
+    let counts = &report.manifest["counts"]["review"];
+    assert_eq!(counts["aggregate_null_inputs"]["expected"], 1);
+    assert_eq!(report.evidence[0]["aggregate_inputs"]["expected"], true);
+    let schema = iresiphi::validation::output_schema(&l.recipe());
+    let columns = schema["review"]["columns"].as_array().unwrap();
+    let names: Vec<_> = columns
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["currency", "billed", "line_variance", "variance", "_status"]
+    );
+    assert_eq!(columns[3]["role"], "computed");
+    assert_eq!(columns[3]["type"]["kind"], "decimal");
+    let sources: Vec<_> = columns[3]["origins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["field"].as_str().unwrap())
+        .collect();
+    assert_eq!(sources, ["budget", "billed", "quantity"]);
+
+    // The final filter reads computed columns and hidden measures.
+    for name in ["variance", "expected"] {
+        l.output()["filter"] =
+            json!({"op":"less_equal","left":dec("140"),"right":field("review",name)});
+        assert_eq!(static_code(&l.recipe()), "valid");
+    }
+    l.output()["filter"] =
+        json!({"op":"equal","left":dec("140"),"right":field("review","variance")});
+    let table = &l.succeeded().tables["review"];
+    assert_eq!(table.len(), 1);
+    assert_eq!(text(&table[0]["currency"]), "AUD");
+
+    // A null total makes the computed value null.
+    l.output()["filter"] = Json::Null;
+    l.write(
+        "lines",
+        "id,customer,currency,month,billed,quantity\nL2,C9,AUD,2026-01,40,2\n",
+    );
+    let report = l.succeeded();
+    assert_eq!(report.tables["review"][0]["variance"], Value::Null);
+}
+
+#[test]
+fn computed_columns_read_only_the_group_row() {
+    let code = |change: &dyn Fn(&mut Json)| {
+        let mut l = ledger_with_totals();
+        change(l.output());
+        static_code(&l.recipe())
+    };
+    let own = |name: &str| field("review", name);
+    let computed = |expr: Json| move |o: &mut Json| o["computed"][0]["expr"] = expr.clone();
+    assert_eq!(code(&computed(own("currency"))), "valid");
+    assert_eq!(code(&computed(own("_status"))), "valid");
+    assert_eq!(code(&computed(field("lines", "billed"))), "GRAIN_VIOLATION");
+    // `id` is a line column of the output, with many values for a group.
+    assert_eq!(code(&computed(own("id"))), "GRAIN_VIOLATION");
+    assert_eq!(
+        code(&computed(detail("line_components", "sum", Some("amount")))),
+        "GRAIN_VIOLATION"
+    );
+    assert_eq!(
+        code(&computed(
+            json!({"op":"add","left":own("billed"),"right":own("currency")})
+        )),
+        "TYPE_MISMATCH"
+    );
+    assert_eq!(code(&computed(own("variance"))), "INVALID_GROUPING");
+    for taken in ["currency", "billed", "expected", "_status"] {
+        assert_eq!(
+            code(&|o| o["computed"][0]["name"] = json!(taken)),
+            "DUPLICATE_ID"
+        );
+    }
+    assert_eq!(
+        code(&|o| {
+            o["aggregates"] = json!([]);
+            o["group_by"] = json!([]);
+        }),
+        "INVALID_GROUPING"
+    );
+}
+
+#[test]
+fn recipes_without_computed_columns_keep_their_document() {
+    let mut l = ledger();
+    l.group(
+        &["currency"],
+        vec![measure("billed", "sum", field("lines", "billed"))],
+    );
+    let written = l.recipe().canonical_json().unwrap();
+    assert!(!written.contains("computed") && !written.contains("hidden"));
+}
+
 #[test]
 fn detail_input_predicates_apply_before_reduction() {
     let mut l = ledger();

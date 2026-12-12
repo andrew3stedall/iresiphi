@@ -5,6 +5,7 @@ import { review, supplierA } from './invoice_review';
 const lines = review('a_review', supplierA);
 const resolved = rsp.status(lines).equals('matched');
 const billed = lines.billed.sum();
+const billedResolved = lines.billed.sum({ where: resolved });
 
 export const recipe = rsp.recipe('Supplier summary', [
   lines,
@@ -14,8 +15,8 @@ export const recipe = rsp.recipe('Supplier summary', [
       line_count: rsp.count(lines),
       unresolved_count: rsp.count(lines, { where: resolved.not() }),
       billed,
-      billed_resolved: lines.billed.sum({ where: resolved }),
-      expected_resolved: lines.expected.sum({ where: resolved }),
+      billed_resolved: billedResolved,
+      variance: billedResolved.minus(lines.expected.sum({ where: resolved })),
     },
     filter: billed.moreThan(100),
   }),

@@ -504,16 +504,32 @@ fn line_scope(e: &Expr, out: &Output, lineage: bool) -> Result<Expr> {
         })
     })
 }
-/// Group-grain scope of a grouped output: only its group keys, measures and
-/// `_status` exist after grouping. For typing they become typed nulls; for lineage
-/// they become the expressions that produce them.
+/// Group-grain scope of a grouped output's final predicate: only its group keys,
+/// measures, computed columns and `_status` exist after grouping. For typing they
+/// become typed nulls; for lineage they become the expressions that produce them.
 fn group_scope(e: &Expr, r: &Recipe, out: &Output, lineage: bool) -> Result<Expr> {
+    group_values(e, r, out, lineage, None)
+}
+/// The same scope for a computed column, which reads no other computed column.
+fn computed_scope(c: &Column, r: &Recipe, out: &Output, lineage: bool) -> Result<Expr> {
+    group_values(&c.expr, r, out, lineage, Some(&c.name))
+}
+fn group_values(
+    e: &Expr,
+    r: &Recipe,
+    out: &Output,
+    lineage: bool,
+    computed: Option<&str>,
+) -> Result<Expr> {
     if line_values(e, r, &out.id, &mut BTreeSet::new()) {
         return Err(error(
             "GRAIN_VIOLATION",
             format!(
-                "after grouping, output {} has one row per group; a final predicate may read only its group keys, measures and _status",
-                out.id
+                "after grouping, output {} has one row per group; {} may read only its group keys, measures and _status",
+                out.id,
+                computed.map_or("a final predicate".into(), |name| format!(
+                    "computed column {name}"
+                ))
             ),
         ));
     }
@@ -539,6 +555,23 @@ fn group_scope(e: &Expr, r: &Recipe, out: &Output, lineage: bool) -> Result<Expr
                 line_scope(&a.expr, out, true)?
             } else {
                 typed_null(aggregate_type(a, r, out)?)
+            });
+        }
+        if let Some(c) = out.computed.iter().find(|c| c.name == name) {
+            if let Some(reader) = computed {
+                return Err(error(
+                    "INVALID_GROUPING",
+                    format!(
+                        "computed column {reader} of output {} reads computed column {name}; read the measures it is made from",
+                        out.id
+                    ),
+                ));
+            }
+            let value = computed_scope(c, r, out, lineage)?;
+            return Ok(if lineage {
+                value
+            } else {
+                typed_null(expression_type(&value, r)?)
             });
         }
         Err(error(
@@ -580,6 +613,10 @@ pub(crate) fn aggregate_type(a: &GroupAggregate, r: &Recipe, out: &Output) -> Re
         "min" | "max" => Ok(input),
         other => Err(unsupported_aggregate(other)),
     }
+}
+/// Result type of a computed column.
+fn computed_type(c: &Column, r: &Recipe, out: &Output) -> Result<Option<Type>> {
+    expression_type(&computed_scope(c, r, out, false)?, r)
 }
 /// The grain a value belongs to, relative to an output anchor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1095,13 +1132,14 @@ fn check_identifiers(r: &Recipe) -> Result<()> {
                 .map(|c| &c.name)
                 .chain(out.allocations.iter().map(|a| &a.name)),
         )?;
-        // A group row holds its keys and measures. A measure may share the name of
-        // another line column: they are never read at the same grain.
+        // A group row holds its keys, measures and computed columns. Those may share
+        // the name of another line column: they are never read at the same grain.
         unique_names(
             out,
             out.group_by
                 .iter()
-                .chain(out.aggregates.iter().map(|a| &a.name)),
+                .chain(out.aggregates.iter().map(|a| &a.name))
+                .chain(out.computed.iter().map(|c| &c.name)),
         )?;
     }
     Ok(())
@@ -1329,6 +1367,18 @@ fn check_expressions(r: &Recipe) -> Result<()> {
                 boolean(expression_type(&scoped, r)?)?;
             }
         }
+        if !out.computed.is_empty() && out.aggregates.is_empty() {
+            return Err(error(
+                "INVALID_GROUPING",
+                format!(
+                    "output {} computes columns from measures, but declares none; declare at least one aggregate",
+                    out.id
+                ),
+            ));
+        }
+        for c in &out.computed {
+            computed_type(c, r, out)?;
+        }
         // The final predicate runs after grouping on grouped outputs, otherwise on
         // each line; either way it may read the output's own columns.
         if let Some(p) = &out.filter {
@@ -1487,6 +1537,7 @@ fn check_expression_depth(r: &Recipe) -> Result<()> {
             roots.push(&a.expr);
             roots.extend(a.filter.iter());
         }
+        roots.extend(o.computed.iter().map(|c| &c.expr));
         for a in &o.allocations {
             roots.push(&a.weight);
             roots.extend(a.recipient_filter.iter());
@@ -1742,7 +1793,7 @@ fn output_columns(r: &Recipe, out: &Output) -> Json {
                 columns.push(column(c, "group_key"));
             }
         }
-        for a in &out.aggregates {
+        for a in out.aggregates.iter().filter(|a| !a.hidden) {
             let input = line_scope(&a.expr, out, true).unwrap_or_else(|_| a.expr.clone());
             columns.push(json!({
                 "name": a.name,
@@ -1755,6 +1806,17 @@ fn output_columns(r: &Recipe, out: &Output) -> Json {
                 "grain": grain,
                 "input_grain": anchor_grain,
                 "origins": origins(&input, r),
+            }));
+        }
+        for c in &out.computed {
+            let value = computed_scope(c, r, out, true).unwrap_or_else(|_| c.expr.clone());
+            columns.push(json!({
+                "name": c.name,
+                "type": computed_type(c, r, out).ok().flatten(),
+                "role": "computed",
+                "ownership": "aggregated",
+                "grain": grain,
+                "origins": origins(&value, r),
             }));
         }
     } else {
@@ -2023,6 +2085,9 @@ pub fn explain(declared: &Recipe) -> Json {
             node["type"] = json!(aggregate_type(a, r, out).ok().flatten());
             node["function"] = json!(a.function);
             node["context_reduction"] = json!(a.context);
+            if a.hidden {
+                node["hidden"] = json!(true);
+            }
             node["input_grain"] = json!(anchor_grain);
             node["grain"] = json!(out.group_by);
             if let Some(p) = &a.filter {
@@ -2047,6 +2112,20 @@ pub fn explain(declared: &Recipe) -> Json {
                     .push(item.clone());
                 unsupported.push(item);
             }
+            columns.push(node["id"].clone());
+            nodes.push(node);
+        }
+        for c in &out.computed {
+            let mut node = expression_node(
+                format!("{base}/computed:{}", c.name),
+                "computed_column",
+                &computed_scope(c, r, out, true).unwrap_or_else(|_| c.expr.clone()),
+                r,
+                &mut unsupported,
+            );
+            node["type"] = json!(computed_type(c, r, out).ok().flatten());
+            node["applies"] = json!("after_grouping");
+            node["grain"] = json!(out.group_by);
             columns.push(node["id"].clone());
             nodes.push(node);
         }

@@ -130,8 +130,10 @@ class GoldenRecipes(unittest.TestCase):
                  "filter": b.not_(matched)},
                 {"name": "billed", "function": "sum", "expr": own("billed")},
                 {"name": "billed_resolved", "function": "sum", "expr": own("billed"), "filter": matched},
-                {"name": "expected_resolved", "function": "sum", "expr": own("expected"), "filter": matched},
-            ])
+                # Read by the variance and not a column itself.
+                {"name": "sum(expected where)", "function": "sum", "expr": own("expected"), "filter": matched,
+                 "hidden": True},
+            ], computed=[b.column("variance", b.subtract(own("billed_resolved"), own("sum(expected where)")))])
         self.same(example("supplier_summary"), rsp.Recipe(b.recipe(
             "Supplier summary", [s for s in document["sources"] if s["id"] != "b"], [review, summary],
             [r for r in document["relationships"] if r["from"] == "a"])))
@@ -298,6 +300,32 @@ class Running(unittest.TestCase):
                           for row in out],
                          [["A", 2, 0, D(5), D("17.50"), 2], ["Z", 1, 1, D(5), None, 0]])
         self.assertEqual(column(out, "_status"), ["matched", "unresolved"])
+
+    def test_summary_calculates_with_totals(self):
+        price = priced()
+        review = rsp.output("review", one_row_per=lines, columns={
+            "sku": lines.sku, "quantity": lines.quantity, "cost": lines.quantity * price.price,
+            "left": lines.quantity - lines.quantity * price.price})
+        resolved = rsp.status(review) == "matched"
+        by_sku = rsp.output("by_sku", one_row_per=review.sku, columns={
+            # The line without a price counts in the total of quantity, and not in the total of left.
+            "of_totals": review.quantity.sum() - review.cost.sum(),
+            "of_lines": review.left.sum(),
+            "resolved": rsp.case(rsp.status() == "matched", review.sku, "some lines did not"),
+            "with_where": review.quantity.sum() - review.quantity.sum(where=resolved),
+            "kind": "stock",
+            "rounded": (review.cost.sum() * D("0.25")).round(1),
+        }, filter=review.quantity.sum() + review.quantity.max() > 2)
+        self.assertEqual([a["name"] for a in by_sku._declared["aggregates"]],
+                         ["of_lines", "sum(quantity)", "sum(cost)", "sum(quantity where)", "max(quantity)"])
+        mixed = LINES + "5,A,7,2025-01-10\n"  # before the first price
+        out = collect(rsp.recipe("summary", [review, by_sku]), lines=mixed, prices=PRICES)["by_sku"]
+        a, z = out
+        self.assertEqual((a["of_totals"], a["of_lines"], a["with_where"], a["_status"]),
+                         (D("-45.50"), D("-52.50"), D(7), "unresolved"))
+        self.assertEqual((a["resolved"], a["kind"], a["rounded"]), ("some lines did not", "stock", D("14.4")))
+        self.assertEqual((z["of_totals"], z["of_lines"], z["with_where"]), (None, None, None))
+        self.assertNotIn("sum(cost)", a)
 
     def test_single(self):
         place = refunds.lookup(reasons, on={"code": refunds.reason})
@@ -476,9 +504,10 @@ class Mistakes(unittest.TestCase):
 
         def summary(columns, rows=review, **options):
             return rsp.output("x", one_row_per=rows.sku, columns=columns, **options)
-        self.fails(TypeError, "is not a single total", lambda: summary({"q": review.quantity}))
-        self.fails(TypeError, "is not a single total",
-                   lambda: summary({"q": review.quantity.sum() - review.quantity.min()}))
+        self.fails(TypeError, "q: review.quantity has many values for each row; total it",
+                   lambda: summary({"q": review.quantity}))
+        self.fails(TypeError, "has many values", lambda: summary({"q": review.quantity.sum() - review.quantity}))
+        self.fails(TypeError, "x totals nothing", lambda: summary({"q": "none"}))
         for total in (review.price.sum, review.price.max, (review.price + review.quantity).sum):
             self.fails(TypeError, "read the one value they share with .single()", total)
         detail = rsp.output("detail", one_row_per=self.refund, columns={"reason": self.refund.reason})
@@ -491,8 +520,6 @@ class Mistakes(unittest.TestCase):
         kept = rsp.output("kept", one_row_per=lines, columns={"sku": lines.sku}, filter=lines.sku == "A")
         self.fails(TypeError, "kept is already filtered", lambda: summary({}, kept))
         self.fails(ValueError, "sku is already a column", lambda: summary({"sku": rsp.count(review)}))
-        self.fails(TypeError, "must also be a column",
-                   lambda: summary({"n": rsp.count(review)}, filter=review.quantity.sum() > 1))
         self.fails(TypeError, "has many values", lambda: summary({"n": rsp.count(review)}, filter=review.quantity > 1))
         self.fails(TypeError, "only filter can read it", lambda: one_output(lines, {"s": rsp.status()}))
 

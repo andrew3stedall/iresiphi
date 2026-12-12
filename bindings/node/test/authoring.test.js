@@ -161,6 +161,29 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
     assert.deepEqual(column(out, '_status'), ['matched', 'unresolved']);
   });
 
+  test('summary calculates with totals', async () => {
+    const price = priced(), cost = lines.quantity.times(price.price);
+    const review = rsp.output('review', {oneRowPer: lines, columns: {
+      sku: lines.sku, quantity: lines.quantity, cost, left: lines.quantity.minus(cost)}});
+    const quantity = review.quantity.sum();
+    const bySku = rsp.output('by_sku', {oneRowPer: review.sku, filter: quantity.plus(review.quantity.max()).moreThan(2), columns: {
+      // The line without a price counts in the total of quantity, and not in the total of left.
+      of_totals: quantity.minus(review.cost.sum()),
+      of_lines: review.left.sum(),
+      resolved: rsp.case(rsp.status().equals('matched'), review.sku, 'some lines did not'),
+      with_where: quantity.minus(review.quantity.sum({where: rsp.status(review).equals('matched')})),
+      kind: 'stock',
+      rounded: review.cost.sum().times('0.25').round(1),
+    }});
+    const recipe = rsp.recipe('summary', [review, bySku]);
+    assert.deepEqual(JSON.parse(recipe.toJson()).outputs[1].aggregates.map(a => a.name),
+      ['of_lines', 'sum(quantity)', 'sum(cost)', 'sum(quantity where)', 'max(quantity)']);
+    const {by_sku: [a, z]} = await collect(recipe, {...some('prices'), lines: files.lines + '5,A,7,2025-01-10\n'}); // before the first price
+    assert.deepEqual(values(a), {sku: 'A', of_totals: '-45.50', of_lines: '-52.50', resolved: 'some lines did not', with_where: '7', kind: 'stock', rounded: '14.4'});
+    assert.equal(a._status, 'unresolved');
+    assert.deepEqual([z.of_totals, z.of_lines, z.with_where], [null, null, null]);
+  });
+
   test('single', async () => {
     const place = refunds.lookup(reasons, {on: {code: refunds.reason}});
     const review = rsp.output('review', {oneRowPer: refunds, columns: {reason: refunds.reason, label: place.label, amount: refunds.amount}});
@@ -266,14 +289,13 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('two different sources are called "lines"',
     () => rsp.recipe('x', [review, rsp.output('y', {oneRowPer: rsp.source('lines', Line), columns: {a: 'b'}})]));
   // Summaries.
-  fails('is not a single total', () => summary({q: review.quantity}));
-  fails('calculate in a column there', () => summary({q: review.quantity.sum().minus(review.quantity.min())}));
+  fails('q: review.quantity has many values for each row; total it', () => summary({q: review.quantity}));
+  fails('x totals nothing', () => summary({q: 'none'}));
   fails('read the one value they share with .single()', () => review.price.sum());
   fails('review.price.plus(review.quantity) comes from a lookup', () => review.price.plus(review.quantity).sum());
   fails('status is read by where and filter', () => rsp.status(review).max());
   fails('by_sku is already a summary', () => rsp.output('x', {oneRowPer: bySku.sku, columns: {}}));
   fails('sku is already a column', () => summary({sku: rsp.count(review)}));
-  fails('must also be a column', () => summary({n: rsp.count(review)}, {filter: review.quantity.sum().moreThan(1)}));
   fails('has many values', () => summary({n: rsp.count(review)}, {filter: review.quantity.moreThan(1)}));
   fails('only filter can read it', () => oneOutput(lines, {s: rsp.status()}));
   // Populations.

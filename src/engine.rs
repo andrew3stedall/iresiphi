@@ -4531,23 +4531,40 @@ fn group(
                 value: status.into(),
             },
         );
-        if let Some(predicate) = &output.filter {
-            let bound =
-                crate::validation::rewrite_output_refs(predicate, &output.id, &mut |name| {
-                    Ok(Expr::Literal {
-                        value: result.get(name).cloned().unwrap_or(Value::Null),
-                    })
-                })?;
-            let keep = crate::eval::eval(&bound, recipe, &mut |source, _, _| {
-                Err(Error::new(
-                    "GRAIN_VIOLATION",
-                    "execution",
-                    format!("{source} has no single value after grouping"),
-                ))
+        // Computed columns and the final predicate read the group row itself.
+        let finished = |expr: &Expr, row: &BTreeMap<String, Value>| {
+            crate::eval::eval_validated(
+                expr,
+                recipe,
+                &mut |source: &str, name: &str, _: &[String]| {
+                    if source != output.id {
+                        return Err(Error::new(
+                            "GRAIN_VIOLATION",
+                            "execution",
+                            format!("{source} has no single value after grouping"),
+                        ));
+                    }
+                    Ok(row.get(name).cloned().unwrap_or(Value::Null))
+                },
+            )
+        };
+        for column in &output.computed {
+            let value = finished(&column.expr, &result).map_err(|e| {
+                tag_expr(
+                    e,
+                    format!("output:{}/computed:{}", output.id, column.name),
+                    &column.name,
+                )
             })?;
-            if keep != (Value::Boolean { value: true }) {
+            result.insert(column.name.clone(), value);
+        }
+        if let Some(predicate) = &output.filter {
+            if finished(predicate, &result)? != (Value::Boolean { value: true }) {
                 continue;
             }
+        }
+        for measure in output.aggregates.iter().filter(|a| a.hidden) {
+            result.remove(&measure.name);
         }
         rows.push(result);
     }

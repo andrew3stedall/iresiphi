@@ -168,6 +168,11 @@ fn output(value: &Json, at: &str) -> Option<Fault> {
             })
         })
         .or_else(|| {
+            items(value, at, "computed", |v, at| {
+                fault::<Column>(v, at, || optional(v, at, "expr"))
+            })
+        })
+        .or_else(|| {
             items(value, at, "allocations", |v, at| {
                 fault::<Allocation>(v, at, || {
                     optional(v, at, "weight").or_else(|| optional(v, at, "recipient_filter"))

@@ -101,10 +101,13 @@ When a source-anchored [`output`](../builders/outputs-features-recipes.md#output
     "expr": dict,           # required: expression at anchor (line) grain
     "filter": dict,         # optional: line-level predicate for this measure only
     "context": bool,        # optional (default False): constant-check reduction for broadcast min/max
+    "hidden": bool,         # optional (default False): read by computed columns and the filter, not a result column
 }
 ```
 
 ### Usage Notes
+
+- **Combining totals**: A grouped [`output`](../builders/outputs-features-recipes.md#output) calculates with its measures in `computed=[b.column("variance", b.subtract(b.ref("by_currency", "billed"), b.ref("by_currency", "expected")))]`.
 
 - **Referencing line columns**: Inside `expr` and `filter`, you can reference the output's own line-level `columns`—including `"_status"`—using `b.ref("<output_id>", "<column_name>")`.
 - **Measure-local `filter`**: Excludes lines from that specific measure without removing groups or changing the group population.
