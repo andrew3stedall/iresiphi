@@ -859,15 +859,9 @@ def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr |
     for name in names:
         if name in columns:
             raise ValueError(f"{name} is already a column, from one_row_per")
-    # The format keeps line columns and totals in one namespace, though a summary publishes
-    # only totals (#116). A line column whose name a total takes is kept under a longer one.
-    kept = {column["name"]: f"{lines._id}.{column['name']}" if column["name"] in columns else column["name"]
-            for column in lines._declared["columns"]}
 
     def line_value(d: dict[str, Any]) -> dict[str, Any] | None:
-        if d["op"] == "field" and d["source"] == lines._id:
-            return b.ref(id, kept.get(d["field"], d["field"]))
-        return None
+        return b.ref(id, d["field"]) if d["op"] == "field" and d["source"] == lines._id else None
 
     def group_value(d: dict[str, Any]) -> dict[str, Any] | None:
         if d["op"] == "status":
@@ -901,8 +895,7 @@ def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr |
         raise TypeError(f"filter: {filter} is not read from {lines._id}")
     # Every line column is kept, so that a row resolves here exactly when it does in the earlier output.
     declared = b.output(
-        id, lines._declared["anchor"], [b.column(kept[c["name"]], c["expr"]) for c in lines._declared["columns"]],
-        eligibility=lines._declared.get("eligibility"),
+        id, lines._declared["anchor"], lines._declared["columns"], eligibility=lines._declared.get("eligibility"),
         filter=_replace(filter._declared, group_value) if filter is not None else None,
         group_by=names, aggregates=measures)
     return Output(id, {**{name: lines._columns[name] for name in names}, **columns}, declared, lines._anchor,

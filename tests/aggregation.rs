@@ -601,6 +601,50 @@ fn aggregate_input_predicates_apply_before_grouping_and_final_filters_after() {
     assert_eq!(static_code(&l.recipe()), "GRAIN_VIOLATION");
 }
 
+/// A name in a measure's input and input filter is the line column; in the final
+/// filter it is the measure.
+#[test]
+fn a_measure_may_share_the_name_of_the_line_column_it_reads() {
+    let mut l = ledger();
+    let own = |name: &str| field("review", name);
+    let mut billed = measure("billed", "sum", own("billed"));
+    billed["filter"] = json!({"op":"less_equal","left":dec("10"),"right":own("billed")});
+    l.group(&["currency"], vec![billed]);
+    assert_eq!(static_code(&l.recipe()), "valid");
+    let report = l.succeeded();
+    let table = &report.tables["review"];
+    assert_eq!(
+        text(&row(table, &[("currency", "AUD")])["billed"]),
+        "130",
+        "each line is compared with 10, not the total"
+    );
+    assert_eq!(row(table, &[("currency", "USD")])["billed"], Value::Null);
+
+    l.output()["filter"] = json!({"op":"less","left":dec("120"),"right":own("billed")});
+    let report = l.succeeded();
+    assert_eq!(
+        report.tables["review"].len(),
+        1,
+        "no line is over 120, but one total is"
+    );
+    let columns = &iresiphi::validation::output_schema(&l.recipe())["review"]["columns"];
+    assert_eq!(columns[0]["name"], "currency");
+    assert_eq!(columns[1]["name"], "billed");
+    assert_eq!(columns[1]["role"], "aggregate");
+    assert_eq!(columns[2]["name"], "_status");
+
+    // The names of a group row stay unique.
+    l.output()["filter"] = Json::Null;
+    l.group(
+        &["currency"],
+        vec![measure("currency", "max", own("currency"))],
+    );
+    assert_eq!(static_code(&l.recipe()), "DUPLICATE_ID");
+    let twice = vec![measure("billed", "sum", own("billed")); 2];
+    l.group(&["currency"], twice);
+    assert_eq!(static_code(&l.recipe()), "DUPLICATE_ID");
+}
+
 #[test]
 fn detail_input_predicates_apply_before_reduction() {
     let mut l = ledger();

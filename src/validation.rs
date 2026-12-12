@@ -1088,23 +1088,35 @@ fn check_identifiers(r: &Recipe) -> Result<()> {
                 format!("output {} is reserved for bundle metadata", out.id),
             ));
         }
-        let mut names = BTreeSet::new();
-        for name in out
-            .columns
-            .iter()
-            .map(|c| &c.name)
-            .chain(out.aggregates.iter().map(|a| &a.name))
-            .chain(out.allocations.iter().map(|a| &a.name))
+        unique_names(
+            out,
+            out.columns
+                .iter()
+                .map(|c| &c.name)
+                .chain(out.allocations.iter().map(|a| &a.name)),
+        )?;
+        // A group row holds its keys and measures. A measure may share the name of
+        // another line column: they are never read at the same grain.
+        unique_names(
+            out,
+            out.group_by
+                .iter()
+                .chain(out.aggregates.iter().map(|a| &a.name)),
+        )?;
+    }
+    Ok(())
+}
+fn unique_names<'a>(out: &Output, names: impl Iterator<Item = &'a String>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if name.is_empty()
+            || !seen.insert(name)
+            || ["_status", "_reason", "_parent"].contains(&name.as_str())
         {
-            if name.is_empty()
-                || !names.insert(name)
-                || ["_status", "_reason", "_parent"].contains(&name.as_str())
-            {
-                return Err(error(
-                    "DUPLICATE_ID",
-                    format!("output {} column {name:?}", out.id),
-                ));
-            }
+            return Err(error(
+                "DUPLICATE_ID",
+                format!("output {} column {name:?}", out.id),
+            ));
         }
     }
     Ok(())

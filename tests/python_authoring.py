@@ -122,17 +122,14 @@ class GoldenRecipes(unittest.TestCase):
         def own(name):
             return b.ref("a_by_invoice", name)
         matched = b.equal(own("_status"), b.lit("matched"))
-        # A total may not share a line column's name, so the line column is renamed.
-        kept = [b.column("a_review.billed" if c["name"] == "billed" else c["name"], c["expr"])
-                for c in review["columns"]]
         summary = b.output(
-            "a_by_invoice", "a", kept, group_by=["supplier", "invoice"],
+            "a_by_invoice", "a", review["columns"], group_by=["supplier", "invoice"],
             filter=b.less(b.lit(D(100)), own("billed")), aggregates=[
                 {"name": "line_count", "function": "count_records", "expr": own("supplier")},
                 {"name": "unresolved_count", "function": "count_records", "expr": own("supplier"),
                  "filter": b.not_(matched)},
-                {"name": "billed", "function": "sum", "expr": own("a_review.billed")},
-                {"name": "billed_resolved", "function": "sum", "expr": own("a_review.billed"), "filter": matched},
+                {"name": "billed", "function": "sum", "expr": own("billed")},
+                {"name": "billed_resolved", "function": "sum", "expr": own("billed"), "filter": matched},
                 {"name": "expected_resolved", "function": "sum", "expr": own("expected"), "filter": matched},
             ])
         self.same(example("supplier_summary"), rsp.Recipe(b.recipe(
