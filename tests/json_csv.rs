@@ -3,6 +3,7 @@ use iresiphi::{
     ExecutionContext,
     adapters::{read_batches, read_sources},
     model::*,
+    validation::validate_bound,
 };
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
@@ -677,6 +678,37 @@ fn read_roots_refuse_escapes_before_access() {
     let mut bindings = one.bindings.clone();
     bindings.get_mut("lines").unwrap().path = root.join("real/input");
     assert!(read_sources(&one.recipe, &bindings, &one.policy, &go()).is_ok());
+}
+
+#[test]
+fn a_missing_file_is_an_access_problem_that_names_no_path() {
+    let one = One::new("csv", b"id\n1\n", None, json!({"id":string("id")}));
+    for missing in ["absent.csv", "absent/input.csv"] {
+        let mut bindings = one.bindings.clone();
+        bindings.get_mut("lines").unwrap().path = one.dir.path().join(missing);
+        let read = read_sources(&one.recipe, &bindings, &one.policy, &go()).unwrap_err();
+        let run = ExecutionContext::default().run(&one.recipe, &bindings, &one.policy, &go());
+        let report = validate_bound(&one.recipe, &bindings, &one.policy, "none");
+        let access = report.checks.iter().find(|c| c.id == "access").unwrap();
+        for error in [
+            &read,
+            &run.diagnostics[0],
+            access.diagnostic.as_ref().unwrap(),
+        ] {
+            assert_eq!(error.code, "SOURCE_ACCESS", "{error:?}");
+            assert_eq!(error.message, "the bound file does not exist");
+        }
+        for error in [&run.diagnostics[0], access.diagnostic.as_ref().unwrap()] {
+            assert_eq!(error.subject.as_deref(), Some("source:lines"));
+        }
+    }
+    let mut policy = one.policy.clone();
+    policy
+        .allowed_read_roots
+        .insert(0, one.dir.path().join("absent"));
+    let error = read_sources(&one.recipe, &one.bindings, &policy, &go()).unwrap_err();
+    assert_eq!(error.code, "SOURCE_ACCESS");
+    assert!(error.message.contains("allowed read root"), "{error:?}");
 }
 
 #[test]

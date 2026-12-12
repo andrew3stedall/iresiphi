@@ -73,8 +73,8 @@ Declare runtime security boundaries (allowed read/output roots), memory and size
 
 ```python
 iresiphi.build.policy(
-    read_roots: Sequence[str | os.PathLike],
-    output_roots: Sequence[str | os.PathLike] = (),
+    read_roots: str | os.PathLike | Sequence[str | os.PathLike],
+    output_roots: str | os.PathLike | Sequence[str | os.PathLike] = (),
     limits: Mapping[str, int] | None = None,
     diagnostic_values: bool = False,
     placement: str | None = None,
@@ -85,8 +85,8 @@ iresiphi.build.policy(
 
 ### Arguments
 
-- **`read_roots`** *(required)*: Sequence of directory paths that source bindings are permitted to read from. Accessing any path outside `read_roots` fails with `POLICY_DENIED`.
-- **`output_roots`** *(optional, default `()`)*: Sequence of directory paths where bundle runs (`destination=...`) and [`cleanup_staging`](../functions/README.md#cleanup_staging) are permitted to write.
+- **`read_roots`** *(required)*: One directory path, or a sequence of them, that source bindings are permitted to read from. Accessing any path outside `read_roots` fails with `POLICY_DENIED`.
+- **`output_roots`** *(optional, default `()`)*: One directory path, or a sequence of them, where bundle runs (`destination=...`) and [`cleanup_staging`](../functions/README.md#cleanup_staging) are permitted to write.
 - **`limits`** *(optional, default `None`)*: Dictionary overriding any subset of the 17 resource limits (see table below). Exceeding a limit fails with `RESOURCE_LIMIT` rather than truncating results.
 - **`diagnostic_values`** *(optional, default `False`)*: When `False`, diagnostic records never include raw source data values. Set `True` to opt in to populating `record["values"]` on diagnostics.
 - **`placement`** *(optional, default `None` → `"local"`)*: Where eligible operations may run (never changes recipe meaning):

@@ -42,7 +42,11 @@ class IresiphiError(Exception):
         self.remediation = record.get("remediation")
         self.report = report
         self.report_id = report_id if report_id is not None else record.get("report_id")
-        super().__init__(f"{self.code} [{self.phase}]: {self.message}")
+        where = f" {self.subject}" if self.subject else ""
+        text = f"{self.code} [{self.phase}]{where}: {self.message}"
+        if self.remediation:
+            text += f"\nHow to fix: {self.remediation}"
+        super().__init__(text)
 
     def __reduce__(self):
         return (type(self), (self.record, None, self.report_id))

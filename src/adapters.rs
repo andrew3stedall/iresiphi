@@ -53,6 +53,25 @@ fn limit(ok: bool, what: &str) -> Result<()> {
 fn io_error(e: impl fmt::Display) -> Error {
     err("SOURCE_ACCESS", e.to_string())
 }
+/// Why a bound file cannot be opened. Diagnostics name the source, never its path.
+pub(crate) fn unreadable(cause: &std::io::Error) -> String {
+    match cause.kind() {
+        std::io::ErrorKind::NotFound => "the bound file does not exist".into(),
+        _ => format!("cannot open the bound file: {cause}"),
+    }
+}
+fn access_error(cause: std::io::Error) -> Error {
+    err("SOURCE_ACCESS", unreadable(&cause))
+}
+fn read_root(root: &Path) -> Result<std::path::PathBuf> {
+    std::fs::canonicalize(root).map_err(|cause| {
+        err(
+            "SOURCE_ACCESS",
+            format!("cannot open an allowed read root: {cause}"),
+        )
+        .with_remediation("List only existing directories in allowed_read_roots.")
+    })
+}
 
 /// Add `bytes` to a meter that sources read at the same time share, so that
 /// together they hold no more than one limit allows.
@@ -106,7 +125,7 @@ fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
         return Err(err("POLICY_DENIED", "parent path components are forbidden"));
     }
     for root in roots {
-        let root = std::fs::canonicalize(root).map_err(io_error)?;
+        let root = read_root(root)?;
         let Ok(relative) = absolute.strip_prefix(&root) else {
             continue;
         };
@@ -139,10 +158,12 @@ fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
             }
             let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
             if fd < 0 {
-                return Err(err(
-                    "POLICY_DENIED",
-                    std::io::Error::last_os_error().to_string(),
-                ));
+                let cause = std::io::Error::last_os_error();
+                // The policy refuses a symlink; anything else is the disk's answer.
+                if crate::sink::refused_symlink(&cause, file.as_raw_fd(), &name) {
+                    return Err(err("POLICY_DENIED", "source path contains symlink"));
+                }
+                return Err(access_error(cause));
             }
             file = unsafe { File::from_raw_fd(fd) };
         }
@@ -179,7 +200,7 @@ fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
         return Err(err("POLICY_DENIED", "parent path components are forbidden"));
     }
     for root in roots {
-        let root = std::fs::canonicalize(root).map_err(io_error)?;
+        let root = read_root(root)?;
         if !absolute.starts_with(&root) {
             continue;
         }
@@ -194,7 +215,7 @@ fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
         let mut current = root.clone();
         for component in relative.components() {
             current.push(component.as_os_str());
-            let metadata = std::fs::symlink_metadata(&current).map_err(io_error)?;
+            let metadata = std::fs::symlink_metadata(&current).map_err(access_error)?;
             if metadata.file_type().is_symlink() || is_windows_reparse(&metadata) {
                 return Err(err("POLICY_DENIED", "source path contains a reparse point"));
             }
@@ -203,7 +224,7 @@ fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
         options
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN);
-        let file = options.open(&absolute).map_err(io_error)?;
+        let file = options.open(&absolute).map_err(access_error)?;
         let metadata = file.metadata().map_err(io_error)?;
         if !metadata.is_file() || is_windows_reparse(&metadata) {
             return Err(err("SOURCE_ACCESS", "source must be a regular file"));
@@ -398,7 +419,7 @@ fn sqlite_snapshots(
     for source in &recipe.sources {
         let binding = bindings
             .get(&source.id)
-            .ok_or_else(|| err("MISSING_BINDING", &source.id))?;
+            .ok_or_else(|| err("MISSING_BINDING", format!("missing binding {}", source.id)))?;
         if binding.adapter != "sqlite" {
             continue;
         }
