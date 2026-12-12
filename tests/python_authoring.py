@@ -523,7 +523,12 @@ class Mistakes(unittest.TestCase):
                    lambda: lines.quantity * lines.sku)
         self.fails(TypeError, "lines.sku is text, not a number", lambda: lines.sku + 1)
         self.fails(TypeError, ".to_decimal()", lambda: lines.quantity * lines.id.to_integer())
-        self.fails(rsp.IresiphiError, "use decimal.Decimal", lambda: lines.quantity * 1.1)
+        self.fails(TypeError, 'the float 1.1 is not exact; write Decimal("1.1")', lambda: lines.quantity * 1.1)
+        self.fails(TypeError, "cannot stand in a recipe: timestamps are deferred",
+                   lambda: lines.sold == datetime.datetime(2026, 1, 1))
+        self.fails(TypeError, "put each comparison in parentheses, as in (a > 1) & (b > 1)",
+                   lambda: lines.quantity > 1 & lines.quantity)
+        self.fails(TypeError, "put each comparison in parentheses", lambda: lines.quantity > 1 | lines.quantity)
         self.fails(TypeError, "join conditions with & and |",
                    lambda: lines.quantity > 1 and lines.quantity < 5)
         self.fails(TypeError, "parentheses", lambda: (lines.quantity > 1) & lines.sku)
@@ -534,7 +539,7 @@ class Mistakes(unittest.TestCase):
 
     def test_rows(self):
         other = rsp.source("others", Line)
-        self.fails(TypeError, "each lines row, the other of each others row",
+        self.fails(TypeError, "the other of each others row; match them with .lookup(), and read others.quantity from the rows",
                    lambda: lines.quantity + other.quantity)
         self.fails(TypeError, "total refunds.amount first, such as refunds.amount.sum()",
                    lambda: lines.quantity + self.refund.amount)
@@ -553,6 +558,10 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "make one row per refunds source row and .lookup() lines",
                    lambda: one_output(self.refund, {"sku": lines.sku}))
         self.fails(TypeError, "Line is their class", lambda: one_output(Line, {}))
+        self.fails(TypeError, "review is an output. To summarise it, give one_row_per some of its columns, such as review.sku",
+                   lambda: one_output(self.review, {}))
+        self.fails(TypeError, 'columns takes a dictionary such as {"name": rows.field}, not [lines.sku]',
+                   lambda: one_output(lines, [lines.sku]))
         self.fails(TypeError, "takes rows that source() returned, not 'lines'", lambda: one_output("lines", {}))
         self.fails(TypeError, "Price is their class", lambda: lines.lookup(Price, on={"sku": lines.sku}))
         self.fails(TypeError, "sku is read from the record class", lambda: one_output(lines, {"sku": Line.sku}))
@@ -564,6 +573,10 @@ class Mistakes(unittest.TestCase):
                    lambda: lines.lookup(prices, on={"sku": lines.quantity}))
         self.fails(TypeError, "'A' is a constant", lambda: lines.lookup(prices, on={"sku": "A"}))
         self.fails(TypeError, "is calculated", lambda: lines.lookup(prices, on={"sku": lines.quantity.to_text()}))
+        self.fails(TypeError, 'on takes a dictionary such as {"<field of prices>": lines.<field>}, not \'sku\'',
+                   lambda: lines.lookup(prices, on="sku"))
+        self.fails(TypeError, "fields are given by name, and lines.sku is not a name",
+                   lambda: lines.lookup(prices, on={lines.sku: prices.sku}))
         self.fails(TypeError, "on must say which", lambda: lines.lookup(prices, on={}))
         self.fails(TypeError, "must be a field of prices itself", lambda: lines.lookup(
             prices, on={"sku": lines.sku}, when=rsp.valid_on(lines.sold, self.price.start, self.price.end)))

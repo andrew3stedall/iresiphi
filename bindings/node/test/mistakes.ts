@@ -71,3 +71,11 @@ rsp.status(line);
 new rsp.Recipe({nmae: 'x', sorces: [], outputs: 7});
 // @ts-expect-error a function the format does not have
 new rsp.Recipe({format_version: '0.1', name: 'x', sources: [], outputs: [{id: 'o', anchor: 's', columns: [{name: 'a', expr: {op: 'divide'}}]}]});
+// @ts-expect-error columns have names
+rsp.output('x', {oneRowPer: line, columns: [line.sku]});
+// @ts-expect-error an output is not rows
+rsp.output('x', {oneRowPer: review, columns: {}});
+// @ts-expect-error keys are matched by field, not listed by name
+line.lookup(prices, {on: 'sku'});
+// @ts-expect-error a comparison is not a key
+line.lookup(prices, {on: line.sku.equals(prices.sku)});

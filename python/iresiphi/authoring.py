@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, overload
 
 from . import build as b
 from ._native import Recipe
+from .errors import IresiphiError
 
 type Constant = str | int | Decimal | datetime.date | bool
 """A value written into the recipe. Floats are refused because they are not exact."""
@@ -74,8 +75,15 @@ def _suggest(name: str, known: Iterable[str]) -> str:
     return f"; did you mean {close[0]!r}?" if close else f"; it has {', '.join(known)}"
 
 
+def _mapping(given: object, what: str, write: str) -> None:
+    if not isinstance(given, Mapping):
+        raise TypeError(f"{what} takes a dictionary such as {write}, not {given!r}")
+
+
 def _known_fields(names: Iterable[str], record: type[Record], owner: str) -> None:
     for name in names:
+        if not isinstance(name, str):
+            raise TypeError(f"fields are given by name, and {name!r} is not a name; write it as text")
         if name not in record._fields:
             raise TypeError(f"{owner} has no field {name!r}{_suggest(name, record._fields)}")
 
@@ -129,6 +137,9 @@ class Expr:
     def __ge__(self, other: Expr | Constant) -> Expr: return self._operand(other) <= self
     def __and__(self, other: Expr) -> Expr: return self._join(b.and_, "&", other)
     def __or__(self, other: Expr) -> Expr: return self._join(b.or_, "|", other)
+    # `a > 1 & b > 1` first asks for `1 & b`.
+    def __rand__(self, other: object) -> NoReturn: _condition(other, "&"); raise AssertionError
+    def __ror__(self, other: object) -> NoReturn: _condition(other, "|"); raise AssertionError
 
     def __invert__(self) -> Expr:
         _condition(self, "~")
@@ -231,7 +242,13 @@ def _constant(value: Constant) -> Expr:
     if isinstance(value, Field):
         raise TypeError(f"{value.name} is read from the record class; read it from rows, "
                         "which source() and .lookup() return")
-    return Expr(b.tagged(value)["kind"], b.lit(value), str(value) if isinstance(value, Decimal) else repr(value))
+    if isinstance(value, float):
+        raise TypeError(f"the float {value!r} is not exact; write Decimal(\"{value!r}\")")
+    try:
+        declared = b.lit(value)
+    except IresiphiError as error:
+        raise TypeError(f"{value!r} cannot stand in a recipe: {error.message}") from None
+    return Expr(declared["value"]["kind"], declared, str(value) if isinstance(value, Decimal) else repr(value))
 
 
 def _condition(value: object, where: str) -> None:
@@ -253,6 +270,9 @@ def _same_rows(*values: Expr) -> _Scope | None:
             for one, other in ((first, value), (value, first)):
                 if one._scope and one._scope.parent == other._scope:
                     hint = f"; total {one} first, such as {one}.sum()"
+            if not hint and all(isinstance(rows.of, _Source) and rows.through is None
+                                for rows in (first._scope, value._scope)):
+                hint = f"; match them with .lookup(), and read {value} from the rows it returns"
             raise TypeError(f"cannot combine {first} and {value}: one is a value of each {first._scope.name} row, "
                             f"the other of each {value._scope.name} row{hint}")
     return first._scope if first is not None else None
@@ -530,6 +550,7 @@ class Record:
                 name: str | None, strict: bool = False, complete: bool = False) -> _Relationship:
         _are_rows(target, "details()" if cardinality == "one_to_many" else "lookup()")
         ours, theirs = self._source, target._source
+        _mapping(on, "on", f'{{"<field of {theirs.id}>": {ours.id}.<field>}}')
         if target._path or target._scope.through is not None:
             raise TypeError(f"{target!r} are already related rows; pass what source() returned")
         _known_fields(on, type(target), theirs.id)
@@ -579,6 +600,9 @@ class Record:
 def _are_rows[R](rows: R, what: str) -> R:
     if isinstance(rows, type) and issubclass(rows, Record):
         raise TypeError(f"{what} takes rows, and {rows.__name__} is their class; pass source(..., {rows.__name__})")
+    if isinstance(rows, Output):
+        raise TypeError(f"{what} takes rows that source() returned, and {rows._id} is an output. To summarise it, give "
+                        f"one_row_per some of its columns, such as {rows._id}.{next(iter(rows._columns), 'id')}, or [] for one row in all")
     if not isinstance(rows, Record):
         raise TypeError(f"{what} takes rows that source() returned, not {rows!r}")
     return rows
@@ -762,6 +786,7 @@ def output(id: str, *, one_row_per: Record | Expr | Sequence[Expr], columns: Map
 
     ``include`` names related rows that no column reads, so that the run still matches
     them and records them as evidence."""
+    _mapping(columns, "columns", '{"name": rows.field}')
     values = {name: value if isinstance(value, Expr) else _constant(value) for name, value in columns.items()}
     for condition, name in ((eligible, "eligible"), (filter, "filter")):
         if condition is not None:
