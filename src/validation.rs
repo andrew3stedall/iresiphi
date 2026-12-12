@@ -2485,12 +2485,52 @@ fn unreadable(cause: &std::io::Error, source: &str) -> Error {
     error("SOURCE_ACCESS", crate::adapters::unreadable(cause))
         .with_subject(format!("source:{source}"))
 }
+/// Every file is for a source the recipe has. A file under another name would
+/// never be read, and the caller would not know.
+pub(crate) fn check_files_have_sources(recipe: &Recipe, bindings: &Bindings) -> Result<()> {
+    let sources: Vec<&str> = recipe.sources.iter().map(|s| s.id.as_str()).collect();
+    let Some(unknown) = bindings
+        .keys()
+        .find(|name| !sources.contains(&name.as_str()))
+    else {
+        return Ok(());
+    };
+    let closest = sources
+        .iter()
+        .map(|source| (edits(unknown, source), source))
+        .min()
+        .filter(|(edits, source)| edits * 2 <= source.chars().count());
+    let hint = match closest {
+        Some((_, source)) => format!("did you mean {source}?"),
+        None => format!("it has {}", sources.join(", ")),
+    };
+    Err(error(
+        "UNKNOWN_SOURCE",
+        format!("a file is given for {unknown}, and the recipe has no such source; {hint}"),
+    ))
+}
+/// How many characters to insert, remove or replace to turn `a` into `b`.
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let replaced = diagonal + usize::from(x != *y);
+            diagonal = row[j + 1];
+            row[j + 1] = replaced.min(diagonal + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
 fn bound_feasibility(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
     inspect: bool,
 ) -> Result<()> {
+    check_files_have_sources(recipe, bindings)?;
     // Say which file is missing before saying that none may be read.
     for source in &recipe.sources {
         if !bindings.contains_key(&source.id) {

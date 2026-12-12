@@ -255,7 +255,8 @@ option decides.
 
 ## Run it
 
-`rsp.run(recipe, files)` takes the file for each source, by the source's name:
+`rsp.run(recipe, files)` takes the file for each source, by the source's name. A name
+that the recipe does not have is an error:
 
 | Write | Reads |
 | --- | --- |

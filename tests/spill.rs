@@ -182,9 +182,9 @@ fn wide_target(held_anchor: bool) -> (tempfile::TempDir, Recipe, Bindings, Polic
             "to":"lines","from_keys":["line"],"to_keys":["id"],"cardinality":"many_to_one"}));
     }
     let recipe: Recipe = serde_json::from_value(doc).unwrap();
-    let bindings = ["lines", "notes", "refs"]
-        .into_iter()
-        .map(|id| {
+    let bindings = (recipe.sources.iter())
+        .map(|source| {
+            let id = &source.id;
             (
                 id.to_string(),
                 Binding {

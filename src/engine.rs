@@ -133,7 +133,9 @@ impl ExecutionContext {
             error.context = Some(serde_json::to_string(&report).unwrap_or_default());
             return finish_failed(id, error, started, recipe, policy, &progress);
         }
-        if let Err(error) = crate::sink::check_spill_directory(policy, "validation") {
+        let usable = crate::validation::check_files_have_sources(recipe, bindings)
+            .and_then(|()| crate::sink::check_spill_directory(policy, "validation"));
+        if let Err(error) = usable {
             return finish_failed(id, error, started, recipe, policy, &progress);
         }
         progress.pass(
