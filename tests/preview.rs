@@ -1,5 +1,5 @@
-//! Ticket #24: workload phase measurements and reader diagnostics that count every
-//! affected record, through the public run seam over real JSON and CSV files.
+//! Workload phase measurements and reader diagnostics that count every affected
+//! record, through the public run seam over real JSON and CSV files.
 #[path = "support/run_fixture.rs"]
 mod run_fixture;
 use iresiphi::{ExecutionContext, RunReport};

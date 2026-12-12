@@ -1,6 +1,6 @@
-//! Slice 5: a lookup target in SQLite reduced to keys the executor transfers
-//! from a source elsewhere, through the public validate/explain/run seam.
-//! Contract: docs/spec/slice-5.md.
+//! A lookup target in SQLite reduced to keys the executor transfers from a
+//! source elsewhere, through the public validate/explain/run seam. The contract
+//! is in docs/spec/slice-5.md.
 use iresiphi::{
     ExecutionContext, RunReport,
     model::*,

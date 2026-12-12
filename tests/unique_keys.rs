@@ -1,6 +1,6 @@
-//! Issue #57: declared business-key uniqueness checks on sources,
-//! verified through public seams (`Recipe`, `validate`, `validate_bound`,
-//! `explain`, `explain_bound`, `ExecutionContext::run`, `run_bundle`).
+//! Declared business-key uniqueness checks on sources, verified through public
+//! seams (`Recipe`, `validate`, `validate_bound`, `explain`, `explain_bound`,
+//! `ExecutionContext::run`, `run_bundle`).
 
 use iresiphi::{
     Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, explain,
@@ -91,7 +91,7 @@ fn first_error_code(report: &iresiphi::validation::Report) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Slice 1: Model, canonical JSON compatibility, static validation, explain.
+// Model, canonical JSON compatibility, static validation, explain.
 
 #[test]
 fn empty_unique_is_omitted_from_canonical_json_and_preserves_hash() {
@@ -221,7 +221,7 @@ fn explain_exposes_declared_unique_checks_and_omits_when_absent() {
 }
 
 // ---------------------------------------------------------------------------
-// Slice 2: Runtime uniqueness detection, per-line status/reason, evidence,
+// Runtime uniqueness detection, per-line status/reason, evidence,
 // reconciliation totals, manifest check_results, and diagnostics.
 
 fn csv_binding(path: &Path) -> Binding {
@@ -457,7 +457,7 @@ fn clean_invoice_with_declared_unique_key_succeeds_with_zero_duplicates() {
 }
 
 // ---------------------------------------------------------------------------
-// Slice 3: Groups of 3+, composite keys, null keys, decimal/int64 normalization,
+// Groups of 3+, composite keys, null keys, decimal/int64 normalization,
 // multiple checks, combined lookup + duplicate, filters, grouped outputs,
 // bundles, and full bound validation.
 
@@ -832,7 +832,7 @@ fn output_filter_grouped_output_bundle_and_bound_validation_handle_duplicates() 
 }
 
 // ---------------------------------------------------------------------------
-// Slice 4: Streamed anchors, spilled sources, populations, and SQLite placement.
+// Streamed anchors, spilled sources, populations, and SQLite placement.
 
 #[test]
 fn streamed_anchor_and_spilled_target_retain_unique_keys() {

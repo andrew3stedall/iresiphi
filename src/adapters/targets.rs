@@ -16,13 +16,12 @@ use std::fs::File;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Fields a relationship target over `limits.target_bytes` keeps of each
-/// record (docs/spec/slice-7.md, phases 4 and 5): what a streamed anchor keeps
-/// (identity and the keys of its own relationships, so a spilled detail can be
-/// a parent), the fields relationships into it key on (`to_keys`, validity
-/// interval, period date) and the fields a dotted key of a later relationship
-/// reads from it, counting a population it gives recipients to as itself
-/// (phase 7). Matching, cardinality, interval, identity and detail parent
-/// checks read nothing else of it.
+/// record: what a streamed anchor keeps (identity and the keys of its own
+/// relationships, so a spilled detail can be a parent), the fields
+/// relationships into it key on (`to_keys`, validity interval, period date) and
+/// the fields a dotted key of a later relationship reads from it, counting a
+/// population it gives recipients to as itself. Matching, cardinality,
+/// interval, identity and detail parent checks read nothing else of it.
 pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::record::FieldNames {
     let mut names: BTreeSet<String> = key_fields(recipe, source).iter().cloned().collect();
     let ids = with_populations(recipe, &source.id);
@@ -68,15 +67,14 @@ pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::reco
     )
 }
 
-/// First read of a relationship target that may exceed `limits.target_bytes`
-/// (docs/spec/slice-7.md, phases 4 and 5). Records are held as a held source's are
-/// until their serialized bytes pass the budget. From then on every record,
-/// including those already held, goes to the spill store (a temporary file,
-/// or nothing when the SQLite snapshot is queried again), crosses the
-/// typed-batch boundary in batches, and only its key record is kept.
-/// `limits.retained_bytes` counts what is kept. A population's recipient
-/// source evaluates the population's filter on every full record and keeps
-/// the positions of the eligible ones (phase 7).
+/// First read of a relationship target that may exceed `limits.target_bytes`.
+/// Records are held as a held source's are until their serialized bytes pass
+/// the budget. From then on every record, including those already held, goes to
+/// the spill store (a temporary file, or nothing when the SQLite snapshot is
+/// queried again), crosses the typed-batch boundary in batches, and only its
+/// key record is kept. `limits.retained_bytes` counts what is kept. A
+/// population's recipient source evaluates the population's filter on every
+/// full record and keeps the positions of the eligible ones.
 pub(super) struct TargetCollector<'a> {
     pub(super) policy: &'a Policy,
     pub(super) recipe: &'a Recipe,
@@ -391,8 +389,7 @@ impl RowSink for TargetCollector<'_> {
     }
 }
 
-/// A spilled relationship target of one run (docs/spec/slice-7.md, phases 4
-/// and 5).
+/// A spilled relationship target of one run.
 pub(super) struct Target {
     pub(super) names: crate::record::FieldNames,
     pub(super) source: Source,

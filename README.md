@@ -277,8 +277,8 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 - [Developer-preview decision map](https://github.com/andrew3stedall/iresiphi/issues/2) indexes the invoice-review workflow and resolved planning decisions.
 - [Implementation status](docs/status.md) records completed work, verification gates and remaining scope.
 - [Engine and bindings evidence](docs/research/preview-engine-bindings.md) records primary-source findings and implementation acceptance gates.
-
-- [Initial design notes](DESIGN.md) record the current intent, the pilot gate that tests it, and the original design questions.
+- [Code map](docs/code-map.md) follows one run through the code, for anyone about to change it.
+- [Design notes](DESIGN.md) record the current intent, the pilot gate that tests it, and the original design questions with their answers.
 - [Shared terminology](CONTEXT.md) defines the domain language.
 - [Sources and execution](docs/design/sources-and-execution.md) captures format/location independence, cross-source composition, and proposed execution strategies.
 - [Domain grounding](docs/research/domain-grounding.md) examines related systems, documented tradeoffs, correctness pitfalls, lineage, and execution options. It includes a worked example and distinguishes evidence from hypotheses for Iresiphi.

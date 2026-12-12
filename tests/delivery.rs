@@ -1,5 +1,5 @@
-//! Cancellation and atomic local bundle delivery (#22, decision 13), verified through
-//! visible outputs: reports, manifests, the destination and its parent directory.
+//! Cancellation and atomic local bundle delivery, verified through visible
+//! outputs: reports, manifests, the destination and its parent directory.
 #[path = "support/run_fixture.rs"]
 mod run_fixture;
 use iresiphi::{

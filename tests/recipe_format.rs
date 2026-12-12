@@ -1,4 +1,4 @@
-//! Decision #8/#9: portable recipe format, canonical identity, bindings separation
+//! Portable recipe format, canonical identity, bindings separation
 //! and static/bound validation coverage, through public seams only.
 use iresiphi::{
     ExecutionContext,

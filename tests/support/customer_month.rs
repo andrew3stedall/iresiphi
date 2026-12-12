@@ -1,5 +1,5 @@
-//! The slice-2 customer/month acceptance fixture (docs/spec/slice-2.md), with the
-//! raw field names kept. Shared by population.rs, allocation.rs and the
+//! The customer/month fixture (described in docs/spec/slice-2.md), with the raw
+//! field names kept. Shared by population.rs, allocation.rs and the
 //! customer/month parity golden.
 #![allow(dead_code)]
 use iresiphi::{ExecutionContext, RunReport, engine::Table, model::*};
@@ -151,7 +151,7 @@ fn new(doc: Json) -> Fixture {
     }
 }
 
-/// Ticket #28: the sales half. Activity is declared complete.
+/// The sales half. Activity is declared complete.
 pub fn sales_fixture() -> Fixture {
     new(json!({
         "format_version":"0.1",
@@ -165,7 +165,7 @@ pub fn sales_fixture() -> Fixture {
     }))
 }
 
-/// Ticket #29: the full fixture with broadcast target context and allocated targets.
+/// The full fixture with broadcast target context and allocated targets.
 pub fn fixture() -> Fixture {
     let mut columns = sales_columns();
     columns.push(named(

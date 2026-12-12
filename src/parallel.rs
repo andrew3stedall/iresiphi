@@ -1,4 +1,4 @@
-//! Work spread over a run's own threads, taken back in order (issue #82).
+//! Work spread over a run's own threads, taken back in order.
 //!
 //! Every thread is scoped to the call that starts it and joined before that call
 //! returns, so no thread outlives its run. Results reach the caller in the order

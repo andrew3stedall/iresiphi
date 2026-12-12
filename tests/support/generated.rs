@@ -1,6 +1,6 @@
 //! Fixtures from `scripts/generate_fixture.py`, and bundle digests that do not
 //! depend on where the fixture was written or how long the run took. Shared by
-//! the multi-core suites (#82): `parallel.rs`, `parallel_cores.rs` and
+//! the multi-core suites: `parallel.rs`, `parallel_cores.rs` and
 //! `parallel_cancel.rs`.
 #![allow(dead_code)]
 use iresiphi::model::*;

@@ -1,6 +1,5 @@
-//! Ticket #21: aggregate and broadcast measures without changing their ownership
-//! (decision #7), through the public validate/explain/run seam over real CSV, JSON
-//! and XLSX files.
+//! Aggregate and broadcast measures without changing their ownership, through
+//! the public validate/explain/run seam over real CSV, JSON and XLSX files.
 #[path = "support/invoice.rs"]
 mod invoice;
 #[path = "support/workbook.rs"]

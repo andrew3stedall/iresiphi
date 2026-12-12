@@ -1,4 +1,4 @@
-"""Ticket #23 release gates through the installed Python package.
+"""Acceptance tests through the installed Python package.
 
 Run against an installed wheel from the repository root:
     python -m unittest discover -s tests -p "python_*.py" -v
@@ -112,7 +112,7 @@ class TwoSupplierParity(unittest.TestCase):
         self.assertEqual(error.report_id, error.report.run_id)
 
     def test_default_evidence_records_only_unresolved_lines(self):
-        """Slice 6: the default level keeps results and records problem lines."""
+        """The default level keeps results and records problem lines."""
         bindings = support.bindings(self.root)
         with iresiphi.run(self.recipe, bindings, support.policy(self.root)) as result:
             full_rows = {t: tagged_rows(result, t) for t in result.outputs}
@@ -235,7 +235,7 @@ def without_references(value):
 
 
 class CustomerMonthParity(unittest.TestCase):
-    """Slice 2 (#28, #29): explicit population, completeness and allocation on the
+    """Explicit population, completeness and allocation on the
     customer/month fixture, compared to tests/fixtures/customer_month.parity.json."""
 
     def setUp(self):
@@ -471,7 +471,7 @@ class ExactValues(unittest.TestCase):
         self.assertIn(raised.exception.code, {"VALUE_OUT_OF_RANGE", "INVALID_VALUE"})
 
     def test_from_tagged_errors_do_not_echo_values(self):
-        # Issue #66: Error.message never contains data values.
+        # Error.message never contains data values.
         secret_text = "SECRET-7731"
         surrogate = bytes([255]).decode("utf-8", "surrogateescape")
         for tagged, hidden in [

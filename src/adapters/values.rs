@@ -100,8 +100,8 @@ pub(crate) fn projected_names(source: &Source) -> crate::record::FieldNames {
     std::sync::Arc::new(source.projection.fields.keys().cloned().collect())
 }
 
-/// An empty record of a projection; filling its fields in name order keeps
-/// the shared name list (docs/spec/slice-7.md).
+/// An empty record of a projection; filling its fields in name order keeps the
+/// shared name list.
 pub(crate) fn blank_row(names: &crate::record::FieldNames, reference: &SourceReference) -> Row {
     Row {
         fields: crate::record::FieldMap::with_names(names.clone()),

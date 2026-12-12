@@ -1,4 +1,5 @@
-//! SQLite source reader (docs/spec/slice-3.md, "Contract: SQLite source").
+//! Reads tables and views of a SQLite database file. The contract is in
+//! docs/spec/slice-3.md.
 //!
 //! The database file is read once under the read policy and byte limits, like
 //! every other source, and the copy is queried read-only in memory. The
@@ -464,10 +465,10 @@ fn record_row(
 /// Rowids bound in one fetch query; far below SQLite's parameter limit.
 const FETCH_ROWIDS: usize = 512;
 
-/// The records at `rowids` (ascending, distinct) of the bound table, read
-/// again from the open snapshot exactly as [`read`] built them
-/// (docs/spec/slice-7.md, phase 4). Every rowid was read before, so a missing
-/// record or a value that no longer converts means the snapshot changed.
+/// The records at `rowids` (ascending, distinct) of the bound table, read again
+/// from the open snapshot exactly as [`read`] built them. Every rowid was read
+/// before, so a missing record or a value that no longer converts means the
+/// snapshot changed.
 pub(super) fn fetch(
     source: &Source,
     binding: &Binding,

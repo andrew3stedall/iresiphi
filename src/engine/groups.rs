@@ -52,9 +52,9 @@ pub(super) struct Grouping {
     pub(super) null_inputs: BTreeMap<String, usize>,
 }
 
-/// Reduce eligible lines to one row per present group (decision #7). Groups are
-/// never manufactured; measure input predicates have already been applied; the
-/// final predicate selects group rows afterwards and changes no measure.
+/// Reduce eligible lines to one row per present group. Groups are never
+/// manufactured; measure input predicates have already been applied; the final
+/// predicate selects group rows afterwards and changes no measure.
 pub(super) fn group(
     recipe: &Recipe,
     output: &Output,

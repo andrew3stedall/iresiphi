@@ -1,4 +1,5 @@
-//! Slice 7 phase 3: streamed anchors (docs/spec/slice-7.md).
+//! Streamed anchors: a source that outputs read line by line is read again in
+//! batches instead of being held.
 #[path = "support/invoice.rs"]
 mod invoice;
 #[path = "support/workbook.rs"]

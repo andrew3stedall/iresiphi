@@ -175,7 +175,8 @@ pub(super) fn success_manifest(
     if let (Some(target), serde_json::Value::Object(fields)) = (manifest.as_object_mut(), fields) {
         target.extend(fields);
     }
-    // Slice-2 sections appear only for recipes that declare them.
+    // Sections for populations, completeness and allocation appear only in runs
+    // of recipes that declare them.
     if !run.populations.is_empty() {
         manifest["populations"] = serde_json::json!(run.populations);
     }

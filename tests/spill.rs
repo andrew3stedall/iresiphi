@@ -1,7 +1,7 @@
-//! Slice 7 phases 4 to 7: relationship targets and population recipients over
-//! `limits.target_bytes` hold their key records and read the records a batch
-//! of anchor lines or population members reaches, and members are derived
-//! from their recipient and period (docs/spec/slice-7.md).
+//! Relationship targets and population recipients over `limits.target_bytes`
+//! hold their key records and read the records a batch of anchor lines or
+//! population members reaches, and members are derived from their recipient and
+//! period.
 #[path = "support/customer_month.rs"]
 mod customer_month;
 #[path = "support/invoice.rs"]
@@ -329,7 +329,7 @@ fn a_sqlite_target_is_queried_at_its_source_unless_placement_is_local() {
 }
 
 /// A streamed SQLite anchor is still being read while its batches query a
-/// target spilled in the same file, on one thread or on several (#82).
+/// target spilled in the same file, on one thread or on several.
 #[test]
 fn a_streamed_sqlite_anchor_reads_beside_a_queried_target_in_its_file() {
     let (dir, recipe, mut bindings, policy) = orders_and_customers();
@@ -370,7 +370,7 @@ fn a_streamed_sqlite_anchor_reads_beside_a_queried_target_in_its_file() {
     }
 }
 
-// --- Phase 5: one-to-many details and anchored targets -------------------------
+// --- One-to-many details and anchored targets -------------------------
 
 /// A per-line aggregate over a one-to-many detail relationship.
 fn aggregate(relationship: &str, function: &str, input: Option<&str>) -> Json {
@@ -812,10 +812,9 @@ fn run_fixture(fixture: &customer_month::Fixture, policy: &Policy) -> RunReport 
     )
 }
 
-/// A population's activity spills over the budget (docs/spec/slice-7.md,
-/// phase 6): members read their transactions in batches and allocation runs
-/// in batches of members. Recipients spill too (phase 7); the allocation
-/// quantity stays held.
+/// A population's activity spills over the budget: members read their
+/// transactions in batches and allocation runs in batches of members.
+/// Recipients spill too; the allocation quantity stays held.
 #[test]
 fn population_activity_spills_and_allocation_runs_in_batches() {
     let fixture = customer_month_with_strays();
@@ -912,7 +911,7 @@ fn weighted_customer_month() -> customer_month::Fixture {
 }
 
 /// Allocation weights and recipient filters read spilled lookups through the
-/// batch of members that reaches them (phase 6, clause 2).
+/// batch of members that reaches them.
 #[test]
 fn allocation_weights_read_spilled_lookups() {
     let fixture = weighted_customer_month();
@@ -936,7 +935,7 @@ fn allocation_weights_read_spilled_lookups() {
 }
 
 /// Each allocation's summary gives its entries and their bytes, and those
-/// entries count toward `limits.retained_bytes` (phase 6, clauses 3 and 7).
+/// entries count toward `limits.retained_bytes`.
 #[test]
 fn allocation_entries_count_toward_retained_bytes() {
     let mut fixture = customer_month::fixture();
@@ -958,8 +957,8 @@ fn allocation_entries_count_toward_retained_bytes() {
             &AtomicBool::new(false),
         )
     };
-    // The smallest budget that holds every source record; members are
-    // derived and add nothing (phase 7).
+    // The smallest budget that holds every source record; members are derived
+    // and add nothing.
     let mut limited_before_allocation = |fixture: &customer_month::Fixture| {
         let report = run(fixture);
         report.status == "failed"
@@ -992,7 +991,7 @@ fn allocation_entries_count_toward_retained_bytes() {
 }
 
 /// A source read only for a population's periods keeps only its distinct
-/// periods, and its read record says how many it gave (phase 6, clause 5).
+/// periods, and its read record says how many it gave.
 #[test]
 fn a_source_read_only_for_periods_keeps_its_periods() {
     let mut fixture = customer_month::sales_fixture();
@@ -1057,7 +1056,7 @@ fn row_limits_apply_to_a_spilled_detail_as_to_a_held_one() {
     );
 }
 
-// --- Phase 7: derived members and spilled recipients ---------------------------
+// --- Derived members and spilled recipients ---------------------------
 
 /// The customer/month fixture with stray transactions, a population that
 /// leaves out customers whose share is 3 (B), and an output anchored at the
@@ -1077,10 +1076,9 @@ fn filtered_customer_month() -> customer_month::Fixture {
     fixture
 }
 
-/// A population's recipient source over the budget spills like a lookup
-/// target, and members are derived from their recipient and period whatever
-/// the batch size, including batches that split a recipient's periods
-/// (docs/spec/slice-7.md, phase 7).
+/// A population's recipient source over the budget spills like a lookup target,
+/// and members are derived from their recipient and period whatever the batch
+/// size, including batches that split a recipient's periods.
 #[test]
 fn recipients_spill_and_members_are_derived() {
     let fixture = filtered_customer_month();
@@ -1142,7 +1140,7 @@ fn recipients_spill_and_members_are_derived() {
 
 /// Customers carry a wide note that only an output column reads. Held, they
 /// pass `limits.retained_bytes`; spilled, only their key records count, and
-/// each member still reads its recipient's note (phase 7, clauses 2 and 4).
+/// each member still reads its recipient's note.
 #[test]
 fn a_recipient_source_larger_than_the_retained_budget_runs_when_spilled() {
     let mut fixture = customer_month::sales_fixture();
@@ -1197,9 +1195,9 @@ fn a_recipient_source_larger_than_the_retained_budget_runs_when_spilled() {
     }
 }
 
-/// A detail output anchored at the transactions takes its parent lines from
-/// the population: each parent is a member, derived when it is read, and its
-/// identity and reference are those of a stored member (phase 7, clause 1).
+/// A detail output anchored at the transactions takes its parent lines from the
+/// population: each parent is a member, derived when it is read, and its
+/// identity and reference are those of a stored member.
 #[test]
 fn a_detail_output_takes_derived_members_as_parents() {
     let mut fixture = customer_month_with_strays();

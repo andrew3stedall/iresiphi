@@ -1,3 +1,14 @@
+//! Decide whether a recipe makes sense before anything is read, and describe it.
+//!
+//! - [`validate`] runs the checks listed in `STAGES`, in order, and opens no file.
+//!   [`validate_bound`] adds whether the bound files can be read, and on request a
+//!   full check of their data.
+//! - [`explain`] and [`explain_bound`] describe the recipe's steps and say where
+//!   every output column comes from.
+//! - `expression_type` gives the type of an expression, and `expand` turns
+//!   populations and outputs that others read into sources, so that the rest of
+//!   the code treats them like any other source.
+//! - Canonical JSON and the recipe hash are made here.
 use crate::cancel::Cancellation;
 use crate::model::*;
 use serde::{Deserialize, Serialize, de};
@@ -424,7 +435,7 @@ fn detail_input(
 }
 
 // ---------------------------------------------------------------------------
-// Output-scoped references and measure ownership (decision #7).
+// Output-scoped references and measure ownership.
 
 /// Rewrite every reference to an output's own columns
 /// (`{"op":"field","source":<output id>,"field":<name>}`) with `resolve(name)`.
@@ -1127,8 +1138,9 @@ fn check_capabilities(r: &Recipe) -> Result<()> {
             return Err(error("UNSUPPORTED_CAPABILITY", cap));
         }
     }
-    // Slice-2 declarations name the capability they need, so a document says what
-    // it requires before any of its declarations are read.
+    // Populations, completeness and allocation name the capability they need,
+    // so a document says what it requires before any of its declarations are
+    // read.
     let declared = |cap: &str| r.required_capabilities.iter().any(|c| c == cap);
     if !r.populations.is_empty() && !declared("population") {
         return Err(error(
@@ -2666,10 +2678,10 @@ pub fn validate_bound(
     let never = std::sync::atomic::AtomicBool::new(false);
     validate_bound_with_cancel(recipe, bindings, policy, data_checks, &never)
 }
-/// [`validate_bound`] whose `"full"` data checks run under `cancel` (decision
-/// 13). A cancelled run leaves the report invalid: the `data` check is
-/// `"cancelled"` with the run's `CANCELLED` diagnostic and every `data.*`
-/// check is `"not-run"`. Modes that do not execute never read `cancel`.
+/// [`validate_bound`] whose `"full"` data checks run under `cancel`. A
+/// cancelled run leaves the report invalid: the `data` check is `"cancelled"`
+/// with the run's `CANCELLED` diagnostic and every `data.*` check is
+/// `"not-run"`. Modes that do not execute never read `cancel`.
 pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
     recipe: &Recipe,
     bindings: &Bindings,
@@ -2853,7 +2865,7 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
 }
 
 // ---------------------------------------------------------------------------
-// Slice 2: explicit populations and allocation (docs/spec/slice-2.md).
+// Explicit populations and allocation. The contract is in docs/spec/slice-2.md.
 
 /// The population declared with `id`, if any.
 pub(crate) fn population<'a>(r: &'a Recipe, id: &str) -> Option<&'a Population> {

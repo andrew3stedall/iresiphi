@@ -1,4 +1,4 @@
-//! Single-pass JSON source decoding (issue #84).
+//! Single-pass JSON source decoding.
 //!
 //! One `serde_json` pass over the byte slice validates the whole document
 //! (syntax, and unique keys after escape decoding, even in unprojected

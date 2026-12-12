@@ -1,3 +1,4 @@
+//! Invoice review from files to results: lookups, details, grouping and validation.
 #[path = "support/workbook.rs"]
 mod workbook_support;
 use iresiphi::{ExecutionContext, model::*};
@@ -220,7 +221,7 @@ fn rebind_saved_recipe_uses_new_rates_without_editing_invoices() {
 fn bound_validation_reports_coverage_without_implicitly_scanning() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, bindings, policy) = fixture(root.path());
-    // Decision #9: bound validation inspects source schemas but scans no data, so a
+    // Bound validation inspects source schemas but scans no data, so a
     // malformed record value passes none-mode and fails only the full scan.
     let path = root.path().join("a.json");
     let text = std::fs::read_to_string(&path).unwrap();

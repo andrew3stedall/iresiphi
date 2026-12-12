@@ -19,7 +19,7 @@ with sqlite3.connect(path) as db:
         (6, 'B', '2025-12-31', '75.25', 1),
     ])
 
-# Slice 4 uses the same orders plus an old D order and a co-located target.
+# Both-sides-in-SQLite lookups use the same orders plus an old D order and a co-located target.
 import shutil
 
 colocated = path.with_name('sales-colocated.sqlite')

@@ -10,10 +10,9 @@ use crate::model::*;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
 
-/// Source `id` and the populations that take their recipients from it. A
-/// member carries its recipient's fields, so the recipient source keeps the
-/// fields that relationships from or to such a population key on
-/// (docs/spec/slice-7.md, phase 7).
+/// Source `id` and the populations that take their recipients from it. A member
+/// carries its recipient's fields, so the recipient source keeps the fields
+/// that relationships from or to such a population key on.
 pub(super) fn with_populations<'r>(recipe: &'r Recipe, id: &'r str) -> Vec<&'r str> {
     std::iter::once(id)
         .chain(
@@ -26,12 +25,11 @@ pub(super) fn with_populations<'r>(recipe: &'r Recipe, id: &'r str) -> Vec<&'r s
         .collect()
 }
 
-/// Fields a streamed anchor keeps of each record: its identity, the fields
-/// its relationships key on (docs/spec/slice-7.md, phase 3), including those
-/// of the populations it gives recipients to (phase 7), and the fields a
-/// population takes its periods from (phase 6). Lookups, transfers, identity
-/// checks, detail parents and period sets read nothing else of an anchor
-/// record.
+/// Fields a streamed anchor keeps of each record: its identity, the fields its
+/// relationships key on, including those of the populations it gives recipients
+/// to, and the fields a population takes its periods from. Lookups, transfers,
+/// identity checks, detail parents and period sets read nothing else of an
+/// anchor record.
 pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::FieldNames {
     let mut names: BTreeSet<&String> = source.identity.iter().collect();
     names.extend(source.unique.iter().flat_map(|u| u.keys.iter()));
@@ -93,9 +91,9 @@ pub(super) fn period_fields<'r>(recipe: &'r Recipe, id: &str) -> impl Iterator<I
         .map(|from| &from.field)
 }
 
-/// The period set one field of a source gives a population
-/// (docs/spec/slice-7.md, phase 6): its distinct calendar months, and the
-/// records whose value is not one, counted with capped samples.
+/// The period set one field of a source gives a population: its distinct
+/// calendar months, and the records whose value is not one, counted with capped
+/// samples.
 #[derive(Debug, Default)]
 pub(crate) struct Periods {
     pub(crate) distinct: BTreeSet<String>,

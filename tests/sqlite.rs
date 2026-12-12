@@ -1,6 +1,6 @@
-//! Slice 3: a SQLite database source and source-side placement of an output's
-//! anchor eligibility, through the public validate/explain/run seam.
-//! Contract: docs/spec/slice-3.md.
+//! A SQLite database source and source-side placement of an output's anchor
+//! eligibility, through the public validate/explain/run seam. The contract is
+//! in docs/spec/slice-3.md.
 use iresiphi::{
     ExecutionContext, RunReport,
     model::*,
@@ -901,7 +901,7 @@ fn a_utf16_database_is_read_locally_with_the_same_result() {
     );
 }
 
-// Slice 4: both bindings use one independently admitted SQLite snapshot.
+// Both bindings use one independently admitted SQLite snapshot.
 fn colocated_fixture() -> Fixture {
     let mut f = fixture();
     database(
@@ -1333,7 +1333,7 @@ fn reduction_aliases_and_decimal_from_identity_are_exact() {
     f.doc["sources"][0]["grain"] = json!(["net"]);
     let local = f.succeeded();
     f.policy.placement = Placement::RequireSource;
-    // Remove eligibility: slice 3 deliberately keeps decimal anchor identities local.
+    // Remove eligibility: placement keeps a filter local when the anchor identity is a decimal.
     f.doc["outputs"][0]
         .as_object_mut()
         .unwrap()

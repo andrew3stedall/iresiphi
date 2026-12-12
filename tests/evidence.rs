@@ -1,5 +1,5 @@
-//! Slice 6: a run records evidence for lines that did not resolve unless the
-//! policy asks for every line (docs/spec/slice-6.md).
+//! A run records evidence for lines that did not resolve unless the policy asks
+//! for every line.
 #[path = "support/invoice.rs"]
 mod invoice;
 #[path = "support/workbook.rs"]

@@ -1,4 +1,4 @@
-//! Where a run's rows go as they are produced (docs/spec/slice-7.md, phase 2).
+//! Where a run's rows go as they are produced.
 //!
 //! A memory run keeps them ([`Retained`]); a bundle run writes them to its staging
 //! directory and keeps nothing ([`Bundled`]). [`Results`] sits in front of either and

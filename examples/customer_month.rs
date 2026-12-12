@@ -1,6 +1,6 @@
-//! The slice-2 customer/month example: sales aggregated onto an explicit
-//! customer × month population, regional targets broadcast as context, and the
-//! same targets allocated by each customer's share.
+//! The customer/month example: sales aggregated onto an explicit customer ×
+//! month population, regional targets broadcast as context, and the same
+//! targets allocated by each customer's share.
 //!
 //! ```text
 //! cargo run --example customer_month -- WORK_DIR

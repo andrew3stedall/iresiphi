@@ -145,7 +145,7 @@ def generated(root, lines):
     return recipe, bindings, policy
 
 
-# -- slice 2: the customer/month fixture (tests/support/customer_month.rs) ---------------
+# -- the customer/month fixture (tests/support/customer_month.rs) ---------------
 
 CUSTOMER_MONTH_GOLDEN = REPO / "tests" / "fixtures" / "customer_month.parity.json"
 CUSTOMERS = "CustNo,SalesArea,Share\nA,North,1\nB,North,3\nC,South,1\n"
@@ -168,7 +168,7 @@ def customer_month_bindings(root):
 
 
 def customer_month_declaration(recipient_filter=None, output_filter=None, nullable_share=False):
-    """The full slice-2 fixture: sales aggregated onto customer × month, broadcast
+    """The full customer/month fixture: sales aggregated onto customer × month, broadcast
     regional targets and targets allocated by Share."""
     s = b.string_type
     sources = [

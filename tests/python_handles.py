@@ -1,4 +1,4 @@
-"""Ticket #23: handle ownership, bounded batches, close semantics and error records."""
+"""Handle ownership, bounded batches, close semantics and error records."""
 import datetime
 import os
 import tempfile

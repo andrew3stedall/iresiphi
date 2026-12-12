@@ -13,8 +13,8 @@ lines, so 50 lines per invoice). Line i has i % 4
 observed components (0 to 3), so component counts vary from line to line. Line 3 has
 an unmapped item and stays unresolved. Every line has an XLSX enrichment row.
 
-With --workload customer-month it writes the customer/month workload instead
-(docs/spec/slice-7.md): the recipe of examples/customer_month.iresiphi over
+With --workload customer-month it writes the customer/month workload instead:
+the recipe of examples/customer_month.iresiphi over
 --customers customers in four sales areas, twelve months of 2026 taken from the
 targets' periods, and --transactions transactions spread over those months.
 Example: python scripts/generate_fixture.py /tmp/iresiphi-cm --workload customer-month

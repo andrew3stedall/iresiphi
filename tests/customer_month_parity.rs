@@ -1,12 +1,12 @@
-//! Tickets #28 and #29: the Rust half of the customer/month parity golden.
+//! The Rust half of the customer/month parity golden.
 //!
-//! The slice-2 acceptance fixture (docs/spec/slice-2.md) runs through the public
-//! Rust API and is compared to the committed golden file
+//! The customer/month fixture (described in docs/spec/slice-2.md) runs through
+//! the public Rust API and is compared to the committed golden file
 //! `tests/fixtures/customer_month.parity.json`. The Python suite
 //! (`tests/python_acceptance.py`, `CustomerMonthParity`) builds the same recipe
 //! with `iresiphi.build`, runs it through the Python bindings and compares
-//! against the same file. Regenerate with
-//! `IRESIPHI_BLESS=1 cargo test --test customer_month_parity`.
+//! against the same file. Regenerate with `IRESIPHI_BLESS=1 cargo test --test
+//! customer_month_parity`.
 #[path = "support/customer_month.rs"]
 mod customer_month;
 use customer_month::*;

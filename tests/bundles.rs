@@ -1,3 +1,4 @@
+//! Writing a run to a directory and reading it back.
 use iresiphi::{ExecutionContext, model::*};
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 fn fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
@@ -156,8 +157,9 @@ fn wide() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     (dir, recipe, bindings, policy)
 }
 
-/// Slice 7 phase 2: a bundle run writes rows as it produces them and keeps none, so
-/// `limits.retained_bytes` does not bound its results; `limits.output_bytes` does.
+/// A bundle run writes rows as it produces them and keeps none, so
+/// `limits.retained_bytes` does not bound its results; `limits.output_bytes`
+/// does.
 #[test]
 fn bundle_runs_retain_no_results() {
     let (dir, recipe, bindings, mut policy) = wide();
@@ -326,7 +328,7 @@ fn corrupt_cell(file: &std::path::Path, column: &str, text: &str) {
     writer.flush().unwrap();
 }
 
-/// Issue #66: `Error.message` never contains source data values, and bundle cells hold
+/// `Error.message` never contains source data values, and bundle cells hold
 /// values derived from source records. A corrupt cell is located, not echoed.
 #[test]
 fn corrupt_bundle_cells_are_located_without_echoing_their_value() {

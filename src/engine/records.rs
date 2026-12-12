@@ -152,13 +152,12 @@ pub(super) fn spill_projections<'a>(
     }
 }
 
-/// Read the records that anchor lines `lines` of `anchor` read and the
-/// executor does not hold (docs/spec/slice-7.md, phases 4 to 7): the lines'
-/// own records when the anchor spilled or is a population, and those the
-/// lines reach through any chain of relationships, one-to-many details
-/// included. A member is built from its recipient's record, which a spilled
-/// recipient source reads first. Outputs, evidence and aggregates read other
-/// records only along those chains.
+/// Read the records that anchor lines `lines` of `anchor` read and the executor
+/// does not hold: the lines' own records when the anchor spilled or is a
+/// population, and those the lines reach through any chain of relationships,
+/// one-to-many details included. A member is built from its recipient's record,
+/// which a spilled recipient source reads first. Outputs, evidence and
+/// aggregates read other records only along those chains.
 pub(super) fn fetch_batch(
     Records {
         recipe,

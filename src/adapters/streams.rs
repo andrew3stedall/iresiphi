@@ -32,24 +32,23 @@ pub(super) struct Deferred {
     pub(super) rows: usize,
 }
 
-/// What a run's first read leaves for later reads (docs/spec/slice-7.md):
-/// streamed anchors (phase 3), whose key records the executor holds and whose
-/// records each output reads again from here in batches; spilled relationship
-/// targets (phases 4 and 5); and the period sets of population period sources
-/// (phase 6). Every read decodes the same bytes, so every read sees the
-/// records the first read checked.
+/// What a run's first read leaves for later reads: streamed anchors, whose key
+/// records the executor holds and whose records each output reads again from
+/// here in batches; spilled relationship targets; and the period sets of
+/// population period sources. Every read decodes the same bytes, so every read
+/// sees the records the first read checked.
 #[derive(Default)]
 pub(crate) struct Streams {
     pub(super) sources: BTreeMap<String, Deferred>,
-    /// Relationship targets over `limits.target_bytes` (phases 4 and 5).
+    /// Relationship targets over `limits.target_bytes`.
     pub(super) targets: BTreeMap<String, Target>,
     pub(super) snapshots: BTreeMap<Vec<u8>, SqliteSnapshot>,
-    /// Period sets taken by the first read, by source and field (phase 6).
+    /// Period sets taken by the first read, by source and field.
     pub(super) periods: BTreeMap<(String, String), Periods>,
     /// Records of sources read only for periods, which are not kept.
     pub(super) period_records: usize,
-    /// Eligible recipients of each population whose recipient source was
-    /// read as a possible spill, by population (phase 7).
+    /// Eligible recipients of each population whose recipient source was read
+    /// as a possible spill, by population.
     pub(super) eligible: BTreeMap<String, Eligible>,
 }
 
@@ -292,9 +291,9 @@ impl Streams {
     }
 }
 
-/// A spilled record read again must be the record the first read stored
-/// (docs/spec/slice-7.md, phase 4 clause 5). A source changed on disk is never
-/// seen, so these tests damage the run's own store to reach the guard.
+/// A spilled record read again must be the record the first read stored. A
+/// source changed on disk is never seen, so these tests damage the run's own
+/// store to reach the guard.
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::{Retention, read_for_run};

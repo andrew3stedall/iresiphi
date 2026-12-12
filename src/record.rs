@@ -1,4 +1,4 @@
-//! Compact per-record field storage (docs/spec/slice-7.md).
+//! Compact storage for the fields of one record.
 //!
 //! Records of one source share a single sorted list of field names, so each
 //! record holds only its values. A record serializes exactly like the

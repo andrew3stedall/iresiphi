@@ -1,0 +1,147 @@
+# Code map
+
+This page follows one run through the code. Read it before your first change. For
+what the library does rather than how, start with the [README](../README.md), and
+see [CONTEXT.md](../CONTEXT.md) for the words the code uses, such as anchor, grain
+and population.
+
+## Three languages, one core
+
+```
+python/iresiphi/authoring.py      bindings/node/src/authoring.ts
+   records, lookups, outputs         the same in TypeScript
+            |                                  |
+            +------ recipe document (JSON) -----+
+                              |
+   src/python.rs      src (Rust core)      bindings/node/src/lib.rs
+```
+
+Python and TypeScript only build a recipe document and hand it over. Every check,
+calculation and file access is in Rust, so a rule changed there changes for both.
+
+| To change | Look in |
+| --- | --- |
+| How a recipe is written | `python/iresiphi/authoring.py` and `bindings/node/src/authoring.ts`, together |
+| What a recipe document may say | `src/model.rs`, then `src/validation.rs` |
+| What happens in a run | `src/engine.rs` and `src/engine/` |
+| How a file type is read | `src/adapters/` |
+| How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs` |
+
+## One run, step by step
+
+`rsp.run(recipe, files)` reaches `ExecutionContext::run` in `src/engine.rs`. With a
+`destination` it reaches `run_bundle` in the same file, which writes rows to a new
+directory instead of keeping them. The steps between are the same.
+
+**1. Take the inputs.** `python.rs` or the Node `lib.rs` parses the document into the
+types in `model.rs`. `recipe_fault.rs` finds the declaration to name when it does not
+parse. `access.rs` works out which files the run may read and write.
+
+**2. Check the recipe.** `validation.rs` runs its `STAGES` in order without opening a
+file. `expand` then adds each population as a source, and each output that another
+output reads, so later steps treat them like any other source.
+
+The remaining steps are the body of `execute` in `src/engine.rs`.
+
+**3. Read the sources.** `engine/reading.rs` decides what the run keeps of each source:
+all its records, or only its keys when it is read again in batches. `placement.rs`
+decides which filters a SQLite database can apply itself. `adapters/materialize.rs`
+then reads the sources, independent files at the same time:
+
+- `loading.rs` reads one source, and `files.rs` opens its file.
+- `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
+- `values.rs` and `decimal_text.rs` turn each field into a typed value.
+- `collector.rs` passes each record to what keeps it: `rows.rs`, `key_records.rs` or
+  `targets.rs`. `targets.rs` moves a large lookup source to disk, through `store.rs`.
+
+**4. Check the data.** `adapters/identities.rs` has already refused a source in which
+two records share an identity. `engine/checks.rs` checks declared unique keys and
+validity dates.
+
+**5. Build the populations.** `engine/populations.rs` combines every recipient with
+every period.
+
+**6. Match the records.** `engine/lookups.rs` goes through the relationships in an
+order that has each one's keys ready. For each it decides whether every record found
+one match, none or several.
+
+- `pairs.rs` finds the matches with an index of the keys. `engine_join.rs` finds them
+  with a DataFusion join for small inputs, for numeric ranges, and when the matches
+  would not fit in the memory the index may use.
+- `qualify.rs` and `temporal.rs` apply dates and ranges.
+- `agreement.rs` accepts several matches that agree on everything the recipe reads.
+
+**7. Calculate and write the outputs.** `engine/outputs.rs` produces them in the order
+the recipe gives.
+
+- `lines.rs` hands parts of the anchor's records to worker threads. `line.rs`
+  calculates one line: filter, columns, status.
+- `expressions.rs` prepares the expressions of an output, and `eval.rs` with
+  `scalar.rs` calculates them.
+- `records.rs` gives a line the records it reads, fetching them from disk if needed.
+- `line_evidence.rs` records where the line's values came from.
+- `groups.rs` reduces lines to one row per group. `summaries.rs` does it for an output
+  that reads another output.
+- `allocation_entries.rs` collects what an allocation shares out, and `allocation.rs`
+  shares it.
+- `results.rs` passes rows on to memory or to the destination, and counts them
+  against the limits.
+
+**8. Report.** `engine/progress.rs` has noted each check and timing on the way.
+`engine/report.rs` turns that into the manifest, for a run that failed too. For a
+destination, `admission.rs` then adds the manifest and the schema, and `sink.rs` moves
+the finished directory into place in one step.
+
+## The modules around those
+
+| Module | For |
+| --- | --- |
+| `cancel.rs` | Stopping a run when its caller asks |
+| `record.rs` | How one record is held in memory |
+| `spill.rs` | The format of a record moved to disk |
+| `json_string.rs` | Escaping text in JSON |
+| `pipeline.rs` | A run that is prepared now and started later |
+| `adapters/bindings.rs`, `inspect.rs` | What a binding says, and comparing a file's columns with the recipe |
+| `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
+| `adapters/decode.rs` | Decoding a large file on several threads |
+| `adapters/streams.rs` | Reading a source's records again after the first read |
+| `adapters/batches.rs` | Records as Arrow batches, for callers |
+| `adapters/xlsx_*.rs` | Checking a workbook, its settings, its cells, and a fast reader for plain sheets |
+| `engine/batches.rs` | Cutting the records of an output into parts |
+| `engine/totals.rs` | Totals of every numeric column |
+
+## Rules that hold everywhere
+
+- **Decimals are exact.** No value passes through a float, in any language.
+- **Order does not depend on threads.** `parallel.rs` returns work in the order it was
+  handed out, so a run gives the same rows and the same first error on any machine.
+- **A line whose lookup fails is not dropped.** It stays in the output with a status
+  and a reason, unless the relationship is strict, which fails the run.
+- **Limits are checked as the work goes**, not after. A run that passes one stops with
+  `RESOURCE_LIMIT` and names the limit.
+- **Errors do not show data** unless the policy sets `diagnostic_values`.
+- **A saved recipe keeps its hash.** A new field in `model.rs` is left out of the
+  canonical JSON while it is unused.
+
+## Tests
+
+`tests/*.rs` go through the public API with real files, one file per subject.
+`tests/python_*.py` and `bindings/node/test` run against the built packages.
+`tests/fixtures/*.parity.json` hold results that Rust, Python and Node must all give.
+[Local checks](ci.md) says how to run them.
+
+## Contracts
+
+`docs/spec` keeps the contract each feature was built to. These are the ones to read
+before changing a rule:
+
+| Subject | Contract |
+| --- | --- |
+| Populations and allocation | [slice-2](spec/slice-2.md) |
+| SQLite, and filtering inside it | [slice-3](spec/slice-3.md), [slice-4](spec/slice-4.md) |
+| Sending keys to a database | [slice-5](spec/slice-5.md) |
+| What evidence a run records | [slice-6](spec/slice-6.md) |
+| Batches, spilling and memory | [slice-7](spec/slice-7.md) |
+| Recipe format and hashes | [decision-08](spec/decision-08.md) |
+| Errors and checks | [decision-09](spec/decision-09.md) |
+| Limits, cancelling and delivery | [decision-13](spec/decision-13.md) |

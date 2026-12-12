@@ -1,5 +1,6 @@
-//! Find the matching records of a relationship with a DataFusion join, for joins too
-//! large to hold an index of, and for numeric ranges.
+//! Find the matching records of a relationship with a DataFusion join, for small
+//! inputs, for numeric ranges, and when the matches would not fit in the memory an
+//! index may use.
 use super::{check, engine_error, key, lookups::Candidates, pairs::Sides, qualify::qualified};
 use crate::admission::{PARTITIONS, RunControl, WORKER_THREAD, engine_batch_rows};
 use crate::model::*;

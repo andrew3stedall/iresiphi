@@ -1,4 +1,4 @@
-//! Public contract tests for the local JSON and CSV source adapters (#18).
+//! Public contract tests for the local JSON and CSV source adapters.
 use iresiphi::{
     ExecutionContext,
     adapters::{read_batches, read_sources},

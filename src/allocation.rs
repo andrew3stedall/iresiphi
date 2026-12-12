@@ -1,5 +1,5 @@
-//! Allocation of a coarse quantity onto explicit population members
-//! (docs/spec/slice-2.md, "Contract: allocation").
+//! Allocation of a coarse quantity onto explicit population members. The
+//! contract is in docs/spec/slice-2.md.
 //!
 //! Shares are exact: `quantity × weight ÷ sum(weights in partition)` over
 //! arbitrary-precision integers, then quantized to the declared scale.
