@@ -356,7 +356,7 @@ class Handles(unittest.TestCase):
             iresiphi.run(iresiphi.Recipe(lines_recipe()), self.bindings, {"allowed_read_roots": "x"})
         self.assertEqual(raised.exception.code, "INVALID_POLICY")
         with self.assertRaises(iresiphi.IresiphiError) as raised:
-            iresiphi.Recipe(lines_recipe()).validate(self.bindings, None)
+            iresiphi.Recipe(lines_recipe()).validate(None, self.policy())
         self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
 
 

@@ -10,10 +10,10 @@ Module-level entry points exported directly from `import iresiphi`.
 
 | Function | Signature | Purpose |
 | --- | --- | --- |
-| [`plan`](#plan) | `plan(recipe, bindings, policy)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening sources. |
+| [`plan`](#plan) | `plan(recipe, bindings, policy=None)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening sources. |
 | [`validate`](#validate) | `validate(recipe, bindings=None, policy=None, data_checks="none")` | Run static or bound validation checks on a recipe. |
 | [`explain`](#explain) | `explain(recipe, bindings=None, policy=None)` | Inspect a recipe's logical plan, lineage, and bound execution plan. |
-| [`run`](#run) | `run(recipe, bindings, policy, cancel=None, destination=None)` | Execute a recipe on a fresh [`ExecutionContext`](../classes/execution-context.md). |
+| [`run`](#run) | `run(recipe, bindings, policy=None, cancel=None, destination=None)` | Execute a recipe on a fresh [`ExecutionContext`](../classes/execution-context.md). |
 | [`load`](#load) | `load(path)` | Load and validate a saved `.iresiphi` file from disk. |
 | [`save`](#save) | `save(recipe, path)` | Write a [`Recipe`](../classes/recipe.md) to a new `.iresiphi` file on disk. |
 | [`read_bundle`](#read_bundle) | `read_bundle(path)` | Read a committed output bundle directory into exact Python rows. |
@@ -39,14 +39,14 @@ Bind a [`Recipe`](../classes/recipe.md), source bindings, and runtime policy int
 ### Syntax
 
 ```python
-iresiphi.plan(recipe: Recipe, bindings: dict, policy: dict) -> Pipeline
+iresiphi.plan(recipe: Recipe, bindings: dict, policy: dict | None = None) -> Pipeline
 ```
 
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(required)*: Mapping of source IDs to [`build.binding`](../builders/runtime-bindings-policy.md#binding) dicts.
-- **`policy`** *(required)*: Runtime [`build.policy`](../builders/runtime-bindings-policy.md#policy) dict.
+- **`bindings`** *(required)*: The file for each source, by source ID: what [`json`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite) returns.
+- **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 
 ### Returns
 
@@ -174,7 +174,7 @@ Execute a [`Recipe`](../classes/recipe.md) on a fresh [`ExecutionContext`](../cl
 iresiphi.run(
     recipe: Recipe,
     bindings: dict,
-    policy: dict,
+    policy: dict | None = None,
     cancel: CancellationToken | None = None,
     destination: str | os.PathLike | None = None,
 ) -> RunResult
@@ -183,8 +183,8 @@ iresiphi.run(
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(required)*: Mapping of source IDs to [`build.binding`](../builders/runtime-bindings-policy.md#binding) dicts.
-- **`policy`** *(required)*: Runtime [`build.policy`](../builders/runtime-bindings-policy.md#policy) dict.
+- **`bindings`** *(required)*: The file for each source, by source ID: what [`json`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite) returns.
+- **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 - **`cancel`** *(optional)*: [`CancellationToken`](../classes/cancellation-token.md) for cooperative cancellation.
 - **`destination`** *(optional)*: New directory path for writing a committed bundle. Omit (`None`) to collect results in memory.
 
@@ -203,9 +203,10 @@ A [`RunResult`](../classes/run-result.md) handle (for status `"succeeded"` or `"
 ```python
 import iresiphi
 
-with iresiphi.run(recipe, bindings, policy) as result:
+with iresiphi.run(recipe, {"orders": iresiphi.csv("orders.csv")}) as result:
     print(result.run_id, result.status)
-    rows = result.batch("totals")
+    for row in result.rows("totals"):
+        print(row)
 ```
 
 ### See Also
@@ -254,7 +255,7 @@ with iresiphi.load("examples/customer_month.iresiphi") as recipe:
 
 ## `save`
 
-Write a [`Recipe`](../classes/recipe.md) to a **new** `.iresiphi` file using Rust's exact UTF-8 JSON serializer.
+Write a [`Recipe`](../classes/recipe.md) to a **new** `.iresiphi` file using Rust's exact UTF-8 JSON serializer. `recipe.save(path)` does the same.
 
 ### Syntax
 

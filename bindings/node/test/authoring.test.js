@@ -13,10 +13,10 @@ async function collect(recipe, files) {
     const bindings = Object.fromEntries(Object.entries(files).map(([name, text]) => {
       const adapter = /^\s*[[{]/.test(text) ? 'json' : 'csv', file = path.join(folder, `${name}.${adapter}`);
       fs.writeFileSync(file, text);
-      return [name, {path: file, adapter}];
+      return [name, rsp[adapter](file)];
     }));
-    const result = await rsp.run(recipe, bindings, {allowed_read_roots: [folder], allowed_output_roots: []});
-    return Object.fromEntries(result.outputs.map(table => [table, result.batch(table)]));
+    const result = await rsp.run(recipe, bindings);
+    return Object.fromEntries(result.outputs.map(table => [table, [...result.rows(table)]]));
   } finally { fs.rmSync(folder, {recursive: true, force: true}); }
 }
 const oneOutput = (oneRowPer, columns, options = {}) => rsp.recipe('test', rsp.output('out', {oneRowPer, columns, ...options}));

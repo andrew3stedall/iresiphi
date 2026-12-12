@@ -33,7 +33,7 @@ A new [`ExecutionContext`](execution-context.md) instance.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| [`run`](#run) | `context.run(recipe, bindings, policy, cancel=None, destination=None)` | Execute a recipe to memory or to a committed directory bundle. |
+| [`run`](#run) | `context.run(recipe, bindings, policy=None, cancel=None, destination=None)` | Execute a recipe to memory or to a committed directory bundle. |
 
 ---
 
@@ -47,7 +47,7 @@ Execute a [`Recipe`](recipe.md) against concrete runtime `bindings` and `policy`
 context.run(
     recipe: Recipe,
     bindings: dict,
-    policy: dict,
+    policy: dict | None = None,
     cancel: CancellationToken | None = None,
     destination: str | os.PathLike | None = None,
 ) -> RunResult
@@ -56,12 +56,12 @@ context.run(
 #### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](recipe.md) handle (snapshotted before work starts).
-- **`bindings`** *(required)*: Mapping of every declared source ID to a [`build.binding`](../builders/runtime-bindings-policy.md#binding) dict.
-- **`policy`** *(required)*: Runtime [`build.policy`](../builders/runtime-bindings-policy.md#policy) dict controlling access roots, limits, placement, transfers, and evidence.
+- **`bindings`** *(required)*: The file for every declared source, by source ID: what [`json`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite) returns.
+- **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 - **`cancel`** *(optional)*: A [`CancellationToken`](cancellation-token.md) for cooperative cancellation.
 - **`destination`** *(optional)*: Path for a **new** output bundle directory.
   - When `None` *(default)*: Retains result tables and evidence in memory on the returned [`RunResult`](run-result.md).
-  - When provided: Streams rows into a staged bundle and commits it atomically to `destination` (which must lie under `policy["allowed_output_roots"]`).
+  - When provided: Streams rows into a staged bundle and commits it atomically to `destination` (which must lie under `policy["allowed_output_roots"]` when the policy has roots).
 
 #### Returns
 

@@ -115,6 +115,7 @@ Returns `True` if [`close()`](#close) has been called, else `False`. Safe to rea
 | [`schema`](#schema) | `result.schema(table)` | Return the typed column schema of an in-memory result table. |
 | [`row_count`](#row_count) | `result.row_count(table)` | Return the total number of rows in an in-memory result table. |
 | [`batch`](#batch) | `result.batch(table, offset=0, rows=None)` | Copy one bounded batch of rows from `table`. |
+| [`rows`](#rows) | `result.rows(table)` | Iterate over every row of `table`. |
 | [`batches`](#batches) | `result.batches(table, rows=None)` | Return a [`BatchIterator`](batch-iterator.md) over all rows of `table`. |
 | [`evidence_count`](#evidence_count) | `result.evidence_count(kind="primary")` | Return the number of recorded evidence entries of `kind`. |
 | [`evidence`](#evidence) | `result.evidence(kind="primary", offset=0, rows=None)` | Copy one bounded batch of evidence records of `kind`. |
@@ -209,13 +210,41 @@ result.batch(
 - Requesting `rows == 0` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`INVALID_ARGUMENT`).
 - Requesting `rows > result.batch_row_limit` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`RESOURCE_LIMIT`).
 - Also enforces `policy.limits.batch_bytes`: a batch stops before exceeding the decoded byte budget (returning fewer than `rows`), and if a single row alone exceeds `batch_bytes`, raises `RESOURCE_LIMIT` rather than truncating.
-- For reading an entire table across multiple batches, prefer [`batches()`](#batches).
+- To read an entire table, use [`rows()`](#rows), or [`batches()`](#batches) for lists of rows.
 
 #### Example
 
 ```python
 first_ten = result.batch("totals", offset=0, rows=10)
 next_ten = result.batch("totals", offset=10, rows=10)
+```
+
+---
+
+### `rows`
+
+Iterate over every row of `table`, in order.
+
+#### Syntax
+
+```python
+result.rows(table: str) -> Iterator[dict]
+```
+
+#### Arguments
+
+- **`table`** *(required)*: Name of an output table in [`result.outputs`](#outputs).
+
+#### Usage Notes
+
+- Copies one bounded batch at a time from Rust into Python. The run itself has already finished and holds every row until [`close()`](#close); write to a `destination` when the results are too large for that.
+- Advancing the iterator after [`result.close()`](#close) raises [`HandleClosedError`](../exceptions/README.md#handleclosederror).
+
+#### Example
+
+```python
+for row in result.rows("totals"):
+    print(row["customer"], row["total"])
 ```
 
 ---
@@ -251,7 +280,8 @@ A [`BatchIterator`](batch-iterator.md) yielding `list[dict]` per iteration step.
 #### Example
 
 ```python
-all_rows = [row for batch in result.batches("totals", rows=100) for row in batch]
+for batch in result.batches("totals", rows=100):
+    write_rows(batch)
 print(len(all_rows))
 ```
 

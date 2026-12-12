@@ -1,0 +1,129 @@
+const {test, describe} = require('node:test');
+const assert = require('node:assert/strict');
+const {DatabaseSync} = require('node:sqlite');
+const {execFileSync} = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const rsp = require('..');
+
+const Item = rsp.record({id: rsp.text(), amount: rsp.decimal({nullable: true})}, {identity: 'id'});
+const itemRecipe = (options = {}) => {
+  const items = rsp.source('items', Item, options);
+  return rsp.recipe('Items', rsp.output('out', {oneRowPer: items, columns: {id: items.id, amount: items.amount}}));
+};
+const recipe = itemRecipe();
+
+/** A folder with `items.csv` in it, the file bound to the recipe, and a way to write another. */
+function temporary(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-files-')));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const write = (name, text) => { fs.writeFileSync(path.join(root, name), text); return path.join(root, name); };
+  return {root, write, files: {items: rsp.csv(write('items.csv', 'id,amount\n1,1.50\n2,\\N\n'))}};
+}
+const amounts = async (recipe, file, policy) => [...(await rsp.run(recipe, {items: file}, {policy})).rows('out')].map(row => row.amount);
+
+test('each file type', async t => {
+  const {root, write, files} = temporary(t);
+  assert.deepEqual(await amounts(recipe, files.items), ['1.50', null]);
+  const settings = {delimiter: ';', quote: "'", nullTokens: ['-']};
+  assert.deepEqual(await amounts(recipe, rsp.csv(write('a.txt', "id;amount\n'1';1.50\n2;-\n"), settings)), ['1.50', null]);
+  assert.deepEqual(await amounts(itemRecipe({array: ''}), rsp.json(write('a.json', '[{"id":"1","amount":"1.50"}]'))), ['1.50']);
+  const file = path.join(root, 'a.sqlite'), database = new DatabaseSync(file);
+  database.exec("create table stock (id text, amount text); insert into stock values ('1', '1.50')");
+  database.close();
+  assert.deepEqual(await amounts(recipe, rsp.sqlite(file, {table: 'stock'})), ['1.50']);
+
+  const Enrichment = rsp.record({id: rsp.text(), supplier: rsp.text(), amount: rsp.decimal()}, {identity: ['supplier', 'id']});
+  const rows = rsp.source('enrichment', Enrichment);
+  const sheet = rsp.recipe('x', rsp.output('out', {oneRowPer: rows, columns: {amount: rows.amount}}));
+  const result = await rsp.run(sheet, {enrichment: rsp.xlsx('test/fixtures/enrichment.xlsx', {sheet: 'Review'})});
+  assert.ok(result.rowCount('out') > 0n && [...result.rows('out')].every(row => typeof row.amount === 'string'));
+  assert.deepEqual(rsp.xlsx('a.xlsx', {sheet: 'S', excelDates: ['day'], decimalQuantization: {x: {scale: 2, rounding: 'half_even'}}}).settings,
+    {sheet: 'S', header_row: 1, excel_dates: ['day'], decimal_quantization: {x: {scale: 2, rounding: 'half_even'}}});
+});
+
+test('a relative path is taken from where it was named', () => {
+  assert.equal(rsp.csv('a.csv').path, path.resolve('a.csv'));
+});
+
+test('every entry point needs no policy', async t => {
+  const {root, files} = temporary(t);
+  const roots = {allowed_read_roots: [root], allowed_output_roots: []};
+  assert.equal(recipe.validate(files, undefined, 'full').valid, true);
+  assert.equal(recipe.explain(files).bound.feasible, true);
+  assert.deepEqual(recipe.explain(files), recipe.explain(files, roots));
+  const pipeline = rsp.plan(recipe, files);
+  assert.equal((await pipeline.collect()).rowCount('out'), 2n);
+  await pipeline.run(path.join(root, 'planned'));
+  await rsp.run(recipe, files, {destination: path.join(root, 'bundle')});
+  await rsp.run(recipe, files, {...roots, allowed_output_roots: [root]}, {destination: path.join(root, 'older')});
+  for (const name of ['planned', 'bundle', 'older']) assert.ok(fs.existsSync(path.join(root, name, 'manifest.json')), name);
+});
+
+test('without roots a run uses what it names and nothing else', async t => {
+  const {root, files} = temporary(t);
+  const result = await rsp.run(recipe, files, {policy: {limits: {batch_rows: 1}}});
+  assert.equal(result.manifest.policy.limits.batch_rows, 1n);
+  const refuses = async (code, files, text) => assert.rejects(rsp.run(recipe, files), error => {
+    assert.equal(error.code, code); assert.ok(!error.message.includes(root)); assert.match(error.message, text); return true;
+  });
+  await refuses('SOURCE_ACCESS', {items: rsp.csv(path.join(root, 'none.csv'))}, /does not exist/);
+  await refuses('MISSING_BINDING', {}, /items/);
+  await refuses('INVALID_BINDING', {items: path.join(root, 'items.csv')}, /csv\(path\)/);
+});
+
+test('a policy with roots decides alone', async t => {
+  const {root, files} = temporary(t), inside = path.join(root, 'allowed'), destination = path.join(root, 'bundle');
+  fs.mkdirSync(inside);
+  const denied = {code: 'POLICY_DENIED'};
+  await assert.rejects(rsp.run(recipe, files, {policy: {allowed_read_roots: [inside], allowed_output_roots: []}}), denied);
+  await assert.rejects(rsp.run(recipe, files, {policy: {allowed_read_roots: [root], allowed_output_roots: [inside]}, destination}), denied);
+  assert.ok(!fs.existsSync(destination));
+});
+
+test('rows are the batches in order', async t => {
+  const {write, files} = temporary(t);
+  write('items.csv', 'id,amount\n' + Array.from({length: 9000}, (_, i) => `${String(i).padStart(5, '0')},${i}.10\n`).join(''));
+  const result = await rsp.run(recipe, files), rows = [...result.rows('out')];
+  assert.deepEqual(rows, [...result.batches('out')].flat());
+  assert.deepEqual([...result.batches('out')].map(batch => batch.length), [8192, 808]);
+  assert.deepEqual([rows[0].id, rows[8192].id, rows[8999].amount], ['00000', '08192', '8999.10']);
+  const iterator = result.rows('out');
+  iterator.next(); result.close();
+  assert.throws(() => [...iterator], {code: 'HANDLE_CLOSED'});
+});
+
+test('save makes a new file', t => {
+  const {root} = temporary(t), file = path.join(root, 'items.iresiphi');
+  recipe.save(file);
+  assert.equal(rsp.load(file).hash, recipe.hash);
+  fs.writeFileSync(file, 'mine');
+  assert.throws(() => recipe.save(file), {code: 'EEXIST'});
+  assert.equal(fs.readFileSync(file, 'utf8'), 'mine');
+});
+
+describe('the README example', () => {
+  const blocks = language => [...fs.readFileSync('../../README.md', 'utf8').matchAll(new RegExp(`^\`\`\`${language}\n(.*?)^\`\`\``, 'gms'))].map(match => match[1]);
+  test('compiles with type checking and prints what the README says', t => {
+    const {root} = temporary(t);
+    const modules = path.join(root, 'node_modules', '@iresiphi');
+    fs.mkdirSync(modules, {recursive: true});
+    fs.symlinkSync(process.cwd(), path.join(modules, 'node'));
+    fs.symlinkSync(path.resolve('node_modules/@types'), path.join(root, 'node_modules', '@types'));
+    const [program, ...others] = blocks('ts'), [expected] = blocks('text');
+    assert.equal(others.length, 0);
+    fs.writeFileSync(path.join(root, 'review.ts'), program);
+    execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--strict', '--target', 'ES2022', '--module', 'node16', '--types', 'node', 'review.ts'],
+      {cwd: root, stdio: ['ignore', 'inherit', 'inherit']});
+    const data = path.join(root, 'invoice-demo');
+    fs.mkdirSync(data);
+    // What scripts/generate_fixture.py writes, without needing Python here.
+    fs.writeFileSync(path.join(data, 'a.json'), JSON.stringify({supplier: 'A', date: '2026-11-12', currency: 'AUD', lines: [
+      {invoice: 'A1', id: '1', item: 'service A', quantity: '2', billed: '110'},
+      {invoice: 'A1', id: '3', item: 'unknown', quantity: '1', billed: '20'}]}));
+    fs.writeFileSync(path.join(data, 'mapping.csv'), 'id,supplier,raw,item\nm1,A,service A,shared\nm2,B,service B,shared\n');
+    fs.writeFileSync(path.join(data, 'rates.csv'), 'id,supplier,item,rate,start,end\nr1,A,shared,50,2026-01-01,2030-01-01\nr2,B,shared,45,2026-01-01,2030-01-01\n');
+    assert.equal(execFileSync(process.execPath, ['review.js'], {cwd: root, encoding: 'utf8'}), expected.replaceAll('None', 'null'));
+  });
+});

@@ -6,7 +6,11 @@ export type Data = null | boolean | string | number | bigint | Data[] | {[key: s
 export type RecordData = {[key: string]: unknown};
 export interface Binding {path: string; adapter: 'json' | 'csv' | 'xlsx' | 'sqlite'; settings?: {[key: string]: Data}}
 export type Bindings = {[source: string]: Binding};
-export interface Policy {allowed_read_roots: string[]; allowed_output_roots: string[]; limits?: {[key: string]: number | bigint}; diagnostic_values?: boolean; placement?: 'local' | 'prefer_source' | 'require_source'; transfers?: 'none' | 'keys'; evidence?: 'problems' | 'full'; spill_directory?: string}
+/** What a run may use, and how. Without roots it may read the files it is given and write to its destination. */
+export type Policy = PolicyOptions & (
+  | {allowed_read_roots: string[]; allowed_output_roots: string[]}
+  | {allowed_read_roots?: undefined; allowed_output_roots?: undefined});
+export interface PolicyOptions {limits?: {[key: string]: number | bigint}; diagnostic_values?: boolean; placement?: 'local' | 'prefer_source' | 'require_source'; transfers?: 'none' | 'keys'; evidence?: 'problems' | 'full'; spill_directory?: string}
 export interface Diagnostic extends RecordData {code: string; phase: string; message: string; severity: string; remediation: string | null}
 export class IresiphiError extends Error {
   readonly code: string; readonly phase: string; readonly record: Diagnostic;
@@ -17,6 +21,8 @@ export class Recipe {
   constructor(document: string | RecipeDocument);
   readonly hash: string;
   toJson(): string;
+  /** Write this recipe as a new `.iresiphi` file. An existing file is never replaced. */
+  save(path: string): void;
   canonicalJson(): string;
   validate(bindings?: Bindings, policy?: Policy, dataChecks?: 'none' | 'full'): RecordData & {valid: boolean};
   explain(bindings?: Bindings, policy?: Policy): RecordData;
@@ -28,19 +34,35 @@ export class Run {
   readonly manifest: RecordData; readonly diagnostics: Diagnostic[]; readonly outputs: string[];
   schema(table: string): RecordData[];
   rowCount(table: string): bigint;
+  /** Every row of one output in turn. */
+  rows(table: string): Generator<{[column: string]: Scalar}>;
   batch(table: string, offset?: number, rows?: number): {[column: string]: Scalar}[];
   batches(table: string, rows?: number): Generator<{[column: string]: Scalar}[]>;
   evidence(kind?: 'primary' | 'candidate' | 'detail' | 'allocation'): RecordData[];
   close(): void;
 }
-export function run(recipe: Recipe, bindings: Bindings, policy: Policy, settings?: {signal?: AbortSignal; destination?: string}): Promise<Run>;
+/** Open a saved `.iresiphi` file. */
+export function load(path: string): Recipe;
+export interface RunSettings {
+  signal?: AbortSignal;
+  /** Writes the outputs to a new directory instead of keeping them in the result. */
+  destination?: string;
+  policy?: Policy;
+}
+/**
+ * Run `recipe` over `bindings`, which gives each source's file by the source's name, such as
+ * `{lines: csv('lines.csv')}`. Without a policy that lists roots, the run reads those files
+ * and writes to `destination`, and nothing else.
+ */
+export function run(recipe: Recipe, bindings: Bindings, settings?: RunSettings): Promise<Run>;
+export function run(recipe: Recipe, bindings: Bindings, policy: Policy, settings?: Omit<RunSettings, 'policy'>): Promise<Run>;
 
 /** Deferred declarations. No sources open until collect/run. Execution currently
  * materializes source rows; collect also retains output rows. */
 export class Pipeline {
-  constructor(recipe: Recipe, bindings: Bindings, policy: Policy);
+  constructor(recipe: Recipe, bindings: Bindings, policy?: Policy);
   explain(): RecordData;
   collect(settings?: {signal?: AbortSignal}): Promise<Run>;
   run(destination: string, settings?: {signal?: AbortSignal}): Promise<Run>;
 }
-export function plan(recipe: Recipe, bindings: Bindings, policy: Policy): Pipeline;
+export function plan(recipe: Recipe, bindings: Bindings, policy?: Policy): Pipeline;

@@ -16,7 +16,8 @@
 //! raises `iresiphi.errors.RunInterrupted` (a `KeyboardInterrupt` subclass)
 //! carrying the run report.
 use crate::{
-    Bindings, CancellationToken, Error, ExecutionContext, Policy, Recipe, RunPhase, RunReport,
+    CancellationToken, Error, ExecutionContext, Policy, Recipe, RunPhase, RunReport,
+    access::Access,
     model::{Catalog, Value},
 };
 use pyo3::{
@@ -27,6 +28,7 @@ use pyo3::{
 };
 use serde_json::Value as Json;
 use std::{
+    io::Write,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -396,14 +398,16 @@ impl PyRecipe {
                         &record(
                             "MISSING_BINDING",
                             "validation",
-                            "data checks require bindings and a policy",
+                            "data checks require bindings",
                         ),
                     ));
                 }
                 crate::validate(&recipe)
             }
-            (Some(bindings), Some(policy)) if data_checks == "full" => {
-                let (bindings, policy) = arguments(py, bindings, policy)?;
+            (Some(bindings), policy) if data_checks == "full" => {
+                let Access {
+                    bindings, policy, ..
+                } = arguments(py, bindings, policy, None)?;
                 // Full data checks execute the recipe: run them on a worker the
                 // caller can interrupt, exactly like `ExecutionContext.run`.
                 let token = CancellationToken::new();
@@ -445,8 +449,10 @@ impl PyRecipe {
                 }
                 report
             }
-            (Some(bindings), Some(policy)) => {
-                let (bindings, policy) = arguments(py, bindings, policy)?;
+            (Some(bindings), policy) => {
+                let Access {
+                    bindings, policy, ..
+                } = arguments(py, bindings, policy, None)?;
                 let data_checks = data_checks.to_owned();
                 // Full data checks read sources: do that work detached.
                 py.detach(move || {
@@ -459,7 +465,7 @@ impl PyRecipe {
                     &record(
                         "INVALID_ARGUMENT",
                         "validation",
-                        "bindings and policy must be supplied together",
+                        "a policy applies to bindings; supply them too",
                     ),
                 ));
             }
@@ -476,8 +482,10 @@ impl PyRecipe {
         let recipe = self.snapshot(py)?;
         let explanation = match (bindings, policy) {
             (None, None) => crate::explain(&recipe),
-            (Some(bindings), Some(policy)) => {
-                let (bindings, policy) = arguments(py, bindings, policy)?;
+            (Some(bindings), policy) => {
+                let Access {
+                    bindings, policy, ..
+                } = arguments(py, bindings, policy, None)?;
                 py.detach(move || crate::validation::explain_bound(&recipe, &bindings, &policy))
             }
             _ => {
@@ -486,7 +494,7 @@ impl PyRecipe {
                     &record(
                         "INVALID_ARGUMENT",
                         "explain",
-                        "bindings and policy must be supplied together",
+                        "a policy applies to bindings; supply them too",
                     ),
                 ));
             }
@@ -528,6 +536,12 @@ impl PyRecipe {
             Ok(())
         })
     }
+    /// Write this recipe as a new `.iresiphi` file. An existing file is never replaced.
+    fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        let text = self.to_json(py)?;
+        let mut file = std::fs::File::create_new(path)?;
+        Ok(file.write_all(text.as_bytes())?)
+    }
     /// An independent handle over a copy of this recipe.
     fn copy(&self, py: Python<'_>) -> PyResult<Self> {
         Ok(Self::owned(self.snapshot(py)?))
@@ -560,13 +574,17 @@ impl PyRecipe {
 fn arguments(
     py: Python<'_>,
     bindings: &Bound<'_, PyAny>,
-    policy: &Bound<'_, PyAny>,
-) -> PyResult<(Bindings, Policy)> {
-    let bindings: Bindings = parse_argument(bindings, "INVALID_BINDING", "binding")
-        .map_err(|e| iresiphi_error(py, &e))?;
-    let policy: Policy =
-        parse_argument(policy, "INVALID_POLICY", "policy").map_err(|e| iresiphi_error(py, &e))?;
-    Ok((bindings, policy))
+    policy: Option<&Bound<'_, PyAny>>,
+    destination: Option<&std::path::Path>,
+) -> PyResult<Access> {
+    parse_argument(bindings, "INVALID_BINDING", "binding")
+        .and_then(|bindings| {
+            let policy = policy
+                .map(|policy| parse_argument(policy, "INVALID_POLICY", "policy"))
+                .transpose()?;
+            crate::access::resolve(bindings, policy, destination)
+        })
+        .map_err(|e| iresiphi_error(py, &e.completed()))
 }
 
 /// An in-memory catalog of reusable declarations (decision #8).
@@ -953,6 +971,13 @@ impl PyRun {
             next: Mutex::new(Some(0)),
         })
     }
+    /// Iterate over every row of `table`, copying one batch at a time.
+    fn rows(slf: Py<Self>, py: Python<'_>, table: &str) -> PyResult<PyRows> {
+        Ok(PyRows {
+            batches: Self::batches(slf, py, table, None)?,
+            current: Mutex::new(None),
+        })
+    }
     /// Copy one batch of evidence records (`primary`, `candidate`, `detail` or
     /// `allocation`).
     /// Records are plain JSON; scalar values stay tagged exact text.
@@ -1056,6 +1081,36 @@ impl PyBatches {
     }
 }
 
+/// Every row of a table in turn, over a [`PyBatches`].
+#[pyclass(name = "RowIterator", module = "iresiphi._native", frozen)]
+struct PyRows {
+    batches: PyBatches,
+    current: Mutex<Option<(Py<PyList>, usize)>>,
+}
+#[pymethods]
+impl PyRows {
+    fn __iter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        loop {
+            let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((batch, next)) = current.as_mut() {
+                let batch = batch.bind(py);
+                if *next < batch.len() {
+                    *next += 1;
+                    return Ok(Some(batch.get_item(*next - 1)?));
+                }
+            }
+            let Some(batch) = self.batches.__next__(py)? else {
+                *current = None;
+                return Ok(None);
+            };
+            *current = Some((batch.unbind(), 0));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Execution.
 
@@ -1076,18 +1131,22 @@ impl PyContext {
     /// Returns a `RunResult` for `succeeded`/`succeeded_with_unresolved`. A failed
     /// run raises `IresiphiError`; a cancelled run raises `RunCancelled`; a
     /// `KeyboardInterrupt` raises `RunInterrupted`. Each carries the run report.
-    #[pyo3(signature = (recipe, bindings, policy, cancel=None, destination=None))]
+    #[pyo3(signature = (recipe, bindings, policy=None, cancel=None, destination=None))]
     fn run(
         &self,
         py: Python<'_>,
         recipe: &PyRecipe,
         bindings: &Bound<'_, PyAny>,
-        policy: &Bound<'_, PyAny>,
+        policy: Option<&Bound<'_, PyAny>>,
         cancel: Option<&PyToken>,
         destination: Option<PathBuf>,
     ) -> PyResult<Py<PyRun>> {
         let recipe = recipe.snapshot(py)?;
-        let (bindings, policy) = arguments(py, bindings, policy)?;
+        let Access {
+            bindings,
+            policy,
+            destination,
+        } = arguments(py, bindings, policy, destination.as_deref())?;
         let batch_rows = policy.limits.batch_rows.clamp(1, MAX_BATCH_ROWS);
         let batch_bytes = policy.limits.batch_bytes.max(1);
         let token = cancel.map(|c| c.inner.clone()).unwrap_or_default();
@@ -1387,6 +1446,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyContext>()?;
     module.add_class::<PyRun>()?;
     module.add_class::<PyBatches>()?;
+    module.add_class::<PyRows>()?;
     module.add_function(wrap_pyfunction!(read_bundle, module)?)?;
     module.add_function(wrap_pyfunction!(cleanup_staging, module)?)?;
     module.add_function(wrap_pyfunction!(from_tagged, module)?)?;

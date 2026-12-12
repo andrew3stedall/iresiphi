@@ -1,5 +1,5 @@
 //! Text-only transport delegates all recipe semantics to the core.
-use iresiphi::{Bindings, CancellationToken, ExecutionContext, Policy, Recipe};
+use iresiphi::{CancellationToken, ExecutionContext, Recipe, access::Access};
 use napi::{Env, JsString, Task, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
 use serde_json::{Value, json};
@@ -18,6 +18,19 @@ fn parse<T: serde::de::DeserializeOwned>(
 ) -> Result<T, iresiphi::Error> {
     serde_json::from_str(text).map_err(|e| iresiphi::Error::new(code, phase, e.to_string()))
 }
+fn access(
+    bindings: &str,
+    policy: Option<&str>,
+    destination: Option<&str>,
+) -> Result<Access, iresiphi::Error> {
+    iresiphi::access::resolve(
+        parse(bindings, "INVALID_BINDING", "binding")?,
+        policy
+            .map(|policy| parse(policy, "INVALID_POLICY", "policy"))
+            .transpose()?,
+        destination.map(std::path::Path::new),
+    )
+}
 #[napi]
 pub fn inspect_recipe(
     text: String,
@@ -30,15 +43,12 @@ pub fn inspect_recipe(
         let recipe = Recipe::from_json(&text)?;
         let bound = match (bindings, policy) {
             (None, None) => None,
-            (Some(b), Some(p)) => Some((
-                parse::<Bindings>(&b, "INVALID_BINDING", "binding")?,
-                parse::<Policy>(&p, "INVALID_POLICY", "policy")?,
-            )),
-            _ => {
+            (Some(b), p) => Some(access(&b, p.as_deref(), None)?),
+            (None, Some(_)) => {
                 return Err(iresiphi::Error::new(
                     "INVALID_ARGUMENT",
                     "node",
-                    "bindings and policy must be supplied together",
+                    "a policy applies to bindings; supply them too",
                 ));
             }
         };
@@ -47,10 +57,10 @@ pub fn inspect_recipe(
                 json!({"json": recipe.to_json()?, "canonical": recipe.canonical_json()?, "hash": recipe.hash()?})
             }
             "validate" => match bound {
-                Some((b, p)) => json!(iresiphi::validation::validate_bound(
+                Some(a) => json!(iresiphi::validation::validate_bound(
                     &recipe,
-                    &b,
-                    &p,
+                    &a.bindings,
+                    &a.policy,
                     data_checks.as_deref().unwrap_or("none")
                 )),
                 None => {
@@ -58,14 +68,18 @@ pub fn inspect_recipe(
                         return Err(iresiphi::Error::new(
                             "MISSING_BINDING",
                             "validation",
-                            "data checks require bindings and policy",
+                            "data checks require bindings",
                         ));
                     }
                     json!(iresiphi::validate(&recipe))
                 }
             },
             "explain" => match bound {
-                Some((b, p)) => json!(iresiphi::validation::explain_bound(&recipe, &b, &p)),
+                Some(a) => json!(iresiphi::validation::explain_bound(
+                    &recipe,
+                    &a.bindings,
+                    &a.policy
+                )),
                 None => json!(iresiphi::explain(&recipe)),
             },
             _ => {
@@ -97,9 +111,7 @@ impl CancelToken {
 }
 pub struct RunTask {
     recipe: Recipe,
-    bindings: Bindings,
-    policy: Policy,
-    destination: Option<String>,
+    access: Access,
     cancel: CancellationToken,
 }
 impl Task for RunTask {
@@ -107,15 +119,14 @@ impl Task for RunTask {
     type JsValue = JsString;
     fn compute(&mut self) -> napi::Result<String> {
         let context = ExecutionContext::default();
-        let report = match &self.destination {
-            Some(path) => context.run_bundle(
-                &self.recipe,
-                &self.bindings,
-                &self.policy,
-                std::path::Path::new(path),
-                &self.cancel,
-            ),
-            None => context.run(&self.recipe, &self.bindings, &self.policy, &self.cancel),
+        let Access {
+            bindings,
+            policy,
+            destination,
+        } = &self.access;
+        let report = match destination {
+            Some(path) => context.run_bundle(&self.recipe, bindings, policy, path, &self.cancel),
+            None => context.run(&self.recipe, bindings, policy, &self.cancel),
         };
         Ok(serde_json::to_string(&report).map_err(|e| napi::Error::from_reason(e.to_string()))?)
     }
@@ -127,16 +138,14 @@ impl Task for RunTask {
 pub fn execute(
     text: String,
     bindings: String,
-    policy: String,
+    policy: Option<String>,
     destination: Option<String>,
     cancel: &CancelToken,
 ) -> napi::Result<AsyncTask<RunTask>> {
     let prepare = || -> Result<RunTask, iresiphi::Error> {
         Ok(RunTask {
             recipe: Recipe::from_json(&text)?,
-            bindings: parse(&bindings, "INVALID_BINDING", "binding")?,
-            policy: parse(&policy, "INVALID_POLICY", "policy")?,
-            destination,
+            access: access(&bindings, policy.as_deref(), destination.as_deref())?,
             cancel: cancel.inner.clone(),
         })
     };

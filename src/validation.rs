@@ -2241,6 +2241,15 @@ fn bound_feasibility(
     policy: &Policy,
     inspect: bool,
 ) -> Result<()> {
+    // Say which file is missing before saying that none may be read.
+    for source in &recipe.sources {
+        if !bindings.contains_key(&source.id) {
+            return Err(error(
+                "MISSING_BINDING",
+                format!("missing binding {}", source.id),
+            ));
+        }
+    }
     if policy.allowed_read_roots.is_empty() {
         return Err(error("POLICY_DENIED", "no allowed read roots"));
     }
@@ -2255,9 +2264,7 @@ fn bound_feasibility(
     // before any source is opened.
     crate::placement::plan(recipe, bindings, policy)?;
     for source in &recipe.sources {
-        let binding = bindings
-            .get(&source.id)
-            .ok_or_else(|| error("MISSING_BINDING", format!("missing binding {}", source.id)))?;
+        let binding = &bindings[&source.id];
         if !["json", "csv", "xlsx", "sqlite"].contains(&binding.adapter.as_str()) {
             return Err(error("UNSUPPORTED_ADAPTER", &binding.adapter));
         }

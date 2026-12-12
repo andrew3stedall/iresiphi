@@ -1,0 +1,101 @@
+//! What a run may read and write when its policy does not say.
+//!
+//! Naming a file in the call that uses it is permission for that file. A policy that
+//! lists roots is checked as it stands; one that lists none gets the roots here.
+use crate::model::{Binding, Bindings, Error, Policy};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+const ROOTS: [&str; 2] = ["allowed_read_roots", "allowed_output_roots"];
+
+/// A run's files and the policy they are used under.
+pub struct Access {
+    pub bindings: Bindings,
+    pub policy: Policy,
+    pub destination: Option<PathBuf>,
+}
+
+/// The access a call has. `bindings` gives each source's file by the source's name. `policy` is the policy document, if the caller gave one.
+///
+/// When it names neither read nor output roots, the run may read exactly the bound files.
+/// It may write in the directory that holds `destination`, where a bundle is staged before
+/// it takes that name. Relative paths and symlinks are resolved here, once, because the
+/// caller chose them. Everything after this point still refuses a symlink.
+pub fn resolve(
+    bindings: Value,
+    policy: Option<Value>,
+    destination: Option<&Path>,
+) -> Result<Access, Error> {
+    let mut bindings = files(bindings)?;
+    let mut document = policy.unwrap_or_else(|| serde_json::json!({}));
+    let mut destination = destination.map(Path::to_owned);
+    if let Some(fields) = document.as_object_mut()
+        && ROOTS.iter().all(|key| !fields.contains_key(*key))
+    {
+        for named in bindings.values_mut().map(|binding| &mut binding.path) {
+            *named = real(named);
+        }
+        let read: Vec<_> = bindings.values().map(|binding| &*binding.path).collect();
+        if let Some(named) = &mut destination {
+            *named = real(named);
+        }
+        let write = destination.iter().filter_map(|named| named.parent());
+        for (key, roots) in ROOTS.into_iter().zip([read, write.collect()]) {
+            let roots = serde_json::to_value(roots).map_err(invalid)?;
+            fields.insert(key.into(), roots);
+        }
+    }
+    Ok(Access {
+        bindings,
+        policy: serde_json::from_value(document).map_err(invalid)?,
+        destination,
+    })
+}
+
+fn files(bindings: Value) -> Result<Bindings, Error> {
+    let Value::Object(bindings) = bindings else {
+        return Err(not_a_binding(
+            "bindings map each source's name to its file".into(),
+        ));
+    };
+    bindings
+        .into_iter()
+        .map(|(source, file)| {
+            let file: Binding = match file {
+                Value::Object(_) => {
+                    serde_json::from_value(file).map_err(|e| not_a_binding(e.to_string()))
+                }
+                _ => Err(not_a_binding("expected a file, such as csv(path)".into())),
+            }
+            .map_err(|e| e.with_subject(format!("source:{source}")))?;
+            Ok((source, file))
+        })
+        .collect()
+}
+fn not_a_binding(message: String) -> Error {
+    Error::new("INVALID_BINDING", "binding", message).with_remediation(
+        "Name each source's file by its type: json(path), csv(path), xlsx(path, sheet) or sqlite(path, table).",
+    )
+}
+fn invalid(cause: serde_json::Error) -> Error {
+    Error::new("INVALID_POLICY", "policy", cause.to_string())
+}
+
+/// The real path of `named`. The part that does not exist is kept as it was written, so
+/// that the run itself reports what is missing.
+fn real(named: &Path) -> PathBuf {
+    let absolute = std::path::absolute(named).unwrap_or_else(|_| named.to_owned());
+    for ancestor in absolute.ancestors() {
+        if let (Ok(found), Ok(missing)) = (
+            std::fs::canonicalize(ancestor),
+            absolute.strip_prefix(ancestor),
+        ) {
+            // Joining an empty path would add a trailing separator.
+            return match missing.as_os_str().is_empty() {
+                true => found,
+                false => found.join(missing),
+            };
+        }
+    }
+    absolute
+}

@@ -94,33 +94,29 @@ builds and tests the addon on Node 22 and 24. See [CI rules](ci.md).
 
 ## Run a recipe
 
-Run this example from `bindings/node` after building (the fixture is included):
+Name the file for each source and run. The [project README](../README.md#typescript)
+has a whole program.
 
-```js
-const fs = require('node:fs');
-const path = require('node:path');
-const {Recipe, run} = require('.');
-(async () => {
-  const golden = JSON.parse(fs.readFileSync('../../tests/fixtures/two_suppliers.parity.json'));
-  const recipe = new Recipe(golden.canonical_json);
-  const root = path.resolve('test/fixtures');
-  const bindings = Object.fromEntries(['a', 'b', 'mapping', 'rates', 'components', 'enrichment'].map(id => {
-    const adapter = id === 'enrichment' ? 'xlsx' : ['a', 'b'].includes(id) ? 'json' : 'csv';
-    return [id, {path: path.join(root, `${id}.${adapter}`), adapter,
-      settings: adapter === 'xlsx' ? {sheet: 'Review', header_row: 1} : {}}];
-  }));
-  const controller = new AbortController();
-  const result = await run(recipe, bindings, {
-    allowed_read_roots: [root], allowed_output_roots: [root]
-  }, {signal: controller.signal});
-  console.log(recipe.hash, result.status, result.batch('a_review'));
-  result.close(); recipe.close();
-})().catch(error => { console.error(error.record, error.report?.status); process.exitCode = 1; });
+```ts
+const controller = new AbortController();
+const result = await rsp.run(recipe, {
+  lines: rsp.csv('lines.csv'),
+  prices: rsp.csv('prices.csv'),
+}, {signal: controller.signal});
+for (const row of result.rows('review')) console.log(row.id, row.variance, row._status);
 ```
 
-Use `destination` alongside `signal` to deliver a bundle to a new directory.
-`validate(bindings, policy, 'full')` and `explain(bindings, policy)` use the core's
-bound checks. Runs use napi-rs workers and return promises. Abort requests the
+`rsp.json`, `rsp.xlsx(path, {sheet})` and `rsp.sqlite(path, {table})` name the other
+file types. `recipe.save(path)` writes a new `.iresiphi` file and `rsp.load(path)`
+opens one, in either language.
+
+The third argument holds the settings: `destination` writes the outputs to a new
+directory, `signal` cancels the run, and `policy` limits it. Without a policy that
+lists roots, a run reads the files you name and writes to `destination`, and nothing
+else. `run(recipe, files, policy, settings)` also works.
+
+`recipe.validate(files, policy, 'full')` and `recipe.explain(files, policy)` use the
+core's bound checks, and the policy is optional there too. Runs use napi-rs workers and return promises. Abort requests the
 core cancellation token; cancellation is cooperative. Rejected runs carry
 `error.record`, `error.report` and `error.report_id`, including cancelled reports.
 
@@ -133,7 +129,7 @@ including trailing zeros), and dates
 are ISO strings. Metadata integers are also `bigint`, parsed without a double.
 Safe integer JavaScript numbers are accepted for structural fields such as scale
 and limits; fractional numbers, callbacks and live objects are rejected. Use
-`toJson()` to save a recipe without converting its exact literals.
+`save()` or `toJson()` to keep a recipe without converting its exact literals.
 
 Recipe and run handles own their data. `close()` is idempotent and further reads
 raise `HANDLE_CLOSED`. Started runs snapshot their arguments; closing the recipe

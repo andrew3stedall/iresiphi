@@ -98,7 +98,7 @@ test('38-digit decimals, i64 bounds, ISO dates round trip through save and nativ
   assert.throws(() => new api.Recipe(legacy), {code:'INVALID_RECIPE'});
 });
 test('invalid bound arguments reject with structured errors', async () => {
-  await assert.rejects(api.run(recipe(), bindings, {}), e => e instanceof api.IresiphiError && e.code === 'INVALID_POLICY');
+  await assert.rejects(api.run(recipe(), bindings, {allowed_read_roots: [root]}), e => e instanceof api.IresiphiError && e.code === 'INVALID_POLICY');
 });
 test('duplicate identity and unsupported division match shared error golden', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-node-errors-'));
@@ -139,7 +139,7 @@ test('default evidence level keeps results and records only unresolved lines', a
   await assert.rejects(api.run(recipe(), bindings, {...unstated, evidence: 'none'}), {code:'INVALID_POLICY', phase:'policy'});
 });
 test('argument diagnostics retain Python-compatible codes and phases', async () => {
-  await assert.rejects(api.run(recipe(), {}, {}), {code:'INVALID_POLICY', phase:'policy'});
+  await assert.rejects(api.run(recipe(), {}, {allowed_read_roots: []}), {code:'INVALID_POLICY', phase:'policy'});
   await assert.rejects(api.run(recipe(), {a:{}}, policy), {code:'INVALID_BINDING', phase:'binding'});
 });
 
