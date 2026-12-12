@@ -1,0 +1,67 @@
+/**
+ * The `.iresiphi` recipe document, format 0.1, as src/model.rs reads it. The functions
+ * `record`, `source`, `output` and `recipe` write one; these types check one written by hand.
+ */
+export interface DataType {kind: 'boolean' | 'int64' | 'string' | 'decimal' | 'date'}
+/** An exact value. Numbers and dates are text, so that nothing rounds them. */
+export type TaggedValue = {kind: 'null'} | {kind: 'boolean'; value: boolean}
+  | {kind: 'int64' | 'string' | 'decimal' | 'date'; value: string};
+export type Rounding = 'half_even' | 'toward_zero' | 'ceiling' | 'away_from_zero';
+export type Expression =
+  | {op: 'literal'; value: TaggedValue}
+  | {op: 'field'; source: string; field: string; path?: string[]}
+  | {op: 'feature'; id: string}
+  | {op: 'add' | 'subtract' | 'multiply' | 'equal' | 'less' | 'less_equal' | 'and' | 'or'; left: Expression; right: Expression}
+  | {op: 'not' | 'is_null'; expr: Expression}
+  | {op: 'valid_on'; date: Expression; valid_from: Expression; valid_to: Expression}
+  | {op: 'coalesce'; values: Expression[]}
+  | {op: 'case'; condition: Expression; then: Expression; otherwise: Expression}
+  | {op: 'cast'; expr: Expression; data_type: DataType}
+  | {op: 'quantize'; expr: Expression; scale: number | bigint; rounding: Rounding}
+  | {op: 'aggregate'; relationship: string; function: AggregateFunction; field?: string | null; filter?: Expression | null};
+export type AggregateFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null';
+
+export interface SourceDeclaration {
+  id: string; identity: string[]; grain: string[];
+  projection: {
+    array?: string | null;
+    each?: {path: string; inherit?: string[]}[];
+    fields: {[name: string]: {path: string; data_type: DataType; nullable?: boolean; header?: boolean}};
+  };
+  unique?: {id: string; keys: string[]}[];
+}
+export type RangeBounds = 'half_open' | 'inclusive' | 'upper_inclusive' | 'exclusive';
+export interface RelationshipDeclaration {
+  id: string; from: string; to: string; from_keys: string[]; to_keys: string[];
+  cardinality: 'one_to_one' | 'many_to_one' | 'one_to_many';
+  validity?: {date: string; valid_from: string; valid_to: string} | null;
+  strict?: boolean;
+  period?: {key: string; date: string; calendar: 'month'} | null;
+  range_keys?: {value: string; lower: string; upper: string; bounds?: RangeBounds}[];
+}
+export interface PopulationDeclaration {
+  id: string; recipients: string; filter?: Expression | null;
+  period: {field: string; calendar: 'month'; values?: string[] | null; from?: {source: string; field: string} | null};
+}
+export interface AllocationDeclaration {
+  name: string; quantity: {source: string; field: string}; partition: string[]; via: string;
+  weight: Expression; recipient_filter?: Expression | null; scale: number | bigint;
+  residual: 'largest_remainder' | 'report';
+  null_weight?: 'error' | 'zero' | null; unallocated?: 'error' | 'report' | null;
+}
+export interface OutputDeclaration {
+  id: string; anchor: string; columns: {name: string; expr: Expression}[];
+  eligibility?: Expression | null; filter?: Expression | null; detail?: boolean; group_by?: string[];
+  aggregates?: {name: string; function: AggregateFunction; expr: Expression; filter?: Expression | null; context?: boolean}[];
+  complete?: string[]; allocations?: AllocationDeclaration[];
+}
+export interface RecipeDocument {
+  format_version: '0.1'; name: string;
+  sources: SourceDeclaration[]; outputs: OutputDeclaration[];
+  relationships?: RelationshipDeclaration[]; populations?: PopulationDeclaration[];
+  features?: {id: string; expr: Expression}[];
+  required_capabilities?: string[];
+  bundled_definitions?: {[id: string]: {content: unknown; content_hash: string; provenance?: string | null}};
+  /** Notes that do not change the recipe's hash. */
+  annotations?: {[name: string]: unknown};
+}

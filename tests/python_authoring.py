@@ -139,6 +139,11 @@ class GoldenRecipes(unittest.TestCase):
             "Supplier summary", [s for s in document["sources"] if s["id"] != "b"], [review, summary],
             [r for r in document["relationships"] if r["from"] == "a"])))
 
+    def test_node_shares_these_hashes(self):
+        """bindings/node/test/authoring.test.js compares its own examples with the same file."""
+        shared = json.loads((support.REPO / "tests/fixtures/authoring.parity.json").read_text(encoding="utf-8"))
+        self.assertEqual({name: example(name).hash for name in shared}, shared)
+
     def test_a_recipe_does_not_depend_on_what_else_was_written(self):
         before = one_output(lines, {"id": lines.id}).canonical_json()
         priced()
