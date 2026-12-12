@@ -12,6 +12,7 @@ export type Expression =
   | {op: 'field'; source: string; field: string; path?: string[]}
   | {op: 'feature'; id: string}
   | {op: 'add' | 'subtract' | 'multiply' | 'equal' | 'less' | 'less_equal' | 'and' | 'or'; left: Expression; right: Expression}
+  | {op: 'divide'; left: Expression; right: Expression; scale: number | bigint; rounding?: Rounding; on_zero?: 'error' | 'null'}
   | {op: 'not' | 'is_null'; expr: Expression}
   | {op: 'valid_on'; date: Expression; valid_from: Expression; valid_to: Expression}
   | {op: 'coalesce'; values: Expression[]}

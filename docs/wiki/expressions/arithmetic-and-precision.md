@@ -7,10 +7,9 @@
 | [`add`](#add) | Exact integer or decimal addition (`left + right`). |
 | [`subtract`](#subtract) | Exact integer or decimal subtraction (`left - right`). |
 | [`multiply`](#multiply) | Exact integer or decimal multiplication (`left * right`). |
+| [`divide`](#divide) | The exact quotient (`left / right`) as a decimal, rounded once to a declared scale. |
 | [`quantize`](#quantize) | Explicit decimal rounding to a target scale and rounding mode. |
 | [`cast`](#cast) | Explicit scalar type conversion. |
-
-> **Note on Division**: General scalar division is deferred in recipe format `0.1` (`UNSUPPORTED_OPERATION`). Exact share division is supported inside [`build.allocation`](../builders/populations-and-allocation.md#allocation).
 
 ---
 
@@ -130,6 +129,55 @@ expected_cents = b.quantize(raw_expected, scale=2)
 ### See Also
 
 - [`quantize`](#quantize) · [`add`](#add) · [`subtract`](#subtract)
+
+---
+
+## `divide`
+
+Divide one expression by another of the same numeric type (`int64` or `decimal`). The result is always a `decimal`.
+
+### Syntax
+
+```python
+iresiphi.build.divide(
+    left: dict,
+    right: dict,
+    scale: int,
+    rounding: str = "half_even",
+    on_zero: str = "error",
+) -> dict
+```
+
+### Arguments
+
+- **`left`** *(required)*: Numeric expression to divide.
+- **`right`** *(required)*: Numeric expression of the same type to divide it by.
+- **`scale`** *(required)*: Number of decimal places to keep (`0` to `38`). There is no default, because most quotients never end.
+- **`rounding`** *(optional, default `"half_even"`)*: A rounding mode of [`quantize`](#quantize).
+- **`on_zero`** *(optional, default `"error"`)*: What dividing by zero gives. `"error"` fails the run with `DIVISION_BY_ZERO` and names the record; `"null"` gives null and leaves the row's `_status` as it was.
+
+### Returns
+
+`{"op": "divide", "left": left, "right": right, "scale": scale, "rounding": rounding, "on_zero": on_zero}`.
+
+### Usage Notes
+
+- Returns null if either operand is null, even when the other is zero.
+- The exact quotient is rounded once. `1.2451 / 1` at scale `2` is `1.25`.
+- A quotient belongs to the row when its numerator does. A looked-up fee divided by a line's quantity is still context, and cannot be summed.
+- A result of more than 38 digits fails with `ARITHMETIC_OVERFLOW`.
+
+### Example
+
+```python
+from iresiphi import build as b
+
+unit_price = b.divide(b.ref("invoice", "charge"), b.ref("invoice", "quantity"), scale=4, on_zero="null")
+```
+
+### See Also
+
+- [`quantize`](#quantize) · [`multiply`](#multiply) · [`build.allocation`](../builders/populations-and-allocation.md#allocation), which shares a total out without losing a cent
 
 ---
 

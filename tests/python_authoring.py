@@ -77,6 +77,9 @@ class Signed(rsp.Record, identity="id"):
 
 SIGNS = "31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3"
 
+# What test_division builds, in both languages.
+QUOTIENTS = "4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21d74"
+
 lines = rsp.source("lines", Line)
 prices = rsp.source("prices", Price)
 refunds = rsp.source("refunds", Refund)
@@ -216,6 +219,45 @@ class Running(unittest.TestCase):
         review = rsp.output("review", one_row_per=lines, columns={"sku": lines.sku, "size": abs(price.price)})
         with self.assertRaisesRegex(TypeError, "comes from a lookup"):
             review["size"].sum()
+
+    def test_division(self):
+        # bindings/node/test/authoring.test.js makes the same recipe and expects the same hash.
+        item = rsp.source("items", Signed)
+        review = rsp.output("review", one_row_per=item, columns={
+            "kind": item.kind, "amount": item.amount, "count": item.count,
+            "each": item.amount.divide(item.count.to_decimal(), scale=4, on_zero="null"),
+            "half": item.amount.divide(2, scale=2), "up": item.amount.divide(D("0.7"), scale=0, rounding="away_from_zero"),
+            "whole": item.count.divide(3, scale=3), "part": rsp.constant(1).divide(item.count, scale=2, on_zero="null")})
+        total = rsp.output("total", one_row_per=[], columns={
+            "mean": review.amount.sum().divide(rsp.count(review.amount).to_decimal(), scale=2),
+            "share": review.amount.sum(where=review.kind == "a").divide(review.amount.sum(), scale=4),
+            "halves": review.half.sum()})
+        recipe = rsp.recipe("quotients", [review, total])
+        self.assertEqual(recipe.hash, QUOTIENTS)
+        out = collect(recipe, items="id,kind,amount,count\n1,a,-1.50,2\n2,d,3.00,-4\n3,\\N,\\N,0\n4,d,1.00,0\n")
+        rows = [[row[n] for n in ("each", "half", "up", "whole", "part")] for row in out["review"]]
+        self.assertEqual([[None if v is None else str(v) for v in row] for row in rows], [
+            ["-0.7500", "-0.75", "-3", "0.667", "0.50"],
+            ["-0.7500", "1.50", "5", "-1.333", "-0.25"],
+            [None, None, None, "0.000", None],
+            [None, "0.50", "2", "0.000", None]])
+        self.assertEqual({row["_status"] for row in out["review"]}, {"matched"})
+        self.assertEqual([out["total"][0][name] for name in ("mean", "share", "halves")], [D("0.83"), D("-0.6000"), D("1.25")])
+        # A lookup's value repeats, so it has no total of its own unless the row's value is over it.
+        price = priced()
+        review = rsp.output("review", one_row_per=lines, columns={
+            "sku": lines.sku, "units": lines.quantity.divide(price.price, scale=2),
+            "rate": price.price.divide(lines.quantity, scale=2), "inverse": rsp.constant(D(1)).divide(price.price, scale=2)})
+        review.units.sum()
+        for name in ("rate", "inverse"):
+            with self.assertRaisesRegex(TypeError, "comes from a lookup"):
+                review[name].sum()
+        zero = one_output(lines, {"over": lines.quantity.divide(0, scale=2)})
+        with self.assertRaises(rsp.IresiphiError) as raised:
+            collect(zero, lines=LINES)
+        self.assertEqual(raised.exception.code, "DIVISION_BY_ZERO")
+        self.assertIn("over: a divisor is zero (lines record 2)", str(raised.exception))
+        self.assertIn("on_zero", str(raised.exception))
 
     def test_lookup_in_effect_on_a_date(self):
         price = priced()
@@ -571,7 +613,17 @@ class Mistakes(unittest.TestCase):
                    lambda: lines.quantity > 1 and lines.quantity < 5)
         self.fails(TypeError, "parentheses", lambda: (lines.quantity > 1) & lines.sku)
         self.fails(TypeError, "lines.sku.is_null()", lambda: lines.sku == None)  # noqa: E711
-        self.fails(TypeError, "allocate()", lambda: lines.quantity / 2)
+        self.fails(TypeError, "write lines.quantity.divide(2, scale=2)", lambda: lines.quantity / 2)
+        self.fails(TypeError, 'write constant(Decimal("1")).divide(lines.quantity, scale=2)', lambda: 1 / lines.quantity)
+        self.fails(TypeError, "'scale'", lambda: lines.quantity.divide(2))
+        self.fails(TypeError, "lines.sku is text, not a number", lambda: lines.sku.divide(2, scale=2))
+        self.fails(TypeError, "is not exact", lambda: lines.quantity.divide(0.5, scale=2))
+        self.fails(TypeError, "convert the integer with .to_decimal()",
+                   lambda: lines.quantity.divide(lines.id.to_integer(), scale=2))
+        self.fails(ValueError, "from 0 to 38, not 39", lambda: lines.quantity.divide(2, scale=39))
+        self.fails(ValueError, "from 0 to 38, not 2.5", lambda: lines.quantity.round(2.5))
+        self.fails(ValueError, "no rounding 'half_up'", lambda: lines.quantity.divide(2, scale=2, rounding="half_up"))
+        self.fails(ValueError, "on_zero is", lambda: lines.quantity.divide(2, scale=2, on_zero=0))
         self.fails(TypeError, "lines.sku is text, not a number", lambda: -lines.sku)
         self.fails(TypeError, "cannot write abs(lines.sku)", lambda: abs(lines.sku))
         self.fails(TypeError, "ask for one of several values with .is_in([...])", lambda: lines.sku in ["A", "B"])

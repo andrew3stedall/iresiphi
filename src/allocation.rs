@@ -2,8 +2,7 @@
 //! (docs/spec/slice-2.md, "Contract: allocation").
 //!
 //! Shares are exact: `quantity × weight ÷ sum(weights in partition)` over
-//! arbitrary-precision integers, then quantized to the declared scale. This is
-//! the only division in format 0.1.
+//! arbitrary-precision integers, then quantized to the declared scale.
 use crate::model::*;
 use num_bigint::BigInt;
 use num_traits::{One, Signed, Zero};

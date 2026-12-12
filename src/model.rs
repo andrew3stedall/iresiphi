@@ -188,6 +188,19 @@ pub struct Feature {
     pub id: String,
     pub expr: Expr,
 }
+/// What dividing by zero gives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnZero {
+    /// The run fails with `DIVISION_BY_ZERO`.
+    #[default]
+    Error,
+    /// The quotient is null.
+    Null,
+}
+fn half_even() -> crate::scalar::Rounding {
+    crate::scalar::Rounding::HalfEven
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Expr {
@@ -215,11 +228,17 @@ pub enum Expr {
         left: Box<Expr>,
         right: Box<Expr>,
     },
-    /// Representable so that documents fail with an explicit diagnostic, but
-    /// division is deferred in format 0.1 and always rejected statically.
+    /// The exact quotient of two numbers, rounded once to a declared number of
+    /// decimal places. The result is always a decimal. A declaration without a
+    /// scale is malformed, because most quotients do not terminate.
     Divide {
         left: Box<Expr>,
         right: Box<Expr>,
+        scale: u8,
+        #[serde(default = "half_even")]
+        rounding: crate::scalar::Rounding,
+        #[serde(default)]
+        on_zero: OnZero,
     },
     Equal {
         left: Box<Expr>,
@@ -335,6 +354,20 @@ pub struct SourceReference {
     pub binding: std::sync::Arc<str>,
     pub fingerprint: std::sync::Arc<str>,
     pub location: String,
+}
+impl SourceReference {
+    /// Where the record is, as a reader says it: `record 2`, `Sheet row 2` or a
+    /// JSON pointer. Empty when the source gives no position.
+    pub(crate) fn place(&self) -> String {
+        let at = self.location.as_str();
+        if at.starts_with('/') {
+            at.into()
+        } else if let Some((sheet, row)) = at.rsplit_once('!') {
+            format!("{sheet} row {row}")
+        } else {
+            at.replacen(':', " ", 1)
+        }
+    }
 }
 /// One source record: typed values and the original projected values, keyed by
 /// field name. Records of one source share their field names
@@ -651,6 +684,9 @@ pub fn default_remediation(code: &str) -> &'static str {
         "TYPE_MISMATCH" => "Declare matching types or add an explicit cast.",
         "PRECISION_OVERFLOW" | "ARITHMETIC_OVERFLOW" => {
             "Values exceeded the 38-digit exact decimal limit; quantize intermediate results explicitly or narrow inputs."
+        }
+        "DIVISION_BY_ZERO" => {
+            "Correct the zero divisor, or declare on_zero \"null\" (onZero: 'null' in TypeScript) so that dividing by zero gives null."
         }
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => {
             "Correct the source records so every declared identity is present and unique, or declare a different identity."

@@ -1538,18 +1538,10 @@ impl ValueFailures {
         let Some(mut error) = self.first else {
             return Ok(());
         };
-        // `record:2`, `rowid:2`, `Sheet!2` or a JSON pointer, as text.
-        let at = self.samples[0].location.as_str();
-        let place = if at.is_empty() {
-            String::new()
-        } else if at.starts_with('/') {
-            format!("{at}, ")
-        } else if let Some((sheet, row)) = at.rsplit_once('!') {
-            format!("{sheet} row {row}, ")
-        } else {
-            format!("{}, ", at.replacen(':', " ", 1))
-        };
-        error.message.insert_str(0, &place);
+        let place = self.samples[0].place();
+        if !place.is_empty() {
+            error.message.insert_str(0, &format!("{place}, "));
+        }
         if self.count > 1 {
             error.message += &format!("; {} records failed", self.count);
         }

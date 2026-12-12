@@ -20,18 +20,13 @@ fn check<'a>(
         .find(|c| c.id == id)
         .unwrap_or_else(|| panic!("no check {id} in {report:?}"))
 }
-fn divide() -> Expr {
-    Expr::Divide {
-        left: Box::new(Expr::Field {
-            source: "a".into(),
-            field: "billed".into(),
-            path: vec![],
-        }),
-        right: Box::new(Expr::Field {
-            source: "a".into(),
-            field: "quantity".into(),
-            path: vec![],
-        }),
+fn average() -> Expr {
+    Expr::Aggregate {
+        relationship: "a_components".into(),
+        function: "average".into(),
+        field: Some("amount".into()),
+        expr: None,
+        filter: None,
     }
 }
 
@@ -41,7 +36,7 @@ fn run_with_an_unsupported_operation_fails_with_that_operations_code() {
     let (mut recipe, bindings, policy) = fixture(root.path());
     recipe.outputs[0].columns.push(Column {
         name: "unit".into(),
-        expr: divide(),
+        expr: average(),
     });
     let report = run(&recipe, &bindings, &policy);
     assert_eq!(report.status, "failed");
@@ -61,7 +56,7 @@ fn static_validation_diagnostics_name_their_check_and_remediation() {
     let (mut recipe, _, _) = fixture(root.path());
     recipe.outputs[0].columns.push(Column {
         name: "unit".into(),
-        expr: divide(),
+        expr: average(),
     });
     let report = validate(&recipe);
     let d = check(&report, "expressions").diagnostic.as_ref().unwrap();

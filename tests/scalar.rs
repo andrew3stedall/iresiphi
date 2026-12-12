@@ -883,38 +883,193 @@ fn valid_on(d: Expr, from: Expr, to: Expr) -> Expr {
     }
 }
 
+fn divide(l: Expr, r: Expr, scale: u8, rounding: Rounding) -> Expr {
+    Expr::Divide {
+        left: b(l),
+        right: b(r),
+        scale,
+        rounding,
+        on_zero: OnZero::Error,
+    }
+}
+fn quotient(l: &str, r: &str, scale: u8, rounding: Rounding) -> Value {
+    ok(&divide(dec(l), dec(r), scale, rounding))
+}
+
 #[test]
-fn division_is_rejected_statically_including_division_by_zero() {
-    for e in [
-        Expr::Divide {
-            left: b(dec("1")),
-            right: b(dec("3")),
-        },
-        Expr::Divide {
-            left: b(int("1")),
-            right: b(int("0")),
-        },
-        Expr::Divide {
-            left: b(dec("1.00")),
-            right: b(dec("0")),
-        },
+fn division_is_exact_then_rounded_once_to_the_declared_scale() {
+    use Rounding::*;
+    for (l, r, scale, expected) in [
+        ("1", "4", 2, "0.25"),
+        ("10", "4", 4, "2.5000"),
+        ("1", "3", 4, "0.3333"),
+        ("2", "3", 4, "0.6667"),
+        ("2", "3", 0, "1"),
+        ("1", "3", 38, "0.33333333333333333333333333333333333333"),
+        ("1.50", "0.5", 0, "3"),
+        ("1.5", "0.500", 3, "3.000"),
+        ("0.001", "250", 6, "0.000004"),
+        ("100", "0.001", 1, "100000.0"),
+        ("-7", "2", 1, "-3.5"),
+        ("7", "-2", 1, "-3.5"),
+        ("-7", "-2", 1, "3.5"),
+        ("0", "-3", 2, "0.00"),
+        // Rounding to three places first would reach 1.245 and then 1.24.
+        ("1.2451", "1", 2, "1.25"),
+        ("1.24499", "1", 2, "1.24"),
+    ] {
+        assert_eq!(quotient(l, r, scale, HalfEven), dv(expected), "{l} / {r}");
+    }
+    // Two integers give a decimal, never an integer quotient.
+    assert_eq!(ok(&divide(int("7"), int("2"), 2, HalfEven)), dv("3.50"));
+    assert_eq!(ok(&divide(int("8"), int("2"), 0, HalfEven)), dv("4"));
+    let least = int("-9223372036854775808");
+    assert_eq!(
+        ok(&divide(least, int("-1"), 0, HalfEven)),
+        dv("9223372036854775808")
+    );
+}
+
+#[test]
+fn division_rounds_ties_and_remainders_as_declared() {
+    use Rounding::*;
+    // A quotient at scale 0: half even, toward zero, ceiling, away from zero.
+    for (l, r, expected) in [
+        ("1", "2", ["0", "0", "1", "1"]),
+        ("3", "2", ["2", "1", "2", "2"]),
+        ("5", "2", ["2", "2", "3", "3"]),
+        ("-1", "2", ["0", "0", "0", "-1"]),
+        ("-3", "2", ["-2", "-1", "-1", "-2"]),
+        ("3", "-2", ["-2", "-1", "-1", "-2"]),
+        ("-5", "-2", ["2", "2", "3", "3"]),
+        ("1", "3", ["0", "0", "1", "1"]),
+        ("-2", "3", ["-1", "0", "0", "-1"]),
+        ("6", "3", ["2", "2", "2", "2"]),
+    ] {
+        for (mode, expected) in [HalfEven, TowardZero, Ceiling, AwayFromZero]
+            .into_iter()
+            .zip(expected)
+        {
+            assert_eq!(quotient(l, r, 0, mode), dv(expected), "{l} / {r} {mode:?}");
+        }
+    }
+}
+
+#[test]
+fn division_handles_the_whole_decimal_range() {
+    use Rounding::*;
+    let widest = "9".repeat(38);
+    let smallest = format!("0.{}1", "0".repeat(37));
+    // The scaled numerator has 76 digits and the quotient has one.
+    assert_eq!(
+        quotient(&widest, &widest, 37, HalfEven),
+        dv(&format!("1.{}", "0".repeat(37)))
+    );
+    assert_eq!(quotient(&smallest, &smallest, 2, HalfEven), dv("1.00"));
+    assert_eq!(
+        quotient(&smallest, &widest, 38, AwayFromZero),
+        dv(&smallest)
+    );
+    assert_eq!(
+        quotient(&smallest, &widest, 38, HalfEven),
+        dv(&format!("0.{}", "0".repeat(38)))
+    );
+    assert_eq!(
+        quotient(&format!("-{widest}"), "1", 0, HalfEven),
+        dv(&format!("-{widest}"))
+    );
+    // The same values give the same quotient through either integer width.
+    assert_eq!(
+        quotient(&format!("1.{}", "0".repeat(37)), "3", 2, HalfEven),
+        dv("0.33")
+    );
+    for (l, r, scale) in [
+        (widest.as_str(), "0.1", 0),
+        (widest.as_str(), "1", 1),
+        ("1", smallest.as_str(), 1),
+        ("1", "1", 38),
     ] {
         assert_eq!(
-            static_code(e.clone()).as_deref(),
-            Some("UNSUPPORTED_OPERATION")
+            code(&divide(dec(l), dec(r), scale, HalfEven)),
+            "ARITHMETIC_OVERFLOW",
+            "{l} / {r}"
         );
-        assert_eq!(code(&e), "UNSUPPORTED_OPERATION");
     }
-    // Even an unselected case branch cannot hide a division.
-    let hidden = Expr::Case {
-        condition: b(boolean(Some(false))),
-        then: b(Expr::Divide {
-            left: b(int("1")),
-            right: b(int("0")),
-        }),
-        otherwise: b(int("1")),
+    // Rounding up can carry into a 39th digit.
+    let tie = format!("{}.5", "9".repeat(37));
+    assert_eq!(
+        quotient(&tie, "1", 0, HalfEven),
+        dv(&format!("1{}", "0".repeat(37)))
+    );
+    let carry = divide(dec(&widest), dec("1.0000000000000000001"), 0, Ceiling);
+    assert!(matches!(ok(&carry), Value::Decimal { .. }));
+}
+
+#[test]
+fn dividing_by_zero_fails_or_gives_null_as_declared() {
+    let by_zero = |l: Expr, r: Expr, on_zero| Expr::Divide {
+        left: b(l),
+        right: b(r),
+        scale: 2,
+        rounding: Rounding::HalfEven,
+        on_zero,
     };
-    assert_eq!(code(&hidden), "UNSUPPORTED_OPERATION");
+    for (l, r) in [
+        (dec("1"), dec("0.00")),
+        (dec("0"), dec("0")),
+        (int("1"), int("0")),
+        (int("0"), int("0")),
+    ] {
+        let fails = by_zero(l.clone(), r.clone(), OnZero::Error);
+        assert_eq!(code(&fails), "DIVISION_BY_ZERO");
+        assert_eq!(ok(&by_zero(l, r, OnZero::Null)), Value::Null);
+    }
+    // A missing number is null whatever the other is.
+    for on_zero in [OnZero::Error, OnZero::Null] {
+        for (l, r) in [
+            (null(), dec("0")),
+            (dec("1"), null()),
+            (null(), null()),
+            (null(), int("2")),
+        ] {
+            assert_eq!(ok(&by_zero(l, r, on_zero)), Value::Null);
+        }
+    }
+    // A branch that is not selected is not calculated.
+    let guarded = Expr::Case {
+        condition: b(boolean(Some(false))),
+        then: b(by_zero(int("1"), int("0"), OnZero::Error)),
+        otherwise: b(dec("1")),
+    };
+    assert_eq!(ok(&guarded), dv("1"));
+}
+
+#[test]
+fn division_takes_two_integers_or_two_decimals_and_a_scale_up_to_38() {
+    let half_even = |l, r, scale| divide(l, r, scale, Rounding::HalfEven);
+    for (l, r) in [
+        (int("1"), dec("2")),
+        (dec("1"), int("2")),
+        (s("1"), s("2")),
+        (dec("1"), boolean(Some(true))),
+        (null(), s("2")),
+    ] {
+        assert_eq!(
+            static_code(half_even(l, r, 2)).as_deref(),
+            Some("TYPE_MISMATCH")
+        );
+    }
+    assert_eq!(
+        static_code(half_even(dec("1"), dec("2"), 39)).as_deref(),
+        Some("INVALID_TYPE")
+    );
+    for e in [
+        half_even(int("1"), int("2"), 38),
+        half_even(dec("1"), null(), 0),
+        half_even(null(), null(), 0),
+    ] {
+        assert_eq!(static_code(e), None);
+    }
 }
 
 #[test]

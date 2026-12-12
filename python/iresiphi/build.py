@@ -148,6 +148,11 @@ def cast(expr, data_type):
     return {"op": "cast", "expr": expr, "data_type": data_type}
 
 
+def divide(left, right, scale, rounding="half_even", on_zero="error"):
+    """The exact quotient as a decimal, rounded once to ``scale`` places. Dividing by zero fails the run, or gives null with ``on_zero="null"``."""
+    return {"op": "divide", "left": left, "right": right, "scale": scale, "rounding": rounding, "on_zero": on_zero}
+
+
 def quantize(expr, scale, rounding="half_even"):
     """Explicit decimal quantization; ``rounding`` is ``half_even``, ``toward_zero``, ``ceiling`` or ``away_from_zero``."""
     return {"op": "quantize", "expr": expr, "scale": scale, "rounding": rounding}

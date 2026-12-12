@@ -37,6 +37,10 @@ line.quantity.times(line.count);
 line.sku.sum();
 // @ts-expect-error text is not rounded
 line.sku.round(2);
+// @ts-expect-error a division says how many decimal places it keeps
+line.quantity.divide(2);
+// @ts-expect-error text has no quotient
+line.sku.divide(2, {scale: 2});
 // @ts-expect-error a condition needs two conditions
 line.quantity.moreThan(1).and(line.quantity);
 // @ts-expect-error text compared with a number
@@ -70,7 +74,7 @@ rsp.status(line);
 // @ts-expect-error a misspelled document
 new rsp.Recipe({nmae: 'x', sorces: [], outputs: 7});
 // @ts-expect-error a function the format does not have
-new rsp.Recipe({format_version: '0.1', name: 'x', sources: [], outputs: [{id: 'o', anchor: 's', columns: [{name: 'a', expr: {op: 'divide'}}]}]});
+new rsp.Recipe({format_version: '0.1', name: 'x', sources: [], outputs: [{id: 'o', anchor: 's', columns: [{name: 'a', expr: {op: 'average'}}]}]});
 // @ts-expect-error columns have names
 rsp.output('x', {oneRowPer: line, columns: [line.sku]});
 // @ts-expect-error an output is not rows

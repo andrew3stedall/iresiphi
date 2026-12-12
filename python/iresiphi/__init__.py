@@ -27,7 +27,7 @@ from copy import deepcopy
 from . import build
 from . import _native
 from .authoring import (
-    Expr, Field, Output, Record, allocate, boolean, case, coalesce, count, date, decimal, in_month, in_range,
+    Expr, Field, Output, Record, allocate, boolean, case, coalesce, constant, count, date, decimal, in_month, in_range,
     integer, month, output, population, recipe, source, status, text, valid_on,
 )
 from .build import policy
@@ -50,6 +50,7 @@ __all__ = [
     "in_month",
     "count",
     "status",
+    "constant",
     "coalesce",
     "case",
     "allocate",

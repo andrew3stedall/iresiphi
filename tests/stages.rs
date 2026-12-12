@@ -611,3 +611,99 @@ fn kept_rows_count_once_until_the_last_summary_has_read_them() {
     ];
     assert!(least(&together) > one);
 }
+
+fn divide(left: Json, right: Json) -> Json {
+    json!({"op":"divide","left":left,"right":right,"scale":2})
+}
+
+#[test]
+fn a_ratio_of_totals_is_not_a_total_of_ratios() {
+    let mut regions = per_region();
+    regions["computed"] = json!([
+        {"name":"mean","expr":divide(own("regions","billed"), lit("decimal","2"))},
+        {"name":"paid_share","expr":divide(own("regions","paid"), own("regions","billed"))},
+    ]);
+    regions["aggregates"].as_array_mut().unwrap().push(json!(
+        {"name":"shares","function":"sum","expr":own("review","share")}
+    ));
+    let mut f = fixture(&[regions]);
+    let columns = f.output("review")["columns"].as_array_mut().unwrap();
+    columns.push(json!({"name":"share","expr":divide(own("lines","paid"), own("lines","billed"))}));
+    let report = f.succeeded();
+    // L2 has no paid amount, so it has no share; the totals skip it on one side only.
+    assert_eq!(
+        values(
+            &report.tables["regions"],
+            &["region", "mean", "paid_share", "shares"]
+        ),
+        [
+            ["N", "30.00", "0.67", "2.00"],
+            ["S", "22.50", "1.00", "2.00"]
+        ]
+    );
+}
+
+#[test]
+fn a_zero_divisor_fails_on_the_record_that_holds_it_or_gives_null() {
+    let mut f = fixture(&[]);
+    std::fs::write(
+        &f.bindings["customers"].path,
+        "id,rate,budget\nC1,2,1000\nC2,0,1000\n",
+    )
+    .unwrap();
+    let columns = f.output("review")["columns"].as_array_mut().unwrap();
+    columns.push(json!({"name":"units","expr":divide(own("lines","billed"), customer("rate"))}));
+    let report = f.run();
+    assert_eq!(report.status, "failed");
+    let error = &report.diagnostics[0];
+    assert_eq!(error.code, "DIVISION_BY_ZERO");
+    assert_eq!(error.phase, "execution");
+    assert_eq!(error.subject.as_deref(), Some("output:review/column:units"));
+    assert_eq!(error.message, "units: a divisor is zero (lines record 4)");
+    assert_eq!(error.samples.len(), 1);
+    assert_eq!(error.samples[0].location, "record:4");
+    assert!(error.remediation.as_deref().unwrap().contains("on_zero"));
+
+    let columns = f.output("review")["columns"].as_array_mut().unwrap();
+    columns.last_mut().unwrap()["expr"]["on_zero"] = json!("null");
+    let report = f.succeeded();
+    // A declared null is not an unresolved line. L4's customer is unknown.
+    assert_eq!(
+        values(&report.tables["review"], &["id", "units", "_status"]),
+        [
+            ["L1", "5.00", "matched"],
+            ["L2", "10.00", "matched"],
+            ["L3", "null", "matched"],
+            ["L4", "null", "unmatched"],
+            ["L5", "null", "matched"],
+        ]
+    );
+}
+
+#[test]
+fn a_quotient_is_owned_as_its_numerator_is() {
+    let one = || lit("decimal", "1");
+    let billed = || own("lines", "billed");
+    for (left, right, owned) in [
+        (billed(), customer("rate"), true),
+        (billed(), billed(), true),
+        (billed(), one(), true),
+        (one(), billed(), true),
+        (customer("rate"), billed(), false),
+        (customer("rate"), one(), false),
+        (one(), customer("rate"), false),
+    ] {
+        let expr = divide(left, right);
+        let totals = summary("totals", "review", &[], &[("total", "sum", "ratio")]);
+        let mut f = fixture(&[totals]);
+        let columns = f.output("review")["columns"].as_array_mut().unwrap();
+        columns.push(json!({"name":"ratio","expr":expr}));
+        if owned {
+            f.succeeded();
+        } else {
+            let (code, message) = f.refused();
+            assert_eq!(code, "GRAIN_VIOLATION", "{expr}");
+            assert!(message.contains("broadcast"), "{message}");
+        }
+    }
+}

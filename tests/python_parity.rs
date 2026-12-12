@@ -100,7 +100,7 @@ fn parity() -> Json {
                 .checks
                 .iter()
                 .find_map(|c| c.diagnostic.clone())
-                .expect("division is rejected");
+                .expect("a division without a scale is rejected");
             json!({"stage":"validate","valid":report.valid,"code":diagnostic.code,"phase":diagnostic.phase})
         }
     };

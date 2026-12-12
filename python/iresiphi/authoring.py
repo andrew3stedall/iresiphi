@@ -26,6 +26,7 @@ type Constant = str | int | Decimal | datetime.date | bool
 """A value written into the recipe. Floats are refused because they are not exact."""
 
 _NUMBERS = ("decimal", "int64")
+_ROUNDINGS = ("half_even", "toward_zero", "ceiling", "away_from_zero")
 # How this module's vocabulary names each type of the recipe format.
 _KINDS = {"string": "text", "int64": "integer"}
 
@@ -93,9 +94,9 @@ def _known_fields(names: Iterable[str], record: type[Record], owner: str) -> Non
 class Expr:
     """A value a recipe computes for each row.
 
-    Combine values with ``+ - *``, ``-value`` and ``abs(value)``, compare them with
-    ``== != < <= > >=`` and join conditions with ``& | ~``. Constants stand beside values as
-    they are."""
+    Combine values with ``+ - *``, ``-value`` and ``abs(value)``, divide with ``.divide()``,
+    compare with ``== != < <= > >=`` and join conditions with ``& | ~``. Constants stand
+    beside values as they are."""
 
     def __init__(self, kind: str, declared: dict[str, Any], text: str, scope: _Scope | None = None,
                  uses: tuple[_Relationship, ...] = ()):
@@ -121,8 +122,26 @@ class Expr:
         return self._signed(case(self < zero, zero - self, self), f"abs({self})")
 
     def __truediv__(self, other: object) -> NoReturn:
-        raise TypeError("recipe format 0.1 has no division; multiply by an exact constant, "
-                        "or use allocate() to share a quantity out")
+        raise TypeError(f"a division says how many decimal places it keeps; write {self}.divide({other!r}, scale=2)")
+
+    def __rtruediv__(self, other: object) -> NoReturn:
+        shown = f'Decimal("{other}")' if self._kind == "decimal" else repr(other)
+        raise TypeError(f"a division says how many decimal places it keeps; write constant({shown}).divide({self}, scale=2)")
+
+    def divide(self, other: Expr | int | Decimal, scale: int, rounding: str = "half_even",
+               on_zero: str = "error") -> Expr:
+        """This value over ``other``, as a decimal with ``scale`` decimal places.
+
+        The exact quotient is rounded once, as ``round`` does. Dividing by zero fails the
+        run; with ``on_zero="null"`` it gives a missing value."""
+        _rounds(scale, rounding)
+        if on_zero not in ("error", "null"):
+            raise ValueError(f'on_zero is "error" or "null", not {on_zero!r}')
+        if self._kind not in _NUMBERS:
+            raise TypeError(f"cannot write {self}.divide(...): {self} is {_kind(self)}, not a number")
+        right = self._operand(other)
+        return self._beside(lambda above, below: b.divide(above, below, scale, rounding, on_zero),
+                            f"{self}.divide({right}, scale={scale})", right, "decimal")
 
     def round(self, scale: int, rounding: str = "half_even") -> Expr:
         """Round to ``scale`` decimal places.
@@ -131,6 +150,7 @@ class Expr:
         ``rounding`` are ``"toward_zero"``, ``"ceiling"`` and ``"away_from_zero"``."""
         if self._kind != "decimal":
             raise TypeError(f"{self} is {_kind(self)}; only a decimal is rounded")
+        _rounds(scale, rounding)
         return self._with("decimal", b.quantize(self._declared, scale, rounding), f"{self}.round({scale})")
 
     # -- comparisons and conditions ------------------------------------------
@@ -235,7 +255,9 @@ class Expr:
     def _pair(self, build: Callable[[Any, Any], dict[str, Any]], sign: str, other: Expr | Constant,
               kind: str) -> Expr:
         right = self._operand(other)
-        text = f"{self} {sign} {right}"
+        return self._beside(build, f"{self} {sign} {right}", right, kind)
+
+    def _beside(self, build: Callable[[Any, Any], dict[str, Any]], text: str, right: Expr, kind: str) -> Expr:
         if right._kind != self._kind:
             mixed = {self._kind, right._kind} == set(_NUMBERS)
             raise TypeError(f"cannot write {text}: {self} is {_kind(self)}, but {right} is {_kind(right)}"
@@ -283,6 +305,22 @@ def _constant(value: Constant) -> Expr:
     except IresiphiError as error:
         raise TypeError(f"{value!r} cannot stand in a recipe: {error.message}") from None
     return Expr(declared["value"]["kind"], declared, str(value) if isinstance(value, Decimal) else repr(value))
+
+
+def constant(value: Constant) -> Expr:
+    """A constant as a value, for where no other value stands before it.
+
+    ``constant(1).divide(line.quantity, scale=4)`` is one over each line's quantity. Write a
+    decimal as a ``Decimal``."""
+    return _constant(value)
+
+
+def _rounds(scale: object, rounding: object) -> None:
+    """Refuse a number of decimal places or a rounding the format does not have."""
+    if type(scale) is not int or not 0 <= scale <= 38:
+        raise ValueError(f"scale is a whole number of decimal places from 0 to 38, not {scale!r}")
+    if rounding not in _ROUNDINGS:
+        raise ValueError(f"there is no rounding {rounding!r}; it is one of {', '.join(map(repr, _ROUNDINGS))}")
 
 
 def _condition(value: object, where: str) -> None:
@@ -356,8 +394,9 @@ def _repeats(value: Expr) -> bool:
 def _owner(declared: dict[str, Any], lines: Output | None) -> str | None:
     """Whether each row has a value of its own, ``"row"``, or repeats one from a ``"lookup"``.
 
-    ``lines`` is the output whose columns ``declared`` reads, if any. The engine applies the same rule: a looked-up rate is repeated, but a quantity times
-    that rate belongs to the row."""
+    ``lines`` is the output whose columns ``declared`` reads, if any. The engine applies the
+    same rule: a looked-up rate is repeated, but a quantity times that rate, or divided by it,
+    belongs to the row."""
     op = declared["op"]
     if op == "field":
         if lines is not None and declared["source"] == lines._id:
@@ -370,6 +409,8 @@ def _owner(declared: dict[str, Any], lines: Output | None) -> str | None:
         return "lookup"
     if op in ("aggregate", "total", "allocate"):
         return "row"
+    if op == "divide":
+        return _owner(declared["left"], lines) or _owner(declared["right"], lines)
     parts = [part for key, part in declared.items() if key != "condition"]
     parts = [p for part in parts for p in (part if isinstance(part, list) else [part])
              if isinstance(p, dict) and "op" in p]

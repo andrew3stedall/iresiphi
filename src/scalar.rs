@@ -33,6 +33,37 @@ pub enum Rounding {
     AwayFromZero,
 }
 
+impl Rounding {
+    /// Whether an inexact quotient moves one unit away from zero, given the
+    /// truncated quotient's parity, the sign of the exact value, and how its
+    /// discarded part compares with one half.
+    fn moves_away(self, odd: bool, positive: bool, discarded: Ordering) -> bool {
+        match self {
+            Self::TowardZero => false,
+            Self::HalfEven => {
+                discarded == Ordering::Greater || (discarded == Ordering::Equal && odd)
+            }
+            Self::Ceiling => positive,
+            Self::AwayFromZero => true,
+        }
+    }
+}
+
+/// `coefficient` divided by a positive `divisor`, rounded as declared, when
+/// both fit an i128.
+fn div_round_i128(coefficient: i128, divisor: i128, rounding: Rounding) -> i128 {
+    let quotient = coefficient / divisor;
+    let remainder = (coefficient % divisor).abs();
+    let away = remainder != 0
+        && rounding.moves_away(
+            quotient % 2 != 0,
+            coefficient > 0,
+            // Doubling the remainder could exceed i128.
+            remainder.cmp(&(divisor - remainder)),
+        );
+    quotient + i128::from(away) * coefficient.signum()
+}
+
 /// Divide `coefficient` by a positive `divisor` using the declared rounding mode.
 pub(crate) fn div_round(coefficient: &BigInt, divisor: &BigInt, rounding: Rounding) -> BigInt {
     let mut quotient = coefficient / divisor;
@@ -40,22 +71,10 @@ pub(crate) fn div_round(coefficient: &BigInt, divisor: &BigInt, rounding: Roundi
     if remainder.is_zero() {
         return quotient;
     }
-    match rounding {
-        Rounding::TowardZero => {}
-        Rounding::HalfEven => {
-            let twice = &remainder * 2;
-            if twice > *divisor || (twice == *divisor && !(&quotient % BigInt::from(2)).is_zero()) {
-                quotient += if coefficient.is_negative() { -1 } else { 1 };
-            }
-        }
-        Rounding::Ceiling => {
-            if coefficient.is_positive() {
-                quotient += 1;
-            }
-        }
-        Rounding::AwayFromZero => {
-            quotient += if coefficient.is_negative() { -1 } else { 1 };
-        }
+    let odd = !(&quotient % BigInt::from(2)).is_zero();
+    let half = remainder.cmp(&(divisor - &remainder));
+    if rounding.moves_away(odd, coefficient.is_positive(), half) {
+        quotient += if coefficient.is_negative() { -1 } else { 1 };
     }
     quotient
 }
@@ -272,20 +291,62 @@ impl Decimal {
             return Self::from_coefficient(self.rescale(scale), scale);
         }
         let divisor = POWERS_OF_TEN[usize::from(self.scale - scale)];
-        let quotient = self.coefficient / divisor;
-        let remainder = (self.coefficient % divisor).abs();
-        let move_away = remainder != 0
-            && match rounding {
-                Rounding::TowardZero => false,
-                Rounding::HalfEven => {
-                    let half = divisor / 2;
-                    remainder > half || (remainder == half && quotient % 2 != 0)
-                }
-                Rounding::Ceiling => self.coefficient > 0,
-                Rounding::AwayFromZero => true,
-            };
-        let coefficient = quotient + i128::from(move_away) * self.coefficient.signum();
+        let coefficient = div_round_i128(self.coefficient, divisor, rounding);
         Ok(Self { coefficient, scale })
+    }
+
+    /// The exact quotient by a nonzero `divisor`, rounded once to `scale`.
+    ///
+    /// Scaling the numerator (or the divisor) by a power of ten turns the two
+    /// coefficients into one integer division, so no digit is lost before the
+    /// rounding.
+    pub(crate) fn divide(
+        self,
+        divisor: Self,
+        scale: u8,
+        rounding: Rounding,
+    ) -> Result<Self, ScalarError> {
+        if scale > MAX_PRECISION {
+            return Err(overflow("decimal scale exceeds maximum of 38"));
+        }
+        // self / divisor × 10^scale = coefficients × 10^shift
+        let shift = i32::from(scale) + i32::from(divisor.scale) - i32::from(self.scale);
+        let places = shift.unsigned_abs() as usize;
+        let (above, below) = (self.coefficient, divisor.coefficient);
+        let scaled = POWERS_OF_TEN.get(places).and_then(|factor| {
+            Some(if shift < 0 {
+                (above, below.checked_mul(*factor)?)
+            } else {
+                (above.checked_mul(*factor)?, below)
+            })
+        });
+        // Validated coefficients are far from i128::MIN, but a product can reach
+        // it, and it has no negation.
+        let positive = scaled.and_then(|(above, below)| {
+            Some((above.checked_mul(below.signum())?, below.checked_abs()?))
+        });
+        if let Some((above, below)) = positive {
+            let quotient = div_round_i128(above, below, rounding);
+            return Self::from_coefficient(Some(quotient), scale);
+        }
+        let factor = BigInt::from(10).pow(shift.unsigned_abs());
+        let above = BigInt::from(above) * below.signum();
+        let below = BigInt::from(below).abs();
+        let quotient = if shift < 0 {
+            div_round(&above, &(below * factor), rounding)
+        } else {
+            div_round(&(above * factor), &below, rounding)
+        };
+        Self::from_big(quotient, scale)
+    }
+}
+
+impl From<i64> for Decimal {
+    fn from(value: i64) -> Self {
+        Self {
+            coefficient: value.into(),
+            scale: 0,
+        }
     }
 }
 

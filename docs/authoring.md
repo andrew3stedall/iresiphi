@@ -161,11 +161,18 @@ Use `+ - *`, `-value`, `abs(value)`, comparisons, and `& | ~` with each comparis
 | Write | Meaning |
 | --- | --- |
 | `value.round(2)` | Rounds a decimal. An exact half goes to the even digit, so 0.125 becomes 0.12. |
+| `value.divide(other, scale=4)` | The exact quotient, rounded once to 4 decimal places. Dividing by zero fails the run, or gives null with `on_zero="null"`. |
+| `rsp.constant(1)` | A constant that starts a calculation, as in `rsp.constant(1).divide(line.count, scale=4)`. |
 | `rsp.coalesce(value, 0)` | The first value that is not null. |
 | `rsp.case(condition, then, otherwise)` | One of two values. |
 | `value.is_null()` | Whether the value is missing. |
 | `value.is_in(["A", "B"])` | Whether it equals one of them. |
 | `value.to_decimal()`, `to_integer()`, `to_text()`, `to_date()`, `to_boolean()` | Converts the type. |
+
+`/` is refused, because most quotients never end and a recipe has to say where they
+stop. A quotient is always a decimal, also of two integers. In a summary, divide the
+totals: `rows.paid.sum().divide(rows.billed.sum(), scale=4)` is the share paid of the
+whole group, which adding up a share per row does not give.
 
 Name a calculation by assigning it to a variable. Share one between suppliers by
 writing a function, as the [invoice review](../examples/authoring/invoice_review.py) does.
@@ -278,7 +285,7 @@ allows only certain directories whatever files a caller names.
 
 ## What it cannot say yet
 
-Division is not in recipe format 0.1. Python variables and functions take the
+Python variables and functions take the
 place of the format's named features. To write those, or to bundle from a
 `Catalog`, use `iresiphi.build`.
 
