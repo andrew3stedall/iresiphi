@@ -52,7 +52,8 @@ export interface AllocationDeclaration {
 export interface OutputDeclaration {
   id: string; anchor: string; columns: {name: string; expr: Expression}[];
   eligibility?: Expression | null; filter?: Expression | null; detail?: boolean; group_by?: string[];
-  aggregates?: {name: string; function: AggregateFunction; expr: Expression; filter?: Expression | null; context?: boolean}[];
+  aggregates?: {name: string; function: AggregateFunction; expr: Expression; filter?: Expression | null; context?: boolean; hidden?: boolean}[];
+  computed?: {name: string; expr: Expression}[];
   complete?: string[]; allocations?: AllocationDeclaration[];
 }
 export interface RecipeDocument {

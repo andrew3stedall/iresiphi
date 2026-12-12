@@ -120,6 +120,7 @@ iresiphi.build.output(
     aggregates: Sequence[dict] = (),
     complete: Sequence[str] = (),
     allocations: Sequence[dict] = (),
+    computed: Sequence[dict] = (),
 ) -> dict
 ```
 
@@ -138,7 +139,9 @@ iresiphi.build.output(
   - `expr` (`dict`, *required*): Expression evaluated at anchor (line) grain; may reference this output's own line columns (including `"_status"`) via `b.ref(output_id, col_name)`.
   - `filter` (`dict`, *optional*): Per-measure line predicate (excludes lines from this measure only without changing the group population).
   - `context` (`bool`, *optional*, default `False`): Named context reduction for `"min"`/`"max"` of a broadcast value; verifies every non-null value in the group is equal (`CONTEXT_NOT_CONSTANT` otherwise).
+  - `hidden` (`bool`, *optional*, default `False`): Only `computed` and the output's `filter` read the measure; it is not a result column. It still counts toward `_status`, null counts and evidence.
   See [Aggregates Reference](../expressions/aggregates.md#grouped-output-aggregates-groupaggregate) for details.
+- **`computed`** *(optional, default `()`)*: For grouped outputs only: sequence of [`column()`](#column) dicts calculated after grouping. Each `expr` reads this output's group keys, measures and `_status` as `b.ref(output_id, name)`. It reads no line value (`GRAIN_VIOLATION`) and no other computed column (`INVALID_GROUPING`). A null total gives a null result, and computed columns never change `_status`. The output's `filter` can read them.
 - **`complete`** *(optional, default `()`)*: For population-anchored outputs only: sequence of `one_to_many` relationship IDs from the anchor population declared complete, so members with zero joined records yield `0` for `sum` instead of `None`.
 - **`allocations`** *(optional, default `()`)*: For population-anchored outputs only: sequence of [`allocation()`](populations-and-allocation.md#allocation) dicts.
 

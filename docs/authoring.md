@@ -171,11 +171,25 @@ writing a function, as the [invoice review](../examples/authoring/invoice_review
 - Given the rows of a source, a population or `.details()`, the output has one row
   for each. `eligible` picks the source rows that take part, before any lookup.
 - Given columns of an earlier output, such as `[review.customer]`, the output is
-  a summary. Each of its columns is one total: `sum`, `min`, `max`, `count`, or
-  `single` for a looked-up value that every row of the group shares.
+  a summary. Each of its columns is a total, or is calculated from totals. A total is
+  `sum`, `min`, `max`, `count`, or `single` for a looked-up value that every row of the
+  group shares.
+
+The difference of two totals is not always the total of the differences:
+
+```python
+rsp.output("by_customer", one_row_per=review.customer, columns={
+    "a": review.charged.sum() - review.expected.sum(),
+    "b": review.variance.sum(),
+})
+```
+
+A line without a price has no `expected` and no `variance`. Its charge counts in `a` and
+not in `b`. Either way the customer's `_status` is `unresolved`. Pass `where` to
+every total to leave such lines out.
 
 `filter` picks the finished rows to keep. It can read `rsp.status()`, the
-status of the row being written. It changes no total and no allocated share.
+status of the row being written, and any total, whether or not it is a column. It changes no total and no allocated share.
 
 `include` names related rows that no column reads, so that the run still
 matches them and lists them in the evidence.
@@ -227,8 +241,6 @@ Each of these raises an error on the line where you write it.
 
 - A total of a calculation over detail rows
   ([#114](https://github.com/andrew3stedall/iresiphi/issues/114)). Total a field.
-- A summary column that combines totals
-  ([#113](https://github.com/andrew3stedall/iresiphi/issues/113)). Calculate in the earlier output, then total that.
 - A summary of a filtered output, a summary or a population
   ([#115](https://github.com/andrew3stedall/iresiphi/issues/115)).
 

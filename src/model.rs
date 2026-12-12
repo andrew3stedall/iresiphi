@@ -296,6 +296,10 @@ pub struct Output {
     pub detail: bool,
     #[serde(default)]
     pub aggregates: Vec<GroupAggregate>,
+    /// Columns of a grouped output calculated after grouping, from its group
+    /// keys, measures and `_status`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computed: Vec<Column>,
     /// One-to-many relationships from the anchor population whose activity is
     /// declared complete: a member with no records sums to zero instead of null.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -734,6 +738,10 @@ pub struct GroupAggregate {
     /// path, valid only when every non-null value in each group is equal.
     #[serde(default, skip_serializing_if = "is_false")]
     pub context: bool,
+    /// Read by computed columns and the final filter only; not a result column.
+    /// It counts toward the group's status and evidence like any other measure.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
 }
 fn is_false(value: &bool) -> bool {
     !*value

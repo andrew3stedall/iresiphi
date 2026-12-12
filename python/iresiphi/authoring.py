@@ -360,7 +360,8 @@ def status(rows: Output | None = None) -> Expr:
     """Whether a row resolved: ``"matched"``, ``"unmatched"``, ``"ambiguous"`` or ``"duplicate"``.
 
     ``status(lines)`` is the status of each row of the output ``lines``, for use in ``where``.
-    ``status()`` is the status of the row being written, for use in an output's ``filter``.
+    ``status()`` is the status of the row being written, for use in an output's ``filter``
+    and in the columns of a summary.
     A grouped row is ``"unresolved"`` when any of its rows did not resolve."""
     if rows is None:
         return Expr("string", {"op": "status"}, "status()")
@@ -739,7 +740,8 @@ def output(id: str, *, one_row_per: Record | Expr | Sequence[Expr], columns: Map
 
     ``one_row_per`` says what a row stands for: the rows of a source, a population or
     ``.details()``, or the distinct values of columns of an earlier output. With columns,
-    the output is a summary: the columns come first and each of ``columns`` is a total.
+    the output is a summary: those columns come first, and each of ``columns`` is a total or
+    is calculated from totals, such as ``lines.billed.sum() - lines.expected.sum()``.
 
     ``eligible`` picks the source rows that take part, before any lookup. ``filter`` picks
     the finished rows to keep, and changes no total and no share.
@@ -841,6 +843,23 @@ def _replace(declared: Any, change: Callable[[dict[str, Any]], dict[str, Any] | 
     return changed if changed is not None else {key: _replace(part, change) for key, part in declared.items()}
 
 
+def _total_name(total: dict[str, Any]) -> str:
+    """A readable name for a total that is not a column, such as ``sum(billed)``."""
+    value, function = total["value"], "single" if total["context"] else total["function"]
+    if function.startswith("count"):
+        function = "count"
+    what = "" if value is None else value["field"] if value["op"] == "field" else "value"
+    return f"{function}({what}{' where' if total['where'] else ''})"
+
+
+def _unused(name: str, taken: set[str]) -> str:
+    found, n = name, 2
+    while found in taken:
+        found, n = f"{name} {n}", n + 1
+    taken.add(found)
+    return found
+
+
 def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr | None) -> Output:
     lines = keys[0]._scope.of if keys and keys[0]._scope is not None else None
     if not isinstance(lines, Output) or any(
@@ -863,41 +882,52 @@ def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr |
     def line_value(d: dict[str, Any]) -> dict[str, Any] | None:
         return b.ref(id, d["field"]) if d["op"] == "field" and d["source"] == lines._id else None
 
-    def group_value(d: dict[str, Any]) -> dict[str, Any] | None:
-        if d["op"] == "status":
-            return b.ref(id, "_status")
-        if d["op"] == "total":
-            for name, value in columns.items():
-                if value._declared == d:
-                    return b.ref(id, name)
-            raise TypeError("filter: a total must also be a column before a filter can read it")
-        if d["op"] == "field":
-            if d["field"] in names:
-                return b.ref(id, d["field"])
-            raise TypeError(f"filter: {lines._id}.{d['field']} has many values for each row; "
-                            "read a total, or a column named in one_row_per")
-        return None
+    measures: list[dict[str, Any]] = []
+    known: list[tuple[dict[str, Any], str]] = []  # each total, and the measure that holds it
+    taken = {*names, *columns}
 
-    measures = []
+    def measure(total: dict[str, Any], name: str, **hidden: bool) -> str:
+        declared = {"name": name, "function": total["function"],
+                    "expr": _replace(total["value"], line_value) if total["value"] else b.ref(id, names[0])}
+        if total["where"]:
+            declared["filter"] = _replace(total["where"], line_value)
+        if total["context"]:
+            declared["context"] = True
+        measures.append({**declared, **hidden})
+        known.append((total, name))
+        return name
+
+    def group_value(value: Expr, what: str) -> dict[str, Any]:
+        """``value`` read from the finished group row. A total that is not a column becomes a hidden measure."""
+        if value._scope not in (None, lines._scope, lines._scope.parent):
+            raise TypeError(f"{what}: {value} is not read from {lines._id}")
+
+        def finished(d: dict[str, Any]) -> dict[str, Any] | None:
+            if d["op"] == "status":
+                return b.ref(id, "_status")
+            if d["op"] == "total":
+                held = next((name for total, name in known if total == d), None)
+                return b.ref(id, held or measure(d, _unused(_total_name(d), taken), hidden=True))
+            if d["op"] == "field":
+                if d["source"] == lines._id and d["field"] in names:
+                    return b.ref(id, d["field"])
+                raise TypeError(f"{what}: {value} has many values for each row; total it, such as with .sum(), "
+                                "or read a column named in one_row_per")
+            return None
+        return _replace(value._declared, finished)
+
     for name, value in columns.items():
-        d = value._declared
-        if d["op"] != "total" or value._scope != lines._scope.parent:
-            raise TypeError(f"{name}: {value} is not a single total of {lines._id}; "
-                            "calculate in a column there, then total that column")
-        measure = {"name": name, "function": d["function"],
-                   "expr": _replace(d["value"], line_value) if d["value"] else b.ref(id, names[0])}
-        if d["where"]:
-            measure["filter"] = _replace(d["where"], line_value)
-        if d["context"]:
-            measure["context"] = True
-        measures.append(measure)
-    if filter is not None and filter._scope not in (None, lines._scope, lines._scope.parent):
-        raise TypeError(f"filter: {filter} is not read from {lines._id}")
+        if value._declared["op"] == "total" and value._scope == lines._scope.parent:
+            measure(value._declared, name)
+    computed = [b.column(name, group_value(value, name)) for name, value in columns.items()
+                if value._declared["op"] != "total" or value._scope != lines._scope.parent]
+    kept = group_value(filter, "filter") if filter is not None else None
+    if not measures:
+        raise TypeError(f"{id} totals nothing; give it a column such as count({lines._id})")
     # Every line column is kept, so that a row resolves here exactly when it does in the earlier output.
     declared = b.output(
         id, lines._declared["anchor"], lines._declared["columns"], eligibility=lines._declared.get("eligibility"),
-        filter=_replace(filter._declared, group_value) if filter is not None else None,
-        group_by=names, aggregates=measures)
+        filter=kept, group_by=names, aggregates=measures, computed=computed)
     return Output(id, {**{name: lines._columns[name] for name in names}, **columns}, declared, lines._anchor,
                   lines._uses)
 
