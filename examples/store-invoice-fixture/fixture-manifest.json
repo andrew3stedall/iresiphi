@@ -1,0 +1,42 @@
+{
+  "seed": 20261211,
+  "counts": {
+    "stores": 8,
+    "products": 60,
+    "invoices": 8,
+    "sales_lines": 800,
+    "rate_rows": 960
+  },
+  "expected": {
+    "billed_line_total": "28478.20",
+    "contract_line_total": "28476.80",
+    "positive_line_variances": 62,
+    "invoice_header_mismatches": 1
+  },
+  "files": {
+    "invoice_headers.csv": {
+      "bytes": 367,
+      "sha256": "c0b389cda3693fabd0382cc4aac3cc3bc08f6bc731ab83f32779ae71723d5838"
+    },
+    "products.csv": {
+      "bytes": 1614,
+      "sha256": "d258dd3c0e970bc587f92dd314e8bc5495e496ad42810aeb254ea18b544cc9ee"
+    },
+    "store_states.csv": {
+      "bytes": 92,
+      "sha256": "6c2ee2e40de18fdbe948a426255b1842c64ccc6ea2bcb27ed39a9f8de87bbda8"
+    },
+    "rate_card.csv": {
+      "bytes": 50807,
+      "sha256": "c99c90a5c41890e0c29acfcd90b7f224cb3525ceb54d637162e7c369a36e7a10"
+    },
+    "sales_lines.csv": {
+      "bytes": 48814,
+      "sha256": "bd9e4c70d0e2d35b46402e82c9968eac627364f050e5f82fabe579255ad6ad36"
+    },
+    "recipe.iresiphi": {
+      "bytes": 10595,
+      "sha256": "db53762c5878829df3efd42e8144c8b342d0069489f0e3585a8cd21e51b31feb"
+    }
+  }
+}
