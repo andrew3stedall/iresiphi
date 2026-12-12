@@ -1,6 +1,6 @@
 # Connecting datasets with an Iresiphi recipe
 
-Start with the question the output should answer. Write down what one result row represents, which records should appear, and how each field gets its value. The examples below use hypothetical data to show three common patterns. They run on the Iresiphi 0.1 preview.
+Start with the question the output should answer. Write down what one result row represents, which records should appear, and how each field gets its value. The examples below use hypothetical data to show three common patterns. They run on the Iresiphi 0.1 preview. They show the recipe document itself. To write one in Python, see [Write a recipe in Python](authoring.md).
 
 ## The recipe contract
 

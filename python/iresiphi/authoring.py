@@ -1,0 +1,959 @@
+"""Write a recipe as records, lookups and expressions.
+
+Everything here is exported from ``iresiphi``. A ``Record`` names the fields one row
+holds, ``source`` gives rows of it, ``.lookup()`` and ``.details()`` reach related rows,
+and ``output`` and ``recipe`` assemble the result. docs/authoring.md is the guide.
+
+This layer only builds documents. It compiles to the same ``.iresiphi`` format 0.1 as
+``iresiphi.build``, and Rust validates and runs the result. A mistake that can be seen
+while the recipe is written raises ``TypeError``, ``ValueError`` or ``AttributeError``
+on the line that holds it.
+"""
+from __future__ import annotations
+
+import datetime
+import difflib
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any, NoReturn, overload
+
+from . import build as b
+from ._native import Recipe
+
+type Constant = str | int | Decimal | datetime.date | bool
+"""A value written into the recipe. Floats are refused because they are not exact."""
+
+_NUMBERS = ("decimal", "int64")
+# How this module's vocabulary names each type of the recipe format.
+_KINDS = {"string": "text", "int64": "integer"}
+
+
+# ---------------------------------------------------------------- which row a value belongs to
+
+@dataclass(frozen=True, eq=False)
+class _Source:
+    """A declared source, or a population when it has ``recipients``."""
+
+    id: str
+    record: type[Record]
+    declared: dict[str, Any]
+    recipients: _Source | None = None
+    periods: _Source | None = None  # the source a population reads its months from
+
+
+@dataclass(frozen=True)
+class _Relationship:
+    declared: dict[str, Any]
+    origin: _Source
+    target: _Source
+    uses: tuple[_Relationship, ...]  # lookups its keys are read through
+    complete: bool
+
+    @property
+    def id(self) -> str:
+        return self.declared["id"]
+
+
+@dataclass(frozen=True)
+class _Scope:
+    """The rows a value is computed for: one value for each of them."""
+
+    name: str
+    of: _Source | Output
+    through: _Relationship | None = None  # set for detail rows
+    parent: _Scope | None = None  # the rows that totals of these rows belong to
+
+    def is_group_of(self, rows: _Scope) -> bool:
+        return rows.parent == self and rows.through is None
+
+
+def _suggest(name: str, known: Iterable[str]) -> str:
+    known = list(known)
+    close = difflib.get_close_matches(name, known, 1)
+    return f"; did you mean {close[0]!r}?" if close else f"; it has {', '.join(known)}"
+
+
+def _known_fields(names: Iterable[str], record: type[Record], owner: str) -> None:
+    for name in names:
+        if name not in record._fields:
+            raise TypeError(f"{owner} has no field {name!r}{_suggest(name, record._fields)}")
+
+
+# ---------------------------------------------------------------- values
+
+class Expr:
+    """A value a recipe computes for each row.
+
+    Combine values with ``+ - *``, compare them with ``== != < <= > >=`` and join
+    conditions with ``& | ~``. Constants stand beside values as they are."""
+
+    def __init__(self, kind: str, declared: dict[str, Any], text: str, scope: _Scope | None = None,
+                 uses: tuple[_Relationship, ...] = ()):
+        self._kind, self._declared, self._text = kind, declared, text
+        self._scope, self._uses = scope, uses
+
+    # -- arithmetic ----------------------------------------------------------
+
+    def __add__(self, other: Expr | int | Decimal) -> Expr: return self._number(b.add, "+", other)
+    def __sub__(self, other: Expr | int | Decimal) -> Expr: return self._number(b.subtract, "-", other)
+    def __mul__(self, other: Expr | int | Decimal) -> Expr: return self._number(b.multiply, "*", other)
+    def __radd__(self, other: int | Decimal) -> Expr: return self._operand(other) + self
+    def __rsub__(self, other: int | Decimal) -> Expr: return self._operand(other) - self
+    def __rmul__(self, other: int | Decimal) -> Expr: return self._operand(other) * self
+
+    def __truediv__(self, other: object) -> NoReturn:
+        raise TypeError("recipe format 0.1 has no division; multiply by an exact constant, "
+                        "or use allocate() to share a quantity out")
+
+    def round(self, scale: int, rounding: str = "half_even") -> Expr:
+        """Round to ``scale`` decimal places.
+
+        An exact half goes to the even digit, so 0.125 becomes 0.12. The other values of
+        ``rounding`` are ``"toward_zero"``, ``"ceiling"`` and ``"away_from_zero"``."""
+        if self._kind != "decimal":
+            raise TypeError(f"{self} is {_kind(self)}; only a decimal is rounded")
+        return self._with("decimal", b.quantize(self._declared, scale, rounding), f"{self}.round({scale})")
+
+    # -- comparisons and conditions ------------------------------------------
+
+    def __eq__(self, other: Expr | Constant) -> Expr:  # type: ignore[override]
+        return self._compare(b.equal, "==", other)
+
+    def __ne__(self, other: Expr | Constant) -> Expr:  # type: ignore[override]
+        return ~(self == other)
+
+    def __lt__(self, other: Expr | Constant) -> Expr: return self._compare(b.less, "<", other)
+    def __le__(self, other: Expr | Constant) -> Expr: return self._compare(b.less_equal, "<=", other)
+    def __gt__(self, other: Expr | Constant) -> Expr: return self._operand(other) < self
+    def __ge__(self, other: Expr | Constant) -> Expr: return self._operand(other) <= self
+    def __and__(self, other: Expr) -> Expr: return self._join(b.and_, "&", other)
+    def __or__(self, other: Expr) -> Expr: return self._join(b.or_, "|", other)
+
+    def __invert__(self) -> Expr:
+        _condition(self, "~")
+        return self._with("boolean", b.not_(self._declared), f"~({self})")
+
+    def is_null(self) -> Expr:
+        """Whether the value is missing."""
+        return self._with("boolean", b.is_null(self._declared), f"{self}.is_null()")
+
+    __hash__ = object.__hash__
+
+    def __bool__(self) -> NoReturn:
+        raise TypeError(f"{self} has no value until the recipe runs; join conditions with & and |, "
+                        "negate with ~, and put each comparison in parentheses")
+
+    # -- conversions ---------------------------------------------------------
+
+    def to_text(self) -> Expr: return self._cast("string")
+    def to_integer(self) -> Expr: return self._cast("int64")
+    def to_decimal(self) -> Expr: return self._cast("decimal")
+    def to_date(self) -> Expr: return self._cast("date")
+    def to_boolean(self) -> Expr: return self._cast("boolean")
+
+    # -- totals --------------------------------------------------------------
+
+    def sum(self, where: Expr | None = None) -> Expr:
+        """Add this value up over detail rows, or over the rows of a group.
+
+        ``where`` picks the rows that count toward this total only."""
+        if self._kind not in _NUMBERS:
+            raise TypeError(f"{self} is {_kind(self)}, not a number to sum")
+        return _total("sum", self, self._scope, where)
+
+    def min(self, where: Expr | None = None) -> Expr:
+        """The smallest value over detail rows, or over the rows of a group."""
+        return _total("min", self, self._scope, where)
+
+    def max(self, where: Expr | None = None) -> Expr:
+        """The largest value over detail rows, or over the rows of a group."""
+        return _total("max", self, self._scope, where)
+
+    def single(self) -> Expr:
+        """The one value every row of a group shares. The run fails if they differ.
+
+        Use it for a value read through a lookup, which is context and not added up."""
+        if self._scope is not None and self._scope.through is not None:
+            raise TypeError(f"{self}.single() works on the rows of a group; use min() or max() over detail rows")
+        return _total("min", self, self._scope, None, context=True)
+
+    # -- internals -----------------------------------------------------------
+
+    def _with(self, kind: str, declared: dict[str, Any], text: str) -> Expr:
+        return Expr(kind, declared, text, self._scope, self._uses)
+
+    def _cast(self, kind: str) -> Expr:
+        return self._with(kind, b.cast(self._declared, {"kind": kind}), f"{self}.to_{_KINDS.get(kind, kind)}()")
+
+    def _operand(self, other: Expr | Constant) -> Expr:
+        if isinstance(other, Expr):
+            return other
+        if other is None:
+            raise TypeError(f"use {self}.is_null() to ask whether a value is missing")
+        if self._kind == "decimal" and type(other) is int:
+            other = Decimal(other)  # exact, and the only type that could be meant
+        return _constant(other)
+
+    def _pair(self, build: Callable[[Any, Any], dict[str, Any]], sign: str, other: Expr | Constant,
+              kind: str) -> Expr:
+        right = self._operand(other)
+        text = f"{self} {sign} {right}"
+        if right._kind != self._kind:
+            mixed = {self._kind, right._kind} == set(_NUMBERS)
+            raise TypeError(f"cannot write {text}: {self} is {_kind(self)}, but {right} is {_kind(right)}"
+                            + ("; convert the integer with .to_decimal()" if mixed else ""))
+        return Expr(kind, build(self._declared, right._declared), text, _same_rows(self, right),
+                    self._uses + right._uses)
+
+    def _number(self, build: Callable[[Any, Any], dict[str, Any]], sign: str, other: Expr | int | Decimal) -> Expr:
+        if self._kind not in _NUMBERS:
+            raise TypeError(f"cannot write {self} {sign} ...: {self} is {_kind(self)}, not a number")
+        return self._pair(build, sign, other, self._kind)
+
+    def _compare(self, build: Callable[[Any, Any], dict[str, Any]], sign: str, other: Expr | Constant) -> Expr:
+        return self._pair(build, sign, other, "boolean")
+
+    def _join(self, build: Callable[[Any, Any], dict[str, Any]], sign: str, other: Expr) -> Expr:
+        _condition(self, sign)
+        _condition(other, sign)
+        return self._pair(build, sign, other, "boolean")
+
+    def __repr__(self) -> str:
+        return self._text if len(self._text) <= 80 else f"{self._text[:77]}..."
+
+
+def _kind(value: Expr) -> str:
+    return _KINDS.get(value._kind, value._kind)
+
+
+def _constant(value: Constant) -> Expr:
+    if isinstance(value, Field):
+        raise TypeError(f"{value.name} is read from the record class; read it from rows, "
+                        "which source() and .lookup() return")
+    return Expr(b.tagged(value)["kind"], b.lit(value), str(value) if isinstance(value, Decimal) else repr(value))
+
+
+def _condition(value: object, where: str) -> None:
+    if not isinstance(value, Expr) or value._kind != "boolean":
+        raise TypeError(f"{where} takes a condition, and {value!r} is not one; "
+                        "put each comparison in parentheses, as in (a > 1) & (b > 1)")
+
+
+def _same_rows(*values: Expr) -> _Scope | None:
+    """The rows that all of ``values`` belong to."""
+    first: Expr | None = None
+    for value in values:
+        if value._scope is None:
+            continue
+        if first is None or first._scope is None or value._scope.is_group_of(first._scope):
+            first = value  # a group's filter may read its keys beside its totals
+        elif value._scope != first._scope and not first._scope.is_group_of(value._scope):
+            hint = ""
+            for one, other in ((first, value), (value, first)):
+                if one._scope and one._scope.parent == other._scope:
+                    hint = f"; total {one} first, such as {one}.sum()"
+            raise TypeError(f"cannot combine {first} and {value}: one is a value of each {first._scope.name} row, "
+                            f"the other of each {value._scope.name} row{hint}")
+    return first._scope if first is not None else None
+
+
+def _total(function: str, value: Expr | None, scope: _Scope | None, where: Expr | None,
+           context: bool = False) -> Expr:
+    text = f"{value}.{function}()"
+    if scope is None or scope.parent is None:
+        raise TypeError(f"{value} has one value per row, so there is nothing to total; "
+                        "total .details() rows, or a column of another output")
+    if function.startswith("count"):
+        text = f"count({scope.name if value is None else value})"
+    uses = value._uses if value is not None else ()
+    if where is not None:
+        _condition(where, "where")
+        if where._scope not in (None, scope):
+            raise TypeError(f"where reads {where}, which is not a value of each {scope.name} row")
+        uses += where._uses
+    kind = "int64" if function.startswith("count") else value._kind  # type: ignore[union-attr]
+    reads = value._declared if value is not None else None
+    condition = where._declared if where is not None else None
+    if scope.through is None:
+        if value is not None and function != "count_non_null" and not context and _repeats(value):
+            raise TypeError(f"{value} comes from a lookup, so rows repeat it; read the one value they share with "
+                            ".single(), or total it in an output of the rows it comes from")
+        declared = {"op": "total", "function": function, "value": reads, "where": condition, "context": context}
+    else:
+        if reads is not None and (reads["op"] != "field" or reads["path"]):
+            raise TypeError(f"a total over detail rows reads one of their own fields, and {value} is not one")
+        declared = b.aggregate(scope.through.id, function, reads and reads["field"], condition)
+        uses += (scope.through,)
+    return Expr(kind, declared, text, scope.parent, uses)
+
+
+def _repeats(value: Expr) -> bool:
+    """Whether a value of a finished output's rows is only read through lookups."""
+    assert value._scope is not None and isinstance(value._scope.of, Output)
+    return _owner(value._declared, value._scope.of) == "lookup"
+
+
+def _owner(declared: dict[str, Any], lines: Output) -> str | None:
+    """Whether each row has a value of its own, ``"row"``, or repeats one from a ``"lookup"``.
+
+    The engine applies the same rule: a looked-up rate is repeated, but a quantity times
+    that rate belongs to the row."""
+    op = declared["op"]
+    if op == "field":
+        if declared["source"] == lines._id:
+            if declared["field"] not in lines._columns:
+                raise TypeError("a row's status is read by where= and filter=, not totalled; "
+                                "count rows with count(lines, where=status(lines) == 'matched')")
+            return _owner(lines._columns[declared["field"]]._declared, lines)
+        return "lookup" if declared["path"] else "row"
+    if op == "aggregate":
+        return "row"
+    parts = [part for key, part in declared.items() if key != "condition"]
+    parts = [p for part in parts for p in (part if isinstance(part, list) else [part])
+             if isinstance(p, dict) and "op" in p]
+    owners = {_owner(part, lines) for part in parts}
+    if "lookup" in owners and not (op == "multiply" and "row" in owners):
+        return "lookup"
+    return "row" if "row" in owners else None
+
+
+def count(what: Record | Output | Expr, where: Expr | None = None) -> Expr:
+    """How many rows there are, or how many have a value.
+
+    Pass ``.details()`` rows or another output to count its rows. Pass one of their
+    values to count the rows where it is not null."""
+    if isinstance(what, Expr):
+        return _total("count_non_null", what, what._scope, where)
+    if isinstance(what, Record) and (what._path or what._scope.through is None):
+        raise TypeError("count() takes .details() rows, another output, or a value of either")
+    return _total("count_records", None, what._scope, where)
+
+
+def coalesce(value: Expr, *others: Expr | Constant) -> Expr:
+    """The first of the values that is not null."""
+    values = [value, *(value._operand(other) for other in others)]
+    _one_kind("coalesce()", values)
+    return Expr(value._kind, b.coalesce(*(v._declared for v in values)),
+                f"coalesce({', '.join(map(str, values))})", _same_rows(*values), sum((v._uses for v in values), ()))
+
+
+def case(when: Expr, then: Expr | Constant, otherwise: Expr | Constant) -> Expr:
+    """``then`` where the condition ``when`` is true, and ``otherwise`` everywhere else."""
+    _condition(when, "case()")
+    like = then if isinstance(then, Expr) else otherwise if isinstance(otherwise, Expr) else _constant(then)
+    branches = [like._operand(then), like._operand(otherwise)]
+    _one_kind("case()", branches)
+    return Expr(like._kind, b.case(when._declared, *(v._declared for v in branches)),
+                f"case({when}, {branches[0]}, {branches[1]})", _same_rows(when, *branches),
+                when._uses + branches[0]._uses + branches[1]._uses)
+
+
+def _one_kind(what: str, values: Sequence[Expr]) -> None:
+    for value in values[1:]:
+        if value._kind != values[0]._kind:
+            raise TypeError(f"{what} needs values of one type: {values[0]} is {_kind(values[0])}, "
+                            f"but {value} is {_kind(value)}")
+
+
+def status(rows: Output | None = None) -> Expr:
+    """Whether a row resolved: ``"matched"``, ``"unmatched"``, ``"ambiguous"`` or ``"duplicate"``.
+
+    ``status(lines)`` is the status of each row of the output ``lines``, for use in ``where``.
+    ``status()`` is the status of the row being written, for use in an output's ``filter``.
+    A grouped row is ``"unresolved"`` when any of its rows did not resolve."""
+    if rows is None:
+        return Expr("string", {"op": "status"}, "status()")
+    return Expr("string", b.ref(rows._id, "_status"), f"status({rows._id})", rows._scope)
+
+
+def allocate(quantity: Expr, *, by: Expr, scale: int, residual: str, among: Expr | None = None,
+             null_weight: str | None = None, unallocated: str | None = None) -> Expr:
+    """This population row's share of ``quantity``, in proportion to ``by``.
+
+    ``quantity`` is read through a lookup, and the rows that find the same record share it.
+
+    ``residual`` is ``"largest_remainder"``, whose shares add up exactly, or ``"report"``,
+    which rounds each share and reports what is left. ``among`` picks the rows that take a
+    share. ``null_weight="zero"`` and ``unallocated="report"`` replace errors for a missing
+    weight and for a quantity nobody can take. The result is a column by itself."""
+    if quantity._declared["op"] != "field" or len(quantity._declared["path"]) != 1:
+        raise TypeError(f"allocate() shares out a field read through one lookup, and {quantity} is not one")
+    if by._kind not in _NUMBERS:
+        raise TypeError(f"by={by} is {_kind(by)}, not a number to share by")
+    if among is not None:
+        _condition(among, "among")
+    via = quantity._uses[-1]
+    parts = [quantity, by, *([among] if among is not None else [])]
+    return Expr("decimal", {
+        "op": "allocate", "quantity": (via.target.id, quantity._declared["field"]),
+        "partition": via.target.record._grain, "via": via.id, "weight": by._declared, "scale": scale,
+        "residual": residual, "recipient_filter": among._declared if among is not None else None,
+        "null_weight": null_weight, "unallocated": unallocated,
+    }, f"allocate({quantity})", _same_rows(*parts), sum((p._uses for p in parts), ()))
+
+
+# ---------------------------------------------------------------- records
+
+class Field:
+    """A field declared on a ``Record``. Read from rows, it is the value each row holds."""
+
+    def __init__(self, kind: str, path: str | None = None, nullable: bool = False, month: bool = False):
+        self.kind, self.path, self.nullable, self.month = kind, path, nullable, month
+        self.name = ""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        if name in ("lookup", "details") or name.startswith("_"):
+            raise TypeError(f"{owner.__name__}.{name}: rows use that name themselves; "
+                            "rename the field and give the original as path=")
+        self.name = name
+
+    @overload
+    def __get__(self, rows: None, owner: type) -> Field: ...
+    @overload
+    def __get__(self, rows: Record, owner: type) -> Expr: ...
+    def __get__(self, rows: Record | None, owner: type) -> Field | Expr:
+        if rows is None:
+            return self
+        path = [step.id for step in rows._path]
+        return Expr(self.kind, b.ref(rows._source.id, self.name, path),
+                    f"{path[-1] if path else rows._source.id}.{self.name}", rows._scope, rows._path)
+
+
+def text(path: str | None = None, nullable: bool = False) -> Field:
+    """A text field. ``path`` is its column or JSON pointer when that differs from its name."""
+    return Field("string", path, nullable)
+
+
+def decimal(path: str | None = None, nullable: bool = False) -> Field:
+    """An exact decimal field."""
+    return Field("decimal", path, nullable)
+
+
+def integer(path: str | None = None, nullable: bool = False) -> Field:
+    """A whole-number field."""
+    return Field("int64", path, nullable)
+
+
+def boolean(path: str | None = None, nullable: bool = False) -> Field:
+    """A true or false field."""
+    return Field("boolean", path, nullable)
+
+
+def date(path: str | None = None, nullable: bool = False) -> Field:
+    """A calendar date field."""
+    return Field("date", path, nullable)
+
+
+def month() -> Field:
+    """The month of a ``population`` row, written ``YYYY-MM``."""
+    return Field("string", month=True)
+
+
+class Record:
+    """What one row of a dataset holds. Subclass it and declare the fields::
+
+        class Rate(rsp.Record, identity="id"):
+            id = rsp.text()
+            rate = rsp.decimal()
+            end = rsp.date(nullable=True)
+
+    ``identity`` names the fields that identify one record. ``grain`` names the fields
+    that say what a record stands for, when those differ."""
+
+    _identity: list[str] = []
+    _grain: list[str] = []
+    _fields: dict[str, Field] = {}
+    _source: _Source
+    _path: tuple[_Relationship, ...]
+    _scope: _Scope
+
+    def __init_subclass__(cls, identity: str | Sequence[str] | None = None,
+                          grain: str | Sequence[str] | None = None) -> None:
+        cls._fields = {**cls._fields, **{n: f for n, f in vars(cls).items() if isinstance(f, Field)}}
+        if identity is not None:
+            cls._identity = cls._grain = b._list(identity)
+        if grain is not None:
+            cls._grain = b._list(grain)
+        _known_fields([*cls._identity, *cls._grain], cls, cls.__name__)
+
+    def __init__(self) -> None:
+        raise TypeError(f"{type(self).__name__} describes rows; get some with source() or population()")
+
+    if not TYPE_CHECKING:  # so that type checkers still report a misspelled field
+        def __getattr__(self, name):
+            if name.startswith("_"):
+                raise AttributeError(name)
+            raise AttributeError(f"{type(self).__name__} has no field {name!r}{_suggest(name, self._fields)}")
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} rows of {self._path[-1].id if self._path else self._scope.name}>"
+
+    def lookup[R: Record](self, target: R, *, on: Mapping[str, Expr], when: When | Sequence[When] = (),
+                          name: str | None = None, one_to_one: bool = False, strict: bool = False) -> R:
+        """The one ``target`` row that matches this row.
+
+        ``on`` maps each target field to the value it must equal, and ``when`` adds
+        conditions such as ``valid_on``. When no row matches, or several disagree, the
+        values read from it are null and the row's status says why; ``strict`` fails the
+        run instead. ``one_to_one`` also refuses to share a target row.
+
+        The relationship is called ``<from>_<to>`` unless ``name`` is given. Name it when
+        two lookups reach the same target, such as a billing and a shipping region."""
+        step = self._relate(target, on, when, "one_to_one" if one_to_one else "many_to_one", name, strict=strict)
+        return _rows(type(target), step.target, (*self._path, step), self._scope)
+
+    def details[R: Record](self, target: R, *, on: Mapping[str, Expr], when: When | Sequence[When] = (),
+                           name: str | None = None, complete: bool = False) -> R:
+        """Every ``target`` row that belongs to this row.
+
+        There are many for each row, so total their values: ``details.amount.sum()`` or
+        ``count(details)``. ``complete`` declares that the data leaves nothing out, so a
+        population row without any has a sum of zero instead of null."""
+        if self._path:
+            raise TypeError(f"{self!r} is a looked-up row; take .details() of the rows the output is about")
+        if complete and self._source.recipients is None:
+            raise TypeError("complete applies to the rows of a population; "
+                            "use coalesce(total, 0) to read a missing sum as zero")
+        step = self._relate(target, on, when, "one_to_many", name, complete=complete)
+        return _rows(type(target), step.target, (), _Scope(step.target.id, step.target, step, self._scope))
+
+    def _relate(self, target: Record, on: Mapping[str, Expr], when: When | Sequence[When], cardinality: str,
+                name: str | None, strict: bool = False, complete: bool = False) -> _Relationship:
+        _are_rows(target, "details()" if cardinality == "one_to_many" else "lookup()")
+        ours, theirs = self._source, target._source
+        if target._path or target._scope.through is not None:
+            raise TypeError(f"{target!r} are already related rows; pass what source() returned")
+        _known_fields(on, type(target), theirs.id)
+        conditions = [when] if isinstance(when, When) else list(when)
+        if not on and not conditions:
+            raise TypeError(f"on must say which {theirs.id} fields match")
+        keys = []
+        for field, value in on.items():
+            keys.append(self._key(value, f"on[{field!r}]"))
+            if value._kind != target._fields[field].kind:
+                raise TypeError(f"{theirs.id}.{field} is {_kind(getattr(target, field))}, "
+                                f"but {value} is {_kind(value)}")
+        uses = sum((value._uses for value in on.values()), ())
+        declared = b.relationship(name or f"{ours.id}_{theirs.id}", ours.id, theirs.id, keys, list(on), cardinality,
+                                  strict=strict)
+        for condition in conditions:
+            mine = self._key(condition.mine, condition.name)
+            uses += condition.mine._uses
+            for value in condition.theirs:
+                if (not isinstance(value, Expr) or value._scope != target._scope
+                        or value._declared["op"] != "field" or value._declared["path"]):
+                    raise TypeError(f"{condition.name}: {value!r} must be a field of {theirs.id} itself, "
+                                    "the rows being searched")
+            part = condition.build(mine, *(value._declared["field"] for value in condition.theirs))
+            if condition.key == "range_keys":
+                declared.setdefault("range_keys", []).append(part)
+            elif condition.key in declared:
+                raise TypeError(f"{declared['id']} has {condition.name} twice")
+            else:
+                declared[condition.key] = part
+        # Lookups this row itself was reached through belong to the rows, not to the keys.
+        uses = tuple(step for step in uses if step not in self._path)
+        return _Relationship(declared, ours, theirs, uses, complete)
+
+    def _key(self, value: Expr, what: str) -> str:
+        """``value`` as the format names a key of these rows: ``field`` or ``lookup.field``."""
+        if not isinstance(value, Expr):
+            raise TypeError(f"{what}: rows match on fields, and {value!r} is a constant")
+        if value._declared["op"] != "field":
+            raise TypeError(f"{what}: rows match on fields, and {value} is calculated")
+        path, here = value._declared["path"], [step.id for step in self._path]
+        if value._scope != self._scope or path[:len(here)] != here:
+            raise TypeError(f"{what}: {value} is not a value of {self!r}")
+        return ".".join([*path[len(here):], value._declared["field"]])
+
+
+def _are_rows[R](rows: R, what: str) -> R:
+    if isinstance(rows, type) and issubclass(rows, Record):
+        raise TypeError(f"{what} takes rows, and {rows.__name__} is their class; pass source(..., {rows.__name__})")
+    if not isinstance(rows, Record):
+        raise TypeError(f"{what} takes rows that source() returned, not {rows!r}")
+    return rows
+
+
+def _rows[R: Record](record: type[R], source: _Source, path: tuple[_Relationship, ...], scope: _Scope) -> R:
+    rows = object.__new__(record)
+    rows._source, rows._path, rows._scope = source, path, scope
+    return rows
+
+
+@dataclass(frozen=True, eq=False)
+class When:
+    """A condition besides equality on which rows match: see ``valid_on``, ``in_range`` and ``in_month``."""
+
+    name: str
+    key: str
+    build: Callable[..., dict[str, Any]]
+    mine: Expr
+    theirs: tuple[Expr, ...]
+
+
+def valid_on(date: Expr, valid_from: Expr, valid_to: Expr) -> When:
+    """Match rows in effect on ``date``: ``valid_from <= date < valid_to``.
+
+    A row whose ``valid_to`` is null is still in effect."""
+    return When("valid_on()", "validity", b.validity, date, (valid_from, valid_to))
+
+
+def in_range(value: Expr, lower: Expr, upper: Expr, bounds: str = "half_open") -> When:
+    """Match rows whose band holds ``value``: ``lower <= value < upper``.
+
+    ``bounds`` is ``"half_open"``, ``"inclusive"``, ``"upper_inclusive"`` or ``"exclusive"``.
+    A null bound is open."""
+    return When("in_range()", "range_keys", lambda mine, low, high: b.range_key(mine, low, high, bounds),
+                value, (lower, upper))
+
+
+def in_month(date: Expr, month: Expr) -> When:
+    """Match rows whose ``date`` falls in a population row's ``month``."""
+    return When("in_month()", "period", b.period_match, month, (date,))
+
+
+# ---------------------------------------------------------------- sources
+
+def source[R: Record](id: str, record: type[R], *, array: str | None = None,
+                      header: Mapping[str, str] | None = None, fields: Mapping[str, str] | None = None,
+                      nested: Sequence[tuple[str, Mapping[str, str]]] = (),
+                      unique: Mapping[str, str | Sequence[str]] | None = None) -> R:
+    """A named input, as rows of ``record``. Files are bound to the name when the recipe runs.
+
+    A field is read from the column that has its name. For JSON, ``array`` points at the
+    array of rows (``""`` when the document is one) and a field is read from the key that
+    has its name. ``fields`` maps the fields stored elsewhere to their column or pointer,
+    and ``header`` maps the ones read from the document around the array.
+
+    ``nested`` reads arrays inside arrays. It lists each array from the outermost in, with
+    the fields read at that level::
+
+        nested=[("/invoices", {"invoice_id": "/id"}), ("/lines", {})]
+
+    ``unique`` names checks on business keys, such as ``{"billed_once": ["shipment", "charge"]}``.
+    Rows that share a key are kept and marked ``"duplicate"``."""
+    if not record._identity:
+        raise TypeError(f"{record.__name__} needs an identity: class {record.__name__}(Record, identity=...)")
+    header = dict(header or {})
+    placed = {**header, **(fields or {})}
+    for _, level in nested:
+        placed.update(level)
+    _known_fields(placed, record, record.__name__)
+    if nested:
+        if array is not None:
+            raise TypeError("give array or nested, not both; nested starts with the outermost array")
+        array = nested[0][0]
+    own = "" if array is None else "/"
+    checks = []
+    for check, keys in (unique or {}).items():
+        checks.append(b.unique_key(check, keys))
+        _known_fields(checks[-1]["keys"], record, record.__name__)
+    declared = b.source(id, {
+        name: b.field(placed.get(name) or field.path or own + name, {"kind": field.kind},
+                      field.nullable, name in header)
+        for name, field in record._fields.items()
+    }, record._identity, record._grain, array, checks)
+    if nested:
+        declared["projection"]["each"] = [{"path": path, "inherit": list(outer)}
+                                          for (_, outer), (path, _) in zip(nested, nested[1:])]
+    made = _Source(id, record, declared)
+    return _rows(record, made, (), _Scope(id, made))
+
+
+def population[R: Record](id: str, record: type[R], *, each: Record, months: str | Sequence[str] | Expr,
+                          where: Expr | None = None) -> R:
+    """One row for every ``each`` row in every month, whether or not anything happened in it.
+
+    ``record`` is the ``each`` record with a ``month()`` field added::
+
+        class CustomerMonth(Customer):
+            month = rsp.month()
+
+    ``months`` lists them as ``YYYY-MM``, or is a field of a source that holds them.
+    ``where`` picks the ``each`` rows that take part."""
+    _are_rows(each, "each")
+    if each._path or each._scope.through is not None or each._source.recipients is not None:
+        raise TypeError(f"each={each!r}: pass what source() returned")
+    periods = [name for name, field in record._fields.items() if field.month]
+    others = {name: field.kind for name, field in record._fields.items() if not field.month}
+    if len(periods) != 1 or others != {name: field.kind for name, field in each._fields.items()}:
+        raise TypeError(f"{record.__name__} must hold the fields of {type(each).__name__} and one month(): "
+                        f"class {record.__name__}({type(each).__name__}): month = month()")
+    if where is not None:
+        _condition(where, "where")
+        if where._scope not in (None, each._scope):
+            raise TypeError(f"where reads {where}, which is not a value of each {each._scope.name} row")
+        if where._uses:
+            raise TypeError(f"where is decided before any lookup, and {where} reads one")
+    reads = None
+    if isinstance(months, Expr):
+        if months._declared["op"] != "field" or months._declared["path"] or months._scope is None \
+                or not isinstance(months._scope.of, _Source):
+            raise TypeError(f"months={months}: pass a field of a source, or a list such as ['2026-01']")
+        reads = months._scope.of
+        period = b.months(periods[0], from_=(reads.id, months._declared["field"]))
+    else:
+        period = b.months(periods[0], values=months)
+    declared = b.population(id, each._source.id, period, where._declared if where is not None else None)
+    made = _Source(id, record, declared, each._source, reads)
+    return _rows(record, made, (), _Scope(id, made))
+
+
+# ---------------------------------------------------------------- outputs
+
+class Output:
+    """A finished table. Read a column as ``lines.billed`` or ``lines["billed"]`` to total it in another output."""
+
+    def __init__(self, id: str, columns: Mapping[str, Expr], declared: dict[str, Any], anchor: _Source,
+                 uses: tuple[_Relationship, ...]):
+        self._id, self._columns, self._declared = id, dict(columns), declared
+        self._anchor, self._uses = anchor, uses
+        self._scope = _Scope(id, self, parent=_Scope(f"group of {id}", self))
+
+    def __getitem__(self, name: str) -> Expr:
+        if name not in self._columns:
+            raise KeyError(f"output {self._id} has no column {name!r}{_suggest(name, self._columns)}")
+        return Expr(self._columns[name]._kind, b.ref(self._id, name), f"{self._id}.{name}", self._scope)
+
+    def __getattr__(self, name: str) -> Expr:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        try:
+            return self[name]
+        except KeyError as error:
+            raise AttributeError(error.args[0]) from None
+
+    def __dir__(self) -> list[str]:
+        return [*super().__dir__(), *self._columns]
+
+    def __repr__(self) -> str:
+        return f"<output {self._id}: {', '.join(self._columns)}>"
+
+
+def output(id: str, *, one_row_per: Record | Expr | Sequence[Expr], columns: Mapping[str, Expr | Constant],
+           eligible: Expr | None = None, filter: Expr | None = None,
+           include: Record | Sequence[Record] = ()) -> Output:
+    """A table of results.
+
+    ``one_row_per`` says what a row stands for: the rows of a source, a population or
+    ``.details()``, or the distinct values of columns of an earlier output. With columns,
+    the output is a summary: the columns come first and each of ``columns`` is a total.
+
+    ``eligible`` picks the source rows that take part, before any lookup. ``filter`` picks
+    the finished rows to keep, and changes no total and no share.
+
+    ``include`` names related rows that no column reads, so that the run still matches
+    them and records them as evidence."""
+    values = {name: value if isinstance(value, Expr) else _constant(value) for name, value in columns.items()}
+    for condition, name in ((eligible, "eligible"), (filter, "filter")):
+        if condition is not None:
+            _condition(condition, name)
+    if isinstance(one_row_per, Record):
+        related = [include] if isinstance(include, Record) else list(include)
+        return _row_output(id, one_row_per, values, eligible, filter, related)
+    if eligible is not None or isinstance(include, Record) or len(include):
+        raise TypeError("a summary takes its rows from an earlier output; give eligible and include there")
+    if not isinstance(one_row_per, Expr) and (
+            not isinstance(one_row_per, (list, tuple)) or any(not isinstance(key, Expr) for key in one_row_per)):
+        _are_rows(one_row_per, "one_row_per")
+    return _summary(id, [one_row_per] if isinstance(one_row_per, Expr) else list(one_row_per), values, filter)
+
+
+def _row_output(id: str, rows: Record, columns: dict[str, Expr], eligible: Expr | None, filter: Expr | None,
+                include: list[Record]) -> Output:
+    if rows._path:
+        raise TypeError(f"one_row_per={rows!r} is a looked-up row; pass the rows it was looked up from")
+    scope, anchor = rows._scope, rows._source
+    if eligible is not None and anchor.recipients is not None:
+        raise TypeError("a population picks its own rows; give the condition as population(where=...)")
+    uses: tuple[_Relationship, ...] = (scope.through,) if scope.through is not None else ()
+    if eligible is not None and eligible._uses:
+        raise TypeError(f"eligible is decided before any lookup, and {eligible} reads one; use filter")
+    shares: list[tuple[dict[str, Any], str]] = []  # an allocated value exists only as a finished column
+
+    def declare(value: Expr, what: str) -> dict[str, Any]:
+        nonlocal uses
+        _belongs(value, scope, what)
+        uses += value._uses
+
+        def finished(d: dict[str, Any]) -> dict[str, Any] | None:
+            if d["op"] == "status":
+                if what != "filter":
+                    raise TypeError(f"{what}: status() describes the finished row, so only filter can read it")
+                return b.ref(id, "_status")
+            if d["op"] == "allocate":
+                for share, name in shares:
+                    if what == "filter" and share == d:
+                        return b.ref(id, name)
+                raise TypeError(f"{what}: an allocation is a column by itself; "
+                                "nothing but the output's filter can read it")
+            return None
+        return _replace(value._declared, finished)
+
+    plain, allocations = [], []
+    for name, value in columns.items():
+        d = value._declared
+        if d["op"] != "allocate":
+            plain.append(b.column(name, declare(value, name)))
+            continue
+        _belongs(value, scope, name)
+        uses += value._uses
+        shares.append((d, name))
+        allocations.append(b.allocation(name, **{key: part for key, part in d.items() if key != "op"}))
+    conditions = {name: declare(value, name) for name, value in (("eligible", eligible), ("filter", filter))
+                  if value is not None}
+    for related in include:
+        if related._scope.through is not None and related._scope.parent == scope:
+            uses += (related._scope.through,)
+        elif related._path and related._scope == scope:
+            uses += related._path
+        else:
+            raise TypeError(f"include: {related!r} were not reached from {rows!r}")
+    _all_relationships(uses)
+    complete = sorted({step.id for step in uses if step.complete and step.origin is anchor})
+    return Output(id, columns, b.output(
+        id, anchor.id, plain, eligibility=conditions.get("eligible"), filter=conditions.get("filter"),
+        detail=scope.through is not None, complete=complete, allocations=allocations), anchor, uses)
+
+
+def _belongs(value: Expr, scope: _Scope, what: str) -> None:
+    if value._scope is None or value._scope == scope:
+        return
+    if value._scope.parent == scope:
+        raise TypeError(f"{what}: there are many {value} for each {scope.name} row; "
+                        "total them with .sum(), .min() or .max()")
+    hint = ""
+    if value._scope == scope.parent:
+        hint = f"; make one row per {scope.name} source row and .lookup() {value._scope.name}"
+    raise TypeError(f"{what}: {value} is a value of each {value._scope.name} row, "
+                    f"and this output has one row per {scope.name} row{hint}")
+
+
+def _replace(declared: Any, change: Callable[[dict[str, Any]], dict[str, Any] | None]) -> Any:
+    """``declared`` with every operation that ``change`` answers for replaced by its answer."""
+    if isinstance(declared, list):
+        return [_replace(item, change) for item in declared]
+    if not isinstance(declared, dict) or "op" not in declared:
+        return declared
+    changed = change(declared)
+    return changed if changed is not None else {key: _replace(part, change) for key, part in declared.items()}
+
+
+def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr | None) -> Output:
+    lines = keys[0]._scope.of if keys and keys[0]._scope is not None else None
+    if not isinstance(lines, Output) or any(
+            key._scope != lines._scope or key._declared.get("field") not in lines._columns for key in keys):
+        raise TypeError("one_row_per takes the rows of a source, population or .details(), "
+                        "or columns of one earlier output, such as [lines.supplier]")
+    if lines._anchor.recipients is not None:
+        raise TypeError(f"{lines._id} has one row per population row, which a summary cannot group")
+    if lines._declared.get("detail"):
+        raise TypeError(f"{lines._id} has one row per .details() row, which a summary cannot group; "
+                        f"make the output before it with one_row_per the {lines._anchor.id} source")
+    if "filter" in lines._declared or "group_by" in lines._declared:
+        raise TypeError(f"{lines._id} is already {'filtered' if 'filter' in lines._declared else 'a summary'}, "
+                        "and a summary is made from unfiltered rows; total the output before it, with where=")
+    names = [key._declared["field"] for key in keys]
+    for name in names:
+        if name in columns:
+            raise ValueError(f"{name} is already a column, from one_row_per")
+    # The format keeps line columns and totals in one namespace, though a summary publishes
+    # only totals (#116). A line column whose name a total takes is kept under a longer one.
+    kept = {column["name"]: f"{lines._id}.{column['name']}" if column["name"] in columns else column["name"]
+            for column in lines._declared["columns"]}
+
+    def line_value(d: dict[str, Any]) -> dict[str, Any] | None:
+        if d["op"] == "field" and d["source"] == lines._id:
+            return b.ref(id, kept.get(d["field"], d["field"]))
+        return None
+
+    def group_value(d: dict[str, Any]) -> dict[str, Any] | None:
+        if d["op"] == "status":
+            return b.ref(id, "_status")
+        if d["op"] == "total":
+            for name, value in columns.items():
+                if value._declared == d:
+                    return b.ref(id, name)
+            raise TypeError("filter: a total must also be a column before a filter can read it")
+        if d["op"] == "field":
+            if d["field"] in names:
+                return b.ref(id, d["field"])
+            raise TypeError(f"filter: {lines._id}.{d['field']} has many values for each row; "
+                            "read a total, or a column named in one_row_per")
+        return None
+
+    measures = []
+    for name, value in columns.items():
+        d = value._declared
+        if d["op"] != "total" or value._scope != lines._scope.parent:
+            raise TypeError(f"{name}: {value} is not a single total of {lines._id}; "
+                            "calculate in a column there, then total that column")
+        measure = {"name": name, "function": d["function"],
+                   "expr": _replace(d["value"], line_value) if d["value"] else b.ref(id, names[0])}
+        if d["where"]:
+            measure["filter"] = _replace(d["where"], line_value)
+        if d["context"]:
+            measure["context"] = True
+        measures.append(measure)
+    if filter is not None and filter._scope not in (None, lines._scope, lines._scope.parent):
+        raise TypeError(f"filter: {filter} is not read from {lines._id}")
+    # Every line column is kept, so that a row resolves here exactly when it does in the earlier output.
+    declared = b.output(
+        id, lines._declared["anchor"], [b.column(kept[c["name"]], c["expr"]) for c in lines._declared["columns"]],
+        eligibility=lines._declared.get("eligibility"),
+        filter=_replace(filter._declared, group_value) if filter is not None else None,
+        group_by=names, aggregates=measures)
+    return Output(id, {**{name: lines._columns[name] for name in names}, **columns}, declared, lines._anchor,
+                  lines._uses)
+
+
+# ---------------------------------------------------------------- recipes
+
+def _all_relationships(uses: Iterable[_Relationship]) -> dict[str, _Relationship]:
+    """``uses`` and the lookups their own keys are read through, by id."""
+    found: dict[str, _Relationship] = {}
+
+    def follow(step: _Relationship) -> None:
+        known = found.setdefault(step.id, step)
+        if known != step:
+            raise ValueError(f"two different relationships are called {step.id!r}; "
+                             "give one of them another name with name=")
+        if known is step:
+            for used in step.uses:
+                follow(used)
+    for step in uses:
+        follow(step)
+    return found
+
+
+def recipe(name: str, outputs: Output | Sequence[Output], annotations: Mapping[str, Any] | None = None) -> Recipe:
+    """A validated recipe that produces ``outputs``.
+
+    Sources, relationships and required capabilities are collected from what the outputs
+    use. ``annotations`` are notes that do not change the recipe's hash."""
+    tables = [outputs] if isinstance(outputs, Output) else list(outputs)
+    relationships = _all_relationships(step for table in tables for step in table._uses)
+    sources: dict[str, _Source] = {}
+
+    def add(source: _Source | None) -> None:
+        if source is None:
+            return
+        if sources.setdefault(source.id, source) is not source:
+            raise ValueError(f"two different sources are called {source.id!r}")
+        add(source.recipients)
+        add(source.periods)
+
+    for table in tables:
+        add(table._anchor)
+    for step in relationships.values():
+        add(step.origin)
+        add(step.target)
+    populations = [source.declared for source in sources.values() if source.recipients is not None]
+    needs = [*(["population"] if populations else []),
+             *(["allocation"] if any("allocations" in table._declared for table in tables) else [])]
+    return Recipe(b.recipe(
+        name, [source.declared for source in sources.values() if source.recipients is None],
+        [table._declared for table in tables], [step.declared for step in relationships.values()],
+        required_capabilities=needs, annotations=annotations, populations=populations))
