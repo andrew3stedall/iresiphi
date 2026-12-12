@@ -104,7 +104,7 @@ b.column("variance", b.subtract(b.ref("invoice", "billed"), b.ref("invoice", "ex
 
 ## `output`
 
-Declare a result table anchored at a [`source`](sources-and-schema.md#source) or [`population`](populations-and-allocation.md#population).
+Declare a result table anchored at a [`source`](sources-and-schema.md#source), a [`population`](populations-and-allocation.md#population) or an output declared before it.
 
 ### Syntax
 
@@ -127,7 +127,7 @@ iresiphi.build.output(
 ### Arguments
 
 - **`id`** *(required)*: Unique output table name across the recipe. Used when reading results via [`RunResult.batch(id)`](../classes/run-result.md#batch) or [`read_bundle`](../functions/README.md#read_bundle).
-- **`anchor`** *(required)*: ID of the [`source`](sources-and-schema.md#source) or [`population`](populations-and-allocation.md#population) defining one row's starting grain.
+- **`anchor`** *(required)*: ID of the [`source`](sources-and-schema.md#source) or [`population`](populations-and-allocation.md#population) defining one row's starting grain, or of an earlier output whose finished rows this one [summarises](#summarise-another-output).
 - **`columns`** *(required)*: Sequence of [`column()`](#column) dicts.
 - **`eligibility`** *(optional, default `None`)*: Boolean expression evaluated on the anchor source *before* joins to select the eligible anchor population. On SQLite bindings with `placement="prefer_source"` or `"require_source"`, eligibility filters can execute directly at the source (see [SQLite guide](../../sqlite.md)). Not allowed on population-anchored outputs (use `population(..., filter=...)` instead).
 - **`filter`** *(optional, default `None`)*: Boolean post-lookup row filter expression.
@@ -194,6 +194,29 @@ by_currency = b.output(
     ],
 )
 ```
+
+### Summarise another output
+
+An output anchored at an earlier output reads that output's finished rows, after its final filter:
+
+```python
+totals = b.output(
+    id="totals_by_region",
+    anchor="summary_by_customer",
+    columns=[b.column("region", b.ref("summary_by_customer", "region"))],
+    group_by=["region"],
+    aggregates=[
+        {"name": "billed", "function": "sum", "expr": b.ref("summary_by_customer", "total_billed")},
+    ],
+)
+```
+
+- It must declare `aggregates`. It has no `eligibility`, `detail`, `complete` or `allocations`, and no relationship starts or ends at an output. Leave `group_by` out for one row in all.
+- The output it reads is declared before it. A later one fails with `FORWARD_REFERENCE`, and outputs that read each other fail with `DEPENDENCY_CYCLE`.
+- `b.ref(<its own id>, "_status")` in an aggregate's `filter` is the status of the row it reads. A group is `unresolved` if any of its rows is, whatever the filters leave out. Otherwise it is `incomplete` if a row is, or if a measure skipped a null.
+- A column keeps its ownership. A value read through a lookup, or a `context` measure, stays broadcast under another name, as a group key, in a `computed` column and in later summaries.
+- `manifest["counts"]` gives each such output its own `resolved_rows`, `unresolved_rows` and `incomplete_rows`, counted in rows it read. The run's `resolved_rows` and `unresolved_rows` count each source line once and do not include them.
+- An evidence record's `source` has the ID of the output that was read, and the location of the line or the key values of the group the row was made from. When the output that was read has a final filter, its lines that did not resolve and were left out are recorded with `"excluded": true` and counted as `excluded_unresolved_rows`.
 
 ### See Also
 

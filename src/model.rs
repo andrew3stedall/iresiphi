@@ -640,6 +640,7 @@ pub fn default_remediation(code: &str) -> &'static str {
         "GRAIN_VIOLATION" => {
             "Use an explicit aggregate or a separate detail output for finer-grained records."
         }
+        "FORWARD_REFERENCE" => "Move the output after the one it reads.",
         "MISSING_REFERENCE" => "Declare the referenced source, field, feature or relationship.",
         "TYPE_MISMATCH" => "Declare matching types or add an explicit cast.",
         "PRECISION_OVERFLOW" | "ARITHMETIC_OVERFLOW" => {

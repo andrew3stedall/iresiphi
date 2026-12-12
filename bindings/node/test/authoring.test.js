@@ -195,6 +195,31 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
     assert.deepEqual(summary.map(row => [row.label, row.amount]), [['damaged', '5.50'], ['late', '2.00']]);
   });
 
+  test('summary of a filtered output and of a summary', async () => {
+    const cost = lines.quantity.times(priced().price);
+    const review = rsp.output('review', {oneRowPer: lines, columns: {sku: lines.sku, quantity: lines.quantity, cost}, filter: cost.moreThan(1)});
+    const bySku = rsp.output('by_sku', {oneRowPer: review.sku, columns: {lines: rsp.count(review), cost: review.cost.sum()}});
+    const byLines = rsp.output('by_lines', {oneRowPer: bySku.lines, filter: bySku.cost.sum().moreThan(0), columns: {
+      skus: rsp.count(bySku), cost: bySku.cost.sum(), each: rsp.count(bySku, {where: rsp.status(bySku).equals('matched')})}});
+    // Listed in any order, the recipe makes each output after the one it reads.
+    const recipe = rsp.recipe('stages', [byLines, bySku, review]);
+    assert.deepEqual(JSON.parse(recipe.toJson()).outputs.map(({id, anchor}) => [id, anchor]),
+      [['review', 'lines'], ['by_sku', 'review'], ['by_lines', 'by_sku']]);
+    const out = await collect(recipe, some('lines', 'prices'));
+    assert.deepEqual(out.by_sku.map(values), [{sku: 'A', lines: 2n, cost: '57.50'}]);
+    assert.deepEqual(out.by_lines.map(values), [{lines: 2n, skus: 1n, cost: '57.50', each: 1n}]);
+  });
+
+  test('summary of details', async () => {
+    const refund = lines.details(refunds, {on: {line: lines.id}});
+    const each = rsp.output('each', {oneRowPer: refund, columns: {
+      why: refund.lookup(reasons, {on: {code: refund.reason}}).label, amount: refund.amount}});
+    const byReason = rsp.output('by_reason', {oneRowPer: each.why, columns: {amount: each.amount.sum()}});
+    const {by_reason: out} = await collect(rsp.recipe('refunds', [each, byReason]),
+      {...some('lines', 'reasons'), refunds: files.refunds + 'r4,9,l,1.00\n'}); // of a line that does not exist
+    assert.deepEqual(out.map(row => [row.why, row.amount, row._status]), [['damaged', '5.50', 'matched'], ['late', '3.00', 'unresolved']]);
+  });
+
   test('nested arrays', async () => {
     const Item = rsp.record({order: rsp.text(), id: rsp.text(), amount: rsp.decimal()}, {identity: ['order', 'id']});
     const items = rsp.source('items', Item, {fields: {amount: '/cost'}, nested: [['/orders', {order: '/number'}], ['/items', {}]]});
@@ -221,6 +246,21 @@ describe('populations', () => {
     const {out} = await collect(oneOutput(calendar, {id: calendar.id, month: calendar.month, sales: sold.amount.sum(), doubled: sold.amount.times(2).sum()}), files);
     assert.deepEqual(out.map(row => [row.id, row.month, row.sales, row.doubled]),
       [['s1', '2026-01', '5.00', '10.00'], ['s1', '2026-02', '6.00', '12.00'], ['s2', '2026-01', '7.00', '14.00'], ['s2', '2026-02', '0', '0']]);
+  });
+  test('shares add up to what was shared', async () => {
+    const calendar = rsp.population('store_months', StoreMonth, {each: stores, months: goals.month});
+    const goal = calendar.lookup(goals, {on: {region: calendar.region, month: calendar.month}});
+    const shares = rsp.output('shares', {oneRowPer: calendar, columns: {region: calendar.region, month: calendar.month, goal: goal.goal,
+      share: rsp.allocate(goal.goal, {by: calendar.size, scale: 2, residual: 'largest_remainder'})}});
+    const regions = rsp.output('regions', {oneRowPer: [shares.region, shares.month], columns: {
+      goal: shares.goal.single(), share: shares.share.sum(), left: shares.goal.single().minus(shares.share.sum())}});
+    const {regions: out} = await collect(rsp.recipe('shares', [shares, regions]), {stores: files.stores, goals: files.goals});
+    assert.deepEqual(out.map(row => [row.region, row.month, row.goal, Number(row.left)]).sort(),
+      [['N', '2026-01', '10.00', 0], ['N', '2026-02', '20.00', 0], ['S', '2026-01', '9.00', 0], ['S', '2026-02', '9.00', 0]]);
+    // The goal is one number however many stores repeat it, and however it is named.
+    for (const value of [shares.goal, shares.goal.plus(0), regions.goal, regions.goal.plus(0), regions.left])
+      assert.throws(() => value.sum(), /read the one value they share with .single\(\)/);
+    regions.share.sum();
   });
   test('allocate', async () => {
     const calendar = rsp.population('store_months', StoreMonth, {each: stores, months: ['2026-01']});
@@ -299,7 +339,13 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('read the one value they share with .single()', () => review.price.sum());
   fails('review.price.plus(review.quantity) comes from a lookup', () => review.price.plus(review.quantity).sum());
   fails('status is read by where and filter', () => rsp.status(review).max());
-  fails('by_sku is already a summary', () => rsp.output('x', {oneRowPer: bySku.sku, columns: {}}));
+  fails('x totals nothing; give it a column such as count(by_sku)', () => rsp.output('x', {oneRowPer: bySku.sku, columns: {}}));
+  const again = rsp.output('x', {oneRowPer: bySku.sku, columns: {skus: rsp.count(bySku)}});
+  const last = rsp.output('last', {oneRowPer: again.skus, columns: {n: rsp.count(again)}});
+  fails("last summarises the rows of x, which the recipe does not make; write recipe('all', [review, by_sku, x, last])",
+    () => rsp.recipe('all', [review, last]));
+  fails('x summarises another output called "by_sku" than this recipe has',
+    () => rsp.recipe('all', [rsp.output('by_sku', {oneRowPer: review.sku, columns: {n: rsp.count(review)}}), again]));
   fails('sku is already a column', () => summary({sku: rsp.count(review)}));
   fails('has many values', () => summary({n: rsp.count(review)}, {filter: review.quantity.moreThan(1)}));
   fails('only filter can read it', () => oneOutput(lines, {s: rsp.status()}));

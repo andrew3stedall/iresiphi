@@ -187,5 +187,5 @@ Budgets, cancellation and bundle delivery work as for other runs. Allocation evi
 
 - Periods are calendar months only. There are no weeks, quarters, fiscal calendars or time zones.
 - One allocation reads one coarse source. Allocating across several coarse sources in one operation is not supported.
-- A population output keeps one row per member. To aggregate members further, declare another population.
+- A population output keeps one row per member. To aggregate members further, declare a later output anchored at this one, with `group_by` and `aggregates`. Adding up the allocated column there gives back the quantity that was allocated, less any residual.
 - The review outputs from the invoice preview still total every numeric column, including values looked up along a to-one path. Only population outputs exclude broadcast columns, so the two-supplier fixture's totals do not change.

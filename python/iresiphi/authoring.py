@@ -299,20 +299,22 @@ def _repeats(value: Expr) -> bool:
     return _owner(value._declared, value._scope.of) == "lookup"
 
 
-def _owner(declared: dict[str, Any], lines: Output) -> str | None:
+def _owner(declared: dict[str, Any], lines: Output | None) -> str | None:
     """Whether each row has a value of its own, ``"row"``, or repeats one from a ``"lookup"``.
 
-    The engine applies the same rule: a looked-up rate is repeated, but a quantity times
+    ``lines`` is the output whose columns ``declared`` reads, if any. The engine applies the same rule: a looked-up rate is repeated, but a quantity times
     that rate belongs to the row."""
     op = declared["op"]
     if op == "field":
-        if declared["source"] == lines._id:
+        if lines is not None and declared["source"] == lines._id:
             if declared["field"] not in lines._columns:
                 raise TypeError("a row's status is read by where= and filter=, not totalled; "
                                 "count rows with count(lines, where=status(lines) == 'matched')")
-            return _owner(lines._columns[declared["field"]]._declared, lines)
+            return _owner(lines._columns[declared["field"]]._declared, lines._summarises)
         return "lookup" if declared["path"] else "row"
-    if op == "aggregate":
+    if op == "total" and declared["context"]:
+        return "lookup"
+    if op in ("aggregate", "total", "allocate"):
         return "row"
     parts = [part for key, part in declared.items() if key != "condition"]
     parts = [p for part in parts for p in (part if isinstance(part, list) else [part])
@@ -713,10 +715,16 @@ class Output:
     """A finished table. Read a column as ``lines.billed`` or ``lines["billed"]`` to total it in another output."""
 
     def __init__(self, id: str, columns: Mapping[str, Expr], declared: dict[str, Any], anchor: _Source,
-                 uses: tuple[_Relationship, ...]):
+                 uses: tuple[_Relationship, ...], summarises: Output | None = None):
         self._id, self._columns, self._declared = id, dict(columns), declared
-        self._anchor, self._uses = anchor, uses
+        self._anchor, self._uses, self._summarises = anchor, uses, summarises
         self._scope = _Scope(id, self, parent=_Scope(f"group of {id}", self))
+
+    @property
+    def _reads(self) -> Output | None:
+        """The output whose rows the engine reads for this one, which the recipe then has to hold."""
+        lines = self._summarises
+        return lines if lines is not None and self._declared["anchor"] == lines._id else None
 
     def __getitem__(self, name: str) -> Expr:
         if name not in self._columns:
@@ -871,21 +879,18 @@ def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr |
             key._scope != lines._scope or key._declared.get("field") not in lines._columns for key in keys):
         raise TypeError("one_row_per takes the rows of a source, population or .details(), "
                         "or columns of one earlier output, such as [lines.supplier]")
-    if lines._anchor.recipients is not None:
-        raise TypeError(f"{lines._id} has one row per population row, which a summary cannot group")
-    if lines._declared.get("detail"):
-        raise TypeError(f"{lines._id} has one row per .details() row, which a summary cannot group; "
-                        f"make the output before it with one_row_per the {lines._anchor.id} source")
-    if "filter" in lines._declared or "group_by" in lines._declared:
-        raise TypeError(f"{lines._id} is already {'filtered' if 'filter' in lines._declared else 'a summary'}, "
-                        "and a summary is made from unfiltered rows; total the output before it, with where=")
+    # A summary of every row of a source reads the source itself. Any other reads the finished rows.
+    from_source = lines._summarises is None and lines._anchor.recipients is None and not (
+        lines._declared.get("detail") or "filter" in lines._declared)
     names = [key._declared["field"] for key in keys]
     for name in names:
         if name in columns:
             raise ValueError(f"{name} is already a column, from one_row_per")
 
     def line_value(d: dict[str, Any]) -> dict[str, Any] | None:
-        return b.ref(id, d["field"]) if d["op"] == "field" and d["source"] == lines._id else None
+        if d["op"] == "field" and d["source"] == lines._id and (from_source or d["field"] == "_status"):
+            return b.ref(id, d["field"])
+        return None
 
     measures: list[dict[str, Any]] = []
     known: list[tuple[dict[str, Any], str]] = []  # each total, and the measure that holds it
@@ -929,12 +934,14 @@ def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr |
     kept = group_value(filter, "filter") if filter is not None else None
     if not measures:
         raise TypeError(f"{id} totals nothing; give it a column such as count({lines._id})")
-    # Every line column is kept, so that a row resolves here exactly when it does in the earlier output.
-    declared = b.output(
-        id, lines._declared["anchor"], lines._declared["columns"], eligibility=lines._declared.get("eligibility"),
-        filter=kept, group_by=names, aggregates=measures, computed=computed)
-    return Output(id, {**{name: lines._columns[name] for name in names}, **columns}, declared, lines._anchor,
-                  lines._uses)
+    if from_source:
+        # Every line column is kept, so that a row resolves here exactly when it does in the earlier output.
+        anchor, inputs = lines._anchor.id, lines._declared["columns"]
+    else:
+        anchor, inputs = lines._id, [b.column(name, lines[name]._declared) for name in names]
+    declared = b.output(id, anchor, inputs, eligibility=lines._declared.get("eligibility") if from_source else None,
+                        filter=kept, group_by=names, aggregates=measures, computed=computed)
+    return Output(id, {**{name: lines[name] for name in names}, **columns}, declared, lines._anchor, lines._uses, lines)
 
 
 # ---------------------------------------------------------------- recipes
@@ -956,12 +963,38 @@ def _all_relationships(uses: Iterable[_Relationship]) -> dict[str, _Relationship
     return found
 
 
+def _in_order(name: str, outputs: list[Output]) -> list[Output]:
+    """``outputs`` as given, except that one that reads another comes after it."""
+    waiting: list[Output] = []
+    missing = None
+    for table in outputs:
+        at = len(waiting)
+        waiting.append(table)
+        while (read := table._reads) is not None and not any(read is known for known in outputs + waiting):
+            if any(read._id == known._id for known in outputs):
+                raise ValueError(f"{table._id} summarises another output called {read._id!r} than this recipe has")
+            missing = missing or (table, read)
+            waiting.insert(at, read)
+            table = read
+    ordered: list[Output] = []
+    while waiting:
+        # Each output reads one that was made before it, so there is always one to take.
+        ready = next(table for table in waiting if not any(table._reads is later for later in waiting))
+        waiting.remove(ready)
+        ordered.append(ready)
+    if missing is not None:
+        table, read = missing
+        raise ValueError(f"{table._id} summarises the rows of {read._id}, which the recipe does not make; write "
+                         f"recipe({name!r}, [{', '.join(table._id for table in ordered)}])")
+    return ordered
+
+
 def recipe(name: str, outputs: Output | Sequence[Output], annotations: Mapping[str, Any] | None = None) -> Recipe:
-    """A validated recipe that produces ``outputs``.
+    """A validated recipe that produces ``outputs``. One that reads another output's rows is made after it.
 
     Sources, relationships and required capabilities are collected from what the outputs
     use. ``annotations`` are notes that do not change the recipe's hash."""
-    tables = [outputs] if isinstance(outputs, Output) else list(outputs)
+    tables = _in_order(name, [outputs] if isinstance(outputs, Output) else list(outputs))
     relationships = _all_relationships(step for table in tables for step in table._uses)
     sources: dict[str, _Source] = {}
 

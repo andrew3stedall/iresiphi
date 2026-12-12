@@ -32,6 +32,8 @@ interface Scope {
 /** An output's parts. */
 interface Finished {
   id: string; columns: Map<string, AnyExpr>; declared: Json; anchor: Source; uses: Relationship[]; scope: Scope;
+  /** The output whose rows this one groups. */
+  summarises?: Finished;
 }
 /** What rows of a source are: reached by which lookups, and which row they are a value of. */
 interface Place {source: Source; path: Relationship[]; scope: Scope}
@@ -283,16 +285,17 @@ function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | und
 /**
  * Whether each row has a value of its own, "row", or repeats one from a "lookup". The
  * engine applies the same rule: a looked-up rate is repeated, but a quantity times that
- * rate belongs to the row.
+ * rate belongs to the row. `lines` is the output whose columns `declared` reads, if any.
  */
-function owner(declared: Json, lines: Finished): 'row' | 'lookup' | undefined {
+function owner(declared: Json, lines: Finished | undefined): 'row' | 'lookup' | undefined {
   if (declared.op === 'field') {
-    if (declared.source !== lines.id) return declared.path.length ? 'lookup' : 'row';
-    const column = lines.columns.get(declared.field);
+    if (declared.source !== lines?.id) return declared.path.length ? 'lookup' : 'row';
+    const column = lines!.columns.get(declared.field);
     if (!column) throw new TypeError("a row's status is read by where and filter, not totalled; count rows with count(lines, {where: status(lines).equals('matched')})");
-    return owner(column.declared, lines);
+    return owner(column.declared, lines!.summarises);
   }
-  if (declared.op === 'aggregate') return 'row';
+  if (declared.op === 'total' && declared.context) return 'lookup';
+  if (['aggregate', 'total', 'allocate'].includes(declared.op)) return 'row';
   const parts = Object.entries(declared).filter(([key]) => key !== 'condition').flatMap(([, part]) => list(part));
   const owners = new Set(parts.filter(part => part?.op).map(part => owner(part, lines)));
   if (owners.has('lookup') && !(declared.op === 'multiply' && owners.has('row'))) return 'lookup';
@@ -645,8 +648,14 @@ export function population<F extends Fields>(id: string, record: RecordType<F>, 
 /** Any finished table. */
 export interface AnyOutput {readonly [inner]: Finished}
 export type Columns = {[name: string]: Expr<any> | string | boolean | number | bigint};
+declare const named: unique symbol;
+/** A column of an output. Its name is part of its type, so that a summary by it has the column too. */
+export type Column<N extends PropertyKey, K extends Kind> = Expr<K> & {readonly [named]: N};
 /** A finished table. Read a column as `lines.billed` to total it in another output. */
-export type Output<C extends Columns> = {readonly [N in keyof C]: Expr<KindOf<C[N]>>} & AnyOutput;
+export type Output<C extends Columns> = {readonly [N in keyof C]: Column<N, KindOf<C[N]>>} & AnyOutput;
+/** The columns of a summary that `oneRowPer` names. */
+export type KeyColumns<P> = P extends readonly (infer E)[] ? ColumnsOf<E> : ColumnsOf<P>;
+type ColumnsOf<E> = {readonly [N in E extends Column<infer N, Kind> ? N : never]: Extract<E, {readonly [named]: N}>};
 
 function outputOf(table: AnyOutput, what: string): Finished {
   const finished = table && (table as Partial<AnyOutput>)[inner];
@@ -662,8 +671,10 @@ function outputOf(table: AnyOutput, what: string): Finished {
  * summary: those columns come first, and each of `columns` is a total or is calculated
  * from totals, such as `lines.billed.sum().minus(lines.expected.sum())`.
  */
-export function output<C extends Columns>(id: string, {oneRowPer, columns, eligible, filter, include = []}: {
-  oneRowPer: AnyRows | Expr<any> | readonly Expr<any>[];
+export function output<C extends Columns, P extends AnyRows | Expr<any> | readonly Expr<any>[]>(id: string, {
+  oneRowPer, columns, eligible, filter, include = [],
+}: {
+  oneRowPer: P;
   columns: C;
   /** Picks the source rows that take part, before any lookup. */
   eligible?: Expr<'boolean'>;
@@ -671,7 +682,7 @@ export function output<C extends Columns>(id: string, {oneRowPer, columns, eligi
   filter?: Expr<'boolean'>;
   /** Related rows that no column reads, so that the run still matches them and records them as evidence. */
   include?: AnyRows | readonly AnyRows[];
-}): Output<C> {
+}): Output<C> & KeyColumns<P> {
   const values = new Map(Object.entries(columns).map(([name, value]) => [name, alone(value, name)]));
   if (eligible !== undefined) condition(eligible, 'eligible');
   if (filter !== undefined) condition(filter, 'filter');
@@ -770,15 +781,12 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
   const lines = keys[0]!.scope?.of;
   if (!lines || !isOutput(lines) || keys.some(key => !sameScope(key.scope, lines.scope) || !lines.columns.has(key.declared.field)))
     throw new TypeError('oneRowPer takes the rows of a source, population or details(), or columns of one earlier output, such as [lines.supplier]');
-  if (lines.anchor.recipients) throw new TypeError(`${lines.id} has one row per population row, which a summary cannot group`);
-  if (lines.declared.detail)
-    throw new TypeError(`${lines.id} has one row per details() row, which a summary cannot group; make the output before it with oneRowPer the ${lines.anchor.id} source`);
-  if (lines.declared.filter || lines.declared.group_by)
-    throw new TypeError(`${lines.id} is already ${lines.declared.filter ? 'filtered' : 'a summary'}, and a summary is made from unfiltered rows; total the output before it, with where`);
+  // A summary of every row of a source reads the source itself. Any other reads the finished rows.
+  const fromSource = !lines.summarises && !lines.anchor.recipients && !lines.declared.detail && !lines.declared.filter;
   const names = keys.map(key => key.declared.field as string), group = lines.scope.parent!;
   for (const name of names) if (columns.has(name)) throw new TypeError(`${name} is already a column, from oneRowPer`);
   const lineValue = (value?: Json) => replace(value, operation =>
-    operation.op === 'field' && operation.source === lines.id ? ref(id, operation.field) : undefined);
+    operation.op === 'field' && operation.source === lines.id && (fromSource || operation.field === '_status') ? ref(id, operation.field) : undefined);
   const aggregates: Json[] = [], taken = new Set([...names, ...columns.keys()]);
   const known = new Map<string, string>(); // each total, and the measure that holds it
   const measure = (declared: Json, name: string, hidden = false): string => {
@@ -805,11 +813,12 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
   const computed = [...columns].filter(([, value]) => !isTotal(value)).map(([name, value]) => ({name, expr: groupValue(value, name)}));
   const kept = filter && groupValue(filter, 'filter');
   if (!aggregates.length) throw new TypeError(`${id} totals nothing; give it a column such as count(${lines.id})`);
-  // Every line column is kept, so that a row resolves here exactly when it does in the earlier output.
-  return {id, anchor: lines.anchor, uses: lines.uses,
-    columns: new Map([...names.map(name => [name, lines.columns.get(name)!] as const), ...columns]),
-    declared: stated({id, anchor: lines.declared.anchor, eligibility: lines.declared.eligibility, filter: kept,
-      columns: lines.declared.columns, group_by: names, aggregates, computed})};
+  return {id, anchor: lines.anchor, uses: lines.uses, summarises: lines,
+    columns: new Map([...names.map((name, at) => [name, keys[at]!] as const), ...columns]),
+    declared: stated({id, filter: kept, group_by: names, aggregates, computed, ...(fromSource
+      // Every line column is kept, so that a row resolves here exactly when it does in the earlier output.
+      ? {anchor: lines.declared.anchor, eligibility: lines.declared.eligibility, columns: lines.declared.columns}
+      : {anchor: lines.id, columns: keys.map(key => ({name: key.declared.field, expr: key.declared}))})})};
 }
 
 // ---------------------------------------------------------------- recipes
@@ -829,15 +838,41 @@ function relationshipsOf(uses: Relationship[]): Map<string, Relationship> {
   return found;
 }
 
+/** The output whose rows the engine reads for this one, which the recipe then has to hold. */
+const readBy = ({summarises: lines, declared}: Finished) => lines && declared.anchor === lines.id ? lines : undefined;
+
+/** `outputs` as given, except that one that reads another comes after it. */
+function inOrder(name: string, outputs: Finished[]): Finished[] {
+  const waiting: Finished[] = [], ordered: Finished[] = [];
+  let missing: [Finished, Finished] | undefined;
+  for (let table of outputs) {
+    const at = waiting.push(table) - 1;
+    for (let read = readBy(table); read && !outputs.includes(read) && !waiting.includes(read); table = read, read = readBy(table)) {
+      if (outputs.some(({id}) => id === read!.id)) throw new TypeError(`${table.id} summarises another output called "${read.id}" than this recipe has`);
+      missing ??= [table, read];
+      waiting.splice(at, 0, read);
+    }
+  }
+  while (waiting.length) {
+    // Each output reads one that was made before it, so there is always one to take.
+    const ready = waiting.findIndex(table => !waiting.includes(readBy(table)!));
+    ordered.push(...waiting.splice(ready, 1));
+  }
+  if (missing)
+    throw new TypeError(`${missing[0].id} summarises the rows of ${missing[1].id}, which the recipe does not make; write recipe('${name}', [${ordered.map(({id}) => id).join(', ')}])`);
+  return ordered;
+}
+
 /**
- * A validated recipe that produces `outputs`. Sources, relationships and required
+ * A validated recipe that produces `outputs`. One that reads another output's rows is made
+ * after it. Sources, relationships and required
  * capabilities are collected from what the outputs use.
  */
 export function recipe(name: string, outputs: AnyOutput | readonly AnyOutput[], {annotations}: {
   /** Notes that do not change the recipe's hash. */
   annotations?: {[name: string]: unknown};
 } = {}): Recipe {
-  const tables = list<AnyOutput>(outputs).map(table => outputOf(table, 'recipe()'));
+  const tables = inOrder(name, list<AnyOutput>(outputs).map(table => outputOf(table, 'recipe()')));
   const relationships = [...relationshipsOf(tables.flatMap(table => table.uses)).values()];
   const sources = new Map<string, Source>();
   const add = (source?: Source): void => {

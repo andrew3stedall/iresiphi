@@ -9,6 +9,8 @@ const review = rsp.output('review', {oneRowPer: line, columns: {sku: line.sku, q
 // Correct, so that an error below is the mistake and not the setup.
 line.quantity.times(price.price).times(2).times('1.1');
 review.unit.equals('kg'); review.one.plus(1);
+const bySku = rsp.output('by_sku', {oneRowPer: [review.sku, review.unit], columns: {quantity: review.quantity.sum()}});
+bySku.sku.equals('A'); rsp.output('by_unit', {oneRowPer: bySku.unit, columns: {quantity: bySku.quantity.max()}}).unit.equals('kg');
 const size: rsp.Expr<'text'> = rsp.case(line.quantity.moreThan(1), 'large', 'small');
 const either: rsp.Expr<'decimal'> = rsp.case(line.quantity.moreThan(1), line.quantity, 0);
 function review2(rows: rsp.RowOf<typeof Line>): rsp.Expr<'decimal'> { return rows.quantity; }
@@ -17,6 +19,8 @@ new rsp.Recipe({format_version: '0.1', name: 'x', sources: [], outputs: []});
 
 // @ts-expect-error misspelled field
 line.quantty;
+// @ts-expect-error not a column of the summary
+bySku.one;
 // @ts-expect-error misspelled target field
 line.lookup(prices, {on: {skuu: line.sku}});
 // @ts-expect-error text matched with a decimal
