@@ -1044,7 +1044,13 @@ fn public_run_fails_without_tables_on_source_contract_violations() {
 
 #[test]
 fn nested_json_inherits_late_parents_and_keeps_raw_positions() {
-    let mut one = One::new("json", br#"{"docs":[{"items":[]},{"items":[{"lines":[]},{"lines":[{"id":"a","amount":123456789012345.6789}],"sku":"P"}],"key":"B"}]}"#,Some("/docs"),json!({"id":string("/id"),"sku":string("/sku"),"invoice":string("/key"),"amount":dec("/amount")}));
+    let mut one = One::new(
+        "json",
+        br#"{"docs":[{"items":[]},{"items":[{"lines":[]},
+            {"lines":[{"id":"a","amount":123456789012345.6789}],"sku":"P"}],"key":"B"}]}"#,
+        Some("/docs"),
+        json!({"id":string("/id"),"sku":string("/sku"),"invoice":string("/key"),"amount":dec("/amount")}),
+    );
     let mut source = serde_json::to_value(&one.recipe.sources[0]).unwrap();
     source["projection"]["each"] =
         json!([{"path":"/items","inherit":["invoice"]},{"path":"/lines","inherit":["sku"]}]);
@@ -1192,6 +1198,11 @@ fn sibling_projections_share_bytes_and_validate_unselected_subtrees() {
     one.recipe.sources.push(sibling);
     one.bindings
         .insert("other".into(), one.bindings["lines"].clone());
+    let plan = iresiphi::validation::explain_bound(&one.recipe, &one.bindings, &one.policy);
+    assert_eq!(
+        plan["bound"]["reads"][0]["capabilities"]["snapshot"],
+        "bytes_read"
+    );
     one.policy.limits.input_bytes = raw.len();
     let rows = read_sources(&one.recipe, &one.bindings, &one.policy, &go()).unwrap();
     assert_eq!(rows["lines"].len(), 2);

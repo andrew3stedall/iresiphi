@@ -2511,6 +2511,7 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
     for decision in &mut plan.decisions {
         decision["policy"] = json!(policy.placement);
     }
+    let shared_json = crate::adapters::nested_owners(recipe, bindings);
     explanation["bound"] = json!({
         "feasible": feasibility.is_ok(),
         "diagnostic": feasibility.err(),
@@ -2518,7 +2519,7 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
         "reads": recipe.sources.iter().map(|source| json!({
             "source": format!("source:{}", source.id),
             "adapter": bindings.get(&source.id).map(|b| &b.adapter),
-            "capabilities": bindings.get(&source.id).map(|b| crate::adapters::adapter_capabilities(&b.adapter)),
+            "capabilities": bindings.get(&source.id).map(|b| crate::adapters::adapter_capabilities(&b.adapter,shared_json.contains_key(b.path.as_os_str().as_encoded_bytes()))),
             "location": "local",
             "scan": if let Some(transfer) = plan.transfers.get(&source.id) { format!("reduced at the source to keys transferred from `{}`", transfer.from) } else if let Some(from) = plan.reductions.get(&source.id) { format!("reduced at the source to keys of `{from}`") } else if plan.pushed.contains_key(&source.id) { "filtered at the source".into() } else { "every record".into() },
             "rows": null,

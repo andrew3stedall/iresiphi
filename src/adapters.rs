@@ -469,6 +469,35 @@ struct JsonSnapshot {
     owner: String,
 }
 
+pub(crate) fn nested_owners<'a>(
+    recipe: &'a Recipe,
+    bindings: &Bindings,
+) -> BTreeMap<Vec<u8>, &'a Source> {
+    let mut groups = BTreeMap::<Vec<u8>, Vec<&Source>>::new();
+    for source in &recipe.sources {
+        let Some(binding) = bindings.get(&source.id) else {
+            continue;
+        };
+        if binding.adapter == "json" {
+            groups
+                .entry(binding.path.as_os_str().as_encoded_bytes().to_vec())
+                .or_default()
+                .push(source);
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, sources)| sources.len() > 1)
+        .filter_map(|(path, sources)| {
+            let owner = sources
+                .into_iter()
+                .filter(|s| !s.projection.each.is_empty())
+                .max_by_key(|s| s.projection.each.len())?;
+            Some((path, owner))
+        })
+        .collect()
+}
+
 fn nested_snapshots(
     recipe: &Recipe,
     bindings: &Bindings,
@@ -476,7 +505,6 @@ fn nested_snapshots(
     total: &mut usize,
     cancel: &AtomicBool,
 ) -> Result<BTreeMap<Vec<u8>, JsonSnapshot>> {
-    let mut groups = BTreeMap::<Vec<u8>, Vec<&Source>>::new();
     for source in &recipe.sources {
         let binding = &bindings[&source.id];
         if !source.projection.each.is_empty() && binding.adapter != "json" {
@@ -485,25 +513,9 @@ fn nested_snapshots(
                 &source.id,
             ));
         }
-        if binding.adapter == "json" {
-            groups
-                .entry(binding.path.as_os_str().as_encoded_bytes().to_vec())
-                .or_default()
-                .push(source);
-        }
     }
     let mut snapshots = BTreeMap::new();
-    for (path, sources) in groups {
-        if sources.len() < 2 {
-            continue;
-        }
-        let Some(owner) = sources
-            .into_iter()
-            .filter(|s| !s.projection.each.is_empty())
-            .max_by_key(|s| s.projection.each.len())
-        else {
-            continue;
-        };
+    for (path, owner) in nested_owners(recipe, bindings) {
         let subject = |e| tag_source(e, &owner.id);
         let accessed = std::time::Instant::now();
         let bytes =
@@ -783,7 +795,13 @@ impl SourceReader<'_> {
                     source,
                     bytes,
                     &reference,
-                    Some((&admission.limits, shared)),
+                    match shared {
+                        Some(doc) => JsonRead::Shared {
+                            max_rows: admission.limits.lookup_rows,
+                            validate_all: doc.owner == source.id,
+                        },
+                        None => JsonRead::Independent(&admission.limits),
+                    },
                     cancel,
                     split,
                     sink,
@@ -962,13 +980,9 @@ impl SourceReader<'_> {
                 .entry((source.id.clone(), field.clone()))
                 .or_insert_with(|| Periods::from_rows(&rows, field));
         }
-        let mut capabilities = adapter_capabilities(&binding.adapter);
-        if shared.is_some() {
-            capabilities["snapshot"] = serde_json::json!("bytes_read");
-        }
         let read = SourceRead {
             adapter: binding.adapter.clone(),
-            capabilities,
+            capabilities: adapter_capabilities(&binding.adapter, shared.is_some()),
             binding: reference.binding.to_string(),
             fingerprint: reference.fingerprint.to_string(),
             bytes_read: if shared.is_some_and(|doc| doc.owner != source.id) {
@@ -1374,12 +1388,12 @@ pub struct SourceRead {
 
 /// Concrete capabilities of the built-in source readers. Describing a reader
 /// never opens its binding or implies that it supports executor pushdown.
-pub(crate) fn adapter_capabilities(adapter: &str) -> serde_json::Value {
+pub(crate) fn adapter_capabilities(adapter: &str, shared: bool) -> serde_json::Value {
     if ["json", "csv", "xlsx"].contains(&adapter) {
         serde_json::json!({
             "location": "local", "typed_read": true,
             "pushdown": false, "streaming": false,
-            "materialization": "bounded", "snapshot": "none",
+            "materialization": "bounded", "snapshot": if shared && adapter=="json" {"bytes_read"} else {"none"},
             "source_identity": "fingerprint_bytes_read",
         })
     } else if adapter == "sqlite" {
@@ -2944,7 +2958,7 @@ impl Streams {
                 source,
                 &deferred.bytes,
                 reference,
-                None,
+                JsonRead::Replay,
                 cancel,
                 split,
                 &mut batches,
@@ -3862,23 +3876,39 @@ impl crate::model::Projection {
     }
 }
 
+enum JsonRead<'a> {
+    Independent(&'a Limits),
+    Shared { max_rows: usize, validate_all: bool },
+    Replay,
+}
+
 fn read_json(
     source: &Source,
     bytes: &[u8],
     reference: &SourceReference,
-    limits: Option<(&Limits, Option<&JsonSnapshot>)>,
+    read: JsonRead<'_>,
     cancel: &AtomicBool,
     split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     source.projection.check_json_projection()?;
-    if let Some((limits, None)) = limits {
-        json_preflight(bytes, limits, cancel)?;
-    }
-    let scan = limits.map(|(limits, shared)| json_source::Scan {
-        max_rows: limits.lookup_rows,
-        skip_unselected: shared.is_some_and(|doc| doc.owner != source.id),
-    });
+    let scan = match read {
+        JsonRead::Independent(limits) => {
+            json_preflight(bytes, limits, cancel)?;
+            Some(json_source::Scan {
+                max_rows: limits.lookup_rows,
+                skip_unselected: false,
+            })
+        }
+        JsonRead::Shared {
+            max_rows,
+            validate_all,
+        } => Some(json_source::Scan {
+            max_rows,
+            skip_unselected: !validate_all,
+        }),
+        JsonRead::Replay => None,
+    };
     json_source::decode(source, bytes, reference, cancel, scan, split, rows)
 }
 
