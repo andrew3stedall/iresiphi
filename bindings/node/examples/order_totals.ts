@@ -54,4 +54,12 @@ const regions = rsp.output('regions_to_check', {
   },
 });
 
-export const recipe = rsp.recipe('Order totals', [orders, customers, regions]);
+const everything = rsp.output('total_to_check', {
+  oneRowPer: [],
+  columns: {
+    orders: rsp.count(orders),
+    difference: orders.difference.sum(),
+  },
+});
+
+export const recipe = rsp.recipe('Order totals', [orders, customers, regions, everything]);

@@ -210,6 +210,18 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
     assert.deepEqual(out.by_lines.map(values), [{lines: 2n, skus: 1n, cost: '57.50', each: 1n}]);
   });
 
+  test('one row for everything', async () => {
+    const review = rsp.output('review', {oneRowPer: lines, columns: {
+      sku: lines.sku, quantity: lines.quantity, cost: lines.quantity.times(priced().price)}});
+    const quantity = review.quantity.sum();
+    const total = rsp.output('total', {oneRowPer: [], columns: {lines: rsp.count(review), quantity, left: quantity.times(-1).plus(100)}});
+    const bySku = rsp.output('by_sku', {oneRowPer: review.sku, columns: {most: review.quantity.max()}});
+    const skus = rsp.output('skus', {oneRowPer: [], columns: {skus: rsp.count(bySku), most: bySku.most.max()}});
+    const out = await collect(rsp.recipe('totals', [review, total, bySku, skus]), some('lines', 'prices'));
+    assert.deepEqual(out.total.map(values), [{lines: 4n, quantity: '11', left: '89'}]);
+    assert.deepEqual(out.skus.map(values), [{skus: 3n, most: '5'}]);
+  });
+
   test('summary of details', async () => {
     const refund = lines.details(refunds, {on: {line: lines.id}});
     const each = rsp.output('each', {oneRowPer: refund, columns: {
@@ -340,6 +352,10 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('review.price.plus(review.quantity) comes from a lookup', () => review.price.plus(review.quantity).sum());
   fails('status is read by where and filter', () => rsp.status(review).max());
   fails('x totals nothing; give it a column such as count(by_sku)', () => rsp.output('x', {oneRowPer: bySku.sku, columns: {}}));
+  fails('x totals nothing; give it a column such as count(lines)', () => rsp.output('x', {oneRowPer: [], columns: {n: 1}}));
+  fails('has many values', () => rsp.output('x', {oneRowPer: [], columns: {n: review.sku}}));
+  fails('is not read from review', () => rsp.output('x', {oneRowPer: [], columns: {n: rsp.count(review), m: rsp.count(bySku)}}));
+  fails('or columns of one earlier output', () => rsp.output('x', {oneRowPer: [], columns: {sku: lines.sku}}));
   const again = rsp.output('x', {oneRowPer: bySku.sku, columns: {skus: rsp.count(bySku)}});
   const last = rsp.output('last', {oneRowPer: again.skus, columns: {n: rsp.count(again)}});
   fails("last summarises the rows of x, which the recipe does not make; write recipe('all', [review, by_sku, x, last])",

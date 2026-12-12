@@ -754,7 +754,8 @@ def output(id: str, *, one_row_per: Record | Expr | Sequence[Expr], columns: Map
     ``one_row_per`` says what a row stands for: the rows of a source, a population or
     ``.details()``, or the distinct values of columns of an earlier output. With columns,
     the output is a summary: those columns come first, and each of ``columns`` is a total or
-    is calculated from totals, such as ``lines.billed.sum() - lines.expected.sum()``.
+    is calculated from totals, such as ``lines.billed.sum() - lines.expected.sum()``. With
+    ``[]``, the summary has one row for everything.
 
     ``eligible`` picks the source rows that take part, before any lookup. ``filter`` picks
     the finished rows to keep, and changes no total and no share.
@@ -874,7 +875,12 @@ def _unused(name: str, taken: set[str]) -> str:
 
 
 def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr | None) -> Output:
-    lines = keys[0]._scope.of if keys and keys[0]._scope is not None else None
+    # Without keys, the totals say which output this is a summary of.
+    first = keys[0] if keys else next((value for value in (*columns.values(), filter) if value is not None
+                                       and value._scope is not None), None)
+    if first is None:
+        raise TypeError(f"{id} totals nothing; give it a column such as count(lines), where lines is an earlier output")
+    lines = first._scope.of if first._scope is not None else None
     if not isinstance(lines, Output) or any(
             key._scope != lines._scope or key._declared.get("field") not in lines._columns for key in keys):
         raise TypeError("one_row_per takes the rows of a source, population or .details(), "
@@ -898,7 +904,8 @@ def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr |
 
     def measure(total: dict[str, Any], name: str, **hidden: bool) -> str:
         declared = {"name": name, "function": total["function"],
-                    "expr": _replace(total["value"], line_value) if total["value"] else b.ref(id, names[0])}
+                    "expr": _replace(total["value"], line_value) if total["value"]
+                    else b.ref(id, names[0]) if names else b.lit(1)}
         if total["where"]:
             declared["filter"] = _replace(total["where"], line_value)
         if total["context"]:

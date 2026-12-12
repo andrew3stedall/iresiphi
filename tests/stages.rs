@@ -252,8 +252,14 @@ fn three_stages_carry_the_status_of_the_first() {
         &[],
         &[("billed", "sum", "billed"), ("unpaid", "sum", "unpaid")],
     );
-    let mut f = fixture(&[by_customer, by_region, total]);
+    let mut f = fixture(&[by_customer, by_region, total, per_region()]);
     let report = f.succeeded();
+    // Adding up the customers of a region gives what adding up its lines does.
+    let totals = ["region", "billed", "paid", "_status"];
+    assert_eq!(
+        values(&report.tables["by_region"], &totals),
+        values(&report.tables["regions"], &totals)
+    );
     assert_eq!(
         values(
             &report.tables["by_region"],

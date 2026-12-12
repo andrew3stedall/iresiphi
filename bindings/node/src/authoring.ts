@@ -669,7 +669,8 @@ function outputOf(table: AnyOutput, what: string): Finished {
  * `oneRowPer` says what a row stands for: the rows of a source, a population or `details()`,
  * or the distinct values of columns of an earlier output. With columns, the output is a
  * summary: those columns come first, and each of `columns` is a total or is calculated
- * from totals, such as `lines.billed.sum().minus(lines.expected.sum())`.
+ * from totals, such as `lines.billed.sum().minus(lines.expected.sum())`. With `[]`, the
+ * summary has one row for everything.
  */
 export function output<C extends Columns, P extends AnyRows | Expr<any> | readonly Expr<any>[]>(id: string, {
   oneRowPer, columns, eligible, filter, include = [],
@@ -687,7 +688,7 @@ export function output<C extends Columns, P extends AnyRows | Expr<any> | readon
   if (eligible !== undefined) condition(eligible, 'eligible');
   if (filter !== undefined) condition(filter, 'filter');
   const keys = list<unknown>(oneRowPer), related = list<AnyRows>(include);
-  if (!keys.length || !keys.every(key => key instanceof Expr))
+  if (!keys.every(key => key instanceof Expr))
     return finish(rowOutput(id, placeOf(oneRowPer as AnyRows, 'oneRowPer'), values, eligible, filter, related));
   if (eligible || related.length) throw new TypeError('a summary takes its rows from an earlier output; give eligible and include there');
   return finish(summary(id, keys as AnyExpr[], values, filter));
@@ -778,7 +779,10 @@ function unused(name: string, taken: Set<string>): string {
 }
 
 function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, filter: Condition | undefined): Omit<Finished, 'scope'> {
-  const lines = keys[0]!.scope?.of;
+  // Without keys, the totals say which output this is a summary of.
+  const first = keys.length ? keys[0] : [...columns.values(), filter].find(value => value?.scope);
+  if (!first) throw new TypeError(`${id} totals nothing; give it a column such as count(lines), where lines is an earlier output`);
+  const lines = first.scope?.of;
   if (!lines || !isOutput(lines) || keys.some(key => !sameScope(key.scope, lines.scope) || !lines.columns.has(key.declared.field)))
     throw new TypeError('oneRowPer takes the rows of a source, population or details(), or columns of one earlier output, such as [lines.supplier]');
   // A summary of every row of a source reads the source itself. Any other reads the finished rows.
@@ -791,7 +795,7 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
   const known = new Map<string, string>(); // each total, and the measure that holds it
   const measure = (declared: Json, name: string, hidden = false): string => {
     const {function: fn, value, where, context} = declared;
-    aggregates.push(stated({name, function: fn, expr: value ? lineValue(value) : ref(id, names[0]!), filter: lineValue(where), context, hidden}));
+    aggregates.push(stated({name, function: fn, expr: value ? lineValue(value) : names.length ? ref(id, names[0]!) : literal('integer', 1).declared, filter: lineValue(where), context, hidden}));
     known.set(JSON.stringify(declared), name);
     return name;
   };
@@ -815,10 +819,12 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
   if (!aggregates.length) throw new TypeError(`${id} totals nothing; give it a column such as count(${lines.id})`);
   return {id, anchor: lines.anchor, uses: lines.uses, summarises: lines,
     columns: new Map([...names.map((name, at) => [name, keys[at]!] as const), ...columns]),
-    declared: stated({id, filter: kept, group_by: names, aggregates, computed, ...(fromSource
+    declared: {
+      ...stated({id, anchor: fromSource ? lines.declared.anchor : lines.id, filter: kept, group_by: names, aggregates, computed,
+        eligibility: fromSource && lines.declared.eligibility}),
       // Every line column is kept, so that a row resolves here exactly when it does in the earlier output.
-      ? {anchor: lines.declared.anchor, eligibility: lines.declared.eligibility, columns: lines.declared.columns}
-      : {anchor: lines.id, columns: keys.map(key => ({name: key.declared.field, expr: key.declared}))})})};
+      columns: fromSource ? lines.declared.columns : keys.map(key => ({name: key.declared.field, expr: key.declared})),
+    }};
 }
 
 // ---------------------------------------------------------------- recipes
