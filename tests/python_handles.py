@@ -292,6 +292,40 @@ class Handles(unittest.TestCase):
             iresiphi.run(iresiphi.Recipe(declaration), bindings, self.policy())
         self.assertEqual(raised.exception.code, "NON_PORTABLE")
 
+    def test_one_path_is_one_root_not_its_characters(self):
+        (self.root / "allowed").mkdir(exist_ok=True)
+        for one in (str(self.root / "allowed"), self.root / "allowed"):
+            policy = b.policy(one, one)
+            self.assertEqual(policy["allowed_read_roots"], [one])
+            self.assertEqual(policy["allowed_output_roots"], [one])
+            # lines.json is beside the allowed directory, not in it.
+            with self.assertRaises(iresiphi.IresiphiError) as raised:
+                iresiphi.run(iresiphi.Recipe(lines_recipe()), self.bindings, policy)
+            self.assertEqual(raised.exception.code, "POLICY_DENIED")
+
+    def test_one_name_or_declaration_is_a_list_of_one(self):
+        field = b.field("/id", b.string_type())
+        self.assertEqual(b.source("s", {"id": field}, "id"), b.source("s", {"id": field}, ["id"]))
+        self.assertEqual(b.ref("s", "id", path="lookup"), b.ref("s", "id", path=["lookup"]))
+        self.assertEqual(b.relationship("r", "a", "b", "id", "key", "many_to_one"),
+                         b.relationship("r", "a", "b", ["id"], ["key"], "many_to_one"))
+        column = b.column("id", b.ref("s", "id"))
+        self.assertEqual(b.output("o", "s", column), b.output("o", "s", (c for c in [column])))
+
+    def test_errors_name_the_declaration_and_the_fix(self):
+        with self.assertRaises(iresiphi.IresiphiError) as raised:
+            iresiphi.Recipe(lines_recipe([("twice", b.multiply(b.ref("lines", "amount"), 2))]))
+        text = str(raised.exception)
+        self.assertIn('outputs["lines_out"].columns["twice"].expr.right', text)
+        self.assertIn("build.lit", text)
+        self.assertNotIn("line 1 column", text)
+        missing = {"lines": b.binding(self.root / "absent.json", "json")}
+        with self.assertRaises(iresiphi.IresiphiError) as raised:
+            iresiphi.run(iresiphi.Recipe(lines_recipe()), missing, self.policy())
+        text = str(raised.exception)
+        self.assertTrue(text.startswith("SOURCE_ACCESS [source] source:lines: the bound file does not exist"), text)
+        self.assertNotIn(str(self.root), text)
+
     def test_errors_carry_the_full_diagnostic_record(self):
         with self.assertRaises(iresiphi.IresiphiError) as raised:
             iresiphi.Recipe.from_json('{"format_version":"0.1","format_version":"0.1"}')
@@ -313,7 +347,8 @@ class Handles(unittest.TestCase):
         self.assertFalse(error.report.manifest["complete"])
         self.assertEqual(error.report.diagnostics[0]["code"], "POLICY_DENIED")
         self.assertIsNotNone(error.remediation)
-        self.assertTrue(str(error).startswith("POLICY_DENIED ["))
+        self.assertEqual(str(error), f"POLICY_DENIED [{error.phase}] source:lines: {error.message}\n"
+                                     f"How to fix: {error.remediation}")
         with self.assertRaises(iresiphi.IresiphiError) as raised:
             iresiphi.run(iresiphi.Recipe(lines_recipe()), {"lines": {"path": "x"}}, self.policy())
         self.assertEqual(raised.exception.code, "INVALID_BINDING")

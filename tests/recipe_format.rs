@@ -71,6 +71,70 @@ fn format_version_must_be_exactly_0_1() {
 }
 
 #[test]
+fn malformed_declarations_are_named_where_they_stand() {
+    let cases = [
+        (
+            "/features/0/expr/expr/right",
+            json!(2),
+            "features[\"charge\"].expr.expr.right: expected an expression, found the number 2",
+            "build.lit",
+        ),
+        (
+            "/outputs/0/columns/0/expr",
+            json!("id"),
+            "outputs[\"review\"].columns[\"id\"].expr: expected an expression, found the string \"id\"",
+            "build.ref",
+        ),
+        (
+            "/outputs/0/columns/0/expr",
+            json!({"op":"coalesce","values":[{"op":"literal","value":{"kind":"null"}}, 1]}),
+            "outputs[\"review\"].columns[\"id\"].expr.values[1]: expected an expression, found the number 1",
+            "build.lit",
+        ),
+        (
+            "/outputs/0/columns/0/expr",
+            json!({"op":"multipy","left":1,"right":2}),
+            "outputs[\"review\"].columns[\"id\"].expr.left: expected an expression, found the number 1",
+            "build.lit",
+        ),
+        (
+            "/sources/0/projection/fields/quantity/data_type",
+            json!("decimal"),
+            "sources[\"lines\"].projection.fields[\"quantity\"].data_type: expected a data type, found the string \"decimal\"",
+            "build.decimal_type",
+        ),
+        (
+            "/relationships/0/cardinality",
+            json!("n:1"),
+            "relationships[\"rate\"]: unknown variant `n:1`, expected one of `one_to_one`, `many_to_one`, `one_to_many`",
+            "",
+        ),
+        (
+            "/outputs",
+            json!(7),
+            "outputs: expected a list, found the number 7",
+            "",
+        ),
+    ];
+    for (pointer, wrong, message, fix) in cases {
+        let mut doc = document();
+        *doc.pointer_mut(pointer).unwrap() = wrong;
+        let error = load(&doc).unwrap_err().completed();
+        assert_eq!(error.code, "INVALID_RECIPE");
+        assert_eq!(error.message, message);
+        assert!(error.remediation.unwrap().contains(fix), "{message}");
+        // A document edited by hand also gets a position.
+        let pretty = serde_json::to_string_pretty(&doc).unwrap();
+        let error = Recipe::from_json(&pretty).unwrap_err();
+        assert!(error.message.starts_with(message), "{}", error.message);
+        assert!(error.message.contains(" (line "), "{}", error.message);
+    }
+    let error = Recipe::from_json("customer_summary").unwrap_err();
+    assert_eq!(error.code, "INVALID_RECIPE");
+    assert!(error.message.contains("not valid JSON"), "{error:?}");
+}
+
+#[test]
 fn unknown_properties_fail_at_every_level() {
     let pointers = [
         "",
