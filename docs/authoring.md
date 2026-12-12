@@ -1,0 +1,219 @@
+# Write a recipe in Python
+
+Describe the records in each file, say how they relate, and calculate with
+ordinary Python operators. The result is an `iresiphi.Recipe`, the same document
+[`iresiphi.build`](wiki/builders/README.md) makes from dictionaries, with the same
+hash. Rust validates and runs it.
+
+## A complete recipe
+
+Each order line should have cost the price in effect on the day it was sold.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import iresiphi as rsp
+from iresiphi import build as b
+
+
+class Line(rsp.Record, identity="id"):
+    id = rsp.text()
+    customer = rsp.text()
+    sku = rsp.text()
+    sold = rsp.date()
+    quantity = rsp.decimal()
+    charged = rsp.decimal()
+
+
+class Price(rsp.Record, identity="id"):
+    id = rsp.text()
+    sku = rsp.text()
+    price = rsp.decimal()
+    start = rsp.date()
+    end = rsp.date(nullable=True)
+
+
+lines = rsp.source("lines", Line)
+prices = rsp.source("prices", Price)
+
+price = lines.lookup(
+    prices,
+    on={"sku": lines.sku},
+    when=rsp.valid_on(lines.sold, prices.start, prices.end),
+)
+expected = (lines.quantity * price.price).round(2)
+
+review = rsp.output("review", one_row_per=lines, columns={
+    "id": lines.id,
+    "customer": lines.customer,
+    "charged": lines.charged,
+    "expected": expected,
+    "variance": lines.charged - expected,
+})
+
+by_customer = rsp.output("by_customer", one_row_per=review.customer, columns={
+    "lines": rsp.count(review),
+    "variance": review.variance.sum(where=rsp.status(review) == "matched"),
+})
+
+recipe = rsp.recipe("Price check", [review, by_customer])
+
+with TemporaryDirectory() as folder:
+    (Path(folder) / "lines.csv").write_text(
+        "id,customer,sku,sold,quantity,charged\n"
+        "1,Ada,A,2026-01-10,2,20.00\n"
+        "2,Ada,A,2026-02-10,3,40.00\n"
+        "3,Bo,Z,2026-02-10,1,5.00\n")
+    (Path(folder) / "prices.csv").write_text(
+        "id,sku,price,start,end\n"
+        "p1,A,10.00,2026-01-01,2026-02-01\n"
+        "p2,A,12.50,2026-02-01,\\N\n")
+    files = {name: b.binding(f"{folder}/{name}.csv", "csv") for name in ("lines", "prices")}
+    with rsp.run(recipe, files, b.policy(folder)) as result:
+        for row in result.batch("review"):
+            print(row["id"], row["expected"], row["variance"], row["_status"])
+        for row in result.batch("by_customer"):
+            print(row["customer"], row["lines"], row["variance"])
+```
+
+```text
+1 20.00 0.00 matched
+2 37.50 2.50 matched
+3 None None unmatched
+Ada 2 2.50
+Bo 1 None
+```
+
+Line 3 has no price. It stays in the review with null values and the status
+`unmatched`, and the summary leaves it out of the variance.
+
+[examples/authoring](../examples/authoring) has four larger recipes: an
+[invoice review](../examples/authoring/invoice_review.py), a
+[summary of it](../examples/authoring/supplier_summary.py),
+[sales and targets by customer and month](../examples/authoring/customer_month.py),
+and [nested JSON invoices](../examples/authoring/nested_invoices.py).
+
+## Records and sources
+
+| Write | Meaning |
+| --- | --- |
+| `class Rate(rsp.Record, identity="id")` | What one row holds. `identity` names the field, or list of fields, that identifies a record. Add `grain` when a record stands for something its identity does not say. |
+| `rsp.text()`, `decimal()`, `integer()`, `boolean()`, `date()` | A field. `nullable=True` allows missing values, and a first argument such as `rsp.text("Cust No")` gives the column name when it differs. |
+| `rsp.source("rates", Rate)` | Rows of `Rate`. The name is what a file is bound to when the recipe runs. |
+
+Two sources can share a record when their files store the same fields in
+different places. For JSON, say where:
+
+```python
+rsp.source("b", InvoiceLine, array="/details",
+           header={"supplier": "/vendor", "date": "/issued"},
+           fields={"id": "/position", "quantity": "/units"})
+```
+
+`array` points at the array of rows, `header` at fields of the document around
+it, and `fields` at keys with another name. `nested` reads an array inside an
+array; see [nested invoices](../examples/authoring/nested_invoices.py).
+`unique={"billed_once": ["shipment", "charge"]}` marks rows that share a
+business key as `duplicate`.
+
+## Related rows
+
+`rows.lookup(target, on=...)` is the one `target` row that matches each row.
+Read its fields, or look up from it again. `on` maps each target field to the
+value it must equal. If nothing matches, or several different rows do, its values
+are null and `_status` says why.
+
+`rows.details(target, on=...)` is every `target` row that belongs to each row.
+There are many, so total them:
+
+```python
+refund = lines.details(refunds, on={"line": lines.id})
+refund.amount.sum()
+refund.amount.sum(where=refund.reason == "damaged")
+rsp.count(refund)
+```
+
+To list them instead, pass `one_row_per=refund`.
+
+`when` adds a condition, or a list of them:
+
+| Write | Matches when |
+| --- | --- |
+| `rsp.valid_on(line.date, rates.start, rates.end)` | `start <= date < end`. A null `end` has not ended. |
+| `rsp.in_range(line.weight, bands.low, bands.high)` | `low <= weight < high`. `bounds="inclusive"` and others change which ends count. |
+| `rsp.in_month(sales.date, store_month.month)` | The date falls in the population row's month. |
+
+A relationship is called `<from>_<to>`. When two lookups reach the same target,
+name them: `name="origin"` and `name="destination"`.
+
+## Values
+
+Use `+ - *`, comparisons, and `& | ~` with each comparison in parentheses:
+`(line.quantity > 1) & (line.sku == "A")`. Constants are `str`, `int`, `Decimal`,
+`date` and `bool`. Floats are refused because they are not exact.
+
+| Write | Meaning |
+| --- | --- |
+| `value.round(2)` | Rounds a decimal. An exact half goes to the even digit, so 0.125 becomes 0.12. |
+| `rsp.coalesce(value, 0)` | The first value that is not null. |
+| `rsp.case(condition, then, otherwise)` | One of two values. |
+| `value.is_null()` | Whether the value is missing. |
+| `value.to_decimal()`, `to_integer()`, `to_text()`, `to_date()`, `to_boolean()` | Converts the type. |
+
+Name a calculation by assigning it to a variable. Share one between suppliers by
+writing a function, as the [invoice review](../examples/authoring/invoice_review.py) does.
+
+## Outputs
+
+`one_row_per` says what each row of the output stands for.
+
+- Given the rows of a source, a population or `.details()`, the output has one row
+  for each. `eligible` picks the source rows that take part, before any lookup.
+- Given columns of an earlier output, such as `[review.customer]`, the output is
+  a summary. Each of its columns is one total: `sum`, `min`, `max`, `count`, or
+  `single` for a looked-up value that every row of the group shares.
+
+`filter` picks the finished rows to keep. It can read `rsp.status()`, the
+status of the row being written. It changes no total and no allocated share.
+
+`include` names related rows that no column reads, so that the run still
+matches them and lists them in the evidence.
+
+## Populations and shares
+
+A population has a row for every record in every month, including months where
+nothing happened:
+
+```python
+class StoreMonth(Store):
+    month = rsp.month()
+
+store_month = rsp.population("store_month", StoreMonth, each=stores, months=["2026-01", "2026-02"])
+```
+
+`months` can also be a source field, such as `targets.month`. Give `.details()`
+of a population `complete=True` when the data leaves nothing out, so that a month
+without sales has a sum of zero instead of null.
+
+`rsp.allocate(target.goal, by=store_month.size, scale=2, residual="largest_remainder")`
+shares a looked-up quantity out. See [allocation](allocation.md) for what each
+option decides.
+
+## What it cannot say yet
+
+Each of these raises an error on the line where you write it.
+
+- A total of a calculation over detail rows
+  ([#114](https://github.com/andrew3stedall/iresiphi/issues/114)). Total a field.
+- A summary column that combines totals
+  ([#113](https://github.com/andrew3stedall/iresiphi/issues/113)). Calculate in the earlier output, then total that.
+- A summary of a filtered output, a summary or a population
+  ([#115](https://github.com/andrew3stedall/iresiphi/issues/115)).
+
+Division is not in recipe format 0.1. Python variables and functions take the
+place of the format's named features. To write those, or to bundle from a
+`Catalog`, use `iresiphi.build`.
+
+The package includes type information, so an editor completes field names and a
+type checker reports a misspelled one.

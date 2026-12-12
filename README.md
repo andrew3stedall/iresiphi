@@ -85,7 +85,20 @@ From the repository root, generate the inputs:
 python3 scripts/generate_fixture.py invoice-demo
 ```
 
-With the Python package installed, use the builders below to declare the
+With the Python package installed, [write the recipe with records and
+expressions](docs/authoring.md). The whole recipe for this example is
+[invoice_review.py](examples/authoring/invoice_review.py), and its core reads:
+
+```python
+rate = line.lookup(
+    rates,
+    on={"supplier": line.supplier, "item": mapping.item},
+    when=rsp.valid_on(line.date, rates.start, rates.end),
+)
+expected = (line.quantity * rate.rate).round(2)
+```
+
+Or use the lower-level builders below to declare the
 source schemas. Both invoice layouts expose the same logical fields while
 keeping their original files.
 

@@ -3,8 +3,10 @@
 Rust owns validation, planning, serialization, execution and diagnostics. This
 package is a thin layer over opaque handles:
 
-* ``Recipe`` — a validated recipe. Load it from a ``.iresiphi`` document or
-  from data built with ``iresiphi.build``; ``to_json``/``save`` write the same
+* ``recipe`` — write one from records (``Record``, ``source``), lookups and
+  expressions, and ``output`` tables. See ``iresiphi.authoring``.
+* ``Recipe`` — a validated recipe, as ``recipe`` returns it. Or load one from a
+  ``.iresiphi`` document or from plain data built with ``iresiphi.build``; ``to_json``/``save`` write the same
   document Rust writes, and ``hash`` is the same canonical SHA-256.
 * ``ExecutionContext.run`` (or ``iresiphi.run``) — executes with the interpreter
   released and returns a ``RunResult``. Failures raise ``IresiphiError``;
@@ -22,9 +24,37 @@ from copy import deepcopy
 
 from . import build
 from . import _native
+from .authoring import (
+    Expr, Field, Output, Record, allocate, boolean, case, coalesce, count, date, decimal, in_month, in_range,
+    integer, month, output, population, recipe, source, status, text, valid_on,
+)
 from .errors import HandleClosedError, IresiphiError, RunCancelled, RunInterrupted
 
 __all__ = [
+    # Writing a recipe
+    "Record",
+    "text",
+    "decimal",
+    "integer",
+    "boolean",
+    "date",
+    "month",
+    "source",
+    "population",
+    "valid_on",
+    "in_range",
+    "in_month",
+    "count",
+    "status",
+    "coalesce",
+    "case",
+    "allocate",
+    "output",
+    "recipe",
+    "Field",
+    "Expr",
+    "Output",
+    # Running one
     "Recipe",
     "Pipeline",
     "plan",

@@ -20,6 +20,27 @@ Complete alphabetical index of every public class, method, property, top-level f
 
 ---
 
+## Writing a recipe (`iresiphi`)
+
+[Write a recipe in Python](../authoring.md) explains each of these.
+
+| Symbol | Kind | Summary |
+| --- | --- | --- |
+| `allocate` | Function | A population row's share of a looked-up quantity. |
+| `case`, `coalesce` | Function | Choose a value by a condition, or take the first that is not null. |
+| `count` | Function | Count detail rows, rows of a group, or their non-null values. |
+| `Expr`, `Field`, `Output` | Class | The types of a value, a declared field and a finished table, for annotations. |
+| `in_month`, `in_range`, `valid_on` | Function | Conditions for `when=` on a lookup or details. |
+| `output` | Function | A table, with `one_row_per`, `columns`, `eligible`, `filter` and `include`. |
+| `population` | Function | One row for every record in every month. |
+| `Record` | Class | Base class that names the fields and identity of one row. |
+| `recipe` | Function | Collect outputs, and what they use, into a [`Recipe`](classes/recipe.md). |
+| `source` | Function | A named input, as rows of a `Record`. |
+| `status` | Function | Whether a row resolved. |
+| `text`, `decimal`, `integer`, `boolean`, `date`, `month` | Function | Declare a field of a `Record`. |
+
+---
+
 ## Exceptions
 
 | Symbol | Base Class | Summary |

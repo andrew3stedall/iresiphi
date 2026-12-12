@@ -10,6 +10,9 @@ Iresiphi separates **portable declarative recipes** (built as plain data via [`i
 
 ## Reference Categories
 
+To write a recipe, start with [Write a recipe in Python](../authoring.md). The
+`iresiphi.build` functions below produce the same documents as plain dictionaries.
+
 | Category | Description | Entry Point |
 | --- | --- | --- |
 | **All Symbols (Alphabetical)** | A–Z master directory of every class, method, property, function, builder, constant, and exception. | [All Symbols (A–Z)](all-symbols.md) |

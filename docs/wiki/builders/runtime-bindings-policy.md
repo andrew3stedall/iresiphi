@@ -36,7 +36,7 @@ iresiphi.build.binding(
 | Adapter | Required Settings | Optional Settings | Notes |
 | --- | --- | --- | --- |
 | `"json"` | *(none)* | *(none — any setting raises `INVALID_BINDING`)* | Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`). Use `array="/..."` on [`source`](sources-and-schema.md#source) for nested arrays and `header=True` on [`field`](sources-and-schema.md#field) for header fields. |
-| `"csv"` | *(none)* | `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["", "\\N"]`) | Header names must match declared `field(path=...)`. |
+| `"csv"` | *(none)* | `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`) | Header names must match declared `field(path=...)`. |
 | `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
 | `"sqlite"` | `table` (`str`, table or view name) | *(none)* | Supports source-side eligibility filtering (`placement`) and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
 
@@ -53,7 +53,7 @@ from iresiphi import build as b
 root = Path("/data/reconciliation")
 bindings = {
     "a": b.binding(root / "supplier_a.json", "json"),
-    "rates": b.binding(root / "rates.csv", "csv", delimiter=",", null_tokens=["", "\\N"]),
+    "rates": b.binding(root / "rates.csv", "csv", delimiter=",", null_tokens=["NULL", "\\N"]),
     "enrichment": b.binding(root / "enrichment.xlsx", "xlsx", sheet="Review", header_row=1),
     "orders": b.binding(root / "sales.sqlite", "sqlite", table="orders"),
 }
