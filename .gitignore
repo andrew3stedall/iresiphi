@@ -8,3 +8,12 @@ __pycache__/
 /bindings/node/target/
 /bindings/node/*.node
 /bindings/node/dist/
+
+# Store invoice fixtures: benchmark output, large generated data, and files
+# holding absolute paths. The scripts/*store_invoice_fixture.py scripts write them.
+/examples/store-invoice-*/run*/
+/examples/store-invoice-*/bindings*.json
+/examples/store-invoice-*/policy*.json
+/examples/store-invoice-500k/sales_lines.csv
+/examples/store-invoice-500k-json/invoices.json
+/examples/store-invoice-500k-json/sales_projection.json
