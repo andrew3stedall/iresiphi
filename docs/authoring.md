@@ -3,7 +3,8 @@
 Describe the records in each file, say how they relate, and calculate with
 ordinary Python operators. The result is an `iresiphi.Recipe`, the same document
 [`iresiphi.build`](wiki/builders/README.md) makes from dictionaries, with the same
-hash. Rust validates and runs it.
+hash. Rust validates and runs it. [TypeScript](node.md#write-a-recipe) has the same
+functions, with methods for the operators.
 
 ## A complete recipe
 

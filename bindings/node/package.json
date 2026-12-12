@@ -4,13 +4,19 @@
   "private": true,
   "main": "index.js",
   "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
   "engines": {
     "node": "22.x || 24.x"
   },
   "scripts": {
-    "build": "node build.js",
-    "test": "node --test test/*.test.js",
-    "typecheck": "tsc --strict --noEmit --target ES2022 --module node16 --moduleResolution node16 test/types.ts"
+    "build": "node build.js && tsc -p tsconfig.build.json",
+    "test": "tsc -p tsconfig.examples.json && node --test test/*.test.js",
+    "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "lossless-json": "4.3.0"
