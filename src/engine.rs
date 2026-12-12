@@ -235,6 +235,26 @@ fn tag_expr(mut e: Error, subject: String, label: &str) -> Error {
     }
     e
 }
+/// Name the record whose values an expression failed on, unless the error already
+/// names one. A failure that no record caused, such as a spent budget, is left
+/// as it is.
+fn at_record(mut e: Error, reference: &SourceReference) -> Error {
+    let caused = matches!(
+        e.code.as_str(),
+        "DIVISION_BY_ZERO"
+            | "ARITHMETIC_OVERFLOW"
+            | "PRECISION_OVERFLOW"
+            | "INVALID_CAST"
+            | "INVALID_VALUE"
+            | "INVALID_INTERVAL"
+    );
+    let place = reference.place();
+    if caused && e.samples.is_empty() && !place.is_empty() {
+        e.message += &format!(" ({} {place})", reference.source);
+        e.samples.push(reference.clone());
+    }
+    e
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RangeArrowSpec {
     Int64,
@@ -3524,6 +3544,16 @@ fn execute(
                                     (&job.lines, &mut evidence_records),
                                     &mut out,
                                 )
+                                .map_err(|e| {
+                                    let view = View {
+                                        held: &sources,
+                                        batch: batch.map(|(first, rows)| {
+                                            (output.anchor.as_str(), first, rows)
+                                        }),
+                                        fetched: &fetched,
+                                    };
+                                    at_record(e, &view.row(&output.anchor, row_index).reference)
+                                })
                             })
                             .err();
                     }
@@ -5021,6 +5051,7 @@ impl<'a> DetailAggregate<'a> {
                     }
                     Ok(row.fields.get(f).cloned().unwrap_or(Value::Null))
                 })
+                .map_err(|e| at_record(e, &row.reference))
             };
             if let Some(p) = filter {
                 if read(p)? != (Value::Boolean { value: true }) {

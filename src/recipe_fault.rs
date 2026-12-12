@@ -14,6 +14,7 @@ use serde_json::Value as Json;
 
 const EXPRESSION_FIX: &str = "Write a constant as a literal (build.lit(2) in Python) and a field as a reference (build.ref(source, field) in Python).";
 const TYPE_FIX: &str = "Declare the type as an object, such as {\"kind\":\"decimal\"} (build.decimal_type() in Python).";
+const DIVISION_FIX: &str = "Add a scale from 0 to 38, such as \"scale\":4 (a.divide(b, scale=4) in Python, a.divide(b, {scale: 4}) in TypeScript).";
 
 struct Fault {
     at: String,
@@ -208,6 +209,16 @@ fn expression(value: &Json, at: &str) -> Option<Fault> {
         .find_map(|key| optional(value, at, key))
         .or_else(|| items(value, at, "values", expression))
         .or_else(|| data_type(value.get("data_type")?, &join(at, "data_type")))
+        .or_else(|| unscaled_division(value, at))
+    })
+}
+
+/// A division that does not say how many decimal places its result keeps.
+fn unscaled_division(value: &Json, at: &str) -> Option<Fault> {
+    (value["op"] == "divide" && value["scale"].is_null()).then(|| Fault {
+        at: at.into(),
+        reason: "a division must declare its scale, the number of decimal places to keep".into(),
+        remediation: Some(DIVISION_FIX),
     })
 }
 

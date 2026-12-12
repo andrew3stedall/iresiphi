@@ -28,7 +28,7 @@
       {
         "affected_count": null,
         "code": "INVALID_CAST",
-        "message": "flag: invalid Boolean cast",
+        "message": "flag: invalid Boolean cast (lines /0)",
         "phase": "execution",
         "subject": "output:cast/column:flag"
       }
@@ -40,7 +40,7 @@
       {
         "affected_count": null,
         "code": "INVALID_CAST",
-        "message": "flag: invalid Boolean cast",
+        "message": "flag: invalid Boolean cast (lines /250)",
         "phase": "execution",
         "subject": "output:cast/column:flag"
       }
@@ -52,7 +52,7 @@
       {
         "affected_count": null,
         "code": "INVALID_CAST",
-        "message": "invalid Int64 text",
+        "message": "invalid Int64 text (lines /250)",
         "phase": "execution",
         "subject": "output:cast/column:n"
       }

@@ -100,7 +100,7 @@ test('38-digit decimals, i64 bounds, ISO dates round trip through save and nativ
 test('invalid bound arguments reject with structured errors', async () => {
   await assert.rejects(api.run(recipe(), bindings, {allowed_read_roots: [root]}), e => e instanceof api.IresiphiError && e.code === 'INVALID_POLICY');
 });
-test('duplicate identity and unsupported division match shared error golden', async () => {
+test('duplicate identity and a division without a scale match shared error golden', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-node-errors-'));
   try {
     fs.writeFileSync(path.join(directory, 'mapping.csv'), 'id,supplier,raw,item\nm1,A,service A,shared\nm1,B,service B,shared\n');

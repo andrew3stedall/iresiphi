@@ -209,10 +209,23 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             visiting.remove(id);
             result
         }
-        Divide { .. } => Err(error(
-            "UNSUPPORTED_OPERATION",
-            "division is deferred in format 0.1 and rejected statically, including division by zero",
-        )),
+        Divide {
+            left, right, scale, ..
+        } => {
+            check_scale(*scale)?;
+            match (infer(left, r, visiting)?, infer(right, r, visiting)?) {
+                (a, b) if a == b || a.is_none() || b.is_none() => {
+                    if matches!(a.or(b), None | Some(Type::Int64 | Type::Decimal)) {
+                        return Ok(Some(Type::Decimal));
+                    }
+                }
+                _ => {}
+            }
+            Err(error(
+                "TYPE_MISMATCH",
+                "division requires two integers or two decimals",
+            ))
+        }
         Add { left, right } | Subtract { left, right } | Multiply { left, right } => {
             let a = infer(left, r, visiting)?;
             let b = infer(right, r, visiting)?;
@@ -660,7 +673,9 @@ impl Ownership {
 /// Ownership of an expression. Any additive broadcast term makes the result
 /// broadcast (summing it would count the context once per recipient), while a
 /// product with a recipient-owned factor is owned by the recipient, such as a line
-/// quantity times a broadcast unit rate.
+/// quantity times a broadcast unit rate. A quotient follows its numerator: a line
+/// charge over a broadcast total is owned, a broadcast fee over a line quantity
+/// is not.
 ///
 /// A column of an output keeps its own ownership when a later output reads it, so
 /// a repeated value does not become additive by being renamed or added to.
@@ -719,6 +734,12 @@ fn combined_ownership(
             ],
             true,
         ),
+        // A share of something is owned as that something is. Only a constant
+        // numerator leaves the divisor to decide.
+        Expr::Divide { left, right, .. } => match combined_ownership(left, r, read, seen) {
+            Ownership::Constant => combined_ownership(right, r, read, seen),
+            owner => owner,
+        },
         Expr::Case {
             then, otherwise, ..
         } => combine(
@@ -782,7 +803,7 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         Add { left, right }
         | Subtract { left, right }
         | Multiply { left, right }
-        | Divide { left, right }
+        | Divide { left, right, .. }
         | Equal { left, right }
         | Less { left, right }
         | LessEqual { left, right }
@@ -1806,10 +1827,6 @@ fn trace(e: &Expr, r: &Recipe, direct: bool, seen: &mut BTreeSet<String>, out: &
                 }
             }
         }
-        Expr::Divide { .. } => out.unsupported.push(json!({
-            "code":"UNSUPPORTED_OPERATION","operation":"divide",
-            "reason":"division is deferred in format 0.1"
-        })),
         Expr::Aggregate {
             relationship,
             function,

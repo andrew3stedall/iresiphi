@@ -107,6 +107,15 @@ type AnyExpr = Expr<any>;
 /** Picks the rows that count toward one total. */
 export interface Where {where?: Expr<'boolean'>}
 
+/** How a division gives an exact decimal. */
+export interface Division {
+  /** How many decimal places to keep, from 0 to 38. */
+  scale: number;
+  rounding?: Rounding;
+  /** What dividing by zero gives: a failed run, which is the default, or a missing value. */
+  onZero?: 'error' | 'null';
+}
+
 /** A value a recipe computes for each row. */
 class Expr<K extends Kind> {
   readonly kind: K;
@@ -121,6 +130,18 @@ class Expr<K extends Kind> {
   plus(this: Expr<K & Numeric>, other: Operand<K & Numeric>): Expr<K> { return number(this, 'plus', 'add', other) as Expr<K>; }
   minus(this: Expr<K & Numeric>, other: Operand<K & Numeric>): Expr<K> { return number(this, 'minus', 'subtract', other) as Expr<K>; }
   times(this: Expr<K & Numeric>, other: Operand<K & Numeric>): Expr<K> { return number(this, 'times', 'multiply', other) as Expr<K>; }
+  /**
+   * This value over `other`, as a decimal with `scale` decimal places. The exact quotient is
+   * rounded once, as `round` does. Dividing by zero fails the run, or gives null with `onZero: 'null'`.
+   */
+  divide(this: Expr<K & Numeric>, other: Operand<K & Numeric>, options: Division): Expr<'decimal'> {
+    numeric(this, 'divide()');
+    const {scale, rounding = 'half_even', onZero = 'error'} = options ?? {};
+    rounds(scale, rounding);
+    if (onZero !== 'error' && onZero !== 'null') throw new TypeError(`onZero is 'error' or 'null', not ${onZero}`);
+    const quotient = pair(this, 'divide', 'divide', other, 'decimal');
+    return new Expr('decimal', {...quotient.declared, scale, rounding, on_zero: onZero}, quotient.text, quotient.scope, quotient.uses);
+  }
   /** The same size with the other sign. */
   negate(this: Expr<K & Numeric>): Expr<K> {
     const value = number(literal(numeric(this, 'negate()'), 0), 'minus', 'subtract', this);
@@ -135,6 +156,7 @@ class Expr<K extends Kind> {
   /** Round to `scale` decimal places. By default an exact half goes to the even digit, so 0.125 becomes 0.12. */
   round(this: Expr<K & 'decimal'>, scale: number, rounding: Rounding = 'half_even'): Expr<'decimal'> {
     if ((this.kind as Kind) !== 'decimal') throw new TypeError(`${this} is ${this.kind}; only a decimal is rounded`);
+    rounds(scale, rounding);
     return change(this, 'decimal', {op: 'quantize', expr: this.declared, scale, rounding}, `round(${scale})`);
   }
 
@@ -192,11 +214,18 @@ class Expr<K extends Kind> {
   /** @internal */ [inspect](): string { return this.text; }
   /** @internal */ [Symbol.toPrimitive](hint: string): string {
     if (hint === 'string') return this.toString();
-    throw new TypeError(`${this} has no value until the recipe runs; calculate with its methods, such as .plus(), .negate() and .moreThan()`);
+    throw new TypeError(`${this} has no value until the recipe runs; calculate with its methods, such as .plus(), .divide(), .negate() and .moreThan()`);
   }
 }
 export type {Expr};
 
+const roundings: readonly Rounding[] = ['half_even', 'toward_zero', 'ceiling', 'away_from_zero'];
+/** Refuses a number of decimal places or a rounding the format does not have. */
+function rounds(scale: unknown, rounding: Rounding): void {
+  if (!Number.isInteger(scale) || (scale as number) < 0 || (scale as number) > 38)
+    throw new TypeError(`scale is a whole number of decimal places from 0 to 38, not ${scale}`);
+  if (!roundings.includes(rounding)) throw new TypeError(`there is no rounding ${rounding}; it is one of ${roundings.join(', ')}`);
+}
 const isNumeric = (kind: Kind) => kind === 'decimal' || kind === 'integer';
 
 /** The exact value of `value` as a `kind`, or an error that says how to write one. */
@@ -313,7 +342,7 @@ function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | und
 /**
  * Whether each row has a value of its own, "row", or repeats one from a "lookup". The
  * engine applies the same rule: a looked-up rate is repeated, but a quantity times that
- * rate belongs to the row. `lines` is the output whose columns `declared` reads, if any.
+ * rate, or divided by it, belongs to the row. `lines` is the output whose columns `declared` reads, if any.
  */
 function owner(declared: Json, lines: Finished | undefined): 'row' | 'lookup' | undefined {
   if (declared.op === 'field') {
@@ -324,6 +353,7 @@ function owner(declared: Json, lines: Finished | undefined): 'row' | 'lookup' | 
   }
   if (declared.op === 'total' && declared.context) return 'lookup';
   if (['aggregate', 'total', 'allocate'].includes(declared.op)) return 'row';
+  if (declared.op === 'divide') return owner(declared.left, lines) ?? owner(declared.right, lines);
   const parts = Object.entries(declared).filter(([key]) => key !== 'condition').flatMap(([, part]) => list(part));
   const owners = new Set(parts.filter(part => part?.op).map(part => owner(part, lines)));
   if (owners.has('lookup') && !(declared.op === 'multiply' && owners.has('row'))) return 'lookup';

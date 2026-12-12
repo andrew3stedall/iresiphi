@@ -288,10 +288,36 @@ where
                 _ => Err(fail("TYPE_MISMATCH", "valid_to must be a date")),
             }
         }
-        Divide { .. } => Err(fail(
-            "UNSUPPORTED_OPERATION",
-            "division is deferred in format 0.1",
-        )),
+        Divide {
+            left,
+            right,
+            scale,
+            rounding,
+            on_zero,
+        } => {
+            let a = next(left)?;
+            let b = next(right)?;
+            // A missing number gives null before the divisor is looked at.
+            if a == Value::Null || b == Value::Null {
+                return Ok(Value::Null);
+            }
+            let (a, b) = match (&a, &b) {
+                (Value::Int64 { .. }, Value::Int64 { .. }) => {
+                    (integer(&a)?.into(), integer(&b)?.into())
+                }
+                (Value::Decimal { .. }, Value::Decimal { .. }) => (decimal(&a)?, decimal(&b)?),
+                _ => return Err(fail("TYPE_MISMATCH", "numeric division")),
+            };
+            if b.coefficient == 0 {
+                return match on_zero {
+                    OnZero::Null => Ok(Value::Null),
+                    OnZero::Error => Err(fail("DIVISION_BY_ZERO", "a divisor is zero")),
+                };
+            }
+            Ok(dv(a
+                .divide(b, *scale, *rounding)
+                .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?))
+        }
         Coalesce { values } => {
             for e in values {
                 let value = next(e)?;

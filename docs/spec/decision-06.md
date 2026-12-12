@@ -37,3 +37,17 @@ Transport canonical integers and decimal values as tagged decimal strings in por
 Dates accept only explicit ISO YYYY-MM-DD strings or adapter-declared date cells mapped to Gregorian dates. Locale guessing is forbidden; Excel date-system metadata and invalid serials must be handled explicitly by the adapter. Timestamps require caller preprocessing to a declared business date; local timezone/calendar inference is deferred. Rate validity is inclusive lower/exclusive upper date, with explicit open-ended upper bound. No availability-time or bitemporal semantics.
 
 Examples: 2*50 -> 100.00 and 110-100 -> 10.00; 1*45 ->45.00 and 50-45 ->5.00; half-even 1.005->1.00 and 1.015->1.02; null rate yields null expected/variance with unresolved status; Int64 max+1 fails; `null = null` is unknown; empty string is not null; a rate ending 2026-11-12 does not apply on that date. Identical results/errors are required through supported Rust/Python public interfaces. Future executors must prove these semantics before accepting pushdown.
+
+
+https://github.com/andrew3stedall/iresiphi/issues/135
+
+## Amendment: division
+
+Recipes can divide. This replaces "division is deferred" above and "general scalar division stays rejected" in [slice 2](slice-2.md).
+
+1. **Scale is stated, and the quotient is rounded once.** Python `a.divide(b, scale=4, rounding="half_even")`, TypeScript `a.divide(b, {scale: 4, rounding: 'half_even'})`. Scale is 0 to 38. Rounding has the same modes as `round`, and the same default. Python `/` and TypeScript's operator error point to `.divide()`.
+2. **The existing `divide` operation gains fields**: `{"op": "divide", "left", "right", "scale": 4, "rounding": "half_even", "on_zero": "error"}`. `scale` is required. `rounding` and `on_zero` have defaults when read and are always written. The old shape without a scale was never valid, and is rejected with an error that says to add one.
+3. **Dividing by zero fails the run** with `DIVISION_BY_ZERO`, including `0/0`. `on_zero="null"` (`onZero: 'null'`) gives null instead. `_status` does not change, because it describes how the row's lookups resolved.
+4. **The result is always a decimal.** Both sides are integers or both are decimals. A mix needs `.to_decimal()`, as for the other arithmetic.
+5. **Nulls, overflow and ownership.** A null on either side gives null, even over zero. The exact quotient is rounded once to the scale, and `ARITHMETIC_OVERFLOW` fails a result over 38 digits. A row's own value divided by a looked-up one belongs to the row and can be totalled. A looked-up value divided by anything stays a repeated one and cannot. `billed.sum().divide(quantity.sum(), scale=4)` divides the totals once.
+6. **`format_version` stays 0.1.** Older cores already reject division, and no valid recipe changes meaning or hash.

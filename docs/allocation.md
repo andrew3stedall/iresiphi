@@ -139,7 +139,7 @@ An output whose anchor is a population can declare allocations. Each one adds a 
 | `null_weight` | Optional. `zero` treats a null weight as 0. Absent or `error` fails the run. |
 | `unallocated` | Optional. `report` reports an unallocatable partition's whole quantity as residual. Absent or `error` fails the run. |
 
-Validation rejects anything else with `INVALID_ALLOCATION` or `TYPE_MISMATCH`. General division stays rejected; the share below is the only division in format 0.1.
+Validation rejects anything else with `INVALID_ALLOCATION` or `TYPE_MISMATCH`.
 
 ### Shares and rounding
 

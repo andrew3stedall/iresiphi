@@ -147,7 +147,7 @@ class TwoSupplierParity(unittest.TestCase):
         self.assertOutcome(raised.exception, self.golden["errors"]["duplicate_identity"])
         self.assertEqual(raised.exception.record["count_status"], "exact")
 
-    def test_error_parity_static_division(self):
+    def test_error_parity_division_without_a_scale(self):
         declaration = support.two_supplier_declaration()
         a_review = next(o for o in declaration["outputs"] if o["id"] == "a_review")
         variance = next(c for c in a_review["columns"] if c["name"] == "variance")

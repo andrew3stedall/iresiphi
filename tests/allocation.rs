@@ -639,10 +639,10 @@ fn allocation_is_declared_explicitly_and_checked_statically() {
     );
     assert_eq!(
         variant(
-            &|d| d["outputs"][0]["allocations"][0]["weight"] = json!({"op":"divide","left":field("customer_month","Share"),"right":field("customer_month","Share")})
+            &|d| d["outputs"][0]["allocations"][0]["weight"] = json!({"op":"divide","left":field("customer_month","Share"),"right":field("customer_month","Share"),"scale":4})
         ),
-        "UNSUPPORTED_OPERATION",
-        "general division stays rejected"
+        "valid",
+        "a weight may be a quotient"
     );
     // Allocation needs an explicit population; a line output cannot allocate.
     assert_eq!(

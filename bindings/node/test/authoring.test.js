@@ -39,8 +39,9 @@ const files = {
   reasons: 'code,label\nd,damaged\nl,late\n',
 };
 const some = (...names) => Object.fromEntries(names.map(name => [name, files[name]]));
-/** Each line's price on the day it was sold. */
 const SIGNS = '31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3';
+const QUOTIENTS = '4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21d74';
+/** Each line's price on the day it was sold. */
 const priced = () => lines.lookup(prices, {on: {sku: lines.sku}, when: rsp.validOn(lines.sold, prices.start, prices.end)});
 
 describe('the examples compile to the recipes the Python examples do', () => {
@@ -92,6 +93,40 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
     assert.deepEqual(values(rows[0]), {kind: 'a', amount: '-1.50', credit: '1.50', size: '1.50', count: 2n, off: true, listed: true, one: true, other: false});
     assert.deepEqual(values(rows[2]), {kind: null, amount: null, credit: null, size: null, count: 0n, off: null, listed: null, one: null, other: null});
     assert.deepEqual(values(total[0]), {size: '1.50', sizes: '4.50', credit: '1.50'});
+  });
+
+  test('division', async () => {
+    // tests/python_authoring.py makes the same recipe and expects the same hash.
+    const item = rsp.source('items', rsp.record({
+      id: rsp.text(), kind: rsp.text({nullable: true}), amount: rsp.decimal({nullable: true}), count: rsp.integer(),
+    }, {identity: 'id'}));
+    const review = rsp.output('review', {oneRowPer: item, columns: {
+      kind: item.kind, amount: item.amount, count: item.count,
+      each: item.amount.divide(item.count.toDecimal(), {scale: 4, onZero: 'null'}),
+      half: item.amount.divide(2, {scale: 2}), up: item.amount.divide('0.7', {scale: 0, rounding: 'away_from_zero'}),
+      whole: item.count.divide(3, {scale: 3}), part: rsp.constant('integer', 1).divide(item.count, {scale: 2, onZero: 'null'}),
+    }});
+    const recipe = rsp.recipe('quotients', [review, rsp.output('total', {oneRowPer: [], columns: {
+      mean: review.amount.sum().divide(rsp.count(review.amount).toDecimal(), {scale: 2}),
+      share: review.amount.sum({where: review.kind.equals('a')}).divide(review.amount.sum(), {scale: 4}),
+      halves: review.half.sum()}})]);
+    assert.equal(recipe.hash, QUOTIENTS);
+    const {review: rows, total} = await collect(recipe, {items: 'id,kind,amount,count\n1,a,-1.50,2\n2,d,3.00,-4\n3,\\N,\\N,0\n4,d,1.00,0\n'});
+    assert.deepEqual(rows.map(row => [row.each, row.half, row.up, row.whole, row.part]), [
+      ['-0.7500', '-0.75', '-3', '0.667', '0.50'],
+      ['-0.7500', '1.50', '5', '-1.333', '-0.25'],
+      [null, null, null, '0.000', null],
+      [null, '0.50', '2', '0.000', null]]);
+    assert.deepEqual(values(total[0]), {mean: '0.83', share: '-0.6000', halves: '1.25'});
+    const price = priced();
+    const rates = rsp.output('rates', {oneRowPer: lines, columns: {
+      units: lines.quantity.divide(price.price, {scale: 2}), rate: price.price.divide(lines.quantity, {scale: 2}),
+      inverse: rsp.constant('decimal', 1).divide(price.price, {scale: 2})}});
+    rates.units.sum();
+    assert.throws(() => rates.rate.sum(), /comes from a lookup/);
+    assert.throws(() => rates.inverse.sum(), /comes from a lookup/);
+    await assert.rejects(collect(oneOutput(lines, {over: lines.quantity.divide(0, {scale: 2})}), some('lines')),
+      error => error.code === 'DIVISION_BY_ZERO' && error.message.includes('over: a divisor is zero (lines record 2)'));
   });
 
   test('lookup in effect on a date', async () => {
@@ -338,6 +373,15 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('takes a list of at least one value', () => lines.sku.isIn('A'));
   fails('lines.sku is text, and 1 is not text', () => lines.sku.isIn(['A', 1]));
   fails('only a decimal is rounded', () => lines.sku.round(2));
+  fails('such as .plus(), .divide()', () => lines.quantity / 2);
+  fails('lines.sku is text, not a number', () => lines.sku.divide(2, {scale: 2}));
+  fails('from 0 to 38, not undefined', () => lines.quantity.divide(2));
+  fails('from 0 to 38, not 39', () => lines.quantity.divide(2, {scale: 39}));
+  fails('from 0 to 38, not 2.5', () => lines.quantity.round(2.5));
+  fails('no rounding half_up', () => lines.quantity.divide(2, {scale: 2, rounding: 'half_up'}));
+  fails("onZero is 'error' or 'null'", () => lines.quantity.divide(2, {scale: 2, onZero: 0}));
+  fails('the number 0.5 is not exact', () => lines.quantity.divide(0.5, {scale: 2}));
+  fails('convert the integer with .toDecimal()', () => lines.quantity.divide(lines.id.toInteger(), {scale: 2}));
   fails('lines.sku is text, and 1 is not text', () => rsp.case(lines.sku.equals('A'), lines.sku, 1));
   fails('not a number to sum', () => refund.reason.sum());
   // Rows.

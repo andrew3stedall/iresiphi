@@ -98,6 +98,12 @@ fn malformed_declarations_are_named_where_they_stand() {
             "build.lit",
         ),
         (
+            "/outputs/0/columns/0/expr",
+            json!({"op":"not","expr":{"op":"divide","left":{"op":"feature","id":"charge"},"right":{"op":"feature","id":"charge"}}}),
+            "outputs[\"review\"].columns[\"id\"].expr.expr: a division must declare its scale, the number of decimal places to keep",
+            "scale=4",
+        ),
+        (
             "/sources/0/projection/fields/quantity/data_type",
             json!("decimal"),
             "sources[\"lines\"].projection.fields[\"quantity\"].data_type: expected a data type, found the string \"decimal\"",
@@ -656,7 +662,7 @@ fn absolute_machine_paths_are_not_persisted() {
 
 #[test]
 fn deferred_operations_and_types_fail_explicitly() {
-    for op in ["divide", "window", "udf", "python", "regex", "average"] {
+    for op in ["window", "udf", "python", "regex", "average"] {
         let mut doc = document();
         doc["features"][0]["expr"] = json!({"op":op,"left":{"op":"literal","value":{"kind":"int64","value":"1"}},"right":{"op":"literal","value":{"kind":"int64","value":"0"}}});
         assert_eq!(load_code(&doc), "UNSUPPORTED_OPERATION", "{op}");
@@ -674,17 +680,14 @@ fn deferred_operations_and_types_fail_explicitly() {
 #[test]
 fn explain_reports_unsupported_operations_with_their_node_ids() {
     let mut recipe = load(&document()).unwrap();
-    recipe.features.push(Feature {
-        id: "ratio".into(),
-        expr: Expr::Divide {
-            left: Box::new(Expr::Field {
-                source: "lines".into(),
-                field: "quantity".into(),
-                path: vec![],
-            }),
-            right: Box::new(Expr::Literal {
-                value: Value::Decimal { value: "0".into() },
-            }),
+    recipe.outputs[0].columns.push(Column {
+        name: "middle".into(),
+        expr: Expr::Aggregate {
+            relationship: "components".into(),
+            function: "median".into(),
+            field: Some("quantity".into()),
+            expr: None,
+            filter: None,
         },
     });
     recipe.outputs[0].aggregates.push(GroupAggregate {
@@ -715,7 +718,7 @@ fn explain_reports_unsupported_operations_with_their_node_ids() {
         })
         .collect();
     assert!(
-        unsupported.contains(&("feature:ratio".into(), "divide".into())),
+        unsupported.contains(&("output:review/column:middle".into(), "median".into())),
         "{unsupported:?}"
     );
     assert!(
@@ -1123,4 +1126,49 @@ fn full_validation_honours_a_cancellation_token() {
     let full = validate_bound_with_cancel(&recipe, &bindings, &policy, "full", &fresh);
     assert!(full.valid, "{full:?}");
     assert_eq!(check(&full, "data").status, "passed");
+}
+
+#[test]
+fn a_division_is_stored_with_every_choice_it_makes() {
+    let quantity = json!({"op":"field","source":"lines","field":"quantity"});
+    let divided = |choices: Json| {
+        let mut doc = document();
+        doc["features"][0]["expr"] = json!({"op":"divide","left":quantity,"right":quantity});
+        for (key, value) in choices.as_object().unwrap() {
+            doc["features"][0]["expr"][key] = value.clone();
+        }
+        load(&doc).unwrap()
+    };
+    let plain = divided(json!({"scale":4}));
+    let stored: Json = serde_json::from_str(&plain.canonical_json().unwrap()).unwrap();
+    let stored = &stored["features"][0]["expr"];
+    assert_eq!(stored["scale"], 4);
+    assert_eq!(stored["rounding"], "half_even");
+    assert_eq!(stored["on_zero"], "error");
+    let again = Recipe::from_json(&plain.canonical_json().unwrap()).unwrap();
+    assert_eq!(again.hash().unwrap(), plain.hash().unwrap());
+    let explicit = divided(json!({"scale":4,"rounding":"half_even","on_zero":"error"}));
+    assert_eq!(explicit.hash().unwrap(), plain.hash().unwrap());
+    for other in [
+        json!({"scale":5}),
+        json!({"scale":4,"rounding":"ceiling"}),
+        json!({"scale":4,"on_zero":"null"}),
+    ] {
+        assert_ne!(divided(other).hash().unwrap(), plain.hash().unwrap());
+    }
+    for (choice, wrong) in [("rounding", "half_up"), ("on_zero", "zero")] {
+        let mut doc = document();
+        doc["features"][0]["expr"] =
+            json!({"op":"divide","left":quantity,"right":quantity,"scale":4});
+        doc["features"][0]["expr"][choice] = json!(wrong);
+        let error = load(&doc).unwrap_err();
+        assert_eq!(error.code, "INVALID_RECIPE");
+        assert!(error.message.contains(wrong), "{}", error.message);
+    }
+    let explained = explain(&plain);
+    assert_eq!(explained["unsupported"], json!([]));
+    let node = explained["nodes"].as_array().unwrap();
+    let node = node.iter().find(|n| n["id"] == "feature:charge").unwrap();
+    assert_eq!(node["type"], json!({"kind":"decimal"}));
+    assert_eq!(node["depends_on"], json!(["source:lines/field:quantity"]));
 }

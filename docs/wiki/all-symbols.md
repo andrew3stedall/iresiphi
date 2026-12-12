@@ -87,6 +87,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`column`](builders/outputs-features-recipes.md#column) | Builder | Declare a named output column expression. |
 | [`date_type`](types/README.md#date_type) | Type | Declare a calendar date (`YYYY-MM-DD`) scalar type. |
 | [`decimal_type`](types/README.md#decimal_type) | Type | Declare an exact base-10 decimal scalar type (up to 38 digits). |
+| [`divide`](expressions/arithmetic-and-precision.md#divide) | Expression | The exact quotient (`left / right`) as a decimal, rounded once to a declared scale. |
 | [`equal`](expressions/comparison-and-logic.md#equal) | Expression | Exact equality comparison (`left == right`). |
 | [`feature`](expressions/references-and-literals.md#feature) | Expression | Reference a reusable feature declared in `recipe.features`. |
 | [`feature_declaration`](builders/outputs-features-recipes.md#feature_declaration) | Builder | Declare a named reusable expression in a recipe. |
