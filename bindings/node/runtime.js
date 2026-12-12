@@ -4,14 +4,20 @@ const fs = require('node:fs');
 const lossless = require('lossless-json');
 const json = {stringify: lossless.stringify, parse: text => lossless.parse(text, undefined, token => /^-?\d+$/.test(token) ? BigInt(token) : token)};
 const copy = value => json.parse(json.stringify(value));
+/** Says what went wrong as `str(error)` does in Python. The bare message is `record.message`. */
 class IresiphiError extends Error {
   constructor(record, report) {
-    super(record.message); this.name = 'IresiphiError';
-    this.report_id = report?.runId ?? null;
-    this.record = {...record, report_id: this.report_id};
-    Object.assign(this, this.record); this.report = report;
+    const where = record.subject ? ` ${record.subject}` : '';
+    const fix = record.remediation ? `\nHow to fix: ${record.remediation}` : '';
+    super(`${record.code} [${record.phase}]${where}: ${record.message}${fix}`);
+    this.record = {...record, report_id: report?.runId ?? null};
+    const {message, ...fields} = this.record;
+    // Not enumerable, so that printing the error does not repeat what its message says.
+    for (const [name, value] of Object.entries({...fields, record: this.record, report}))
+      Object.defineProperty(this, name, {value, writable: true, configurable: true, enumerable: false});
   }
 }
+IresiphiError.prototype.name = 'IresiphiError';
 function failure(code, message) {
   return new IresiphiError({code, phase: 'node', message, severity: 'error', subject: null,
     context: null, affected_outputs: [], affected_count: null, count_status: 'unknown', samples: [], samples_truncated: false, values: null, check: 'node', remediation: 'Supply an open handle and valid arguments.'});

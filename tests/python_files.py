@@ -105,7 +105,9 @@ class Files(unittest.TestCase):
         with rsp.run(recipe, self.files, policy, destination=self.root / "bundle") as result:
             self.assertEqual(result.status, "succeeded")
             self.assertEqual(result.manifest["policy"]["limits"]["batch_rows"], 1)
-        self.assertIn("source:items", self.refused("SOURCE_ACCESS", rsp.run, recipe, {"items": rsp.csv(self.root / "none.csv")}))
+        # bindings/node/test/files.test.js expects the same text.
+        self.assertEqual(self.refused("SOURCE_ACCESS", rsp.run, recipe, {"items": rsp.csv(self.root / "none.csv")}),
+                         "SOURCE_ACCESS [source] source:items: the bound file does not exist\nHow to fix: Bind every source to a readable, stable local file and run again.")
         self.refused("MISSING_BINDING", rsp.run, recipe, {})
         self.assertIn("csv(path)", self.refused("INVALID_BINDING", rsp.run, recipe, {"items": str(self.items)}))
 

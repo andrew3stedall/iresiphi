@@ -5,6 +5,7 @@ const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const util = require('node:util');
 const rsp = require('..');
 
 const Item = rsp.record({id: rsp.text(), amount: rsp.decimal({nullable: true})}, {identity: 'id'});
@@ -71,6 +72,17 @@ test('without roots a run uses what it names and nothing else', async t => {
   await refuses('SOURCE_ACCESS', {items: rsp.csv(path.join(root, 'none.csv'))}, /does not exist/);
   await refuses('MISSING_BINDING', {}, /items/);
   await refuses('INVALID_BINDING', {items: path.join(root, 'items.csv')}, /csv\(path\)/);
+});
+
+test('an error says where it is and how to fix it, once', async t => {
+  const {root} = temporary(t);
+  const error = await rsp.run(recipe, {items: rsp.csv(path.join(root, 'none.csv'))}).catch(error => error);
+  // tests/python_files.py expects the same text.
+  assert.equal(error.message, 'SOURCE_ACCESS [source] source:items: the bound file does not exist\nHow to fix: Bind every source to a readable, stable local file and run again.');
+  assert.equal(error.record.message, 'the bound file does not exist');
+  assert.deepEqual([error.code, error.phase, error.subject, error.report_id], ['SOURCE_ACCESS', 'source', 'source:items', error.report.runId]);
+  assert.equal(util.inspect(error).split('the bound file does not exist').length, 2);
+  assert.match(util.inspect(error), /^IresiphiError: SOURCE_ACCESS/);
 });
 
 test('a policy with roots decides alone', async t => {
