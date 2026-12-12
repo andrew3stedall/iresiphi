@@ -761,11 +761,8 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
     throw new TypeError(`${lines.id} is already ${lines.declared.filter ? 'filtered' : 'a summary'}, and a summary is made from unfiltered rows; total the output before it, with where`);
   const names = keys.map(key => key.declared.field as string), group = lines.scope.parent!;
   for (const name of names) if (columns.has(name)) throw new TypeError(`${name} is already a column, from oneRowPer`);
-  // The format keeps line columns and totals in one namespace, though a summary publishes
-  // only totals (#116). A line column whose name a total takes is kept under a longer one.
-  const kept = (name: string) => columns.has(name) ? `${lines.id}.${name}` : name;
   const lineValue = (value?: Json) => replace(value, operation =>
-    operation.op === 'field' && operation.source === lines.id ? ref(id, kept(operation.field)) : undefined);
+    operation.op === 'field' && operation.source === lines.id ? ref(id, operation.field) : undefined);
   const groupValue = (value?: Json) => replace(value, operation => {
     if (operation.op === 'status') return ref(id, '_status');
     if (operation.op === 'total') {
@@ -788,7 +785,7 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
   return {id, anchor: lines.anchor, uses: lines.uses,
     columns: new Map([...names.map(name => [name, lines.columns.get(name)!] as const), ...columns]),
     declared: stated({id, anchor: lines.declared.anchor, eligibility: lines.declared.eligibility, filter: groupValue(filter?.declared),
-      columns: lines.declared.columns.map((column: Json) => ({name: kept(column.name), expr: column.expr})), group_by: names, aggregates})};
+      columns: lines.declared.columns, group_by: names, aggregates})};
 }
 
 // ---------------------------------------------------------------- recipes

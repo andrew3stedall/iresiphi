@@ -133,7 +133,7 @@ iresiphi.build.output(
 - **`detail`** *(optional, default `False`)*: If `True`, marks this output as a detail-grain table (preserving finer-grained records linked to parent records, checking `ORPHAN_DETAIL` / `DETAIL_MULTIPLE_PARENTS`). Not allowed on population-anchored outputs.
 - **`group_by`** *(optional, default `()`)*: Sequence of column names (declared in `columns`) to group rows by. When non-empty, the output becomes a grouped summary table; combine with `aggregates`. Not allowed on population-anchored outputs.
 - **`aggregates`** *(optional, default `()`)*: Sequence of grouped-output measure dicts (`GroupAggregate`) computed over each `group_by` group. Each dict has:
-  - `name` (`str`, *required*): Output measure column name.
+  - `name` (`str`, *required*): Output measure column name. It may be the name of a line column that is not in `group_by`: `expr` and the measure's `filter` then read the line column, and the output's `filter` reads the measure.
   - `function` (`str`, *required*): `"count_records"`, `"count_non_null"`, `"sum"`, `"min"`, or `"max"`.
   - `expr` (`dict`, *required*): Expression evaluated at anchor (line) grain; may reference this output's own line columns (including `"_status"`) via `b.ref(output_id, col_name)`.
   - `filter` (`dict`, *optional*): Per-measure line predicate (excludes lines from this measure only without changing the group population).
