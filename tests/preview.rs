@@ -219,3 +219,68 @@ fn runs_assert_output_population_and_identity_after_execution() {
         .unwrap();
     assert_eq!(population["status"], "not-run");
 }
+
+/// A source error names the record, the field and what the field accepts, and
+/// quotes the value only where the policy asks for it.
+#[test]
+fn type_errors_say_where_the_value_is_and_what_was_expected() {
+    let csv = |rows: &str| {
+        let f = fixture();
+        let text = format!("id,code,rate,start,end\n{rows}");
+        std::fs::write(f.root().join("rates.csv"), text).unwrap();
+        f
+    };
+    for (rows, message, remediation) in [
+        (
+            "r1,A,1.50,01/02/2026,\\N\n",
+            "record 2, field start: expected a date written YYYY-MM-DD",
+            "Correct the value",
+        ),
+        (
+            "r1,A,1.50,2026-01-01,\\N\nr2,B,ten,2026-01-01,\\N\nr3,C,two,2026-01-01,\\N\n",
+            "record 3, field rate: expected a decimal number such as 12.50; 2 records failed",
+            "Correct the value",
+        ),
+        (
+            "r1,A,1.50,2026-01-01,\n",
+            "record 2, field end: expected a date written YYYY-MM-DD, not empty text",
+            "\\N or one of the null_tokens",
+        ),
+        (
+            "r1,A,\\N,2026-01-01,\\N\n",
+            "record 2, field rate: the value is missing, and the field is not nullable",
+            "declare the field nullable",
+        ),
+        (
+            "r1,A,ten,2026-01-01,\\N\nr2,B,\\N,2026-01-01,\\N\n",
+            "record 2, field rate: expected a decimal number such as 12.50; 2 records failed, with INVALID_DECIMAL, NULL_REQUIRED",
+            "Correct the value",
+        ),
+    ] {
+        let d = run(&csv(rows)).diagnostics.remove(0);
+        assert_eq!(d.message, message);
+        assert!(
+            d.remediation.as_ref().unwrap().contains(remediation),
+            "{d:?}"
+        );
+        assert!(d.values.is_none(), "values stay out unless opted in");
+    }
+
+    let mut f = csv("r1,A,1.50,01/02/2026,\\N\n");
+    f.policy.diagnostic_values = true;
+    let d = run(&f).diagnostics.remove(0);
+    assert_eq!(
+        d.values.unwrap(),
+        [serde_json::json!({"start": "01/02/2026"})]
+    );
+    assert!(!d.message.contains("01/02/2026"), "{}", d.message);
+
+    let f = fixture();
+    std::fs::write(
+        f.root().join("lines.json"),
+        r#"[{"id":7,"code":"A","date":"2026-02-01","qty":"2","note":""}]"#,
+    )
+    .unwrap();
+    let d = run(&f).diagnostics.remove(0);
+    assert_eq!(d.message, "/0, field id: expected text, not a JSON number");
+}

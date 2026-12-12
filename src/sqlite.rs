@@ -384,12 +384,7 @@ fn convert(
     field: &Field,
     limits: &Limits,
 ) -> Result<(Result<Value>, serde_json::Value)> {
-    let bad = || {
-        err(
-            "INVALID_VALUE",
-            "source value does not satisfy declared type",
-        )
-    };
+    let bad = |stored: &str, value: String| misfit(field_name, field, stored, value);
     Ok(match value {
         ValueRef::Null => (
             value_from_text(None, field_name, field),
@@ -401,7 +396,7 @@ fn convert(
                     value_from_text(Some(&n.to_string()), field_name, field)
                 }
                 Type::Boolean if n == 0 || n == 1 => Ok(Value::Boolean { value: n == 1 }),
-                _ => Err(bad()),
+                _ => Err(bad("an INTEGER", n.to_string())),
             };
             (converted, serde_json::Value::Number(n.into()))
         }
@@ -416,19 +411,25 @@ fn convert(
                         Type::String | Type::Date | Type::Decimal => {
                             value_from_text(Some(text), field_name, field)
                         }
-                        _ => Err(bad()),
+                        _ => Err(bad("TEXT", text.into())),
                     };
                     (converted, serde_json::Value::String(text.into()))
                 }
                 Err(_) => (
-                    Err(bad()),
+                    Err(bad("text that is not UTF-8", "<invalid text>".into())),
                     serde_json::Value::String("<invalid text>".into()),
                 ),
             }
         }
         // REAL has no exact decimal value, so it is never converted.
-        ValueRef::Real(_) => (Err(bad()), serde_json::Value::String("<real>".into())),
-        ValueRef::Blob(_) => (Err(bad()), serde_json::Value::String("<blob>".into())),
+        ValueRef::Real(n) => (
+            Err(bad("a REAL, which is not exact", n.to_string())),
+            serde_json::Value::String("<real>".into()),
+        ),
+        ValueRef::Blob(_) => (
+            Err(bad("a BLOB", "<blob>".into())),
+            serde_json::Value::String("<blob>".into()),
+        ),
     })
 }
 
@@ -609,7 +610,7 @@ pub(super) fn read(
             Some(error) => failures.record(error, &row.reference)?,
         }
     }
-    failures.finish()?;
+    failures.finish(policy)?;
     let placement = pushed.map(|p| match &fallback {
         None => serde_json::json!({
             "scan": "source",

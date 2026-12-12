@@ -11,7 +11,7 @@
 //! structural errors before delivering rows and preserves diagnostic order.
 use super::{
     Decoded, Error, Field, Result, RowSink, Shared, Source, SourceReference, Split, Type,
-    check_cancel, decode_records, err, runs, value_from_text,
+    check_cancel, decode_records, err, misfit, runs, value_from_text,
 };
 use crate::model::Value;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -508,17 +508,16 @@ impl Walk<'_, '_, '_> {
 
 /// The typed value and original projected value of one field.
 fn convert(found: Found, name: &str, field: &Field) -> Result<(serde_json::Value, Value)> {
-    let differs = || {
-        err(
-            "INVALID_VALUE",
-            "JSON value type differs from declared scalar type",
-        )
-    };
+    let differs = |stored: &str, value: String| misfit(name, field, stored, value);
     let raw = match found {
         Found::Absent => serde_json::Value::Null,
         Found::Value(value) => value,
-        Found::Composite => return Err(differs()),
-        Found::Fault(message) => return Err(err("INVALID_VALUE", message)),
+        Found::Composite => {
+            return Err(differs("an object or array", "<object or array>".into()));
+        }
+        Found::Fault(message) => {
+            return Err(err("INVALID_VALUE", format!("field {name}: {message}")));
+        }
     };
     let text = match &raw {
         serde_json::Value::Null => None,
@@ -529,11 +528,10 @@ fn convert(found: Found, name: &str, field: &Field) -> Result<(serde_json::Value
         serde_json::Value::Bool(b) if field.data_type == Type::Boolean => {
             Some(if *b { "true" } else { "false" })
         }
-        _ => return Err(differs()),
+        serde_json::Value::Number(n) => return Err(differs("a JSON number", n.to_string())),
+        serde_json::Value::Bool(b) => return Err(differs("a JSON true or false", b.to_string())),
+        _ => unreachable!("objects and arrays are composite"),
     };
-    if matches!(field.data_type, Type::String) && !raw.is_string() && !raw.is_null() {
-        return Err(err("INVALID_VALUE", "JSON string required"));
-    }
     let value = value_from_text(text, name, field)?;
     Ok((raw, value))
 }

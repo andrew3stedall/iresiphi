@@ -62,6 +62,16 @@ test('every entry point needs no policy', async t => {
   for (const name of ['planned', 'bundle', 'older']) assert.ok(fs.existsSync(path.join(root, name, 'manifest.json')), name);
 });
 
+test('a value that does not fit is located, and shown only on request', async t => {
+  const {write} = temporary(t);
+  const bad = {items: rsp.csv(write('bad.csv', 'id,amount\n1,1.50\n2,ten\n'))};
+  // tests/python_files.py expects the same text.
+  const where = 'INVALID_DECIMAL [source] source:items: record 3, field amount: expected a decimal number such as 12.50\n';
+  const fix = 'How to fix: Correct the value in the file, or declare the field with the type that the file holds.';
+  await assert.rejects(rsp.run(recipe, bad), {message: where + fix});
+  await assert.rejects(rsp.run(recipe, bad, {policy: {diagnostic_values: true}}), {message: `${where}Found: {"amount":"ten"}\n${fix}`});
+});
+
 test('without roots a run uses what it names and nothing else', async t => {
   const {root, files} = temporary(t);
   const result = await rsp.run(recipe, files, {policy: {limits: {batch_rows: 1}}});
