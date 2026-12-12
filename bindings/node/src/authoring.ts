@@ -121,6 +121,17 @@ class Expr<K extends Kind> {
   plus(this: Expr<K & Numeric>, other: Operand<K & Numeric>): Expr<K> { return number(this, 'plus', 'add', other) as Expr<K>; }
   minus(this: Expr<K & Numeric>, other: Operand<K & Numeric>): Expr<K> { return number(this, 'minus', 'subtract', other) as Expr<K>; }
   times(this: Expr<K & Numeric>, other: Operand<K & Numeric>): Expr<K> { return number(this, 'times', 'multiply', other) as Expr<K>; }
+  /** The same size with the other sign. */
+  negate(this: Expr<K & Numeric>): Expr<K> {
+    const value = number(literal(numeric(this, 'negate()'), 0), 'minus', 'subtract', this);
+    return change(this, this.kind, value.declared, 'negate()') as Expr<K>;
+  }
+  /** The size without the sign, such as a variance in either direction. */
+  abs(this: Expr<K & Numeric>): Expr<K> {
+    const zero = literal(numeric(this, 'abs()'), 0);
+    const negative: Json = {op: 'less', left: this.declared, right: zero.declared};
+    return change(this, this.kind, {op: 'case', condition: negative, then: this.negate().declared, otherwise: this.declared}, 'abs()') as Expr<K>;
+  }
   /** Round to `scale` decimal places. By default an exact half goes to the even digit, so 0.125 becomes 0.12. */
   round(this: Expr<K & 'decimal'>, scale: number, rounding: Rounding = 'half_even'): Expr<'decimal'> {
     if ((this.kind as Kind) !== 'decimal') throw new TypeError(`${this} is ${this.kind}; only a decimal is rounded`);
@@ -138,6 +149,17 @@ class Expr<K extends Kind> {
   or(this: Expr<'boolean'>, other: Expr<'boolean'>): Expr<'boolean'> { return both(this, 'or', other); }
   not(this: Expr<'boolean'>): Expr<'boolean'> {
     return change(condition(this, 'not()'), 'boolean', {op: 'not', expr: this.declared}, 'not()');
+  }
+  /** Whether this value equals one of `values`, such as `line.code.isIn(['A', 'B'])`. */
+  isIn(values: readonly Operand<K>[]): Expr<'boolean'> {
+    if (!Array.isArray(values) || !values.length) throw new TypeError(`${this}.isIn() takes a list of at least one value`);
+    // In halves, because a document may nest only so deep.
+    const anyOf = (matches: Condition[]): Condition => {
+      const half = matches.length >> 1;
+      return half ? both(anyOf(matches.slice(0, half)), 'or', anyOf(matches.slice(half))) : matches[0]!;
+    };
+    const listed = values.map(value => operand(this, value)), found = anyOf(listed.map(value => this.equals(value as Operand<K>)));
+    return new Expr('boolean', found.declared, `${this.text}.isIn([${listed.map(value => value.text).join(', ')}])`, found.scope, found.uses);
   }
   /** Whether the value is missing. */
   isNull(): Expr<'boolean'> { return change(this, 'boolean', {op: 'is_null', expr: this.declared}, 'isNull()'); }
@@ -170,7 +192,7 @@ class Expr<K extends Kind> {
   /** @internal */ [inspect](): string { return this.text; }
   /** @internal */ [Symbol.toPrimitive](hint: string): string {
     if (hint === 'string') return this.toString();
-    throw new TypeError(`${this} has no value until the recipe runs; calculate with its methods, such as .plus() and .moreThan()`);
+    throw new TypeError(`${this} has no value until the recipe runs; calculate with its methods, such as .plus(), .negate() and .moreThan()`);
   }
 }
 export type {Expr};
@@ -229,6 +251,10 @@ function pair<R extends Kind>(left: AnyExpr, method: string, op: string, other: 
       isNumeric(left.kind) && isNumeric(right.kind) ? '; convert the integer with .toDecimal()' : ''}`);
   const [a, b] = swap ? [right, left] : [left, right];
   return new Expr(result, {op, left: a.declared, right: b.declared}, text, sameRows(left, right), [...left.uses, ...right.uses]);
+}
+function numeric(value: AnyExpr, method: string): Numeric {
+  if (!isNumeric(value.kind)) throw new TypeError(`cannot write ${value}.${method}: ${value} is ${value.kind}, not a number`);
+  return value.kind as Numeric;
 }
 function number(left: AnyExpr, method: string, op: string, other: unknown): AnyExpr {
   if (!isNumeric(left.kind)) throw new TypeError(`cannot write ${left}.${method}(): ${left} is ${left.kind}, not a number`);

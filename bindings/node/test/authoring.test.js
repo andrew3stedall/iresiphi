@@ -40,6 +40,7 @@ const files = {
 };
 const some = (...names) => Object.fromEntries(names.map(name => [name, files[name]]));
 /** Each line's price on the day it was sold. */
+const SIGNS = '31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3';
 const priced = () => lines.lookup(prices, {on: {sku: lines.sku}, when: rsp.validOn(lines.sold, prices.start, prices.end)});
 
 describe('the examples compile to the recipes the Python examples do', () => {
@@ -72,6 +73,25 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
       double: '4', left: '7.5', more: '3', big: false, small: true, band: true, either: false, size: 'small', early: true,
       whole: 2n, text: '2', number: '1', day: '2026-01-10', constant: 'AUD', one: 1n, yes: true});
     assert.deepEqual(column(out, 'size'), ['small', 'large', 'small', 'large']);
+  });
+
+  test('sign and membership', async () => {
+    // tests/python_authoring.py makes the same recipe and expects the same hash.
+    const item = rsp.source('items', rsp.record({
+      id: rsp.text(), kind: rsp.text({nullable: true}), amount: rsp.decimal({nullable: true}), count: rsp.integer(),
+    }, {identity: 'id'}));
+    const review = rsp.output('review', {oneRowPer: item, columns: {
+      kind: item.kind, amount: item.amount, credit: item.amount.negate(), size: item.amount.abs(), count: item.count.negate().abs(),
+      off: item.amount.minus('2.5').abs().moreThan(1), listed: item.kind.isIn(['a', 'b', 'c']),
+      one: item.amount.isIn(['-1.50']), other: item.kind.isIn(['a']).not(),
+    }});
+    const recipe = rsp.recipe('signs', [review, rsp.output('total', {oneRowPer: [], columns: {
+      size: review.amount.sum().abs(), sizes: review.size.sum(), credit: review.credit.sum().negate()}})]);
+    assert.equal(recipe.hash, SIGNS);
+    const {review: rows, total} = await collect(recipe, {items: 'id,kind,amount,count\n1,a,-1.50,2\n2,d,3.00,-4\n3,\\N,\\N,0\n'});
+    assert.deepEqual(values(rows[0]), {kind: 'a', amount: '-1.50', credit: '1.50', size: '1.50', count: 2n, off: true, listed: true, one: true, other: false});
+    assert.deepEqual(values(rows[2]), {kind: null, amount: null, credit: null, size: null, count: 0n, off: null, listed: null, one: null, other: null});
+    assert.deepEqual(values(total[0]), {size: '1.50', sizes: '4.50', credit: '1.50'});
   });
 
   test('lookup in effect on a date', async () => {
@@ -312,6 +332,11 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('lines.sku.isNull()', () => lines.sku.equals(null));
   fails('and lines.sku is not one', () => lines.quantity.moreThan(1).and(lines.sku));
   fails('calculate with its methods', () => lines.quantity > 1);
+  fails('lines.sku is text, not a number', () => lines.sku.negate());
+  fails('cannot write lines.sku.abs()', () => lines.sku.abs());
+  fails('takes a list of at least one value', () => lines.sku.isIn([]));
+  fails('takes a list of at least one value', () => lines.sku.isIn('A'));
+  fails('lines.sku is text, and 1 is not text', () => lines.sku.isIn(['A', 1]));
   fails('only a decimal is rounded', () => lines.sku.round(2));
   fails('lines.sku is text, and 1 is not text', () => rsp.case(lines.sku.equals('A'), lines.sku, 1));
   fails('not a number to sum', () => refund.reason.sum());

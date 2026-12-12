@@ -154,7 +154,7 @@ name them: `name="origin"` and `name="destination"`.
 
 ## Values
 
-Use `+ - *`, comparisons, and `& | ~` with each comparison in parentheses:
+Use `+ - *`, `-value`, `abs(value)`, comparisons, and `& | ~` with each comparison in parentheses:
 `(line.quantity > 1) & (line.sku == "A")`. Constants are `str`, `int`, `Decimal`,
 `date` and `bool`. Floats are refused because they are not exact.
 
@@ -164,6 +164,7 @@ Use `+ - *`, comparisons, and `& | ~` with each comparison in parentheses:
 | `rsp.coalesce(value, 0)` | The first value that is not null. |
 | `rsp.case(condition, then, otherwise)` | One of two values. |
 | `value.is_null()` | Whether the value is missing. |
+| `value.is_in(["A", "B"])` | Whether it equals one of them. |
 | `value.to_decimal()`, `to_integer()`, `to_text()`, `to_date()`, `to_boolean()` | Converts the type. |
 
 Name a calculation by assigning it to a variable. Share one between suppliers by
