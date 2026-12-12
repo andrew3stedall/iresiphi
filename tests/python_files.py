@@ -109,6 +109,8 @@ class Files(unittest.TestCase):
         self.assertEqual(self.refused("SOURCE_ACCESS", rsp.run, recipe, {"items": rsp.csv(self.root / "none.csv")}),
                          "SOURCE_ACCESS [source] source:items: the bound file does not exist\nHow to fix: Bind every source to a readable, stable local file and run again.")
         self.refused("MISSING_BINDING", rsp.run, recipe, {})
+        self.assertIn("did you mean items?", self.refused("UNKNOWN_SOURCE", rsp.run, recipe, {"itmes": self.files["items"]}))
+        self.assertFalse(recipe.validate({**self.files, "itmes": self.files["items"]})["valid"])
         self.assertIn("csv(path)", self.refused("INVALID_BINDING", rsp.run, recipe, {"items": str(self.items)}))
 
     def test_a_value_that_does_not_fit_is_located_and_shown_only_on_request(self):

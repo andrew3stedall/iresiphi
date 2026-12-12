@@ -623,7 +623,8 @@ pub fn default_check(code: &str, phase: &str) -> String {
         "INVALID_PERIOD" => "population.periods".into(),
         "CONTEXT_NOT_CONSTANT" => "aggregate.context".into(),
         "INVALID_PROJECTION" | "INVALID_BINDING" => "source_schema".into(),
-        "POLICY_DENIED" | "SOURCE_ACCESS" | "MISSING_BINDING" | "SOURCE_CHANGED" => "access".into(),
+        "POLICY_DENIED" | "SOURCE_ACCESS" | "MISSING_BINDING" | "UNKNOWN_SOURCE"
+        | "SOURCE_CHANGED" => "access".into(),
         "RESOURCE_LIMIT" | "SPILL_NO_SPACE" => "budget".into(),
         "CANCELLED" => "cancellation".into(),
         _ => phase.into(),
@@ -717,6 +718,9 @@ pub fn default_remediation(code: &str) -> &'static str {
             "Free space in the named directory, point policy.spill_directory at a directory under an allowed output root with room, or raise limits.target_bytes so the target is held in memory."
         }
         "CANCELLED" => "Re-run when cancellation is no longer requested.",
+        "UNKNOWN_SOURCE" => {
+            "Give each file the name that its source has in the recipe, and leave out files the recipe does not read."
+        }
         "MISSING_BINDING" | "SOURCE_ACCESS" | "SOURCE_CHANGED" => {
             "Bind every source to a readable, stable local file and run again."
         }

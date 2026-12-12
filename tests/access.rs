@@ -77,6 +77,37 @@ fn what_is_wrong_with_a_named_file_is_reported_as_such() {
 }
 
 #[test]
+fn a_file_for_a_source_the_recipe_does_not_have_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lines.csv");
+    fs::write(&file, "id\n1\n").unwrap();
+    let named = |name: &str| {
+        let mut files = bound(&file);
+        files[name] = files["lines"].clone();
+        files
+    };
+    for (name, hint) in [("lnies", "did you mean lines?"), ("rates", "it has lines")] {
+        let message =
+            format!("a file is given for {name}, and the recipe has no such source; {hint}");
+        assert_eq!(
+            run(named(name), None, None),
+            format!("UNKNOWN_SOURCE: {message}")
+        );
+        let access = resolve(named(name), None, None).unwrap();
+        for data_checks in ["none", "full"] {
+            let report = iresiphi::validation::validate_bound(
+                &recipe(),
+                &access.bindings,
+                &access.policy,
+                data_checks,
+            );
+            let failed = report.checks.iter().find(|c| c.status == "failed").unwrap();
+            assert_eq!(failed.diagnostic.as_ref().unwrap().message, message);
+        }
+    }
+}
+
+#[test]
 fn a_binding_that_names_no_file_type_says_how_to_write_one() {
     let Err(error) = resolve(json!({"lines": "secret/lines.csv"}), None, None) else {
         panic!("a path alone was accepted")
