@@ -382,7 +382,7 @@ fn push_range_column(
 fn batch(
     prefix: &str,
     rows: &[Row],
-    keys: &[String],
+    key_for: impl Fn(usize, &Row) -> Result<Option<String>>,
     dates: [Option<&str>; 3],
     ranges: &[(usize, &RangeKey, RangeArrowSpec)],
     is_left: bool,
@@ -398,7 +398,8 @@ fn batch(
     let mut arrays: Vec<Arc<dyn datafusion::arrow::array::Array>> = vec![
         Arc::new(StringArray::from(
             rows.iter()
-                .map(|r| key(r, keys))
+                .enumerate()
+                .map(|(i, r)| key_for(i, r))
                 .collect::<Result<Vec<_>>>()?,
         )),
         Arc::new(UInt64Array::from_iter_values(0..rows.len() as u64)),
@@ -449,8 +450,25 @@ fn batch(
 
 type Candidates = smallvec::SmallVec<[usize; 2]>;
 
+/// A dotted key borrows the terminal field from the upstream match. Only
+/// the target positions vary per anchor, even for a multi-hop path.
+struct Bridge<'a> {
+    targets: Cow<'a, [Row]>,
+    field: &'a str,
+    positions: Vec<usize>,
+}
+impl Bridge<'_> {
+    fn value(&self, i: usize) -> &Value {
+        self.targets
+            .get(self.positions[i])
+            .and_then(|row| row.fields.get(self.field))
+            .unwrap_or(&Value::Null)
+    }
+}
+
 #[derive(Default)]
 struct Matches {
+    has_agreements: bool,
     candidates: BTreeMap<String, Vec<Candidates>>,
     shared_detail: BTreeMap<String, std::collections::BTreeSet<usize>>,
 }
@@ -543,7 +561,22 @@ fn period_sources(recipe: &Recipe) -> std::collections::BTreeSet<String> {
 /// Records that one batch of anchor lines reads and the executor does not
 /// hold: those of spilled sources and population members, by source and
 /// position.
-type Fetched = BTreeMap<String, BTreeMap<usize, Row>>;
+type Fetched = BTreeMap<String, BatchRows>;
+
+/// A sequential spill read already has the right layout. Keep the vector
+/// and translate source positions by subtraction instead of rebuilding an index.
+enum BatchRows {
+    Dense { first: usize, rows: Vec<Row> },
+    Sparse(BTreeMap<usize, Row>),
+}
+impl BatchRows {
+    fn get(&self, index: usize) -> &Row {
+        match self {
+            Self::Dense { first, rows } => &rows[index - first],
+            Self::Sparse(rows) => &rows[&index],
+        }
+    }
+}
 
 /// Members of one explicit population, derived rather than stored
 /// (docs/spec/slice-7.md, phase 7). Member `n` is eligible recipient
@@ -864,7 +897,15 @@ fn fetch_batch(
                     e
                 }
             })?;
-        fetched.insert(source.to_owned(), positions.into_iter().zip(rows).collect());
+        let rows = if positions[positions.len() - 1] - positions[0] == positions.len() - 1 {
+            BatchRows::Dense {
+                first: positions[0],
+                rows,
+            }
+        } else {
+            BatchRows::Sparse(positions.into_iter().zip(rows).collect())
+        };
+        fetched.insert(source.to_owned(), rows);
     }
     for (found, positions) in members {
         let held = &sources[&found.recipients];
@@ -874,7 +915,7 @@ fn fetch_batch(
             .map(|n| {
                 let at = found.recipient(n);
                 let recipient = match spilled {
-                    Some(rows) => &rows[&at],
+                    Some(rows) => rows.get(at),
                     None => &held[at],
                 };
                 let member = if projection.is_some() {
@@ -885,7 +926,7 @@ fn fetch_batch(
                 (n, member)
             })
             .collect();
-        fetched.insert(found.id.to_string(), built);
+        fetched.insert(found.id.to_string(), BatchRows::Sparse(built));
     }
     Ok(fetched)
 }
@@ -906,9 +947,7 @@ impl<'a> View<'a> {
         match self.batch {
             Some((anchor, first, rows)) if anchor == source => &rows[index - first],
             _ => match self.fetched.get(source) {
-                Some(rows) => rows
-                    .get(&index)
-                    .expect("a spilled record the batch reads was fetched"),
+                Some(rows) => rows.get(index),
                 None => &held[source][index],
             },
         }
@@ -1971,8 +2010,8 @@ fn execute(
             None => (rel, &targets[..]),
         };
         let mut effective_left = populations.every(&sources, &rel.from);
-        let mut bridge_slots = false;
-        let mut blocked: Vec<Option<Outcome>> = vec![None; effective_left.len()];
+        let mut bridges = BTreeMap::new();
+        let mut blocked: Vec<Option<Outcome>> = Vec::new();
         let mut resolved_bridge_keys = std::collections::BTreeSet::new();
         for key_name in rel
             .from_keys
@@ -1996,41 +2035,22 @@ fn execute(
                     .collect();
                 let last_targets =
                     populations.every(&sources, &hops.last().expect("non-empty path").to);
-                if !bridge_slots {
-                    // Only these fields are read during matching. Allocate
-                    // the dotted slots up front so every row shares its layout.
-                    let mut fields = BTreeSet::new();
-                    fields.extend(rel.from_keys.iter().cloned());
-                    fields.extend(rel.range_keys.iter().map(|rk| rk.value.clone()));
-                    fields.extend(rel.validity.as_ref().map(|v| v.date.clone()));
-                    let fields: crate::record::FieldNames = Arc::new(fields.into_iter().collect());
-                    effective_left = Cow::Owned(
-                        effective_left
-                            .iter()
-                            .map(|row| Row {
-                                fields: crate::record::FieldMap::from_values(
-                                    fields.clone(),
-                                    fields
-                                        .iter()
-                                        .map(|key| {
-                                            row.fields.get(key).cloned().unwrap_or(Value::Null)
-                                        })
-                                        .collect(),
-                                ),
-                                raw: crate::record::FieldMap::new(),
-                                reference: row.reference.clone(),
-                            })
-                            .collect(),
-                    );
-                    bridge_slots = true;
-                }
-                for (i, row) in effective_left.to_mut().iter_mut().enumerate() {
+                let mut positions = Vec::with_capacity(effective_left.len());
+                let lookups: Vec<_> = hops
+                    .iter()
+                    .map(|r| (&outcomes[&r.id], &matches.candidates[&r.id], &r.id))
+                    .collect();
+                for i in 0..effective_left.len() {
+                    if i % LINE_CHUNK == 0 {
+                        check(cancel)?;
+                    }
                     let mut position = i;
-                    let mut value = Value::Null;
-                    for (step, prior) in hops.iter().enumerate() {
-                        let dependency = &prior.id;
-                        let outcome = &outcomes[dependency][position];
+                    for &(prior, candidates, dependency) in &lookups {
+                        let outcome = &prior[position];
                         if outcome.status != "matched" {
+                            if blocked.is_empty() {
+                                blocked.resize(effective_left.len(), None);
+                            }
                             blocked[i].get_or_insert_with(|| Outcome {
                                 status: outcome.status,
                                 reason: Some(format!(
@@ -2042,20 +2062,55 @@ fn execute(
                                 inherited: true,
                                 agreed_duplicates: false,
                             });
+                            position = usize::MAX;
                             break;
                         }
-                        position = matches.candidates[dependency][position][0];
-                        if step + 1 == hops.len() {
-                            value = last_targets[position]
-                                .fields
-                                .get(field)
-                                .cloned()
-                                .unwrap_or(Value::Null);
-                        }
+                        position = candidates[position][0];
                     }
-                    *row.fields.get_mut(key_name).expect("join field reserved") = value;
+                    positions.push(position);
                 }
+                bridges.insert(
+                    key_name.as_str(),
+                    Bridge {
+                        targets: last_targets,
+                        field,
+                        positions,
+                    },
+                );
             }
+        }
+        // Range evaluation also needs dotted fields in the row itself.
+        if !bridges.is_empty() && !rel.range_keys.is_empty() {
+            let mut fields = BTreeSet::new();
+            fields.extend(rel.from_keys.iter().cloned());
+            fields.extend(rel.range_keys.iter().map(|rk| rk.value.clone()));
+            fields.extend(rel.validity.as_ref().map(|v| v.date.clone()));
+            let fields: crate::record::FieldNames = Arc::new(fields.into_iter().collect());
+            effective_left = Cow::Owned(
+                effective_left
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| Row {
+                        fields: crate::record::FieldMap::from_values(
+                            fields.clone(),
+                            fields
+                                .iter()
+                                .map(|name| {
+                                    bridges
+                                        .get(name.as_str())
+                                        .map(|b| b.value(i))
+                                        .or_else(|| row.fields.get(name))
+                                        .cloned()
+                                        .unwrap_or(Value::Null)
+                                })
+                                .collect(),
+                        ),
+                        raw: crate::record::FieldMap::new(),
+                        reference: row.reference.clone(),
+                    })
+                    .collect(),
+            );
+            bridges.clear();
         }
         let left = &effective_left;
         cancel.entered(RunPhase::Join);
@@ -2106,9 +2161,20 @@ fn execute(
                         .sum::<usize>(),
                 )
         };
-        let candidates_for = |row| {
-            crate::scalar::match_key(row, &rel.from_keys)
-                .map(|key| key.and_then(|key| index_by_key.get(&key)))
+        let key_value = |i: usize, name: &str| {
+            bridges
+                .get(name)
+                .map(|b| b.value(i))
+                .or_else(|| left[i].fields.get(name))
+                .unwrap_or(&Value::Null)
+        };
+        let candidates_for = |i: usize| {
+            let key = if bridges.is_empty() {
+                crate::scalar::match_key(&left[i], &rel.from_keys)?
+            } else {
+                crate::scalar::match_values(rel.from_keys.iter().map(|name| key_value(i, name)))?
+            };
+            Ok::<_, Error>(key.and_then(|key| index_by_key.get(&key)))
         };
         let swept = match &rel.validity {
             Some(validity)
@@ -2117,7 +2183,7 @@ fn execute(
                     && (rel.range_keys.is_empty() || populations.get(&rel.to).is_none())
                     && temporal::reaches_long_history(
                         left.len(),
-                        |i| candidates_for(&left[i]).map(|bucket| bucket.map(|rows| rows.len())),
+                        |i| candidates_for(i).map(|bucket| bucket.map(|rows| rows.len())),
                         cancel,
                     )?
                     && reservation.try_grow(index_bytes()).is_ok() =>
@@ -2125,7 +2191,7 @@ fn execute(
                 let result = temporal::sweep(
                     (rel, validity),
                     (left, right),
-                    |i| candidates_for(&left[i]),
+                    |i| candidates_for(i),
                     temporal::Budget {
                         remaining: pair_limit,
                         reservation: &reservation,
@@ -2165,13 +2231,13 @@ fn execute(
             let mut key_candidates = Vec::with_capacity(left.len());
             parallel::ordered(
                 parallel::workers(),
-                |chunk: &[Row]| {
+                |chunk: std::ops::Range<usize>| {
                     check(flag)?;
                     chunk
-                        .iter()
-                        .map(|row| {
+                        .map(|i| {
+                            let row = &left[i];
                             let mut pairs = Candidates::new();
-                            let candidates = candidates_for(row)?;
+                            let candidates = candidates_for(i)?;
                             if let Some(candidates) = candidates {
                                 for &candidate in candidates {
                                     if qualified(rel, row, &right[candidate])? {
@@ -2183,7 +2249,11 @@ fn execute(
                         })
                         .collect::<Result<Vec<_>>>()
                 },
-                |submit| left.chunks(LINE_CHUNK).try_for_each(submit),
+                |submit| {
+                    (0..left.len())
+                        .step_by(LINE_CHUNK)
+                        .try_for_each(|i| submit(i..(i + LINE_CHUNK).min(left.len())))
+                },
                 |chunk| {
                     for (row, count) in chunk? {
                         total += row.len();
@@ -2201,7 +2271,7 @@ fn execute(
                 if l % LINE_CHUNK == 0 {
                     check(cancel)?;
                 }
-                if let Some(candidates) = candidates_for(row)? {
+                if let Some(candidates) = candidates_for(l)? {
                     key_candidates[l] = candidates.len();
                     for candidate in candidates {
                         if qualified(rel, row, &right[*candidate])? {
@@ -2240,7 +2310,11 @@ fn execute(
                 .read_batch(batch(
                     "l_",
                     left,
-                    &rel.from_keys,
+                    |i, _| {
+                        crate::scalar::canonical_key(
+                            rel.from_keys.iter().map(|name| key_value(i, name)),
+                        )
+                    },
                     [rel.validity.as_ref().map(|v| v.date.as_str()), None, None],
                     &range_cols,
                     true,
@@ -2250,7 +2324,7 @@ fn execute(
                 .read_batch(batch(
                     "r_",
                     right,
-                    &rel.to_keys,
+                    |_, row| key(row, &rel.to_keys),
                     [
                         None,
                         rel.validity.as_ref().map(|v| v.valid_from.as_str()),
@@ -2372,7 +2446,18 @@ fn execute(
             keys.extend(rel.range_keys.iter().map(|rk| rk.value.clone()));
             rows.iter()
                 .take(Error::SAMPLE_CAP)
-                .map(|&l| key_values(&left[l], &keys))
+                .map(|&l| {
+                    serde_json::Value::Object(
+                        keys.iter()
+                            .map(|name| {
+                                (
+                                    name.clone(),
+                                    crate::adapters::plain_value(key_value(l, name)),
+                                )
+                            })
+                            .collect(),
+                    )
+                })
                 .collect()
         };
         if rel.strict && !violating.is_empty() {
@@ -2429,12 +2514,12 @@ fn execute(
                 }
             } else if n > 1 {
                 Outcome::new(rel, "ambiguous", Some(format!("{n} qualified candidates")))
-            } else if let Some(inherited) = blocked[l].take() {
+            } else if let Some(inherited) = blocked.get_mut(l).and_then(Option::take) {
                 inherited
             } else if let Some(k) = rel
                 .from_keys
                 .iter()
-                .find(|k| matches!(left[l].fields.get(*k), None | Some(Value::Null)))
+                .find(|k| matches!(key_value(l, k), Value::Null))
             {
                 Outcome::new(rel, "unmatched", Some(format!("null key component {k}")))
             } else if let Some(rk) = rel
@@ -2550,6 +2635,7 @@ fn execute(
                 .filter(|&l| !results[l].inherited && results[l].agreed_duplicates)
                 .collect();
             if !duplicate_matched.is_empty() {
+                matches.has_agreements = true;
                 agreed_duplicate_anchors += duplicate_matched.len();
                 diagnostics.push(
                     Error::new(
@@ -2707,6 +2793,24 @@ fn execute(
             results.begin(&output.id)?;
             let columns: Option<Arc<[String]>> = results.columns(&output.id).map(Arc::from);
             let kinds = totals.kinds(&output.id);
+            // Ordinary bundle lines can go straight from the expression slots
+            // to the encoder. Grouping, filters and allocations need named values.
+            let ordered_columns = !grouped
+                && !output.detail
+                && output.filter.is_none()
+                && output.allocations.is_empty()
+                && columns.as_ref().is_some_and(|names| {
+                    names.iter().map(String::as_str).eq(output
+                        .columns
+                        .iter()
+                        .map(|c| c.name.as_str())
+                        .chain(["_status", "_reason"]))
+                });
+            let numeric_slots: Vec<_> = kinds
+                .iter()
+                .flat_map(|k| k.keys())
+                .filter_map(|name| output.columns.iter().position(|c| &c.name == name))
+                .collect();
             let mut members: Vec<Member> = vec![];
             let mut eligible = 0usize;
             let mut statuses: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -2716,6 +2820,12 @@ fn execute(
             let mut selected = 0usize;
             // Selected lines whose source location was already selected.
             let mut repeated = 0usize;
+            // Every JSON array index is visited once and duplicate object keys
+            // are rejected. The same pointer cannot occur at two positions.
+            let unique_pointers = bindings
+                .get(&output.anchor)
+                .is_some_and(|b| b.adapter == "json")
+                && populations.get(&output.anchor).is_none();
             let mut locations = std::collections::HashSet::new();
             // Allocation runs over every member before any row is selected, so the
             // output filter never changes a denominator.
@@ -2769,11 +2879,29 @@ fn execute(
                 .iter()
                 .map(|feature| (feature.id.as_str(), &feature.expr))
                 .collect();
-            let prepared_columns: Vec<_> = output
+            let mut prepared_columns: Vec<_> = output
                 .columns
                 .iter()
                 .map(|column| OutputExpression::new(&column.expr, recipe, output, &features))
                 .collect();
+            // The same reduction often supplies both a displayed sum and
+            // its variance. Assign shared slots once, in evaluation order.
+            let mut slots = BTreeMap::new();
+            let mut next_slot = 0;
+            for column in &mut prepared_columns {
+                for (_, aggregate, slot) in &mut column.aggregates {
+                    let key = (&aggregate.rel.id, aggregate.function, aggregate.field);
+                    *slot = if aggregate.filter.is_none() {
+                        *slots.entry(key).or_insert_with(|| {
+                            next_slot += 1;
+                            next_slot - 1
+                        })
+                    } else {
+                        next_slot += 1;
+                        next_slot - 1
+                    };
+                }
+            }
             let projections = (!full_evidence && (streams.spills() || !populations.is_empty()))
                 .then(|| {
                     let expressions = output
@@ -2874,8 +3002,26 @@ fn execute(
                 }
                 out.eligible += 1;
                 let mut values = BTreeMap::new();
+                let mut ordered = smallvec::SmallVec::<[Cow<'_, Value>; 16]>::new();
                 let mut aggregate_values = Vec::new();
                 for (column, prepared) in output.columns.iter().zip(&prepared_columns) {
+                    if ordered_columns
+                        && let Expr::Field {
+                            source,
+                            field,
+                            path,
+                        } = &column.expr
+                        && path.is_empty()
+                        && source == &output.anchor
+                    {
+                        ordered.push(Cow::Borrowed(
+                            view.row(source, row_index)
+                                .fields
+                                .get(field)
+                                .unwrap_or(&Value::Null),
+                        ));
+                        continue;
+                    }
                     let value = prepared
                         .evaluate(
                             recipe,
@@ -2891,7 +3037,11 @@ fn execute(
                                 &column.name,
                             )
                         })?;
-                    values.insert(column.name.clone(), value);
+                    if ordered_columns {
+                        ordered.push(Cow::Owned(value));
+                    } else {
+                        values.insert(column.name.clone(), value);
+                    }
                 }
                 // Measure inputs at line grain; the lookups they read are part of the
                 // line's status.
@@ -3010,22 +3160,23 @@ fn execute(
                         texts.push(text);
                     }
                 }
-                values.insert(
-                    "_status".into(),
+                let status_value = Value::String {
+                    value: status.into(),
+                };
+                let reason_value = if texts.is_empty() {
+                    Value::Null
+                } else {
                     Value::String {
-                        value: status.into(),
-                    },
-                );
-                values.insert(
-                    "_reason".into(),
-                    if texts.is_empty() {
-                        Value::Null
-                    } else {
-                        Value::String {
-                            value: texts.join("; "),
-                        }
-                    },
-                );
+                        value: texts.join("; "),
+                    }
+                };
+                if ordered_columns {
+                    ordered.push(Cow::Owned(status_value));
+                    ordered.push(Cow::Owned(reason_value.clone()));
+                } else {
+                    values.insert("_status".into(), status_value);
+                    values.insert("_reason".into(), reason_value.clone());
+                }
                 if grouped {
                     // Aggregate input predicates apply before grouping, per measure.
                     for (input, aggregate) in inputs.iter_mut().zip(&output.aggregates) {
@@ -3199,7 +3350,7 @@ fn execute(
                         })
                         .collect()
                 });
-                let reason = record_line.then(|| values["_reason"].clone());
+                let reason = record_line.then(|| reason_value.clone());
                 let mut group = None;
                 let mut aggregate_inputs = None;
                 if grouped {
@@ -3232,9 +3383,23 @@ fn execute(
                     });
                 } else {
                     if let Some(kinds) = &kinds {
-                        out.totals.add(kinds, &values, status == "matched")?;
+                        out.totals.add(
+                            kinds,
+                            |i, name| {
+                                if ordered_columns {
+                                    ordered[numeric_slots[i]].as_ref()
+                                } else {
+                                    &values[name]
+                                }
+                            },
+                            status == "matched",
+                        )?;
                     }
-                    out.row(values)?;
+                    if ordered_columns {
+                        out.items.push(out.encoder.ordered_row(&ordered));
+                    } else {
+                        out.row(values)?;
+                    }
                 }
                 if let Some(reason) = reason {
                     out.record(
@@ -3260,7 +3425,9 @@ fn execute(
                     out.unrecorded += 1;
                 }
                 out.selected += 1;
-                out.locations.push(row.reference.location.clone());
+                if !unique_pointers {
+                    out.locations.push(row.reference.location.clone());
+                }
                 out.recording += recording.elapsed();
                 Ok(())
             };
@@ -3316,6 +3483,19 @@ fn execute(
             } else {
                 LINE_CHUNK
             });
+            // A handful of parents can reach hundreds of thousands of details.
+            // Bound the average detail work per job as well as the parent count.
+            let chunk = anchor_relationships
+                .iter()
+                .filter(|r| r.cardinality == Cardinality::OneToMany)
+                .fold(chunk, |limit, rel| {
+                    let children: usize = matches.candidates[&rel.id]
+                        .iter()
+                        .map(|rows| rows.len())
+                        .sum();
+                    let per_parent = children.div_ceil(anchor_records.max(1)).max(1);
+                    limit.min((8192 / per_parent).max(1))
+                });
             let threads = if anchor_records > chunk {
                 parallel::workers()
             } else {
@@ -3623,15 +3803,15 @@ struct ScopeTotals {
 }
 impl ScopeTotals {
     /// Add one output row; `matched` rows are comparable.
-    fn add(
+    fn add<'a>(
         &mut self,
         names: &BTreeMap<String, Numeric>,
-        row: &BTreeMap<String, Value>,
+        value: impl Fn(usize, &str) -> &'a Value,
         matched: bool,
     ) -> Result<()> {
         self.rows[0] += 1;
         self.rows[if matched { 1 } else { 2 }] += 1;
-        for (name, &kind) in names {
+        for (i, (name, &kind)) in names.iter().enumerate() {
             if !self.columns.contains_key(name) {
                 self.columns.insert(name.clone(), ColumnTotals::default());
             }
@@ -3641,7 +3821,7 @@ impl ScopeTotals {
             } else {
                 &mut column.unresolved
             };
-            match (&row[name], kind) {
+            match (value(i, name), kind) {
                 (Value::Null, Numeric::Int) => {
                     add_int(&mut column.population, None);
                     add_int(subset, None);
@@ -4507,24 +4687,40 @@ fn reduce<'a>(values: impl ExactSizeIterator<Item = &'a Value>, function: &str) 
                 })
             }
             Value::Decimal { .. } => {
-                let mut parsed = smallvec::SmallVec::<[crate::scalar::Decimal; 4]>::new();
-                let mut max_scale = 0u8;
+                // Accumulate ordinary fixed-scale amounts in a register. If a
+                // partial sum outgrows a decimal, keep exact wide arithmetic
+                // until the end: later terms can cancel the excess.
+                let mut narrow = crate::scalar::Decimal {
+                    coefficient: 0,
+                    scale: 0,
+                };
+                let mut wide = None;
                 for value in values {
-                    if let Value::Decimal { value } = value {
-                        let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
-                        max_scale = max_scale.max(d.scale);
-                        parsed.push(d);
-                    } else {
+                    let Value::Decimal { value } = value else {
                         return Err(Error::new("TYPE_MISMATCH", "aggregate", "mixed sum types"));
+                    };
+                    let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
+                    if wide.is_none()
+                        && let Ok(total) = narrow.checked_add(d)
+                    {
+                        narrow = total;
+                        continue;
                     }
+                    let sum = wide.get_or_insert_with(|| Sum {
+                        value: narrow.coefficient.into(),
+                        scale: narrow.scale,
+                        nulls: 0,
+                    });
+                    add_decimal(sum, Some((d.coefficient, d.scale)));
                 }
-                let mut sum = num_bigint::BigInt::from(0);
-                for d in parsed {
-                    let factor = num_bigint::BigInt::from(10).pow(u32::from(max_scale - d.scale));
-                    sum += num_bigint::BigInt::from(d.coefficient) * factor;
-                }
-                let d = crate::scalar::Decimal::from_big(sum, max_scale)
-                    .map_err(|e| Error::new("ARITHMETIC_OVERFLOW", "aggregate", e.to_string()))?;
+                let d = match wide {
+                    None => narrow,
+                    Some(sum) => {
+                        crate::scalar::Decimal::from_big(sum.value, sum.scale).map_err(|e| {
+                            Error::new("ARITHMETIC_OVERFLOW", "aggregate", e.to_string())
+                        })?
+                    }
+                };
                 Ok(Value::Decimal {
                     value: d.to_string(),
                 })
@@ -4738,7 +4934,7 @@ impl<'a> DetailAggregate<'a> {
 /// The detail aggregates a column needs, in the order preparation checks them.
 struct OutputExpression<'a> {
     expr: &'a Expr,
-    aggregates: Vec<(&'a Expr, DetailAggregate<'a>)>,
+    aggregates: Vec<(&'a Expr, DetailAggregate<'a>, usize)>,
 }
 
 impl<'a> OutputExpression<'a> {
@@ -4795,7 +4991,7 @@ impl<'a> OutputExpression<'a> {
                     filter.as_deref(),
                     &output.complete,
                 );
-                self.aggregates.push((expr, aggregate));
+                self.aggregates.push((expr, aggregate, 0));
             }
             Expr::Case {
                 condition,
@@ -4823,28 +5019,23 @@ impl<'a> OutputExpression<'a> {
         values: &mut Vec<Value>,
         resolver: &mut impl FnMut(&str, &str, &[String]) -> Result<Value>,
     ) -> Result<Value> {
-        if let [(node, aggregate)] = self.aggregates.as_slice()
-            && std::ptr::eq(*node, self.expr)
-        {
-            return aggregate.evaluate(recipe, sources, matches, row_index);
-        }
-        // Check every detail reduction before scalar evaluation, including
-        // aggregates inside branches CASE and COALESCE might skip.
-        values.clear();
-        for (_, aggregate) in &self.aggregates {
-            values.push(aggregate.evaluate(recipe, sources, matches, row_index)?);
+        // Check reductions even in branches CASE and COALESCE might skip.
+        for (_, aggregate, slot) in &self.aggregates {
+            if *slot == values.len() {
+                values.push(aggregate.evaluate(recipe, sources, matches, row_index)?);
+            }
         }
         crate::eval::eval_bound(
             self.expr,
             &|id| features.get(id).copied(),
             resolver,
             &mut |expr| {
-                let slot = self
+                let (_, _, slot) = self
                     .aggregates
                     .iter()
-                    .position(|(node, _)| std::ptr::eq(*node, expr))
+                    .find(|(node, _, _)| std::ptr::eq(*node, expr))
                     .expect("every aggregate evaluated by this expression has a slot");
-                Ok(values[slot].clone())
+                Ok(values[*slot].clone())
             },
         )
     }
@@ -5144,7 +5335,9 @@ fn resolve_path(
         if outcome.agreed_duplicates {
             reasons.push(outcome.clone());
         }
-        collect_upstream_agreed(recipe, matches, outcomes, rel, position, reasons);
+        if matches.has_agreements {
+            collect_upstream_agreed(recipe, matches, outcomes, rel, position, reasons);
+        }
         position = matches.candidates[&rel.id][position][0];
         current = &rel.to;
     }

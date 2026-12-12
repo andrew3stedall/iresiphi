@@ -1262,3 +1262,35 @@ fn nested_declarations_reject_ambiguous_inheritance_and_invalid_pointers() {
     one.recipe.sources[0].projection.each[0].path = "/bad~".into();
     assert_eq!(one.code(), "INVALID_PROJECTION");
 }
+
+#[test]
+fn large_nested_arrays_preserve_global_indices_and_validate_every_fragment() {
+    let padding = r#"escaped " }, { \ "#.repeat(320);
+    let parents: Vec<_> = (0..90)
+        .map(|i| {
+            let lines = if i % 3 == 0 {
+                json!([])
+            } else {
+                json!([{"id":i.to_string()}])
+            };
+            json!({"lines":lines,"note":padding})
+        })
+        .collect();
+    let bytes = serde_json::to_vec_pretty(&parents).unwrap();
+    assert!(bytes.len() > 256 * 1024);
+    let mut one = nested_lines(&bytes);
+    let rows = one.read().unwrap();
+    assert_eq!(rows.len(), 60);
+    for (row, i) in rows.iter().zip((0..90).filter(|i| i % 3 != 0)) {
+        assert_eq!(row.reference.location, format!("/{i}/lines/0"));
+        assert_eq!(row.fields["id"], s(&i.to_string()));
+    }
+    one.policy.limits.lookup_rows = 59;
+    assert_eq!(one.code(), "RESOURCE_LIMIT");
+    let mut bad = String::from_utf8(bytes).unwrap();
+    bad.pop();
+    bad.push_str(r#",{"lines":[],"extra":{"x":0,"\u0078":1}}]"#);
+    assert_eq!(nested_lines(bad.as_bytes()).code(), "DUPLICATE_JSON_KEY");
+    let malformed = bad.replace(r#",{"lines":[],"extra""#, r#",,{"lines":[],"extra""#);
+    assert_eq!(nested_lines(malformed.as_bytes()).code(), "INVALID_JSON");
+}

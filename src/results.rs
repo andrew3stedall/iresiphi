@@ -237,17 +237,46 @@ impl Encoder {
         }) else {
             return Ok(Encoded::Row { bytes, values });
         };
-        let start = self.text.len();
-        let first = self.ends.len();
-        for column in columns {
-            crate::sink::push_csv_text(&mut self.text, &values[column]);
-            self.ends.push(self.text.len());
+        let columns = columns.iter().map(|column| &values[column]);
+        Ok(Self::encode_fields(
+            &mut self.text,
+            &mut self.ends,
+            bytes,
+            columns,
+        ))
+    }
+
+    /// The executor proved that declaration order matches the bundle schema.
+    pub(crate) fn ordered_row(&mut self, values: &[std::borrow::Cow<'_, Value>]) -> Encoded {
+        let columns = self.columns.as_deref().expect("bundle columns");
+        debug_assert_eq!(columns.len(), values.len());
+        let fields = values.iter().map(|v| v.as_ref());
+        let bytes =
+            crate::admission::typed_map_size(columns.len(), columns.iter().zip(fields.clone()));
+        Self::encode_fields(
+            &mut self.text,
+            &mut self.ends,
+            usize::try_from(bytes).unwrap_or(usize::MAX),
+            fields,
+        )
+    }
+    fn encode_fields<'a>(
+        text: &mut Vec<u8>,
+        ends: &mut Vec<usize>,
+        bytes: usize,
+        values: impl Iterator<Item = &'a Value>,
+    ) -> Encoded {
+        let start = text.len();
+        let first = ends.len();
+        for value in values {
+            crate::sink::push_csv_text(text, value);
+            ends.push(text.len());
         }
-        Ok(Encoded::RowText {
+        Encoded::RowText {
             bytes,
             start,
-            ends: first..self.ends.len(),
-        })
+            ends: first..ends.len(),
+        }
     }
     pub(crate) fn record(
         &mut self,

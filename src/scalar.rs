@@ -323,18 +323,24 @@ pub(crate) fn match_key<'a>(
     names: &[String],
 ) -> Result<Option<MatchKey<'a>>, crate::model::Error> {
     use crate::model::Value;
-    let values = || {
+    match_values(
         names
             .iter()
-            .map(|name| row.fields.get(name).unwrap_or(&Value::Null))
-    };
-    let canonical = || canonical_key(values()).map(|key| key.map(MatchKey::Canonical));
-    if names.len() > 3 {
+            .map(|name| row.fields.get(name).unwrap_or(&Value::Null)),
+    )
+}
+
+pub(crate) fn match_values<'a>(
+    values: impl ExactSizeIterator<Item = &'a crate::model::Value> + Clone,
+) -> Result<Option<MatchKey<'a>>, crate::model::Error> {
+    use crate::model::Value;
+    let canonical = || canonical_key(values.clone()).map(|key| key.map(MatchKey::Canonical));
+    if values.len() > 3 {
         return canonical();
     }
     let mut parts = [None; 3];
     let mut null = false;
-    for (part, value) in parts.iter_mut().zip(values()) {
+    for (part, value) in parts.iter_mut().zip(values.clone()) {
         match value {
             Value::Decimal { .. } => return canonical(),
             Value::Null => null = true,

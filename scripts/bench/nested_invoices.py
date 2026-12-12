@@ -8,18 +8,19 @@ import json
 import os
 from pathlib import Path
 import shutil
+from statistics import median
 import tempfile
 import time
 
 
-def run(root, work, independent):
+def run(root, work, label, executable):
     paths = {
         name: root / f"{name}.json"
         for name in ("invoices", "products", "store_states", "rate_card")
     }
     for name in ("sales_lines", "store_groups"):
         paths[name] = paths["invoices"]
-        if independent:
+        if label == "independent":
             paths[name] = work / f"{name}.json"
             shutil.copyfile(paths["invoices"], paths[name])
     bindings = {
@@ -38,7 +39,7 @@ def run(root, work, independent):
     for name, obj in [("bindings", bindings), ("policy", policy)]:
         (work / name).write_text(json.dumps(obj))
     args = [
-        "target/release/examples/run", "examples/nested_invoices.iresiphi",
+        str(executable), "examples/nested_invoices.iresiphi",
         str(work / "bindings"), str(work / "policy"), str(work / "run"),
     ]
     start = time.monotonic()
@@ -50,7 +51,7 @@ def run(root, work, independent):
     bundle = work / "run/bundle-1"
     manifest = json.loads((bundle / "manifest.json").read_text())
     size = sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())
-    print("independent" if independent else "shared", round(seconds, 3),
+    print(label, round(seconds, 3),
           usage.ru_maxrss, size, manifest["bytes_read"], flush=True)
     hashes = {}
     for path in bundle.glob("*.csv"):
@@ -61,19 +62,35 @@ def run(root, work, independent):
             for name in ("header_variance", "store_variance", "variance"):
                 if name in rows.fieldnames:
                     print(name, "nonzero", sum(Decimal(r[name]) != 0 for r in rows), flush=True)
-    return hashes
+    checks = {name: manifest[name] for name in (
+        "recipe_hash", "counts", "source_rows", "data_checks", "reconciliation",
+        "totals", "resolved_rows", "unresolved_rows", "retained_result_bytes",
+    )}
+    return (hashes, checks), (seconds, usage.ru_maxrss, size)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path)
     parser.add_argument("--pairs", type=int, default=3)
+    parser.add_argument("--baseline", type=Path,
+                        help="Compare a previous release executable using the same shared paths")
     args = parser.parse_args()
+    if args.pairs < 1:
+        parser.error("--pairs must be positive")
+    current = Path("target/release/examples/run")
+    cases = [("baseline", args.baseline) if args.baseline else ("independent", current),
+             ("shared", current)]
+    samples = {label: [] for label, _ in cases}
     previous = None
     for i in range(args.pairs):
-        for independent in (i % 2 == 0, i % 2 != 0):
+        for label, executable in (cases if i % 2 == 0 else reversed(cases)):
             with tempfile.TemporaryDirectory() as directory:
-                hashes = run(args.fixture.resolve(), Path(directory), independent)
-                if previous is not None and hashes != previous:
-                    raise SystemExit("CSV outputs differ")
-                previous = hashes
+                outcome, measurement = run(args.fixture.resolve(), Path(directory), label, executable)
+                if previous is not None and outcome != previous:
+                    raise SystemExit("CSV outputs or reconciliation metadata differ")
+                previous = outcome
+                samples[label].append(measurement)
+    for label, runs in samples.items():
+        seconds, rss, size = map(median, zip(*runs))
+        print(f"{label} median {seconds:.3f} s, {rss / 1024:.1f} MiB RSS, {size:,} bytes")
