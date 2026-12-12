@@ -1,0 +1,298 @@
+//! Open and read a bound file: only below an allowed root, never through a symlink,
+//! and never more bytes than the limits allow.
+use super::{
+    budgets::{charge, limit},
+    check_cancel, err, io_error,
+};
+use crate::model::*;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+/// Why a bound file cannot be opened. Diagnostics name the source, never its path.
+pub(crate) fn unreadable(cause: &std::io::Error) -> String {
+    match cause.kind() {
+        std::io::ErrorKind::NotFound => "the bound file does not exist".into(),
+        _ => format!("cannot open the bound file: {cause}"),
+    }
+}
+
+fn access_error(cause: std::io::Error) -> Error {
+    err("SOURCE_ACCESS", unreadable(&cause))
+}
+
+/// The real path of an allowed root. A root may be the source file itself, and then what is
+/// wrong with it is what is wrong with the source.
+fn read_root(root: &Path, source: &Path) -> Result<std::path::PathBuf> {
+    std::fs::canonicalize(root).map_err(|cause| {
+        if root == source {
+            return access_error(cause);
+        }
+        err(
+            "SOURCE_ACCESS",
+            format!("cannot open an allowed read root: {cause}"),
+        )
+        .with_remediation("List only existing files and directories in allowed_read_roots.")
+    })
+}
+
+/// Open below an approved root without following any path-component symlink.
+#[cfg(unix)]
+pub(super) fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
+    use std::{
+        ffi::CString,
+        os::fd::{AsRawFd, FromRawFd},
+    };
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir().map_err(io_error)?.join(path)
+    };
+    if absolute
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(err("POLICY_DENIED", "parent path components are forbidden"));
+    }
+    for root in roots {
+        let root = read_root(root, &absolute)?;
+        let Ok(relative) = absolute.strip_prefix(&root) else {
+            continue;
+        };
+        // A root that is the source itself is opened from the directory that holds it.
+        let (root, relative) = match (root.parent(), root.file_name()) {
+            (Some(parent), Some(name)) if relative.as_os_str().is_empty() => {
+                (parent.to_owned(), Path::new(name))
+            }
+            _ => (root, relative),
+        };
+        let root_c = CString::new(root.as_os_str().as_encoded_bytes()).map_err(io_error)?;
+        let fd = unsafe {
+            libc::open(
+                root_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if fd < 0 {
+            return Err(io_error(std::io::Error::last_os_error()));
+        }
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        let parts: Vec<_> = relative
+            .components()
+            .filter(|c| !matches!(c, Component::CurDir))
+            .collect();
+        if parts.is_empty() {
+            return Err(err("SOURCE_ACCESS", "source must be a regular file"));
+        }
+        for (index, part) in parts.iter().enumerate() {
+            let Component::Normal(name) = part else {
+                return Err(err("POLICY_DENIED", "invalid source path"));
+            };
+            let name = CString::new(name.as_encoded_bytes()).map_err(io_error)?;
+            let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+            if index + 1 < parts.len() {
+                flags |= libc::O_DIRECTORY;
+            }
+            let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
+            if fd < 0 {
+                let cause = std::io::Error::last_os_error();
+                // The policy refuses a symlink; anything else is the disk's answer.
+                if crate::sink::refused_symlink(&cause, file.as_raw_fd(), &name) {
+                    return Err(err("POLICY_DENIED", "source path contains symlink"));
+                }
+                return Err(access_error(cause));
+            }
+            file = unsafe { File::from_raw_fd(fd) };
+        }
+        if !file.metadata().map_err(io_error)?.is_file() {
+            return Err(err("SOURCE_ACCESS", "source must be a regular file"));
+        }
+        return Ok(file);
+    }
+    Err(err(
+        "POLICY_DENIED",
+        "source lies outside allowed read roots",
+    ))
+}
+
+/// Open a source from an approved Windows root. The handle is opened with
+/// `OPEN_REPARSE_POINT`, then checked by its final path so a junction or other
+/// reparse point cannot redirect the read outside the approved root.
+#[cfg(windows)]
+pub(super) fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
+    use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN, FILE_NAME_NORMALIZED,
+        GetFinalPathNameByHandleW,
+    };
+
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir().map_err(io_error)?.join(path)
+    };
+    if absolute
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(err("POLICY_DENIED", "parent path components are forbidden"));
+    }
+    for root in roots {
+        let root = read_root(root, &absolute)?;
+        if !absolute.starts_with(&root) {
+            continue;
+        }
+        let relative = absolute.strip_prefix(&root).map_err(io_error)?;
+        if relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(err("SOURCE_ACCESS", "source must be a regular file"));
+        }
+        let mut current = root.clone();
+        for component in relative.components() {
+            current.push(component.as_os_str());
+            let metadata = std::fs::symlink_metadata(&current).map_err(access_error)?;
+            if metadata.file_type().is_symlink() || is_windows_reparse(&metadata) {
+                return Err(err("POLICY_DENIED", "source path contains a reparse point"));
+            }
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN);
+        let file = options.open(&absolute).map_err(access_error)?;
+        let metadata = file.metadata().map_err(io_error)?;
+        if !metadata.is_file() || is_windows_reparse(&metadata) {
+            return Err(err("SOURCE_ACCESS", "source must be a regular file"));
+        }
+
+        let mut final_path = vec![0u16; 32768];
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle() as _,
+                final_path.as_mut_ptr(),
+                final_path.len() as u32,
+                FILE_NAME_NORMALIZED,
+            )
+        } as usize;
+        if length == 0 || length >= final_path.len() {
+            return Err(io_error(std::io::Error::last_os_error()));
+        }
+        let mut final_path = std::ffi::OsString::from_wide(&final_path[..length]);
+        let text = final_path.to_string_lossy().into_owned();
+        let normalized = text
+            .strip_prefix("\\\\?\\UNC\\")
+            .map(|tail| format!("\\\\{tail}"))
+            .or_else(|| text.strip_prefix("\\\\?\\").map(str::to_owned))
+            .unwrap_or(text);
+        final_path = normalized.into();
+        let final_text = final_path.to_string_lossy();
+        let root_folded = root
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase();
+        let final_folded = final_text.to_lowercase();
+        let contained = final_folded == root_folded
+            || (final_folded.starts_with(&root_folded)
+                && final_folded
+                    .as_bytes()
+                    .get(root_folded.len())
+                    .is_some_and(|byte| *byte == b'\\' || *byte == b'/'));
+        if !contained {
+            return Err(err(
+                "POLICY_DENIED",
+                "source lies outside allowed read roots",
+            ));
+        }
+        return Ok(file);
+    }
+    Err(err(
+        "POLICY_DENIED",
+        "source lies outside allowed read roots",
+    ))
+}
+
+#[cfg(windows)]
+fn is_windows_reparse(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+pub(super) fn read_bytes(
+    binding: &Binding,
+    policy: &Policy,
+    total: &mut usize,
+    meter: Option<&AtomicUsize>,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    let mut file = open_permitted(&binding.path, &policy.allowed_read_roots)?;
+    let before = file.metadata().map_err(io_error)?;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    let before_signature = (
+        before.len(),
+        before.mtime(),
+        before.mtime_nsec(),
+        before.ctime(),
+        before.ctime_nsec(),
+    );
+    #[cfg(windows)]
+    let before_signature = {
+        use std::os::windows::fs::MetadataExt;
+        (before.file_size(), before.last_write_time())
+    };
+    limit(
+        before.len() <= policy.limits.file_bytes as u64,
+        "encoded file bytes",
+    )?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 65536];
+    loop {
+        check_cancel(cancel)?;
+        let n = file.read(&mut chunk).map_err(io_error)?;
+        if n == 0 {
+            break;
+        }
+        limit(
+            bytes.len().saturating_add(n) <= policy.limits.file_bytes,
+            "encoded file bytes",
+        )?;
+        *total = total.saturating_add(n);
+        limit(
+            *total <= policy.limits.input_bytes,
+            "aggregate encoded input bytes",
+        )?;
+        charge(
+            meter,
+            n,
+            policy.limits.input_bytes,
+            "aggregate encoded input bytes",
+        )?;
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    let after = file.metadata().map_err(io_error)?;
+    #[cfg(unix)]
+    let after_signature = (
+        after.len(),
+        after.mtime(),
+        after.mtime_nsec(),
+        after.ctime(),
+        after.ctime_nsec(),
+    );
+    #[cfg(windows)]
+    let after_signature = {
+        use std::os::windows::fs::MetadataExt;
+        (after.file_size(), after.last_write_time())
+    };
+    if before_signature != after_signature {
+        return Err(err(
+            "SOURCE_CHANGED",
+            "source changed while reading; materialization is not certified",
+        ));
+    }
+    Ok(bytes)
+}
