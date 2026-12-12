@@ -1,7 +1,7 @@
-//! Issue #82: failures that a multi-core run could reorder. Each case passes on
-//! the sequential executor; the council evaluators found candidates that
-//! reported a later failure, or hung. Every run has a watchdog, so a deadlock
-//! fails the test instead of the suite.
+//! Failures that a multi-core run could reorder. Each case passes on the
+//! sequential executor; an earlier attempt at several threads reported a later
+//! failure, or hung. Every run has a watchdog, so a deadlock fails the test
+//! instead of the suite.
 #[cfg(unix)]
 use iresiphi::RunPhase;
 use iresiphi::{Cancellation, ExecutionContext, RunReport, model::*};

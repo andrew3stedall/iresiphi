@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const api = require('..');
-// Shared with the Rust and Python suites (docs/spec/slice-2.md acceptance fixture).
+// Shared with the Rust and Python suites (the fixture is described in
+// docs/spec/slice-2.md).
 const golden = JSON.parse(fs.readFileSync('../../tests/fixtures/customer_month.parity.json', 'utf8'));
 const inputs = {
   customers: 'CustNo,SalesArea,Share\nA,North,1\nB,North,3\nC,South,1\n',

@@ -1,3 +1,8 @@
+//! Run a recipe. [`ExecutionContext::run`] keeps the results in memory and
+//! [`ExecutionContext::run_bundle`] writes them to a new directory; both check the
+//! recipe, then call `execute`, whose body lists the steps of a run in order.
+//! Each step has a module of its own below. docs/code-map.md follows one run
+//! through them.
 mod agreement;
 mod allocation_entries;
 mod batches;
@@ -50,7 +55,7 @@ pub struct RunReport {
     pub status: String,
     pub tables: BTreeMap<String, Table>,
     /// Primary evidence: one record per recorded output line. The policy's
-    /// evidence level decides which lines are recorded (docs/spec/slice-6.md).
+    /// evidence level decides which lines are recorded.
     pub evidence: Vec<serde_json::Value>,
     /// One record per qualified to-one lookup candidate of an output line.
     #[serde(default)]
@@ -247,7 +252,7 @@ fn at_record(mut e: Error, reference: &SourceReference) -> Error {
 }
 
 struct Execution {
-    /// Records per evidence table, in [`Record`] order.
+    /// Records per evidence table, in [`crate::results::Record`] order.
     records: [usize; 4],
     /// Exact serialized size of the result and evidence tables.
     result_bytes: usize,

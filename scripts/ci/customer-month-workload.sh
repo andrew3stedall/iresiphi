@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Customer/month workload (docs/spec/slice-7.md): an explicit population with
-# activity, a broadcast target and an allocated target, measured like the
-# 100,000-line workload.
+# Customer/month workload: an explicit population with activity, a broadcast
+# target and an allocated target, measured like the 100,000-line workload.
 set -euo pipefail
 [[ "$(uname -m)" == "${IRESIPHI_EXPECTED_ARCH:-x86_64}" ]]
 mkdir -p ci-artifacts/customer-month
@@ -39,13 +38,13 @@ assert allocated['conserved'] is True, allocated
 assert Decimal(allocated['assigned_total']) == Decimal(allocated['source_total']) == Decimal(expected['allocated_target']), allocated
 check = manifest['allocations']['customer_targets']['allocated_target']['check']
 assert check['status'] == 'passed' and check['partitions'] == expected['partitions'], check
-# Phase 6: the population's activity spills over limits.target_bytes, and
+# The population's activity spills over limits.target_bytes, and
 # allocation keeps one entry per member.
 spilled = manifest['sources']['transactions'].get('spilled')
 assert spilled and spilled['records'] == int(expected['transactions']), manifest['sources']['transactions']
 summary = manifest['allocations']['customer_targets']['allocated_target']
 assert summary['entries'] == expected['members'] and summary['entry_bytes'] > 0, summary
-# Phase 7: members are derived from their recipient and period, not stored.
+# Members are derived from their recipient and period, not stored.
 assert population['derived']['stored'] is False, population
 print(json.dumps({'peak_rss_after_delivery_bytes': report['peak_rss_after_delivery_bytes'], 'run_bundle_wall_us': report['run_bundle_wall_us']}))
 PY

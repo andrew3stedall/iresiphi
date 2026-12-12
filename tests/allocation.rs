@@ -1,7 +1,7 @@
-//! Ticket #29: allocation as a distinct declared operation over an explicit
-//! population, with exact shares, residual policies, per-partition conservation,
-//! the edge-case diagnostics, filter timing and evidence, through the public
-//! validate/explain/run seam. Contract: docs/spec/slice-2.md.
+//! Allocation as a distinct declared operation over an explicit population,
+//! with exact shares, residual policies, per-partition conservation, the
+//! edge-case diagnostics, filter timing and evidence, through the public
+//! validate/explain/run seam. The contract is in docs/spec/slice-2.md.
 #[path = "support/customer_month.rs"]
 mod customer_month;
 use customer_month::*;

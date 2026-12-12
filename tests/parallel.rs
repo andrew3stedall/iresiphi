@@ -1,7 +1,7 @@
-//! Issue #82: whatever a run does on more than one core, its results are those
-//! of the single-threaded run. Bundles of generated workloads match goldens
-//! recorded from the sequential executor, and when several sources or several
-//! lines fail, the run reports the failure a sequential run meets first.
+//! Whatever a run does on more than one core, its results are those of the
+//! single-threaded run. Bundles of generated workloads match goldens recorded
+//! from the sequential executor, and when several sources or several lines
+//! fail, the run reports the failure a sequential run meets first.
 //!
 //! Goldens live in `tests/fixtures/parallel.goldens.json`. Regenerate them, only
 //! for an intended change in results, with

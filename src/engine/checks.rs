@@ -220,10 +220,10 @@ pub(super) fn check_uniqueness(
     Ok(uniqueness)
 }
 
-/// Population and identity invariants of one output, asserted after execution
-/// (decision #11): every selected anchor line appears exactly once, in both the
-/// output (or its group members) and the evidence, and a line-grain output without
-/// a final filter keeps every eligible line.
+/// Population and identity invariants of one output, asserted after execution:
+/// every selected anchor line appears exactly once, in both the output (or its
+/// group members) and the evidence, and a line-grain output without a final
+/// filter keeps every eligible line.
 pub(super) fn check_population(
     output: &Output,
     anchor_records: usize,

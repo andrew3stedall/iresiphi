@@ -1,4 +1,9 @@
-//! Source-preserving local recipes.
+//! Run recipes over files that keep their own structure, and trace every result to
+//! the records it came from.
+//!
+//! [`Recipe`] is what to calculate, [`Bindings`] say which files to read, and
+//! [`ExecutionContext::run`] does the work. [`validate`] and [`explain`] look at a
+//! recipe without running it. docs/code-map.md follows a run through the modules.
 pub mod access;
 mod admission;
 mod allocation;

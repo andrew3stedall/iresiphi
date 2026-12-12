@@ -1,4 +1,4 @@
-//! Ticket #23: the Rust half of Rust/Python public parity.
+//! The Rust half of Rust/Python public parity.
 //!
 //! The two-supplier fixture's recipe hash, expected results and tiny error cases
 //! are computed through the public Rust API and compared to the committed

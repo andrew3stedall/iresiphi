@@ -1,4 +1,4 @@
-//! Run admission, resource accounting and bundle delivery (decision 13).
+//! Run admission, resource accounting and bundle delivery.
 //!
 //! The default profile is one active run per execution context, two execution
 //! partitions for engine joins, batches of at most `batch_rows`, and pull-based
@@ -566,8 +566,8 @@ pub(crate) fn deliver(
     }
 }
 
-/// Issue #67: an evidence record's batch size is its compact JSON length,
-/// measured by `evidence_size` without building the text.
+/// An evidence record's batch size is its compact JSON length, measured by
+/// `evidence_size` without building the text.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,7 +825,7 @@ mod tests {
         count
     }
 
-    /// Issue #69: a manifest with two scopes and two numeric columns each.
+    /// A manifest with two scopes and two numeric columns each.
     fn reconciliation_manifest() -> serde_json::Value {
         let scope = json!({
             "rows": {"population": 3, "resolved": 2, "unresolved": 1},

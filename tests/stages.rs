@@ -1,4 +1,4 @@
-//! Outputs that summarise another output (#115), through the public
+//! Outputs that summarise another output, through the public
 //! validate/explain/run seam over CSV files.
 use iresiphi::{
     ExecutionContext, RunReport,

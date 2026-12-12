@@ -1,4 +1,4 @@
-//! Cooperative run cancellation (decision 13).
+//! Stopping a run early when its caller asks.
 //!
 //! One token per run is checked between parsing chunks, batches, engine polls and
 //! output writes. Cancellation is a request: blocking adapter or operator work may

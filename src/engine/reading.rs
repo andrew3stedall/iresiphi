@@ -115,11 +115,11 @@ fn pushed_scans(progress: &Progress) -> impl Iterator<Item = &serde_json::Value>
         .filter(|placement| placement["scan"] == "source")
 }
 
-/// Sources read only as the anchor of line or grouped outputs
-/// (docs/spec/slice-7.md, phase 3). The executor holds their key records:
-/// identity, relationship keys and references, which is all that lookups,
-/// identity checks, transfers and detail parents read. Each output anchored at
-/// one reads its records again in batches. Every other source is held.
+/// Sources read only as the anchor of line or grouped outputs. The executor
+/// holds their key records: identity, relationship keys and references, which
+/// is all that lookups, identity checks, transfers and detail parents read.
+/// Each output anchored at one reads its records again in batches. Every other
+/// source is held.
 fn streamed_anchors(recipe: &Recipe) -> std::collections::BTreeSet<String> {
     recipe
         .sources
@@ -144,12 +144,12 @@ fn streamed_anchors(recipe: &Recipe) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Sources that may be spilled when they exceed `limits.target_bytes`
-/// (docs/spec/slice-7.md, phases 4 to 7): to-one lookup targets, one-to-many
-/// details and a population's recipients. Every output reads such a source
-/// only within a batch of its anchor lines, including an output anchored at
-/// it, and an allocation only within a batch of population members, which
-/// read their recipients' records first. An allocation quantity is held.
+/// Sources that may be spilled when they exceed `limits.target_bytes`: to-one
+/// lookup targets, one-to-many details and a population's recipients. Every
+/// output reads such a source only within a batch of its anchor lines,
+/// including an output anchored at it, and an allocation only within a batch of
+/// population members, which read their recipients' records first. An
+/// allocation quantity is held.
 fn spillable_targets(recipe: &Recipe) -> std::collections::BTreeSet<String> {
     recipe
         .sources
@@ -168,10 +168,10 @@ fn spillable_targets(recipe: &Recipe) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Sources read only for a population's periods (docs/spec/slice-7.md,
-/// phase 6): no output anchors at them, no relationship starts or ends at
-/// them, and no population or allocation takes recipients or a quantity from
-/// them. Their first read takes the distinct periods and keeps nothing else.
+/// Sources read only for a population's periods: no output anchors at them, no
+/// relationship starts or ends at them, and no population or allocation takes
+/// recipients or a quantity from them. Their first read takes the distinct
+/// periods and keeps nothing else.
 fn period_sources(recipe: &Recipe) -> std::collections::BTreeSet<String> {
     recipe
         .populations

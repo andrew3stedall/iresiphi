@@ -94,18 +94,15 @@ pub struct SourceRead {
     #[serde(default)]
     pub conversion_us: u64,
     /// Present when the executor streamed this source as an output anchor: the
-    /// fields it held of each record and how many times it read the source
-    /// (docs/spec/slice-7.md, phase 3).
+    /// fields it held of each record and how many times it read the source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streamed: Option<serde_json::Value>,
-    /// Present when this relationship target exceeded `limits.target_bytes`: the
-    /// fields it held of each record and where its records were read again
-    /// (docs/spec/slice-7.md, phase 4).
+    /// Present when this relationship target exceeded `limits.target_bytes`:
+    /// the fields it held of each record and where its records were read again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spilled: Option<serde_json::Value>,
     /// Present when the source was read only for a population's periods: the
-    /// number of distinct periods each field gave (docs/spec/slice-7.md,
-    /// phase 6).
+    /// number of distinct periods each field gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub periods: Option<serde_json::Value>,
 }

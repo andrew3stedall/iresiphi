@@ -1,4 +1,4 @@
-"""Slice 3 placement acceptance through the installed public Python API."""
+"""SQLite placement and key transfer through the installed public Python API."""
 import datetime
 import sqlite3
 import tempfile
@@ -121,7 +121,7 @@ class SQLitePlacement(unittest.TestCase):
             self.assertEqual((recipe.hash, recipe.canonical_json()), original)
 
     def test_key_transfer_reduces_a_sqlite_target_from_csv_orders(self):
-        """Slice 5: orders in CSV, customers in SQLite, keys sent under policy."""
+        """Orders in CSV, customers in SQLite, keys sent under policy."""
         (self.root / 'orders.csv').write_text(
             'order_no,cust,booked,net,open\n' + ''.join(
                 f'{n},{c},{d},{net},{"true" if o else "false"}\n'

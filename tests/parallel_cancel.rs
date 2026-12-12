@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
-//! Issue #82: cancelling a run while sources are read, or while output lines
-//! are built, publishes nothing, and no thread the run started outlives it.
+//! Cancelling a run while sources are read, or while output lines are built,
+//! publishes nothing, and no thread the run started outlives it.
 //!
 //! The run is cancelled at a sweep of delays after it enters the parse phase.
 //! Each attempt either stops with `CANCELLED` and leaves no bundle or staging,

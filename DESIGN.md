@@ -1,4 +1,6 @@
-# Initial design notes
+# Design notes
+
+What Iresiphi is for, what was decided, and what is still open. The [code map](docs/code-map.md) describes the code as it is, and the [preview guide](docs/preview.md) lists what works today.
 
 ## Problem
 
@@ -14,11 +16,11 @@ The decisions below were settled on 1 December 2026, after a review of the previ
 
 **Anchor workflow.** Freight invoice reconciliation drives what is built next. Supplier invoices stay in their native schema, bridge keys map products to rate classes, and charges are checked against dated rate sheets. Features that do not serve this workflow wait.
 
-**Recipes are data.** A recipe is a saved `.iresiphi` document that can be reviewed, compared, and reused from any binding. Python and TypeScript builders may generate these documents later. They do not replace them.
+**Recipes are data.** A recipe is a saved `.iresiphi` document that can be reviewed, compared, and reused from any binding. In Python and TypeScript a recipe is written as records, lookups and expressions, and both compile to this document. They do not replace it.
 
 **Evidence.** The default records full evidence for unresolved and ambiguous lines and counts matched lines. Full per-line evidence is opt-in. New evidence work starts only when a reviewer cannot trace a wrong value with the evidence available.
 
-**Performance.** Bridge lookup memory at real freight delivery volume is the one open measurement. Other optimisation waits for a measured problem or for the baseline comparison below.
+**Performance.** Generated workloads of 100,000 lines and more are measured, and the results are in `docs/measurements`. Bridge lookup memory at real freight delivery volume has not been measured. Other optimisation waits for a measured problem or for the baseline comparison below.
 
 ### Alignment gate
 
@@ -35,7 +37,7 @@ The evaluation method is described in [Evaluating Iresiphi against its original 
 
 ### Deferred
 
-The source families, hybrid execution, and planning requirements under [Source and execution requirements](#source-and-execution-requirements) are deferred goals, not current requirements. The pilot's data chooses the next adapter.
+The source families, hybrid execution, and planning requirements under [Source and execution requirements](#source-and-execution-requirements) are deferred goals, not current requirements. JSON, CSV, XLSX and SQLite sources exist. The pilot's data chooses the next adapter.
 
 ## Vocabulary
 
@@ -43,9 +45,9 @@ The shared terminology lives in [CONTEXT.md](CONTEXT.md).
 
 ## Rust and performance
 
-Rust is the preferred implementation language for recipe validation, dependency resolution, planning, and local execution. Python and TypeScript should expose thin interfaces to the same core so calculation semantics and planning behavior stay consistent. Use host-language adapters where needed to work with existing dataframe objects, connections, and execution environments.
+Recipe validation, planning and local execution are in Rust. Python (through PyO3) and TypeScript (through napi-rs) are thin interfaces to the same core, so a calculation means the same in each. Host-language adapters may be added where they are needed to work with existing dataframe objects, connections, and execution environments.
 
-For local computation, evaluate an existing Rust execution engine before building joins, aggregation, or an optimizer from scratch. The engine and binding technologies remain open decisions. Remote operations should execute in Snowflake, SQL databases, or Spark when the chosen plan calls for them; a Rust core does not require local execution of all work.
+Lines, matching and totals are calculated by Iresiphi's own code, which keeps the source record behind every value. DataFusion does some of the joins. [Engine and bindings evidence](docs/research/preview-engine-bindings.md) records why it and the binding tools were chosen. Remote operations should execute in Snowflake, SQL databases, or Spark when the chosen plan calls for them; a Rust core does not require local execution of all work.
 
 Performance requirements should shape the design from the beginning:
 
@@ -57,7 +59,7 @@ Performance requirements should shape the design from the beginning:
 - Include required source validation and diagnostics in performance measurements. Make expensive contribution tracing explicit without silently weakening correctness checks.
 - Measure complete recipes, including source access, staging, conversion, planning, execution, and output delivery. Record latency, throughput, transferred bytes, and peak memory against representative baselines.
 
-Rust is an implementation direction, not evidence of a speed advantage. Engine choice and optimization priorities should follow correctness checks and measurements on the user's actual workflow. No benchmarks have been performed yet.
+Rust is an implementation direction, not evidence of a speed advantage. Optimization priorities should follow correctness checks and measurements on the user's actual workflow. The [workload measurements](docs/measurements/workload-100k.md) and the [pipeline profile](docs/measurements/pipeline-profile.md) cover generated data, not that workflow.
 
 ## Source and execution requirements
 
@@ -69,7 +71,7 @@ Execution should support operations pushed to a source's execution environment, 
 
 Plan from the requested fields and their relationship and transformation dependencies. Depending on that route, execution may load external data into Snowflake, process Snowflake results elsewhere, or combine both. Preserve semantic path choices and consider shared dependencies across the complete output when choosing placement.
 
-These are product requirements, not a claim that connectors or executors already exist. Proposed module responsibilities, constraints, and examples are recorded in [Sources and execution](docs/design/sources-and-execution.md).
+These are product requirements for the long term. Today a run reads local JSON, CSV, XLSX and SQLite files and executes locally, except that a SQLite database can apply filters and receive lookup keys. Proposed module responsibilities, constraints, and examples are recorded in [Sources and execution](docs/design/sources-and-execution.md).
 
 ## Granularity operations
 
@@ -81,20 +83,20 @@ These operations should be explicit because they have different meanings and ris
 
 ## Naming
 
-- Project and intended package name: `iresiphi`.
-- Preferred Python and TypeScript import alias: `rsp`.
-- Core configuration object: `Recipe`.
-- Illustrative recipe extension: `.iresiphi`.
+- Project and package name: `iresiphi`.
+- Import alias in Python and TypeScript: `rsp`.
+- Core object: `Recipe`.
+- Recipe file extension: `.iresiphi`.
 
 The Python distribution, Python import package, npm package, Rust crate, repository, and extension may have different technical constraints; keep their names aligned where practical. Recheck registry availability before publishing.
 
-## Initial questions
+## Initial questions and their answers
 
-These questions motivated the [developer-preview decision map](https://github.com/andrew3stedall/iresiphi/issues/2). Consult its linked resolutions for current preview choices; this document records the original design direction.
+These questions started the [developer-preview decision map](https://github.com/andrew3stedall/iresiphi/issues/2), whose linked resolutions give the reasons.
 
-1. What concrete recurring workflow should become the first example?
-2. Which contrasting source adapters and executors should demonstrate cross-source composition first, while preserving the broader source and execution requirements?
-3. Should recipes be declared in Python/TypeScript, serialized as data, or support both?
-4. Which serialization format and schema versioning policy should recipe files use?
-5. How should the engine detect and report unmatched keys, duplicate matches, and unexpected row-count changes?
-6. Which Rust binding approach best supports Python and Node.js while keeping the core portable?
+1. **Which recurring workflow comes first?** Invoice review against contracted rates, and from it the freight reconciliation described above.
+2. **Which sources come first?** JSON, CSV and XLSX files, then SQLite, which can also filter at the source. Other databases, dataframes and Spark are open.
+3. **Are recipes written in Python and TypeScript, or as data?** Both. The code compiles to the document.
+4. **Which format and versioning?** JSON with a `format_version`, currently `0.1`, and a hash of its canonical form.
+5. **How are unmatched keys, duplicates and changed row counts reported?** Every line keeps a status and a reason, relationships declare how many matches they expect, and each run writes the checks it made to its manifest.
+6. **Which bindings?** PyO3 for Python and napi-rs for Node.js, over the same Rust core.

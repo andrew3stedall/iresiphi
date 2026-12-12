@@ -1,3 +1,10 @@
+//! The types of a run's inputs: the recipe document (format 0.1), the bindings
+//! that say which file each source is read from, and the policy with its limits.
+//! [`Error`], the one diagnostic type everything returns, is here too.
+//!
+//! The recipe types are the document format. A renamed or added field changes what
+//! a saved `.iresiphi` file may say, so an added field is left out of the canonical
+//! JSON when it is unused and older recipes keep their hashes.
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -65,8 +72,8 @@ pub struct Recipe {
     pub bundled_definitions: BTreeMap<String, BundledDefinition>,
     #[serde(default)]
     pub annotations: BTreeMap<String, serde_json::Value>,
-    /// Explicit output populations (slice 2). Omitted when empty, so recipes that
-    /// declare none keep their canonical JSON and hash.
+    /// Explicit output populations. Omitted when empty, so recipes that declare
+    /// none keep their canonical JSON and hash.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub populations: Vec<Population>,
 }
@@ -396,12 +403,12 @@ pub struct Limits {
     pub retained_bytes: usize,
     pub batch_rows: usize,
     pub batch_bytes: usize,
-    /// Key values one transfer may send to a source (docs/spec/slice-5.md).
+    /// Key values one transfer may send to a source.
     pub transfer_keys: usize,
     /// Serialized bytes of one relationship target's records held in memory,
     /// for a lookup target or a one-to-many detail. A larger source keeps only
-    /// its key records and reads the records a batch of anchor lines needs
-    /// when it needs them (docs/spec/slice-7.md, phases 4 and 5).
+    /// its key records and reads the records a batch of anchor lines needs when
+    /// it needs them.
     pub target_bytes: usize,
 }
 impl Default for Limits {
@@ -436,19 +443,19 @@ pub struct Policy {
     pub limits: Limits,
     #[serde(default)]
     pub diagnostic_values: bool,
-    /// Where operations may run (docs/spec/slice-3.md). Local unless stated.
+    /// Where operations may run. Local unless stated.
     #[serde(default)]
     pub placement: Placement,
-    /// What may move between environments (docs/spec/slice-5.md). None unless stated.
+    /// What may move between environments. None unless stated.
     #[serde(default)]
     pub transfers: Transfers,
-    /// Which lines a run records evidence for (docs/spec/slice-6.md). Lines
-    /// that did not resolve unless stated.
+    /// Which lines a run records evidence for. Lines that did not resolve
+    /// unless stated.
     #[serde(default)]
     pub evidence: Evidence,
-    /// Directory spilled lookup targets write their temporary files in
-    /// (docs/spec/slice-7.md). It must lie under an allowed output root. The
-    /// system temporary directory unless stated.
+    /// Directory spilled lookup targets write their temporary files in. It must
+    /// lie under an allowed output root. The system temporary directory unless
+    /// stated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spill_directory: Option<PathBuf>,
 }
@@ -487,9 +494,9 @@ pub enum Placement {
     /// Eligibility on a source that can filter must run there, or planning fails.
     RequireSource,
 }
-/// A structured diagnostic record (decision #9). `code`, `phase` and `message`
-/// are always present; the remaining fields locate and bound the problem. Values
-/// are omitted unless `Policy::diagnostic_values` opts in.
+/// A structured diagnostic record. `code`, `phase` and `message` are always
+/// present; the remaining fields locate and bound the problem. Values are
+/// omitted unless `Policy::diagnostic_values` opts in.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Error {
     /// Stable machine-readable code.
@@ -771,9 +778,10 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// A measure of a grouped output (decision #7). `expr` and `filter` are evaluated
-/// at the anchor (line) grain and may reference the output's own line columns,
-/// including `_status`, as `{"op":"field","source":<output id>,"field":<name>}`.
+/// A measure of a grouped output. `expr` and `filter` are evaluated at the
+/// anchor (line) grain and may reference the output's own line columns,
+/// including `_status`, as `{"op":"field","source":<output
+/// id>,"field":<name>}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupAggregate {
@@ -822,7 +830,7 @@ pub struct Catalog {
 }
 
 // ---------------------------------------------------------------------------
-// Slice 2: explicit populations and allocation.
+// Explicit populations and allocation.
 
 /// The calendar a period set and a period derivation use. Format 0.1 knows
 /// calendar months only, written `YYYY-MM`.
@@ -904,7 +912,8 @@ pub enum Unallocated {
 }
 
 /// Allocation of a coarse quantity onto the members of an output's population
-/// (contract: docs/spec/slice-2.md). It is never derived from a join or a broadcast.
+/// (the contract is in docs/spec/slice-2.md). It is never derived from a join
+/// or a broadcast.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Allocation {

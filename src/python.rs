@@ -1,4 +1,4 @@
-//! Python bindings (decision #12).
+//! Python bindings.
 //!
 //! Opaque handles own Rust state: a [`Recipe`], a [`Catalog`] or a finished
 //! [`RunReport`]. Python inputs (recipe declarations, bindings, policy) are
@@ -35,9 +35,9 @@ use std::{
 };
 
 /// Longest interval between signal checks while a Python caller waits on a run.
-/// Decision #13 requires at most 100 ms.
+/// A caller must see Ctrl-C take effect within 100 ms, so this stays under it.
 const SIGNAL_CHECK: Duration = Duration::from_millis(50);
-/// Hard cap on rows copied into Python per batch (decision #13).
+/// Hard cap on rows copied into Python per batch.
 const MAX_BATCH_ROWS: usize = 8192;
 
 // ---------------------------------------------------------------------------
@@ -587,7 +587,7 @@ fn arguments(
         .map_err(|e| iresiphi_error(py, &e.completed()))
 }
 
-/// An in-memory catalog of reusable declarations (decision #8).
+/// An in-memory catalog of reusable declarations.
 #[pyclass(name = "Catalog", module = "iresiphi._native", frozen)]
 struct PyCatalog {
     inner: Mutex<Option<Catalog>>,
@@ -638,7 +638,7 @@ impl PyCatalog {
 // ---------------------------------------------------------------------------
 // Cancellation.
 
-/// The common run cancellation token (decision #13). Clones share one request.
+/// The common run cancellation token. Clones share one request.
 #[pyclass(name = "CancellationToken", module = "iresiphi._native", frozen)]
 #[derive(Default)]
 struct PyToken {

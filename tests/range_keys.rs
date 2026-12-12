@@ -1,6 +1,6 @@
-//! Issue #56: range keys on relationships for weight breaks and price bands,
-//! verified through public seams (`Recipe`, `validate`, `validate_bound`,
-//! `explain`, `explain_bound`, `ExecutionContext::run`, `run_bundle`).
+//! Range keys on relationships for weight breaks and price bands, verified
+//! through public seams (`Recipe`, `validate`, `validate_bound`, `explain`,
+//! `explain_bound`, `ExecutionContext::run`, `run_bundle`).
 
 use iresiphi::{
     Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, explain,

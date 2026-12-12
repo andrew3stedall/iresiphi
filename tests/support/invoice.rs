@@ -1,5 +1,5 @@
-//! The two-supplier invoice review fixture (decision #3) shared by the review and
-//! diagnostics suites. Real JSON, CSV and XLSX files are written below `root`.
+//! The two-supplier invoice review fixture shared by the review and diagnostics
+//! suites. Real JSON, CSV and XLSX files are written below `root`.
 #![allow(dead_code)]
 use iresiphi::{ExecutionContext, RunReport, model::*};
 use serde_json::{Value as Json, json};

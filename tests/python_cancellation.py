@@ -1,7 +1,7 @@
-"""Ticket #23: detached execution, signal checks, Ctrl-C and explicit cancellation.
+"""Detached execution, signal checks, Ctrl-C and explicit cancellation.
 
 Long runs use scripts/generate_fixture.py. Cancellation is cooperative and no
-latency is promised (decision #13); observed latencies are printed to stderr as
+latency is promised; observed latencies are printed to stderr as
 evidence, and bounds asserted here are generous sanity limits, not guarantees.
 """
 import _thread

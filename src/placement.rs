@@ -1,4 +1,5 @@
-//! Source-side placement (docs/spec/slice-3.md, "Contract: placement").
+//! Which filters run inside a source database instead of in the executor. The
+//! contract is in docs/spec/slice-3.md.
 //!
 //! Source operations include an output's anchor eligibility predicate,
 //! as a filter on the anchor source's scan. This module decides, from the recipe,
@@ -39,8 +40,8 @@ pub struct Plan {
     pub decisions: Vec<serde_json::Value>,
     pub reductions: BTreeMap<String, String>,
     pub candidates: Vec<(String, String)>,
-    /// Key transfers by target source ID (docs/spec/slice-5.md). The target's
-    /// condition is built at run time from the delivered from records.
+    /// Key transfers by target source ID. The target's condition is built at
+    /// run time from the delivered from records.
     pub transfers: BTreeMap<String, Transfer>,
     /// One record per planned transfer, for explain.
     pub transfer_records: Vec<serde_json::Value>,
@@ -587,8 +588,8 @@ fn reduction_reason(
     }
 }
 
-/// Plan the key transfer of one relationship whose target is a SQLite table
-/// and whose from source is elsewhere (docs/spec/slice-5.md).
+/// Plan the key transfer of one relationship whose target is a SQLite table and
+/// whose from source is elsewhere.
 fn plan_transfer(
     plan: &mut Plan,
     recipe: &Recipe,

@@ -1,7 +1,8 @@
-//! Adversarial checks of slice 3's placement claim (docs/spec/slice-3.md): under
-//! source placement, output rows, values, evidence records and output counts are
-//! the same as under local placement, and anything that cannot be pushed with the
-//! same semantics stays local (or is PLACEMENT_INFEASIBLE under require_source).
+//! Attempts to break the promise that placement never changes a result: under
+//! source placement, output rows, values, evidence records and output counts
+//! are the same as under local placement, and anything that cannot be pushed
+//! with the same semantics stays local (or is PLACEMENT_INFEASIBLE under
+//! require_source).
 //!
 //! Regression coverage for placement safety and its disclosed validation scope.
 use iresiphi::{ExecutionContext, RunReport, model::*, validation::validate_bound};

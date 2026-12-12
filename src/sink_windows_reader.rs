@@ -1,3 +1,5 @@
+// Read a published bundle back on Windows. `sink_windows.rs` includes this file, so
+// it shares that module's imports. The Linux half is at the end of `sink.rs`.
 fn valid_bundle_date(text: &str) -> bool {
     if let [y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = *text.as_bytes() {
         let digits = [y0, y1, y2, y3, m0, m1, d0, d1].map(|b| b.wrapping_sub(b'0'));

@@ -1,3 +1,4 @@
+//! Reading JSON, CSV and XLSX files: exact values, and what is refused.
 use iresiphi::{adapters::read_sources, model::*};
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 fn fixture(adapter: &str, contents: &[u8]) -> (tempfile::TempDir, Recipe, Bindings, Policy) {

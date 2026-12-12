@@ -1,3 +1,6 @@
+//! Calculate one expression of a recipe. The caller says what each field or
+//! feature is worth through a resolver; this module applies the operations. A
+//! missing input gives a missing result, and decimals stay exact.
 use crate::{
     model::*,
     scalar::Decimal,

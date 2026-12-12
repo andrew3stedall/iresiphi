@@ -1,6 +1,7 @@
-//! Public XLSX adapter contract (#19): declared sheets, explicit numeric/date/cache
-//! policies, original cell evidence and bounded package admission. Every case writes a
-//! real `.xlsx` package to disk and reads it through the public adapter or run seam.
+//! Public XLSX adapter contract: declared sheets, explicit numeric/date/cache
+//! policies, original cell evidence and bounded package admission. Every case
+//! writes a real `.xlsx` package to disk and reads it through the public
+//! adapter or run seam.
 #[path = "support/workbook.rs"]
 mod workbook_support;
 use iresiphi::{ExecutionContext, adapters::read_sources, model::*};

@@ -1,6 +1,6 @@
-//! Issue #58: lookups with multiple candidates that agree on all fields the
-//! recipe reads resolve with full candidate evidence and visible duplication
-//! diagnostics; disagreeing candidates stay ambiguous.
+//! Lookups with multiple candidates that agree on all fields the recipe reads
+//! resolve with full candidate evidence and visible duplication diagnostics;
+//! disagreeing candidates stay ambiguous.
 //!
 //! Verified through public seams (`ExecutionContext::run`, `run_bundle`,
 //! `read_bundle`).
@@ -130,7 +130,7 @@ fn rate_card_recipe(extra_columns: Vec<Json>) -> Json {
 }
 
 // ---------------------------------------------------------------------------
-// Slice 1: Agreeing candidates resolve with all candidates in evidence and a
+// Agreeing candidates resolve with all candidates in evidence and a
 // visible warning + line reason; disagreeing candidates stay ambiguous.
 
 #[test]
@@ -343,7 +343,7 @@ fn disagreeing_candidates_stay_ambiguous_with_null_values_and_ambiguous_evidence
 }
 
 // ---------------------------------------------------------------------------
-// Slice 2: Read-field sensitivity (extra column, feature, filter, currency,
+// Read-field sensitivity (extra column, feature, filter, currency,
 // nullable agreement, 3-way candidates).
 
 #[test]
@@ -507,7 +507,7 @@ fn nullable_read_fields_agree_when_both_null_and_disagree_when_mixed_and_three_w
 }
 
 // ---------------------------------------------------------------------------
-// Slice 3: Validity intervals, range keys, strict cardinality, and one_to_one.
+// Validity intervals, range keys, strict cardinality, and one_to_one.
 
 #[test]
 fn overlapping_validity_and_range_keys_resolve_only_when_read_fields_agree() {
@@ -675,7 +675,7 @@ fn strict_lookup_still_fails_and_one_to_one_shared_target_stays_ambiguous() {
 }
 
 // ---------------------------------------------------------------------------
-// Slice 4: Multi-hop bridges (dotted from_keys and multi-hop Expr::Field).
+// Multi-hop bridges (dotted from_keys and multi-hop Expr::Field).
 
 #[test]
 fn multi_hop_bridges_resolve_agreeing_duplicates_and_keep_disagreeing_ambiguous() {
@@ -859,7 +859,7 @@ fn multi_hop_bridges_resolve_agreeing_duplicates_and_keep_disagreeing_ambiguous(
 }
 
 // ---------------------------------------------------------------------------
-// Slice 5: Spilled targets, SQLite key transfer + snapshot spill, full vs
+// Spilled targets, SQLite key transfer + snapshot spill, full vs
 // problems evidence parity, diagnostic_values opt-in, and bundle round-trip.
 
 #[test]

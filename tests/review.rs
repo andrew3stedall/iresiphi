@@ -1,5 +1,5 @@
-//! Ticket #20: supplier/date-qualified invoice review with evidence, through the
-//! public validate/explain/run seam over real JSON, CSV and XLSX files.
+//! Supplier/date-qualified invoice review with evidence, through the public
+//! validate/explain/run seam over real JSON, CSV and XLSX files.
 #[path = "support/invoice.rs"]
 mod invoice;
 #[path = "support/workbook.rs"]
@@ -814,8 +814,8 @@ fn manifest_records_decision9_run_evidence() {
     );
     assert_eq!(m["resolved_rows"], 2);
     assert_eq!(m["unresolved_rows"], 1);
-    // Memory runs cannot know bytes written; #22 measures the engine reservation
-    // and, where the platform allows, peak RSS — only unmeasured values stay unknown.
+    // Memory runs cannot know bytes written. The engine reservation is measured
+    // and so, where the platform allows, is peak RSS; only unmeasured values stay unknown.
     let unknown = m["unknown_measurements"].as_array().unwrap();
     assert!(unknown.contains(&json!("bytes_written")));
     assert!(!unknown.contains(&json!("engine_peak_reservation")));

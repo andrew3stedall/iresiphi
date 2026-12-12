@@ -1,3 +1,4 @@
+//! A recipe as a document: its hash, its checks and its expressions.
 use iresiphi::{
     eval::eval,
     model::*,

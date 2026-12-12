@@ -8,10 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// Members of one explicit population, derived rather than stored
-/// (docs/spec/slice-7.md, phase 7). Member `n` is eligible recipient
-/// `n / P` in period `n mod P`, where `P` is the number of periods:
-/// recipients in read order, periods in the population's order.
+/// Members of one explicit population, derived rather than stored. Member `n`
+/// is eligible recipient `n / P` in period `n mod P`, where `P` is the number
+/// of periods: recipients in read order, periods in the population's order.
 pub(super) struct Members {
     /// The population, which every member's reference names.
     pub(super) id: Arc<str>,

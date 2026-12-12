@@ -1,4 +1,4 @@
-//! Decision #9 diagnostic records and bound validation coverage (carried from #17).
+//! Diagnostic records, and what bound validation covers.
 #[path = "support/invoice.rs"]
 mod invoice;
 #[path = "support/workbook.rs"]

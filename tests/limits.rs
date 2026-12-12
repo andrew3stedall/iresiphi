@@ -1,6 +1,6 @@
-//! Bounded runs (#22, decision 13): every default budget and caller override is
-//! recorded in the manifest and enforced through the public run seam, admission is
-//! one run per context, and tracked reservations are reported apart from measured RSS.
+//! Bounded runs: every default budget and caller override is recorded in the
+//! manifest and enforced through the public run seam, admission is one run per
+//! context, and tracked reservations are reported apart from measured RSS.
 #[path = "support/run_fixture.rs"]
 mod run_fixture;
 #[path = "support/workbook.rs"]

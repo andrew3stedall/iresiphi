@@ -476,7 +476,7 @@ struct TableFile<'a> {
     filename: String,
 }
 
-/// A bundle written while its run produces rows (docs/spec/slice-7.md, phase 2).
+/// A bundle written while its run produces rows.
 ///
 /// [`Staged::open`] approves the destination before the run reads anything.
 /// [`Staged::start`] creates the run-owned staging directory; each table is a CSV

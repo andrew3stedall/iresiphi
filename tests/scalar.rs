@@ -1,5 +1,5 @@
-//! Decision #6: exact scalar language, exercised only through public seams
-//! (`eval`, `validate`, `ExecutionContext::run`).
+//! Exact scalar language, exercised only through public seams (`eval`,
+//! `validate`, `ExecutionContext::run`).
 use iresiphi::{
     ExecutionContext,
     eval::eval,
