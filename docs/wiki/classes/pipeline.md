@@ -10,17 +10,17 @@ Constructing a `Pipeline` (directly or via [`iresiphi.plan`](../functions/README
 
 ## Constructor
 
-### `Pipeline(recipe, bindings, policy)`
+### `Pipeline(recipe, bindings, policy=None)`
 
 ```python
-iresiphi.Pipeline(recipe: Recipe, bindings: dict, policy: dict) -> Pipeline
+iresiphi.Pipeline(recipe: Recipe, bindings: dict, policy: dict | None = None) -> Pipeline
 ```
 
 #### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](recipe.md) handle.
-- **`bindings`** *(required)*: Mapping of source IDs to [`build.binding`](../builders/runtime-bindings-policy.md#binding) dicts.
-- **`policy`** *(required)*: Runtime policy dict built with [`build.policy`](../builders/runtime-bindings-policy.md#policy).
+- **`bindings`** *(required)*: The file for each source, by source ID: what [`json`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite) returns.
+- **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 
 #### Returns
 

@@ -8,12 +8,14 @@ package is a thin layer over opaque handles:
 * ``Recipe`` — a validated recipe, as ``recipe`` returns it. Or load one from a
   ``.iresiphi`` document or from plain data built with ``iresiphi.build``; ``to_json``/``save`` write the same
   document Rust writes, and ``hash`` is the same canonical SHA-256.
-* ``ExecutionContext.run`` (or ``iresiphi.run``) — executes with the interpreter
-  released and returns a ``RunResult``. Failures raise ``IresiphiError``;
+* ``run`` (or ``ExecutionContext.run``) — executes over the files you name with
+  ``json``, ``csv``, ``xlsx`` and ``sqlite``, with the interpreter released, and
+  returns a ``RunResult``. It reads those files and writes to ``destination``, and
+  nothing else, unless you pass a ``policy`` with other roots. Failures raise ``IresiphiError``;
   cancellation raises ``RunCancelled``; Ctrl-C raises ``RunInterrupted`` (a
   ``KeyboardInterrupt``). Each carries the run report.
-* ``RunResult`` — bounded iteration over copied batches (at most 8192 rows each)
-  of exact Python values: ``int``, ``decimal.Decimal``, ``datetime.date``,
+* ``RunResult`` — ``rows(output)`` iterates over copied rows, and ``batches`` over
+  lists of at most 8192 of them. Values are exact Python values: ``int``, ``decimal.Decimal``, ``datetime.date``,
   ``str``, ``bool`` and ``None``. Use ``close()`` or ``with``; access after close
   raises ``HandleClosedError`` (code ``HANDLE_CLOSED``), repeated close is
   harmless, and values already returned stay valid.
@@ -28,6 +30,8 @@ from .authoring import (
     Expr, Field, Output, Record, allocate, boolean, case, coalesce, count, date, decimal, in_month, in_range,
     integer, month, output, population, recipe, source, status, text, valid_on,
 )
+from .build import policy
+from .files import csv, json, sqlite, xlsx
 from .errors import HandleClosedError, IresiphiError, RunCancelled, RunInterrupted
 
 __all__ = [
@@ -55,6 +59,11 @@ __all__ = [
     "Expr",
     "Output",
     # Running one
+    "json",
+    "csv",
+    "xlsx",
+    "sqlite",
+    "policy",
     "Recipe",
     "Pipeline",
     "plan",
@@ -100,10 +109,8 @@ def load(path):
 
 
 def save(recipe, path):
-    """Write ``recipe`` as a ``.iresiphi`` document (exact UTF-8 JSON from Rust)."""
-    text = recipe.to_json()
-    with open(os.fspath(path), "x", encoding="utf-8") as handle:
-        handle.write(text)
+    """Write ``recipe`` as a new ``.iresiphi`` file, as ``recipe.save(path)`` does."""
+    recipe.save(path)
 
 
 def validate(recipe, bindings=None, policy=None, data_checks="none"):
@@ -115,8 +122,16 @@ def explain(recipe, bindings=None, policy=None):
     return recipe.explain(bindings, policy)
 
 
-def run(recipe, bindings, policy, cancel=None, destination=None):
-    """Run on a fresh ``ExecutionContext``; see ``ExecutionContext.run``."""
+def run(recipe, bindings, policy=None, cancel=None, destination=None):
+    """Run ``recipe`` over ``bindings``, which gives each source's file by the source's name::
+
+        with rsp.run(recipe, {"lines": rsp.csv("lines.csv")}) as result:
+            for row in result.rows("review"):
+                print(row)
+
+    ``destination`` writes the outputs to a new directory, which ``read_bundle`` reads,
+    instead of keeping them in the result. Without a ``policy`` that lists roots, the run
+    reads the files in ``bindings`` and writes to ``destination``, and nothing else."""
     return ExecutionContext().run(recipe, bindings, policy, cancel=cancel,
                                   destination=destination)
 
@@ -129,7 +144,7 @@ class Pipeline:
     none. Both currently hold source rows in memory while they run.
     """
 
-    def __init__(self, recipe, bindings, policy):
+    def __init__(self, recipe, bindings, policy=None):
         self._recipe = Recipe.from_json(recipe.to_json())
         self._bindings = deepcopy(bindings)
         self._policy = deepcopy(policy)
@@ -145,6 +160,6 @@ class Pipeline:
                    cancel=cancel, destination=destination)
 
 
-def plan(recipe, bindings, policy):
+def plan(recipe, bindings, policy=None):
     """Bind a recipe without source access or execution."""
     return Pipeline(recipe, bindings, policy)

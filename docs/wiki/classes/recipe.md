@@ -285,7 +285,7 @@ print("valid:", bound_report["valid"], "failed:", len(failed))
 
 ### `explain`
 
-Inspect the recipe's logical nodes, column lineage, and—when bindings and policy are supplied—its bound execution plan, placement, transfers, and budgets.
+Inspect the recipe's logical nodes, column lineage, and—when bindings are supplied—its bound execution plan, placement, transfers, and budgets.
 
 #### Syntax
 
@@ -298,8 +298,8 @@ recipe.explain(
 
 #### Arguments
 
-- **`bindings`** *(optional)*: Source bindings mapping. Must be supplied together with `policy`.
-- **`policy`** *(optional)*: Runtime policy dict. Must be supplied together with `bindings`.
+- **`bindings`** *(optional)*: The file for each source, by source ID.
+- **`policy`** *(optional)*: What a run may read and write, and its limits. It applies to `bindings`, so it cannot be given without them.
 
 #### Returns
 

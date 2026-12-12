@@ -1,5 +1,6 @@
 'use strict';
 const native = require('./iresiphi.node');
+const fs = require('node:fs');
 const lossless = require('lossless-json');
 const json = {stringify: lossless.stringify, parse: text => lossless.parse(text, undefined, token => /^-?\d+$/.test(token) ? BigInt(token) : token)};
 const copy = value => json.parse(json.stringify(value));
@@ -38,6 +39,7 @@ class Recipe {
   #get() { if (!this.#loaded) throw failure('HANDLE_CLOSED', 'Recipe is closed'); return this.#loaded; }
   get hash() { return this.#get().hash; }
   toJson() { return this.#get().json; }
+  save(path) { fs.writeFileSync(path, this.toJson(), {flag: 'wx'}); }
   canonicalJson() { return this.#get().canonical; }
   validate(bindings, policy, dataChecks = 'none') { return unwrap(native.inspectRecipe(this.toJson(), 'validate', bindings === undefined ? undefined : document(bindings), policy === undefined ? undefined : document(policy), dataChecks)); }
   explain(bindings, policy) { return unwrap(native.inspectRecipe(this.toJson(), 'explain', bindings === undefined ? undefined : document(bindings), policy === undefined ? undefined : document(policy))); }
@@ -68,11 +70,17 @@ class Run {
     return this.#table(name).slice(offset, offset + rows).map(row => Object.fromEntries(Object.entries(row).map(([k,v]) => [k, fromTagged(v)])));
   }
   *batches(name, rows = 8192) { let offset = 0; while (true) { const batch = this.batch(name, offset, rows); if (!batch.length) return; yield batch; offset += batch.length; } }
+  *rows(name) { for (const batch of this.batches(name)) yield* batch; }
   evidence(kind = 'primary') { const key = {primary: 'evidence', candidate: 'candidate_evidence', detail: 'detail_evidence', allocation: 'allocation_evidence'}[kind]; if (!key) throw failure('INVALID_ARGUMENT', 'Unknown evidence kind'); return copy(this.#get()[key]); }
   close() { this.#report = null; }
 }
-async function run(recipe, bindings, policy, {signal, destination} = {}) {
-  const text = recipe.toJson(), b = document(bindings), p = document(policy);
+function load(path) { return new Recipe(fs.readFileSync(path, 'utf8')); }
+const settingNames = ['signal', 'destination', 'policy'];
+/** `run(recipe, files, settings)`, or `run(recipe, files, policy, settings)`. */
+async function run(recipe, bindings, policyOrSettings, settings) {
+  const only = settings === undefined && settingNames.some(name => name in (policyOrSettings ?? {}));
+  const {signal, destination, policy} = only ? policyOrSettings : {...settings, policy: policyOrSettings};
+  const text = recipe.toJson(), b = document(bindings), p = policy === undefined ? undefined : document(policy);
   const token = new native.CancelToken();
   const cancel = () => token.cancel();
   signal?.addEventListener('abort', cancel, {once: true});
@@ -90,13 +98,13 @@ class Pipeline {
   #recipe; #bindings; #policy;
   constructor(recipe, bindings, policy) {
     this.#recipe = new Recipe(recipe.toJson());
-    this.#bindings = copy(bindings); this.#policy = copy(policy);
+    this.#bindings = copy(bindings); this.#policy = policy === undefined ? undefined : copy(policy);
   }
   explain() { return this.#recipe.explain(this.#bindings, this.#policy); }
-  collect(settings) { return run(this.#recipe, this.#bindings, this.#policy, settings); }
+  collect(settings = {}) { return run(this.#recipe, this.#bindings, this.#policy, settings); }
   run(destination, settings = {}) {
     return run(this.#recipe, this.#bindings, this.#policy, {...settings, destination});
   }
 }
 function plan(recipe, bindings, policy) { return new Pipeline(recipe, bindings, policy); }
-module.exports = {Recipe, Run, Pipeline, plan, run, IresiphiError};
+module.exports = {Recipe, Run, Pipeline, load, plan, run, IresiphiError};

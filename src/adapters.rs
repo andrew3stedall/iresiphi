@@ -63,13 +63,18 @@ pub(crate) fn unreadable(cause: &std::io::Error) -> String {
 fn access_error(cause: std::io::Error) -> Error {
     err("SOURCE_ACCESS", unreadable(&cause))
 }
-fn read_root(root: &Path) -> Result<std::path::PathBuf> {
+/// The real path of an allowed root. A root may be the source file itself, and then what is
+/// wrong with it is what is wrong with the source.
+fn read_root(root: &Path, source: &Path) -> Result<std::path::PathBuf> {
     std::fs::canonicalize(root).map_err(|cause| {
+        if root == source {
+            return access_error(cause);
+        }
         err(
             "SOURCE_ACCESS",
             format!("cannot open an allowed read root: {cause}"),
         )
-        .with_remediation("List only existing directories in allowed_read_roots.")
+        .with_remediation("List only existing files and directories in allowed_read_roots.")
     })
 }
 
@@ -125,9 +130,16 @@ fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
         return Err(err("POLICY_DENIED", "parent path components are forbidden"));
     }
     for root in roots {
-        let root = read_root(root)?;
+        let root = read_root(root, &absolute)?;
         let Ok(relative) = absolute.strip_prefix(&root) else {
             continue;
+        };
+        // A root that is the source itself is opened from the directory that holds it.
+        let (root, relative) = match (root.parent(), root.file_name()) {
+            (Some(parent), Some(name)) if relative.as_os_str().is_empty() => {
+                (parent.to_owned(), Path::new(name))
+            }
+            _ => (root, relative),
         };
         let root_c = CString::new(root.as_os_str().as_encoded_bytes()).map_err(io_error)?;
         let fd = unsafe {
@@ -200,15 +212,14 @@ fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
         return Err(err("POLICY_DENIED", "parent path components are forbidden"));
     }
     for root in roots {
-        let root = read_root(root)?;
+        let root = read_root(root, &absolute)?;
         if !absolute.starts_with(&root) {
             continue;
         }
         let relative = absolute.strip_prefix(&root).map_err(io_error)?;
-        if relative.as_os_str().is_empty()
-            || relative
-                .components()
-                .any(|part| !matches!(part, Component::Normal(_)))
+        if relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
         {
             return Err(err("SOURCE_ACCESS", "source must be a regular file"));
         }
@@ -3833,7 +3844,15 @@ fn json_pointer_tokens(pointer: &str) -> Result<Vec<String>> {
             format!("{pointer:?} is not a JSON pointer"),
         )
     };
-    let rest = pointer.strip_prefix('/').ok_or_else(invalid)?;
+    let rest = pointer.strip_prefix('/').ok_or_else(|| {
+        err(
+            "INVALID_PROJECTION",
+            format!(
+                "the recipe reads a column named {pointer:?}, and JSON has no columns; give the \
+                 source an array, such as array=\"\" when the file is an array of records"
+            ),
+        )
+    })?;
     rest.split('/')
         .map(|token| {
             let mut out = String::with_capacity(token.len());

@@ -36,9 +36,9 @@ def collect(recipe, evidence=None, **files):
             adapter = "json" if text.lstrip()[0] in "[{" else "csv"
             path = Path(folder) / f"{name}.{adapter}"
             path.write_text(text, encoding="utf-8")
-            bindings[name] = b.binding(str(path), adapter)
-        with rsp.run(recipe, bindings, b.policy(folder, evidence=evidence)) as result:
-            return {table: [row for batch in result.batches(table) for row in batch] for table in result.outputs}
+            bindings[name] = getattr(rsp, adapter)(path)
+        with rsp.run(recipe, bindings, rsp.policy(evidence=evidence)) as result:
+            return {table: list(result.rows(table)) for table in result.outputs}
 
 
 class Line(rsp.Record, identity="id"):

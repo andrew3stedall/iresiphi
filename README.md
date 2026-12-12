@@ -1,27 +1,192 @@
 # Iresiphi
 
-**Iresiphi** (isiZulu for “recipe”) is a planned data integration library for describing how differently structured datasets connect and how they become a useful output.
+**Iresiphi** (isiZulu for “recipe”) is a data integration library. You describe what each file holds, how the records relate and what you want to know. It checks the description, runs it over your files, and keeps the rows it could not match along with the reason.
 
-Instead of repeatedly reshaping every source into a standard schema, define reusable recipes over the raw fields. A recipe can describe relationships, transformations, changes in granularity, lineage, and the output you need.
+Recipes are written in Python or TypeScript and run by a shared Rust core. Inputs are JSON, CSV, XLSX and SQLite. Nothing is published yet: version 0.1.0 is a developer preview that you build from source.
 
-The planned implementation has a Rust core with Python and TypeScript interfaces. A developer preview, version 0.1.0, implements one workflow in Rust and Python: an auditable invoice review over local JSON, CSV and XLSX files. Use the [invoice reconciliation quickstart](docs/reconciliation.md) to run a review and trace an invoice line through its mapping and rate. See the [preview guide](docs/preview.md) for supported features and limits. [docs/allocation.md](docs/allocation.md) adds explicit output populations and allocation of a coarse quantity onto them. Source-built Node.js bindings with TypeScript declarations are available; the broader design below remains illustrative.
+## Example: check an invoice against contracted rates
 
-Rust is preferred for validation, planning, and local execution, with thin language bindings. Performance work will cover complete recipes, including data movement and memory use, while retaining execution in databases or Spark where the plan calls for it. The [date-qualified join benchmarks](docs/measurements/temporal-join.md) record complete recipe times for invoice lookups across different rate histories.
+A supplier bills for “service A”. The contract lists that item as `shared`, at a rate that depends on the date. Was each line billed correctly?
+
+| File | One record |
+| --- | --- |
+| `a.json` | supplier `A`, date `2026-11-12`, and lines such as invoice `A1`, id `1`, item `service A`, quantity `2`, billed `110` |
+| `mapping.csv` | `id, supplier, raw, item`: `m1, A, service A, shared` |
+| `rates.csv` | `id, supplier, item, rate, start, end`: `r1, A, shared, 50, 2026-01-01, 2030-01-01` |
+
+Generate them from the repository root:
+
+```sh
+python3 scripts/generate_fixture.py invoice-demo
+```
+
+### Python
+
+```python
+import iresiphi as rsp
+
+
+class InvoiceLine(rsp.Record, identity=["supplier", "invoice", "id"]):
+    supplier = rsp.text()
+    date = rsp.date()
+    invoice = rsp.text()
+    id = rsp.text()
+    item = rsp.text()
+    quantity = rsp.decimal()
+    billed = rsp.decimal()
+
+
+class ItemMapping(rsp.Record, identity="id"):
+    id = rsp.text()
+    supplier = rsp.text()
+    raw = rsp.text()
+    item = rsp.text()
+
+
+class Rate(rsp.Record, identity="id"):
+    id = rsp.text()
+    supplier = rsp.text()
+    item = rsp.text()
+    rate = rsp.decimal()
+    start = rsp.date()
+    end = rsp.date(nullable=True)
+
+
+line = rsp.source("lines", InvoiceLine, array="/lines",
+                  header={"supplier": "/supplier", "date": "/date"})
+mappings = rsp.source("mapping", ItemMapping)
+rates = rsp.source("rates", Rate)
+
+mapping = line.lookup(mappings, on={"supplier": line.supplier, "raw": line.item})
+rate = line.lookup(
+    rates,
+    on={"supplier": line.supplier, "item": mapping.item},
+    when=rsp.valid_on(line.date, rates.start, rates.end),
+)
+expected = (line.quantity * rate.rate).round(2)
+
+recipe = rsp.recipe("Invoice review", rsp.output("review", one_row_per=line, columns={
+    "invoice": line.invoice,
+    "id": line.id,
+    "billed": line.billed,
+    "expected": expected,
+    "variance": line.billed - expected,
+}))
+
+files = {
+    "lines": rsp.json("invoice-demo/a.json"),
+    "mapping": rsp.csv("invoice-demo/mapping.csv"),
+    "rates": rsp.csv("invoice-demo/rates.csv"),
+}
+with rsp.run(recipe, files) as result:
+    for row in result.rows("review"):
+        print(row["invoice"], row["id"], row["billed"], row["expected"], row["variance"], row["_status"])
+```
+
+### TypeScript
+
+```ts
+import * as rsp from '@iresiphi/node';
+
+const InvoiceLine = rsp.record({
+  supplier: rsp.text(),
+  date: rsp.date(),
+  invoice: rsp.text(),
+  id: rsp.text(),
+  item: rsp.text(),
+  quantity: rsp.decimal(),
+  billed: rsp.decimal(),
+}, {identity: ['supplier', 'invoice', 'id']});
+
+const ItemMapping = rsp.record({
+  id: rsp.text(),
+  supplier: rsp.text(),
+  raw: rsp.text(),
+  item: rsp.text(),
+}, {identity: 'id'});
+
+const Rate = rsp.record({
+  id: rsp.text(),
+  supplier: rsp.text(),
+  item: rsp.text(),
+  rate: rsp.decimal(),
+  start: rsp.date(),
+  end: rsp.date({nullable: true}),
+}, {identity: 'id'});
+
+const line = rsp.source('lines', InvoiceLine, {
+  array: '/lines',
+  header: {supplier: '/supplier', date: '/date'},
+});
+const mappings = rsp.source('mapping', ItemMapping);
+const rates = rsp.source('rates', Rate);
+
+const mapping = line.lookup(mappings, {on: {supplier: line.supplier, raw: line.item}});
+const rate = line.lookup(rates, {
+  on: {supplier: line.supplier, item: mapping.item},
+  when: rsp.validOn(line.date, rates.start, rates.end),
+});
+const expected = line.quantity.times(rate.rate).round(2);
+
+const recipe = rsp.recipe('Invoice review', rsp.output('review', {
+  oneRowPer: line,
+  columns: {
+    invoice: line.invoice,
+    id: line.id,
+    billed: line.billed,
+    expected,
+    variance: line.billed.minus(expected),
+  },
+}));
+
+async function main() {
+  const result = await rsp.run(recipe, {
+    lines: rsp.json('invoice-demo/a.json'),
+    mapping: rsp.csv('invoice-demo/mapping.csv'),
+    rates: rsp.csv('invoice-demo/rates.csv'),
+  });
+  for (const row of result.rows('review'))
+    console.log(row.invoice, row.id, row.billed, row.expected, row.variance, row._status);
+}
+main();
+```
+
+### What it prints
+
+```text
+A1 1 110 100.00 10.00 matched
+A1 3 20 None None unmatched
+```
+
+TypeScript prints `null` where Python prints `None`. Line 1 was billed 10.00 too much. Line 3 bills an item that no mapping lists, so it stays in the output without an expected amount, and `_status` says it did not match.
+
+Both programs build the same recipe, with the same hash. `recipe.save("review.iresiphi")` writes it to a file that either language opens with `rsp.load`.
+
+### Files and access
+
+A recipe holds no paths. You name the files when you run it, by the name each source has in the recipe: `rsp.json(path)`, `rsp.csv(path)`, `rsp.xlsx(path, sheet="Review")` or `rsp.sqlite(path, table="orders")`. In TypeScript, the options go in an object: `rsp.xlsx(path, {sheet: 'Review'})`.
+
+A run reads the files you name and no others. Give it a `destination` to write the results to a new directory instead of keeping them in memory. To restrict a service to certain directories, or to change the resource limits, pass a [policy](docs/wiki/builders/runtime-bindings-policy.md#policy).
+
+## Where to go next
+
+- [Write a recipe in Python](docs/authoring.md) covers summaries, detail rows, populations and allocation. [Node.js bindings](docs/node.md) shows the same in TypeScript.
+- [Larger examples](examples/authoring) include [this review for two suppliers](examples/authoring/invoice_review.py) with different file layouts. The [TypeScript versions](bindings/node/examples) compile to the same recipes.
+- [Trace a result back to its inputs](docs/reconciliation.md) through the evidence a run records.
+- [Dataset modeling guide](docs/modeling.md) explains grain, relationships and status in three scenarios.
+- [Preview guide](docs/preview.md) lists the supported features and limits.
+- [Recipe documents and builders](docs/builders.md) is for writing the document itself, from Python dictionaries.
 
 ## Design direction
 
 - Keep source datasets in their native structure and field names.
-- Compose inputs across formats and locations, including databases, dataframes, Spark dataframes, documents, and files, through extensible adapters.
 - Declare how source fields correspond and how records relate.
-- Select raw fields or define transformed features as recipe inputs.
 - State the grain of each source and output.
-- Make aggregation, broadcasting, and allocation explicit when data changes granularity.
+- Make aggregation, broadcasting and allocation explicit when data changes granularity.
 - Track the source fields and operations behind each output for lineage and debugging.
-- Plan execution at sources, through parallel ingestion and transformation, or across both, with explicit control over data movement and output destinations.
+- Add further sources, such as databases and dataframes, through adapters, and plan whether work runs at a source or locally.
 
-The cooking metaphor is a guide to the concepts: datasets and fields are ingredients, a recipe records the steps, and the specified output is the finished dish. Technical terms remain preferred where the metaphor would make behavior less clear.
-
-The [dataset modeling guide](docs/modeling.md) shows how to choose the output grain, connect sources, and read the results in three runnable scenarios.
+Rust does the validation, planning and execution. Performance work covers complete recipes, including data movement and memory use.
 
 ## Benchmarks over time
 
@@ -46,196 +211,6 @@ The standard fixture has one rate per supplier. A separate benchmark with
 2,048 rates per supplier and shuffled invoice dates went from 22.76 s to
 1.80 s (12.6× faster) after the date join changed. That benchmark also times the entire
 bundle. See the [date-qualified join measurements](docs/measurements/temporal-join.md).
-
-## Invoice reconciliation in Python
-
-This example builds the benchmark recipe from six local datasets. The fixture
-generator also includes a second supplier A line with no item mapping.
-
-### Sample input records
-
-Supplier A's `a.json` stores invoice lines under `lines`:
-
-```json
-{"supplier":"A","date":"2026-11-12","currency":"AUD","lines":[
-  {"invoice":"A1","id":"1","item":"service A","quantity":"2","billed":"110"}
-]}
-```
-
-Supplier B's `b.json` uses different field names and stores lines under `details`:
-
-```json
-{"vendor":"B","issued":"2026-11-12","currency":"AUD","details":[
-  {"invoice":"B1","position":"2","description":"service B","units":"1","charge":"50"}
-]}
-```
-
-| Dataset | Column names | One record |
-| --- | --- | --- |
-| `mapping.csv` | `id, supplier, raw, item` | `m1, A, service A, shared` |
-| `rates.csv` | `id, supplier, item, rate, start, end` | `r1, A, shared, 50, 2026-01-01, 2030-01-01` |
-| `enrichment.xlsx` (sheet `Review`) | `id, amount, supplier` | `1, 7.00, A` |
-| `components.csv` | `id, supplier, invoice, line, amount` | `c0-0, A, A1, 1, 1` |
-
-### Define the recipe and joins
-
-From the repository root, generate the inputs:
-
-```sh
-python3 scripts/generate_fixture.py invoice-demo
-```
-
-With the Python package installed, [write the recipe with records and
-expressions](docs/authoring.md). The whole recipe for this example is
-[invoice_review.py](examples/authoring/invoice_review.py), and its core reads:
-
-```python
-rate = line.lookup(
-    rates,
-    on={"supplier": line.supplier, "item": mapping.item},
-    when=rsp.valid_on(line.date, rates.start, rates.end),
-)
-expected = (line.quantity * rate.rate).round(2)
-```
-
-Or use the lower-level builders below to declare the
-source schemas. Both invoice layouts expose the same logical fields while
-keeping their original files.
-
-```python
-from pathlib import Path
-
-import iresiphi as rsp
-from iresiphi import build as b
-
-string = b.string_type()
-decimal = b.decimal_type()
-date_type = b.date_type()
-line_key = ["supplier", "invoice", "id"]
-
-
-def invoices(source, array, supplier, date, line, raw, quantity, billed):
-    return b.source(source, {
-        "supplier": b.field(supplier, string, header=True),
-        "date": b.field(date, date_type, header=True),
-        "currency": b.field("/currency", string, header=True),
-        "invoice": b.field("/invoice", string),
-        "id": b.field(line, string),
-        "raw": b.field(raw, string),
-        "quantity": b.field(quantity, decimal),
-        "billed": b.field(billed, decimal),
-    }, identity=line_key, array=array)
-
-
-sources = [
-    invoices("a", "/lines", "/supplier", "/date", "/id", "/item", "/quantity", "/billed"),
-    invoices("b", "/details", "/vendor", "/issued", "/position", "/description", "/units", "/charge"),
-    b.source("mapping", {
-        name: b.field(name, string) for name in ("id", "supplier", "raw", "item")
-    }, identity=["id"]),
-    b.source("rates", {
-        "id": b.field("id", string),
-        "supplier": b.field("supplier", string),
-        "item": b.field("item", string),
-        "rate": b.field("rate", decimal),
-        "start": b.field("start", date_type),
-        "end": b.field("end", date_type, nullable=True),
-    }, identity=["id"]),
-    b.source("enrichment", {
-        "id": b.field("id", string),
-        "supplier": b.field("supplier", string),
-        "amount": b.field("amount", decimal),
-    }, identity=["supplier", "id"]),
-    b.source("components", {
-        "id": b.field("id", string),
-        "supplier": b.field("supplier", string),
-        "invoice": b.field("invoice", string),
-        "line": b.field("line", string),
-        "amount": b.field("amount", decimal),
-    }, identity=["id"]),
-]
-```
-
-For each supplier, match the raw item description to its contracted item
-code, then follow that mapping into the rate table. The rate qualifies when
-`start <= date < end`. Enrichment matches by supplier and line ID.
-Components join by supplier, invoice, and line ID as detail records.
-Each review output stays at one row per invoice line.
-
-```python
-joins, outputs = [], []
-for source in ("a", "b"):
-    mapping = f"{source}_mapping"
-    rate = f"{source}_rate"
-    enrichment = f"{source}_enrichment"
-    joins.extend([
-        b.relationship(mapping, source, "mapping",
-                       ["supplier", "raw"], ["supplier", "raw"], "many_to_one"),
-        b.relationship(rate, source, "rates",
-                       ["supplier", f"{mapping}.item"], ["supplier", "item"],
-                       "many_to_one", validity=b.validity("date", "start", "end")),
-        b.relationship(enrichment, source, "enrichment",
-                       ["supplier", "id"], ["supplier", "id"], "many_to_one"),
-        b.relationship(f"{source}_components", source, "components",
-                       line_key, ["supplier", "invoice", "line"], "one_to_many"),
-    ])
-    expected = b.quantize(b.multiply(
-        b.ref(source, "quantity"), b.ref("rates", "rate", path=[rate])
-    ), scale=2)
-    outputs.append(b.output(f"{source}_review", source, [
-        *[b.column(name, b.ref(source, name))
-          for name in ("supplier", "invoice", "id", "currency", "billed")],
-        b.column("enriched", b.ref("enrichment", "amount", path=[enrichment])),
-        b.column("expected", expected),
-        b.column("variance", b.subtract(b.ref(source, "billed"), expected)),
-    ]))
-
-recipe = rsp.Recipe(b.recipe("Invoice reconciliation", sources, outputs, relationships=joins))
-```
-
-### Bind the files and read the result
-
-File locations and access rules are supplied at run time. Continue in the
-same script with a fresh bundle destination:
-
-```python
-root = Path("invoice-demo").resolve()
-bindings = {
-    "a": b.binding(str(root / "a.json"), "json"),
-    "b": b.binding(str(root / "b.json"), "json"),
-    "mapping": b.binding(str(root / "mapping.csv"), "csv"),
-    "rates": b.binding(str(root / "rates.csv"), "csv"),
-    "enrichment": b.binding(str(root / "enrichment.xlsx"), "xlsx",
-                            sheet="Review", header_row=1),
-    "components": b.binding(str(root / "components.csv"), "csv"),
-}
-policy = b.policy([str(root)], [str(root)])
-bundle = root / "bundle"
-
-with rsp.run(recipe, bindings, policy, destination=str(bundle)) as result:
-    print(result.status)
-
-tables = rsp.read_bundle(bundle)
-columns = ("invoice", "id", "currency", "billed", "enriched", "expected", "variance")
-print("table", *columns)
-for table in ("a_review", "b_review"):
-    for row in tables[table]:
-        print(table, *(row[column] for column in columns))
-```
-
-```text
-succeeded_with_unresolved
-table invoice id currency billed enriched expected variance
-a_review A1 1 AUD 110 7.00 100.00 10.00
-a_review A1 3 AUD 20 7.00 None None
-b_review B1 2 AUD 50 8.00 45.00 5.00
-```
-
-Line 1 has a quantity of two and a unit rate of 50 AUD, so the expected
-charge is 100.00 AUD and the variance is 10.00 AUD. Line 3 stays in the
-output with missing expected and variance values because its item has no
-mapping. See the [invoice reconciliation quickstart](docs/reconciliation.md)
-for how to trace those results back to the inputs.
 
 ### Detailed date-qualified join measurements
 
@@ -278,35 +253,11 @@ bundle destination receives result and evidence tables. See the full
 [workload runner](examples/workload.rs) and [fixture generator](scripts/generate_fixture.py)
 to run the same class of task.
 
-## Illustrative API
-
-The preview's real API is in [docs/preview.md](docs/preview.md), [examples/run.rs](examples/run.rs) and [examples/run.py](examples/run.py). The examples below show the longer-term naming direction only and do not run.
-
-Python:
-
-```python
-import iresiphi as rsp
-
-recipe = rsp.Recipe("customer_summary")
-recipe.save("customer_summary.iresiphi")
-```
-
-TypeScript:
-
-```typescript
-import * as rsp from "iresiphi";
-
-const recipe = new rsp.Recipe("customer_summary");
-```
-
-`rsp` is the preferred shorthand in both languages. The preview saves `.iresiphi`
-documents using recipe format `0.1`; the Node package provides a lower-level portable recipe interface ([Node guide](docs/node.md)).
-
 ## Project status
 
-Node.js 22/24 source bindings: [build and use the Node package](docs/node.md).
+The Node.js 22 and 24 bindings are [built from source](docs/node.md).
 
-SQLite tables as sources, running an eligibility filter at the source, and sending lookup keys to a SQLite target under a transfer policy: [SQLite sources and source placement](docs/sqlite.md).
+[SQLite sources and source placement](docs/sqlite.md) covers running an eligibility filter at the source and sending lookup keys to a SQLite target.
 
 The 0.1.0 Rust/Python developer preview is implemented but has not been published
 to crates.io or PyPI. Its scope and remaining limitations are described in the

@@ -1,4 +1,4 @@
-import {Recipe, run, IresiphiError, Scalar, plan} from '..';
+import {Recipe, run, load, csv, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
 async function example(document: string) {
   const recipe = new Recipe(document);
   const hash: string = recipe.hash;
@@ -14,6 +14,21 @@ async function example(document: string) {
   for (const batch of result.batches('review', 10)) console.log(batch, value, count, status, hash);
   result.close(); recipe.close();
 }
+async function files(recipe: Recipe) {
+  const named = {orders: csv('orders.csv', {nullTokens: ['']}), review: xlsx('a.xlsx', {sheet: 'Review'})};
+  await run(recipe, named);
+  await run(recipe, named, {destination: 'out', policy: {limits: {batch_rows: 10}}});
+  for (const row of (await plan(load('a.iresiphi'), named).collect()).rows('review')) { const value: Scalar = row.amount; void value; }
+  recipe.save('a.iresiphi');
+  // @ts-expect-error a sheet has a name
+  xlsx('a.xlsx', {});
+  // @ts-expect-error a file is named by its type
+  await run(recipe, {orders: 'orders.csv'});
+  // @ts-expect-error roots come together
+  const policy: Policy = {allowed_read_roots: ['/data']};
+  void policy;
+}
+void files;
 function error(e: IresiphiError) { console.log(e.code, e.phase, e.record, e.report?.status); }
 void example; void error;
 // Domain integer transport must never be typed as a JavaScript number.

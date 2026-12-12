@@ -6,8 +6,41 @@ Runtime inputs kept strictly outside the `.iresiphi` recipe document so the same
 
 | Builder | Summary |
 | --- | --- |
+| [`json`, `csv`, `xlsx`, `sqlite`](#json-csv-xlsx-and-sqlite) | Name the file a source is read from, by its type. |
 | [`binding`](#binding) | Bind one recipe source ID to a concrete local file or SQLite table with adapter settings. |
 | [`policy`](#policy) | Declare allowed read/output roots, resource budgets, placement, key transfers, and evidence policy. |
+
+---
+
+## `json`, `csv`, `xlsx` and `sqlite`
+
+Name the file a source is read from. `iresiphi` exports them at the top level.
+
+### Syntax
+
+```python
+iresiphi.json(path)
+iresiphi.csv(path, *, delimiter=None, quote=None, null_tokens=None)
+iresiphi.xlsx(path, *, sheet, header_row=1, decimal_quantization=None, excel_dates=None)
+iresiphi.sqlite(path, *, table)
+```
+
+Each returns the same dict as [`binding`](#binding) with that adapter, whose settings are described there. A relative path is taken from the current directory at the time of the call.
+
+### Example
+
+```python
+import iresiphi as rsp
+
+files = {
+    "a": rsp.json("supplier_a.json"),
+    "rates": rsp.csv("rates.csv", null_tokens=["NULL", "\\N"]),
+    "enrichment": rsp.xlsx("enrichment.xlsx", sheet="Review"),
+    "orders": rsp.sqlite("sales.sqlite", table="orders"),
+}
+with rsp.run(recipe, files) as result:
+    ...
+```
 
 ---
 
@@ -27,7 +60,7 @@ iresiphi.build.binding(
 
 ### Arguments
 
-- **`path`** *(required)*: Path to the local file or SQLite database. Must reside inside `policy["allowed_read_roots"]`.
+- **`path`** *(required)*: Path to the local file or SQLite database. It must be absolute, and inside `policy["allowed_read_roots"]` when the policy has roots.
 - **`adapter`** *(required)*: One of the four supported adapters in `0.1.0`: `"json"`, `"csv"`, `"xlsx"`, or `"sqlite"`.
 - **`**settings`** *(optional, adapter-specific)*: Explicit dialect and source settings. Unknown or misspelled settings fail immediately with `INVALID_BINDING` rather than silently falling back.
 
@@ -73,7 +106,7 @@ Declare runtime security boundaries (allowed read/output roots), memory and size
 
 ```python
 iresiphi.build.policy(
-    read_roots: str | os.PathLike | Sequence[str | os.PathLike],
+    read_roots: str | os.PathLike | Sequence[str | os.PathLike] | None = None,
     output_roots: str | os.PathLike | Sequence[str | os.PathLike] = (),
     limits: Mapping[str, int] | None = None,
     diagnostic_values: bool = False,
@@ -83,10 +116,12 @@ iresiphi.build.policy(
 ) -> dict
 ```
 
+`iresiphi.policy` is the same function.
+
 ### Arguments
 
-- **`read_roots`** *(required)*: One directory path, or a sequence of them, that source bindings are permitted to read from. Accessing any path outside `read_roots` fails with `POLICY_DENIED`.
-- **`output_roots`** *(optional, default `()`)*: One directory path, or a sequence of them, where bundle runs (`destination=...`) and [`cleanup_staging`](../functions/README.md#cleanup_staging) are permitted to write.
+- **`read_roots`** *(optional)*: One path, or a sequence of them, that source bindings are permitted to read from. Each is an absolute path to a directory or to one file. Without `read_roots` and `output_roots`, a run may read the files its bindings name and write to its `destination`, and nothing else. Accessing any path outside `read_roots` fails with `POLICY_DENIED`.
+- **`output_roots`** *(optional, default `()`)*: One directory path, or a sequence of them, where bundle runs (`destination=...`) and [`cleanup_staging`](../functions/README.md#cleanup_staging) are permitted to write. It needs `read_roots`.
 - **`limits`** *(optional, default `None`)*: Dictionary overriding any subset of the 17 resource limits (see table below). Exceeding a limit fails with `RESOURCE_LIMIT` rather than truncating results.
 - **`diagnostic_values`** *(optional, default `False`)*: When `False`, diagnostic records never include raw source data values. Set `True` to opt in to populating `record["values"]` on diagnostics.
 - **`placement`** *(optional, default `None` → `"local"`)*: Where eligible operations may run (never changes recipe meaning):

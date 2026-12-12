@@ -330,10 +330,12 @@ def binding(path, adapter, **settings):
     return {"path": path, "adapter": adapter, "settings": settings}
 
 
-def policy(read_roots, output_roots=(), limits=None, diagnostic_values=False, placement=None,
+def policy(read_roots=None, output_roots=(), limits=None, diagnostic_values=False, placement=None,
            transfers=None, evidence=None, spill_directory=None):
-    """`read_roots` and `output_roots` are the directories a run may read from and
-    write to: one path, or a list of paths.
+    """`read_roots` and `output_roots` are the files and directories a run may read from
+    and write to: one path, or a list of paths. They must be absolute, and nothing outside
+    them is used. Leave both out to allow what the run itself names: the files it is given,
+    and its destination.
 
     `placement` is "local" (the default), "prefer_source" or "require_source".
 
@@ -346,9 +348,12 @@ def policy(read_roots, output_roots=(), limits=None, diagnostic_values=False, pl
     `spill_directory` is where lookup targets over `limits.target_bytes` write
     their temporary files. It must lie under one of `output_roots`; the system
     temporary directory is used when it is not given."""
-    declared = {"allowed_read_roots": _list(read_roots),
-                "allowed_output_roots": _list(output_roots),
-                "diagnostic_values": diagnostic_values}
+    declared = {"diagnostic_values": diagnostic_values}
+    if read_roots is not None:
+        declared["allowed_read_roots"] = _list(read_roots)
+        declared["allowed_output_roots"] = _list(output_roots)
+    elif _list(output_roots):
+        raise ValueError("output_roots needs read_roots; leave both out to allow what the run names")
     if placement is not None:
         declared["placement"] = placement
     if transfers is not None:

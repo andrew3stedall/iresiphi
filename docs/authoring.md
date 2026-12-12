@@ -15,7 +15,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import iresiphi as rsp
-from iresiphi import build as b
 
 
 class Line(rsp.Record, identity="id"):
@@ -70,11 +69,11 @@ with TemporaryDirectory() as folder:
         "id,sku,price,start,end\n"
         "p1,A,10.00,2026-01-01,2026-02-01\n"
         "p2,A,12.50,2026-02-01,\\N\n")
-    files = {name: b.binding(f"{folder}/{name}.csv", "csv") for name in ("lines", "prices")}
-    with rsp.run(recipe, files, b.policy(folder)) as result:
-        for row in result.batch("review"):
+    files = {name: rsp.csv(f"{folder}/{name}.csv") for name in ("lines", "prices")}
+    with rsp.run(recipe, files) as result:
+        for row in result.rows("review"):
             print(row["id"], row["expected"], row["variance"], row["_status"])
-        for row in result.batch("by_customer"):
+        for row in result.rows("by_customer"):
             print(row["customer"], row["lines"], row["variance"])
 ```
 
@@ -200,6 +199,27 @@ without sales has a sum of zero instead of null.
 `rsp.allocate(target.goal, by=store_month.size, scale=2, residual="largest_remainder")`
 shares a looked-up quantity out. See [allocation](allocation.md) for what each
 option decides.
+
+## Run it
+
+`rsp.run(recipe, files)` takes the file for each source, by the source's name:
+
+| Write | Reads |
+| --- | --- |
+| `rsp.csv(path)` | A CSV file with a header row. Only `\N` is null unless you pass `null_tokens`. An empty field is always empty text. |
+| `rsp.json(path)` | A JSON file. The source's `array` says where its rows are. |
+| `rsp.xlsx(path, sheet="Review")` | One sheet. The column names are in row 1 unless you pass `header_row`. |
+| `rsp.sqlite(path, table="orders")` | One table or view. |
+
+`result.rows("review")` gives each row as a dictionary of exact values. Pass
+`destination="review"` to `run` to write every output to a new directory of that name, and
+`rsp.read_bundle("review")` to read it back.
+
+The run reads those files and writes to that destination, and nothing else. A
+[policy](wiki/builders/runtime-bindings-policy.md#policy) changes the limits, or
+allows only certain directories whatever files a caller names.
+
+`recipe.save("review.iresiphi")` writes the recipe to a new file, and `rsp.load` opens it.
 
 ## What it cannot say yet
 

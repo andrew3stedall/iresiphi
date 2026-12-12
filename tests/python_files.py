@@ -1,0 +1,168 @@
+"""Naming a run's files, what a run may then read and write, and reading its rows."""
+import contextlib
+import io
+import os
+import re
+import sqlite3
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+import iresiphi as rsp
+
+import python_support as support
+
+
+class Item(rsp.Record, identity="id"):
+    id = rsp.text()
+    amount = rsp.decimal(nullable=True)
+
+
+items = rsp.source("items", Item)
+recipe = rsp.recipe("Items", rsp.output("out", one_row_per=items, columns={"id": items.id, "amount": items.amount}))
+CSV = "id,amount\n1,1.50\n2,\\N\n"
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.items = self.write("items.csv", CSV)
+        self.files = {"items": rsp.csv(self.items)}
+
+    def write(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def amounts(self, file, policy=None):
+        with rsp.run(recipe, {"items": file}, policy) as result:
+            return [row["amount"] for row in result.rows("out")]
+
+    def refused(self, code, call, *args, **options):
+        with self.assertRaises(rsp.IresiphiError) as raised:
+            call(*args, **options)
+        self.assertEqual(raised.exception.code, code, str(raised.exception))
+        self.assertNotIn(str(self.root), str(raised.exception))
+        return str(raised.exception)
+
+    def test_each_file_type(self):
+        self.assertEqual(self.amounts(rsp.csv(self.items)), [Decimal("1.50"), None])
+        self.assertEqual(self.amounts(rsp.csv(self.write("a.txt", "id;amount\n'1';1.50\n2;-\n"),
+                                              delimiter=";", quote="'", null_tokens="-")), [Decimal("1.50"), None])
+        listed = rsp.source("items", Item, array="")
+        with rsp.run(rsp.recipe("x", rsp.output("out", one_row_per=listed, columns={"amount": listed.amount})),
+                     {"items": rsp.json(self.write("a.json", '[{"id":"1","amount":"1.50"}]'))}) as result:
+            self.assertEqual([row["amount"] for row in result.rows("out")], [Decimal("1.50")])
+        self.assertIn('array=""', self.refused("INVALID_PROJECTION", self.amounts, rsp.json(self.root / "a.json")))
+        database = self.root / "a.sqlite"
+        with contextlib.closing(sqlite3.connect(database)) as connection:
+            connection.execute("create table stock (id text, amount text)")
+            connection.execute("insert into stock values ('1', '1.50')")
+            connection.commit()
+        self.assertEqual(self.amounts(rsp.sqlite(database, table="stock")), [Decimal("1.50")])
+
+    def test_an_xlsx_sheet(self):
+        class Enrichment(rsp.Record, identity="id"):
+            id = rsp.text()
+            amount = rsp.decimal()
+
+        _, bindings, _ = support.generated(self.root / "generated", 3)
+        rows = rsp.source("enrichment", Enrichment)
+        sheet = rsp.recipe("x", rsp.output("out", one_row_per=rows, columns={"amount": rows.amount}))
+        file = rsp.xlsx(bindings["enrichment"]["path"], sheet="Review")
+        with rsp.run(sheet, {"enrichment": file}) as result:
+            self.assertEqual(result.row_count("out"), len(list(result.rows("out"))))
+            self.assertTrue(all(isinstance(row["amount"], Decimal) for row in result.rows("out")))
+        self.assertEqual(rsp.xlsx("a.xlsx", sheet="S", excel_dates="day",
+                                  decimal_quantization={"x": {"scale": 2, "rounding": "half_even"}})["settings"],
+                         {"sheet": "S", "header_row": 1, "excel_dates": ["day"],
+                          "decimal_quantization": {"x": {"scale": 2, "rounding": "half_even"}}})
+
+    def test_a_relative_path_is_taken_from_where_it_was_named(self):
+        with contextlib.chdir(self.root):
+            file = rsp.csv("items.csv")
+        self.assertEqual(self.amounts(file), [Decimal("1.50"), None])
+
+    def test_every_entry_point_needs_no_policy(self):
+        self.assertTrue(recipe.validate(self.files, data_checks="full")["valid"])
+        self.assertTrue(rsp.validate(recipe, self.files)["valid"])
+        self.assertEqual(recipe.explain(self.files), recipe.explain(self.files, rsp.policy([self.root])))
+        self.assertTrue(recipe.explain(self.files)["bound"]["feasible"])
+        with rsp.ExecutionContext().run(recipe, self.files) as result:
+            self.assertEqual(result.row_count("out"), 2)
+        pipeline = rsp.plan(recipe, self.files)
+        with pipeline.collect() as result:
+            self.assertEqual(result.row_count("out"), 2)
+        with pipeline.run(self.root / "bundle"):
+            self.assertEqual(len(rsp.read_bundle(self.root / "bundle")["out"]), 2)
+        self.refused("INVALID_ARGUMENT", recipe.validate, None, rsp.policy())
+
+    def test_without_roots_a_run_uses_what_it_names_and_nothing_else(self):
+        policy = rsp.policy(limits={"batch_rows": 1})
+        with rsp.run(recipe, self.files, policy, destination=self.root / "bundle") as result:
+            self.assertEqual(result.status, "succeeded")
+            self.assertEqual(result.manifest["policy"]["limits"]["batch_rows"], 1)
+        self.assertIn("source:items", self.refused("SOURCE_ACCESS", rsp.run, recipe, {"items": rsp.csv(self.root / "none.csv")}))
+        self.refused("MISSING_BINDING", rsp.run, recipe, {})
+        self.assertIn("csv(path)", self.refused("INVALID_BINDING", rsp.run, recipe, {"items": str(self.items)}))
+
+    def test_a_policy_with_roots_decides_alone(self):
+        inside = self.root / "allowed"
+        inside.mkdir()
+        self.refused("POLICY_DENIED", rsp.run, recipe, self.files, rsp.policy(inside))
+        self.refused("POLICY_DENIED", rsp.run, recipe, self.files, rsp.policy(self.root, inside),
+                     destination=self.root / "bundle")
+        self.assertFalse((self.root / "bundle").exists())
+        self.assertEqual(self.amounts(rsp.csv(self.items), rsp.policy(self.items)), [Decimal("1.50"), None])
+        with self.assertRaisesRegex(ValueError, "output_roots needs read_roots"):
+            rsp.policy(output_roots=self.root)
+
+    def test_rows_are_the_batches_in_order(self):
+        self.write("items.csv", "id,amount\n" + "".join(f"{i:05d},{i}.10\n" for i in range(9000)))
+        with rsp.run(recipe, self.files) as result:
+            rows = list(result.rows("out"))
+            self.assertEqual(rows, [row for batch in result.batches("out") for row in batch])
+            self.assertEqual([len(batch) for batch in result.batches("out")], [8192, 808])
+            self.assertEqual((rows[0]["id"], rows[8192]["id"], rows[-1]["amount"]),
+                             ("00000", "08192", Decimal("8999.10")))
+            iterator = result.rows("out")
+            self.assertIs(iter(iterator), iterator)
+            first = next(iterator)
+            with self.assertRaises(rsp.IresiphiError):
+                result.rows("none")
+        self.assertEqual(first["id"], "00000")
+        with self.assertRaises(rsp.HandleClosedError):
+            list(iterator)
+        with self.assertRaises(rsp.HandleClosedError):
+            result.rows("out")
+
+    def test_save_makes_a_new_file(self):
+        path = self.root / "items.iresiphi"
+        recipe.save(path)
+        self.assertEqual(rsp.load(path).hash, recipe.hash)
+        self.assertNotIn(str(self.root), path.read_text(encoding="utf-8"))
+        path.write_text("mine", encoding="utf-8")
+        for save in (recipe.save, lambda path: rsp.save(recipe, path)):
+            with self.assertRaises(FileExistsError):
+                save(path)
+        self.assertEqual(path.read_text(encoding="utf-8"), "mine")
+
+
+class Readme(unittest.TestCase):
+    def test_the_python_example_prints_what_the_readme_says(self):
+        text = (support.REPO / "README.md").read_text(encoding="utf-8")
+        program, = re.findall(r"^```python\n(.*?)^```", text, re.S | re.M)
+        expected, = re.findall(r"^```text\n(.*?)^```", text, re.S | re.M)
+        printed = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
+            support.generated(os.path.join(folder, "invoice-demo"), 3)
+            with contextlib.redirect_stdout(printed):
+                exec(compile(program, "README.md", "exec"), {})
+        self.assertEqual(printed.getvalue(), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

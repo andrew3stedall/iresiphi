@@ -1,4 +1,5 @@
 //! Source-preserving local recipes.
+pub mod access;
 mod admission;
 mod allocation;
 pub mod cancel;

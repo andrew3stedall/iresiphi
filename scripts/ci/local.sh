@@ -76,7 +76,7 @@ job_wheels() {
     docker run --rm --network none \
       -v "$worktree/ci-artifacts/dist:/dist:ro" \
       -v "$worktree/tests:/tests:ro" -v "$worktree/scripts:/scripts:ro" \
-      -v "$worktree/examples:/examples:ro" \
+      -v "$worktree/examples:/examples:ro" -v "$worktree/README.md:/README.md:ro" \
       "$manylinux_image" bash /scripts/ci/test-wheel.sh "$abi" \
       2>&1 | tee "ci-artifacts/$abi-clean-install.txt"
   done
