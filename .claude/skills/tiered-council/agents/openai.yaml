@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tiered Council"
+  short_description: "Adaptive multi-tier council with blind reviews"
+  default_prompt: "Use $tiered-council for this task"
