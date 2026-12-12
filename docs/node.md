@@ -117,8 +117,10 @@ else. `run(recipe, files, policy, settings)` also works.
 
 `recipe.validate(files, policy, 'full')` and `recipe.explain(files, policy)` use the
 core's bound checks, and the policy is optional there too. Runs use napi-rs workers and return promises. Abort requests the
-core cancellation token; cancellation is cooperative. Rejected runs carry
-`error.record`, `error.report` and `error.report_id`, including cancelled reports.
+core cancellation token; cancellation is cooperative. A rejected run's
+`error.message` gives the code, where it happened and how to fix it. `error.record` has
+each of those by itself, and `error.report` and `error.report_id` the run's report,
+including for a cancelled run.
 
 `new Recipe()` also takes the text of a saved recipe, or a document typed as
 `RecipeDocument` that uses the Rust tagged literal format. Decimal fields declare `{"kind": "decimal"}` without precision
