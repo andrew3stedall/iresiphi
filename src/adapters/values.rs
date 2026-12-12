@@ -1,0 +1,219 @@
+//! Turn the text of a field into a typed value, and say what is wrong with one that
+//! does not fit.
+use super::{
+    decimal_text::{DecimalError, decimal_error, normalize_decimal_core},
+    err,
+};
+use crate::model::*;
+use std::collections::BTreeSet;
+
+/// Identity components as plain JSON scalars, for opted-in diagnostic values.
+pub(super) fn identity_values(row: &Row, keys: &[String]) -> serde_json::Value {
+    serde_json::Value::Object(
+        keys.iter()
+            .map(|k| {
+                (
+                    k.clone(),
+                    plain_value(row.fields.get(k).unwrap_or(&Value::Null)),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// A typed value as a plain JSON scalar (numbers stay exact text).
+pub fn plain_value(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null => serde_json::Value::Null,
+        Value::Boolean { value } => serde_json::Value::Bool(*value),
+        Value::Int64 { value }
+        | Value::String { value }
+        | Value::Decimal { value, .. }
+        | Value::Date { value } => serde_json::Value::String(value.clone()),
+    }
+}
+
+/// Value failures collected across a whole source, so the diagnostic carries the
+/// exact number of affected records and bounded references, not only the first.
+/// Structural, policy and budget errors still stop reading at once.
+#[derive(Default)]
+pub(super) struct ValueFailures {
+    pub(super) first: Option<Error>,
+    pub(super) codes: BTreeSet<String>,
+    pub(super) count: usize,
+    pub(super) samples: Vec<SourceReference>,
+    /// What each sample holds, for a policy that asks for diagnostic values.
+    pub(super) values: Vec<serde_json::Value>,
+}
+
+impl ValueFailures {
+    /// Codes that describe one record's value rather than the source's structure.
+    const CODES: [&'static str; 6] = [
+        "INVALID_VALUE",
+        "INVALID_DECIMAL",
+        "PRECISION_OVERFLOW",
+        "INVALID_DATE",
+        "NULL_REQUIRED",
+        "XLSX_CELL_ERROR",
+    ];
+    /// Count a record whose value failed, or return any other error unchanged.
+    pub(super) fn record(&mut self, mut error: Error, reference: &SourceReference) -> Result<()> {
+        if !Self::CODES.contains(&error.code.as_str()) {
+            return Err(error);
+        }
+        self.count += 1;
+        self.codes.insert(error.code.clone());
+        if self.samples.len() < Error::SAMPLE_CAP {
+            self.samples.push(reference.clone());
+            self.values.push(error.found.take().unwrap_or_default());
+        }
+        self.first.get_or_insert(error);
+        Ok(())
+    }
+    /// One error for the source: what is wrong with the first record that
+    /// failed, where it is, and how many failed. Its code is kept when every
+    /// failure has it; mixed kinds get a source-wide code and are listed.
+    pub(super) fn finish(self, policy: &Policy) -> Result<()> {
+        let Some(mut error) = self.first else {
+            return Ok(());
+        };
+        let place = self.samples[0].place();
+        if !place.is_empty() {
+            error.message.insert_str(0, &format!("{place}, "));
+        }
+        if self.count > 1 {
+            error.message += &format!("; {} records failed", self.count);
+        }
+        if self.codes.len() > 1 {
+            let codes: Vec<_> = self.codes.into_iter().collect();
+            error.message += &format!(", with {}", codes.join(", "));
+            error.code = "INVALID_VALUE".into();
+        }
+        Err(error
+            .with_affected(self.count, self.samples.iter())
+            .with_values(policy.diagnostic_values, self.values))
+    }
+}
+
+/// Field names shared by every record a source projection reads.
+pub(crate) fn projected_names(source: &Source) -> crate::record::FieldNames {
+    std::sync::Arc::new(source.projection.fields.keys().cloned().collect())
+}
+
+/// An empty record of a projection; filling its fields in name order keeps
+/// the shared name list (docs/spec/slice-7.md).
+pub(crate) fn blank_row(names: &crate::record::FieldNames, reference: &SourceReference) -> Row {
+    Row {
+        fields: crate::record::FieldMap::with_names(names.clone()),
+        // Allocated on the first original; records spilled as text have none.
+        raw: crate::record::FieldMap::empty(names.clone()),
+        reference: reference.clone(),
+    }
+}
+
+/// What a field of this type accepts, as an error names it.
+pub(super) fn expected(data_type: &Type) -> &'static str {
+    match data_type {
+        Type::String => "text",
+        Type::Boolean => "true or false",
+        Type::Int64 => "a whole number",
+        Type::Decimal => "a decimal number such as 12.50",
+        Type::Date => "a date written YYYY-MM-DD",
+    }
+}
+
+/// The error for a stored value that does not fit its field. `instead` says
+/// what kind of thing is stored there, without quoting it: the value itself
+/// stays in `found`, which only a policy with diagnostic values publishes.
+#[cold]
+pub(super) fn misfit(name: &str, field: &Field, instead: &str, found: impl Into<String>) -> Error {
+    let expected = expected(&field.data_type);
+    let mut error = err(
+        "INVALID_VALUE",
+        match instead {
+            "" => format!("field {name}: expected {expected}"),
+            _ => format!("field {name}: expected {expected}, not {instead}"),
+        },
+    )
+    .with_remediation(
+        "Correct the value in the file, or declare the field with the type that the file holds.",
+    );
+    error.found = Some(serde_json::json!({ name: found.into() }));
+    error
+}
+
+#[inline]
+pub(super) fn value_from_text(
+    text: Option<&str>,
+    field_name: &str,
+    field: &Field,
+) -> Result<Value> {
+    let Some(text) = text else {
+        return if field.nullable {
+            Ok(Value::Null)
+        } else {
+            Err(err(
+                "NULL_REQUIRED",
+                format!("field {field_name}: the value is missing, and the field is not nullable"),
+            )
+            .with_remediation("Supply the value in the file, or declare the field nullable."))
+        };
+    };
+    let bad = || {
+        if !text.is_empty() {
+            return misfit(field_name, field, "", text);
+        }
+        misfit(field_name, field, "empty text", text).with_remediation(
+            "Empty text is not a missing value. Where the value is missing, write a null: \\N or one of the null_tokens in CSV, null in JSON, an empty cell in XLSX. Then declare the field nullable.",
+        )
+    };
+    Ok(match field.data_type {
+        Type::String => Value::String { value: text.into() },
+        Type::Boolean => Value::Boolean {
+            value: match text {
+                "true" => true,
+                "false" => false,
+                _ => return Err(bad()),
+            },
+        },
+        Type::Int64 => {
+            if text.is_empty() || text.trim() != text {
+                return Err(bad());
+            }
+            let n = text.parse::<i64>().map_err(|_| bad())?;
+            Value::Int64 {
+                value: n.to_string(),
+            }
+        }
+        Type::Decimal => Value::Decimal {
+            value: match normalize_decimal_core::<String, true>(text) {
+                Ok(value) => value,
+                // "ten" has an e, so which part failed to parse says little.
+                Err(
+                    DecimalError::Malformed
+                    | DecimalError::InvalidExponentMantissa
+                    | DecimalError::InvalidExponent,
+                ) => {
+                    let mut error = bad();
+                    error.code = "INVALID_DECIMAL".into();
+                    return Err(error);
+                }
+                Err(cause) => {
+                    let mut error = decimal_error(field_name, cause);
+                    error.found = Some(serde_json::json!({ field_name: text }));
+                    return Err(error);
+                }
+            },
+        },
+        Type::Date => {
+            if text.len() != 10 || text.as_bytes()[4] != b'-' || text.as_bytes()[7] != b'-' {
+                return Err(bad());
+            }
+            let date = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| bad())?;
+            if date.format("%Y-%m-%d").to_string() != text {
+                return Err(bad());
+            }
+            Value::Date { value: text.into() }
+        }
+    })
+}

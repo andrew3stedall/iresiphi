@@ -20,19 +20,16 @@ pub(super) fn read_sources(
     progress: &mut Progress,
 ) -> Result<(BTreeMap<String, Vec<Row>>, crate::adapters::Streams)> {
     let started = Instant::now();
-    let spillable = spillable_targets(declared)
-        .intersection(&spillable_targets(recipe))
-        .cloned()
-        .collect();
-    let (sources, reads, streams) = crate::adapters::read_for_run(
-        declared,
-        bindings,
-        policy,
-        cancel,
-        &streamed_anchors(declared),
-        &spillable,
-        &period_sources(declared),
-    )?;
+    let retention = crate::adapters::Retention {
+        streamed: streamed_anchors(declared),
+        spillable: spillable_targets(declared)
+            .intersection(&spillable_targets(recipe))
+            .cloned()
+            .collect(),
+        periods_only: period_sources(declared),
+    };
+    let (sources, reads, streams) =
+        crate::adapters::read_for_run(declared, bindings, policy, cancel, &retention)?;
     share_reading_time(&reads, started, progress);
     progress.reads = reads;
     Ok((sources, streams))

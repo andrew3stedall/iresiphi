@@ -7,9 +7,17 @@
 //! Values are converted by their own storage class and never through a float.
 //! A pushed eligibility predicate (`crate::placement`) is evaluated by SQLite
 //! during the scan, after source-side checks over every record of the table.
-use super::*;
+use super::{
+    budgets::limit,
+    check_cancel, err,
+    rows::RowSink,
+    values::{ValueFailures, misfit, value_from_text},
+};
+use crate::model::*;
 use crate::placement::{Pushed, SqlValue, column, quoted};
 use rusqlite::{Connection, config::DbConfig, types::ValueRef};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What one scan of a SQLite table produced.
 pub(super) struct Scan {
@@ -184,18 +192,9 @@ fn table<'a>(conn: &Connection, source: &'a Source, binding: &Binding) -> Result
     })
 }
 
-/// Bound validation's schema inspection: the table and each declared column
-/// exist. No record is read.
+/// Compare the table with the declared columns. With `required`, also check that the
+/// database allows a condition the policy needs at the source. No record is read.
 pub(super) fn inspect(
-    source: &Source,
-    binding: &Binding,
-    bytes: &[u8],
-    required: Option<&Pushed>,
-) -> Result<()> {
-    let conn = open(bytes)?;
-    inspect_connection(source, binding, &conn, required)
-}
-pub(super) fn inspect_connection(
     source: &Source,
     binding: &Binding,
     conn: &Connection,

@@ -167,7 +167,7 @@ The saving is small because a component keeps four of its five fields as keys.
 
 A spilled record read again that no longer decodes, sits at another position,
 or is missing from the SQLite snapshot fails the run with `SOURCE_CHANGED`. A
-source changed on disk is never seen, so unit tests in `src/adapters.rs` damage
+source changed on disk is never seen, so unit tests in `src/adapters/streams.rs` damage
 the run's own store to reach that check.
 
 The developer decided on 2026-11-18 that explicit populations and allocations

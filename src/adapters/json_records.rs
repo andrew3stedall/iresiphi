@@ -10,10 +10,15 @@
 //! A failed speculation is retried on the original document, which checks
 //! structural errors before delivering rows and preserves diagnostic order.
 use super::{
-    Decoded, Error, Field, Result, RowSink, Shared, Source, SourceReference, Split, Type,
-    check_cancel, decode_records, err, misfit, runs, value_from_text,
+    check_cancel,
+    decode::{CHUNK_ROWS, Decoded, Shared, Split, decode_records, runs},
+    err,
+    json::json_pointer_tokens,
+    rows::RowSink,
+    values::{misfit, value_from_text},
 };
 use crate::model::Value;
+use crate::model::{Error, Field, Result, Source, SourceReference, Type};
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::{
     borrow::Cow,
@@ -592,11 +597,11 @@ pub(super) fn decode(
     for (depth, step) in steps.iter().enumerate() {
         levels[depth]
             .trie
-            .insert(&super::json_pointer_tokens(&step.path)?, Target::Array);
+            .insert(&json_pointer_tokens(&step.path)?, Target::Array);
     }
     let mut inherited = vec![false; fields.len()];
     for (i, (name, field)) in fields.iter().enumerate() {
-        let tokens = super::json_pointer_tokens(&field.path)?;
+        let tokens = json_pointer_tokens(&field.path)?;
         if per_record(field) {
             let depth = steps
                 .iter()
@@ -610,7 +615,7 @@ pub(super) fn decode(
         }
     }
     if let Some(array) = array {
-        root.insert(&super::json_pointer_tokens(array)?, Target::Array);
+        root.insert(&json_pointer_tokens(array)?, Target::Array);
     }
     let record_fields = &levels[steps.len()].fields;
     check_cancel(cancel)?;
@@ -820,7 +825,7 @@ pub(super) fn decode(
                     *slice.last_mut().unwrap() = b']';
                 }
                 // Very dense fragments fall back to ordinary row-sized jobs.
-                let mut data = parse(&slice, index, scan.max_rows.min(4 * super::CHUNK_ROWS))?;
+                let mut data = parse(&slice, index, scan.max_rows.min(4 * CHUNK_ROWS))?;
                 let own = std::mem::take(&mut data.records);
                 build(&data, 0..data.count, own, emit)
             },
