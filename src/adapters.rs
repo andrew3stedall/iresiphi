@@ -463,9 +463,10 @@ struct Used {
 /// The deepest projection validates every subtree. Other projections can
 /// skip unselected subtrees because publication requires all reads to pass.
 struct JsonSnapshot {
+    cuts: Vec<(usize, usize)>,
     access_us: u64,
     bytes: Arc<Vec<u8>>,
-    fingerprint: String,
+    fingerprint: std::sync::OnceLock<String>,
     owner: String,
 }
 
@@ -520,11 +521,12 @@ fn nested_snapshots(
         let accessed = std::time::Instant::now();
         let bytes =
             read_bytes(&bindings[&owner.id], policy, total, None, cancel).map_err(subject)?;
-        json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;
+        let cuts = json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;
         snapshots.insert(
             path,
             JsonSnapshot {
-                fingerprint: crate::validation::hex(&Sha256::digest(&bytes)),
+                cuts,
+                fingerprint: std::sync::OnceLock::new(),
                 access_us: micros(accessed),
                 bytes: Arc::new(bytes),
                 owner: owner.id.clone(),
@@ -646,13 +648,16 @@ impl SourceReader<'_> {
             Some(snapshot) => &snapshot.bytes,
             None => &owned_bytes,
         };
+        let digest = || crate::validation::hex(&Sha256::digest(bytes));
         let fingerprint = snapshot
             .map(|s| s.fingerprint.clone())
-            .or_else(|| shared.map(|s| s.fingerprint.clone()))
-            .unwrap_or_else(|| crate::validation::hex(&Sha256::digest(bytes)));
+            .or_else(|| shared.map(|s| s.fingerprint.get_or_init(digest).clone()))
+            .unwrap_or_else(digest);
         let access_us = snapshot
             .map(|s| (&s.owner, s.access_us))
-            .or_else(|| shared.map(|doc| (&doc.owner, doc.access_us)))
+            .or_else(|| {
+                shared.map(|doc| (&doc.owner, doc.access_us.saturating_add(micros(accessed))))
+            })
             .map_or_else(
                 || micros(accessed),
                 |(owner, time)| if *owner == source.id { time } else { 0 },
@@ -717,7 +722,11 @@ impl SourceReader<'_> {
                 let share = decode_weight(binding, bytes.len() as u64)
                     .saturating_mul(workers as u64)
                     .div_ceil(meters.decoding.max(1));
-                (share as usize).max(2).min(workers)
+                if shared.is_some_and(|doc| doc.owner == source.id) {
+                    workers
+                } else {
+                    (share as usize).max(2).min(workers)
+                }
             }
             None => 1,
         };
@@ -799,6 +808,7 @@ impl SourceReader<'_> {
                         Some(doc) => JsonRead::Shared {
                             max_rows: admission.limits.lookup_rows,
                             validate_all: doc.owner == source.id,
+                            cuts: &doc.cuts,
                         },
                         None => JsonRead::Independent(&admission.limits),
                     },
@@ -3721,7 +3731,15 @@ fn string_stop(bytes: &[u8], mut from: usize) -> usize {
 /// Bound nesting depth and token bytes before any parser allocates. A string's
 /// token is its raw content between the quotes, escapes included; any other
 /// token is a run of bytes between structural characters and whitespace.
-fn json_preflight(bytes: &[u8], limits: &Limits, cancel: &AtomicBool) -> Result<()> {
+/// Return (byte offset of separator, next outer element index) pairs.
+fn json_preflight(
+    bytes: &[u8],
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<Vec<(usize, usize)>> {
+    let mut cuts = Vec::new();
+    let mut first = 0;
+    let mut index = 0;
     const CHECK_EVERY: usize = 65536;
     let (mut depth, mut token) = (0usize, 0usize);
     let mut next_check = 0;
@@ -3759,6 +3777,19 @@ fn json_preflight(bytes: &[u8], limits: &Limits, cancel: &AtomicBool) -> Result<
                 depth = depth.saturating_sub(1);
                 token = 0
             }
+            b',' if depth == 1 => {
+                index += 1;
+                token = 0;
+                // Replace only separators between complete objects. This
+                // cannot hide a leading, doubled or trailing comma.
+                if i - first >= 64 << 10
+                    && bytes[..i].trim_ascii_end().ends_with(b"}")
+                    && bytes[i + 1..].trim_ascii_start().starts_with(b"{")
+                {
+                    cuts.push((i, index));
+                    first = i;
+                }
+            }
             b',' | b':' | b' ' | b'\n' | b'\r' | b'\t' => token = 0,
             _ => {
                 token += 1;
@@ -3767,7 +3798,7 @@ fn json_preflight(bytes: &[u8], limits: &Limits, cancel: &AtomicBool) -> Result<
         }
         i += 1;
     }
-    Ok(())
+    Ok(cuts)
 }
 /// Split an RFC 6901 pointer into unescaped reference tokens. A path that is not a
 /// pointer is a projection error, never a silently missing (null) field.
@@ -3878,7 +3909,11 @@ impl crate::model::Projection {
 
 enum JsonRead<'a> {
     Independent(&'a Limits),
-    Shared { max_rows: usize, validate_all: bool },
+    Shared {
+        max_rows: usize,
+        validate_all: bool,
+        cuts: &'a [(usize, usize)],
+    },
     Replay,
 }
 
@@ -3894,8 +3929,9 @@ fn read_json(
     source.projection.check_json_projection()?;
     let scan = match read {
         JsonRead::Independent(limits) => {
-            json_preflight(bytes, limits, cancel)?;
+            let cuts = json_preflight(bytes, limits, cancel)?;
             Some(json_source::Scan {
+                cuts: Cow::Owned(cuts),
                 max_rows: limits.lookup_rows,
                 skip_unselected: false,
             })
@@ -3903,7 +3939,9 @@ fn read_json(
         JsonRead::Shared {
             max_rows,
             validate_all,
+            cuts,
         } => Some(json_source::Scan {
+            cuts: Cow::Borrowed(cuts),
             max_rows,
             skip_unselected: !validate_all,
         }),
@@ -5483,6 +5521,9 @@ pub fn inspect_schemas_with_cancel(
     let plan = crate::placement::plan(recipe, bindings, policy)?;
     let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut total, cancel)?;
     let json = nested_snapshots(recipe, bindings, policy, &mut total, cancel)?;
+    // Schema checks for different grains can borrow the same validated
+    // root span. Keep errors in source order and check each projection.
+    let mut roots = BTreeMap::new();
     for source in &recipe.sources {
         let binding = bindings
             .get(&source.id)
@@ -5521,7 +5562,12 @@ pub fn inspect_schemas_with_cancel(
             policy,
             &mut total,
             &mut expanded,
-            json.get(binding.path.as_os_str().as_encoded_bytes()),
+            json.get(binding.path.as_os_str().as_encoded_bytes())
+                .map(|doc| {
+                    &*roots
+                        .entry(binding.path.as_os_str().as_encoded_bytes())
+                        .or_insert_with(|| json_root(&doc.bytes))
+                }),
             cancel,
             plan.pushed.get(&source.id),
         )
@@ -5530,13 +5576,17 @@ pub fn inspect_schemas_with_cancel(
     Ok(recipe.sources.len())
 }
 
+fn json_root(bytes: &[u8]) -> Result<&serde_json::value::RawValue> {
+    serde_json::from_slice(bytes).map_err(|e| err("INVALID_JSON", e.to_string()))
+}
+
 fn inspect_schema(
     source: &Source,
     binding: &Binding,
     policy: &Policy,
     total: &mut usize,
     expanded: &mut usize,
-    shared: Option<&JsonSnapshot>,
+    shared: Option<&Result<&serde_json::value::RawValue>>,
     cancel: &AtomicBool,
     pushed: Option<&crate::placement::Pushed>,
 ) -> Result<()> {
@@ -5632,15 +5682,13 @@ fn inspect_schema(
         "json" => {
             source.projection.check_json_projection()?;
             let owned;
-            let bytes = if let Some(doc) = shared {
-                doc.bytes.as_slice()
+            let root = if let Some(result) = shared {
+                result.clone()?
             } else {
                 owned = read_bytes(binding, policy, total, None, cancel)?;
                 json_preflight(&owned, &policy.limits, cancel)?;
-                owned.as_slice()
+                json_root(&owned)?
             };
-            let root: &serde_json::value::RawValue =
-                serde_json::from_slice(bytes).map_err(|e| err("INVALID_JSON", e.to_string()))?;
             if let Some(array) = &source.projection.array {
                 if !raw_json_lookup(root, array)?
                     .is_some_and(|v| v.get().trim_start().starts_with('['))

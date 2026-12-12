@@ -6,9 +6,9 @@
 //! projected values. No document tree is built: unprojected values are checked
 //! and dropped, and object keys are compared borrowed where the input allows.
 //!
-//! Rows are built only after the whole document has parsed, so a structural
-//! error anywhere in the bytes is reported before any record reaches the sink,
-//! exactly as when the document was validated and parsed in separate passes.
+//! Speculative reads can parse disjoint ranges of a root array in parallel.
+//! A failed speculation is retried on the original document, which checks
+//! structural errors before delivering rows and preserves diagnostic order.
 use super::{
     Decoded, Error, Field, Result, RowSink, Shared, Source, SourceReference, Split, Type,
     check_cancel, decode_records, err, runs, value_from_text,
@@ -152,6 +152,7 @@ struct Decoder<'t, 'de> {
     levels: &'t [Level],
     steps: &'t [crate::model::ChildArray],
     depth: usize,
+    outer_start: usize,
     prefix: String,
     locations: Vec<(usize, String)>,
     inherited: Vec<Vec<(usize, Converted)>>,
@@ -458,7 +459,12 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
                 decoder.depth += 1;
                 if parent {
                     use std::fmt::Write;
-                    let _ = write!(decoder.prefix, "/{i}{}", decoder.steps[depth].path);
+                    let index = if depth == 0 {
+                        decoder.outer_start + i
+                    } else {
+                        i
+                    };
+                    let _ = write!(decoder.prefix, "/{index}{}", decoder.steps[depth].path);
                     decoder.array = ArrayFound::Absent;
                 } else {
                     decoder.begin_record();
@@ -542,9 +548,18 @@ fn json_error(error: serde_json::Error, cancel: &AtomicBool) -> Error {
     }
 }
 
-pub(super) struct Scan {
+pub(super) struct Scan<'a> {
+    pub cuts: Cow<'a, [(usize, usize)]>,
     pub max_rows: usize,
     pub skip_unselected: bool,
+}
+
+struct Projected {
+    records: Vec<Found>,
+    count: usize,
+    locations: Vec<(usize, String)>,
+    parents: Vec<Vec<(usize, Converted)>>,
+    shared: Vec<Option<Converted>>,
 }
 
 /// Decode the projected records of a JSON document. The caller has checked
@@ -558,7 +573,7 @@ pub(super) fn decode(
     bytes: &[u8],
     reference: &SourceReference,
     cancel: &AtomicBool,
-    scan: Option<Scan>,
+    scan: Option<Scan<'_>>,
     split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
@@ -601,101 +616,111 @@ pub(super) fn decode(
     }
     let record_fields = &levels[steps.len()].fields;
     check_cancel(cancel)?;
-    let mut decoder = Decoder {
-        cancel,
-        input: bytes.as_ptr_range(),
-        revisit: scan.is_none(),
-        skip_unselected: scan.as_ref().is_none_or(|s| s.skip_unselected),
-        ticks: 0,
-        paths: &paths,
-        steps,
-        levels: &levels,
-        depth: 0,
-        prefix: array.unwrap_or("").to_owned(),
-        locations: Vec::new(),
-        inherited: (0..fields.len()).map(|_| Vec::new()).collect(),
-        fields: &fields,
-        max_rows: scan.map_or(usize::MAX, |s| s.max_rows),
-        failure: None,
-        found: (0..fields.len()).map(|_| Found::Absent).collect(),
-        record_fields,
-        records: Vec::new(),
-        record_count: 0,
-        array: ArrayFound::Absent,
-        pool: Vec::new(),
+    let parse = |bytes: &[u8], outer_start: usize, max_rows: usize| -> Result<Projected> {
+        let mut decoder = Decoder {
+            cancel,
+            input: bytes.as_ptr_range(),
+            revisit: scan.is_none(),
+            skip_unselected: scan.as_ref().is_none_or(|s| s.skip_unselected),
+            ticks: 0,
+            paths: &paths,
+            steps,
+            levels: &levels,
+            depth: 0,
+            prefix: array.unwrap_or("").to_owned(),
+            locations: Vec::new(),
+            inherited: (0..fields.len()).map(|_| Vec::new()).collect(),
+            fields: &fields,
+            max_rows,
+            outer_start,
+            failure: None,
+            found: (0..fields.len()).map(|_| Found::Absent).collect(),
+            record_fields,
+            records: Vec::new(),
+            record_count: 0,
+            array: ArrayFound::Absent,
+            pool: Vec::new(),
+        };
+        let top = if array.is_some() {
+            Cursors::one(&root)
+        } else {
+            decoder.begin_record();
+            Cursors::one(&levels[0].trie)
+        };
+        let walk = Walk {
+            decoder: &mut decoder,
+            cursors: top,
+        };
+        // Valid UTF-8 checked once lets serde_json skip checking each string. Other
+        // bytes take the slice reader, which reports the first bad sequence where
+        // it occurs.
+        match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                let mut de = serde_json::Deserializer::from_str(text);
+                walk.deserialize(&mut de).and_then(|()| de.end())
+            }
+            Err(_) => {
+                let mut de = serde_json::Deserializer::from_slice(bytes);
+                walk.deserialize(&mut de).and_then(|()| de.end())
+            }
+        }
+        .map_err(|e| {
+            decoder
+                .failure
+                .take()
+                .unwrap_or_else(|| json_error(e, cancel))
+        })?;
+        if array.is_none() {
+            decoder.end_record();
+        }
+        match std::mem::take(&mut decoder.array) {
+            _ if array.is_none() => {}
+            ArrayFound::Records => {}
+            ArrayFound::Fault(message) => return Err(err("INVALID_VALUE", message)),
+            ArrayFound::Absent | ArrayFound::NotArray => {
+                return Err(err(
+                    "INVALID_PROJECTION",
+                    format!(
+                        "declared JSON array is missing or not an array at {:?}",
+                        array.unwrap_or_default()
+                    ),
+                ));
+            }
+        }
+        let Decoder {
+            found,
+            records,
+            record_count,
+            locations,
+            inherited: parents,
+            ..
+        } = decoder;
+        // Document-level fields resolve once and are shared by every record.
+        let mut shared: Vec<Option<Converted>> = (0..fields.len()).map(|_| None).collect();
+        for (i, found) in found.into_iter().enumerate() {
+            if !per_record(fields[i].1) {
+                shared[i] = Some(convert(found, fields[i].0, fields[i].1).map_err(Box::new));
+            }
+        }
+        Ok(Projected {
+            records,
+            count: record_count,
+            locations,
+            parents,
+            shared,
+        })
     };
-    let top = if array.is_some() {
-        Cursors::one(&root)
-    } else {
-        decoder.begin_record();
-        Cursors::one(&levels[0].trie)
-    };
-    let walk = Walk {
-        decoder: &mut decoder,
-        cursors: top,
-    };
-    // Valid UTF-8 checked once lets serde_json skip checking each string. Other
-    // bytes take the slice reader, which reports the first bad sequence where
-    // it occurs.
-    match std::str::from_utf8(bytes) {
-        Ok(text) => {
-            let mut de = serde_json::Deserializer::from_str(text);
-            walk.deserialize(&mut de).and_then(|()| de.end())
-        }
-        Err(_) => {
-            let mut de = serde_json::Deserializer::from_slice(bytes);
-            walk.deserialize(&mut de).and_then(|()| de.end())
-        }
-    }
-    .map_err(|e| {
-        decoder
-            .failure
-            .take()
-            .unwrap_or_else(|| json_error(e, cancel))
-    })?;
-    if array.is_none() {
-        decoder.end_record();
-    }
-    match std::mem::take(&mut decoder.array) {
-        _ if array.is_none() => {}
-        ArrayFound::Records => {}
-        ArrayFound::Fault(message) => return Err(err("INVALID_VALUE", message)),
-        ArrayFound::Absent | ArrayFound::NotArray => {
-            return Err(err(
-                "INVALID_PROJECTION",
-                format!(
-                    "declared JSON array is missing or not an array at {:?}",
-                    array.unwrap_or_default()
-                ),
-            ));
-        }
-    }
-    let Decoder {
-        found,
-        records,
-        record_count,
-        locations,
-        inherited: parents,
-        ..
-    } = decoder;
-    // Document-level fields resolve once and are shared by every record.
-    let mut shared: Vec<Option<Converted>> = (0..fields.len()).map(|_| None).collect();
-    for (i, found) in found.into_iter().enumerate() {
-        if !per_record(fields[i].1) {
-            shared[i] = Some(convert(found, fields[i].0, fields[i].1).map_err(Box::new));
-        }
-    }
     let template = Shared::new(source, reference);
-    let width = record_fields.len();
-    // Each run of records takes its own decoded values, moved rather than
-    // cloned, so the runs can be built into rows on several threads.
-    let mut values = records.into_iter();
-    let jobs = runs(record_count).map(|run| {
-        let own: Vec<Found> = values.by_ref().take(run.len() * width).collect();
-        (run, own)
-    });
-    let build = |(run, own): (std::ops::Range<usize>, Vec<Found>),
+    let build = |data: &Projected,
+                 run: std::ops::Range<usize>,
+                 own: Vec<Found>,
                  emit: &mut dyn FnMut(Decoded) -> Result<()>| {
+        let Projected {
+            locations,
+            parents,
+            shared,
+            ..
+        } = data;
         let template = template.copy();
         let mut own = own.into_iter();
         let mut group = locations.partition_point(|(end, _)| *end <= run.start);
@@ -766,5 +791,57 @@ pub(super) fn decode(
         }
         Ok(())
     };
-    decode_records(split, jobs, build, cancel, rows)
+    // Only speculative first reads may deliver a partial document to
+    // their private collector. Absolute header pointers need the whole root.
+    if split.prepare.is_some()
+        && array == Some("")
+        && !steps.is_empty()
+        && fields.iter().all(|(_, f)| !f.header)
+        && let Some(scan) = &scan
+        && !scan.cuts.is_empty()
+        && scan.cuts.windows(2).all(|w| w[1].0 - w[0].0 <= 256 << 10)
+        && scan.cuts[0].0 <= 256 << 10
+        && bytes.len() - scan.cuts.last().unwrap().0 <= 256 << 10
+    {
+        let jobs = 0..=scan.cuts.len();
+        return decode_records(
+            split,
+            jobs,
+            |part, emit| {
+                let (start, index) = if part == 0 {
+                    (0, 0)
+                } else {
+                    scan.cuts[part - 1]
+                };
+                let end = scan.cuts.get(part).map_or(bytes.len(), |(at, _)| at + 1);
+                let mut slice = bytes[start..end].to_vec();
+                if part != 0 {
+                    slice[0] = b'[';
+                }
+                if part < scan.cuts.len() {
+                    *slice.last_mut().unwrap() = b']';
+                }
+                // Very dense fragments fall back to ordinary row-sized jobs.
+                let mut data = parse(&slice, index, scan.max_rows.min(4 * super::CHUNK_ROWS))?;
+                let own = std::mem::take(&mut data.records);
+                build(&data, 0..data.count, own, emit)
+            },
+            cancel,
+            rows,
+        );
+    }
+    let mut data = parse(bytes, 0, scan.as_ref().map_or(usize::MAX, |s| s.max_rows))?;
+    let width = record_fields.len();
+    let mut values = std::mem::take(&mut data.records).into_iter();
+    let jobs = runs(data.count).map(|run| {
+        let own = values.by_ref().take(run.len() * width).collect();
+        (run, own)
+    });
+    decode_records(
+        split,
+        jobs,
+        |(run, own), emit| build(&data, run, own, emit),
+        cancel,
+        rows,
+    )
 }

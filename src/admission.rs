@@ -234,7 +234,10 @@ fn escape_extra(block: &[u8]) -> usize {
         .sum()
 }
 
-fn typed_map_size<'a>(len: usize, entries: impl Iterator<Item = (&'a String, &'a Value)>) -> u128 {
+pub(crate) fn typed_map_size<'a>(
+    len: usize,
+    entries: impl Iterator<Item = (&'a String, &'a Value)>,
+) -> u128 {
     container_size(
         len,
         entries.map(|(name, value)| {

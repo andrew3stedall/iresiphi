@@ -607,7 +607,10 @@ fn detail_input_predicates_apply_before_reduction() {
     let mut large = detail("line_components", "sum", Some("amount"));
     large["filter"] =
         json!({"op":"less_equal","left":dec("30"),"right":field("components","amount")});
+    let total = detail("line_components", "sum", Some("amount"));
+    l.add_column("all_components", total.clone());
     l.add_column("large_components", large.clone());
+    l.add_column("all_again", total);
     large["function"] = json!("count_records");
     l.add_column("large_component_count", large);
     let report = l.succeeded();
@@ -616,6 +619,8 @@ fn detail_input_predicates_apply_before_reduction() {
     assert_eq!(text(&l3["large_components"]), "110");
     assert_eq!(text(&l3["large_component_count"]), "3");
     let l1 = row(table, &[("id", "L1")]);
+    assert_eq!(text(&l1["all_components"]), "6");
+    assert_eq!(l1["all_components"], l1["all_again"]);
     assert_eq!(l1["large_components"], Value::Null);
     assert_eq!(text(&l1["large_component_count"]), "0");
     // Detail predicates read the detail record only; line fields need a column.
@@ -1111,4 +1116,26 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
             .count(),
         1
     );
+}
+
+#[test]
+fn decimal_sum_keeps_wide_intermediates_until_opposite_terms_cancel() {
+    let mut l = ledger();
+    let amount = "9".repeat(38);
+    let lines = format!(
+        "id,customer,currency,month,billed,quantity
+L1,C1,AUD,2026-01,{amount},1
+L2,C1,AUD,2026-01,{amount},1
+L3,C1,AUD,2026-01,-{amount},1
+L4,C1,AUD,2026-01,-{amount},1
+L5,C1,AUD,2026-01,0.001,1
+"
+    );
+    l.write("lines", &lines);
+    l.group(
+        &["currency"],
+        vec![measure("total", "sum", field("lines", "billed"))],
+    );
+    let report = l.succeeded();
+    assert_eq!(text(&report.tables["review"][0]["total"]), "0.001");
 }

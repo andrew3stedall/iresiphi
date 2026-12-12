@@ -26,14 +26,58 @@ the timer. Peak RSS comes from Linux wait4 in KiB. Bundle size counts the
 file contents. The OS file cache stays enabled.
 
 Independent runs bind three byte-identical files. Shared runs bind one path
-at three grains. The shared case reads, preflights and fingerprints the file
-once per schema check and once per execution. One projection checks all
+at three grains. The shared case reads and preflights the file once during schema validation
+and once during execution. Only execution needs the fingerprint. One projection checks all
 keys during execution. Other projections skip unselected subtrees. Each
 projection still traverses its own selected paths. A streamed anchor can
-replay its immutable bytes. The decoder retains projected scalars and ranges
-of descendants until parsing completes, then delivers ordered batches.
+replay its immutable bytes. Large nested root arrays can be parsed in separate fragments and delivered
+in source order. A header field that reads from the document root requires
+the full document pass.
 
-## Results
+## Comparing release builds
+
+Pass the executable built from `f19aa88` to measure both releases against
+the same raw paths. Both use the default spill threshold and the same recipe.
+The benchmark checks every CSV byte and compares counts, totals, reconciliation
+metadata, and the retained result size after each run.
+
+```sh
+python3 scripts/bench/nested_invoices.py examples/store-invoice-500k-json --baseline /path/to/previous/run --pairs 5
+```
+
+On the same i7-8750H, five alternating pairs gave a 39.6% reduction in
+median wall time and a 30.8% reduction in median peak RSS. All ten runs
+produced identical CSV files, with 550,183 resolved rows, no unresolved
+rows and the same totals detailed below.
+
+| Release | Wall times in seconds, in run order | Median | Median peak RSS | Median bundle bytes |
+| --- | --- | ---: | ---: | ---: |
+| `f19aa88` | 7.080, 6.143, 6.215, 6.064, 6.150 | 6.150 s | 857.9 MiB | 54,518,626 |
+| Optimised | 2.966, 3.749, 3.650, 3.714, 4.321 | 3.714 s | 593.9 MiB | 54,518,623 |
+
+A separate full-evidence check used the first ten invoices, removed the
+first store mapping and duplicated rates for product P00070 with new IDs
+and a conflicting price. Both releases used 257-row batches and a one-byte
+target threshold to exercise spill reads. Both reported 1,000 missing
+store matches and 38 ambiguous rates. Every CSV, including source evidence,
+matched byte for byte.
+
+The decoder records outer object boundaries during its depth and token
+checks. Workers parse complete groups of invoices and preserve the original
+array indices. A failed speculative read retries serially to report errors
+against the original file. Schema validation reuses the root span.
+
+The rate join follows positions in earlier matches to borrow state values.
+This removes a temporary copy of every sales row's join fields and reference.
+The output stage sizes jobs by the average number of details per parent,
+so the 500 invoices can use multiple cores. Contiguous reads from temporary
+storage use direct indexing. Repeated unfiltered sums use a single result
+per parent. Decimal addition promotes to arbitrary precision if an intermediate
+sum exceeds the decimal limit, preserving cancellation between opposite amounts.
+Ordinary bundle rows can use declaration order directly when it matches the CSV
+schema.
+
+## Initial native results at `f19aa88`
 
 Intel Core i7-8750H, 6 cores, 12 logical CPUs, 15 GiB RAM. Medians of three
 runs per case.
