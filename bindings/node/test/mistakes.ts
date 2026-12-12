@@ -79,3 +79,9 @@ rsp.output('x', {oneRowPer: review, columns: {}});
 line.lookup(prices, {on: 'sku'});
 // @ts-expect-error a comparison is not a key
 line.lookup(prices, {on: line.sku.equals(prices.sku)});
+// @ts-expect-error text has no sign
+line.sku.abs();
+// @ts-expect-error a list of text
+line.sku.isIn([1]);
+// @ts-expect-error a list, not one value
+line.sku.isIn('A');

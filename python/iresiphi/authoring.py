@@ -93,8 +93,9 @@ def _known_fields(names: Iterable[str], record: type[Record], owner: str) -> Non
 class Expr:
     """A value a recipe computes for each row.
 
-    Combine values with ``+ - *``, compare them with ``== != < <= > >=`` and join
-    conditions with ``& | ~``. Constants stand beside values as they are."""
+    Combine values with ``+ - *``, ``-value`` and ``abs(value)``, compare them with
+    ``== != < <= > >=`` and join conditions with ``& | ~``. Constants stand beside values as
+    they are."""
 
     def __init__(self, kind: str, declared: dict[str, Any], text: str, scope: _Scope | None = None,
                  uses: tuple[_Relationship, ...] = ()):
@@ -109,6 +110,15 @@ class Expr:
     def __radd__(self, other: int | Decimal) -> Expr: return self._operand(other) + self
     def __rsub__(self, other: int | Decimal) -> Expr: return self._operand(other) - self
     def __rmul__(self, other: int | Decimal) -> Expr: return self._operand(other) * self
+
+    def __neg__(self) -> Expr:
+        """The same size with the other sign."""
+        return self._signed(self._zero("-") - self, f"-({self})")
+
+    def __abs__(self) -> Expr:
+        """The size without the sign, such as a variance in either direction."""
+        zero = self._zero("abs")
+        return self._signed(case(self < zero, zero - self, self), f"abs({self})")
 
     def __truediv__(self, other: object) -> NoReturn:
         raise TypeError("recipe format 0.1 has no division; multiply by an exact constant, "
@@ -145,6 +155,21 @@ class Expr:
         _condition(self, "~")
         return self._with("boolean", b.not_(self._declared), f"~({self})")
 
+    def is_in(self, values: Iterable[Expr | Constant]) -> Expr:
+        """Whether this value equals one of ``values``, such as ``line.code.is_in(["A", "B"])``."""
+        if isinstance(values, (str, Expr)):
+            raise TypeError(f"{self}.is_in() takes a list of values, not {values!r}; write .is_in([{values!r}])")
+        listed = [self._operand(value) for value in values]
+        if not listed:
+            raise TypeError(f"{self}.is_in() needs at least one value")
+
+        def any_of(matches: list[Expr]) -> Expr:
+            # In halves, because a document may nest only so deep.
+            half = len(matches) // 2
+            return any_of(matches[:half]) | any_of(matches[half:]) if half else matches[0]
+        found = any_of([self == value for value in listed])
+        return Expr("boolean", found._declared, f"{self}.is_in([{', '.join(map(str, listed))}])", found._scope, found._uses)
+
     def is_null(self) -> Expr:
         """Whether the value is missing."""
         return self._with("boolean", b.is_null(self._declared), f"{self}.is_null()")
@@ -153,7 +178,8 @@ class Expr:
 
     def __bool__(self) -> NoReturn:
         raise TypeError(f"{self} has no value until the recipe runs; join conditions with & and |, "
-                        "negate with ~, and put each comparison in parentheses")
+                        "negate with ~, ask for one of several values with .is_in([...]), "
+                        "and put each comparison in parentheses")
 
     # -- conversions ---------------------------------------------------------
 
@@ -216,6 +242,14 @@ class Expr:
                             + ("; convert the integer with .to_decimal()" if mixed else ""))
         return Expr(kind, build(self._declared, right._declared), text, _same_rows(self, right),
                     self._uses + right._uses)
+
+    def _zero(self, what: str) -> Expr:
+        if self._kind not in _NUMBERS:
+            raise TypeError(f"cannot write {what}({self}): {self} is {_kind(self)}, not a number")
+        return self._operand(0)
+
+    def _signed(self, value: Expr, text: str) -> Expr:
+        return Expr(self._kind, value._declared, text, self._scope, self._uses)
 
     def _number(self, build: Callable[[Any, Any], dict[str, Any]], sign: str, other: Expr | int | Decimal) -> Expr:
         if self._kind not in _NUMBERS:

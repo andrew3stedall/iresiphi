@@ -68,6 +68,15 @@ class Reason(rsp.Record, identity="code"):
     label = rsp.text()
 
 
+class Signed(rsp.Record, identity="id"):
+    id = rsp.text()
+    kind = rsp.text(nullable=True)
+    amount = rsp.decimal(nullable=True)
+    count = rsp.integer()
+
+
+SIGNS = "31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3"
+
 lines = rsp.source("lines", Line)
 prices = rsp.source("prices", Price)
 refunds = rsp.source("refunds", Refund)
@@ -178,6 +187,35 @@ class Running(unittest.TestCase):
             "day": datetime.date(2026, 1, 10), "constant": "AUD"})
         self.assertEqual(column(out, "size"), ["small", "large", "small", "large"])
         self.assertEqual(column(out, "either"), [False, False, True, True])
+
+    def test_sign_and_membership(self):
+        # bindings/node/test/authoring.test.js makes the same recipe and expects the same hash.
+        item = rsp.source("items", Signed)
+        half = item.amount - D("2.5")
+        review = rsp.output("review", one_row_per=item, columns={
+            "kind": item.kind, "amount": item.amount, "credit": -item.amount, "size": abs(item.amount),
+            "count": abs(-item.count), "off": abs(half) > 1, "listed": item.kind.is_in(["a", "b", "c"]),
+            "one": item.amount.is_in([D("-1.50")]), "other": ~item.kind.is_in(["a"])})
+        total = rsp.output("total", one_row_per=[], columns={
+            "size": abs(review.amount.sum()), "sizes": review["size"].sum(), "credit": -review.credit.sum()})
+        recipe = rsp.recipe("signs", [review, total])
+        self.assertEqual(recipe.hash, SIGNS)
+        out = collect(recipe, items="id,kind,amount,count\n1,a,-1.50,2\n2,d,3.00,-4\n3,\\N,\\N,0\n")
+        first, second, third = ({n: v for n, v in row.items() if not n.startswith("_")} for row in out["review"])
+        self.assertEqual(first, {"kind": "a", "amount": D("-1.50"), "credit": D("1.50"), "size": D("1.50"), "count": 2,
+                                 "off": True, "listed": True, "one": True, "other": False})
+        self.assertEqual(second, {"kind": "d", "amount": D("3.00"), "credit": D("-3.00"), "size": D("3.00"), "count": 4,
+                                  "off": False, "listed": False, "one": False, "other": True})
+        self.assertEqual(third, {"kind": None, "amount": None, "credit": None, "size": None, "count": 0,
+                                 "off": None, "listed": None, "one": None, "other": None})
+        self.assertEqual([out["total"][0][name] for name in ("size", "sizes", "credit")], [D("1.50"), D("4.50"), D("1.50")])
+        # A list longer than a document may nest.
+        many = one_output(lines, {"id": lines.id, "listed": lines.id.is_in([str(n) for n in range(2, 1002)])})
+        self.assertEqual(column(collect(many, lines=LINES)["out"], "listed"), [False, True, True, True])
+        price = priced()
+        review = rsp.output("review", one_row_per=lines, columns={"sku": lines.sku, "size": abs(price.price)})
+        with self.assertRaisesRegex(TypeError, "comes from a lookup"):
+            review["size"].sum()
 
     def test_lookup_in_effect_on_a_date(self):
         price = priced()
@@ -534,6 +572,12 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "parentheses", lambda: (lines.quantity > 1) & lines.sku)
         self.fails(TypeError, "lines.sku.is_null()", lambda: lines.sku == None)  # noqa: E711
         self.fails(TypeError, "allocate()", lambda: lines.quantity / 2)
+        self.fails(TypeError, "lines.sku is text, not a number", lambda: -lines.sku)
+        self.fails(TypeError, "cannot write abs(lines.sku)", lambda: abs(lines.sku))
+        self.fails(TypeError, "ask for one of several values with .is_in([...])", lambda: lines.sku in ["A", "B"])
+        self.fails(TypeError, "write .is_in(['A'])", lambda: lines.sku.is_in("A"))
+        self.fails(TypeError, "needs at least one value", lambda: lines.sku.is_in([]))
+        self.fails(TypeError, "lines.sku is text, but 1 is integer", lambda: lines.sku.is_in(["A", 1]))
         self.fails(TypeError, "only a decimal is rounded", lambda: lines.sku.round(2))
         self.fails(TypeError, "case() needs values of one type", lambda: rsp.case(lines.sku == "A", lines.sku, 1))
 
