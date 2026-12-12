@@ -1,0 +1,700 @@
+{
+  "format_version": "0.1",
+  "name": "Store invoice line and rate reconciliation",
+  "sources": [
+    {
+      "id": "invoices",
+      "identity": [
+        "invoice_id"
+      ],
+      "grain": [
+        "invoice_id"
+      ],
+      "projection": {
+        "fields": {
+          "invoice_id": {
+            "path": "/header/invoice_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "invoice_date": {
+            "path": "/header/invoice_date",
+            "data_type": {
+              "kind": "date"
+            }
+          },
+          "invoice_total": {
+            "path": "/header/invoice_total",
+            "data_type": {
+              "kind": "decimal"
+            }
+          }
+        },
+        "array": ""
+      }
+    },
+    {
+      "id": "sales_lines",
+      "identity": [
+        "line_id"
+      ],
+      "grain": [
+        "line_id"
+      ],
+      "projection": {
+        "fields": {
+          "line_id": {
+            "path": "/line_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "invoice_id": {
+            "path": "/header/invoice_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "store_id": {
+            "path": "/store_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "product_id": {
+            "path": "/product_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "invoice_date": {
+            "path": "/header/invoice_date",
+            "data_type": {
+              "kind": "date"
+            }
+          },
+          "quantity": {
+            "path": "/quantity",
+            "data_type": {
+              "kind": "decimal"
+            }
+          },
+          "line_total": {
+            "path": "/line_total",
+            "data_type": {
+              "kind": "decimal"
+            }
+          }
+        },
+        "array": "",
+        "each": [
+          {
+            "path": "/products",
+            "inherit": [
+              "invoice_id",
+              "invoice_date"
+            ]
+          },
+          {
+            "path": "/store_totals",
+            "inherit": [
+              "product_id"
+            ]
+          },
+          {
+            "path": "/sales",
+            "inherit": [
+              "store_id"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "store_states",
+      "identity": [
+        "store_id"
+      ],
+      "grain": [
+        "store_id"
+      ],
+      "projection": {
+        "fields": {
+          "store_id": {
+            "path": "/store_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "state": {
+            "path": "/state",
+            "data_type": {
+              "kind": "string"
+            }
+          }
+        },
+        "array": ""
+      }
+    },
+    {
+      "id": "products",
+      "identity": [
+        "product_id"
+      ],
+      "grain": [
+        "product_id"
+      ],
+      "projection": {
+        "fields": {
+          "product_id": {
+            "path": "/product_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "product_name": {
+            "path": "/product_name",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "category": {
+            "path": "/category",
+            "data_type": {
+              "kind": "string"
+            }
+          }
+        },
+        "array": ""
+      }
+    },
+    {
+      "id": "rate_card",
+      "identity": [
+        "rate_id"
+      ],
+      "grain": [
+        "rate_id"
+      ],
+      "projection": {
+        "fields": {
+          "rate_id": {
+            "path": "/rate_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "state": {
+            "path": "/state",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "product_id": {
+            "path": "/product_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "unit_rate": {
+            "path": "/unit_rate",
+            "data_type": {
+              "kind": "decimal"
+            }
+          },
+          "valid_from": {
+            "path": "/valid_from",
+            "data_type": {
+              "kind": "date"
+            }
+          },
+          "valid_to": {
+            "path": "/valid_to",
+            "data_type": {
+              "kind": "date"
+            }
+          }
+        },
+        "array": ""
+      }
+    },
+    {
+      "id": "store_groups",
+      "identity": [
+        "invoice_id",
+        "product_id",
+        "store_id"
+      ],
+      "grain": [
+        "invoice_id",
+        "product_id",
+        "store_id"
+      ],
+      "projection": {
+        "fields": {
+          "invoice_id": {
+            "path": "/header/invoice_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "product_id": {
+            "path": "/product_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "store_id": {
+            "path": "/store_id",
+            "data_type": {
+              "kind": "string"
+            }
+          },
+          "store_total": {
+            "path": "/store_total",
+            "data_type": {
+              "kind": "decimal"
+            }
+          }
+        },
+        "array": "",
+        "each": [
+          {
+            "path": "/products",
+            "inherit": [
+              "invoice_id"
+            ]
+          },
+          {
+            "path": "/store_totals",
+            "inherit": [
+              "product_id"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "relationships": [
+    {
+      "id": "invoice_lines",
+      "from": "invoices",
+      "to": "sales_lines",
+      "from_keys": [
+        "invoice_id"
+      ],
+      "to_keys": [
+        "invoice_id"
+      ],
+      "cardinality": "one_to_many"
+    },
+    {
+      "id": "line_store",
+      "from": "sales_lines",
+      "to": "store_states",
+      "from_keys": [
+        "store_id"
+      ],
+      "to_keys": [
+        "store_id"
+      ],
+      "cardinality": "many_to_one"
+    },
+    {
+      "id": "line_product",
+      "from": "sales_lines",
+      "to": "products",
+      "from_keys": [
+        "product_id"
+      ],
+      "to_keys": [
+        "product_id"
+      ],
+      "cardinality": "many_to_one"
+    },
+    {
+      "id": "line_rate",
+      "from": "sales_lines",
+      "to": "rate_card",
+      "from_keys": [
+        "line_store.state",
+        "product_id"
+      ],
+      "to_keys": [
+        "state",
+        "product_id"
+      ],
+      "cardinality": "many_to_one",
+      "validity": {
+        "date": "invoice_date",
+        "valid_from": "valid_from",
+        "valid_to": "valid_to"
+      }
+    },
+    {
+      "id": "store_lines",
+      "from": "store_groups",
+      "to": "sales_lines",
+      "from_keys": [
+        "invoice_id",
+        "product_id",
+        "store_id"
+      ],
+      "to_keys": [
+        "invoice_id",
+        "product_id",
+        "store_id"
+      ],
+      "cardinality": "one_to_many"
+    }
+  ],
+  "features": [],
+  "outputs": [
+    {
+      "id": "line_review",
+      "anchor": "sales_lines",
+      "columns": [
+        {
+          "name": "line_id",
+          "expr": {
+            "op": "field",
+            "source": "sales_lines",
+            "field": "line_id",
+            "path": []
+          }
+        },
+        {
+          "name": "invoice_id",
+          "expr": {
+            "op": "field",
+            "source": "sales_lines",
+            "field": "invoice_id",
+            "path": []
+          }
+        },
+        {
+          "name": "invoice_date",
+          "expr": {
+            "op": "field",
+            "source": "sales_lines",
+            "field": "invoice_date",
+            "path": []
+          }
+        },
+        {
+          "name": "store_id",
+          "expr": {
+            "op": "field",
+            "source": "sales_lines",
+            "field": "store_id",
+            "path": []
+          }
+        },
+        {
+          "name": "product_id",
+          "expr": {
+            "op": "field",
+            "source": "sales_lines",
+            "field": "product_id",
+            "path": []
+          }
+        },
+        {
+          "name": "quantity",
+          "expr": {
+            "op": "field",
+            "source": "sales_lines",
+            "field": "quantity",
+            "path": []
+          }
+        },
+        {
+          "name": "line_total",
+          "expr": {
+            "op": "field",
+            "source": "sales_lines",
+            "field": "line_total",
+            "path": []
+          }
+        },
+        {
+          "name": "state",
+          "expr": {
+            "op": "field",
+            "source": "store_states",
+            "field": "state",
+            "path": [
+              "line_store"
+            ]
+          }
+        },
+        {
+          "name": "product_name",
+          "expr": {
+            "op": "field",
+            "source": "products",
+            "field": "product_name",
+            "path": [
+              "line_product"
+            ]
+          }
+        },
+        {
+          "name": "unit_rate",
+          "expr": {
+            "op": "field",
+            "source": "rate_card",
+            "field": "unit_rate",
+            "path": [
+              "line_rate"
+            ]
+          }
+        },
+        {
+          "name": "expected_total",
+          "expr": {
+            "op": "quantize",
+            "expr": {
+              "op": "multiply",
+              "left": {
+                "op": "field",
+                "source": "sales_lines",
+                "field": "quantity",
+                "path": []
+              },
+              "right": {
+                "op": "field",
+                "source": "rate_card",
+                "field": "unit_rate",
+                "path": [
+                  "line_rate"
+                ]
+              }
+            },
+            "scale": 2,
+            "rounding": "half_even"
+          }
+        },
+        {
+          "name": "variance",
+          "expr": {
+            "op": "subtract",
+            "left": {
+              "op": "field",
+              "source": "sales_lines",
+              "field": "line_total",
+              "path": []
+            },
+            "right": {
+              "op": "quantize",
+              "expr": {
+                "op": "multiply",
+                "left": {
+                  "op": "field",
+                  "source": "sales_lines",
+                  "field": "quantity",
+                  "path": []
+                },
+                "right": {
+                  "op": "field",
+                  "source": "rate_card",
+                  "field": "unit_rate",
+                  "path": [
+                    "line_rate"
+                  ]
+                }
+              },
+              "scale": 2,
+              "rounding": "half_even"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "invoice_review",
+      "anchor": "invoices",
+      "columns": [
+        {
+          "name": "invoice_id",
+          "expr": {
+            "op": "field",
+            "source": "invoices",
+            "field": "invoice_id",
+            "path": []
+          }
+        },
+        {
+          "name": "invoice_total",
+          "expr": {
+            "op": "field",
+            "source": "invoices",
+            "field": "invoice_total",
+            "path": []
+          }
+        },
+        {
+          "name": "line_sum",
+          "expr": {
+            "op": "coalesce",
+            "values": [
+              {
+                "op": "aggregate",
+                "relationship": "invoice_lines",
+                "function": "sum",
+                "field": "line_total"
+              },
+              {
+                "op": "literal",
+                "value": {
+                  "kind": "decimal",
+                  "value": "0"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "line_count",
+          "expr": {
+            "op": "aggregate",
+            "relationship": "invoice_lines",
+            "function": "count_records"
+          }
+        },
+        {
+          "name": "header_variance",
+          "expr": {
+            "op": "subtract",
+            "left": {
+              "op": "field",
+              "source": "invoices",
+              "field": "invoice_total",
+              "path": []
+            },
+            "right": {
+              "op": "coalesce",
+              "values": [
+                {
+                  "op": "aggregate",
+                  "relationship": "invoice_lines",
+                  "function": "sum",
+                  "field": "line_total"
+                },
+                {
+                  "op": "literal",
+                  "value": {
+                    "kind": "decimal",
+                    "value": "0"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "store_review",
+      "anchor": "store_groups",
+      "columns": [
+        {
+          "name": "invoice_id",
+          "expr": {
+            "op": "field",
+            "source": "store_groups",
+            "field": "invoice_id",
+            "path": []
+          }
+        },
+        {
+          "name": "product_id",
+          "expr": {
+            "op": "field",
+            "source": "store_groups",
+            "field": "product_id",
+            "path": []
+          }
+        },
+        {
+          "name": "store_id",
+          "expr": {
+            "op": "field",
+            "source": "store_groups",
+            "field": "store_id",
+            "path": []
+          }
+        },
+        {
+          "name": "store_total",
+          "expr": {
+            "op": "field",
+            "source": "store_groups",
+            "field": "store_total",
+            "path": []
+          }
+        },
+        {
+          "name": "line_sum",
+          "expr": {
+            "op": "coalesce",
+            "values": [
+              {
+                "op": "aggregate",
+                "relationship": "store_lines",
+                "function": "sum",
+                "field": "line_total"
+              },
+              {
+                "op": "literal",
+                "value": {
+                  "kind": "decimal",
+                  "value": "0"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "line_count",
+          "expr": {
+            "op": "aggregate",
+            "relationship": "store_lines",
+            "function": "count_records"
+          }
+        },
+        {
+          "name": "store_variance",
+          "expr": {
+            "op": "subtract",
+            "left": {
+              "op": "field",
+              "source": "store_groups",
+              "field": "store_total",
+              "path": []
+            },
+            "right": {
+              "op": "coalesce",
+              "values": [
+                {
+                  "op": "aggregate",
+                  "relationship": "store_lines",
+                  "function": "sum",
+                  "field": "line_total"
+                },
+                {
+                  "op": "literal",
+                  "value": {
+                    "kind": "decimal",
+                    "value": "0"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

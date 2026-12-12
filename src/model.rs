@@ -97,7 +97,18 @@ pub struct Source {
 pub struct Projection {
     #[serde(default)]
     pub array: Option<String>,
+    /// Child arrays in traversal order, starting at an element of array.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub each: Vec<ChildArray>,
     pub fields: BTreeMap<String, Field>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChildArray {
+    pub path: String,
+    /// Fields whose pointers resolve against the parent of this array.
+    #[serde(default)]
+    pub inherit: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

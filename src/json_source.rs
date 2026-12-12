@@ -101,24 +101,32 @@ fn array_index(token: &str) -> Option<usize> {
     .flatten()
 }
 
-/// The nodes that apply to one value: at most a document-level pointer and the
-/// record trie, which meet only at elements of the record array.
-#[derive(Clone, Copy, Default)]
-struct Cursors<'t>([Option<&'t Node>; 2]);
+/// Indexed pointers from ancestors can meet the local trie at an element.
+#[derive(Default)]
+struct Cursors<'t>(smallvec::SmallVec<[&'t Node; 2]>);
 impl<'t> Cursors<'t> {
     fn one(node: &'t Node) -> Self {
-        Self([Some(node), None])
+        Self(smallvec::smallvec![node])
     }
     fn push(&mut self, node: &'t Node) {
-        let slot = self.0.iter_mut().find(|s| s.is_none());
-        *slot.expect("at most two pointer tries meet at one value") = Some(node);
+        self.0.push(node);
     }
     fn is_empty(&self) -> bool {
-        self.0[0].is_none()
+        self.0.is_empty()
     }
     fn nodes(&self) -> impl Iterator<Item = &'t Node> + '_ {
-        self.0.iter().flatten().copied()
+        self.0.iter().copied()
     }
+}
+
+// Keep the uncommon diagnostic out of every successful parent range.
+type Converted = std::result::Result<(serde_json::Value, Value), Box<Error>>;
+
+/// A parent closes after its children. Store one value per nonempty
+/// parent with the exclusive end of its contiguous range of leaf rows.
+struct Level {
+    trie: Node,
+    fields: Vec<usize>,
 }
 
 /// How the record array resolved.
@@ -138,9 +146,18 @@ struct Decoder<'t, 'de> {
     /// The bytes already passed a full read, so values off the projected paths
     /// are skipped without checking their keys again.
     revisit: bool,
+    skip_unselected: bool,
     ticks: u32,
     paths: &'t [&'t str],
-    record: &'t Node,
+    levels: &'t [Level],
+    steps: &'t [crate::model::ChildArray],
+    depth: usize,
+    prefix: String,
+    locations: Vec<(usize, String)>,
+    inherited: Vec<Vec<(usize, Converted)>>,
+    fields: &'t [(&'t String, &'t Field)],
+    max_rows: usize,
+    failure: Option<Error>,
     /// Resolved values, by field position. Document-level fields keep theirs;
     /// record fields are moved into `records` as each record ends.
     found: Vec<Found>,
@@ -205,12 +222,46 @@ impl<'t, 'de> Decoder<'t, 'de> {
         }
     }
     /// An object or array arrived at `cursors`.
-    fn composite(&mut self, cursors: Cursors<'t>) {
+    fn composite(&mut self, cursors: &Cursors<'t>) {
         for node in cursors.nodes() {
             for &target in &node.ends {
                 self.set(target, || Found::Composite);
             }
         }
+    }
+    /// Resolve inherited fields only once the whole parent has been read.
+    /// Empty parents occupy no range, but still advance the raw array index.
+    fn finish_parent<E: de::Error>(
+        &mut self,
+        depth: usize,
+        start: usize,
+        prefix_len: usize,
+        more: bool,
+    ) -> std::result::Result<(), E> {
+        if more && !matches!(self.array, ArrayFound::Records) {
+            self.failure = Some(err(
+                "INVALID_PROJECTION",
+                format!("missing or invalid JSON array at {}", self.prefix),
+            ));
+            return Err(E::custom("invalid child array"));
+        }
+        self.array = ArrayFound::Records;
+        for &field in &self.levels[depth].fields {
+            let found = std::mem::take(&mut self.found[field]);
+            if start < self.record_count {
+                let (name, spec) = self.fields[field];
+                self.inherited[field].push((
+                    self.record_count,
+                    convert(found, name, spec).map_err(Box::new),
+                ));
+            }
+        }
+        if depth + 1 == self.steps.len() && start < self.record_count {
+            self.locations
+                .push((self.record_count, self.prefix.clone()));
+        }
+        self.prefix.truncate(prefix_len);
+        Ok(())
     }
     fn begin_record(&mut self) {
         for &i in self.record_fields {
@@ -297,7 +348,7 @@ struct Walk<'d, 't, 'de> {
 impl<'de> DeserializeSeed<'de> for Walk<'_, '_, 'de> {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
-        if self.decoder.revisit && self.cursors.is_empty() {
+        if self.decoder.skip_unselected && self.cursors.is_empty() {
             return d.deserialize_ignored_any(de::IgnoredAny).map(drop);
         }
         d.deserialize_any(self)
@@ -329,7 +380,7 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<(), M::Error> {
         let Walk { decoder, cursors } = self;
         let Some(Key(first)) = map.next_key::<Key<'de>>()? else {
-            decoder.composite(cursors);
+            decoder.composite(&cursors);
             return Ok(());
         };
         if decoder.number_marker(&first) {
@@ -341,7 +392,7 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
             }
             return Ok(());
         }
-        decoder.composite(cursors);
+        decoder.composite(&cursors);
         let mut seen = Seen {
             small: decoder.keys(),
             large: None,
@@ -371,7 +422,7 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
     }
     fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> std::result::Result<(), S::Error> {
         let Walk { decoder, cursors } = self;
-        decoder.composite(cursors);
+        decoder.composite(&cursors);
         let mut records = false;
         for node in cursors.nodes() {
             if node.ends.contains(&Target::Array) {
@@ -388,6 +439,9 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
                 }
             }
         }
+        let depth = decoder.depth;
+        let parent = records && depth < decoder.steps.len();
+        let prefix_len = decoder.prefix.len();
         let mut i = 0usize;
         loop {
             decoder.tick()?;
@@ -400,20 +454,37 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
                 }
             }
             if records {
-                next.push(decoder.record);
-                decoder.begin_record();
+                next.push(&decoder.levels[depth].trie);
+                decoder.depth += 1;
+                if parent {
+                    use std::fmt::Write;
+                    let _ = write!(decoder.prefix, "/{i}{}", decoder.steps[depth].path);
+                    decoder.array = ArrayFound::Absent;
+                } else {
+                    decoder.begin_record();
+                }
             }
+            let start = decoder.record_count;
             let more = seq
                 .next_element_seed(Walk {
                     decoder: &mut *decoder,
                     cursors: next,
                 })?
                 .is_some();
+            if records {
+                decoder.depth = depth;
+                if parent {
+                    decoder.finish_parent(depth, start, prefix_len, more)?;
+                } else if more {
+                    if depth > 0 && decoder.record_count >= decoder.max_rows {
+                        decoder.failure = Some(err("RESOURCE_LIMIT", "source row count"));
+                        return Err(de::Error::custom("too many records"));
+                    }
+                    decoder.end_record();
+                }
+            }
             if !more {
                 break;
-            }
-            if records {
-                decoder.end_record();
             }
             i += 1;
         }
@@ -471,10 +542,15 @@ fn json_error(error: serde_json::Error, cancel: &AtomicBool) -> Error {
     }
 }
 
+pub(super) struct Scan {
+    pub max_rows: usize,
+    pub skip_unselected: bool,
+}
+
 /// Decode the projected records of a JSON document. The caller has checked
 /// every pointer and run the byte preflight.
 ///
-/// `revisit` is for a later read of bytes an earlier read of the same run
+/// A missing scan denotes a later read of bytes an earlier read of the same run
 /// decoded in full: the same bytes cannot fail validation they passed, so
 /// unprojected values are skipped by serde_json without visiting them.
 pub(super) fn decode(
@@ -482,7 +558,7 @@ pub(super) fn decode(
     bytes: &[u8],
     reference: &SourceReference,
     cancel: &AtomicBool,
-    revisit: bool,
+    scan: Option<Scan>,
     split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
@@ -492,32 +568,57 @@ pub(super) fn decode(
     paths.push(array.unwrap_or(""));
     // Without a record array the document is the one record.
     let per_record = |f: &Field| array.is_none() || !f.header;
-    let (mut root, mut record) = (Node::default(), Node::default());
-    for (i, (_, field)) in fields.iter().enumerate() {
+    let steps = &source.projection.each;
+    let mut root = Node::default();
+    let mut levels: Vec<_> = (0..=steps.len())
+        .map(|_| Level {
+            trie: Node::default(),
+            fields: Vec::new(),
+        })
+        .collect();
+    for (depth, step) in steps.iter().enumerate() {
+        levels[depth]
+            .trie
+            .insert(&super::json_pointer_tokens(&step.path)?, Target::Array);
+    }
+    let mut inherited = vec![false; fields.len()];
+    for (i, (name, field)) in fields.iter().enumerate() {
         let tokens = super::json_pointer_tokens(&field.path)?;
-        let trie = if per_record(field) {
-            &mut record
+        if per_record(field) {
+            let depth = steps
+                .iter()
+                .position(|step| step.inherit.contains(name))
+                .unwrap_or(steps.len());
+            inherited[i] = depth < steps.len();
+            levels[depth].fields.push(i);
+            levels[depth].trie.insert(&tokens, Target::Field(i));
         } else {
-            &mut root
-        };
-        trie.insert(&tokens, Target::Field(i));
+            root.insert(&tokens, Target::Field(i));
+        }
     }
     if let Some(array) = array {
         root.insert(&super::json_pointer_tokens(array)?, Target::Array);
     }
-    let record_fields: Vec<usize> = (0..fields.len())
-        .filter(|&i| per_record(fields[i].1))
-        .collect();
+    let record_fields = &levels[steps.len()].fields;
     check_cancel(cancel)?;
     let mut decoder = Decoder {
         cancel,
         input: bytes.as_ptr_range(),
-        revisit,
+        revisit: scan.is_none(),
+        skip_unselected: scan.as_ref().is_none_or(|s| s.skip_unselected),
         ticks: 0,
         paths: &paths,
-        record: &record,
+        steps,
+        levels: &levels,
+        depth: 0,
+        prefix: array.unwrap_or("").to_owned(),
+        locations: Vec::new(),
+        inherited: (0..fields.len()).map(|_| Vec::new()).collect(),
+        fields: &fields,
+        max_rows: scan.map_or(usize::MAX, |s| s.max_rows),
+        failure: None,
         found: (0..fields.len()).map(|_| Found::Absent).collect(),
-        record_fields: &record_fields,
+        record_fields,
         records: Vec::new(),
         record_count: 0,
         array: ArrayFound::Absent,
@@ -527,7 +628,7 @@ pub(super) fn decode(
         Cursors::one(&root)
     } else {
         decoder.begin_record();
-        Cursors::one(&record)
+        Cursors::one(&levels[0].trie)
     };
     let walk = Walk {
         decoder: &mut decoder,
@@ -546,7 +647,12 @@ pub(super) fn decode(
             walk.deserialize(&mut de).and_then(|()| de.end())
         }
     }
-    .map_err(|e| json_error(e, cancel))?;
+    .map_err(|e| {
+        decoder
+            .failure
+            .take()
+            .unwrap_or_else(|| json_error(e, cancel))
+    })?;
     if array.is_none() {
         decoder.end_record();
     }
@@ -557,7 +663,10 @@ pub(super) fn decode(
         ArrayFound::Absent | ArrayFound::NotArray => {
             return Err(err(
                 "INVALID_PROJECTION",
-                "declared JSON array is missing or not an array",
+                format!(
+                    "declared JSON array is missing or not an array at {:?}",
+                    array.unwrap_or_default()
+                ),
             ));
         }
     }
@@ -565,14 +674,15 @@ pub(super) fn decode(
         found,
         records,
         record_count,
+        locations,
+        inherited: parents,
         ..
     } = decoder;
     // Document-level fields resolve once and are shared by every record.
-    let mut shared: Vec<Option<Result<(serde_json::Value, Value)>>> =
-        (0..fields.len()).map(|_| None).collect();
+    let mut shared: Vec<Option<Converted>> = (0..fields.len()).map(|_| None).collect();
     for (i, found) in found.into_iter().enumerate() {
         if !per_record(fields[i].1) {
-            shared[i] = Some(convert(found, fields[i].0, fields[i].1));
+            shared[i] = Some(convert(found, fields[i].0, fields[i].1).map_err(Box::new));
         }
     }
     let template = Shared::new(source, reference);
@@ -588,6 +698,11 @@ pub(super) fn decode(
                  emit: &mut dyn FnMut(Decoded) -> Result<()>| {
         let template = template.copy();
         let mut own = own.into_iter();
+        let mut group = locations.partition_point(|(end, _)| *end <= run.start);
+        let mut positions: Vec<_> = parents
+            .iter()
+            .map(|values| values.partition_point(|(end, _)| *end <= run.start))
+            .collect();
         for index in run {
             if index % 256 == 0 {
                 check_cancel(cancel)?;
@@ -596,6 +711,19 @@ pub(super) fn decode(
             if let Some(array) = array {
                 use std::fmt::Write;
                 let location = &mut row.reference.location;
+                let (array, index) = if steps.is_empty() {
+                    (array, index)
+                } else {
+                    if index >= locations[group].0 {
+                        group += 1;
+                    }
+                    let start = if group == 0 {
+                        0
+                    } else {
+                        locations[group - 1].0
+                    };
+                    (locations[group].1.as_str(), index - start)
+                };
                 location.reserve(array.len() + 21);
                 location.push_str(array);
                 let _ = write!(location, "/{index}");
@@ -603,15 +731,24 @@ pub(super) fn decode(
             // This record's values, consumed in field order even past a failure.
             let mut filled = Ok(());
             for (i, (name, field)) in fields.iter().enumerate() {
-                let found = match shared[i] {
+                let common = if inherited[i] {
+                    let pos = &mut positions[i];
+                    if index >= parents[i][*pos].0 {
+                        *pos += 1;
+                    }
+                    Some(&parents[i][*pos].1)
+                } else {
+                    shared[i].as_ref()
+                };
+                let found = match common {
                     Some(_) => None,
                     None => Some(own.next().unwrap_or_default()),
                 };
                 if filled.is_err() {
                     continue;
                 }
-                let result = match (&shared[i], found) {
-                    (Some(result), _) => result.clone(),
+                let result = match (common, found) {
+                    (Some(result), _) => result.clone().map_err(|e| *e),
                     (None, found) => convert(found.unwrap_or_default(), name, field),
                 };
                 match result {

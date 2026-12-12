@@ -1125,6 +1125,9 @@ fn check_bundles(r: &Recipe) -> Result<()> {
 }
 fn check_sources(r: &Recipe) -> Result<()> {
     for s in &r.sources {
+        if !s.projection.each.is_empty() {
+            s.projection.check_json_projection()?;
+        }
         if s.identity.is_empty() || s.grain.is_empty() {
             return Err(error(
                 "INVALID_IDENTITY",
@@ -2570,6 +2573,7 @@ pub(crate) fn expand(r: &Recipe) -> Recipe {
         expanded.sources.push(Source {
             id: p.id.clone(),
             projection: Projection {
+                each: Vec::new(),
                 array: None,
                 fields,
             },

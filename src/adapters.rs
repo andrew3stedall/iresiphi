@@ -15,7 +15,7 @@ use std::{
     io::{Cursor, Read},
     path::{Component, Path},
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -444,7 +444,7 @@ struct Load {
     reference: SourceReference,
     admission: Policy,
     /// The bytes a streamed anchor is read again from.
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     /// What a read made alone used of the aggregate budgets.
     used: Used,
 }
@@ -459,6 +459,69 @@ struct Used {
     peak: usize,
 }
 
+/// Projections of the same nested document must see identical bytes.
+/// The deepest projection validates every subtree. Other projections can
+/// skip unselected subtrees because publication requires all reads to pass.
+struct JsonSnapshot {
+    access_us: u64,
+    bytes: Arc<Vec<u8>>,
+    fingerprint: String,
+    owner: String,
+}
+
+fn nested_snapshots(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    total: &mut usize,
+    cancel: &AtomicBool,
+) -> Result<BTreeMap<Vec<u8>, JsonSnapshot>> {
+    let mut groups = BTreeMap::<Vec<u8>, Vec<&Source>>::new();
+    for source in &recipe.sources {
+        let binding = &bindings[&source.id];
+        if !source.projection.each.is_empty() && binding.adapter != "json" {
+            return Err(tag_source(
+                err("INVALID_PROJECTION", "each requires a JSON binding"),
+                &source.id,
+            ));
+        }
+        if binding.adapter == "json" {
+            groups
+                .entry(binding.path.as_os_str().as_encoded_bytes().to_vec())
+                .or_default()
+                .push(source);
+        }
+    }
+    let mut snapshots = BTreeMap::new();
+    for (path, sources) in groups {
+        if sources.len() < 2 {
+            continue;
+        }
+        let Some(owner) = sources
+            .into_iter()
+            .filter(|s| !s.projection.each.is_empty())
+            .max_by_key(|s| s.projection.each.len())
+        else {
+            continue;
+        };
+        let subject = |e| tag_source(e, &owner.id);
+        let accessed = std::time::Instant::now();
+        let bytes =
+            read_bytes(&bindings[&owner.id], policy, total, None, cancel).map_err(subject)?;
+        json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;
+        snapshots.insert(
+            path,
+            JsonSnapshot {
+                fingerprint: crate::validation::hex(&Sha256::digest(&bytes)),
+                access_us: micros(accessed),
+                bytes: Arc::new(bytes),
+                owner: owner.id.clone(),
+            },
+        );
+    }
+    Ok(snapshots)
+}
+
 /// What reading any one source of a run needs.
 struct SourceReader<'a> {
     recipe: &'a Recipe,
@@ -466,6 +529,7 @@ struct SourceReader<'a> {
     policy: &'a Policy,
     plan: &'a crate::placement::Plan,
     snapshots: &'a BTreeMap<Vec<u8>, SqliteSnapshot>,
+    json: &'a BTreeMap<Vec<u8>, JsonSnapshot>,
     fallbacks: &'a BTreeMap<String, sqlite::Fallback>,
     streamed: &'a BTreeSet<String>,
     spillable: &'a BTreeSet<String>,
@@ -554,11 +618,17 @@ impl SourceReader<'_> {
             .snapshots
             .get(binding.path.as_os_str().as_encoded_bytes())
             .filter(|_| binding.adapter == "sqlite");
-        let owned_bytes = if snapshot.is_some() {
-            Vec::new()
+        let shared = self
+            .json
+            .get(binding.path.as_os_str().as_encoded_bytes())
+            .filter(|_| binding.adapter == "json");
+        let owned_bytes = if let Some(doc) = shared {
+            Arc::clone(&doc.bytes)
+        } else if snapshot.is_some() {
+            Arc::default()
         } else {
             let meter = meters.map(|m| &m.input);
-            read_bytes(binding, policy, &mut used.input, meter, cancel).map_err(subject)?
+            Arc::new(read_bytes(binding, policy, &mut used.input, meter, cancel).map_err(subject)?)
         };
         let bytes: &[u8] = match snapshot {
             Some(snapshot) => &snapshot.bytes,
@@ -566,11 +636,15 @@ impl SourceReader<'_> {
         };
         let fingerprint = snapshot
             .map(|s| s.fingerprint.clone())
+            .or_else(|| shared.map(|s| s.fingerprint.clone()))
             .unwrap_or_else(|| crate::validation::hex(&Sha256::digest(bytes)));
-        let access_us = snapshot.map_or_else(
-            || micros(accessed),
-            |s| if s.owner == source.id { s.access_us } else { 0 },
-        );
+        let access_us = snapshot
+            .map(|s| (&s.owner, s.access_us))
+            .or_else(|| shared.map(|doc| (&doc.owner, doc.access_us)))
+            .map_or_else(
+                || micros(accessed),
+                |(owner, time)| if *owner == source.id { time } else { 0 },
+            );
         let parsed = std::time::Instant::now();
         let reference = SourceReference {
             source: source.id.as_str().into(),
@@ -709,7 +783,7 @@ impl SourceReader<'_> {
                     source,
                     bytes,
                     &reference,
-                    Some(&admission.limits),
+                    Some((&admission.limits, shared)),
                     cancel,
                     split,
                     sink,
@@ -888,12 +962,20 @@ impl SourceReader<'_> {
                 .entry((source.id.clone(), field.clone()))
                 .or_insert_with(|| Periods::from_rows(&rows, field));
         }
+        let mut capabilities = adapter_capabilities(&binding.adapter);
+        if shared.is_some() {
+            capabilities["snapshot"] = serde_json::json!("bytes_read");
+        }
         let read = SourceRead {
             adapter: binding.adapter.clone(),
-            capabilities: adapter_capabilities(&binding.adapter),
+            capabilities,
             binding: reference.binding.to_string(),
             fingerprint: reference.fingerprint.to_string(),
-            bytes_read: bytes.len(),
+            bytes_read: if shared.is_some_and(|doc| doc.owner != source.id) {
+                0
+            } else {
+                bytes.len()
+            },
             shared_read: recipe
                 .sources
                 .iter()
@@ -901,7 +983,12 @@ impl SourceReader<'_> {
                     s.id != source.id
                         && bindings
                             .get(&s.id)
-                            .is_some_and(|b| crate::placement::colocated(binding, b))
+                            .is_some_and(|b| {
+                                crate::placement::colocated(binding, b)
+                                    || (shared.is_some()
+                                        && b.adapter == "json"
+                                        && b.path.as_os_str() == binding.path.as_os_str())
+                            })
                 })
                 .map(|s| s.id.clone())
                 .collect(),
@@ -949,7 +1036,11 @@ impl SourceReader<'_> {
             periods,
             reference,
             admission,
-            bytes: if streaming { owned_bytes } else { Vec::new() },
+            bytes: if streaming {
+                owned_bytes
+            } else {
+                Arc::default()
+            },
             used: Used::default(),
         })
     }
@@ -980,6 +1071,7 @@ fn materialize_sources(
     // Placement is decided from declarations and policy before any source opens.
     let plan = crate::placement::plan(recipe, bindings, policy)?;
     let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut total, cancel)?;
+    let json = nested_snapshots(recipe, bindings, policy, &mut total, cancel)?;
     let mut fallbacks = BTreeMap::<String, sqlite::Fallback>::new();
     // Connected candidate groups include all sibling targets, even a candidate
     // kept local by static planning. Finish every check before delivering rows.
@@ -1060,6 +1152,7 @@ fn materialize_sources(
         policy,
         plan: &plan,
         snapshots: &snapshots,
+        json: &json,
         fallbacks: &fallbacks,
         streamed,
         spillable,
@@ -2623,7 +2716,7 @@ const CONCURRENT_BYTES: u64 = 64 << 10;
 struct Deferred {
     source: Source,
     binding: Binding,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     reference: SourceReference,
     admission: Policy,
     pushed: Option<crate::placement::Pushed>,
@@ -3741,38 +3834,52 @@ fn raw_json_lookup<'a>(
     }
     Ok(Some(current))
 }
+impl crate::model::Projection {
+    pub(crate) fn check_json_projection(&self) -> Result<()> {
+        for path in self
+            .array
+            .iter()
+            .chain(self.fields.values().map(|f| &f.path))
+        {
+            json_pointer_tokens(path)?;
+        }
+        let mut inherited = HashSet::new();
+        for step in &self.each {
+            if self.array.is_none() {
+                return Err(err("INVALID_PROJECTION", "each requires a JSON array"));
+            }
+            json_pointer_tokens(&step.path)?;
+            for key in &step.inherit {
+                if !inherited.insert(key) || self.fields.get(key).is_none_or(|f| f.header) {
+                    return Err(err(
+                        "INVALID_PROJECTION",
+                        format!("invalid inherited field {key}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn read_json(
     source: &Source,
     bytes: &[u8],
     reference: &SourceReference,
-    limits: Option<&Limits>,
+    limits: Option<(&Limits, Option<&JsonSnapshot>)>,
     cancel: &AtomicBool,
     split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
-    for path in source
-        .projection
-        .array
-        .iter()
-        .chain(source.projection.fields.values().map(|field| &field.path))
-    {
-        json_pointer_tokens(path)?;
-    }
-    // Without limits this is a streamed anchor rereading immutable bytes its
-    // first read already checked, so it skips the preflight and the key checks
-    // outside its projection.
-    if let Some(limits) = limits {
+    source.projection.check_json_projection()?;
+    if let Some((limits, None)) = limits {
         json_preflight(bytes, limits, cancel)?;
     }
-    json_source::decode(
-        source,
-        bytes,
-        reference,
-        cancel,
-        limits.is_none(),
-        split,
-        rows,
-    )
+    let scan = limits.map(|(limits, shared)| json_source::Scan {
+        max_rows: limits.lookup_rows,
+        skip_unselected: shared.is_some_and(|doc| doc.owner != source.id),
+    });
+    json_source::decode(source, bytes, reference, cancel, scan, split, rows)
 }
 
 fn setting_byte(binding: &Binding, key: &str, default: u8) -> Result<u8> {
@@ -5345,6 +5452,7 @@ pub fn inspect_schemas_with_cancel(
     let mut expanded = 0;
     let plan = crate::placement::plan(recipe, bindings, policy)?;
     let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut total, cancel)?;
+    let json = nested_snapshots(recipe, bindings, policy, &mut total, cancel)?;
     for source in &recipe.sources {
         let binding = bindings
             .get(&source.id)
@@ -5383,6 +5491,7 @@ pub fn inspect_schemas_with_cancel(
             policy,
             &mut total,
             &mut expanded,
+            json.get(binding.path.as_os_str().as_encoded_bytes()),
             cancel,
             plan.pushed.get(&source.id),
         )
@@ -5397,6 +5506,7 @@ fn inspect_schema(
     policy: &Policy,
     total: &mut usize,
     expanded: &mut usize,
+    shared: Option<&JsonSnapshot>,
     cancel: &AtomicBool,
     pushed: Option<&crate::placement::Pushed>,
 ) -> Result<()> {
@@ -5490,18 +5600,17 @@ fn inspect_schema(
             }
         }
         "json" => {
-            for path in source
-                .projection
-                .array
-                .iter()
-                .chain(source.projection.fields.values().map(|f| &f.path))
-            {
-                json_pointer_tokens(path)?;
-            }
-            let bytes = read_bytes(binding, policy, total, None, cancel)?;
-            json_preflight(&bytes, &policy.limits, cancel)?;
+            source.projection.check_json_projection()?;
+            let owned;
+            let bytes = if let Some(doc) = shared {
+                doc.bytes.as_slice()
+            } else {
+                owned = read_bytes(binding, policy, total, None, cancel)?;
+                json_preflight(&owned, &policy.limits, cancel)?;
+                owned.as_slice()
+            };
             let root: &serde_json::value::RawValue =
-                serde_json::from_slice(&bytes).map_err(|e| err("INVALID_JSON", e.to_string()))?;
+                serde_json::from_slice(bytes).map_err(|e| err("INVALID_JSON", e.to_string()))?;
             if let Some(array) = &source.projection.array {
                 if !raw_json_lookup(root, array)?
                     .is_some_and(|v| v.get().trim_start().starts_with('['))

@@ -16,6 +16,47 @@ An identity identifies a particular record. Grain describes its business meaning
 
 The preview can bind local JSON, CSV, XLSX, and SQLite sources in the same recipe. Once the projections and relationships are declared, rebind a source to compare a different dataset with compatible fields.
 
+### Nested JSON arrays
+
+The [nested invoice recipe](../examples/nested_invoices.iresiphi) reads three
+grains from one invoice file. Bind `invoices`, `store_groups` and `sales_lines`
+to that same raw JSON path. Bind `products`, `store_states` and `rate_card` to
+their respective JSON arrays. Run the recipe with the [usual runner](preview.md).
+
+Start at `projection.array`, a JSON Pointer to the first array. Use `""` for
+an array at the document root, or a pointer such as `/data/invoices` for a
+wrapped array. This sales projection follows three child arrays.
+
+```json
+{
+  "array": "",
+  "each": [
+    {"path": "/products", "inherit": ["invoice_id"]},
+    {"path": "/store_totals", "inherit": ["product_id"]},
+    {"path": "/sales", "inherit": ["store_id"]}
+  ],
+  "fields": {
+    "invoice_id": {"path": "/header/invoice_id", "data_type": {"kind":"string"}},
+    "product_id": {"path": "/product_id", "data_type": {"kind":"string"}},
+    "store_id": {"path": "/store_id", "data_type": {"kind":"string"}},
+    "line_id": {"path": "/line_id", "data_type": {"kind":"string"}}
+  }
+}
+```
+
+Each step reads the named fields from the current element before passing
+them to its descendants. Object key order makes no difference. A field can
+be inherited at only one step. Fields marked `header` refer to the document
+root. All remaining fields refer to the last array's elements. Each emitted
+row carries its original pointer, such as `/6/products/25/store_totals/0/sales/1`.
+
+End a separate projection at any parent or follow a different sibling array.
+Join by explicit keys. An empty array emits zero rows and leaves the parent
+available in its own projection. Missing, null and non-array collections fail
+the read. The example groups sales by invoice, product and store for subtotals
+and by invoice alone for header totals. It uses `coalesce` to make an empty sum
+zero. Rate differences use the invoice date and the state of the sale's store.
+
 ### How relationships resolve
 
 In a relationship, `from_keys[i]` is compared with `to_keys[i]` for each key pair. The projected types must match. A null equality key component yields no match. When supplied, date and numeric-range predicates further restrict those candidates. Date validity uses `start <= date < end`, with a null end meaning open-ended. A from-key such as `a_mapping.item` follows a named to-one relationship before reading the key value. Give distinct roles distinct paths, such as `shipping_region` and `billing_region` to the same region table.

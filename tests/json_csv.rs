@@ -1041,3 +1041,181 @@ fn public_run_fails_without_tables_on_source_contract_violations() {
     assert_eq!(report.status, "cancelled");
     assert!(report.tables.is_empty());
 }
+
+#[test]
+fn nested_json_inherits_late_parents_and_keeps_raw_positions() {
+    let mut one = One::new("json", br#"{"docs":[{"items":[]},{"items":[{"lines":[]},{"lines":[{"id":"a","amount":123456789012345.6789}],"sku":"P"}],"key":"B"}]}"#,Some("/docs"),json!({"id":string("/id"),"sku":string("/sku"),"invoice":string("/key"),"amount":dec("/amount")}));
+    let mut source = serde_json::to_value(&one.recipe.sources[0]).unwrap();
+    source["projection"]["each"] =
+        json!([{"path":"/items","inherit":["invoice"]},{"path":"/lines","inherit":["sku"]}]);
+    one.recipe.sources[0] = serde_json::from_value(source).unwrap();
+    let rows = one.read().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].reference.location, "/docs/1/items/1/lines/0");
+    assert_eq!(rows[0].fields["invoice"], s("B"));
+    assert_eq!(rows[0].fields["sku"], s("P"));
+    assert_eq!(rows[0].fields["amount"], d("123456789012345.6789"));
+}
+
+fn nested_lines(bytes: &[u8]) -> One {
+    let mut one = One::new("json", bytes, Some(""), json!({"id":string("/id")}));
+    one.recipe.sources[0].projection.each.push(ChildArray {
+        path: "/lines".into(),
+        inherit: vec![],
+    });
+    one
+}
+
+#[test]
+fn nested_children_are_required_arrays_even_when_no_rows_are_emitted() {
+    assert!(
+        nested_lines(br#"[{"lines":[]}]"#)
+            .read()
+            .unwrap()
+            .is_empty()
+    );
+    for parent in [
+        r#"{}"#,
+        r#"{"lines":null}"#,
+        r#"{"lines":{}}"#,
+        r#"{"lines":1}"#,
+    ] {
+        let one = nested_lines(format!(r#"[{{"lines":[]}},{}]"#, parent).as_bytes());
+        let error = one.read().unwrap_err();
+        assert_eq!(error.code, "INVALID_PROJECTION");
+        assert!(error.message.contains("/1/lines"));
+    }
+}
+
+#[test]
+fn nested_sources_enforce_identity_structure_and_admission() {
+    assert_eq!(
+        nested_lines(br#"[{"lines":[],"other":{"x":0,"\u0078":1}}]"#).code(),
+        "DUPLICATE_JSON_KEY"
+    );
+    let mut one = nested_lines(br#"[{"lines":[{"id":"a"}]},{"lines":[{"id":"b"}]}]"#);
+    assert!(
+        read_sources(
+            &one.recipe,
+            &one.bindings,
+            &one.policy,
+            &AtomicBool::new(true)
+        )
+        .unwrap_err()
+        .code
+            == "CANCELLED"
+    );
+    one.policy.limits.lookup_rows = 1;
+    assert_eq!(one.code(), "RESOURCE_LIMIT");
+    one.policy.limits.lookup_rows = 2;
+    one.policy.limits.json_depth = 3;
+    assert_eq!(one.code(), "RESOURCE_LIMIT");
+    one.policy.limits.json_depth = 4;
+    one.policy.limits.input_bytes = 10;
+    assert_eq!(one.code(), "RESOURCE_LIMIT");
+    let duplicate = nested_lines(br#"[{"lines":[{"id":"a"}]},{"lines":[{"id":"a"}]}]"#);
+    assert_eq!(duplicate.code(), "DUPLICATE_IDENTITY");
+}
+
+#[test]
+fn raw_invoices_reconcile_independent_grains_and_rate_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let recipe = Recipe::from_json(include_str!("../examples/nested_invoices.iresiphi")).unwrap();
+    let invoices=br#"[
+      {"products":[
+        {"store_totals":[
+          {"sales":[{"line_id":"a","quantity":2,"line_total":5.01}],"store_id":"X","store_total":5.04},
+          {"sales":[{"line_id":"b","quantity":1,"line_total":7}],"store_id":"Y","store_total":7}
+        ],"product_id":"P"},
+        {"product_id":"Q","store_totals":[
+          {"store_id":"X","store_total":3,"sales":[{"line_id":"c","quantity":1,"line_total":3}]},
+          {"store_id":"Y","store_total":1,"sales":[]}
+        ]}
+      ],"header":{"invoice_id":"I","invoice_date":"2026-01-01","invoice_total":15.03}},
+      {"header":{"invoice_id":"J","invoice_date":"2026-01-01","invoice_total":2},"products":[]}
+    ]"#;
+    let stores = br#"[{"store_id":"X","state":"A"},{"store_id":"Y","state":"B"}]"#;
+    let products=br#"[{"product_id":"P","product_name":"p","category":"c"},{"product_id":"Q","product_name":"q","category":"c"}]"#;
+    let rates=br#"[
+        {"rate_id":"1","product_id":"P","state":"A","unit_rate":9,"valid_from":"2025-01-01","valid_to":"2026-01-01"},
+        {"rate_id":"2","product_id":"P","state":"A","unit_rate":2.50,"valid_from":"2026-01-01","valid_to":"2027-01-01"},
+        {"rate_id":"3","product_id":"Q","state":"A","unit_rate":3,"valid_from":"2026-01-01","valid_to":"2027-01-01"},
+        {"rate_id":"4","product_id":"Q","state":"A","unit_rate":4,"valid_from":"2026-01-01","valid_to":"2027-01-01"}
+    ]"#;
+    let mut bindings = Bindings::new();
+    let mut policy = policy(dir.path());
+    policy.limits.input_bytes = 0;
+    for (name, bytes) in [
+        ("invoices", invoices.as_slice()),
+        ("store_states", stores),
+        ("products", products),
+        ("rate_card", rates),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        policy.limits.input_bytes += bytes.len();
+        bindings.insert(name.into(), binding(path, "json"));
+    }
+    for name in ["store_groups", "sales_lines"] {
+        bindings.insert(name.into(), bindings["invoices"].clone());
+    }
+    let report = ExecutionContext::default().run(&recipe, &bindings, &policy, &go());
+    assert_eq!(
+        report.status, "succeeded_with_unresolved",
+        "{:?}",
+        report.diagnostics
+    );
+    assert_eq!(report.manifest["bytes_read"], policy.limits.input_bytes);
+    let lines = &report.tables["line_review"];
+    assert_eq!(lines[0]["variance"], d("0.01"));
+    assert_eq!(lines[1]["_status"], s("unmatched"));
+    assert_eq!(lines[2]["_status"], s("ambiguous"));
+    let groups = &report.tables["store_review"];
+    assert_eq!(groups.len(), 4);
+    assert_eq!(groups[0]["store_variance"], d("0.03"));
+    assert_eq!(groups[3]["store_variance"], d("1"));
+    let headers = &report.tables["invoice_review"];
+    assert_eq!(headers[0]["header_variance"], d("0.02"));
+    assert_eq!(headers[1]["header_variance"], d("2"));
+    assert!(report.evidence.iter().any(|e| e["source"]["location"]
+        == "/0/products/0/store_totals/0/sales/0"
+        && e["original"]["line_total"].to_string() == "5.01"));
+}
+
+#[test]
+fn sibling_projections_share_bytes_and_validate_unselected_subtrees() {
+    let raw = br#"[{"lines":[{"id":"a"},{"id":"b"}],"other":[{"id":"z"}]}]"#;
+    let mut one = nested_lines(raw);
+    let mut sibling = one.recipe.sources[0].clone();
+    sibling.id = "other".into();
+    sibling.projection.each[0].path = "/other".into();
+    one.recipe.sources.push(sibling);
+    one.bindings
+        .insert("other".into(), one.bindings["lines"].clone());
+    one.policy.limits.input_bytes = raw.len();
+    let rows = read_sources(&one.recipe, &one.bindings, &one.policy, &go()).unwrap();
+    assert_eq!(rows["lines"].len(), 2);
+    assert_eq!(rows["other"].len(), 1);
+    assert_eq!(rows["other"][0].reference.location, "/0/other/0");
+    one.policy.limits.input_bytes -= 1;
+    assert_eq!(one.code(), "RESOURCE_LIMIT");
+    std::fs::write(
+        &one.bindings["lines"].path,
+        br#"[{"lines":[],"other":[],"x":{"a":1,"a":2}}]"#,
+    )
+    .unwrap();
+    assert_eq!(one.code(), "DUPLICATE_JSON_KEY");
+}
+
+#[test]
+fn nested_declarations_reject_ambiguous_inheritance_and_invalid_pointers() {
+    for names in [vec!["id", "id"], vec!["unknown"]] {
+        let mut one = nested_lines(b"[]");
+        one.recipe.sources[0].projection.each[0].inherit =
+            names.into_iter().map(String::from).collect();
+        assert_eq!(one.code(), "INVALID_PROJECTION");
+    }
+    let mut one = nested_lines(b"[]");
+    one.recipe.sources[0].projection.each[0].path = "/bad~".into();
+    assert_eq!(one.code(), "INVALID_PROJECTION");
+}

@@ -78,7 +78,7 @@ Node.js 22/24 source bindings: [build and use the Node package](node.md).
 | --- | --- | --- |
 | Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 and 3.13; source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; abi3, free-threaded CPython, PyPy |
 | Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Windows x86_64 Rust/Python source build is implemented and cross-checked; native Windows runtime verification is pending. Node addon: Linux glibc x86_64, subject to CI evidence | macOS and ARM; Windows Node addon |
-| Inputs | Local UTF-8 JSON with one declared array and header fields; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)) | Dataframes, SQL text, database servers, Snowflake, Spark, NDJSON, XML, arbitrary text, Parquet, remote stores, network reads |
+| Inputs | Local UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays); local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)) | Dataframes, SQL text, database servers, Snowflake, Spark, NDJSON, XML, arbitrary text, Parquet, remote stores, network reads |
 | Execution | One local executor; DataFusion 55.2.0 produces lookup candidate pairs; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy ([sqlite.md](sqlite.md)) | Other pushdown, remote staging, transfers, spill to disk |
 | Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date | Floating point, timestamps and time zones |
 | Expressions | Literals, field and path references, casts, add, subtract, multiply (exact: add/subtract/sum keep the max input scale; multiply keeps the full product scale), value comparisons, AND/OR/NOT, is-null, coalesce and case (combining any decimal branches without widening; strict across kinds), `quantize(expr, scale, rounding)` (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`), rate validity | Division, regex, user-defined functions, Python callbacks |
@@ -92,7 +92,9 @@ Unsupported bindings and operations fail with a diagnostic (`UNSUPPORTED_OPERATI
 
 Bound explanations and run source-read records report each adapter's capabilities.
 File adapters give local typed reads with bounded materialization, no pushdown, no
-streaming and no shared snapshot. The SQLite adapter adds a snapshot of the bytes
+streaming. JSON projections of the same exact file path share one immutable
+snapshot when any of them declares `each`. The run charges its encoded bytes
+once, on the deepest projection, and lists the other projections in `shared_read`. The SQLite adapter adds a snapshot of the bytes
 read and one pushdown operation, the anchor eligibility filter. Run fingerprints identify the bytes actually read. Schema-only
 JSON validation scans borrowed document spans to locate headers and the declared
 array without decoding its records; it still reads the encoded document.
