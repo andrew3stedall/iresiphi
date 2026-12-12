@@ -401,6 +401,7 @@ fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() 
         recipe.outputs[0].columns.push(Column {
             name: name.into(),
             expr: Expr::Aggregate {
+                expr: None,
                 relationship: relationship.into(),
                 function: function.into(),
                 field: field.map(str::to_owned),

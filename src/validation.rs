@@ -307,33 +307,44 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             relationship: relationship_id,
             function,
             field: f,
+            expr,
             filter,
         } => {
             let rel = relationship(r, relationship_id)?;
-            let aggregate_field = || {
-                field(
-                    r,
-                    &rel.to,
-                    f.as_deref()
-                        .ok_or_else(|| error("MISSING_REFERENCE", "aggregate field"))?,
-                )
+            if expr.is_some() && (f.is_some() || function == "count_records") {
+                return Err(error(
+                    "INVALID_RECIPE",
+                    format!(
+                        "aggregate over {} declares expr {}",
+                        rel.id,
+                        if f.is_some() {
+                            "and field; declare the one it reduces"
+                        } else {
+                            "but count_records counts records and reads no value"
+                        }
+                    ),
+                ));
+            }
+            let mut input = || match (f, expr) {
+                (_, Some(e)) => {
+                    detail_input(e, r, rel, &mut BTreeSet::new())?;
+                    infer(e, r, visiting)
+                }
+                (Some(f), None) => Ok(Some(field(r, &rel.to, f)?.data_type.clone())),
+                (None, None) => Err(error("MISSING_REFERENCE", "aggregate field or expr")),
             };
             let result = match function.as_str() {
                 "count_records" => Ok(Some(Type::Int64)),
                 "count_non_null" => {
-                    aggregate_field()?;
+                    input()?;
                     Ok(Some(Type::Int64))
                 }
                 "sum" | "min" | "max" => {
-                    let t = aggregate_field()?.data_type.clone();
-                    if function == "sum" {
-                        match t {
-                            Type::Decimal => Ok(Some(Type::Decimal)),
-                            Type::Int64 => Ok(Some(Type::Int64)),
-                            _ => Err(error("TYPE_MISMATCH", "sum requires numeric input")),
-                        }
+                    let t = input()?;
+                    if function == "sum" && !matches!(t, None | Some(Type::Decimal | Type::Int64)) {
+                        Err(error("TYPE_MISMATCH", "sum requires numeric input"))
                     } else {
-                        Ok(Some(t))
+                        Ok(t)
                     }
                 }
                 other => Err(unsupported_aggregate(other)),
@@ -351,14 +362,15 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             }
             if let Some(p) = filter {
                 boolean(infer(p, r, visiting)?)?;
-                detail_predicate(p, r, rel, &mut BTreeSet::new())?;
+                detail_input(p, r, rel, &mut BTreeSet::new())?;
             }
             Ok(result)
         }
     }
 }
-/// An aggregate input predicate reads only the detail record being reduced.
-fn detail_predicate(
+/// What an aggregate reduces, and its input predicate, read only the detail record
+/// being reduced: a lookup inside a total would need a status of its own.
+fn detail_input(
     e: &Expr,
     r: &Recipe,
     rel: &Relationship,
@@ -370,8 +382,8 @@ fn detail_predicate(
                 return Err(error(
                     "INVALID_PATH",
                     format!(
-                        "aggregate input predicate over {} may read only {} fields; add other values as output columns",
-                        rel.id, rel.to
+                        "an aggregate over {} may read only {} fields; to total a looked-up value, make an output with a row per {} record, then group it",
+                        rel.id, rel.to, rel.to
                     ),
                 ));
             }
@@ -379,19 +391,19 @@ fn detail_predicate(
         Expr::Aggregate { .. } => {
             return Err(error(
                 "GRAIN_VIOLATION",
-                "aggregate input predicates cannot contain nested aggregates",
+                "an aggregate's expr and filter cannot contain nested aggregates",
             ));
         }
         Expr::Feature { id } => {
             if seen.insert(id.clone()) {
                 if let Some(f) = r.features.iter().find(|f| f.id == *id) {
-                    detail_predicate(&f.expr, r, rel, seen)?;
+                    detail_input(&f.expr, r, rel, seen)?;
                 }
             }
         }
         _ => {
             for child in children(e) {
-                detail_predicate(child, r, rel, seen)?;
+                detail_input(child, r, rel, seen)?;
             }
         }
     }
@@ -760,9 +772,7 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
             then,
             otherwise,
         } => vec![condition, then, otherwise],
-        Aggregate {
-            filter: Some(f), ..
-        } => vec![f],
+        Aggregate { expr, filter, .. } => expr.iter().chain(filter).map(|e| &**e).collect(),
         _ => vec![],
     }
 }
@@ -1678,11 +1688,26 @@ fn trace(e: &Expr, r: &Recipe, direct: bool, seen: &mut BTreeSet<String>, out: &
             relationship,
             function,
             field,
+            expr,
             ..
         } => {
             if direct {
                 out.depends_on
                     .insert(format!("relationship:{relationship}"));
+            }
+            if let Some(e) = expr {
+                // The fields it reads reach this grain through the reduction.
+                let mut input = Lineage::default();
+                trace(e, r, direct, &mut BTreeSet::new(), &mut input);
+                out.depends_on.append(&mut input.depends_on);
+                out.operations.append(&mut input.operations);
+                out.unsupported.append(&mut input.unsupported);
+                out.origins.extend(
+                    input
+                        .origins
+                        .into_iter()
+                        .map(|(source, field, _)| (source, field, vec![relationship.clone()])),
+                );
             }
             if !AGGREGATES.contains(&function.as_str()) {
                 out.unsupported.push(json!({
@@ -1702,6 +1727,13 @@ fn trace(e: &Expr, r: &Recipe, direct: bool, seen: &mut BTreeSet<String>, out: &
             }
         }
         _ => {}
+    }
+    if let Expr::Aggregate { filter, .. } = e {
+        // What it reduces is traced above.
+        if let Some(filter) = filter {
+            trace(filter, r, direct, seen, out);
+        }
+        return;
     }
     for child in children(e) {
         trace(child, r, direct, seen, out);

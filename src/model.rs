@@ -276,6 +276,10 @@ pub enum Expr {
         function: String,
         #[serde(default)]
         field: Option<String>,
+        /// Reduced instead of `field`: a calculation over the detail record's own
+        /// fields. Omitted when absent, so documents without one are unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expr: Option<Box<Expr>>,
         #[serde(default)]
         filter: Option<Box<Expr>>,
     },

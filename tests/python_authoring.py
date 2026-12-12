@@ -253,10 +253,14 @@ class Running(unittest.TestCase):
             "least": refund.amount.min(),
             "most": refund.amount.max(),
             "net": lines.quantity - rsp.coalesce(refund.amount.sum(), 0),
+            "doubled": (refund.amount * 2).sum(),
+            "late_doubled": (refund.amount * 2).sum(where=refund.reason == "l"),
+            "worst": rsp.case(refund.reason == "d", refund.amount, otherwise=D("0.00")).max(),
         }), lines=LINES, refunds=REFUNDS)["out"]
         self.assertEqual({k: v for k, v in out[0].items() if not k.startswith("_")}, {
             "refunds": 2, "damaged": 1, "reasons": 2, "total": D("3.50"), "late": D("2.00"),
-            "least": D("1.50"), "most": D("2.00"), "net": D("-1.50")})
+            "least": D("1.50"), "most": D("2.00"), "net": D("-1.50"),
+            "doubled": D("7.00"), "late_doubled": D("4.00"), "worst": D("1.50")})
         self.assertEqual(column(out, "refunds"), [2, 1, 0, 0])
 
     def test_one_row_per_detail(self):
@@ -376,12 +380,13 @@ class Populations(unittest.TestCase):
                                   where=self.stores.region == "N")
         sold = calendar.details(self.sales, on={"store": calendar.id},
                                 when=rsp.in_month(self.sales.sold, calendar.month), complete=True)
-        recipe = one_output(calendar, {"id": calendar.id, "month": calendar.month, "sales": sold.amount.sum()})
+        recipe = one_output(calendar, {
+            "id": calendar.id, "month": calendar.month, "sales": sold.amount.sum(), "doubled": (sold.amount * 2).sum()})
         self.assertEqual({s["id"] for s in recipe.to_dict()["sources"]}, {"stores", "sales", "goals"})
         out = collect(recipe, **self.FILES)["out"]
-        self.assertEqual([(row["id"], row["month"], row["sales"]) for row in out], [
-            ("s1", "2026-01", D("5.00")), ("s1", "2026-02", D("6.00")),
-            ("s2", "2026-01", D("7.00")), ("s2", "2026-02", D(0))])
+        self.assertEqual([(row["id"], row["month"], row["sales"], row["doubled"]) for row in out], [
+            ("s1", "2026-01", D("5.00"), D("10.00")), ("s1", "2026-02", D("6.00"), D("12.00")),
+            ("s2", "2026-01", D("7.00"), D("14.00")), ("s2", "2026-02", D(0), D(0))])
 
     def test_allocate(self):
         calendar = rsp.population("store_months", self.StoreMonth, each=self.stores, months=["2026-01"])
@@ -467,7 +472,11 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "this output has one row per lines row",
                    lambda: one_output(lines, {"x": other.quantity}))
         self.fails(TypeError, "nothing to total", lambda: lines.quantity.sum())
-        self.fails(TypeError, "reads one of their own fields", lambda: (self.refund.amount * 2).sum())
+        reason = self.refund.lookup(reasons, on={"code": self.refund.reason})
+        self.fails(TypeError, "reads a lookup or another total; make an output with one_row_per the refunds source",
+                   lambda: rsp.coalesce(reason.label, self.refund.reason).max())
+        self.fails(TypeError, "reads a lookup or another total",
+                   lambda: self.refund.amount.sum(where=reason.label == "late"))
         self.fails(TypeError, "where reads lines.sku", lambda: self.refund.amount.sum(where=lines.sku == "A"))
         self.fails(TypeError, "count() takes", lambda: rsp.count(lines))
         self.fails(TypeError, "pass the rows it was looked up from", lambda: one_output(self.price, {}))

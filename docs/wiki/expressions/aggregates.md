@@ -34,6 +34,7 @@ iresiphi.build.aggregate(
     function: str,
     field: str | None = None,
     filter: dict | None = None,
+    expr: dict | None = None,
 ) -> dict
 ```
 
@@ -41,8 +42,9 @@ iresiphi.build.aggregate(
 
 - **`relationship`** *(required)*: ID of a `one_to_many` [`relationship`](../builders/relationships.md#relationship) starting from the output's anchor.
 - **`function`** *(required)*: One of `"count_records"`, `"count_non_null"`, `"sum"`, `"min"`, or `"max"`.
-- **`field`** *(optional, default `None`)*: Name of the target source field to aggregate. Required for `"count_non_null"`, `"sum"`, `"min"`, and `"max"`; omit (`None`) for `"count_records"`.
+- **`field`** *(optional, default `None`)*: Name of the target source field to aggregate. `"count_non_null"`, `"sum"`, `"min"`, and `"max"` need `field` or `expr`, and not both; omit both for `"count_records"`.
 - **`filter`** *(optional, default `None`)*: Optional Boolean predicate evaluated on each target detail record before aggregation. Only detail records where `filter` is `True` contribute to the aggregate.
+- **`expr`** *(optional, default `None`)*: A calculation for each detail record, aggregated in place of a `field`, such as `b.multiply(b.ref("items", "quantity"), b.ref("items", "unit_price"))`. Like `filter`, it reads the detail record's own fields, directly or through a named feature, and no relationship path or other aggregate.
 
 ### Returns
 
@@ -76,6 +78,10 @@ order_summary = b.output(
                 field="amount",
                 filter=b.less_equal(b.lit(Decimal("50.00")), b.ref("payments", "amount")),
             ),
+        ),
+        b.column(
+            "units_paid_for",
+            b.aggregate("order_items", "sum", expr=b.multiply(b.ref("items", "quantity"), b.ref("items", "unit_price"))),
         ),
         b.column("units_shipped", b.aggregate("order_shipments", "sum", field="units")),
     ],

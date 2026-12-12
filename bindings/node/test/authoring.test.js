@@ -122,8 +122,11 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
       refunds: rsp.count(refund), damaged: rsp.count(refund, {where: refund.reason.equals('d')}), reasons: rsp.count(refund.reason),
       total: refund.amount.sum(), late: refund.amount.sum({where: refund.reason.equals('l')}), least: refund.amount.min(), most: refund.amount.max(),
       net: lines.quantity.minus(rsp.coalesce(refund.amount.sum(), 0)),
+      doubled: refund.amount.times(2).sum(), late_doubled: refund.amount.times(2).sum({where: refund.reason.equals('l')}),
+      worst: rsp.case(refund.reason.equals('d'), refund.amount, '0.00').max(),
     }), some('lines', 'refunds'));
-    assert.deepEqual(values(out[0]), {refunds: 2n, damaged: 1n, reasons: 2n, total: '3.50', late: '2.00', least: '1.50', most: '2.00', net: '-1.50'});
+    assert.deepEqual(values(out[0]), {refunds: 2n, damaged: 1n, reasons: 2n, total: '3.50', late: '2.00', least: '1.50', most: '2.00', net: '-1.50',
+      doubled: '7.00', late_doubled: '4.00', worst: '1.50'});
     assert.deepEqual(column(out, 'refunds'), [2n, 1n, 0n, 0n]);
   });
 
@@ -215,9 +218,9 @@ describe('populations', () => {
   test('months from a source bring it into the recipe', async () => {
     const calendar = rsp.population('store_months', StoreMonth, {each: stores, months: goals.month, where: stores.region.equals('N')});
     const sold = calendar.details(sales, {on: {store: calendar.id}, when: rsp.inMonth(sales.sold, calendar.month), complete: true});
-    const {out} = await collect(oneOutput(calendar, {id: calendar.id, month: calendar.month, sales: sold.amount.sum()}), files);
-    assert.deepEqual(out.map(row => [row.id, row.month, row.sales]),
-      [['s1', '2026-01', '5.00'], ['s1', '2026-02', '6.00'], ['s2', '2026-01', '7.00'], ['s2', '2026-02', '0']]);
+    const {out} = await collect(oneOutput(calendar, {id: calendar.id, month: calendar.month, sales: sold.amount.sum(), doubled: sold.amount.times(2).sum()}), files);
+    assert.deepEqual(out.map(row => [row.id, row.month, row.sales, row.doubled]),
+      [['s1', '2026-01', '5.00', '10.00'], ['s1', '2026-02', '6.00', '12.00'], ['s2', '2026-01', '7.00', '14.00'], ['s2', '2026-02', '0', '0']]);
   });
   test('allocate', async () => {
     const calendar = rsp.population('store_months', StoreMonth, {each: stores, months: ['2026-01']});
@@ -266,7 +269,9 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('total them with .sum()', () => oneOutput(lines, {x: refund.amount}));
   fails('this output has one row per lines row', () => oneOutput(lines, {x: other.quantity}));
   fails('nothing to total', () => lines.quantity.sum());
-  fails('reads one of their own fields', () => refund.amount.times(2).sum());
+  const reason = refund.lookup(reasons, {on: {code: refund.reason}});
+  fails('reads a lookup or another total; make an output with oneRowPer the refunds source', () => rsp.coalesce(reason.label, refund.reason).max());
+  fails('label.equals("late") reads a lookup or another total', () => refund.amount.sum({where: reason.label.equals('late')}));
   fails('where reads lines.sku', () => refund.amount.sum({where: lines.sku.equals('A')}));
   fails('count() takes', () => rsp.count(lines));
   fails('pass the rows it was looked up from', () => oneOutput(price, {}));
