@@ -1,0 +1,244 @@
+# Related Rows
+
+[Home](../README.md) · [Writing a Recipe](README.md) · [Records and sources](records-and-sources.md) · **Related rows** · [Values](values.md) · [Outputs](outputs.md) · [Populations and shares](populations-and-shares.md)
+
+Rows of one source reach rows of another in two ways. `.lookup()` is the one row that
+matches. `.details()` is every row that belongs to this one, to be totalled.
+
+The examples on this page use these records and files.
+
+`lines.csv`:
+
+```csv lines.csv
+id,sku,sold,weight
+1,A,2026-01-10,4
+2,A,2026-02-10,12
+3,Z,2026-02-10,1
+```
+
+`prices.csv`:
+
+```csv prices.csv
+id,sku,price,start,end
+p1,A,10.00,2026-01-01,2026-02-01
+p2,A,12.50,2026-02-01,\N
+```
+
+`bands.csv`:
+
+```csv bands.csv
+id,low,high,fee
+light,0,10,5.00
+heavy,10,\N,9.00
+```
+
+`refunds.csv`:
+
+```csv refunds.csv
+id,line,reason,amount
+r1,1,damaged,2.00
+r2,1,late,1.50
+```
+
+```python
+import iresiphi as rsp
+
+
+class Line(rsp.Record, identity="id"):
+    id = rsp.text()
+    sku = rsp.text()
+    sold = rsp.date()
+    weight = rsp.decimal()
+
+
+class Price(rsp.Record, identity="id"):
+    id = rsp.text()
+    sku = rsp.text()
+    price = rsp.decimal()
+    start = rsp.date()
+    end = rsp.date(nullable=True)
+
+
+class Band(rsp.Record, identity="id"):
+    id = rsp.text()
+    low = rsp.decimal()
+    high = rsp.decimal(nullable=True)
+    fee = rsp.decimal()
+
+
+class Refund(rsp.Record, identity="id"):
+    id = rsp.text()
+    line = rsp.text()
+    reason = rsp.text()
+    amount = rsp.decimal()
+
+
+lines = rsp.source("lines", Line)
+prices = rsp.source("prices", Price)
+bands = rsp.source("bands", Band)
+refunds = rsp.source("refunds", Refund)
+
+
+def show(output, *sources):
+    """Run a recipe of one output, and print its rows without the reason for their status."""
+    files = {name: rsp.csv(f"{name}.csv") for name in sources}
+    with rsp.run(rsp.recipe("Example", output), files) as result:
+        for row in result.rows("example"):
+            print(*(value for name, value in row.items() if name != "_reason"))
+```
+
+---
+
+## `.lookup()`
+
+The one row of `target` that matches each row.
+
+```python signature
+Record.lookup(self, target, *, on, when=(), name=None, one_to_one=False, strict=False)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `target` | The rows to search, as `source` returned them. |
+| `on` | What each target field must equal, as `{"sku": lines.sku}`. Both sides have the same type. The value is a field, also one read through an earlier lookup, and not a calculation. |
+| `when` | A further condition, or a list of them: [`valid_on`](#valid_on), [`in_range`](#in_range) or [`in_month`](#in_month). |
+| `name` | The name of the relationship, `<from>_<to>` unless given. Two lookups that reach the same target need different names. |
+| `one_to_one` | Whether a target row may match one row only. |
+| `strict` | Whether a row with no match, or with several, fails the run. |
+
+Returns the matched row. Read its fields, or call `.lookup()` on it again.
+
+When nothing matches, the values read from it are null and the row's status is
+`"unmatched"`. When several rows match and disagree on a field the recipe reads, the
+status is `"ambiguous"`. The row stays in the output either way.
+
+### Example
+
+```python
+price = lines.lookup(
+    prices,
+    on={"sku": lines.sku},
+    when=rsp.valid_on(lines.sold, prices.start, prices.end),
+)
+show(rsp.output("example", one_row_per=lines, columns={"id": lines.id, "price": price.price}),
+     "lines", "prices")
+```
+
+```text
+1 10.00 matched
+2 12.50 matched
+3 None unmatched
+```
+
+---
+
+## `.details()`
+
+Every row of `target` that belongs to each row.
+
+```python signature
+Record.details(self, target, *, on, when=(), name=None, complete=False)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `target`, `on`, `when`, `name` | As for [`.lookup()`](#lookup). |
+| `complete` | For the rows of a [population](populations-and-shares.md#population): declares that the data leaves nothing out, so that a month without rows has a sum of zero and not null. |
+
+Returns the detail rows. Total their values with
+[`.sum()`, `.min()` or `.max()`](values.md#sum-min-and-max), or count them with
+[`count`](values.md#count). A total reads the target's own fields, not ones it looks up.
+
+To list the rows instead, pass them to `output` as `one_row_per`. Each row can then also
+read the row it belongs to.
+
+### Example
+
+```python
+refund = lines.details(refunds, on={"line": lines.id})
+show(rsp.output("example", one_row_per=lines, columns={
+    "id": lines.id,
+    "refunds": rsp.count(refund),
+    "total": rsp.coalesce(refund.amount.sum(), 0),
+    "damaged": refund.amount.sum(where=refund.reason == "damaged"),
+}), "lines", "refunds")
+```
+
+```text
+1 2 3.50 2.00 matched
+2 0 0 None matched
+3 0 0 None matched
+```
+
+---
+
+## `valid_on`
+
+A condition for `when`: the target row is in effect on a date.
+
+```python signature
+rsp.valid_on(date, valid_from, valid_to)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `date` | A date of the row that looks up. |
+| `valid_from` | The target's first day. |
+| `valid_to` | The day after the target's last. Null means it has not ended. |
+
+Matches when `valid_from <= date < valid_to`, so a price that ends on the day the next
+one starts does not overlap it. The example of [`.lookup()`](#lookup) uses it.
+
+---
+
+## `in_range`
+
+A condition for `when`: a number falls in the target's band.
+
+```python signature
+rsp.in_range(value, lower, upper, bounds="half_open")
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `value` | A number of the row that looks up. |
+| `lower`, `upper` | The ends of the target's band. Null leaves that end open. |
+| `bounds` | `"half_open"`: `lower <= value < upper`. `"inclusive"`: both ends count. `"upper_inclusive"`: `lower < value <= upper`. `"exclusive"`: neither end counts. |
+
+### Example
+
+```python
+band = lines.lookup(bands, on={}, when=rsp.in_range(lines.weight, bands.low, bands.high))
+show(rsp.output("example", one_row_per=lines, columns={"id": lines.id, "fee": band.fee}),
+     "lines", "bands")
+```
+
+```text
+1 5.00 matched
+2 9.00 matched
+3 5.00 matched
+```
+
+---
+
+## `in_month`
+
+A condition for `when`: the target's date falls in the month of a population row.
+
+```python signature
+rsp.in_month(date, month)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `date` | A date of the target. |
+| `month` | The [`month`](populations-and-shares.md#month) of the population row. |
+
+[`population`](populations-and-shares.md#population) has an example.
+
+---
+
+## See Also
+
+- [Relationship builders](../builders/relationships.md): the same declarations in the document
+- [Dataset modeling guide](../../modeling.md): choosing grain and cardinality

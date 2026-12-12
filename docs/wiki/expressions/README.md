@@ -1,6 +1,8 @@
 # Expressions & Aggregates Reference
 
-[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Classes](../classes/README.md) · [Functions](../functions/README.md) · [Builders](../builders/README.md) · **Expressions** · [Types](../types/README.md) · [Exceptions](../exceptions/README.md)
+[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Writing a Recipe](../writing/README.md) · [Classes](../classes/README.md) · [Functions](../functions/README.md) · [Builders](../builders/README.md) · **Expressions** · [Types](../types/README.md) · [Exceptions](../exceptions/README.md)
+
+> These functions write the recipe document. To write a recipe by hand, see [Values](../writing/values.md).
 
 Every expression in Iresiphi is a portable, statically typed AST dictionary built through `from iresiphi import build as b`. Expressions are evaluated by the Rust core with exact decimal and 64-bit integer arithmetic, three-valued SQL-style Boolean logic, and explicit relationship traversal.
 

@@ -127,6 +127,8 @@ the finished directory into place in one step.
 
 `tests/*.rs` go through the public API with real files, one file per subject.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
+`tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
+compares its signatures with the package.
 `tests/fixtures/*.parity.json` hold results that Rust, Python and Node must all give.
 [Local checks](ci.md) says how to run them.
 

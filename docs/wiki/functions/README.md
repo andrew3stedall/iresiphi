@@ -1,6 +1,6 @@
 # Top-Level Functions & Constants
 
-[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Classes](../classes/README.md) · **Functions** · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · [Types](../types/README.md) · [Exceptions](../exceptions/README.md)
+[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Writing a Recipe](../writing/README.md) · [Classes](../classes/README.md) · **Functions** · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · [Types](../types/README.md) · [Exceptions](../exceptions/README.md)
 
 Module-level entry points exported directly from `import iresiphi`.
 

@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Builders](README.md) · **Sources & Schema**
 
+> These functions write the recipe document. To write a recipe by hand, see [Records and sources](../writing/records-and-sources.md).
+
 Builders for declaring source projections, typed fields, record identity, grain, and business-key uniqueness checks.
 
 | Builder | Summary |

@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Builders](README.md) · **Populations & Allocation**
 
+> These functions write the recipe document. To write a recipe by hand, see [Populations and shares](../writing/populations-and-shares.md).
+
 Builders for declaring explicit output populations (recipient × calendar-month grids) and conservation-checked allocation of coarse quantities onto population members.
 
 | Builder | Summary |

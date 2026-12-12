@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Expressions](README.md) · **Aggregates**
 
+> These functions write the recipe document. To write a recipe by hand, see [Values](../writing/values.md).
+
 Iresiphi makes grain changes explicit through two aggregation mechanisms:
 1. **Per-record detail aggregates** via [`build.aggregate`](#aggregate) — summarize a `one_to_many` relationship at parent (or population member) grain without fan-out.
 2. **Grouped output aggregates** via [`output(..., group_by=[...], aggregates=[...])`](#grouped-output-aggregates-groupaggregate) — summarize an entire anchor output into grouped summary rows.

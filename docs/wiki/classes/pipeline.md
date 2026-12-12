@@ -134,7 +134,7 @@ A [`RunResult`](run-result.md) carrying the manifest, status, and diagnostics fo
 
 #### Usage Notes
 
-- `destination` must not already exist and must lie within `policy["allowed_output_roots"]`; otherwise raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`POLICY_DENIED` or sink error).
+- `destination` must not already exist and must lie within `policy["allowed_output_roots"]` when the policy lists any; otherwise raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`POLICY_DENIED` or sink error).
 - Writes atomically through a run-owned staging directory; failed or cancelled runs publish nothing.
 
 #### Example

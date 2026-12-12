@@ -170,7 +170,7 @@ A run reads the files you name and no others. Give it a `destination` to write t
 
 ## Where to go next
 
-- [Write a recipe in Python](docs/authoring.md) covers summaries, detail rows, populations and allocation. [Node.js bindings](docs/node.md) shows the same in TypeScript.
+- [Write a recipe in Python](docs/authoring.md) covers summaries, detail rows, populations and allocation. The [Python reference](docs/wiki/README.md) has every function, with an example. [Node.js bindings](docs/node.md) shows the same in TypeScript.
 - [Larger examples](examples/authoring) include [this review for two suppliers](examples/authoring/invoice_review.py) with different file layouts. The [TypeScript versions](bindings/node/examples) compile to the same recipes.
 - [Trace a result back to its inputs](docs/reconciliation.md) through the evidence a run records.
 - [Dataset modeling guide](docs/modeling.md) explains grain, relationships and status in three scenarios.
