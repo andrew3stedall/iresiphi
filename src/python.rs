@@ -697,9 +697,6 @@ struct PyRun {
 enum Records {
     Table,
     Evidence,
-    Candidates,
-    Details,
-    Allocations,
 }
 impl PyRun {
     fn report(&self, py: Python<'_>) -> PyResult<Arc<RunReport>> {
@@ -715,26 +712,6 @@ impl PyRun {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|r| r.run_id.clone())
-    }
-    fn evidence_kind(py: Python<'_>, kind: &str) -> PyResult<Records> {
-        Ok(match kind {
-            "primary" => Records::Evidence,
-            "candidate" => Records::Candidates,
-            "detail" => Records::Details,
-            "allocation" => Records::Allocations,
-            other => {
-                return Err(iresiphi_error(
-                    py,
-                    &record(
-                        "INVALID_ARGUMENT",
-                        "python",
-                        format!(
-                            "evidence kind {other:?} is not primary, candidate, detail or allocation"
-                        ),
-                    ),
-                ));
-            }
-        })
     }
     fn limit(&self, py: Python<'_>, rows: Option<usize>) -> PyResult<usize> {
         let cap = self.batch_rows;
@@ -763,6 +740,15 @@ impl PyRun {
     ) -> PyResult<&'a crate::engine::Table> {
         report
             .table(name)
+            .map_err(|error| iresiphi_error(py, &error.completed()))
+    }
+    fn evidence_of<'a>(
+        py: Python<'_>,
+        report: &'a RunReport,
+        kind: &str,
+    ) -> PyResult<&'a [serde_json::Value]> {
+        report
+            .evidence_of(kind)
             .map_err(|error| iresiphi_error(py, &error.completed()))
     }
     fn columns(report: &RunReport, name: &str) -> Option<Vec<String>> {
@@ -845,13 +831,8 @@ impl PyRun {
                     index += 1;
                 }
             }
-            Records::Evidence | Records::Candidates | Records::Details | Records::Allocations => {
-                let evidence = match records {
-                    Records::Evidence => &report.evidence,
-                    Records::Candidates => &report.candidate_evidence,
-                    Records::Allocations => &report.allocation_evidence,
-                    _ => &report.detail_evidence,
-                };
+            Records::Evidence => {
+                let evidence = Self::evidence_of(py, &report, name)?;
                 total = evidence.len();
                 while index < total && index - offset < rows {
                     let size = crate::admission::evidence_size(&evidence[index])
@@ -915,15 +896,14 @@ impl PyRun {
         let report = self.report(py)?;
         Ok(Self::table(py, &report, table)?.len())
     }
+    /// Number of evidence records of `kind` that the run made. After a run with a
+    /// `destination` they are in that directory.
     #[pyo3(signature = (kind="primary"))]
     fn evidence_count(&self, py: Python<'_>, kind: &str) -> PyResult<usize> {
         let report = self.report(py)?;
-        Ok(match Self::evidence_kind(py, kind)? {
-            Records::Candidates => report.candidate_evidence.len(),
-            Records::Details => report.detail_evidence.len(),
-            Records::Allocations => report.allocation_evidence.len(),
-            _ => report.evidence.len(),
-        })
+        report
+            .evidence_count(kind)
+            .map_err(|error| iresiphi_error(py, &error.completed()))
     }
     /// Largest number of rows one batch may copy.
     #[getter]
@@ -981,8 +961,9 @@ impl PyRun {
         offset: usize,
         rows: Option<usize>,
     ) -> PyResult<Bound<'py, PyList>> {
-        let records = Self::evidence_kind(py, kind)?;
-        Ok(self.copy_batch(py, records, kind, offset, rows)?.0)
+        Ok(self
+            .copy_batch(py, Records::Evidence, kind, offset, rows)?
+            .0)
     }
     #[pyo3(signature = (kind="primary", rows=None))]
     fn evidence_batches(
@@ -991,15 +972,14 @@ impl PyRun {
         kind: &str,
         rows: Option<usize>,
     ) -> PyResult<PyBatches> {
-        let records = Self::evidence_kind(py, kind)?;
         {
             let this = slf.get();
             this.limit(py, rows)?;
-            this.report(py)?;
+            Self::evidence_of(py, &*this.report(py)?, kind)?;
         }
         Ok(PyBatches {
             run: slf,
-            records,
+            records: Records::Evidence,
             name: kind.to_owned(),
             rows,
             next: Mutex::new(Some(0)),

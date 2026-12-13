@@ -84,7 +84,12 @@ class Run {
   }
   *batches(name, rows = 8192) { let offset = 0; while (true) { const batch = this.batch(name, offset, rows); if (!batch.length) return; yield batch; offset += batch.length; } }
   *rows(name) { for (const batch of this.batches(name)) yield* batch; }
-  evidence(kind = 'primary') { const key = {primary: 'evidence', candidate: 'candidate_evidence', detail: 'detail_evidence', allocation: 'allocation_evidence'}[kind]; if (!key) throw failure('INVALID_ARGUMENT', 'Unknown evidence kind'); return copy(this.#get()[key]); }
+  evidence(kind = 'primary') {
+    const report = this.#get();
+    unwrap(native.checkEvidence(String(kind), json.stringify(report.manifest)));
+    // A report leaves out the evidence of allocations when the recipe has none.
+    return copy(report[kind === 'primary' ? 'evidence' : `${kind}_evidence`] ?? []);
+  }
   close() { this.#report = null; }
 }
 function load(path) { return new Recipe(fs.readFileSync(path, 'utf8')); }

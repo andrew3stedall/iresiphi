@@ -167,6 +167,27 @@ class Files(unittest.TestCase):
         self.assertIn("the run did not finish, so it has no rows of out",
                       self.refused("UNKNOWN_OUTPUT", failed.exception.report.rows, "out"))
 
+    def test_evidence_that_a_result_does_not_hold(self):
+        # bindings/node/test/files.test.js expects the same text.
+        full = rsp.policy(self.root, self.root, evidence="full")
+        with rsp.run(recipe, self.files, full) as kept:
+            count = kept.evidence_count()
+            self.assertEqual((count > 0, len(kept.evidence())), (True, count))
+            self.assertEqual((kept.evidence("candidate"), kept.evidence_count("candidate")), ([], 0))
+            self.assertIn("'lines' is not primary".replace("'", '"'), self.refused("INVALID_ARGUMENT", kept.evidence, "lines"))
+        with rsp.run(recipe, self.files, full, destination=self.root / "bundle") as written:
+            self.assertEqual(self.refused("OUTPUT_WRITTEN", written.evidence),
+                             "OUTPUT_WRITTEN [result] output:_evidence: the primary evidence is in the run's destination and not in its result\n"
+                             "How to fix: Read the table _evidence from that directory, with read_bundle in Python. "
+                             "To have the evidence in the result, run without a destination.")
+            self.refused("OUTPUT_WRITTEN", written.evidence_batches, "detail")
+            # Refused even though there is none, so that a first run shows it.
+            self.refused("OUTPUT_WRITTEN", written.evidence, "candidate")
+            self.assertEqual((written.evidence_count(), written.evidence_count("candidate")), (count, 0))
+            self.assertEqual(len(rsp.read_bundle(self.root / "bundle")["_evidence"]), count)
+            # The recipe allocates nothing, so there is no such table to point to.
+            self.assertEqual((written.evidence("allocation"), written.evidence_count("allocation")), ([], 0))
+
     def test_save_makes_a_new_file(self):
         path = self.root / "items.iresiphi"
         recipe.save(path)

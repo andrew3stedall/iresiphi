@@ -100,6 +100,15 @@ pub fn missing_table(name: String, manifest: String) -> String {
             .and_then(|manifest| Err(iresiphi::engine::missing_table(&name, &manifest))),
     )
 }
+/// Fail when a run with this manifest has no evidence of this kind in its result.
+#[napi]
+pub fn check_evidence(kind: String, manifest: String) -> String {
+    envelope(
+        parse(&manifest, "INVALID_ARGUMENT", "node")
+            .and_then(|manifest| iresiphi::engine::check_evidence(&kind, &manifest))
+            .map(|()| Value::Null),
+    )
+}
 #[napi]
 pub struct CancelToken {
     inner: CancellationToken,
