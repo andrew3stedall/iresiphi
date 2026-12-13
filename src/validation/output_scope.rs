@@ -215,7 +215,7 @@ fn line_values(e: &Expr, r: &Recipe, output: &str, seen: &mut BTreeSet<String>) 
 /// Result type of a grouped measure.
 pub(super) fn aggregate_type(a: &GroupAggregate, r: &Recipe, out: &Output) -> Result<Option<Type>> {
     let input = expression_type(&line_scope(&a.expr, out, Purpose::Typing)?, r)?;
-    reduced_type(&a.function, || Ok(input))
+    reduced_type(a.function, || Ok(input))
 }
 
 /// Result type of a computed column.

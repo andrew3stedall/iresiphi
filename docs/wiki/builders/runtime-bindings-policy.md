@@ -61,7 +61,7 @@ iresiphi.build.binding(
 ### Arguments
 
 - **`path`** *(required)*: Path to the local file or SQLite database. It must be absolute, and inside `policy["allowed_read_roots"]` when the policy has roots.
-- **`adapter`** *(required)*: One of the four supported adapters in `0.1.0`: `"json"`, `"csv"`, `"xlsx"`, or `"sqlite"`.
+- **`adapter`** *(required)*: One of the four supported adapters in `0.1.0`: `"json"`, `"csv"`, `"xlsx"`, or `"sqlite"`. Any other is refused with `UNSUPPORTED_ADAPTER` by the call that takes the bindings, before anything is checked or run.
 - **`**settings`** *(optional, adapter-specific)*: Explicit dialect and source settings. Unknown or misspelled settings fail immediately with `INVALID_BINDING` rather than silently falling back.
 
 ### Supported Adapters & Settings

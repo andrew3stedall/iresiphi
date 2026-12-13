@@ -23,6 +23,7 @@ mod reading;
 mod reasons;
 mod records;
 mod report;
+mod status;
 mod summaries;
 mod temporal;
 mod totals;
@@ -30,6 +31,7 @@ mod totals;
 use crate::admission::{RunControl, busy, run_id};
 use crate::cancel::{Cancellation, RunPhase};
 use crate::model::*;
+use crate::names::names;
 use crate::results::{Record, Retained, Rows};
 use checks::{
     check_every_interval, check_partitions, check_uniqueness, orphan_details, report_details,
@@ -47,13 +49,35 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-pub(crate) use {batches::LINE_CHUNK, populations::recipient_eligible, report::failed};
+pub(crate) use {
+    batches::LINE_CHUNK, populations::recipient_eligible, report::failed, status::RowStatus,
+};
 
 pub type Table = Vec<BTreeMap<String, Value>>;
+names! {
+    /// How a run ended.
+    pub enum RunStatus {
+        /// Every selected row resolved.
+        Succeeded = "succeeded",
+        /// The run finished, and some rows say in `_status` that they did not resolve.
+        SucceededWithUnresolved = "succeeded_with_unresolved",
+        Failed = "failed",
+        Cancelled = "cancelled",
+    }
+}
+impl RunStatus {
+    /// Whether the run got to its end and has results.
+    pub(crate) fn finished(self) -> bool {
+        match self {
+            Self::Succeeded | Self::SucceededWithUnresolved => true,
+            Self::Failed | Self::Cancelled => false,
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunReport {
     pub run_id: String,
-    pub status: String,
+    pub status: RunStatus,
     pub tables: BTreeMap<String, Table>,
     /// Primary evidence: one record per recorded output line. The policy's
     /// evidence level decides which lines are recorded.
@@ -104,7 +128,7 @@ fn evidence_kind(kind: &str) -> Result<Record> {
     known.ok_or_else(|| {
         Error::new(
             "INVALID_ARGUMENT",
-            "result",
+            Phase::Result,
             format!("evidence kind {kind:?} is not primary, candidate, detail or allocation"),
         )
     })
@@ -129,7 +153,7 @@ pub fn check_evidence(kind: &str, manifest: &serde_json::Value) -> Result<()> {
     let table = record.table();
     Err(Error::new(
         "OUTPUT_WRITTEN",
-        "result",
+        Phase::Result,
         format!("the {kind} evidence is in the run's destination and not in its result"),
     )
     .with_subject(format!("output:{table}"))
@@ -144,7 +168,7 @@ pub fn missing_table(name: &str, manifest: &serde_json::Value) -> Error {
         .map(|schema| schema.keys().map(String::as_str).collect())
         .unwrap_or_default();
     let error = |code: &str, message: String, remediation: &str| {
-        Error::new(code, "result", message)
+        Error::new(code, Phase::Result, message)
             .with_subject(format!("output:{name}"))
             .with_remediation(remediation)
     };
@@ -196,7 +220,7 @@ impl ExecutionContext {
         let control = RunControl::new(&cancel, policy);
         let mut retained = Retained::default();
         let mut report = self.run_admitted(recipe, bindings, policy, &control, &mut retained);
-        if report.status != "failed" && report.status != "cancelled" {
+        if report.status.finished() {
             let [evidence, candidates, details, allocations] = retained.records;
             report.tables = retained.tables;
             report.evidence = evidence;
@@ -237,13 +261,17 @@ impl ExecutionContext {
                 .iter()
                 .find_map(|c| c.diagnostic.clone())
                 .unwrap_or_else(|| {
-                    Error::new("INVALID_RECIPE", "validation", "static validation failed")
+                    Error::new(
+                        "INVALID_RECIPE",
+                        Phase::Validation,
+                        "static validation failed",
+                    )
                 });
             error.context = Some(serde_json::to_string(&report).unwrap_or_default());
             return finish_failed(id, error, started, recipe, policy, &progress);
         }
         let usable = crate::validation::check_files_have_sources(recipe, bindings)
-            .and_then(|()| crate::sink::check_spill_directory(policy, "validation"));
+            .and_then(|()| crate::sink::check_spill_directory(policy, Phase::Validation));
         if let Err(error) = usable {
             return finish_failed(id, error, started, recipe, policy, &progress);
         }
@@ -266,9 +294,9 @@ impl ExecutionContext {
                 RunReport {
                     run_id: id,
                     status: if run.unresolved > 0 {
-                        "succeeded_with_unresolved"
+                        RunStatus::SucceededWithUnresolved
                     } else {
-                        "succeeded"
+                        RunStatus::Succeeded
                     }
                     .into(),
                     tables: BTreeMap::new(),
@@ -292,7 +320,7 @@ fn relationship<'a>(recipe: &'a Recipe, id: &str) -> &'a Relationship {
 }
 fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
-        Err(Error::new("CANCELLED", "execution", "run cancelled"))
+        Err(Error::new("CANCELLED", Phase::Execution, "run cancelled"))
     } else {
         Ok(())
     }
@@ -312,7 +340,7 @@ fn engine_error(e: impl std::fmt::Display + 'static) -> Error {
     } else {
         "EXECUTION_ERROR"
     };
-    Error::new(code, "execution", e.to_string())
+    Error::new(code, Phase::Execution, e.to_string())
 }
 fn key(row: &Row, keys: &[String]) -> Result<Option<String>> {
     crate::scalar::canonical_key(
@@ -368,7 +396,7 @@ struct Execution {
 }
 
 pub(crate) fn evidence_budget(message: impl Into<String>) -> Error {
-    Error::new("RESOURCE_LIMIT", "evidence", message)
+    Error::new("RESOURCE_LIMIT", Phase::Evidence, message)
         .with_check("budget.evidence")
         .with_remediation(
             "Raise limits.candidate_pairs or limits.output_bytes explicitly, or narrow the selected population; evidence is never truncated.",
@@ -517,7 +545,7 @@ impl ExecutionContext {
         let mut bundled = crate::results::Bundled::new(staged, schema);
         let mut report = self.run_admitted(recipe, bindings, policy, &control, &mut bundled);
         control.record(&mut report, recipe, policy);
-        if report.status == "failed" || report.status == "cancelled" {
+        if !report.status.finished() {
             // Rows already staged are removed; the cleanup is evidence only if
             // staging was created.
             if bundled.staged.started() {

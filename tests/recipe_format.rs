@@ -369,7 +369,7 @@ fn saved_recipes_carry_no_bindings_paths_or_secrets() {
         "lines".into(),
         Binding {
             path: input.clone(),
-            adapter: "csv".into(),
+            adapter: Adapter::Csv,
             // A valid setting carrying a sentinel value: settings must never be persisted.
             settings: BTreeMap::from([("null_tokens".into(), json!(["hunter2"]))]),
         },
@@ -387,7 +387,12 @@ fn saved_recipes_carry_no_bindings_paths_or_secrets() {
     let before = recipe.to_json().unwrap();
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     let saved = recipe.to_json().unwrap();
     assert_eq!(saved, before);
     let root = dir.path().to_string_lossy();
@@ -423,23 +428,52 @@ fn missing_bindings_fail_only_at_bound_validation_and_run() {
         &policy,
         &AtomicBool::new(false),
     );
-    assert_eq!(run.status, "failed");
+    assert_eq!(run.status.as_str(), "failed");
     assert_eq!(run.diagnostics[0].code, "MISSING_BINDING");
 }
 
 #[test]
-fn deferred_aggregate_functions_are_explicitly_unsupported() {
-    for function in ["average", "distinct_count", "allocate"] {
+fn an_unknown_aggregate_function_is_refused_when_the_recipe_loads() {
+    let refused = |doc: &Json, function: &str, at: &str| {
+        let error = load(doc).unwrap_err();
+        assert_eq!(error.code, "UNSUPPORTED_OPERATION");
+        assert_eq!(
+            error.message,
+            format!(
+                "aggregate function {function} at {at} is not supported in format 0.1; use one of count_records, count_non_null, sum, min, max"
+            )
+        );
+    };
+    for function in ["average", "distinct_count", "allocate", "SUM", ""] {
         let mut doc = document();
         doc["outputs"][0]["aggregates"] = json!([{"name":"agg","function":function,"expr":{"op":"field","source":"lines","field":"quantity"}}]);
         doc["outputs"][0]["group_by"] = json!(["id"]);
-        assert_eq!(load_code(&doc), "UNSUPPORTED_OPERATION", "{function}");
+        refused(&doc, function, "/outputs/0/aggregates/0");
         let mut doc = document();
         doc["outputs"][0]["columns"].as_array_mut().unwrap().push(
             json!({"name":"agg","expr":{"op":"aggregate","relationship":"rate","function":function,"field":"rate"}}),
         );
-        assert_eq!(load_code(&doc), "UNSUPPORTED_OPERATION", "{function}");
+        refused(&doc, function, "/outputs/0/columns/2/expr");
     }
+    // A function that is not text is a malformed recipe, and so is one that nothing has.
+    let mut doc = document();
+    doc["outputs"][0]["aggregates"] = json!([{"name":"agg","function":1,"expr":null}]);
+    assert_eq!(load_code(&doc), "INVALID_RECIPE");
+    let mut doc = document();
+    doc["outputs"][0]["function"] = json!("average");
+    assert_eq!(load_code(&doc), "INVALID_RECIPE");
+}
+
+#[test]
+fn every_aggregate_function_is_saved_as_the_word_it_was_written_as() {
+    for function in ["count_records", "count_non_null", "sum", "min", "max"] {
+        let mut doc = document();
+        doc["outputs"][0]["aggregates"] = json!([{"name":"agg","function":function,"expr":{"op":"field","source":"lines","field":"quantity"}}]);
+        doc["outputs"][0]["group_by"] = json!(["id"]);
+        let saved: Json = serde_json::from_str(&load(&doc).unwrap().to_json().unwrap()).unwrap();
+        assert_eq!(saved["outputs"][0]["aggregates"][0]["function"], function);
+    }
+    assert_eq!(AggregateFunction::ALL.len(), 5);
 }
 
 #[test]
@@ -464,9 +498,9 @@ fn static_validation_reports_named_checks_and_no_data_coverage() {
         assert!(["passed", "failed", "not-run"].contains(&check.status.as_str()));
         assert!(!check.coverage.is_empty());
         if check.id == "data" {
-            assert_eq!(check.status, "not-run");
+            assert_eq!(check.status.as_str(), "not-run");
         } else {
-            assert_eq!(check.status, "passed", "{check:?}");
+            assert_eq!(check.status.as_str(), "passed", "{check:?}");
         }
     }
     // An early failure leaves dependent checks explicitly not run.
@@ -481,9 +515,9 @@ fn static_validation_reports_named_checks_and_no_data_coverage() {
             .map(|c| c.status.clone())
             .unwrap()
     };
-    assert_eq!(status("format"), "failed");
-    assert_eq!(status("expressions"), "not-run");
-    assert_eq!(status("data"), "not-run");
+    assert_eq!(status("format").as_str(), "failed");
+    assert_eq!(status("expressions").as_str(), "not-run");
+    assert_eq!(status("data").as_str(), "not-run");
     assert_eq!(first_error(&report).as_deref(), Some("UNSUPPORTED_VERSION"));
 }
 
@@ -678,57 +712,6 @@ fn deferred_operations_and_types_fail_explicitly() {
 }
 
 #[test]
-fn explain_reports_unsupported_operations_with_their_node_ids() {
-    let mut recipe = load(&document()).unwrap();
-    recipe.outputs[0].columns.push(Column {
-        name: "middle".into(),
-        expr: Expr::Aggregate {
-            relationship: "components".into(),
-            function: "median".into(),
-            field: Some("quantity".into()),
-            expr: None,
-            filter: None,
-        },
-    });
-    recipe.outputs[0].aggregates.push(GroupAggregate {
-        name: "mean".into(),
-        function: "average".into(),
-        expr: Expr::Field {
-            source: "lines".into(),
-            field: "quantity".into(),
-            path: vec![],
-        },
-        filter: None,
-        context: false,
-        hidden: false,
-    });
-    recipe.outputs[0].group_by = vec!["id".into()];
-    assert!(!validate(&recipe).valid);
-    let explained = explain(&recipe);
-    let unsupported: Vec<_> = explained["unsupported"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|u| {
-            assert_eq!(u["code"], "UNSUPPORTED_OPERATION");
-            (
-                u["node"].as_str().unwrap().to_string(),
-                u["operation"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect();
-    assert!(
-        unsupported.contains(&("output:review/column:middle".into(), "median".into())),
-        "{unsupported:?}"
-    );
-    assert!(
-        unsupported.contains(&("output:review/aggregate:mean".into(), "average".into())),
-        "{unsupported:?}"
-    );
-    assert_eq!(explained["data_checks"], "not-run");
-}
-
-#[test]
 fn explain_exposes_dependencies_stages_grain_and_measure_origins() {
     let mut doc = document();
     doc["outputs"][0]["filter"] =
@@ -778,7 +761,7 @@ fn bound_fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
             "lines".to_string(),
             Binding {
                 path: dir.path().join("lines.json"),
-                adapter: "json".into(),
+                adapter: Adapter::Json,
                 settings: BTreeMap::new(),
             },
         ),
@@ -786,7 +769,7 @@ fn bound_fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
             "rates".to_string(),
             Binding {
                 path: dir.path().join("rates.csv"),
-                adapter: "csv".into(),
+                adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
         ),
@@ -872,8 +855,8 @@ fn bound_validation_distinguishes_none_and_full_coverage() {
     let (dir, recipe, bindings, policy) = bound_fixture();
     let none = validate_bound(&recipe, &bindings, &policy, "none");
     assert!(none.valid, "{none:?}");
-    assert_eq!(check(&none, "access").status, "passed");
-    assert_eq!(check(&none, "data").status, "not-run");
+    assert_eq!(check(&none, "access").status.as_str(), "passed");
+    assert_eq!(check(&none, "data").status.as_str(), "not-run");
     assert!(none.checks.iter().all(|c| !c.id.starts_with("data.")));
     let explanation = iresiphi::validation::explain_bound(&recipe, &bindings, &policy);
     for read in explanation["bound"]["reads"].as_array().unwrap() {
@@ -897,7 +880,7 @@ fn bound_validation_distinguishes_none_and_full_coverage() {
         "data.relationships",
         "data.rate_validity",
     ] {
-        assert_eq!(check(&full, id).status, "passed", "{id}");
+        assert_eq!(check(&full, id).status.as_str(), "passed", "{id}");
         if id == "data" {
             assert!(check(&full, id).coverage.contains("source rows"));
         } else {
@@ -928,8 +911,11 @@ fn bound_validation_distinguishes_none_and_full_coverage() {
     assert!(validate_bound(&recipe, &bindings, &policy, "none").valid);
     let full = validate_bound(&recipe, &bindings, &policy, "full");
     assert!(!full.valid);
-    assert_eq!(check(&full, "data.identity").status, "failed");
-    assert_eq!(check(&full, "data.rate_validity").status, "not-run");
+    assert_eq!(check(&full, "data.identity").status.as_str(), "failed");
+    assert_eq!(
+        check(&full, "data.rate_validity").status.as_str(),
+        "not-run"
+    );
     assert_eq!(
         validate_bound(&recipe, &bindings, &policy, "sample")
             .checks
@@ -964,7 +950,7 @@ fn policy_blocked_sources_are_infeasible_and_runs_refuse_before_access() {
             .all(|r| r["rows"].is_null() && r["estimate_status"] == "unknown")
     );
     let run = ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(run.status, "failed");
+    assert_eq!(run.status.as_str(), "failed");
     assert_eq!(run.diagnostics[0].code, "POLICY_DENIED");
 }
 
@@ -973,7 +959,12 @@ fn rebinding_the_unchanged_recipe_to_a_second_input_set() {
     let (dir, recipe, mut bindings, policy) = bound_fixture();
     let first =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(first.status, "succeeded", "{:?}", first.diagnostics);
+    assert_eq!(
+        first.status.as_str(),
+        "succeeded",
+        "{:?}",
+        first.diagnostics
+    );
     std::fs::write(
         dir.path().join("rates2.csv"),
         "supplier,rate\nA,49.5\nB,45\n",
@@ -983,7 +974,12 @@ fn rebinding_the_unchanged_recipe_to_a_second_input_set() {
     let reopened = Recipe::from_json(&recipe.to_json().unwrap()).unwrap();
     let second =
         ExecutionContext::default().run(&reopened, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(second.status, "succeeded", "{:?}", second.diagnostics);
+    assert_eq!(
+        second.status.as_str(),
+        "succeeded",
+        "{:?}",
+        second.diagnostics
+    );
     let charge = |r: &iresiphi::RunReport| {
         let mut rows: Vec<_> = r.tables["review"]
             .iter()
@@ -1096,7 +1092,7 @@ fn full_validation_honours_a_cancellation_token() {
         let report = validate_bound_with_cancel(&recipe, &bindings, &policy, "full", token);
         assert!(!report.valid, "{report:?}");
         let data = check(&report, "data");
-        assert_eq!(data.status, "cancelled", "{report:?}");
+        assert_eq!(data.status.as_str(), "cancelled", "{report:?}");
         assert_eq!(
             data.diagnostic.as_ref().map(|d| d.code.as_str()),
             Some("CANCELLED"),
@@ -1108,7 +1104,7 @@ fn full_validation_honours_a_cancellation_token() {
             "data.relationships",
             "data.rate_validity",
         ] {
-            assert_eq!(check(&report, id).status, "not-run", "{id}");
+            assert_eq!(check(&report, id).status.as_str(), "not-run", "{id}");
         }
     };
     let token = CancellationToken::new();
@@ -1120,12 +1116,12 @@ fn full_validation_honours_a_cancellation_token() {
     // Modes that do not execute ignore the token.
     let none = validate_bound_with_cancel(&recipe, &bindings, &policy, "none", &token);
     assert!(none.valid, "{none:?}");
-    assert_eq!(check(&none, "data").status, "not-run");
+    assert_eq!(check(&none, "data").status.as_str(), "not-run");
     // An untouched token behaves like validate_bound.
     let fresh = CancellationToken::new();
     let full = validate_bound_with_cancel(&recipe, &bindings, &policy, "full", &fresh);
     assert!(full.valid, "{full:?}");
-    assert_eq!(check(&full, "data").status, "passed");
+    assert_eq!(check(&full, "data").status.as_str(), "passed");
 }
 
 #[test]

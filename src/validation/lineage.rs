@@ -1,6 +1,6 @@
 //! Trace what an expression reads, and how each value reached its grain.
 use super::{
-    expressions::{AGGREGATES, children, expression_type},
+    expressions::{children, expression_type},
     ownership::Ownership,
 };
 use crate::model::*;
@@ -14,7 +14,6 @@ struct Lineage {
     origins: BTreeSet<(String, String, Vec<String>)>,
     operations: BTreeSet<String>,
     grain_transitions: Vec<Json>,
-    unsupported: Vec<Json>,
 }
 
 fn op_name(e: &Expr) -> String {
@@ -59,7 +58,7 @@ fn trace(e: &Expr, r: &Recipe, direct: bool, seen: &mut BTreeSet<String>, out: &
             if let Some(e) = expr {
                 trace_reduced(e, r, relationship, direct, out);
             }
-            trace_reduction(r, relationship, function, field.as_ref(), out);
+            trace_reduction(r, relationship, *function, field.as_ref(), out);
             if let Some(filter) = filter {
                 trace(filter, r, direct, seen, out);
             }
@@ -119,7 +118,6 @@ fn trace_reduced(e: &Expr, r: &Recipe, relationship: &str, direct: bool, out: &m
     trace(e, r, direct, &mut BTreeSet::new(), &mut input);
     out.depends_on.append(&mut input.depends_on);
     out.operations.append(&mut input.operations);
-    out.unsupported.append(&mut input.unsupported);
     let reduced = |(source, field, _)| (source, field, vec![relationship.to_owned()]);
     out.origins.extend(input.origins.into_iter().map(reduced));
 }
@@ -127,17 +125,10 @@ fn trace_reduced(e: &Expr, r: &Recipe, relationship: &str, direct: bool, out: &m
 fn trace_reduction(
     r: &Recipe,
     relationship: &str,
-    function: &str,
+    function: AggregateFunction,
     field: Option<&String>,
     out: &mut Lineage,
 ) {
-    if !AGGREGATES.contains(&function) {
-        out.unsupported.push(json!({
-            "code": "UNSUPPORTED_OPERATION",
-            "operation": function,
-            "reason": "aggregate function is not supported in format 0.1",
-        }));
-    }
     if let Some(rel) = r.relationship(relationship) {
         if let Some(f) = field {
             out.origins
@@ -152,20 +143,9 @@ fn trace_reduction(
     }
 }
 
-pub(super) fn expression_node(
-    id: String,
-    kind: &str,
-    e: &Expr,
-    r: &Recipe,
-    all: &mut Vec<Json>,
-) -> Json {
+pub(super) fn expression_node(id: String, kind: &str, e: &Expr, r: &Recipe) -> Json {
     let mut lineage = Lineage::default();
     trace(e, r, true, &mut BTreeSet::new(), &mut lineage);
-    for item in &lineage.unsupported {
-        let mut item = item.clone();
-        item["node"] = json!(id);
-        all.push(item);
-    }
     json!({
         "id": id,
         "kind": kind,
@@ -174,7 +154,8 @@ pub(super) fn expression_node(
         "operations": lineage.operations,
         "measure_origins": lineage.origins.iter().map(|o| origin_json(r, o)).collect::<Vec<_>>(),
         "grain_transitions": lineage.grain_transitions,
-        "unsupported": lineage.unsupported,
+        // Always empty: a recipe with an unsupported operation does not load.
+        "unsupported": [],
     })
 }
 

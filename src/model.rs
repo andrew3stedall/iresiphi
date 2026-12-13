@@ -5,6 +5,7 @@
 //! The recipe types are the document format. A renamed or added field changes what
 //! a saved `.iresiphi` file may say, so an added field is left out of the canonical
 //! JSON when it is unused and older recipes keep their hashes.
+use crate::names::names;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -321,7 +322,7 @@ pub enum Expr {
     },
     Aggregate {
         relationship: String,
-        function: String,
+        function: AggregateFunction,
         #[serde(default)]
         field: Option<String>,
         /// Reduced instead of `field`: a calculation over the detail record's own
@@ -331,6 +332,28 @@ pub enum Expr {
         #[serde(default)]
         filter: Option<Box<Expr>>,
     },
+}
+names! {
+    /// How an aggregate reduces many values to one. Format 0.1 has no others: an
+    /// average, a distinct count or an allocation is refused when the recipe loads.
+    pub enum AggregateFunction {
+        /// Every record, also one whose value is null.
+        CountRecords = "count_records",
+        CountNonNull = "count_non_null",
+        Sum = "sum",
+        Min = "min",
+        Max = "max",
+    }
+}
+impl AggregateFunction {
+    /// Whether the result is made from the values themselves, so that skipping a
+    /// null input leaves it incomplete. A count says what it counted.
+    pub(crate) fn reads_value(self) -> bool {
+        match self {
+            Self::Sum | Self::Min | Self::Max => true,
+            Self::CountRecords | Self::CountNonNull => false,
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -366,11 +389,20 @@ pub struct Column {
     pub name: String,
     pub expr: Expr,
 }
+names! {
+    /// The kind of file a source is read from.
+    pub enum Adapter {
+        Json = "json",
+        Csv = "csv",
+        Xlsx = "xlsx",
+        Sqlite = "sqlite",
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub path: PathBuf,
-    pub adapter: String,
+    pub adapter: Adapter,
     #[serde(default)]
     pub settings: BTreeMap<String, serde_json::Value>,
 }
@@ -516,6 +548,69 @@ pub enum Placement {
     /// Eligibility on a source that can filter must run there, or planning fails.
     RequireSource,
 }
+names! {
+    /// The part of the work that reported a diagnostic.
+    pub enum Phase {
+        /// Reserving memory for the run.
+        Admission = "admission",
+        Aggregate = "aggregate",
+        Allocation = "allocation",
+        /// Reading which file each source is bound to.
+        Binding = "binding",
+        /// Asking a run to stop.
+        Cancellation = "cancellation",
+        /// Reading a catalog.
+        Catalog = "catalog",
+        /// Removing temporary files.
+        Cleanup = "cleanup",
+        /// Checking the records that were read.
+        Data = "data",
+        /// Writing the results.
+        Delivery = "delivery",
+        Evidence = "evidence",
+        /// Calculating the outputs.
+        Execution = "execution",
+        Explain = "explain",
+        /// Matching records along a relationship.
+        Lookup = "lookup",
+        /// The Node binding.
+        Node = "node",
+        /// Deciding what runs at a source.
+        Planning = "planning",
+        Policy = "policy",
+        Population = "population",
+        /// Turning host values into portable data.
+        Portability = "portability",
+        /// The Python binding.
+        Python = "python",
+        Report = "report",
+        Result = "result",
+        /// Opening and decoding files.
+        Source = "source",
+        /// Checking the recipe before anything is read.
+        Validation = "validation",
+    }
+}
+names! {
+    /// Whether a diagnostic stops the run.
+    #[derive(Default)]
+    pub enum Severity {
+        /// The run fails.
+        #[default]
+        Error = "error",
+        /// It is recorded, and the run continues.
+        Warning = "warning",
+    }
+}
+names! {
+    /// Whether the `affected_count` of a diagnostic is the complete count.
+    #[derive(Default)]
+    pub enum CountStatus {
+        Exact = "exact",
+        #[default]
+        Unknown = "unknown",
+    }
+}
 /// A structured diagnostic record. `code`, `phase` and `message` are always
 /// present; the remaining fields locate and bound the problem. Values are
 /// omitted unless `Policy::diagnostic_values` opts in.
@@ -523,13 +618,12 @@ pub enum Placement {
 pub struct Error {
     /// Stable machine-readable code.
     pub code: String,
-    pub phase: String,
+    pub phase: Phase,
     /// Human message. Never contains source data values.
     pub message: String,
     pub context: Option<String>,
-    /// `error` (fails the run) or `warning` (recorded; the run continues).
-    #[serde(default = "default_severity")]
-    pub severity: String,
+    #[serde(default)]
+    pub severity: Severity,
     /// Stable declaration ID the problem belongs to, such as `source:rates`,
     /// `relationship:a_rate`, `output:a_review` or `expression:<output>.<column>`.
     #[serde(default)]
@@ -543,9 +637,8 @@ pub struct Error {
     /// Number of affected records when known.
     #[serde(default)]
     pub affected_count: Option<u64>,
-    /// `exact` when `affected_count` is the complete count, otherwise `unknown`.
-    #[serde(default = "default_count_status")]
-    pub count_status: String,
+    #[serde(default)]
+    pub count_status: CountStatus,
     /// At most [`Error::SAMPLE_CAP`] source references of affected records.
     #[serde(default)]
     pub samples: Vec<SourceReference>,
@@ -563,27 +656,21 @@ pub struct Error {
     #[serde(skip)]
     pub(crate) found: Option<serde_json::Value>,
 }
-fn default_severity() -> String {
-    "error".into()
-}
-fn default_count_status() -> String {
-    "unknown".into()
-}
 impl Error {
     /// Default cap on source-reference samples per diagnostic.
     pub const SAMPLE_CAP: usize = 20;
-    pub fn new(code: &str, phase: &str, message: impl Into<String>) -> Self {
+    pub fn new(code: &str, phase: Phase, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
-            phase: phase.into(),
+            phase,
             message: message.into(),
             context: None,
-            severity: default_severity(),
+            severity: Severity::default(),
             subject: None,
             check: None,
             affected_outputs: Vec::new(),
             affected_count: None,
-            count_status: default_count_status(),
+            count_status: CountStatus::default(),
             samples: Vec::new(),
             samples_truncated: false,
             remediation: None,
@@ -592,7 +679,7 @@ impl Error {
         }
     }
     pub fn warning(mut self) -> Self {
-        self.severity = "warning".into();
+        self.severity = Severity::Warning;
         self
     }
     pub fn with_subject(mut self, subject: impl Into<String>) -> Self {
@@ -614,7 +701,7 @@ impl Error {
         references: impl IntoIterator<Item = &'a SourceReference>,
     ) -> Self {
         self.affected_count = Some(count as u64);
-        self.count_status = "exact".into();
+        self.count_status = CountStatus::Exact;
         self.samples = references
             .into_iter()
             .take(Self::SAMPLE_CAP)
@@ -638,7 +725,7 @@ impl Error {
     /// did not set them, so every published diagnostic is a complete record.
     pub fn completed(mut self) -> Self {
         if self.check.is_none() {
-            self.check = Some(default_check(&self.code, &self.phase).into());
+            self.check = Some(default_check(&self.code, self.phase));
         }
         if self.remediation.is_none() {
             self.remediation = Some(default_remediation(&self.code).into());
@@ -651,7 +738,7 @@ impl Error {
     }
 }
 /// The check that establishes a failure with this code.
-pub fn default_check(code: &str, phase: &str) -> String {
+pub fn default_check(code: &str, phase: Phase) -> String {
     match code {
         "INVALID_VALUE"
         | "INVALID_DECIMAL"
@@ -675,7 +762,7 @@ pub fn default_check(code: &str, phase: &str) -> String {
         "INVALID_INTERVAL" => "data.rate_validity".into(),
         "LOOKUP_AMBIGUOUS" | "LOOKUP_DUPLICATE_CANDIDATES" => "lookup.cardinality".into(),
         "LOOKUP_UNMATCHED" => "lookup.coverage".into(),
-        "DETAIL_MULTIPLE_PARENTS" if phase == "aggregate" => "aggregate.detail_parent".into(),
+        "DETAIL_MULTIPLE_PARENTS" if phase == Phase::Aggregate => "aggregate.detail_parent".into(),
         "ORPHAN_DETAIL" | "DETAIL_MULTIPLE_PARENTS" => "detail.parent".into(),
         "ALLOCATION_NULL_WEIGHT" | "ALLOCATION_NEGATIVE_WEIGHT" => "allocation.weights".into(),
         "ALLOCATION_ZERO_WEIGHT" | "ALLOCATION_NO_RECIPIENTS" => "allocation.partitions".into(),
@@ -689,7 +776,7 @@ pub fn default_check(code: &str, phase: &str) -> String {
         | "SOURCE_CHANGED" => "access".into(),
         "RESOURCE_LIMIT" | "SPILL_NO_SPACE" => "budget".into(),
         "CANCELLED" => "cancellation".into(),
-        _ => phase.into(),
+        _ => phase.as_str().into(),
     }
 }
 /// Generic remediation for a stable code.
@@ -808,7 +895,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[serde(deny_unknown_fields)]
 pub struct GroupAggregate {
     pub name: String,
-    pub function: String,
+    pub function: AggregateFunction,
     pub expr: Expr,
     /// Aggregate input predicate: applied to each line before grouping. It
     /// excludes lines from this measure only and never changes the group population.

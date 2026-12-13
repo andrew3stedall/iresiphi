@@ -19,7 +19,7 @@ fn six_members_carry_sales_and_counts_with_declared_complete_activity() {
     let f = sales_fixture();
     assert_eq!(static_code(&f.doc), "valid");
     let report = f.succeeded();
-    assert_eq!(report.status, "succeeded");
+    assert_eq!(report.status.as_str(), "succeeded");
     let table = &report.tables["customer_sales"];
     assert_eq!(table.len(), 6, "customer by month");
     for (customer, january, february) in [("A", "100", "0"), ("B", "200", "120"), ("C", "50", "0")]
@@ -157,9 +157,9 @@ fn unmatched_finer_records_are_counted_with_samples_and_never_widen_the_populati
         .iter()
         .find(|d| d.code == "POPULATION_UNMATCHED")
         .expect("unmatched finer records are reported");
-    assert_eq!(diagnostic.severity, "warning");
+    assert_eq!(diagnostic.severity.as_str(), "warning");
     assert_eq!(diagnostic.affected_count, Some(3));
-    assert_eq!(diagnostic.count_status, "exact");
+    assert_eq!(diagnostic.count_status.as_str(), "exact");
     assert_eq!(diagnostic.samples.len(), 3);
     assert_eq!(diagnostic.subject.as_deref(), Some("source:transactions"));
     assert_eq!(
@@ -243,7 +243,7 @@ fn population_members_are_derived_and_add_no_retained_bytes() {
     let mut f = sales_fixture();
     let source_limited = |f: &Fixture| {
         let report = f.run();
-        report.status != "succeeded"
+        report.status.as_str() != "succeeded"
             && failure(&report)
                 .message
                 .contains("retained source materialization")
@@ -270,7 +270,12 @@ fn population_members_are_derived_and_add_no_retained_bytes() {
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     let tables = iresiphi::sink::read_bundle(&destination).unwrap();
     assert_eq!(tables["customer_sales"].len(), 6);
     let population = &report.manifest["populations"]["customer_sales"];
@@ -295,7 +300,12 @@ fn bundles_carry_population_outputs_and_their_schema() {
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     let tables = iresiphi::sink::read_bundle(&destination).unwrap();
     assert_eq!(tables["customer_sales"].len(), 6);
     let schema = &report.manifest["schema"]["customer_sales"];

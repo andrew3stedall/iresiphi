@@ -11,6 +11,7 @@ use super::{
     populations::{Materialized, population_activity},
     progress::Progress,
     records::Records,
+    status::RowStatus,
     summaries::{self, Finished},
     totals::ReviewTotals,
 };
@@ -54,7 +55,7 @@ struct Written<'a, 'r> {
 struct Tally {
     eligible: usize,
     selected: usize,
-    statuses: BTreeMap<&'static str, usize>,
+    statuses: BTreeMap<RowStatus, usize>,
     /// Selected lines whose evidence the policy does not ask for.
     unrecorded: usize,
     excluded_unresolved: usize,
@@ -69,8 +70,8 @@ struct Tally {
 }
 
 impl Tally {
-    fn status(&self, status: &str) -> usize {
-        self.statuses.get(status).copied().unwrap_or(0)
+    fn status(&self, status: RowStatus) -> usize {
+        self.statuses.get(&status).copied().unwrap_or(0)
     }
 }
 
@@ -102,7 +103,7 @@ pub(super) fn write_outputs(
                 // key is rejected, so a pointer never names two records.
                 let json = bindings
                     .get(&output.anchor)
-                    .is_some_and(|b| b.adapter == "json");
+                    .is_some_and(|b| b.adapter == Adapter::Json);
                 written.lines(position, output, json, &mut decoders, progress)?;
                 written.describe_population(output, &populations.info);
             }
@@ -219,7 +220,7 @@ impl<'a, 'r> Written<'a, 'r> {
         }
         let checked = self.inputs.checked_source(&output.anchor);
         if self.inputs.uniqueness.contains_key(checked) {
-            count["duplicate_rows"] = tally.status("duplicate").into();
+            count["duplicate_rows"] = tally.status(RowStatus::Duplicate).into();
         }
         self.counts.insert(output.id.clone(), count);
         Ok(())
@@ -374,7 +375,7 @@ impl<'a, 'r> Written<'a, 'r> {
     ) -> Result<serde_json::Value> {
         let recipe = self.inputs.records.recipe;
         let grouping = group(recipe, output, &tally.members, self.inputs.policy)?;
-        let matched = tally.status("matched");
+        let matched = tally.status(RowStatus::Matched);
         let count = serde_json::json!({
             "source_rows": source_rows,
             "eligible_rows": tally.eligible,
@@ -395,11 +396,11 @@ impl<'a, 'r> Written<'a, 'r> {
             "eligible_rows": tally.eligible,
             "output_rows": output_rows,
         });
-        let matched = tally.status("matched");
+        let matched = tally.status(RowStatus::Matched);
         if output.detail {
             count["parented_rows"] = matched.into();
-            count["orphan_rows"] = tally.status("unmatched").into();
-            count["ambiguous_parent_rows"] = tally.status("ambiguous").into();
+            count["orphan_rows"] = tally.status(RowStatus::Unmatched).into();
+            count["ambiguous_parent_rows"] = tally.status(RowStatus::Ambiguous).into();
         } else {
             count["resolved_rows"] = matched.into();
             count["unresolved_rows"] = (output_rows - matched).into();

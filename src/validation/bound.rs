@@ -1,6 +1,9 @@
 //! Check and describe a recipe together with the files it is bound to.
-use super::{Check, Report, error, explain::explain, known_names::known_names, validate};
+use super::{
+    Check, CheckStatus, Report, error, explain::explain, known_names::known_names, validate,
+};
 use crate::cancel::Cancellation;
+use crate::engine::RunStatus;
 use crate::model::*;
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
@@ -49,10 +52,10 @@ fn bound_feasibility(
     if policy.allowed_read_roots.is_empty() {
         return Err(error("POLICY_DENIED", "no allowed read roots"));
     }
-    crate::sink::check_spill_directory(policy, "validation")?;
+    crate::sink::check_spill_directory(policy, Phase::Validation)?;
     if inspect && let Some(directory) = &policy.spill_directory {
         crate::sink::open_spill_directory(directory, policy).map_err(|mut e| {
-            e.phase = "validation".into();
+            e.phase = Phase::Validation;
             e
         })?;
     }
@@ -69,11 +72,8 @@ fn bound_feasibility(
     Ok(())
 }
 
-/// The adapter is known, and the path is below an allowed root.
+/// The path is below an allowed root.
 fn check_binding(binding: &Binding, policy: &Policy) -> Result<()> {
-    if !["json", "csv", "xlsx", "sqlite"].contains(&binding.adapter.as_str()) {
-        return Err(error("UNSUPPORTED_ADAPTER", &binding.adapter));
-    }
     let climbs = |part| matches!(part, std::path::Component::ParentDir);
     if !binding.path.is_absolute() || binding.path.components().any(climbs) {
         return Err(error(
@@ -182,7 +182,7 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
         report.valid = false;
         report.checks.push(Check {
             id: "data_mode".into(),
-            status: "failed".into(),
+            status: CheckStatus::Failed,
             coverage: "requested mode".into(),
             diagnostic: Some(error(
                 "UNSUPPORTED_OPERATION",
@@ -192,7 +192,7 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
         return report;
     }
     let access = access_check(recipe, bindings, policy);
-    report.valid = access.status == "passed";
+    report.valid = access.status == CheckStatus::Passed;
     report.checks.push(access);
     if !report.valid {
         return report;
@@ -205,15 +205,15 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
         &never
     };
     let schema = schema_check(recipe, bindings, policy, schema_cancel);
-    report.valid = schema.status == "passed";
+    report.valid = schema.status == CheckStatus::Passed;
     // A cancelled inspection still reaches the run below, which sees the token
     // before reading any source and reports the data checks as cancelled.
-    let go_on = schema.status != "failed";
+    let go_on = schema.status != CheckStatus::Failed;
     report.checks.push(schema);
     if go_on && data_checks == "full" {
         let run = crate::engine::ExecutionContext::default().run(recipe, bindings, policy, cancel);
         let checks = checks_of_run(run);
-        report.valid = checks.iter().all(|c| c.status == "passed");
+        report.valid = checks.iter().all(|c| c.status == CheckStatus::Passed);
         report.checks.retain(|c| c.id != "data");
         report.checks.extend(checks);
     }
@@ -225,11 +225,10 @@ fn access_check(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Check 
     Check {
         id: "access".into(),
         status: if feasibility.is_ok() {
-            "passed"
+            CheckStatus::Passed
         } else {
-            "failed"
-        }
-        .into(),
+            CheckStatus::Failed
+        },
         coverage: "declared bindings and local file metadata; file contents not scanned".into(),
         diagnostic: feasibility
             .err()
@@ -249,23 +248,23 @@ fn schema_check(
         && cancel.load(std::sync::atomic::Ordering::Acquire);
     let (status, coverage) = match &schema {
         Ok(n) => (
-            "passed",
+            CheckStatus::Passed,
             format!(
                 "{n} bound sources: CSV headers, XLSX sheets and header rows, JSON array and required header pointers; no records decoded"
             ),
         ),
         Err(_) if cancelled => (
-            "cancelled",
+            CheckStatus::Cancelled,
             "incomplete; cancelled before every source was inspected".into(),
         ),
         Err(_) => (
-            "failed",
+            CheckStatus::Failed,
             "incomplete; stopped at the first schema mismatch".into(),
         ),
     };
     Check {
         id: "source_schema".into(),
-        status: status.into(),
+        status,
         coverage,
         diagnostic: schema.err().map(Error::completed),
     }
@@ -274,31 +273,34 @@ fn schema_check(
 /// What a run of the recipe says about its data: the `data` check, then one check for
 /// each of [`DATA_CHECKS`].
 fn checks_of_run(run: crate::engine::RunReport) -> Vec<Check> {
-    let passed = matches!(
-        run.status.as_str(),
-        "succeeded" | "succeeded_with_unresolved"
-    );
+    let passed = run.status.finished();
     let manifest = run.manifest;
-    let diagnostic = run.diagnostics.into_iter().find(|d| d.severity == "error");
+    let diagnostic = run
+        .diagnostics
+        .into_iter()
+        .find(|d| d.severity == Severity::Error);
     let (status, coverage) = if passed {
         (
-            "passed",
+            CheckStatus::Passed,
             format!(
                 "complete selected materialization and required execution checks; source rows {}",
                 manifest["source_rows"]
             ),
         )
-    } else if run.status == "cancelled" {
+    } else if run.status == RunStatus::Cancelled {
         (
-            "cancelled",
+            CheckStatus::Cancelled,
             "incomplete; cancelled before the run finished".into(),
         )
     } else {
-        ("failed", "incomplete; stopped at first failure".into())
+        (
+            CheckStatus::Failed,
+            "incomplete; stopped at first failure".into(),
+        )
     };
     let mut checks = vec![Check {
         id: "data".into(),
-        status: status.into(),
+        status,
         coverage,
         diagnostic: diagnostic.clone(),
     }];
@@ -316,18 +318,21 @@ fn checks_of_run(run: crate::engine::RunReport) -> Vec<Check> {
                 .and_then(|checks| checks.iter().find(|check| check["id"] == id))
                 .and_then(|check| check["coverage"].as_str())
                 .unwrap_or("complete selected materialization; see source placement coverage");
-            ("passed", coverage)
+            (CheckStatus::Passed, coverage)
         } else if failed {
-            ("failed", "incomplete; run stopped at the first failure")
+            (
+                CheckStatus::Failed,
+                "incomplete; run stopped at the first failure",
+            )
         } else {
             (
-                "not-run",
+                CheckStatus::NotRun,
                 "incomplete; run stopped before this check completed",
             )
         };
         checks.push(Check {
             id: id.into(),
-            status: status.into(),
+            status,
             coverage: coverage.into(),
             diagnostic: diagnostic.clone().filter(|_| failed),
         });
@@ -352,7 +357,7 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
     let shared_json = crate::adapters::nested_owners(recipe, bindings);
     let capabilities = |binding: &Binding| {
         let shared = shared_json.contains_key(binding.path.as_os_str().as_encoded_bytes());
-        crate::adapters::adapter_capabilities(&binding.adapter, shared)
+        crate::adapters::adapter_capabilities(binding.adapter, shared)
     };
     let reads: Vec<_> = recipe
         .sources
@@ -361,7 +366,7 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
             let binding = bindings.get(&source.id);
             json!({
                 "source": format!("source:{}", source.id),
-                "adapter": binding.map(|b| &b.adapter),
+                "adapter": binding.map(|b| b.adapter),
                 "capabilities": binding.map(capabilities),
                 "location": "local",
                 "scan": scan_of(&plan, &source.id),

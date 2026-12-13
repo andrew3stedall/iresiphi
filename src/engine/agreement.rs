@@ -226,7 +226,7 @@ pub(super) fn candidates_agree_for_rel(
                     )
                     .map_err(|e| {
                         if e.code == "CANCELLED" {
-                            Error::new("CANCELLED", "execution", "run cancelled")
+                            Error::new("CANCELLED", Phase::Execution, "run cancelled")
                         } else {
                             e
                         }
@@ -255,7 +255,7 @@ pub(super) fn candidates_agree_for_rel(
                     )
                     .map_err(|e| {
                         if e.code == "CANCELLED" {
-                            Error::new("CANCELLED", "execution", "run cancelled")
+                            Error::new("CANCELLED", Phase::Execution, "run cancelled")
                         } else {
                             e
                         }

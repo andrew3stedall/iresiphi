@@ -50,7 +50,7 @@ pub fn inspect_schemas_with_cancel(
         let binding = bindings
             .get(&source.id)
             .ok_or_else(|| err("MISSING_BINDING", format!("missing binding {}", source.id)))?;
-        if binding.adapter == "sqlite" {
+        if binding.adapter == Adapter::Sqlite {
             // A transfer target compares text at the source, like any pushed scan.
             let transfer_stage = plan
                 .transfers
@@ -110,18 +110,18 @@ fn inspect_schema(
 ) -> Result<()> {
     check_text_settings(binding)?;
     let mut read = || read_bytes(binding, policy, total, None, cancel);
-    match binding.adapter.as_str() {
-        "csv" => {
+    match binding.adapter {
+        Adapter::Csv => {
             let dialect = CsvDialect::from_binding(binding)?;
             inspect_csv(source, &read()?, &dialect, policy, cancel)
         }
-        "xlsx" => {
+        Adapter::Xlsx => {
             let settings = xlsx_settings(source, binding)?;
             let bytes = read()?;
             xlsx_preflight(&bytes, &policy.limits, expanded, cancel, None)?;
             inspect_xlsx(source, &bytes, &settings, policy)
         }
-        "json" => {
+        Adapter::Json => {
             source.projection.check_json_projection()?;
             if let Some(root) = shared {
                 return inspect_json(source, root.clone()?);
@@ -130,9 +130,9 @@ fn inspect_schema(
             json_preflight(&bytes, &policy.limits, cancel)?;
             inspect_json(source, json_root(&bytes)?)
         }
-        other => Err(err(
-            "UNSUPPORTED_ADAPTER",
-            format!("unsupported source adapter {other}"),
+        Adapter::Sqlite => Err(err(
+            "UNSUPPORTED_CAPABILITY",
+            "a SQLite table is compared through its database",
         )),
     }
 }

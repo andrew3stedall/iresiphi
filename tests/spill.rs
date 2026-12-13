@@ -61,7 +61,7 @@ fn spilled_targets_do_not_change_results() {
     let context = ExecutionContext::default();
     let cancel = AtomicBool::new(false);
     let held = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(held.status, "failed", "{:?}", held.diagnostics);
+    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
     for id in ["enrichment", "mapping", "rates", "components"] {
         assert!(
             held.manifest["sources"][id].get("spilled").is_none(),
@@ -70,7 +70,7 @@ fn spilled_targets_do_not_change_results() {
     }
     let destination = root.path().join("bundle-held");
     let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-    assert_ne!(report.status, "failed", "{:?}", report.diagnostics);
+    assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
     let held_files = bundle_files(&destination);
 
     for batch_rows in [8192, 2, 1] {
@@ -101,7 +101,7 @@ fn spilled_targets_do_not_change_results() {
 
         let destination = root.path().join(format!("bundle-{batch_rows}"));
         let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-        assert_ne!(report.status, "failed", "{:?}", report.diagnostics);
+        assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
         assert_eq!(bundle_files(&destination), held_files, "{batch_rows}");
     }
 }
@@ -114,7 +114,7 @@ fn spilled_targets_match_under_the_default_evidence_level() {
     let (recipe, bindings, mut policy) = invoice::fixture(root.path());
     policy.evidence = Default::default();
     let held = invoice::run(&recipe, &bindings, &policy);
-    assert_ne!(held.status, "failed", "{:?}", held.diagnostics);
+    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
     policy.limits.target_bytes = 0;
     policy.limits.batch_rows = 1;
     same_results(&invoice::run(&recipe, &bindings, &policy), &held);
@@ -128,7 +128,7 @@ fn a_target_within_the_budget_is_held() {
     let (recipe, bindings, mut policy) = invoice::fixture(root.path());
     policy.limits.target_bytes = 1 << 20;
     let report = invoice::run(&recipe, &bindings, &policy);
-    assert_ne!(report.status, "failed", "{:?}", report.diagnostics);
+    assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
     for id in ["enrichment", "mapping", "rates"] {
         assert!(
             report.manifest["sources"][id].get("spilled").is_none(),
@@ -189,7 +189,7 @@ fn wide_target(held_anchor: bool) -> (tempfile::TempDir, Recipe, Bindings, Polic
                 id.to_string(),
                 Binding {
                     path: dir.path().join(format!("{id}.json")),
-                    adapter: "json".into(),
+                    adapter: Adapter::Json,
                     settings: BTreeMap::new(),
                 },
             )
@@ -219,14 +219,19 @@ fn a_target_larger_than_the_retained_budget_runs_when_spilled() {
         let cancel = AtomicBool::new(false);
         let context = ExecutionContext::default();
         let held = context.run(&recipe, &bindings, &policy, &cancel);
-        assert_eq!(held.status, "failed");
+        assert_eq!(held.status.as_str(), "failed");
         assert_eq!(held.diagnostics[0].code, "RESOURCE_LIMIT");
 
         policy.limits.target_bytes = 4096;
         policy.limits.batch_rows = 3;
         let destination = dir.path().join("bundle");
         let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-        assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+        assert_eq!(
+            report.status.as_str(),
+            "succeeded",
+            "{:?}",
+            report.diagnostics
+        );
         let sources = &report.manifest["sources"];
         assert_eq!(sources["lines"].get("streamed").is_none(), held_anchor);
         let spill = &sources["notes"]["spilled"];
@@ -283,7 +288,7 @@ fn orders_and_customers() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         "orders".into(),
         Binding {
             path: orders,
-            adapter: "csv".into(),
+            adapter: Adapter::Csv,
             settings: BTreeMap::new(),
         },
     );
@@ -291,7 +296,7 @@ fn orders_and_customers() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         "customers".into(),
         Binding {
             path: crm,
-            adapter: "sqlite".into(),
+            adapter: Adapter::Sqlite,
             settings: BTreeMap::from([("table".into(), json!("customers"))]),
         },
     );
@@ -308,7 +313,7 @@ fn a_sqlite_target_is_queried_at_its_source_unless_placement_is_local() {
     let cancel = AtomicBool::new(false);
     let context = ExecutionContext::default();
     let held = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(held.status, "failed", "{:?}", held.diagnostics);
+    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
     for (placement, store) in [
         (Placement::Local, "temporary_file"),
         (Placement::PreferSource, "source"),
@@ -357,7 +362,7 @@ fn a_streamed_sqlite_anchor_reads_beside_a_queried_target_in_its_file() {
     let mut policy = policy;
     policy.placement = Placement::PreferSource;
     let held = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(held.status, "failed", "{:?}", held.diagnostics);
+    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
     for batch_rows in [8192, 700, 64] {
         let mut policy = policy.clone();
         policy.limits.target_bytes = 0;
@@ -415,7 +420,7 @@ fn ledger() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
             id.into(),
             Binding {
                 path,
-                adapter: "csv".into(),
+                adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
         );
@@ -484,7 +489,7 @@ fn spilled_details_do_not_change_aggregates_or_detail_outputs() {
     let cancel = AtomicBool::new(false);
     let held = context.run(&recipe, &bindings, &policy, &cancel);
     assert!(
-        held.status.starts_with("succeeded"),
+        held.status.as_str().starts_with("succeeded"),
         "{} {:?}",
         held.status,
         held.diagnostics
@@ -522,7 +527,7 @@ fn spilled_details_do_not_change_aggregates_or_detail_outputs() {
     }
     let destination = dir.path().join("bundle-held");
     let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-    assert_ne!(report.status, "failed", "{:?}", report.diagnostics);
+    assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
     let held_files = bundle_files(&destination);
 
     for batch_rows in [8192, 2, 1] {
@@ -548,7 +553,7 @@ fn spilled_details_do_not_change_aggregates_or_detail_outputs() {
         }
         let destination = dir.path().join(format!("bundle-{batch_rows}"));
         let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-        assert_ne!(report.status, "failed", "{:?}", report.diagnostics);
+        assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
         assert_eq!(bundle_files(&destination), held_files, "{batch_rows}");
     }
 
@@ -606,7 +611,7 @@ fn orders_with_lines() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         "order_lines".into(),
         Binding {
             path: crm,
-            adapter: "sqlite".into(),
+            adapter: Adapter::Sqlite,
             settings: BTreeMap::from([("table".into(), json!("order_lines"))]),
         },
     );
@@ -623,7 +628,7 @@ fn a_sqlite_detail_is_queried_at_its_source_unless_placement_is_local() {
     let cancel = AtomicBool::new(false);
     let context = ExecutionContext::default();
     let held = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(held.status, "failed", "{:?}", held.diagnostics);
+    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
     assert_eq!(held.tables["lines_out"].len(), 4);
     for (placement, store) in [
         (Placement::Local, "temporary_file"),
@@ -667,7 +672,7 @@ fn wide_detail() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
             id.into(),
             Binding {
                 path,
-                adapter: "json".into(),
+                adapter: Adapter::Json,
                 settings: BTreeMap::new(),
             },
         );
@@ -713,14 +718,19 @@ fn a_detail_larger_than_the_retained_budget_runs_when_spilled() {
         &dir.path().join("held"),
         &cancel,
     );
-    assert_eq!(held.status, "failed");
+    assert_eq!(held.status.as_str(), "failed");
     assert_eq!(held.diagnostics[0].code, "RESOURCE_LIMIT");
 
     policy.limits.target_bytes = 4096;
     policy.limits.batch_rows = 3;
     let destination = dir.path().join("bundle");
     let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     let spill = &report.manifest["sources"]["notes"]["spilled"];
     assert_eq!(spill["kept_fields"], json!(["id", "line"]));
     assert_eq!(spill["records"], 8);
@@ -760,7 +770,7 @@ fn an_anchored_lookup_target_spills_and_matches() {
     let cancel = AtomicBool::new(false);
     let context = ExecutionContext::default();
     let held = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_eq!(held.status, "succeeded", "{:?}", held.diagnostics);
+    assert_eq!(held.status.as_str(), "succeeded", "{:?}", held.diagnostics);
     assert_eq!(
         invoice::text(&held.tables["refs_out"][0]["text"]),
         format!("3{}", "w".repeat(2048))
@@ -881,7 +891,7 @@ fn weighted_customer_month() -> customer_month::Fixture {
         "weights".into(),
         Binding {
             path,
-            adapter: "csv".into(),
+            adapter: Adapter::Csv,
             settings: BTreeMap::new(),
         },
     );
@@ -961,7 +971,7 @@ fn allocation_entries_count_toward_retained_bytes() {
     // and add nothing.
     let mut limited_before_allocation = |fixture: &customer_month::Fixture| {
         let report = run(fixture);
-        report.status == "failed"
+        report.status.as_str() == "failed"
             && report.diagnostics[0].subject.as_deref() != Some(allocation_subject)
     };
     let (mut low, mut high) = (1usize, 1 << 20);
@@ -976,7 +986,7 @@ fn allocation_entries_count_toward_retained_bytes() {
     }
     fixture.policy.limits.retained_bytes = high;
     let report = run(&fixture);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let error = &report.diagnostics[0];
     assert_eq!(error.code, "RESOURCE_LIMIT");
     assert_eq!(error.subject.as_deref(), Some(allocation_subject));
@@ -987,7 +997,12 @@ fn allocation_entries_count_toward_retained_bytes() {
     );
     fixture.policy.limits.retained_bytes = high + entry_bytes;
     let report = run(&fixture);
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
 }
 
 /// A source read only for a population's periods keeps only its distinct
@@ -1031,7 +1046,7 @@ fn a_source_read_only_for_periods_keeps_its_periods() {
         &format!("{}East,2026-1,5\n", customer_month::TARGETS),
     );
     let report = fixture.run();
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let error = &report.diagnostics[0];
     assert_eq!(error.code, "INVALID_PERIOD");
     assert_eq!(error.affected_count, Some(1));
@@ -1045,11 +1060,11 @@ fn row_limits_apply_to_a_spilled_detail_as_to_a_held_one() {
     let (_dir, recipe, bindings, mut policy) = ledger();
     policy.limits.component_rows = 6;
     let held = invoice::run(&recipe, &bindings, &policy);
-    assert_eq!(held.status, "failed");
+    assert_eq!(held.status.as_str(), "failed");
     assert_eq!(held.diagnostics[0].code, "RESOURCE_LIMIT");
     policy.limits.target_bytes = 0;
     let spilled = invoice::run(&recipe, &bindings, &policy);
-    assert_eq!(spilled.status, "failed");
+    assert_eq!(spilled.status.as_str(), "failed");
     assert_eq!(
         serde_json::to_value(&spilled.diagnostics).unwrap(),
         serde_json::to_value(&held.diagnostics).unwrap()
@@ -1172,13 +1187,18 @@ fn a_recipient_source_larger_than_the_retained_budget_runs_when_spilled() {
         (report, destination)
     };
     let (held, _) = run(&fixture, "held");
-    assert_eq!(held.status, "failed");
+    assert_eq!(held.status.as_str(), "failed");
     assert_eq!(held.diagnostics[0].code, "RESOURCE_LIMIT");
 
     fixture.policy.limits.target_bytes = 4096;
     fixture.policy.limits.batch_rows = 3;
     let (report, destination) = run(&fixture, "spilled");
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     assert_eq!(
         report.manifest["sources"]["customers"]["spilled"]["kept_fields"],
         json!(["CustNo"])
@@ -1231,7 +1251,7 @@ fn a_detail_output_takes_derived_members_as_parents() {
 
 /// The code of a failed run's first diagnostic.
 fn failure(report: &RunReport) -> (&str, &str) {
-    assert_eq!(report.status, "failed", "{:?}", report.diagnostics);
+    assert_eq!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
     let diagnostic = &report.diagnostics[0];
     (&diagnostic.code, &diagnostic.message)
 }
@@ -1246,7 +1266,7 @@ fn spill_files_are_written_in_the_policy_spill_directory() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, bindings, mut policy) = invoice::fixture(root.path());
     let held = invoice::run(&recipe, &bindings, &policy);
-    assert_ne!(held.status, "failed", "{:?}", held.diagnostics);
+    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
     let spill = root.path().join("spill");
     std::fs::create_dir(&spill).unwrap();
     policy.limits.target_bytes = 0;

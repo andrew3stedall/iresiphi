@@ -91,7 +91,7 @@ fn database(path: &Path, statements: &[&str]) {
 fn binding(path: &Path, adapter: &str, settings: Json) -> Binding {
     Binding {
         path: path.into(),
-        adapter: adapter.into(),
+        adapter: Adapter::named(adapter).unwrap(),
         settings: serde_json::from_value(settings).unwrap(),
     }
 }
@@ -179,7 +179,7 @@ impl Fixture {
     fn succeeded(&self) -> RunReport {
         let report = self.run();
         assert!(
-            report.status.starts_with("succeeded"),
+            report.status.as_str().starts_with("succeeded"),
             "{} {:?}",
             report.status,
             report.diagnostics
@@ -188,7 +188,7 @@ impl Fixture {
     }
     fn failure(&self) -> Error {
         let report = self.run();
-        assert_eq!(report.status, "failed", "{:?}", report.diagnostics);
+        assert_eq!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
         assert!(report.tables.is_empty(), "failed runs publish no tables");
         report.diagnostics[0].clone()
     }
@@ -793,7 +793,8 @@ fn a_run_cancelled_during_a_sqlite_scan_reports_cancelled() {
         let report = ExecutionContext::default().run(&f.recipe(), &f.bindings, &f.policy, &cancel);
         let latency = started.elapsed();
         assert_eq!(
-            report.status, "cancelled",
+            report.status.as_str(),
+            "cancelled",
             "{placement:?} {:?}",
             report.diagnostics
         );
@@ -803,7 +804,7 @@ fn a_run_cancelled_during_a_sqlite_scan_reports_cancelled() {
         );
         let error = &report.diagnostics[0];
         assert_eq!(error.code, "CANCELLED", "{placement:?}");
-        assert_eq!(error.phase, "source", "{placement:?}");
+        assert_eq!(error.phase.as_str(), "source", "{placement:?}");
         assert_eq!(
             error.subject.as_deref(),
             Some("source:orders"),
@@ -1096,7 +1097,7 @@ fn reduced_keys_preserve_null_duplicates_compounds_collation_and_strictness() {
             }
             let local = f.run();
             assert!(
-                local.status.starts_with("succeeded") || strict,
+                local.status.as_str().starts_with("succeeded") || strict,
                 "{:?}",
                 local.diagnostics
             );
@@ -1299,7 +1300,7 @@ fn sibling_reductions_numeric_affinity_and_delivery_budgets() {
             } else {
                 f.policy.limits.batch_bytes = mid;
             }
-            if f.run().status.starts_with("succeeded") {
+            if f.run().status.as_str().starts_with("succeeded") {
                 high = mid;
             } else {
                 low = mid + 1;

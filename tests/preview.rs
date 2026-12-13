@@ -28,7 +28,7 @@ fn manifest_records_every_workload_phase_in_microseconds() {
     let f = fixture();
     let report = run(&f);
     assert!(
-        report.status.starts_with("succeeded"),
+        report.status.as_str().starts_with("succeeded"),
         "{:?}",
         report.diagnostics
     );
@@ -56,7 +56,7 @@ fn bundle_runs_report_delivery_time_after_commit_only() {
         &AtomicBool::new(false),
     );
     assert!(
-        report.status.starts_with("succeeded"),
+        report.status.as_str().starts_with("succeeded"),
         "{:?}",
         report.diagnostics
     );
@@ -84,7 +84,7 @@ fn csv_type_errors_report_the_exact_count_and_record_samples() {
     let d = &report.diagnostics[0];
     assert_eq!(d.subject.as_deref(), Some("source:rates"));
     assert_eq!(d.affected_count, Some(2), "{d:?}");
-    assert_eq!(d.count_status, "exact");
+    assert_eq!(d.count_status.as_str(), "exact");
     let locations: Vec<_> = d.samples.iter().map(|s| s.location.as_str()).collect();
     assert_eq!(locations, ["record:2", "record:4"]);
     assert!(!d.samples_truncated);
@@ -102,11 +102,11 @@ fn json_type_errors_report_the_exact_count_and_pointer_samples() {
     )
     .unwrap();
     let report = run(&f);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let d = &report.diagnostics[0];
     assert_eq!(d.subject.as_deref(), Some("source:lines"));
     assert_eq!(d.affected_count, Some(2), "{d:?}");
-    assert_eq!(d.count_status, "exact");
+    assert_eq!(d.count_status.as_str(), "exact");
     let locations: Vec<_> = d.samples.iter().map(|s| s.location.as_str()).collect();
     assert_eq!(locations, ["/0", "/2"]);
 }
@@ -120,7 +120,7 @@ fn different_value_error_kinds_are_counted_as_a_source_type_error() {
     )
     .unwrap();
     let report = run(&f);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let diagnostic = &report.diagnostics[0];
     assert_eq!(diagnostic.code, "INVALID_VALUE");
     assert_eq!(diagnostic.affected_count, Some(2));
@@ -154,7 +154,7 @@ fn bundles_carry_a_typed_reconciliation_table() {
         &f.destination(),
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     let tables = iresiphi::sink::read_bundle(&f.destination()).unwrap();
     let rows = &tables["_reconciliation"];
     let text = |row: &std::collections::BTreeMap<String, Value>, key: &str| match &row[key] {

@@ -75,7 +75,11 @@ impl Transfer {
                 key.push(match row.fields.get(field) {
                     Some(Value::Int64 { value }) => {
                         SqlValue::Integer(value.parse().map_err(|_| {
-                            Error::new("INVALID_VALUE", "source", "an int64 key is out of range")
+                            Error::new(
+                                "INVALID_VALUE",
+                                Phase::Source,
+                                "an int64 key is out of range",
+                            )
                         })?)
                     }
                     Some(Value::String { value } | Value::Date { value }) => {
@@ -118,8 +122,8 @@ impl Transfer {
 }
 
 /// True when `adapter` can evaluate a negotiated filter during its scan.
-pub(crate) fn filter_pushdown(adapter: &str) -> bool {
-    adapter == "sqlite"
+pub(crate) fn filter_pushdown(adapter: Adapter) -> bool {
+    adapter == Adapter::Sqlite
 }
 
 /// Quote an SQL identifier.
@@ -346,7 +350,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
         };
         let stage = format!("output:{}/eligibility", output.id);
         let source = recipe.source(&output.anchor);
-        let adapter = bindings.get(&output.anchor).map(|b| b.adapter.as_str());
+        let adapter = bindings.get(&output.anchor).map(|b| b.adapter);
         let capable = adapter.is_some_and(filter_pushdown);
         let mut decision = json!({
             "operation": stage,
@@ -388,7 +392,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
             },
             (Some(_), false) => Err(format!(
                 "the {} adapter reads whole sources and declares no filter pushdown",
-                adapter.unwrap_or("bound")
+                adapter.map_or("bound", Adapter::as_str)
             )),
             (None, _) => Err(
                 "the output anchors at a population, which is built in the local executor".into(),
@@ -407,7 +411,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                 if policy.placement == Placement::RequireSource && capable {
                     eligibility_error = Some(Error::new(
                         "PLACEMENT_INFEASIBLE",
-                        "planning",
+                        Phase::Planning,
                         format!(
                             "policy placement require_source cannot be met for {stage}: {reason}"
                         ),
@@ -428,7 +432,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
         let (Some(a), Some(b)) = (bindings.get(&r.from), bindings.get(&r.to)) else {
             continue;
         };
-        if r.from != r.to && b.adapter == "sqlite" && !colocated(a, b) {
+        if r.from != r.to && b.adapter == Adapter::Sqlite && !colocated(a, b) {
             plan_transfer(&mut plan, recipe, r, policy)?;
             continue;
         }
@@ -440,7 +444,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
         let (Some(from), Some(to)) = (recipe.source(&r.from), recipe.source(&r.to)) else {
             return Err(Error::new(
                 "INVALID_RELATIONSHIP",
-                "planning",
+                Phase::Planning,
                 "reduction endpoints must be declared sources",
             ));
         };
@@ -450,7 +454,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
         {
             return Err(Error::new(
                 "INVALID_RELATIONSHIP",
-                "planning",
+                Phase::Planning,
                 "target keys must be declared fields",
             ));
         }
@@ -463,7 +467,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
             if policy.placement == Placement::RequireSource {
                 return Err(Error::new(
                     "PLACEMENT_INFEASIBLE",
-                    "planning",
+                    Phase::Planning,
                     format!("policy placement require_source cannot be met for {stage}: {reason}"),
                 )
                 .with_subject(stage)
@@ -597,7 +601,7 @@ fn plan_transfer(
     {
         return Err(Error::new(
             "INVALID_RELATIONSHIP",
-            "planning",
+            Phase::Planning,
             "target keys must be declared fields",
         ));
     }
@@ -625,7 +629,7 @@ fn plan_transfer(
         if policy.placement == Placement::RequireSource && policy.transfers == Transfers::Keys {
             return Err(Error::new(
                 "PLACEMENT_INFEASIBLE",
-                "planning",
+                Phase::Planning,
                 format!("policy placement require_source cannot be met for {stage}: {reason}"),
             )
             .with_subject(stage)
@@ -681,7 +685,7 @@ fn plan_transfer(
 
 /// Declared spellings, deliberately without Path component equality.
 pub(crate) fn colocated(a: &Binding, b: &Binding) -> bool {
-    a.adapter == "sqlite"
-        && b.adapter == "sqlite"
+    a.adapter == Adapter::Sqlite
+        && b.adapter == Adapter::Sqlite
         && a.path.as_os_str().as_encoded_bytes() == b.path.as_os_str().as_encoded_bytes()
 }

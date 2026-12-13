@@ -113,6 +113,9 @@ class Files(unittest.TestCase):
         self.assertIn("did you mean items?", self.refused("UNKNOWN_SOURCE", rsp.run, recipe, {"itmes": self.files["items"]}))
         self.assertFalse(recipe.validate({**self.files, "itmes": self.files["items"]})["valid"])
         self.assertIn("csv(path)", self.refused("INVALID_BINDING", rsp.run, recipe, {"items": str(self.items)}))
+        unknown = {"items": {**self.files["items"], "adapter": "parquet"}}
+        for call in (recipe.validate, recipe.explain, lambda files: rsp.run(recipe, files)):
+            self.assertIn('there is no adapter "parquet"', self.refused("UNSUPPORTED_ADAPTER", call, unknown))
 
     def test_a_value_that_does_not_fit_is_located_and_shown_only_on_request(self):
         bad = rsp.csv(self.write("bad.csv", "id,amount\n1,1.50\n2,ten\n"))

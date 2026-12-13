@@ -6,6 +6,7 @@ use super::{
     expressions::prepare,
     lookups::{Matches, Outcome, resolve_path},
     records::{Fetched, Records, View, fetch_batch, spill_projections},
+    status::RowStatus,
 };
 use crate::model::*;
 use crate::parallel;
@@ -137,7 +138,7 @@ fn over_retained_bytes(
 ) -> Error {
     Error::new(
         "RESOURCE_LIMIT",
-        "execution",
+        Phase::Execution,
         format!(
             "entries of allocation {} bring retained source and allocation bytes to {retained}, more than limits.retained_bytes ({}); {created} entries were created",
             a.name, policy.limits.retained_bytes
@@ -150,7 +151,7 @@ fn over_retained_bytes(
 /// The serialized bytes of what allocation keeps of one member until every
 /// partition is assigned.
 fn entry_size(member: &crate::allocation::Member, reasons: &[Outcome]) -> Result<usize> {
-    let reasons: Vec<(&str, &Option<String>)> =
+    let reasons: Vec<(RowStatus, &Option<String>)> =
         reasons.iter().map(|o| (o.status, &o.reason)).collect();
     crate::admission::serialized_size(&(
         &member.identity,
@@ -207,9 +208,10 @@ fn allocation_member(
     } else {
         Value::Null
     };
-    reasons.retain(|o| o.status != "matched" || o.agreed_duplicates);
+    reasons.retain(|o| o.status != RowStatus::Matched || o.agreed_duplicates);
     let outcome = &matches.outcomes[&a.via][index];
-    let partition = (outcome.status == "matched" && matches.candidates[&a.via][index].len() == 1)
+    let partition = (outcome.status == RowStatus::Matched
+        && matches.candidates[&a.via][index].len() == 1)
         .then(|| matches.candidates[&a.via][index][0]);
     let member = crate::allocation::Member {
         reference: row.reference.clone(),

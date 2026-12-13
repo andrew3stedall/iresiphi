@@ -94,7 +94,8 @@ the recipe gives.
 - `records.rs` gives a line the records it reads, fetching them from disk if needed.
 - `line_evidence.rs` records where the line's values came from.
 - `groups.rs` reduces lines to one row per group. `summaries.rs` does it for an output
-  that reads another output. `reasons.rs` says why a group did not resolve.
+  that reads another output. `reasons.rs` says why a group did not resolve, and
+  `status.rs` lists the statuses a row can have.
 - `allocation_entries.rs` collects what an allocation shares out, and `allocation.rs`
   shares it.
 - `results.rs` passes rows on to memory or to the destination, and counts them
@@ -117,6 +118,7 @@ the finished directory into place in one step.
 | `record.rs` | How one record is held in memory |
 | `spill.rs` | The format of a record moved to disk |
 | `json_string.rs` | Escaping text in JSON |
+| `names.rs` | `names!`, which declares an enum with the word each value is written as |
 | `pipeline.rs` | A run that is prepared now and started later |
 | `adapters/bindings.rs`, `inspect.rs` | What a binding says, and comparing a file's columns with the recipe |
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
@@ -137,6 +139,9 @@ the finished directory into place in one step.
 - **Limits are checked as the work goes**, not after. A run that passes one stops with
   `RESOURCE_LIMIT` and names the limit.
 - **Errors do not show data** unless the policy sets `diagnostic_values`.
+- **A value with a few possible words is an enum**, such as `Adapter`,
+  `AggregateFunction`, `Phase` or `RunStatus`. Add one to the enum, and the compiler
+  lists every `match` that has to handle it.
 - **A saved recipe keeps its hash.** A new field in `model.rs` is left out of the
   canonical JSON while it is unused.
 

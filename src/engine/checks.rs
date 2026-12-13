@@ -65,7 +65,7 @@ fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<
                 .collect();
             return Err(Error::new(
                 "INVALID_INTERVAL",
-                "data",
+                Phase::Data,
                 format!(
                     "{} {} records have an empty or inverted validity interval; valid_from must be before valid_to, or valid_to null for an open upper bound",
                     bad.len(),
@@ -99,7 +99,7 @@ fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<
             };
             return Err(Error::new(
                 "INVALID_INTERVAL",
-                "data",
+                Phase::Data,
                 format!(
                     "{} {} records have an empty or inverted range interval; {rule}, or null for an open bound",
                     bad.len(),
@@ -189,7 +189,7 @@ pub(super) fn check_uniqueness(
                 diagnostics.push(
                     Error::new(
                         "DUPLICATE_BUSINESS_KEY",
-                        "source",
+                        Phase::Source,
                         format!(
                             "{} {} records share duplicate values for declared unique key {} ({}); each affected anchor line is marked duplicate",
                             affected.len(),
@@ -244,7 +244,7 @@ pub(super) fn check_population(
     }
     Err(Error::new(
         "POPULATION_INVARIANT",
-        "execution",
+        Phase::Execution,
         format!(
             "output {} broke its population: {anchor_records} anchor records, {eligible} eligible, {selected} selected, {output_lines} output lines, {evidence_rows} evidence records, {repeated} repeated",
             output.id
@@ -292,7 +292,7 @@ pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Err
             let (code, phase, check, message) = if activity {
                 (
                     "POPULATION_UNMATCHED",
-                    "population",
+                    Phase::Population,
                     "population.coverage",
                     format!(
                         "{} {detail} records match no member of the explicit population; they are counted here and never widen it",
@@ -302,7 +302,7 @@ pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Err
             } else {
                 (
                     "ORPHAN_DETAIL",
-                    "source",
+                    Phase::Source,
                     "detail.parent",
                     format!(
                         "{} {detail} detail records have no parent line; they are not output lines",
@@ -370,7 +370,7 @@ pub(super) fn check_partitions(
                 if !references.is_empty() {
                     return Err(Error::new(
                         code,
-                        "data",
+                        Phase::Data,
                         format!(
                             "{} {} records {what} {:?} of allocation {}; each partition must be exactly one record",
                             references.len(),

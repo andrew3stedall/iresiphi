@@ -14,7 +14,7 @@ use crate::{
         lexical, under_output_root, writer_error,
     },
     cancel::{Cancellation, RunPhase},
-    model::{Error, Policy, Result, Value},
+    model::{Error, Phase, Policy, Result, Value},
 };
 use std::{
     cell::Cell,
@@ -228,7 +228,7 @@ fn approved_parent(destination: &Path, policy: &Policy) -> Result<(PathBuf, OsSt
         .to_owned();
     Ok((parent, name))
 }
-pub(crate) fn check_spill_directory(policy: &Policy, phase: &str) -> Result<()> {
+pub(crate) fn check_spill_directory(policy: &Policy, phase: Phase) -> Result<()> {
     if let Some(directory) = &policy.spill_directory
         && (!lexical(directory) || !under_output_root(directory, policy))
     {
@@ -248,7 +248,7 @@ pub(crate) fn open_spill_directory(directory: &Path, policy: &Policy) -> Result<
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
     let path = checked_directory(directory, policy).map_err(|mut error| {
-        error.phase = "source".into();
+        error.phase = Phase::Source;
         error.message = format!("spill_directory {}: {}", directory.display(), error.message);
         error
     })?;
@@ -258,7 +258,7 @@ pub(crate) fn open_spill_directory(directory: &Path, policy: &Policy) -> Result<
         .open(path)
         .map_err(|error| {
             let mut error = io_error(error);
-            error.phase = "source".into();
+            error.phase = Phase::Source;
             error
         })
 }

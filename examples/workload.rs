@@ -102,7 +102,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "manifest": report.manifest,
         }))?
     );
-    if report.status == "failed" || (report.status == "cancelled" && cancel_after.is_none()) {
+    if report.status.as_str() == "failed"
+        || (report.status.as_str() == "cancelled" && cancel_after.is_none())
+    {
         return Err("run did not succeed".into());
     }
     Ok(())

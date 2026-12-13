@@ -46,7 +46,8 @@ fn a_bundle_run_keeps_more_than_one_core_busy() {
     let wall = started.elapsed().as_secs_f64();
     let cpu = cpu_seconds() - started_cpu;
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );

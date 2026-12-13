@@ -19,7 +19,7 @@
 //! reports tracked engine reservations separately from measured peak RSS.
 use crate::{
     cancel::Cancellation,
-    engine::{RunReport, failed},
+    engine::{RunReport, RunStatus, failed},
     model::*,
 };
 use datafusion::execution::memory_pool::{
@@ -68,7 +68,7 @@ pub(crate) fn busy(policy: &Policy) -> RunReport {
         run_id(),
         Error::new(
             "RUN_BUSY",
-            "admission",
+            Phase::Admission,
             "execution context already has an active run",
         ),
         std::time::Instant::now(),
@@ -154,7 +154,7 @@ fn measured<E>(size: std::result::Result<usize, E>) -> Result<usize> {
     size.map_err(|_| {
         Error::new(
             "INTERNAL_ERROR",
-            "python",
+            Phase::Python,
             "an evidence record could not be measured for its batch byte limit",
         )
         .with_check("budget")
@@ -351,7 +351,7 @@ impl<'a> RunControl<'a> {
             unknown
                 .retain(|m| m != "engine_peak_reservation" && (m != "peak_rss" || !rss_measured));
         }
-        if report.status != "failed" && report.status != "cancelled" {
+        if report.status.finished() {
             manifest["schema"] = serde_json::Value::Object(output_schema(recipe));
         }
     }
@@ -401,7 +401,7 @@ fn manifest_count(value: &JsonValue, path: impl FnOnce() -> String) -> Result<Va
     let number = value.as_u64().ok_or_else(|| {
         Error::new(
             "INTERNAL_ERROR",
-            "delivery",
+            Phase::Delivery,
             format!("manifest count {} must be an unsigned integer", path()),
         )
     })?;
@@ -555,9 +555,9 @@ pub(crate) fn deliver(
         }
         Err(failure) => {
             report.status = if failure.error.code == "CANCELLED" {
-                "cancelled"
+                RunStatus::Cancelled
             } else {
-                "failed"
+                RunStatus::Failed
             }
             .into();
             undelivered(report, failure.cleanup);
@@ -981,7 +981,7 @@ mod tests {
         ] {
             let error = reconciliation(&json!({"totals": totals})).unwrap_err();
             assert_eq!(error.code, "INTERNAL_ERROR");
-            assert_eq!(error.phase, "delivery");
+            assert_eq!(error.phase, Phase::Delivery);
             assert_eq!(
                 error.message,
                 format!("manifest count {path} must be an unsigned integer")
@@ -1007,7 +1007,7 @@ mod tests {
         let bundled = crate::results::Bundled::new(staged, json!({}));
         let mut report = RunReport {
             run_id: "reconciliation-test".into(),
-            status: "succeeded".into(),
+            status: RunStatus::Succeeded,
             tables: BTreeMap::new(),
             evidence: vec![],
             candidate_evidence: vec![],
@@ -1021,13 +1021,13 @@ mod tests {
 
         deliver(&mut report, &recipe, bundled, &destination, &control);
 
-        assert_eq!(report.status, "failed");
+        assert_eq!(report.status, RunStatus::Failed);
         assert_eq!(report.manifest["delivery"]["committed"], false);
         assert_eq!(report.manifest["complete"], false);
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
         let error = &report.diagnostics[0];
         assert_eq!(error.code, "INTERNAL_ERROR");
-        assert_eq!(error.phase, "delivery");
+        assert_eq!(error.phase, Phase::Delivery);
         assert_eq!(
             error.message,
             r#"manifest count totals.by_output["review"].columns["count"].null_rows must be an unsigned integer"#
@@ -1281,7 +1281,7 @@ mod tests {
         .unwrap();
         let err = reconciliation(&overflow).unwrap_err();
         assert_eq!(err.code, "INTERNAL_ERROR");
-        assert_eq!(err.phase, "delivery");
+        assert_eq!(err.phase, Phase::Delivery);
         assert_eq!(
             err.message,
             "manifest count totals.combined.rows.population must be an unsigned integer"

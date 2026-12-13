@@ -4,13 +4,14 @@ use super::{
     check,
     checks::DuplicateClash,
     expressions::bind_line,
-    groups::{Member, Standing, group_key},
+    groups::{Member, group_key},
     key_values,
     line_evidence::{GroupInputs, LineRecord},
     lines::{Chunk, LinePlan, Lines},
     lookups::{Outcome, resolve_path},
     reasons::{Cause, Causes},
     records::View,
+    status::RowStatus,
     summaries::FinishedRow,
     tag_expr,
 };
@@ -40,7 +41,7 @@ struct LineValues<'p> {
 
 /// The status of a line, which is the worst of what was found.
 pub(super) struct Settled {
-    pub(super) status: &'static str,
+    pub(super) status: RowStatus,
     /// Why, as text, or null when there is nothing to say.
     pub(super) reason: Value,
     /// Whether a lookup resolved through several agreeing records.
@@ -84,7 +85,7 @@ impl<'a> LinePlan<'a> {
                 *input = None;
             }
         }
-        let resolved = settled.status == "matched";
+        let resolved = settled.status == RowStatus::Matched;
         let full_evidence = self.inputs.full_evidence();
         // A summary of the selected lines does not show the others, so one that
         // did not resolve is still counted and recorded.
@@ -125,7 +126,7 @@ impl<'a> LinePlan<'a> {
             out.members.push(Member {
                 key: group_key(keys.values())?,
                 keys,
-                standing: Standing::named(settled.status),
+                standing: settled.status.into(),
                 causes,
                 inputs,
                 reference: reference.clone(),
@@ -174,7 +175,8 @@ impl<'a> LinePlan<'a> {
                     &named[name]
                 }
             };
-            out.totals.add(kinds, value, settled.status == "matched")?;
+            out.totals
+                .add(kinds, value, settled.status == RowStatus::Matched)?;
         }
         if self.ordered {
             out.items.push(out.encoder.ordered_row(&ordered));
@@ -200,9 +202,7 @@ impl<'a> LinePlan<'a> {
 impl LineValues<'_> {
     /// Add the status columns every row has.
     fn settle(&mut self, settled: &Settled, ordered: bool) {
-        let status = Value::String {
-            value: settled.status.into(),
-        };
+        let status = settled.status.into();
         if ordered {
             self.ordered.push(Cow::Owned(status));
             self.ordered.push(Cow::Owned(settled.reason.clone()));
@@ -366,9 +366,9 @@ impl<'p> Line<'p, '_> {
     fn parent(&mut self, values: &mut BTreeMap<String, Value>) -> Option<SourceReference> {
         let found = &self.plan.parents.as_ref()?[self.index];
         let (status, detail) = match found.len() {
-            1 => ("matched", None),
-            0 => ("unmatched", Some("no parent line".to_string())),
-            n => ("ambiguous", Some(format!("{n} parent lines"))),
+            1 => (RowStatus::Matched, None),
+            0 => (RowStatus::Unmatched, Some("no parent line".to_string())),
+            n => (RowStatus::Ambiguous, Some(format!("{n} parent lines"))),
         };
         self.reasons.insert(
             0,
@@ -412,7 +412,7 @@ impl<'p> Line<'p, '_> {
             self.reasons.extend(weight.iter().cloned());
             if let Some(reason) = &assignment.unresolved {
                 self.reasons.push(Outcome {
-                    status: "unmatched",
+                    status: RowStatus::Unmatched,
                     reason: Some(reason.clone()),
                     inherited: false,
                     agreed_duplicates: false,
@@ -443,7 +443,7 @@ impl<'p> Line<'p, '_> {
             let others = clash.group.len() - 1;
             let word = if others == 1 { "record" } else { "records" };
             self.reasons.push(Outcome {
-                status: "duplicate",
+                status: RowStatus::Duplicate,
                 reason: Some(format!(
                     "{} duplicate: shares key with {others} other {word}",
                     clash.check_id
@@ -458,8 +458,12 @@ impl<'p> Line<'p, '_> {
     /// What kept the line from resolving, for an output that summarises it.
     fn causes(&self) -> Causes {
         let mut texts: Vec<&str> = vec![];
-        for found in self.reasons.iter().filter(|o| o.status != "matched") {
-            let text = found.reason.as_deref().unwrap_or(found.status);
+        for found in self
+            .reasons
+            .iter()
+            .filter(|o| o.status != RowStatus::Matched)
+        {
+            let text = found.reason.as_deref().unwrap_or(found.status.as_str());
             if !texts.contains(&text) {
                 texts.push(text);
             }
@@ -471,12 +475,16 @@ impl<'p> Line<'p, '_> {
     /// The status of the line and the reasons for it, each said once.
     fn settle(&mut self) -> Settled {
         self.reasons
-            .retain(|o| o.status != "matched" || o.agreed_duplicates);
+            .retain(|o| o.status != RowStatus::Matched || o.agreed_duplicates);
         let reasons = &self.reasons;
-        let status = ["duplicate", "ambiguous", "unmatched"]
-            .into_iter()
-            .find(|status| reasons.iter().any(|o| o.status == *status))
-            .unwrap_or("matched");
+        let status = [
+            RowStatus::Duplicate,
+            RowStatus::Ambiguous,
+            RowStatus::Unmatched,
+        ]
+        .into_iter()
+        .find(|status| reasons.iter().any(|o| o.status == *status))
+        .unwrap_or(RowStatus::Matched);
         let mut texts: Vec<&str> = vec![];
         for text in reasons.iter().filter_map(|o| o.reason.as_deref()) {
             if !texts.contains(&text) {

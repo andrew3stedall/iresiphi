@@ -72,7 +72,8 @@ pub(super) fn materialize_sources(
     let order = reading_order(recipe, &plan);
     let independent = |source: &Source| {
         let binding = bindings.get(&source.id);
-        !plan.transfers.contains_key(&source.id) && binding.is_some_and(|b| b.adapter != "sqlite")
+        !plan.transfers.contains_key(&source.id)
+            && binding.is_some_and(|b| b.adapter != Adapter::Sqlite)
     };
     let files: Vec<&Binding> = order
         .iter()
@@ -150,7 +151,7 @@ fn local_groups(
                     .stage;
                 return Err(Error::new(
                     "PLACEMENT_INFEASIBLE",
-                    "source",
+                    Phase::Source,
                     format!("policy placement require_source cannot be met for {stage}: {reason}"),
                 )
                 .with_subject(stage.clone())

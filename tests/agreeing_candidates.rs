@@ -21,7 +21,7 @@ fn csv_binding(dir: &Path, name: &str, contents: &str) -> Binding {
     fs::write(&path, contents).unwrap();
     Binding {
         path,
-        adapter: "csv".into(),
+        adapter: iresiphi::model::Adapter::Csv,
         settings: BTreeMap::new(),
     }
 }
@@ -165,7 +165,12 @@ fn agreeing_candidates_resolve_record_all_candidates_and_emit_warning() {
     let policy = test_policy(dir.path());
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
 
     let rows = rows_by_id(&report, "review", "line_id");
     // L1 resolved despite duplicate agreeing candidates.
@@ -232,8 +237,8 @@ fn agreeing_candidates_resolve_record_all_candidates_and_emit_warning() {
         .iter()
         .find(|d| d.code == "LOOKUP_DUPLICATE_CANDIDATES")
         .expect("LOOKUP_DUPLICATE_CANDIDATES warning must be emitted");
-    assert_eq!(dup_diag.severity, "warning");
-    assert_eq!(dup_diag.phase, "lookup");
+    assert_eq!(dup_diag.severity.as_str(), "warning");
+    assert_eq!(dup_diag.phase.as_str(), "lookup");
     assert_eq!(dup_diag.subject.as_deref(), Some("relationship:sku_rate"));
     assert_eq!(dup_diag.check.as_deref(), Some("lookup.cardinality"));
     assert_eq!(dup_diag.affected_outputs, vec!["review"]);
@@ -281,7 +286,7 @@ fn disagreeing_candidates_stay_ambiguous_with_null_values_and_ambiguous_evidence
     let policy = test_policy(dir.path());
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
 
     let rows = rows_by_id(&report, "review", "line_id");
     // Disagreeing line stays ambiguous with null dependent values.
@@ -377,7 +382,7 @@ fn disagreeing_on_any_read_field_stays_ambiguous_whether_via_column_feature_or_f
         "expr": {"op": "field", "source": "rates", "field": "note", "path": ["sku_rate"]}
     })]));
     let r_col = ctx.run(&via_col, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(r_col.status, "succeeded_with_unresolved");
+    assert_eq!(r_col.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(
         str_val(&r_col.tables["review"][0]["_status"]),
         Some("ambiguous")
@@ -395,7 +400,7 @@ fn disagreeing_on_any_read_field_stays_ambiguous_whether_via_column_feature_or_f
     }]);
     let via_feat = recipe_from(via_feat_json);
     let r_feat = ctx.run(&via_feat, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(r_feat.status, "succeeded_with_unresolved");
+    assert_eq!(r_feat.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(
         str_val(&r_feat.tables["review"][0]["_status"]),
         Some("ambiguous")
@@ -459,7 +464,7 @@ fn nullable_read_fields_agree_when_both_null_and_disagree_when_mixed_and_three_w
     let policy = test_policy(dir.path());
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
 
     let rows = rows_by_id(&report, "review", "line_id");
     assert_eq!(str_val(&rows["L_both_null"]["_status"]), Some("matched"));
@@ -635,7 +640,7 @@ fn strict_lookup_still_fails_and_one_to_one_shared_target_stays_ambiguous() {
         &policy,
         &AtomicBool::new(false),
     );
-    assert_eq!(strict_report.status, "failed");
+    assert_eq!(strict_report.status.as_str(), "failed");
     assert!(
         strict_report
             .diagnostics
@@ -667,7 +672,7 @@ fn strict_lookup_still_fails_and_one_to_one_shared_target_stays_ambiguous() {
     );
     let o2o_report =
         ExecutionContext::default().run(&o2o_recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(o2o_report.status, "succeeded_with_unresolved");
+    assert_eq!(o2o_report.status.as_str(), "succeeded_with_unresolved");
     for row in &o2o_report.tables["review"] {
         assert_eq!(str_val(&row["_status"]), Some("ambiguous"));
         assert_eq!(row["expected"], Value::Null);
@@ -796,7 +801,7 @@ fn multi_hop_bridges_resolve_agreeing_duplicates_and_keep_disagreeing_ambiguous(
     let held_policy = test_policy(dir.path());
     let held =
         ExecutionContext::default().run(&recipe, &bindings, &held_policy, &AtomicBool::new(false));
-    assert_eq!(held.status, "succeeded_with_unresolved");
+    assert_eq!(held.status.as_str(), "succeeded_with_unresolved");
 
     let rows = rows_by_id(&held, "review", "id");
     // L_city_dup: two cities rows agree on sku=S1 -> resolves through both hops.
@@ -895,7 +900,7 @@ fn sqlite_target_with_key_transfer_and_spill_matches_local_for_agreeing_and_disa
         "rates".into(),
         Binding {
             path: db_path,
-            adapter: "sqlite".into(),
+            adapter: iresiphi::model::Adapter::Sqlite,
             settings: BTreeMap::from([("table".into(), json!("rates"))]),
         },
     );
@@ -916,7 +921,7 @@ fn sqlite_target_with_key_transfer_and_spill_matches_local_for_agreeing_and_disa
         &AtomicBool::new(false),
     );
 
-    assert_eq!(source_spilled.status, "succeeded_with_unresolved");
+    assert_eq!(source_spilled.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(source_spilled.tables, local.tables);
     assert_eq!(source_spilled.evidence, local.evidence);
     assert_eq!(source_spilled.candidate_evidence, local.candidate_evidence);
@@ -1005,7 +1010,7 @@ fn full_evidence_diagnostic_values_and_bundle_round_trip_preserve_agreeing_evide
         &bundle_dir,
         &AtomicBool::new(false),
     );
-    assert_eq!(bundle_report.status, "succeeded");
+    assert_eq!(bundle_report.status.as_str(), "succeeded");
     let read_back = iresiphi::sink::read_bundle(&bundle_dir).unwrap();
     assert_eq!(read_back["review"], problems.tables["review"]);
     let bundle_ev: Vec<Json> = read_back["_evidence"]

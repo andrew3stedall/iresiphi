@@ -8,7 +8,7 @@
 use crate::{
     admission::serialized_size,
     engine::Table,
-    model::{Error, Policy, Result, Value},
+    model::{Error, Phase, Policy, Result, Value},
     sink::Staged,
 };
 use serde_json::json;
@@ -75,7 +75,7 @@ pub(crate) trait Rows {
     ) -> Result<()> {
         Err(Error::new(
             "INTERNAL_ERROR",
-            "execution",
+            Phase::Execution,
             "this destination keeps values",
         ))
     }
@@ -84,7 +84,7 @@ pub(crate) trait Rows {
     fn charge_evidence_bytes(&mut self, _bytes: usize) -> Result<()> {
         Err(Error::new(
             "INTERNAL_ERROR",
-            "execution",
+            Phase::Execution,
             "this destination keeps values",
         ))
     }
@@ -92,7 +92,7 @@ pub(crate) trait Rows {
     fn evidence_rows(&mut self, _kind: Record, _row: &[u8]) -> Result<()> {
         Err(Error::new(
             "INTERNAL_ERROR",
-            "execution",
+            Phase::Execution,
             "this destination keeps values",
         ))
     }
@@ -222,7 +222,7 @@ pub(crate) struct Encoder {
     evidence: [Vec<u8>; 4],
 }
 fn encoding_error(e: serde_json::Error) -> Error {
-    Error::new("INTERNAL_ERROR", "execution", e.to_string())
+    Error::new("INTERNAL_ERROR", Phase::Execution, e.to_string())
 }
 
 fn size(value: &impl serde::Serialize) -> Result<usize> {
@@ -311,7 +311,7 @@ impl Encoder {
     }
     fn text(&self, range: Range<usize>) -> Result<&str> {
         std::str::from_utf8(&self.text[range])
-            .map_err(|e| Error::new("INTERNAL_ERROR", "execution", e.to_string()))
+            .map_err(|e| Error::new("INTERNAL_ERROR", Phase::Execution, e.to_string()))
     }
 }
 
@@ -374,7 +374,7 @@ impl<'r> Results<'r> {
         let mut error = crate::engine::evidence_budget(format!(
             "result and evidence tables ({bytes} bytes) exceed the output/retained byte budget"
         ));
-        error.phase = "delivery".into();
+        error.phase = Phase::Delivery;
         error
     }
     /// The columns rows of `table` are encoded for, if the destination takes text.

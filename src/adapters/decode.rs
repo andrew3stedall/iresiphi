@@ -38,15 +38,18 @@ pub(super) fn read_file(
     split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
-    match binding.adapter.as_str() {
-        "json" => read_json(source, bytes, reference, json, cancel, split, rows),
-        "csv" => read_csv(
+    match binding.adapter {
+        Adapter::Json => read_json(source, bytes, reference, json, cancel, split, rows),
+        Adapter::Csv => read_csv(
             source, binding, bytes, reference, policy, cancel, split, rows,
         ),
-        "xlsx" => read_xlsx(
+        Adapter::Xlsx => read_xlsx(
             source, binding, bytes, reference, policy, expanded, cancel, split, rows,
         ),
-        _ => Err(err("UNSUPPORTED_CAPABILITY", "unsupported source adapter")),
+        Adapter::Sqlite => Err(err(
+            "UNSUPPORTED_CAPABILITY",
+            "a SQLite table is read through its database, not decoded from bytes",
+        )),
     }
 }
 

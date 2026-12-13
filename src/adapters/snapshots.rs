@@ -43,7 +43,7 @@ pub(super) fn sqlite_snapshots(
         let binding = bindings
             .get(&source.id)
             .ok_or_else(|| err("MISSING_BINDING", format!("missing binding {}", source.id)))?;
-        if binding.adapter != "sqlite" {
+        if binding.adapter != Adapter::Sqlite {
             continue;
         }
         let admitted = || -> Result<()> {
@@ -98,7 +98,7 @@ pub(crate) fn nested_owners<'a>(
         let Some(binding) = bindings.get(&source.id) else {
             continue;
         };
-        if binding.adapter == "json" {
+        if binding.adapter == Adapter::Json {
             groups
                 .entry(binding.path.as_os_str().as_encoded_bytes().to_vec())
                 .or_default()
@@ -127,7 +127,7 @@ pub(super) fn nested_snapshots(
 ) -> Result<BTreeMap<Vec<u8>, JsonSnapshot>> {
     for source in &recipe.sources {
         let binding = &bindings[&source.id];
-        if !source.projection.each.is_empty() && binding.adapter != "json" {
+        if !source.projection.each.is_empty() && binding.adapter != Adapter::Json {
             return Err(tag_source(
                 err("INVALID_PROJECTION", "each requires a JSON binding"),
                 &source.id,

@@ -42,14 +42,14 @@ pub(crate) use {
     values::{blank_row, projected_names},
 };
 
-use crate::model::{Error, Result};
+use crate::model::{Adapter, Error, Phase, Result};
 use std::{
     fmt,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 fn err(code: &str, message: impl Into<String>) -> Error {
-    Error::new(code, "source", message)
+    Error::new(code, Phase::Source, message)
 }
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
@@ -66,7 +66,7 @@ fn io_error(e: impl fmt::Display) -> Error {
 /// the fingerprint of the bytes read, the byte count and the admitted row count.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SourceRead {
-    pub adapter: String,
+    pub adapter: Adapter,
     #[serde(default)]
     pub capabilities: serde_json::Value,
     pub binding: String,

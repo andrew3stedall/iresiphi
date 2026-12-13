@@ -31,7 +31,7 @@ fn run(bindings: Value, policy: Option<Value>, destination: Option<&Path>) -> St
     };
     match report.diagnostics.first() {
         Some(error) => format!("{}: {}", error.code, error.message),
-        None => report.status,
+        None => report.status.to_string(),
     }
 }
 
@@ -101,7 +101,11 @@ fn a_file_for_a_source_the_recipe_does_not_have_is_refused() {
                 &access.policy,
                 data_checks,
             );
-            let failed = report.checks.iter().find(|c| c.status == "failed").unwrap();
+            let failed = report
+                .checks
+                .iter()
+                .find(|c| c.status.as_str() == "failed")
+                .unwrap();
             assert_eq!(failed.diagnostic.as_ref().unwrap().message, message);
         }
     }
@@ -116,6 +120,20 @@ fn a_binding_that_names_no_file_type_says_how_to_write_one() {
     assert_eq!(error.subject.as_deref(), Some("source:lines"));
     assert_eq!(error.message, "expected a file, such as csv(path)");
     assert!(resolve(json!(["lines.csv"]), None, None).is_err());
+}
+
+#[test]
+fn a_file_of_an_unknown_type_is_refused_by_name() {
+    for adapter in ["parquet", "CSV", ""] {
+        let files = json!({"lines": {"path": "secret/lines", "adapter": adapter}});
+        let Err(error) = resolve(files, None, None) else {
+            panic!("adapter {adapter:?} was accepted")
+        };
+        assert_eq!(error.code, "UNSUPPORTED_ADAPTER");
+        assert_eq!(error.subject.as_deref(), Some("source:lines"));
+        assert_eq!(error.message, format!("there is no adapter {adapter:?}"));
+        assert!(error.remediation.unwrap().contains("csv(path)"));
+    }
 }
 
 #[test]

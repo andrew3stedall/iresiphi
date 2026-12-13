@@ -47,7 +47,7 @@ pub(super) struct Meters {
 /// How long a file takes to decode, relative to other files, from its size: a
 /// workbook is compressed.
 pub(super) fn decode_weight(binding: &Binding, bytes: u64) -> u64 {
-    if binding.adapter == "xlsx" {
+    if binding.adapter == Adapter::Xlsx {
         bytes.saturating_mul(4)
     } else {
         bytes

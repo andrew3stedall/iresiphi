@@ -4,6 +4,7 @@
 //! Shares are exact: `quantity × weight ÷ sum(weights in partition)` over
 //! arbitrary-precision integers, then quantized to the declared scale.
 use crate::model::*;
+use crate::names::names;
 use num_bigint::BigInt;
 use num_traits::{One, Signed, Zero};
 use serde_json::{Value as Json, json};
@@ -15,7 +16,7 @@ const CANCEL_STRIDE: usize = 1024;
 
 fn check(cancel: &AtomicBool, index: usize) -> Result<()> {
     if index % CANCEL_STRIDE == 0 && cancel.load(Ordering::Acquire) {
-        Err(Error::new("CANCELLED", "execution", "run cancelled"))
+        Err(Error::new("CANCELLED", Phase::Execution, "run cancelled"))
     } else {
         Ok(())
     }
@@ -133,10 +134,10 @@ pub(crate) fn exact_share(
     weight: &BigInt,
     total: &BigInt,
     scale: u8,
-) -> (Option<String>, &'static str) {
+) -> (Option<String>, ShareStatus) {
     let numerator = units * weight;
     if numerator.is_zero() {
-        return (Some("0".into()), "terminates");
+        return (Some("0".into()), ShareStatus::Terminates);
     }
     let denominator = total * ten(u32::from(scale));
     let g = gcd(numerator.abs(), denominator.clone());
@@ -153,15 +154,35 @@ pub(crate) fn exact_share(
         fives += 1;
     }
     if !rest.is_one() {
-        return (None, "non_terminating");
+        return (None, ShareStatus::NonTerminating);
     }
     let places = twos.max(fives);
     let denominator = two.pow(twos) * five.pow(fives);
     let digits = numerator * ten(places) / denominator;
     if places > 38 || digits.abs().to_string().len() > 38 {
-        return (None, "exceeds_38_digits");
+        return (None, ShareStatus::TooLong);
     }
-    (Some(render(&digits, places as u8)), "terminates")
+    (Some(render(&digits, places as u8)), ShareStatus::Terminates)
+}
+
+names! {
+    /// How exactly evidence can write a share before it is rounded.
+    pub(crate) enum ShareStatus {
+        Terminates = "terminates",
+        NonTerminating = "non_terminating",
+        TooLong = "exceeds_38_digits",
+    }
+}
+names! {
+    /// What an allocation did with one member of the population.
+    enum MemberStatus {
+        Allocated = "allocated",
+        /// The recipient filter left it out.
+        NotRecipient = "not_recipient",
+        MissingQuantity = "missing_quantity",
+        /// Its partition has a quantity, and no weight to divide it by.
+        Unallocated = "unallocated",
+    }
 }
 
 /// One member of the population as the allocation sees it.
@@ -233,7 +254,7 @@ pub(crate) fn allocate(
 ) -> Result<Outcome> {
     let subject = format!("output:{}/allocation:{}", output.id, allocation.name);
     let fail = |code: &str, check: &str, message: String, affected: Vec<&SourceReference>| {
-        Error::new(code, "allocation", message)
+        Error::new(code, Phase::Allocation, message)
             .with_subject(subject.clone())
             .with_check(check)
             .with_outputs(vec![output.id.clone()])
@@ -259,7 +280,7 @@ pub(crate) fn allocate(
             }
             other => {
                 let w = coefficient(other).ok_or_else(|| {
-                    Error::new("TYPE_MISMATCH", "allocation", "weight must be numeric")
+                    Error::new("TYPE_MISMATCH", Phase::Allocation, "weight must be numeric")
                         .with_subject(subject.clone())
                 })?;
                 if w.0.is_negative() {
@@ -305,14 +326,14 @@ pub(crate) fn allocate(
         }
     }
     let mut assigned: Vec<Option<BigInt>> = vec![None; members.len()];
-    let mut shares: Vec<Option<(Option<String>, &'static str)>> = vec![None; members.len()];
-    let mut member_status: Vec<&'static str> = members
+    let mut shares: Vec<Option<(Option<String>, ShareStatus)>> = vec![None; members.len()];
+    let mut member_status: Vec<MemberStatus> = members
         .iter()
         .map(|m| {
             if m.recipient {
-                "allocated"
+                MemberStatus::Allocated
             } else {
-                "not_recipient"
+                MemberStatus::NotRecipient
             }
         })
         .collect();
@@ -342,7 +363,7 @@ pub(crate) fn allocate(
             .and_then(coefficient);
         let Some((q, q_scale)) = quantity else {
             for &i in &recipients {
-                member_status[i] = "missing_quantity";
+                member_status[i] = MemberStatus::MissingQuantity;
             }
             record["quantity"] = Json::Null;
             record["assigned_sum"] = Json::Null;
@@ -378,7 +399,7 @@ pub(crate) fn allocate(
                 zero_weight.push(&row.reference);
             }
             for &i in &recipients {
-                member_status[i] = "unallocated";
+                member_status[i] = MemberStatus::Unallocated;
             }
             residual_total += &units;
             record["assigned_sum"] = json!(render(&BigInt::zero(), scale));
@@ -439,7 +460,7 @@ pub(crate) fn allocate(
             if result.assigned[k].abs() >= limit {
                 return Err(Error::new(
                     "ARITHMETIC_OVERFLOW",
-                    "allocation",
+                    Phase::Allocation,
                     format!(
                         "an amount assigned by allocation {} exceeds decimal precision {}",
                         allocation.name,
@@ -493,13 +514,13 @@ pub(crate) fn allocate(
     // Recipients without a partition (the via lookup did not match) have no quantity.
     for (i, m) in members.iter().enumerate() {
         if m.recipient && m.partition.is_none() {
-            member_status[i] = "missing_quantity";
+            member_status[i] = MemberStatus::MissingQuantity;
         }
     }
     let missing: Vec<&SourceReference> = members
         .iter()
         .zip(&member_status)
-        .filter(|(_, s)| **s == "missing_quantity")
+        .filter(|(_, s)| **s == MemberStatus::MissingQuantity)
         .map(|(m, _)| &m.reference)
         .collect();
     let mut warnings = vec![];
@@ -507,7 +528,7 @@ pub(crate) fn allocate(
         warnings.push(
             Error::new(
                 "ALLOCATION_MISSING_QUANTITY",
-                "allocation",
+                Phase::Allocation,
                 format!(
                     "{} recipients of allocation {} have no source quantity; each keeps a null allocation and is unresolved, never zero",
                     missing.len(),
@@ -533,7 +554,7 @@ pub(crate) fn allocate(
                     value: render(c, scale),
                 })
                 .unwrap_or(Value::Null);
-            let unresolved = (status == "missing_quantity").then(|| {
+            let unresolved = (status == MemberStatus::MissingQuantity).then(|| {
                 format!(
                     "{} unmatched: no source quantity in {} ({})",
                     allocation.name,
@@ -575,7 +596,7 @@ pub(crate) fn allocate(
         "unallocated": allocation.unallocated.unwrap_or(Unallocated::Error),
         "recipient_filter": allocation.recipient_filter.is_some(),
         "recipients": members.iter().filter(|m| m.recipient).count(),
-        "missing_quantity_recipients": member_status.iter().filter(|s| **s == "missing_quantity").count(),
+        "missing_quantity_recipients": member_status.iter().filter(|s| **s == MemberStatus::MissingQuantity).count(),
         "source_total": render(&source_total, scale),
         "assigned_total": render(&assigned_total, scale),
         "residual_total": render(&residual_total, scale),
@@ -602,7 +623,7 @@ pub(crate) fn allocate(
     {
         return Err(Error::new(
             "ARITHMETIC_OVERFLOW",
-            "allocation",
+            Phase::Allocation,
             format!(
                 "totals of allocation {} exceed decimal precision 38",
                 allocation.name

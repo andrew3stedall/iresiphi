@@ -18,7 +18,7 @@ fn planning_does_not_open_sources_and_execution_observes_current_data() {
     let context = ExecutionContext::default();
     let cancel = AtomicBool::new(false);
     let missing = pipeline.collect(&context, &cancel);
-    assert_eq!(missing.status, "failed");
+    assert_eq!(missing.status.as_str(), "failed");
     std::fs::write(&path, bytes).unwrap();
     let collected = pipeline.collect(&context, &cancel);
     let direct = context.run(&recipe, &bindings, &policy, &cancel);
@@ -40,7 +40,12 @@ fn streamed_joins_preserve_rows_and_evidence_across_batch_sizes() {
     let context = ExecutionContext::default();
     let cancel = AtomicBool::new(false);
     let expected = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(expected.status, "failed", "{:?}", expected.diagnostics);
+    assert_ne!(
+        expected.status.as_str(),
+        "failed",
+        "{:?}",
+        expected.diagnostics
+    );
     policy.limits.batch_rows = 1;
     let actual = Pipeline::new(recipe, bindings, policy).collect(&context, &cancel);
     assert_eq!(actual.status, expected.status);

@@ -133,7 +133,7 @@ impl EngineJoin {
             })
             .map_err(|e| {
                 if cancel.load(Ordering::Acquire) {
-                    Error::new("CANCELLED", "execution", "run cancelled")
+                    Error::new("CANCELLED", Phase::Execution, "run cancelled")
                 } else {
                     engine_error(e)
                 }
@@ -237,7 +237,7 @@ fn range_arrow_specs(
     let target = recipe.source(&rel.to).ok_or_else(|| {
         Error::new(
             "MISSING_REFERENCE",
-            "validation",
+            Phase::Validation,
             format!("source {}", rel.to),
         )
     })?;
@@ -254,7 +254,7 @@ fn range_arrow_specs(
                 let mut inspect = |v: Option<&Value>| -> Result<()> {
                     if let Some(Value::Decimal { value }) = v {
                         let d = crate::scalar::Decimal::parse(value)
-                            .map_err(|e| Error::new("INVALID_VALUE", "data", e.to_string()))?;
+                            .map_err(|e| Error::new("INVALID_VALUE", Phase::Data, e.to_string()))?;
                         max_scale = max_scale.max(d.scale);
                         max_int_digits = max_int_digits.max(d.int_digits());
                     }
@@ -279,7 +279,7 @@ fn range_arrow_specs(
             _ => {
                 return Err(Error::new(
                     "TYPE_MISMATCH",
-                    "execution",
+                    Phase::Execution,
                     "range keys require matching numeric types (Int64 or Decimal)",
                 ));
             }
@@ -295,10 +295,10 @@ fn int64_opt(v: Option<&Value>) -> Result<Option<i64>> {
         Some(Value::Int64 { value }) => value
             .parse::<i64>()
             .map(Some)
-            .map_err(|_| Error::new("INVALID_VALUE", "data", "invalid Int64 range key")),
+            .map_err(|_| Error::new("INVALID_VALUE", Phase::Data, "invalid Int64 range key")),
         _ => Err(Error::new(
             "TYPE_MISMATCH",
-            "execution",
+            Phase::Execution,
             "Int64 range key required",
         )),
     }
@@ -309,12 +309,12 @@ fn decimal128_rescaled(v: Option<&Value>, target_scale: u8) -> Result<Option<i12
         None | Some(Value::Null) => Ok(None),
         Some(Value::Decimal { value }) => {
             let d = crate::scalar::Decimal::parse(value)
-                .map_err(|e| Error::new("INVALID_VALUE", "data", e.to_string()))?;
+                .map_err(|e| Error::new("INVALID_VALUE", Phase::Data, e.to_string()))?;
             let factor = 10i128.pow(u32::from(target_scale - d.scale));
             let scaled = d.coefficient.checked_mul(factor).ok_or_else(|| {
                 Error::new(
                     "ARITHMETIC_OVERFLOW",
-                    "execution",
+                    Phase::Execution,
                     "range key decimal rescale overflow",
                 )
             })?;
@@ -322,7 +322,7 @@ fn decimal128_rescaled(v: Option<&Value>, target_scale: u8) -> Result<Option<i12
         }
         _ => Err(Error::new(
             "TYPE_MISMATCH",
-            "execution",
+            Phase::Execution,
             "Decimal range key required",
         )),
     }

@@ -1,6 +1,7 @@
 //! What a run has established so far: the checks that passed, what was read, and
 //! how long each phase took. It goes to the manifest, also when the run fails.
 use crate::model::*;
+use crate::validation::CheckStatus;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -49,16 +50,16 @@ impl Progress {
         let failed = failure.map(|e| {
             e.check
                 .clone()
-                .unwrap_or_else(|| default_check(&e.code, &e.phase))
+                .unwrap_or_else(|| default_check(&e.code, e.phase))
         });
         let mut results: Vec<_> = RUN_CHECKS
             .iter()
             .map(|id| match self.checks.iter().find(|(c, _)| c == id) {
                 Some((_, coverage)) => {
-                    serde_json::json!({"id":id,"status":"passed","coverage":coverage})
+                    serde_json::json!({"id":id,"status":CheckStatus::Passed,"coverage":coverage})
                 }
-                None if failed.as_deref() == Some(*id) => serde_json::json!({"id":id,"status":"failed","coverage":"incomplete; the run stopped at this check"}),
-                None => serde_json::json!({"id":id,"status":"not-run","coverage":"incomplete; the run stopped before this check"}),
+                None if failed.as_deref() == Some(*id) => serde_json::json!({"id":id,"status":CheckStatus::Failed,"coverage":"incomplete; the run stopped at this check"}),
+                None => serde_json::json!({"id":id,"status":CheckStatus::NotRun,"coverage":"incomplete; the run stopped before this check"}),
             })
             .collect();
         // Checks only some recipes need (populations, allocations), in run order.
@@ -67,10 +68,12 @@ impl Progress {
             .iter()
             .filter(|(c, _)| !RUN_CHECKS.contains(&c.as_str()))
         {
-            results.push(serde_json::json!({"id":id,"status":"passed","coverage":coverage}));
+            results.push(
+                serde_json::json!({"id":id,"status":CheckStatus::Passed,"coverage":coverage}),
+            );
         }
         if let Some(id) = failed.filter(|id| !RUN_CHECKS.contains(&id.as_str())) {
-            results.push(serde_json::json!({"id":id,"status":"failed","coverage":"incomplete; the run stopped at this check"}));
+            results.push(serde_json::json!({"id":id,"status":CheckStatus::Failed,"coverage":"incomplete; the run stopped at this check"}));
         }
         results
     }

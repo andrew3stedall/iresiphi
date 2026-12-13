@@ -150,7 +150,7 @@ fn render(
                 crate::scalar::Decimal::from_big(sum.value.clone(), sum.scale).map_err(|_| {
                     let mut err = Error::new(
                         "ARITHMETIC_OVERFLOW",
-                        "report",
+                        Phase::Report,
                         format!("review total for {label} exceeds decimal precision 38"),
                     );
                     if let Some(s) = subject {

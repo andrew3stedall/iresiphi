@@ -53,7 +53,7 @@ fn fixture(outputs: &[Json]) -> Fixture {
         std::fs::write(&path, content).unwrap();
         let binding = Binding {
             path,
-            adapter: "csv".into(),
+            adapter: Adapter::Csv,
             settings: BTreeMap::new(),
         };
         bindings.insert(id.into(), binding);
@@ -117,7 +117,7 @@ impl Fixture {
     fn succeeded(&self) -> RunReport {
         let report = self.run();
         assert!(
-            report.status.starts_with("succeeded"),
+            report.status.as_str().starts_with("succeeded"),
             "{:?}",
             report.diagnostics
         );
@@ -177,7 +177,7 @@ fn a_summary_reads_the_rows_a_filter_kept() {
         [["paid skipped 1 null input"]]
     );
     // The summary shows nothing of L4, so the run and its evidence must.
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(report.manifest["unresolved_rows"], 1);
     assert_eq!(report.manifest["resolved_rows"], 3);
     let counts = &report.manifest["counts"];
@@ -214,7 +214,7 @@ fn a_summary_reads_the_rows_a_filter_kept() {
     // Without a summary, a filtered output says nothing about what it left out.
     f.doc["outputs"].as_array_mut().unwrap().truncate(1);
     let report = f.succeeded();
-    assert_eq!(report.status, "succeeded");
+    assert_eq!(report.status.as_str(), "succeeded");
     assert!(report.evidence.is_empty());
 }
 
@@ -363,7 +363,7 @@ fn three_stages_carry_the_status_of_the_first() {
         values(&report.tables["total"], &["billed", "_status"]),
         [["60", "incomplete"]]
     );
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(report.manifest["unresolved_rows"], 1);
 
     // The same rows reach a bundle.
@@ -609,7 +609,11 @@ fn kept_rows_count_once_until_the_last_summary_has_read_them() {
                 &bundle,
                 &AtomicBool::new(false),
             );
-            match report.diagnostics.iter().find(|d| d.severity == "error") {
+            match report
+                .diagnostics
+                .iter()
+                .find(|d| d.severity.as_str() == "error")
+            {
                 None => works = limit,
                 Some(error) => {
                     assert_eq!(error.code, "RESOURCE_LIMIT", "{}", error.message);
@@ -692,10 +696,10 @@ fn a_zero_divisor_fails_on_the_record_that_holds_it_or_gives_null() {
     let columns = f.output("review")["columns"].as_array_mut().unwrap();
     columns.push(json!({"name":"units","expr":divide(own("lines","billed"), customer("rate"))}));
     let report = f.run();
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let error = &report.diagnostics[0];
     assert_eq!(error.code, "DIVISION_BY_ZERO");
-    assert_eq!(error.phase, "execution");
+    assert_eq!(error.phase.as_str(), "execution");
     assert_eq!(error.subject.as_deref(), Some("output:review/column:units"));
     assert_eq!(error.message, "units: a divisor is zero (lines record 4)");
     assert_eq!(error.samples.len(), 1);

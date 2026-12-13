@@ -71,7 +71,9 @@ impl Streams {
     }
     /// Whether a later read queries an open SQLite snapshot again.
     pub(super) fn reads_snapshots(&self) -> bool {
-        self.sources.values().any(|d| d.binding.adapter == "sqlite")
+        self.sources
+            .values()
+            .any(|d| d.binding.adapter == Adapter::Sqlite)
             || self
                 .targets
                 .values()
@@ -226,7 +228,7 @@ impl Streams {
         let alongside = deferred.bytes.len() >= SPLIT_BYTES && crate::parallel::workers() > 1;
         let split = Split {
             policy,
-            threads: if alongside && binding.adapter == "json" {
+            threads: if alongside && binding.adapter == Adapter::Json {
                 2
             } else {
                 1
@@ -234,7 +236,7 @@ impl Streams {
             beside: alongside,
             prepare: None,
         };
-        let read = if binding.adapter == "sqlite" {
+        let read = if binding.adapter == Adapter::Sqlite {
             let snapshot = self
                 .snapshots
                 .get(binding.path.as_os_str().as_encoded_bytes())
@@ -272,7 +274,7 @@ impl Streams {
         read.and_then(|()| batches.flush()).map_err(|e| {
             // Cancellation noticed by the reader is the run's cancellation.
             if e.code == "CANCELLED" {
-                Error::new("CANCELLED", "execution", "run cancelled")
+                Error::new("CANCELLED", Phase::Execution, "run cancelled")
             } else {
                 e
             }
@@ -306,13 +308,13 @@ mod tests {
 
     /// Orders reach customers through a to-one relationship; customers spill.
     fn spilled_customers(
-        adapter: &str,
+        adapter: Adapter,
         placement: Placement,
     ) -> (tempfile::TempDir, Vec<Row>, Streams) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("orders.csv"), ORDERS).unwrap();
-        let customers = if adapter == "sqlite" {
+        let customers = if adapter == Adapter::Sqlite {
             let path = root.join("crm.db");
             rusqlite::Connection::open(&path)
                 .unwrap()
@@ -347,7 +349,7 @@ mod tests {
             "orders".into(),
             Binding {
                 path: root.join("orders.csv"),
-                adapter: "csv".into(),
+                adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
         );
@@ -355,8 +357,8 @@ mod tests {
             "customers".into(),
             Binding {
                 path: customers,
-                adapter: adapter.into(),
-                settings: if adapter == "sqlite" {
+                adapter,
+                settings: if adapter == Adapter::Sqlite {
                     BTreeMap::from([("table".into(), serde_json::json!("customers"))])
                 } else {
                     BTreeMap::new()
@@ -410,7 +412,7 @@ mod tests {
 
     #[test]
     fn an_undamaged_spilled_record_reads_again() {
-        let (_dir, keys, streams) = spilled_customers("csv", Placement::Local);
+        let (_dir, keys, streams) = spilled_customers(Adapter::Csv, Placement::Local);
         let rows = streams
             .fetch("customers", &keys, &[0, 2], None, &AtomicBool::new(false))
             .unwrap();
@@ -423,7 +425,7 @@ mod tests {
 
     #[test]
     fn a_spilled_record_that_no_longer_decodes_is_a_changed_source() {
-        let (_dir, keys, mut streams) = spilled_customers("csv", Placement::Local);
+        let (_dir, keys, mut streams) = spilled_customers(Adapter::Csv, Placement::Local);
         let (file, offsets) = file_store(&mut streams);
         let start = offsets[1];
         file.write_all_at(b"\xff\xff\xff", start).unwrap();
@@ -432,7 +434,7 @@ mod tests {
 
     #[test]
     fn a_spilled_record_decode_error_does_not_echo_the_value() {
-        let (_dir, keys, mut streams) = spilled_customers("csv", Placement::Local);
+        let (_dir, keys, mut streams) = spilled_customers(Adapter::Csv, Placement::Local);
         let (file, offsets) = file_store(&mut streams);
         file.write_all_at(br#""SECRET-SPILL""#, offsets[1]).unwrap();
         let error = streams
@@ -445,7 +447,7 @@ mod tests {
 
     #[test]
     fn a_spilled_record_at_another_position_is_a_changed_source() {
-        let (_dir, keys, mut streams) = spilled_customers("csv", Placement::Local);
+        let (_dir, keys, mut streams) = spilled_customers(Adapter::Csv, Placement::Local);
         let (_, offsets) = file_store(&mut streams);
         // Record 0's span now holds record 1, which decodes but is elsewhere.
         offsets.remove(0);
@@ -463,7 +465,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_record_no_longer_found_is_a_changed_source() {
-        let (dir, keys, mut streams) = spilled_customers("sqlite", Placement::PreferSource);
+        let (dir, keys, mut streams) = spilled_customers(Adapter::Sqlite, Placement::PreferSource);
         assert!(matches!(
             streams.targets["customers"].store,
             Store::Snapshot

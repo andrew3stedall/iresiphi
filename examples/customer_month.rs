@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             id.into(),
             Binding {
                 path,
-                adapter: "csv".into(),
+                adapter: iresiphi::model::Adapter::Csv,
                 settings: BTreeMap::new(),
             },
         );

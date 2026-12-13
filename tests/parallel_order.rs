@@ -42,7 +42,7 @@ fn policy(root: &Path) -> Policy {
 fn binding(path: PathBuf, adapter: &str, settings: Json) -> Binding {
     Binding {
         path,
-        adapter: adapter.into(),
+        adapter: Adapter::named(adapter).unwrap(),
         settings: serde_json::from_value(settings).unwrap(),
     }
 }
@@ -153,13 +153,13 @@ fn run(fx: Fx) -> String {
 }
 fn describe(report: &RunReport) -> String {
     match report.diagnostics.first() {
-        Some(d) if report.status == "failed" => format!(
+        Some(d) if report.status.as_str() == "failed" => format!(
             "failed {} {} | {}",
             d.code,
             d.subject.as_deref().unwrap_or("-"),
             d.message
         ),
-        _ => report.status.clone(),
+        _ => report.status.to_string(),
     }
 }
 
@@ -490,7 +490,12 @@ fn retained_bytes_spent_by_early_allocation_entries_outrank_a_later_bad_weight()
         &clean.policy,
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     let entry = report.manifest["allocations"]["out"]["share"]["entry_bytes"]
         .as_u64()
         .unwrap() as usize
@@ -504,7 +509,7 @@ fn retained_bytes_spent_by_early_allocation_entries_outrank_a_later_bad_weight()
             &fx.policy,
             &AtomicBool::new(false),
         );
-        report.status != "failed" || report.diagnostics[0].phase != "source"
+        report.status.as_str() != "failed" || report.diagnostics[0].phase.as_str() != "source"
     };
     let (mut low, mut high) = (0usize, 1 << 20);
     while low < high {

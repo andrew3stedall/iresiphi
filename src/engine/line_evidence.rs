@@ -7,6 +7,7 @@ use super::{
     lines::{Inputs, Lines},
     lookups::{Candidates, Outcome},
     relationship,
+    status::RowStatus,
 };
 use crate::evidence;
 use crate::model::*;
@@ -86,7 +87,7 @@ impl<'p> Line<'p, '_> {
                 let mut from = position;
                 for &hop in path {
                     steps.push((hop, from));
-                    if matches.outcomes[&hop.id][from].status != "matched" {
+                    if matches.outcomes[&hop.id][from].status != RowStatus::Matched {
                         break;
                     }
                     from = matches.candidates[&hop.id][from][0];
@@ -114,7 +115,7 @@ impl<'p> Line<'p, '_> {
                         original: &target.raw,
                         output,
                         relationship: &rel.id,
-                        selected: outcome.status == "matched",
+                        selected: outcome.status == RowStatus::Matched,
                         status: outcome.status,
                     };
                     out.record(Record::Candidate, candidate)?;
@@ -141,7 +142,7 @@ impl<'p> Line<'p, '_> {
         };
         evidence::Lookup {
             agreed_references: (to_one && outcome.agreed_duplicates).then(references),
-            ambiguous_references: if to_one && outcome.status == "ambiguous" {
+            ambiguous_references: if to_one && outcome.status == RowStatus::Ambiguous {
                 references()
             } else {
                 vec![]
@@ -151,7 +152,7 @@ impl<'p> Line<'p, '_> {
             cardinality: &rel.cardinality,
             reason: outcome.reason.as_deref(),
             relationship: &rel.id,
-            selected: (to_one && outcome.status == "matched")
+            selected: (to_one && outcome.status == RowStatus::Matched)
                 .then(|| (&view.row(&rel.to, found[0]).reference).into()),
             status: outcome.status,
         }

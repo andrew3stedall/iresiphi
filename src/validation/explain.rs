@@ -2,7 +2,7 @@
 use super::{
     declarations::{activity, completeness_rule, key_path, population_output},
     expand::expand,
-    expressions::{AGGREGATES, check_expression_depth},
+    expressions::check_expression_depth,
     lineage::{anchor_node, expression_node},
     output_scope::{
         Purpose, aggregate_type, computed_scope, computed_type, group_scope, line_scope,
@@ -28,14 +28,13 @@ pub fn explain(declared: &Recipe) -> Json {
     }
     let r = &expand(declared);
     let mut nodes = vec![];
-    let mut unsupported = vec![];
     for s in sorted(&r.sources, |s| &s.id) {
         if r.population(&s.id).is_none() && r.output(&s.id).is_none() {
             nodes.push(source_node(s));
         }
     }
     for p in sorted(&r.populations, |p| &p.id) {
-        nodes.push(population_node(r, p, &mut unsupported));
+        nodes.push(population_node(r, p));
     }
     for rel in sorted(&r.relationships, |x| &x.id) {
         nodes.push(relationship_node(r, rel));
@@ -46,11 +45,10 @@ pub fn explain(declared: &Recipe) -> Json {
             "feature",
             &f.expr,
             r,
-            &mut unsupported,
         ));
     }
     for out in sorted(&r.outputs, |o| &o.id) {
-        output_nodes(r, out, &mut nodes, &mut unsupported);
+        output_nodes(r, out, &mut nodes);
     }
     json!({
         "recipe": {"name": r.name, "format_version": r.format_version, "hash": declared.hash().ok()},
@@ -61,7 +59,8 @@ pub fn explain(declared: &Recipe) -> Json {
         "output_order": "unspecified",
         "nodes": nodes,
         "output_schema": output_schema(r),
-        "unsupported": unsupported,
+        // Always empty: a recipe with an unsupported operation does not load.
+        "unsupported": [],
     })
 }
 
@@ -160,27 +159,27 @@ fn range_predicate(range: &RangeKey) -> String {
 
 /// The nodes of one output: its predicates, columns, measures, computed columns and
 /// allocations, then the output itself, which names them.
-fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>, unsupported: &mut Vec<Json>) {
+fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>) {
     let base = format!("output:{}", out.id);
     let anchor_grain = r
         .source(&out.anchor)
         .map(|s| s.grain.clone())
         .unwrap_or_default();
     let grouped = !out.aggregates.is_empty();
-    let stages = predicate_nodes(r, out, unsupported);
+    let stages = predicate_nodes(r, out);
     let mut columns = vec![];
     for c in &out.columns {
         let id = format!("{base}/column:{}", c.name);
-        columns.push(expression_node(id, "column", &c.expr, r, unsupported));
+        columns.push(expression_node(id, "column", &c.expr, r));
     }
     for a in &out.aggregates {
-        columns.push(measure_node(r, out, a, &anchor_grain, unsupported));
+        columns.push(measure_node(r, out, a, &anchor_grain));
     }
     for c in &out.computed {
-        columns.push(computed_node(r, out, c, unsupported));
+        columns.push(computed_node(r, out, c));
     }
     for a in &out.allocations {
-        columns.push(allocation_node(r, out, a, unsupported));
+        columns.push(allocation_node(r, out, a));
     }
     let ids = |nodes: &[Json]| nodes.iter().map(|n| n["id"].clone()).collect::<Vec<_>>();
     let transitions = if grouped {
@@ -212,7 +211,7 @@ fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>, unsupported: &m
 }
 
 /// The predicates of an output, each with when it applies and what it keeps.
-fn predicate_nodes(r: &Recipe, out: &Output, unsupported: &mut Vec<Json>) -> Vec<Json> {
+fn predicate_nodes(r: &Recipe, out: &Output) -> Vec<Json> {
     let grouped = !out.aggregates.is_empty();
     let mut nodes = vec![];
     if let Some(p) = &out.eligibility {
@@ -238,7 +237,7 @@ fn predicate_nodes(r: &Recipe, out: &Output, unsupported: &mut Vec<Json>) -> Vec
         .into_iter()
         .map(|(name, lineage, applies)| {
             let id = format!("output:{}/{name}", out.id);
-            let mut node = expression_node(id, "population_stage", &lineage, r, unsupported);
+            let mut node = expression_node(id, "population_stage", &lineage, r);
             node["applies"] = json!(applies);
             node["retains"] = json!(match applies {
                 "after_allocation" =>
@@ -252,20 +251,13 @@ fn predicate_nodes(r: &Recipe, out: &Output, unsupported: &mut Vec<Json>) -> Vec
         .collect()
 }
 
-fn measure_node(
-    r: &Recipe,
-    out: &Output,
-    a: &GroupAggregate,
-    anchor_grain: &[String],
-    unsupported: &mut Vec<Json>,
-) -> Json {
+fn measure_node(r: &Recipe, out: &Output, a: &GroupAggregate, anchor_grain: &[String]) -> Json {
     let id = format!("output:{}/aggregate:{}", out.id, a.name);
     let mut node = expression_node(
         id.clone(),
         "grouped_aggregate",
         &line_scope(&a.expr, out, Purpose::Lineage).unwrap_or_else(|_| a.expr.clone()),
         r,
-        unsupported,
     );
     node["type"] = json!(aggregate_type(a, r, out).ok().flatten());
     node["function"] = json!(a.function);
@@ -281,7 +273,6 @@ fn measure_node(
             "aggregate_input_filter",
             &line_scope(p, out, Purpose::Lineage).unwrap_or_else(|_| p.clone()),
             r,
-            unsupported,
         );
         filter["applies"] = json!("before_grouping");
         filter["retains"] = json!(
@@ -289,24 +280,15 @@ fn measure_node(
         );
         node["input_filter"] = filter;
     }
-    if !AGGREGATES.contains(&a.function.as_str()) {
-        let item = json!({"node":id,"code":"UNSUPPORTED_OPERATION","operation":a.function,"reason":"aggregate function is not supported in format 0.1"});
-        node["unsupported"]
-            .as_array_mut()
-            .expect("every expression node lists what is unsupported")
-            .push(item.clone());
-        unsupported.push(item);
-    }
     node
 }
 
-fn computed_node(r: &Recipe, out: &Output, c: &Column, unsupported: &mut Vec<Json>) -> Json {
+fn computed_node(r: &Recipe, out: &Output, c: &Column) -> Json {
     let mut node = expression_node(
         format!("output:{}/computed:{}", out.id, c.name),
         "computed_column",
         &computed_scope(c, r, out, Purpose::Lineage).unwrap_or_else(|_| c.expr.clone()),
         r,
-        unsupported,
     );
     node["type"] = json!(computed_type(c, r, out).ok().flatten());
     node["applies"] = json!("after_grouping");
@@ -329,7 +311,7 @@ pub(super) fn completeness(r: &Recipe, out: &Output) -> Json {
     )
 }
 
-fn population_node(r: &Recipe, p: &Population, unsupported: &mut Vec<Json>) -> Json {
+fn population_node(r: &Recipe, p: &Population) -> Json {
     let member = r.source(&p.id);
     let mut depends_on = vec![format!("source:{}", p.recipients)];
     let period = match (&p.period.values, &p.period.from) {
@@ -349,7 +331,6 @@ fn population_node(r: &Recipe, p: &Population, unsupported: &mut Vec<Json>) -> J
             "population_stage",
             f,
             r,
-            unsupported,
         );
         node["applies"] = json!("before_population");
         node["retains"] =
@@ -371,9 +352,9 @@ fn population_node(r: &Recipe, p: &Population, unsupported: &mut Vec<Json>) -> J
     })
 }
 
-fn allocation_node(r: &Recipe, out: &Output, a: &Allocation, unsupported: &mut Vec<Json>) -> Json {
+fn allocation_node(r: &Recipe, out: &Output, a: &Allocation) -> Json {
     let base = format!("output:{}/allocation:{}", out.id, a.name);
-    let mut node = expression_node(base.clone(), "allocation", &a.weight, r, unsupported);
+    let mut node = expression_node(base.clone(), "allocation", &a.weight, r);
     let weight_type = node["type"].take();
     node["type"] = json!(Type::Decimal);
     node["scale"] = json!(a.scale);
@@ -414,7 +395,6 @@ fn allocation_node(r: &Recipe, out: &Output, a: &Allocation, unsupported: &mut V
             "allocation_recipient_filter",
             filter,
             r,
-            unsupported,
         );
         filter["applies"] = json!("before_normalization");
         filter["retains"] = json!(

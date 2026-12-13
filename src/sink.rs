@@ -16,7 +16,7 @@ use crate::{
         lexical, under_output_root, writer_error,
     },
     cancel::{Cancellation, RunPhase},
-    model::{Error, Policy, Result, Value},
+    model::{Error, Phase, Policy, Result, Value},
 };
 use std::{
     cell::Cell,
@@ -93,7 +93,7 @@ fn approved_directory(directory: &Path, policy: &Policy) -> Result<File> {
 }
 /// Check that `policy.spill_directory`, when stated, is an absolute path
 /// under an allowed output root. Nothing on disk is read.
-pub(crate) fn check_spill_directory(policy: &Policy, phase: &str) -> Result<()> {
+pub(crate) fn check_spill_directory(policy: &Policy, phase: Phase) -> Result<()> {
     match &policy.spill_directory {
         Some(directory) if !lexical(directory) || !under_output_root(directory, policy) => {
             Err(Error::new(
@@ -111,7 +111,7 @@ pub(crate) fn check_spill_directory(policy: &Policy, phase: &str) -> Result<()> 
 /// Open the stated spill directory without following any symlink.
 pub(crate) fn open_spill_directory(directory: &Path, policy: &Policy) -> Result<File> {
     approved_directory(directory, policy).map_err(|mut e| {
-        e.phase = "source".into();
+        e.phase = Phase::Source;
         e.message = format!("spill_directory {}: {}", directory.display(), e.message);
         e
     })

@@ -23,7 +23,7 @@ fn outcome(report: &RunReport) -> Json {
     let primary = report
         .diagnostics
         .iter()
-        .find(|d| d.severity == "error")
+        .find(|d| d.severity.as_str() == "error")
         .or_else(|| report.diagnostics.first());
     json!({
         "status": report.status,

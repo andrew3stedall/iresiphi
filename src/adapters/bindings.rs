@@ -21,11 +21,11 @@ pub(super) fn binding_identity(binding: &Binding) -> Result<String> {
 /// JSON and CSV dialects are explicit: an unknown (for example misspelt) setting fails
 /// rather than silently falling back to a default.
 pub(super) fn check_text_settings(binding: &Binding) -> Result<()> {
-    let allowed: &[&str] = match binding.adapter.as_str() {
-        "json" => &[],
-        "csv" => &["delimiter", "quote", "null_tokens"],
-        "sqlite" => &["table"],
-        _ => return Ok(()),
+    let allowed: &[&str] = match binding.adapter {
+        Adapter::Json => &[],
+        Adapter::Csv => &["delimiter", "quote", "null_tokens"],
+        Adapter::Sqlite => &["table"],
+        Adapter::Xlsx => return Ok(()),
     };
     match binding
         .settings
@@ -42,16 +42,15 @@ pub(super) fn check_text_settings(binding: &Binding) -> Result<()> {
 
 /// Concrete capabilities of the built-in source readers. Describing a reader
 /// never opens its binding or implies that it supports executor pushdown.
-pub(crate) fn adapter_capabilities(adapter: &str, shared: bool) -> serde_json::Value {
-    if ["json", "csv", "xlsx"].contains(&adapter) {
-        serde_json::json!({
+pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json::Value {
+    match adapter {
+        Adapter::Json | Adapter::Csv | Adapter::Xlsx => serde_json::json!({
             "location": "local", "typed_read": true,
             "pushdown": false, "streaming": false,
-            "materialization": "bounded", "snapshot": if shared && adapter=="json" {"bytes_read"} else {"none"},
+            "materialization": "bounded", "snapshot": if shared && adapter==Adapter::Json {"bytes_read"} else {"none"},
             "source_identity": "fingerprint_bytes_read",
-        })
-    } else if adapter == "sqlite" {
-        serde_json::json!({
+        }),
+        Adapter::Sqlite => serde_json::json!({
             "location": "local", "typed_read": true,
             "pushdown": true,
             "pushdown_operations": ["anchor_eligibility_filter", "relationship_target_reduction", "relationship_target_key_transfer"],
@@ -61,9 +60,7 @@ pub(crate) fn adapter_capabilities(adapter: &str, shared: bool) -> serde_json::V
             "streaming": false,
             "materialization": "bounded", "snapshot": "bytes_read",
             "source_identity": "fingerprint_bytes_read",
-        })
-    } else {
-        serde_json::Value::Null
+        }),
     }
 }
 

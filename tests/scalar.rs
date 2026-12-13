@@ -747,7 +747,7 @@ fn json_run(
         "lines".into(),
         Binding {
             path: input,
-            adapter: "json".into(),
+            adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
     )]);
@@ -779,7 +779,12 @@ fn filters_retain_only_true_rows() {
             serde_json::json!({"op":"less","left":threshold,"right":{"op":"field","source":"lines","field":"amount"}}),
         ),
     );
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     let ids: Vec<_> = report.tables["review"]
         .iter()
         .map(|row| row["id"].clone())
@@ -822,7 +827,12 @@ fn billable_weight_and_surcharge_quantize_round_up_end_to_end() {
         columns,
         None,
     );
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     let rows = &report.tables["review"];
     assert_eq!(rows.len(), 3);
     // 2.1 lb -> 3 lb; 3 * 1.0010 = 3.0030 -> 3.01
@@ -852,7 +862,7 @@ fn upward_quantize_overflow_fails_the_run_without_publishing_rows() {
         columns,
         None,
     );
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert_eq!(report.diagnostics[0].code, "ARITHMETIC_OVERFLOW");
     assert!(report.tables.is_empty());
 }
@@ -870,7 +880,7 @@ fn integer_overflow_fails_the_run_without_publishing_rows() {
         columns,
         None,
     );
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert_eq!(report.diagnostics[0].code, "ARITHMETIC_OVERFLOW");
     assert!(report.tables.is_empty());
 }
@@ -1388,7 +1398,7 @@ fn mixed_scale_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_r
         "lines".into(),
         Binding {
             path: lines_path,
-            adapter: "json".into(),
+            adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
     );
@@ -1396,7 +1406,7 @@ fn mixed_scale_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_r
         "rates".into(),
         Binding {
             path: rates_path,
-            adapter: "json".into(),
+            adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
     );
@@ -1412,7 +1422,12 @@ fn mixed_scale_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_r
     };
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
 
     let review = &report.tables["review"];
     let row = |id: &str| {
@@ -1448,7 +1463,12 @@ fn mixed_scale_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_r
         &bundle_dir,
         &AtomicBool::new(false),
     );
-    assert_eq!(bundled.status, "succeeded", "{:?}", bundled.diagnostics);
+    assert_eq!(
+        bundled.status.as_str(),
+        "succeeded",
+        "{:?}",
+        bundled.diagnostics
+    );
     let read_back = iresiphi::sink::read_bundle(&bundle_dir).unwrap();
     let b_row = |id: &str| {
         read_back["review"]
@@ -1565,7 +1585,7 @@ fn coalesce_over_empty_detail_aggregate_sums_across_mixed_scales() {
         "lines".into(),
         Binding {
             path: lines_path,
-            adapter: "json".into(),
+            adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
     );
@@ -1573,7 +1593,7 @@ fn coalesce_over_empty_detail_aggregate_sums_across_mixed_scales() {
         "detail".into(),
         Binding {
             path: detail_path,
-            adapter: "json".into(),
+            adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
     );
@@ -1589,7 +1609,12 @@ fn coalesce_over_empty_detail_aggregate_sums_across_mixed_scales() {
     };
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
 
     let review = &report.tables["review"];
     let row = |id: &str| {

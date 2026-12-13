@@ -45,7 +45,7 @@ fn recipe(sources: Vec<Json>, relationships: Vec<Json>, outputs: Vec<Json>) -> R
 fn binding(path: PathBuf, adapter: &str) -> Binding {
     Binding {
         path,
-        adapter: adapter.into(),
+        adapter: Adapter::named(adapter).unwrap(),
         settings: BTreeMap::new(),
     }
 }
@@ -941,7 +941,12 @@ fn public_run_retains_original_projected_values_and_references_per_line() {
     let dir = tempfile::tempdir().unwrap();
     let (recipe, bindings) = lines_and_components(dir.path(), LINES, COMPONENTS);
     let report = ExecutionContext::default().run(&recipe, &bindings, &policy(dir.path()), &go());
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     assert_eq!(
         report.tables["review"].len(),
         2,
@@ -998,7 +1003,12 @@ fn orphan_detail_is_reported_in_diagnostics_not_turned_into_lines() {
     let components = format!("{COMPONENTS}c4,A,A1,9,4\nc5,B,A1,1,5\n");
     let (recipe, bindings) = lines_and_components(dir.path(), LINES, &components);
     let report = ExecutionContext::default().run(&recipe, &bindings, &policy(dir.path()), &go());
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     assert_eq!(report.tables["review"].len(), 2);
     let orphan = report
         .diagnostics
@@ -1055,7 +1065,7 @@ fn public_run_fails_without_tables_on_source_contract_violations() {
         let (recipe, bindings) = lines_and_components(dir.path(), lines, components);
         let report =
             ExecutionContext::default().run(&recipe, &bindings, &policy(dir.path()), &go());
-        assert_eq!(report.status, "failed");
+        assert_eq!(report.status.as_str(), "failed");
         assert!(report.tables.is_empty() && report.evidence.is_empty());
         assert_eq!(report.diagnostics[0].code, code);
         assert_eq!(report.manifest["complete"], false);
@@ -1068,7 +1078,7 @@ fn public_run_fails_without_tables_on_source_contract_violations() {
         &policy(dir.path()),
         &AtomicBool::new(true),
     );
-    assert_eq!(report.status, "cancelled");
+    assert_eq!(report.status.as_str(), "cancelled");
     assert!(report.tables.is_empty());
 }
 
@@ -1197,7 +1207,8 @@ fn raw_invoices_reconcile_independent_grains_and_rate_windows() {
     }
     let report = ExecutionContext::default().run(&recipe, &bindings, &policy, &go());
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );

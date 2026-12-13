@@ -32,17 +32,6 @@ pub(super) fn boolean(t: Option<Type>) -> Result<()> {
     Ok(())
 }
 
-/// Aggregate functions supported by format 0.1. Everything else, including
-/// average, distinct count and allocation, is an explicit unsupported operation.
-pub(super) const AGGREGATES: [&str; 5] = ["count_records", "count_non_null", "sum", "min", "max"];
-
-pub(super) fn unsupported_aggregate(function: &str) -> Error {
-    error(
-        "UNSUPPORTED_OPERATION",
-        format!("aggregate function {function} is not supported in format 0.1"),
-    )
-}
-
 /// The type of an expression. `None` is the type of a bare null, which fits any other.
 pub fn expression_type(e: &Expr, r: &Recipe) -> Result<Option<Type>> {
     expression_depth(e, r)?;
@@ -144,11 +133,11 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             filter,
         } => {
             let rel = relationship(r, id)?;
-            if expr.is_some() && (field.is_some() || function == "count_records") {
+            if expr.is_some() && (field.is_some() || *function == AggregateFunction::CountRecords) {
                 return Err(two_inputs(rel, field.is_some()));
             }
             let input = || detail_type(r, rel, field.as_deref(), expr.as_deref(), visiting);
-            let result = reduced_type(function, input)?;
+            let result = reduced_type(*function, input)?;
             // Only an observed detail collection is reduced per anchor; reducing the
             // candidates of a to-one lookup would select among ambiguous context.
             if rel.cardinality != Cardinality::OneToMany {
@@ -261,21 +250,20 @@ fn detail_type(
 /// The type an aggregate function gives. `input` types what it reduces, and is not
 /// called for a function that reads no value.
 pub(super) fn reduced_type(
-    function: &str,
+    function: AggregateFunction,
     input: impl FnOnce() -> Result<Option<Type>>,
 ) -> Result<Option<Type>> {
     match function {
-        "count_records" => Ok(Some(Type::Int64)),
-        "count_non_null" => {
+        AggregateFunction::CountRecords => Ok(Some(Type::Int64)),
+        AggregateFunction::CountNonNull => {
             input()?;
             Ok(Some(Type::Int64))
         }
-        "sum" => match input()? {
+        AggregateFunction::Sum => match input()? {
             t @ (None | Some(Type::Decimal | Type::Int64)) => Ok(t),
             _ => Err(error("TYPE_MISMATCH", "sum requires numeric input")),
         },
-        "min" | "max" => input(),
-        other => Err(unsupported_aggregate(other)),
+        AggregateFunction::Min | AggregateFunction::Max => input(),
     }
 }
 

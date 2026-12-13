@@ -87,7 +87,7 @@ fn database(path: &Path, statements: &[&str]) {
 fn binding(path: &Path, adapter: &str, settings: Json) -> Binding {
     Binding {
         path: path.into(),
-        adapter: adapter.into(),
+        adapter: Adapter::named(adapter).unwrap(),
         settings: serde_json::from_value(settings).unwrap(),
     }
 }
@@ -161,7 +161,7 @@ fn outcome(report: &RunReport) -> Json {
         "candidate_evidence": report.candidate_evidence,
         "detail_evidence": report.detail_evidence,
         "counts": report.manifest["counts"],
-        "errors": report.diagnostics.iter().filter(|d| d.severity == "error")
+        "errors": report.diagnostics.iter().filter(|d| d.severity.as_str() == "error")
             .map(|d| &d.code).collect::<Vec<_>>(),
     })
 }
@@ -255,11 +255,11 @@ fn utf8_checks_cover_scanned_text_as_disclosed() {
         ],
     );
     let local = f.run_with(Placement::Local);
-    assert_eq!(local.status, "failed");
+    assert_eq!(local.status.as_str(), "failed");
     assert_eq!(local.diagnostics[0].code, "INVALID_VALUE");
     let source = f.run_with(Placement::PreferSource);
     assert!(
-        source.status.starts_with("succeeded"),
+        source.status.as_str().starts_with("succeeded"),
         "{:?}",
         source.diagnostics
     );
@@ -312,7 +312,7 @@ fn an_unknown_collation_on_a_boolean_column_does_not_fail_the_source_checks() {
     );
     let local = f.run_with(Placement::Local);
     assert!(
-        local.status.starts_with("succeeded"),
+        local.status.as_str().starts_with("succeeded"),
         "{:?}",
         local.diagnostics
     );
@@ -342,7 +342,7 @@ fn a_predicate_with_more_literals_than_sqlite_parameters_stays_local() {
     let mut f = fixture(any_of(-32_800..3), &[ORDERS_DDL, ORDERS]);
     let local = f.run_with(Placement::Local);
     assert!(
-        local.status.starts_with("succeeded"),
+        local.status.as_str().starts_with("succeeded"),
         "{:?}",
         local.diagnostics
     );
@@ -412,7 +412,7 @@ fn a_generated_column_named_rowid_does_not_replace_the_record_reference() {
     );
     let report = f.run_with(Placement::Local);
     assert!(
-        report.status.starts_with("succeeded"),
+        report.status.as_str().starts_with("succeeded"),
         "{:?}",
         report.diagnostics
     );
@@ -577,7 +577,7 @@ fn generated_predicates_agree_under_local_and_source_placement() {
         let local = f.run_with(Placement::Local);
         let source = f.run_with(Placement::RequireSource);
         assert!(
-            local.status.starts_with("succeeded"),
+            local.status.as_str().starts_with("succeeded"),
             "{predicate} {:?}",
             local.diagnostics
         );
@@ -706,7 +706,7 @@ fn other_uses_of_the_anchor_keep_its_filter_local() {
     assert!(!f.pushed());
     let (local, _) = assert_same_outcome(&mut f, Placement::PreferSource);
     assert!(
-        local.status.starts_with("succeeded"),
+        local.status.as_str().starts_with("succeeded"),
         "{:?}",
         local.diagnostics
     );

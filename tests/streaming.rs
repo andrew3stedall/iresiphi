@@ -38,7 +38,7 @@ fn anchors_stream_and_results_do_not_depend_on_the_batch_size() {
         policy.limits.batch_rows = batch_rows;
         let destination = root.path().join(format!("bundle-{batch_rows}"));
         let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-        assert_ne!(report.status, "failed", "{:?}", report.diagnostics);
+        assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
         let sources = &report.manifest["sources"];
         for anchor in ["a", "b"] {
             let streamed = &sources[anchor]["streamed"];
@@ -105,7 +105,7 @@ fn wide_anchor() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         "lines".to_string(),
         Binding {
             path: input,
-            adapter: "json".into(),
+            adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
     )]);
@@ -136,7 +136,12 @@ fn retained_bytes_count_the_key_records_of_a_streamed_anchor() {
     let destination = dir.path().join("bundle");
     let report =
         ExecutionContext::default().run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     assert_eq!(
         report.manifest["sources"]["lines"]["streamed"]["kept_fields"],
         json!(["id"])
@@ -161,7 +166,7 @@ fn a_streamed_anchor_is_checked_in_full_before_output() {
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let error = &report.diagnostics[0];
     assert_eq!(error.code, "DUPLICATE_IDENTITY");
     assert_eq!(error.affected_count, Some(2));

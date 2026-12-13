@@ -3,8 +3,9 @@
 //! last such output has read them.
 use super::{
     check, engine_error,
-    groups::{GroupRow, Grouping, Member, Standing, group, group_key},
+    groups::{GroupRow, Grouping, Member, group, group_key},
     reasons::{Causes, text_bytes},
+    status::{RowStatus, Standing},
     tag_expr,
 };
 use crate::{
@@ -21,7 +22,7 @@ use std::{
 /// One row of an output, after its final filter.
 pub(super) struct FinishedRow {
     values: FieldMap<Value>,
-    status: &'static str,
+    status: RowStatus,
     reason: Value,
     causes: Causes,
     /// The output, and the record or group the row was made from.
@@ -33,7 +34,7 @@ impl FinishedRow {
     pub(super) fn new(
         names: &FieldNames,
         row: &BTreeMap<String, Value>,
-        status: &'static str,
+        status: RowStatus,
         causes: Causes,
         reference: SourceReference,
     ) -> Result<Self> {
@@ -103,7 +104,7 @@ impl<'a> Finished<'a> {
         if retained > self.limit {
             return Err(Error::new(
                 "RESOURCE_LIMIT",
-                "execution",
+                Phase::Execution,
                 format!(
                     "the rows of output {output}, kept for the outputs that read them, bring retained bytes to {retained}, more than limits.retained_bytes ({}); {} rows were kept",
                     self.limit,
@@ -138,6 +139,7 @@ pub(super) fn write_groups<'a>(
     let names = finished.names(&output.id);
     for GroupRow {
         values: row,
+        status,
         causes,
     } in grouping.rows
     {
@@ -153,10 +155,6 @@ pub(super) fn write_groups<'a>(
                 // A group is made from many records, so it has no file of its own.
                 fingerprint: "".into(),
                 location: serde_json::to_string(&keys).map_err(engine_error)?,
-            };
-            let status = match &row["_status"] {
-                Value::String { value } => Standing::named(value).name(),
-                _ => Standing::Unresolved.name(),
             };
             finished.keep(
                 &output.id,
@@ -190,7 +188,7 @@ pub(super) fn summarise<'a>(
         if index % 1024 == 0 {
             check(cancel)?;
         }
-        let standing = Standing::named(row.status);
+        let standing = Standing::from(row.status);
         *standings.entry(standing).or_default() += 1;
         let member = member(recipe, output, row, standing)?;
         if full_evidence || standing != Standing::Matched {
@@ -281,12 +279,7 @@ fn member(
         })?;
         values.insert(&column.name, value);
     }
-    values.insert(
-        "_status",
-        Value::String {
-            value: row.status.into(),
-        },
-    );
+    values.insert("_status", row.status.into());
     values.insert("_reason", row.reason.clone());
     let mut inputs = Vec::with_capacity(output.aggregates.len());
     for aggregate in &output.aggregates {

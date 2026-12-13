@@ -132,7 +132,7 @@ impl SourceReader<'_> {
             policy.limits.retained_bytes.saturating_sub(used.retained);
 
         let keep = self.keep(source);
-        let at_source = binding.adapter == "sqlite" && policy.placement != Placement::Local;
+        let at_source = binding.adapter == Adapter::Sqlite && policy.placement != Placement::Local;
         let retained = meters.map(|m| &m.retained);
         let mut collector = Collector::new(keep, recipe, source, &admission, at_source, retained);
         let threads = decoding_threads(source, binding, &opened, meters);
@@ -149,7 +149,7 @@ impl SourceReader<'_> {
         // Workbook expansion is bounded across the sources read at once by
         // reading one workbook at a time.
         let _workbook = meters
-            .filter(|_| binding.adapter == "xlsx")
+            .filter(|_| binding.adapter == Adapter::Xlsx)
             .map(|m| m.workbook.lock().unwrap_or_else(PoisonError::into_inner));
         let mut scanned = None;
         if let Some(database) = opened.database {
@@ -203,8 +203,8 @@ impl SourceReader<'_> {
         }
         let document = opened.document.is_some();
         let read = SourceRead {
-            adapter: binding.adapter.clone(),
-            capabilities: adapter_capabilities(&binding.adapter, document),
+            adapter: binding.adapter,
+            capabilities: adapter_capabilities(binding.adapter, document),
             binding: reference.binding.to_string(),
             fingerprint: reference.fingerprint.to_string(),
             bytes_read: if opened.read_by_another(source) {
@@ -287,7 +287,7 @@ impl SourceReader<'_> {
         if self.policy.placement == Placement::RequireSource {
             return Err(Error::new(
                 "PLACEMENT_INFEASIBLE",
-                "source",
+                Phase::Source,
                 format!(
                     "policy placement require_source cannot be met for {}: {reason}",
                     transfer.stage
@@ -318,7 +318,7 @@ impl SourceReader<'_> {
         let path = binding.path.as_os_str().as_encoded_bytes();
         let digest = |bytes: &[u8]| crate::validation::hex(&Sha256::digest(bytes));
         let time_of = |owner: &str, us: u64| if owner == source.id { us } else { 0 };
-        if binding.adapter == "sqlite"
+        if binding.adapter == Adapter::Sqlite
             && let Some(database) = self.snapshots.get(path)
         {
             return Ok(Opened {
@@ -329,7 +329,7 @@ impl SourceReader<'_> {
                 access_us: time_of(&database.owner, database.access_us),
             });
         }
-        if binding.adapter == "json"
+        if binding.adapter == Adapter::Json
             && let Some(doc) = self.json.get(path)
         {
             let fingerprint = doc.fingerprint.get_or_init(|| digest(&doc.bytes)).clone();
@@ -425,7 +425,7 @@ impl SourceReader<'_> {
         let same_file = |other: &Binding| {
             crate::placement::colocated(binding, other)
                 || (document
-                    && other.adapter == "json"
+                    && other.adapter == Adapter::Json
                     && other.path.as_os_str() == binding.path.as_os_str())
         };
         let others = self.recipe.sources.iter().filter(|s| s.id != source.id);
