@@ -188,6 +188,7 @@ An XLSX binding must name its sheet and its 1-based header row:
 - A date field reads ISO `YYYY-MM-DD` text. It reads date and numeric cells only when `excel_dates` lists the field. The adapter handles both the 1900 and 1904 date systems, and rejects the fictitious 1900-02-29 (serial 60), serial 0 in the 1900 system, and fractional serials.
 - Iresiphi never evaluates formulas. A formula cell must have a stored cached value, or the run fails with `FORMULA_CACHE_MISSING`. If the workbook asks for recalculation on load, the run fails with `FORMULA_CACHE_UNCERTAIN`, because the cached values may be stale. A cache that is present is still not certified as fresh.
 - An error cell fails the run with `XLSX_CELL_ERROR`.
+- Before any source is read, the run fails if a file is larger than `file_bytes`, or if a worksheet declares a range larger than `worksheet_cells`.
 - Before reading the sheet, a preflight decompresses every part of the package, counting actual bytes against `xlsx_bytes` and worksheet cells against `worksheet_cells`. It covers every part and sheet, not only the declared one, so a large unrelated sheet can fail a run.
 - The adapter checks for cancellation between preflight chunks and between rows. Calamine's workbook parsing cannot be interrupted, so a cancel request waits for that call to return.
 

@@ -139,6 +139,38 @@ pub(super) fn xlsx_preflight(
     Ok(found)
 }
 
+/// Fail when a workbook says it is over a limit, from the sizes of its parts and the
+/// start of each, where a worksheet declares its range. It is checked in full when it
+/// is read, so whatever else is wrong with it is left until then.
+pub(super) fn check_declared_size(
+    file: std::fs::File,
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    const START_BYTES: u64 = 4096;
+    let Ok(mut archive) = zip::ZipArchive::new(std::io::BufReader::new(file)) else {
+        return Ok(());
+    };
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            return Ok(());
+        };
+        limit(
+            entry.size() <= limits.xlsx_bytes as u64,
+            "XLSX advertised entry bytes",
+        )?;
+        let mut start = Vec::new();
+        if entry.take(START_BYTES).read_to_end(&mut start).is_err() {
+            return Ok(());
+        }
+        match Part::inspect(&start, false, limits, cancel) {
+            Err(error) if error.code == "RESOURCE_LIMIT" => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// The expanded bytes of one part, counted in `expanded`.
 fn expand(
     entry: &mut impl Read,

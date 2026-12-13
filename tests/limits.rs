@@ -412,6 +412,52 @@ fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
     }
 }
 
+/// The first source is not JSON, which reading it would report. The second says it is too
+/// large, and that is found before the first is read.
+#[test]
+fn a_file_that_says_it_is_too_large_fails_before_any_source_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join("first.json"), "not JSON").unwrap();
+    let sheet = workbook_support::workbook_bytes("", false);
+    std::fs::write(root.join("second.xlsx"), &sheet).unwrap();
+    let source = |id: &str, path: &str| {
+        json!({"id":id,"identity":["id"],"grain":["id"],
+            "projection":{"fields":{"id":{"path":path,"data_type":{"kind":"string"}}}}})
+    };
+    let recipe = Recipe::from_json(
+        &json!({"format_version":"0.1","name":"sizes","outputs":[],
+            "sources":[source("first", "/id"), source("second", "id")]})
+        .to_string(),
+    )
+    .unwrap();
+    let bindings: iresiphi::Bindings = serde_json::from_value(json!({
+        "first": {"path": root.join("first.json"), "adapter": "json"},
+        "second": {"path": root.join("second.xlsx"), "adapter": "xlsx",
+            "settings": {"sheet": "Review", "header_row": 1}},
+    }))
+    .unwrap();
+    for (name, value, code) in [
+        ("worksheet_cells", 5, "RESOURCE_LIMIT"),
+        ("file_bytes", sheet.len() - 1, "RESOURCE_LIMIT"),
+        ("worksheet_cells", 6, "INVALID_JSON"),
+    ] {
+        let policy: Policy = serde_json::from_value(json!({
+            "allowed_read_roots": [root], "allowed_output_roots": [], "limits": {name: value},
+        }))
+        .unwrap();
+        let read = iresiphi::adapters::read_sources(&recipe, &bindings, &policy, &go());
+        let error = read.unwrap_err();
+        assert_eq!(error.code, code, "{name}: {error:?}");
+        let failed = if code == "RESOURCE_LIMIT" {
+            "source:second"
+        } else {
+            "source:first"
+        };
+        assert_eq!(error.subject.as_deref(), Some(failed), "{name}: {error:?}");
+    }
+}
+
 /// `/proc` files report a size of zero, so only counting while reading can bound them.
 #[test]
 #[cfg(unix)]
