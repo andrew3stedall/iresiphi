@@ -1,6 +1,6 @@
 # Explicit populations and allocation
 
-Recipe format 0.1 can declare two more things: an explicit output population, and an allocation of a coarse quantity onto that population's members. Both are optional. A recipe that declares neither has the same canonical JSON and hash as before. The normative contract is [docs/spec/slice-2.md](spec/slice-2.md). This page describes what the library does.
+Recipe format 0.1 can declare two more things: an explicit population to anchor an output at, and an allocation of a coarse quantity onto that population's members. Both are optional. A recipe that declares neither has the same canonical JSON and hash as before. The normative contract is [docs/spec/slice-2.md](spec/slice-2.md). This page describes what the library does.
 
 A recipe that declares a population must list `"population"` in `required_capabilities`, and one that allocates must also list `"allocation"`. Without them, static validation fails with `UNDECLARED_CAPABILITY`.
 
@@ -103,7 +103,7 @@ The run counts finer records that join no member and reports them with the warni
 
 ### Population outputs
 
-An output anchored at a population has one row per member. It cannot declare `eligibility` (put the recipient subset in the population's `filter`), `detail`, `group_by` or `aggregates`. Each of these fails validation with `INVALID_POPULATION`.
+An output anchored at a population has one row per population member. It cannot declare `eligibility` (put the recipient subset in the population's `filter`), `detail`, `group_by` or `aggregates`. Each of these fails validation with `INVALID_POPULATION`.
 
 The run keeps a population output's totals under `totals.by_output.<output>` with no currency dimension. The totals cover only additive columns. Those are numeric columns the member owns (its own fields and aggregates over its records) and allocated columns. A column read along a to-one path, such as the regional goal, is broadcast context. The totals list it under `excluded` with `"transition": "broadcast"` and never sum it. Population outputs appear under `totals.by_output` only, not in the `combined` totals of the review outputs.
 
@@ -167,7 +167,7 @@ No edge case has an implicit default. Each one produces the named diagnostic unl
 
 ### Filter timing
 
-A recipient filter runs before normalization. It removes members from the denominator, so it changes shares: with only A as a North recipient, A gets all 900 of North's January goal. The member rows stay in the output with a null allocation and the evidence status `not_recipient`.
+A recipient filter runs before normalization. It removes members from the denominator, so it changes shares: with only A as a North recipient, A gets all 900 of North's January goal. These population members stay in the output with a null allocation and the evidence status `not_recipient`.
 
 The output's `filter` runs after allocation and never changes shares. It can read the allocated column. Selecting customer A keeps A's January share of 225, because B's weight is still in North's denominator. The library computes every allocation over the whole population before it selects any row, so no recipient in a denominator is ever pruned.
 

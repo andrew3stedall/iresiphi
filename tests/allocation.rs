@@ -249,11 +249,9 @@ fn explain_names_each_filter_stage_and_the_denominator() {
     );
     let filter = node("output:customer_targets/filter");
     assert_eq!(filter["applies"], "after_allocation");
-    assert!(
-        filter["retains"]
-            .as_str()
-            .unwrap()
-            .contains("never changes shares")
+    assert_eq!(
+        filter["retains"],
+        "population members where the predicate is true; it runs after allocation and never changes shares or the recipients in any denominator"
     );
     let output = node("output:customer_targets");
     assert!(output["columns"].as_array().unwrap().contains(&json!(

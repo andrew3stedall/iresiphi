@@ -242,7 +242,7 @@ fn predicate_nodes(r: &Recipe, out: &Output, unsupported: &mut Vec<Json>) -> Vec
             node["applies"] = json!(applies);
             node["retains"] = json!(match applies {
                 "after_allocation" =>
-                    "member rows where the predicate is true; it runs after allocation and never changes shares or the recipients in any denominator",
+                    "population members where the predicate is true; it runs after allocation and never changes shares or the recipients in any denominator",
                 "after_grouping" =>
                     "group rows where the predicate is true; it changes no measure and no group population",
                 _ => "rows where the predicate is true; false and unknown are excluded",
