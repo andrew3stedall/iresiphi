@@ -127,6 +127,20 @@ test('save makes a new file', t => {
   assert.equal(fs.readFileSync(file, 'utf8'), 'mine');
 });
 
+test('rows that a result does not hold', async t => {
+  const {root, files} = temporary(t);
+  const refused = (result, name, code, message) => assert.throws(() => [...result.rows(name)], error => error.code === code && error.message.includes(message));
+  const written = await rsp.run(recipe, files, {destination: path.join(root, 'bundle')});
+  // tests/python_files.py expects the same text.
+  refused(written, 'out', 'OUTPUT_WRITTEN', "OUTPUT_WRITTEN [result] output:out: the rows of out are in the run's destination and not in its result\n"
+    + 'How to fix: Read them from that directory, with read_bundle in Python. To have them in the result, run without a destination.');
+  refused(written, 'ot', 'UNKNOWN_OUTPUT', 'the run has no output ot; did you mean out?');
+  const kept = await rsp.run(recipe, files);
+  refused(kept, 'constructor', 'UNKNOWN_OUTPUT', 'the run has no output constructor; it has out');
+  const failed = await rsp.run(recipe, {items: rsp.csv(path.join(root, 'none.csv'))}).catch(error => error);
+  refused(failed.report, 'out', 'UNKNOWN_OUTPUT', 'the run did not finish, so it has no rows of out');
+});
+
 describe('the README example', () => {
   const blocks = language => [...fs.readFileSync('../../README.md', 'utf8').matchAll(new RegExp(`^\`\`\`${language}\n(.*?)^\`\`\``, 'gms'))].map(match => match[1]);
   test('compiles with type checking and prints what the README says', t => {

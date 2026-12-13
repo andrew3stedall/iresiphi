@@ -153,6 +153,20 @@ class Files(unittest.TestCase):
         with self.assertRaises(rsp.HandleClosedError):
             result.rows("out")
 
+    def test_rows_that_a_result_does_not_hold(self):
+        # bindings/node/test/files.test.js expects the same text.
+        with rsp.run(recipe, self.files, destination=self.root / "bundle") as result:
+            self.assertEqual(self.refused("OUTPUT_WRITTEN", result.rows, "out"),
+                             "OUTPUT_WRITTEN [result] output:out: the rows of out are in the run's destination and not in its result\n"
+                             "How to fix: Read them from that directory, with read_bundle in Python. "
+                             "To have them in the result, run without a destination.")
+            self.refused("OUTPUT_WRITTEN", result.row_count, "out")
+            self.assertIn("the run has no output ot; did you mean out?", self.refused("UNKNOWN_OUTPUT", result.rows, "ot"))
+        with self.assertRaises(rsp.IresiphiError) as failed:
+            rsp.run(recipe, {"items": rsp.csv(self.root / "none.csv")})
+        self.assertIn("the run did not finish, so it has no rows of out",
+                      self.refused("UNKNOWN_OUTPUT", failed.exception.report.rows, "out"))
+
     def test_save_makes_a_new_file(self):
         path = self.root / "items.iresiphi"
         recipe.save(path)

@@ -2524,19 +2524,24 @@ pub(crate) fn check_files_have_sources(recipe: &Recipe, bindings: &Bindings) -> 
     else {
         return Ok(());
     };
-    let closest = sources
-        .iter()
-        .map(|source| (edits(unknown, source), source))
-        .min()
-        .filter(|(edits, source)| edits * 2 <= source.chars().count());
-    let hint = match closest {
-        Some((_, source)) => format!("did you mean {source}?"),
-        None => format!("it has {}", sources.join(", ")),
-    };
+    let hint = known_names(unknown, &sources);
     Err(error(
         "UNKNOWN_SOURCE",
         format!("a file is given for {unknown}, and the recipe has no such source; {hint}"),
     ))
+}
+/// What to say after refusing the name `unknown`: the name it is close to, or every
+/// name there is.
+pub(crate) fn known_names(unknown: &str, known: &[&str]) -> String {
+    let closest = known
+        .iter()
+        .map(|name| (edits(unknown, name), name))
+        .min()
+        .filter(|(edits, name)| edits * 2 <= name.chars().count());
+    match closest {
+        Some((_, name)) => format!("did you mean {name}?"),
+        None => format!("it has {}", known.join(", ")),
+    }
 }
 /// How many characters to insert, remove or replace to turn `a` into `b`.
 fn edits(a: &str, b: &str) -> usize {

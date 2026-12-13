@@ -70,6 +70,49 @@ pub struct RunReport {
     pub diagnostics: Vec<Error>,
     pub manifest: serde_json::Value,
 }
+impl RunReport {
+    /// The rows of one output.
+    pub fn table(&self, name: &str) -> Result<&Table> {
+        self.tables
+            .get(name)
+            .ok_or_else(|| missing_table(name, &self.manifest))
+    }
+}
+
+/// Why a run with this manifest holds no rows of the output `name`: it wrote them to
+/// its destination, it has no such output, or it did not finish.
+pub fn missing_table(name: &str, manifest: &serde_json::Value) -> Error {
+    let outputs: Vec<&str> = manifest["schema"]
+        .as_object()
+        .map(|schema| schema.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let error = |code: &str, message: String, remediation: &str| {
+        Error::new(code, "result", message)
+            .with_subject(format!("output:{name}"))
+            .with_remediation(remediation)
+    };
+    if outputs.is_empty() {
+        return error(
+            "UNKNOWN_OUTPUT",
+            format!("the run did not finish, so it has no rows of {name}"),
+            "Read the diagnostics to see why the run stopped, and run again.",
+        );
+    }
+    if !outputs.contains(&name) {
+        let hint = crate::validation::known_names(name, &outputs);
+        return error(
+            "UNKNOWN_OUTPUT",
+            format!("the run has no output {name}; {hint}"),
+            "Give the name of an output of the recipe.",
+        );
+    }
+    error(
+        "OUTPUT_WRITTEN",
+        format!("the rows of {name} are in the run's destination and not in its result"),
+        "Read them from that directory, with read_bundle in Python. To have them in the result, run without a destination.",
+    )
+}
+
 #[derive(Default)]
 pub struct ExecutionContext {
     busy: AtomicBool,
