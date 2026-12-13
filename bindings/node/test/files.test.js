@@ -133,7 +133,7 @@ test('rows that a result does not hold', async t => {
   const written = await rsp.run(recipe, files, {destination: path.join(root, 'bundle')});
   // tests/python_files.py expects the same text.
   refused(written, 'out', 'OUTPUT_WRITTEN', "OUTPUT_WRITTEN [result] output:out: the rows of out are in the run's destination and not in its result\n"
-    + 'How to fix: Read them from that directory, with read_bundle in Python. To have them in the result, run without a destination.');
+    + 'How to fix: Read them from that directory, with read_bundle in Python or readBundle in TypeScript. To have them in the result, run without a destination.');
   refused(written, 'ot', 'UNKNOWN_OUTPUT', 'the run has no output ot; did you mean out?');
   const kept = await rsp.run(recipe, files);
   refused(kept, 'constructor', 'UNKNOWN_OUTPUT', 'the run has no output constructor; it has out');
@@ -151,9 +151,36 @@ test('evidence that a result does not hold', async t => {
   // tests/python_files.py expects the same text.
   assert.throws(() => written.evidence(), error => error.code === 'OUTPUT_WRITTEN' && error.message.includes(
     "OUTPUT_WRITTEN [result] output:_evidence: the primary evidence is in the run's destination and not in its result\n"
-    + 'How to fix: Read the table _evidence from that directory, with read_bundle in Python. To have the evidence in the result, run without a destination.'));
+    + 'How to fix: Read the table _evidence from that directory, with read_bundle in Python or readBundle in TypeScript. To have the evidence in the result, run without a destination.'));
   assert.throws(() => written.evidence('candidate'), {code: 'OUTPUT_WRITTEN'});
   assert.deepEqual(written.evidence('allocation'), []);
+});
+
+test('a written directory reads back as the rows of a result', async t => {
+  const {root, write} = temporary(t), destination = path.join(root, 'bundle');
+  const Entry = rsp.record({id: rsp.text(), note: rsp.text({nullable: true}), amount: rsp.decimal({nullable: true}), units: rsp.integer(), sold: rsp.date(), paid: rsp.boolean()}, {identity: 'id'});
+  const entries = rsp.source('entries', Entry, {array: ''});
+  const {id, note, amount, units, sold, paid} = entries;
+  const typed = rsp.recipe('Typed', rsp.output('out', {oneRowPer: entries, columns: {id, note, amount, units, sold, paid}}));
+  const files = {entries: rsp.json(write('a.json', JSON.stringify([
+    {id: '1', note: '\\N', amount: '12345678901234567890.10', units: '9007199254740993', sold: '2026-02-28', paid: true},
+    {id: '2', note: 'a "b",\n\\c', amount: null, units: '-1', sold: '2024-02-29', paid: false},
+    {id: '3', note: null, amount: '0.00', units: '0', sold: '2026-01-01', paid: true}])))};
+  const policy = {evidence: 'full'}, kept = await rsp.run(typed, files, {policy});
+  await rsp.run(typed, files, {policy, destination});
+  const tables = await rsp.readBundle(destination);
+  assert.deepEqual(tables.out, [...kept.rows('out')]);
+  assert.deepEqual([tables.out[0].note, tables.out[0].units, tables.out[1].amount], ['\\N', 9007199254740993n, null]);
+  assert.deepEqual(Object.keys(tables), ['_candidate_evidence', '_detail_evidence', '_evidence', '_reconciliation', 'out']);
+  assert.equal(tables._evidence.length, kept.evidence().length);
+
+  const refused = (directory, code) => assert.rejects(rsp.readBundle(directory), error => error instanceof rsp.IresiphiError && error.code === code);
+  await refused(undefined, 'INVALID_ARGUMENT');
+  const file = path.join(destination, JSON.parse(fs.readFileSync(path.join(destination, 'schema.json'), 'utf8')).csv.files.out);
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('2024-02-29', '2023-02-29'));
+  await refused(destination, 'INVALID_BUNDLE');
+  fs.rmSync(path.join(destination, 'manifest.json'));
+  await refused(destination, 'OUTPUT_IO');
 });
 
 describe('the README example', () => {

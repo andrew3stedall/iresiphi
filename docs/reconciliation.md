@@ -275,7 +275,7 @@ combined variance: {'comparable': '15.00', 'null_rows': 1, 'population': None, '
 
 ### Reading typed tables and evidence from a bundle
 
-Use `iresiphi.read_bundle` (Python) or `iresiphi::sink::read_bundle` (Rust) to decode logical table names, `\N` nulls, leading backslash escapes, and exact decimal types from `schema.json`.
+Use `iresiphi.read_bundle` (Python), `readBundle` (TypeScript) or `iresiphi::sink::read_bundle` (Rust) to decode logical table names, `\N` nulls, leading backslash escapes, and exact decimal types from `schema.json`.
 
 ```sh
 python -c '

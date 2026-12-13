@@ -132,7 +132,7 @@ pub fn check_evidence(kind: &str, manifest: &serde_json::Value) -> Result<()> {
         format!("the {kind} evidence is in the run's destination and not in its result"),
     )
     .with_subject(format!("output:{table}"))
-    .with_remediation(format!("Read the table {table} from that directory, with read_bundle in Python. To have the evidence in the result, run without a destination.")))
+    .with_remediation(format!("Read the table {table} from that directory, with read_bundle in Python or readBundle in TypeScript. To have the evidence in the result, run without a destination.")))
 }
 
 /// Why a run with this manifest holds no rows of the output `name`: it wrote them to
@@ -165,7 +165,7 @@ pub fn missing_table(name: &str, manifest: &serde_json::Value) -> Error {
     error(
         "OUTPUT_WRITTEN",
         format!("the rows of {name} are in the run's destination and not in its result"),
-        "Read them from that directory, with read_bundle in Python. To have them in the result, run without a destination.",
+        "Read them from that directory, with read_bundle in Python or readBundle in TypeScript. To have them in the result, run without a destination.",
     )
 }
 

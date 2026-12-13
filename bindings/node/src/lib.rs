@@ -3,6 +3,7 @@ use iresiphi::{CancellationToken, ExecutionContext, Recipe, access::Access};
 use napi::{Env, JsString, Task, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 fn envelope(result: Result<Value, iresiphi::Error>) -> String {
     match result {
@@ -169,4 +170,24 @@ pub fn execute(
     prepare()
         .map(AsyncTask::new)
         .map_err(|e| napi::Error::from_reason(json!({"error": e.completed()}).to_string()))
+}
+pub struct ReadBundleTask {
+    path: PathBuf,
+}
+impl Task for ReadBundleTask {
+    type Output = String;
+    type JsValue = JsString;
+    fn compute(&mut self) -> napi::Result<String> {
+        Ok(envelope(
+            iresiphi::sink::read_bundle(&self.path).map(|tables| json!(tables)),
+        ))
+    }
+    fn resolve(&mut self, env: Env, output: String) -> napi::Result<JsString> {
+        env.create_string(&output)
+    }
+}
+/// Read the tables of a committed directory bundle on a worker thread.
+#[napi]
+pub fn read_bundle(path: String) -> AsyncTask<ReadBundleTask> {
+    AsyncTask::new(ReadBundleTask { path: path.into() })
 }
