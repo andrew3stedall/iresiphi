@@ -438,7 +438,7 @@ class Running(unittest.TestCase):
         out = collect(recipe, lines=LINES, prices=PRICES)
         self.assertEqual([(row["sku"], row["lines"], row["cost"]) for row in out["by_sku"]], [("A", 2, D("57.50"))])
         self.assertEqual(out["by_lines"], [
-            {"lines": 2, "skus": 1, "cost": D("57.50"), "each": 1, "_status": "matched"}])
+            {"lines": 2, "skus": 1, "cost": D("57.50"), "each": 1, "_status": "matched", "_reason": None}])
         # Line 4 has no price, so the filter leaves it out. The run still reports it.
         with tempfile.TemporaryDirectory() as folder:
             files = {"lines": LINES, "prices": PRICES}
@@ -457,8 +457,11 @@ class Running(unittest.TestCase):
         by_sku = rsp.output("by_sku", one_row_per=review.sku, columns={"most": review.quantity.max()})
         skus = rsp.output("skus", one_row_per=[], columns={"skus": rsp.count(by_sku), "most": by_sku.most.max()})
         out = collect(rsp.recipe("totals", [review, total, by_sku, skus]), lines=LINES, prices=PRICES)
-        self.assertEqual(out["total"], [{"lines": 4, "quantity": D(11), "left": D(89), "_status": "unresolved"}])
-        self.assertEqual(out["skus"], [{"skus": 3, "most": D(5), "_status": "unresolved"}])
+        unmatched = "lines_prices unmatched: no candidate with an equal key"
+        self.assertEqual(out["total"], [{"lines": 4, "quantity": D(11), "left": D(89), "_status": "unresolved",
+                                         "_reason": f"1 of 4 rows: {unmatched}"}])
+        self.assertEqual(out["skus"], [{"skus": 3, "most": D(5), "_status": "unresolved",
+                                        "_reason": f"1 of 3 groups: {unmatched}"}])
 
     def test_summary_of_details(self):
         refund = lines.details(refunds, on={"line": lines.id})

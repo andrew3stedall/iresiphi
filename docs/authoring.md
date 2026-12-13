@@ -230,7 +230,9 @@ error that shows the list to write.
 
 A summary reads the rows that the earlier output's `filter` kept, and their `_status`
 carries over. One `unresolved` row makes its group `unresolved`. Otherwise one
-`incomplete` row, or a null that a total skipped, makes it `incomplete`.
+`incomplete` row, or a null that a total skipped, makes it `incomplete`. `_reason` says
+which causes there were and how many of the rows had each, such as
+`2 of 5 groups: lines_rates unmatched: no candidate with an equal key`.
 
 A line that the filter left out and that did not resolve is not in the summary. The
 run still counts it as unresolved and records it in the evidence with `"excluded": true`.

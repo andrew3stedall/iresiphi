@@ -3,7 +3,8 @@
 //! last such output has read them.
 use super::{
     check, engine_error,
-    groups::{Grouping, Member, Standing, group, group_key},
+    groups::{GroupRow, Grouping, Member, Standing, group, group_key},
+    reasons::{Causes, text_bytes},
     tag_expr,
 };
 use crate::{
@@ -22,29 +23,33 @@ pub(super) struct FinishedRow {
     values: FieldMap<Value>,
     status: &'static str,
     reason: Value,
+    causes: Causes,
     /// The output, and the record or group the row was made from.
     reference: SourceReference,
     bytes: usize,
 }
 impl FinishedRow {
-    /// `row` holds at least the columns in `names`.
+    /// `row` holds at least the columns in `names`, and its `_reason`.
     pub(super) fn new(
         names: &FieldNames,
         row: &BTreeMap<String, Value>,
         status: &'static str,
-        reason: Value,
+        causes: Causes,
         reference: SourceReference,
     ) -> Result<Self> {
         let columns = names.iter().map(|name| row.get(name).cloned());
         let values = columns.map(|v| v.unwrap_or(Value::Null)).collect();
         let values = FieldMap::from_values(names.clone(), values);
+        let reason = row["_reason"].clone();
         let bytes =
             crate::admission::serialized_size(&(&values, status, &reason, &reference.location))
-                .map_err(engine_error)?;
+                .map_err(engine_error)?
+                + text_bytes(&causes);
         Ok(Self {
             values,
             status,
             reason,
+            causes,
             reference,
             bytes,
         })
@@ -131,7 +136,11 @@ pub(super) fn write_groups<'a>(
     finished: &mut Finished<'a>,
 ) -> Result<()> {
     let names = finished.names(&output.id);
-    for row in grouping.rows {
+    for GroupRow {
+        values: row,
+        causes,
+    } in grouping.rows
+    {
         if let Some(names) = &names {
             let keys: BTreeMap<&str, serde_json::Value> = output
                 .group_by
@@ -151,7 +160,7 @@ pub(super) fn write_groups<'a>(
             };
             finished.keep(
                 &output.id,
-                FinishedRow::new(names, &row, status, Value::Null, reference)?,
+                FinishedRow::new(names, &row, status, causes, reference)?,
             )?;
         }
         results.row(&output.id, row)?;
@@ -303,6 +312,7 @@ fn member(
         key: group_key(keys.values())?,
         keys,
         standing,
+        causes: row.causes.clone(),
         inputs,
         reference: row.reference.clone(),
     })

@@ -43,9 +43,7 @@ pub(super) fn output_columns(r: &Recipe, out: &Output) -> Json {
         columns.push(json!({"name": name, "type": Type::String, "role": role, "grain": grain}))
     };
     text("_status", "status");
-    if !grouped {
-        text("_reason", "reason");
-    }
+    text("_reason", "reason");
     if out.detail && !grouped {
         text("_parent", "parent");
     }

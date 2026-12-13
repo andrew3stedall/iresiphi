@@ -1,5 +1,9 @@
 //! Reduce the lines of a grouped output to one row per group.
-use super::{Table, expressions::reduce, tag_expr};
+use super::{
+    expressions::reduce,
+    reasons::{Causes, group_reason},
+    tag_expr,
+};
 use crate::model::*;
 use std::collections::BTreeMap;
 
@@ -13,6 +17,8 @@ pub(super) struct Member {
     pub(super) key: String,
     pub(super) keys: BTreeMap<String, Value>,
     pub(super) standing: Standing,
+    /// Why the line did not resolve.
+    pub(super) causes: Causes,
     /// Per measure: the line's input value, or `None` when the aggregate input
     /// predicate excluded the line from that measure.
     pub(super) inputs: Vec<Option<Value>>,
@@ -46,8 +52,15 @@ impl Standing {
     }
 }
 
+/// One group, as the row it became.
+pub(super) struct GroupRow {
+    pub(super) values: BTreeMap<String, Value>,
+    /// What its `_reason` is made from, for an output that summarises this one.
+    pub(super) causes: Causes,
+}
+
 pub(super) struct Grouping {
-    pub(super) rows: Table,
+    pub(super) rows: Vec<GroupRow>,
     pub(super) groups: usize,
     pub(super) null_inputs: BTreeMap<String, usize>,
 }
@@ -65,17 +78,20 @@ pub(super) fn group(
     for member in members {
         groups.entry(member.key.as_str()).or_default().push(member);
     }
+    let of_groups = recipe
+        .output(&output.anchor)
+        .is_some_and(|read| !read.aggregates.is_empty());
     let mut null_inputs = BTreeMap::new();
     let mut rows = vec![];
     for lines in groups.values() {
         let mut result = lines[0].keys.clone();
-        let mut skipped_nulls = false;
+        let mut skipped = vec![];
         for (i, aggregate) in output.aggregates.iter().enumerate() {
             let values: Vec<Value> = lines.iter().filter_map(|m| m.inputs[i].clone()).collect();
             if ["sum", "min", "max"].contains(&aggregate.function.as_str()) {
                 let nulls = values.iter().filter(|v| **v == Value::Null).count();
                 if nulls > 0 {
-                    skipped_nulls = true;
+                    skipped.push((aggregate.name.as_str(), nulls));
                     *null_inputs.entry(aggregate.name.clone()).or_default() += nulls;
                 }
             }
@@ -94,18 +110,21 @@ pub(super) fn group(
             );
         }
         // A measure that skipped null inputs is never labelled complete.
-        let skipped = if skipped_nulls {
-            Standing::Incomplete
-        } else {
+        let complete = if skipped.is_empty() {
             Standing::Matched
+        } else {
+            Standing::Incomplete
         };
-        let status = lines.iter().map(|m| m.standing).fold(skipped, Ord::max);
+        let status = lines.iter().map(|m| m.standing).fold(complete, Ord::max);
         result.insert(
             "_status".into(),
             Value::String {
                 value: status.name().into(),
             },
         );
+        let read: Vec<&Causes> = lines.iter().map(|line| &line.causes).collect();
+        let (reason, causes) = group_reason(&output.id, &read, of_groups, &skipped);
+        result.insert("_reason".into(), reason);
         // Computed columns and the final predicate read the group row itself.
         let finished = |expr: &Expr, row: &BTreeMap<String, Value>| {
             crate::eval::eval_validated(
@@ -141,7 +160,10 @@ pub(super) fn group(
         for measure in output.aggregates.iter().filter(|a| a.hidden) {
             result.remove(&measure.name);
         }
-        rows.push(result);
+        rows.push(GroupRow {
+            values: result,
+            causes,
+        });
     }
     Ok(Grouping {
         rows,

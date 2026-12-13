@@ -160,6 +160,17 @@ rsp.status(rows=None)
 A row of a summary is `"matched"` too, unless one of its rows did not resolve, which
 makes it `"unresolved"`, or a total left out a null, which makes it `"incomplete"`.
 
+`_reason` then counts each cause in the rows it summarises, the most frequent first, and
+names each total that left out a null. Supplier `s2` above has this one:
+
+```text
+1 of 2 rows: lines_rates unmatched: no candidate with an equal key; variance skipped 1 null input
+```
+
+A summary of a summary counts groups instead of rows. It names at most five causes and
+says how many more there are. `_reason` is for people to read, so `rsp.status` is what a
+recipe can test.
+
 ### Example
 
 ```python

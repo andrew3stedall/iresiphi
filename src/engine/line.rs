@@ -9,6 +9,7 @@ use super::{
     line_evidence::{GroupInputs, LineRecord},
     lines::{Chunk, LinePlan, Lines},
     lookups::{Outcome, resolve_path},
+    reasons::{Cause, Causes},
     records::View,
     summaries::FinishedRow,
     tag_expr,
@@ -68,6 +69,11 @@ impl<'a> LinePlan<'a> {
         line.allocated(&mut values.named);
         let clashes = line.clashes();
         let settled = line.settle();
+        let causes = if self.grouped() || self.kept() {
+            line.causes()
+        } else {
+            vec![]
+        };
         values.settle(&settled, self.ordered);
 
         // Conditions on a measure apply to its input, before lines are grouped.
@@ -120,11 +126,12 @@ impl<'a> LinePlan<'a> {
                 key: group_key(keys.values())?,
                 keys,
                 standing: Standing::named(settled.status),
+                causes,
                 inputs,
                 reference: reference.clone(),
             });
         } else if !excluded {
-            self.write(values, &settled, reference, out)?;
+            self.write(values, &settled, causes, reference, out)?;
         }
         if recorded {
             let record = LineRecord {
@@ -154,6 +161,7 @@ impl<'a> LinePlan<'a> {
         &self,
         values: LineValues<'_>,
         settled: &Settled,
+        causes: Causes,
         reference: &SourceReference,
         out: &mut Lines,
     ) -> Result<()> {
@@ -181,7 +189,7 @@ impl<'a> LinePlan<'a> {
                 names,
                 &named,
                 settled.status,
-                settled.reason.clone(),
+                causes,
                 reference,
             )?);
         }
@@ -445,6 +453,19 @@ impl<'p> Line<'p, '_> {
             });
         }
         clashes
+    }
+
+    /// What kept the line from resolving, for an output that summarises it.
+    fn causes(&self) -> Causes {
+        let mut texts: Vec<&str> = vec![];
+        for found in self.reasons.iter().filter(|o| o.status != "matched") {
+            let text = found.reason.as_deref().unwrap_or(found.status);
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+        let cause = |text: &str| (Cause::Line(text.into()), 0);
+        texts.into_iter().map(cause).collect()
     }
 
     /// The status of the line and the reasons for it, each said once.

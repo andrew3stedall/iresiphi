@@ -171,6 +171,11 @@ fn a_summary_reads_the_rows_a_filter_kept() {
         ),
         [["N", "3", "60", "40", "incomplete"]]
     );
+    // It names what this summary left out, and not the line that the filter did.
+    assert_eq!(
+        values(&report.tables["regions"], &["_reason"]),
+        [["paid skipped 1 null input"]]
+    );
     // The summary shows nothing of L4, so the run and its evidence must.
     assert_eq!(report.status, "succeeded_with_unresolved");
     assert_eq!(report.manifest["unresolved_rows"], 1);
@@ -283,6 +288,36 @@ fn three_stages_carry_the_status_of_the_first() {
         values(&report.tables["total"], &["billed", "unpaid", "_status"]),
         [["105", "20", "unresolved"]]
     );
+    // Each summary names the causes of the first, counted in the rows it read.
+    let reasons = |output: &str| values(&report.tables[output], &["_status", "_reason"]);
+    let unmatched = "customer unmatched: no candidate with an equal key";
+    assert_eq!(
+        reasons("by_customer"),
+        [
+            ["incomplete", "paid skipped 1 null input"],
+            ["matched", "null"],
+            ["matched", "null"],
+            [
+                "unresolved",
+                &format!("1 of 1 row: {unmatched}; charge skipped 1 null input")
+            ],
+        ]
+    );
+    let paid = "by_customer.paid skipped 1 null input across 1 of 2 groups";
+    let charge = "by_customer.charge skipped 1 null input across 1 of 2 groups";
+    let south = format!("1 of 2 groups: {unmatched}; {charge}");
+    assert_eq!(
+        reasons("by_region"),
+        [["incomplete", paid], ["unresolved", &south]]
+    );
+    assert_eq!(
+        reasons("total"),
+        [["unresolved", &format!("{south}; {paid}")]]
+    );
+    // The evidence of a summary gives the reason of the row it read.
+    let records = report.evidence.iter().filter(|r| r["output"] == "total");
+    let recorded: Vec<_> = records.map(|r| &r["reason"]["value"]).collect();
+    assert_eq!(recorded, [paid, south.as_str()]);
     // Five lines, whichever outputs read them; each summary counts its own input.
     assert_eq!(report.manifest["resolved_rows"], 4);
     assert_eq!(report.manifest["unresolved_rows"], 1);
@@ -347,7 +382,10 @@ fn three_stages_carry_the_status_of_the_first() {
     let schema: Json = serde_json::from_str(&schema).unwrap();
     let file = schema["csv"]["files"]["total"].as_str().unwrap();
     let total = std::fs::read_to_string(bundle.join(file)).unwrap();
-    assert_eq!(total.lines().nth(1), Some("60,20,incomplete"));
+    assert_eq!(
+        total.lines().nth(1),
+        Some("60,20,incomplete,by_customer.paid skipped 1 null input across 1 of 1 group")
+    );
 }
 
 #[test]
