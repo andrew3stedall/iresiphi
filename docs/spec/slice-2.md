@@ -48,7 +48,7 @@ Expected, through the public validate/explain/run seam:
    - Duplicate source partition keys: error, as for any identity violation.
 7. Filter timing is visible. A recipient filter runs before normalization and changes shares. An output filter runs after allocation and never changes shares. Explain names each filter's stage. Dependency pruning must keep recipients that are in the denominator but not in the output.
 8. Allocated columns carry ownership and grain metadata in the output schema: origin source and partition grain, transition `allocated`. Totals for an allocated column are reported alongside the source total they conserve. Broadcast columns keep transition `broadcast` and are excluded from additive totals.
-9. Mixed currency within a partition, or between quantity and a currency-carrying recipient, is rejected as today.
+9. Amounts carry no currency, so nothing detects a partition that mixes them. A source that holds several currencies needs the currency among its partition keys.
 10. Evidence records, per partition: quantity, recipient count, weight sum, assigned sum, residual, policy. Per recipient: weight, exact share before quantization where it terminates within 38 digits (otherwise a flag), and assigned amount.
 11. Budgets, cancellation and bundle delivery apply unchanged. The population size counts toward the existing row limits before it is materialized.
 
