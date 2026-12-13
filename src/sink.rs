@@ -5,11 +5,19 @@
 //! The active run holds an exclusive `flock` on its staging directory. Publication is a
 //! single `renameat2(RENAME_NOREPLACE)`; filesystems without that primitive are refused.
 //! This is atomic visibility, not an fsync-backed durability guarantee.
-use crate::{
-    cancel::{Cancellation, RunPhase},
-    model::{Error, Policy, Result, Type, Value},
+pub use crate::bundle::{
+    DeliveryCleanup, DeliveryFailure, Leftover, Published, Skipped, StagingCleanup, publish_bundle,
 };
-use serde::{Deserialize, Serialize};
+pub(crate) use crate::bundle::{leftover_context, push_csv_text, schema_columns};
+pub use crate::bundle_reader::{read_bundle, visit_bundle_rows};
+use crate::{
+    bundle::{
+        BudgetWriter, MANIFEST_FILE, SCHEMA_FILE, bundle_file_name, csv_text, fail, io_error,
+        lexical, under_output_root, writer_error,
+    },
+    cancel::{Cancellation, RunPhase},
+    model::{Error, Policy, Result, Value},
+};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -22,19 +30,10 @@ use std::{
     },
     path::{Component, Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::Ordering,
 };
 
 const STAGE_PREFIX: &str = ".iresiphi-";
-const SCHEMA_FILE: &str = "schema.json";
-const MANIFEST_FILE: &str = "manifest.json";
-
-fn fail(code: &str, message: impl Into<String>) -> Error {
-    Error::new(code, "delivery", message)
-}
-fn io_error(error: std::io::Error) -> Error {
-    fail("OUTPUT_IO", error.to_string())
-}
 fn name(bytes: &[u8]) -> Result<CString> {
     CString::new(bytes).map_err(|_| fail("POLICY_DENIED", "path contains NUL"))
 }
@@ -74,19 +73,6 @@ fn directory_at(parent: i32, name: &CStr) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 /// Open `directory` below an approved output root without following any symlink.
-fn lexical(directory: &Path) -> bool {
-    directory.is_absolute()
-        && !directory
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-}
-fn under_output_root(directory: &Path, policy: &Policy) -> bool {
-    policy.allowed_output_roots.iter().any(|root| {
-        root.is_absolute()
-            && directory.starts_with(root)
-            && !root.components().any(|c| matches!(c, Component::ParentDir))
-    })
-}
 fn approved_directory(directory: &Path, policy: &Policy) -> Result<File> {
     if !lexical(directory) {
         return Err(fail(
@@ -184,45 +170,6 @@ fn stage_name(bytes: &[u8]) -> bool {
     bytes
         .strip_prefix(STAGE_PREFIX.as_bytes())
         .is_some_and(|s| s.len() == 32 && s.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-}
-/// Only files a stage itself creates; anything else marks a directory as not ours.
-/// A table is written as `part-<n>.csv` and named `table-<n>.csv` at commit.
-fn staged_file_name(bytes: &[u8]) -> bool {
-    bytes == SCHEMA_FILE.as_bytes()
-        || bytes == MANIFEST_FILE.as_bytes()
-        || [&b"table-"[..], &b"part-"[..]].iter().any(|prefix| {
-            bytes
-                .strip_prefix(*prefix)
-                .and_then(|s| s.strip_suffix(b".csv"))
-                .is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
-        })
-}
-
-/// A path that could not be removed, with the operating-system error.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Leftover {
-    pub path: PathBuf,
-    pub error: String,
-}
-/// Cleanup evidence for one delivery attempt, recorded in the run manifest.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct DeliveryCleanup {
-    /// The run-owned staging directory, if one was created.
-    pub staging: Option<PathBuf>,
-    /// The staging directory became the committed bundle.
-    pub committed: bool,
-    /// Owned paths that could not be removed after failure or cancellation.
-    pub leftovers: Vec<Leftover>,
-}
-#[derive(Debug, Clone)]
-pub struct Published {
-    pub bytes: usize,
-    pub cleanup: DeliveryCleanup,
-}
-#[derive(Debug, Clone)]
-pub struct DeliveryFailure {
-    pub error: Error,
-    pub cleanup: DeliveryCleanup,
 }
 
 struct Stage {
@@ -358,43 +305,6 @@ impl Drop for Stage {
         let _ = self.cleanup();
     }
 }
-
-/// Every file of one bundle shares `limits.output_bytes`. Evidence rows move
-/// from pending to written as their chunk reaches the file.
-struct BudgetWriter<'a> {
-    file: File,
-    total: Rc<Cell<usize>>,
-    pending_evidence: Rc<Cell<usize>>,
-    limit: usize,
-    cancel: &'a AtomicBool,
-    evidence: bool,
-}
-impl Write for BudgetWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if self.cancel.load(Ordering::Acquire) {
-            return Err(std::io::Error::other("CANCELLED"));
-        }
-        let total = self.total.get();
-        let pending = self.pending_evidence.get();
-        let remaining = if self.evidence {
-            pending.min(self.limit.saturating_sub(total))
-        } else {
-            self.limit.saturating_sub(total).saturating_sub(pending)
-        };
-        if bytes.len() > remaining {
-            return Err(std::io::Error::other("RESOURCE_LIMIT"));
-        }
-        let count = self.file.write(bytes)?;
-        self.total.set(total + count);
-        if self.evidence {
-            self.pending_evidence.set(pending - count);
-        }
-        Ok(count)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
-    }
-}
 /// The diagnostic code for a failed no-replace rename, by `errno`.
 fn publication_code(errno: Option<i32>) -> &'static str {
     match errno {
@@ -403,64 +313,6 @@ fn publication_code(errno: Option<i32>) -> &'static str {
         Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP) => "PUBLICATION_UNSUPPORTED",
         _ => "PUBLICATION_FAILED",
     }
-}
-
-fn writer_error(message: String) -> Error {
-    let code = if message.contains("CANCELLED") {
-        "CANCELLED"
-    } else if message.contains("RESOURCE_LIMIT") {
-        "RESOURCE_LIMIT"
-    } else {
-        "OUTPUT_IO"
-    };
-    fail(code, message)
-}
-
-/// CSV text for one value: `\N` is null and a leading backslash on any non-null
-/// representation is doubled, so empty text and literal `\N` stay distinct.
-fn csv_text(value: &Value) -> String {
-    let mut text = Vec::new();
-    push_csv_text(&mut text, value);
-    String::from_utf8(text).expect("CSV text of a value is UTF-8")
-}
-
-/// Append [`csv_text`] of `value` to `into`.
-pub(crate) fn push_csv_text(into: &mut Vec<u8>, value: &Value) {
-    let text = match value {
-        Value::Null => return into.extend_from_slice(b"\\N"),
-        Value::Boolean { value: true } => "true",
-        Value::Boolean { value: false } => "false",
-        Value::Int64 { value }
-        | Value::String { value }
-        | Value::Decimal { value, .. }
-        | Value::Date { value } => value,
-    };
-    if text.starts_with('\\') {
-        into.push(b'\\');
-    }
-    into.extend_from_slice(text.as_bytes());
-}
-
-pub(crate) fn schema_columns(schema: &serde_json::Value, table: &str) -> Result<Vec<String>> {
-    schema
-        .get(table)
-        .and_then(|table| table.get("columns"))
-        .and_then(|columns| columns.as_array())
-        .ok_or_else(|| {
-            fail(
-                "INVALID_SCHEMA",
-                format!("missing columns for output {table}"),
-            )
-        })?
-        .iter()
-        .map(|column| {
-            column
-                .get("name")
-                .and_then(|name| name.as_str())
-                .map(str::to_owned)
-                .ok_or_else(|| fail("INVALID_SCHEMA", "column lacks a name"))
-        })
-        .collect()
 }
 
 /// Output tables take CSV fields. Evidence tables take complete CSV rows.
@@ -825,68 +677,6 @@ impl<'a> Staged<'a> {
     }
 }
 
-/// Diagnostic context naming the staging paths cleanup could not remove.
-pub(crate) fn leftover_context(cleanup: &DeliveryCleanup) -> String {
-    format!(
-        "cleanup left: {}",
-        cleanup
-            .leftovers
-            .iter()
-            .map(|l| format!("{} ({})", l.path.display(), l.error))
-            .collect::<Vec<_>>()
-            .join("; ")
-    )
-}
-
-/// Publishes escaped CSV tables, the caller-provided complete type schema and a
-/// complete-marker manifest as one bundle at a NEW `destination`.
-///
-/// Cancellation is honoured until the no-replace rename. After a successful rename
-/// the run is committed: no cancellation check follows, and a failure while
-/// reporting (including a panic in [`Cancellation::entered`]) leaves the complete
-/// bundle, whose manifest carries the run ID.
-pub fn publish_bundle(
-    destination: &Path,
-    policy: &Policy,
-    tables: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
-    schema: &serde_json::Value,
-    manifest: &serde_json::Value,
-    cancel: &dyn Cancellation,
-) -> std::result::Result<Published, DeliveryFailure> {
-    let mut staged =
-        Staged::open(destination, policy, cancel).map_err(|error| DeliveryFailure {
-            error,
-            cleanup: DeliveryCleanup::default(),
-        })?;
-    let written = (|| -> Result<()> {
-        staged.start()?;
-        for (table, rows) in tables {
-            staged.begin(table, schema_columns(schema, table)?)?;
-            for row in rows {
-                staged.row(table, row)?;
-            }
-        }
-        Ok(())
-    })();
-    match written {
-        Ok(()) => staged.commit(schema, manifest),
-        Err(error) => Err(staged.fail(error)),
-    }
-}
-
-/// A staging-shaped entry that explicit cleanup left in place, and why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Skipped {
-    pub path: PathBuf,
-    pub reason: String,
-}
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct StagingCleanup {
-    pub removed: Vec<PathBuf>,
-    pub skipped: Vec<Skipped>,
-    pub leftovers: Vec<Leftover>,
-}
-
 /// Explicitly remove abandoned run-owned staging (for example after process death)
 /// directly inside `directory`, which must lie under an approved output root.
 ///
@@ -930,7 +720,7 @@ pub fn cleanup_staging(directory: &Path, policy: &Policy) -> Result<StagingClean
         let files = entries(&stage)?;
         let recognized = files.iter().all(|file| {
             let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-            staged_file_name(file.to_bytes())
+            bundle_file_name(file.to_bytes())
                 && unsafe {
                     libc::fstatat(
                         stage.as_raw_fd(),
@@ -972,275 +762,6 @@ pub fn cleanup_staging(directory: &Path, policy: &Policy) -> Result<StagingClean
         }
     }
     Ok(report)
-}
-
-fn valid_bundle_date(text: &str) -> bool {
-    if let [y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = *text.as_bytes() {
-        let digits = [y0, y1, y2, y3, m0, m1, d0, d1].map(|b| b.wrapping_sub(b'0'));
-        if digits.iter().all(|&d| d <= 9) {
-            let [y0, y1, y2, y3, m0, m1, d0, d1] = digits.map(u32::from);
-            let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3;
-            return chrono::NaiveDate::from_ymd_opt(year as i32, m0 * 10 + m1, d0 * 10 + d1)
-                .is_some();
-        }
-    }
-    // Chrono also accepts dates with variable-width or signed components.
-    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
-}
-
-type CellResult<T> = std::result::Result<T, &'static str>;
-
-fn bundle_boolean(text: &str) -> CellResult<bool> {
-    match text {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err("boolean"),
-    }
-}
-
-fn check_bundle_int(text: &str) -> CellResult<()> {
-    text.parse::<i64>().map(|_| ()).map_err(|_| "int64")
-}
-
-fn check_bundle_date(text: &str) -> CellResult<()> {
-    valid_bundle_date(text).then_some(()).ok_or("date")
-}
-
-fn check_bundle_decimal(text: &str) -> CellResult<()> {
-    crate::scalar::Decimal::validate_fixed_text(text).map_err(|_| "decimal")
-}
-
-fn update_bundle_text(
-    value: &mut String,
-    text: &str,
-    validate: impl FnOnce(&str) -> CellResult<()>,
-) -> CellResult<()> {
-    // Equal short text already passed validation in this column. For long
-    // fields, skip the comparison so a common prefix does not cost a second scan.
-    if text.len() <= 16 && value == text {
-        return Ok(());
-    }
-    validate(text)?;
-    text.clone_into(value);
-    Ok(())
-}
-
-/// Each slot belongs to one physical column of a fixed type. Its value can
-/// drive decoding until a null cell or the eager reader takes it out.
-fn decode_into(text: &str, data_type: Option<&Type>, slot: &mut Value) -> CellResult<()> {
-    let text = match text.as_bytes() {
-        [b'\\', b'N'] => {
-            *slot = Value::Null;
-            return Ok(());
-        }
-        [b'\\', b'\\', ..] => &text[1..],
-        [b'\\', ..] => return Err("undoubled leading backslash"),
-        _ => text,
-    };
-    match slot {
-        Value::String { value } => update_bundle_text(value, text, |_| Ok(())),
-        Value::Int64 { value } => update_bundle_text(value, text, check_bundle_int),
-        Value::Date { value } => update_bundle_text(value, text, check_bundle_date),
-        Value::Decimal { value } => update_bundle_text(value, text, check_bundle_decimal),
-        Value::Boolean { value } => {
-            *value = bundle_boolean(text)?;
-            Ok(())
-        }
-        Value::Null => {
-            *slot = match data_type {
-                Some(Type::Boolean) => Value::Boolean {
-                    value: bundle_boolean(text)?,
-                },
-                Some(Type::String) => Value::String { value: text.into() },
-                Some(Type::Int64) => {
-                    check_bundle_int(text)?;
-                    Value::Int64 { value: text.into() }
-                }
-                Some(Type::Date) => {
-                    check_bundle_date(text)?;
-                    Value::Date { value: text.into() }
-                }
-                Some(Type::Decimal) => {
-                    check_bundle_decimal(text)?;
-                    Value::Decimal { value: text.into() }
-                }
-                None => return Err("non-null value in a column without a declared type"),
-            };
-            Ok(())
-        }
-    }
-}
-
-#[cold]
-fn bundle_cell_error(table: &str, name: &str, row: usize, why: &str) -> Error {
-    fail(
-        "INVALID_BUNDLE",
-        format!("table {table:?}, column {name:?}, row {row}: {why}"),
-    )
-}
-
-/// The decoded rows of one bundle table, read one CSV record at a time.
-struct TableRows<'a> {
-    table: &'a str,
-    names: &'a [&'a str],
-    types: Vec<Option<Type>>,
-    reader: csv::Reader<File>,
-    record: csv::StringRecord,
-    values: Vec<Value>,
-    row: usize,
-}
-
-impl TableRows<'_> {
-    /// Decode the next record into the reused value buffer, in physical column order.
-    fn next(&mut self) -> Result<Option<&mut [Value]>> {
-        if !self
-            .reader
-            .read_record(&mut self.record)
-            .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?
-        {
-            return Ok(None);
-        }
-        self.row += 1;
-        for (index, ((data_type, text), value)) in self
-            .types
-            .iter()
-            .zip(self.record.iter())
-            .zip(&mut self.values)
-            .enumerate()
-        {
-            if let Err(why) = decode_into(text, data_type.as_ref(), value) {
-                return Err(bundle_cell_error(
-                    self.table,
-                    self.names[index],
-                    self.row,
-                    why,
-                ));
-            }
-        }
-        Ok(Some(&mut self.values))
-    }
-}
-
-/// Open each table of a complete bundle in schema order, after checking its CSV
-/// header against the schema, and hand its row reader to `table`.
-fn for_each_table(
-    bundle: &Path,
-    mut table: impl FnMut(&str, &[&str], &mut TableRows<'_>) -> Result<()>,
-) -> Result<()> {
-    let read = |file: &str| -> Result<serde_json::Value> {
-        let bytes = std::fs::read(bundle.join(file)).map_err(io_error)?;
-        serde_json::from_slice(&bytes).map_err(|e| fail("INVALID_BUNDLE", e.to_string()))
-    };
-    if read(MANIFEST_FILE)?.get("complete") != Some(&serde_json::Value::Bool(true)) {
-        return Err(fail("INVALID_BUNDLE", "bundle manifest is not complete"));
-    }
-    let schema = read(SCHEMA_FILE)?;
-    let files = schema["csv"]["files"]
-        .as_object()
-        .ok_or_else(|| fail("INVALID_BUNDLE", "schema lists no files"))?;
-    for (name, file) in files {
-        let file = file
-            .as_str()
-            .filter(|f| staged_file_name(f.as_bytes()))
-            .ok_or_else(|| fail("INVALID_BUNDLE", "invalid table file name"))?;
-        let columns = schema["tables"][name]["columns"]
-            .as_array()
-            .ok_or_else(|| fail("INVALID_BUNDLE", format!("no columns for {name}")))?;
-        let mut reader = csv::ReaderBuilder::new()
-            .has_headers(true)
-            .from_path(bundle.join(file))
-            .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?;
-        let headers = reader
-            .headers()
-            .map_err(|e| fail("INVALID_BUNDLE", e.to_string()))?;
-        if !headers
-            .iter()
-            .map(Some)
-            .eq(columns.iter().map(|c| c["name"].as_str()))
-        {
-            return Err(fail("INVALID_BUNDLE", format!("header mismatch in {name}")));
-        }
-        let names: Vec<&str> = columns
-            .iter()
-            .map(|column| column["name"].as_str().unwrap_or_default())
-            .collect();
-        let mut rows = TableRows {
-            table: name,
-            names: &names,
-            types: columns
-                .iter()
-                .map(|column| Type::deserialize(&column["type"]).ok())
-                .collect(),
-            reader,
-            record: csv::StringRecord::new(),
-            values: vec![Value::Null; names.len()],
-            row: 0,
-        };
-        table(name, &names, &mut rows)?;
-    }
-    Ok(())
-}
-
-/// Read a committed bundle back into typed tables using its companion schema.
-/// A bundle without a complete-marker manifest is refused.
-///
-/// The result holds every row of every table, one map per row, so memory grows
-/// with the whole bundle. Rust callers that consume rows in order can use
-/// [`visit_bundle_rows`] instead, which applies the same validation and holds
-/// one row at a time.
-pub fn read_bundle(bundle: &Path) -> Result<BTreeMap<String, Vec<BTreeMap<String, Value>>>> {
-    let mut tables = BTreeMap::new();
-    for_each_table(bundle, |table, names, rows| {
-        // Fill each map in key order from the physical row. Repeated names
-        // still have every cell validated, and the last value is retained.
-        let mut positions = BTreeMap::new();
-        for (index, &name) in names.iter().enumerate() {
-            positions.insert(name, index);
-        }
-        let sorted_indexes: Vec<_> = positions.values().copied().collect();
-        let empty_row: BTreeMap<_, _> = positions
-            .into_keys()
-            .map(|name| (name.to_owned(), Value::Null))
-            .collect();
-        let mut decoded = Vec::new();
-        while let Some(values) = rows.next()? {
-            let mut row = empty_row.clone();
-            for (value, &index) in row.values_mut().zip(&sorted_indexes) {
-                *value = std::mem::replace(&mut values[index], Value::Null);
-            }
-            decoded.push(row);
-        }
-        tables.insert(table.to_owned(), decoded);
-        Ok(())
-    })?;
-    Ok(tables)
-}
-
-/// Stream a committed bundle's rows to `visit` without collecting them.
-///
-/// Tables are visited in the order [`read_bundle`] returns them, and rows in
-/// physical CSV order. Each call receives the table name, the schema's column
-/// names and the row's typed values, both in physical column order, so a
-/// repeated column name appears once per column. A table without rows gets no
-/// calls. The value slice is reused between calls; clone what you keep.
-///
-/// Validation is the same as [`read_bundle`]'s, and its errors are the same
-/// errors. Rows are delivered as they are read, so rows before a malformed
-/// row, header or table have already been visited when the error is returned.
-/// An error returned by `visit` stops reading and is returned unchanged.
-///
-/// Memory holds the schema, one CSV record and one decoded row, independent of
-/// the number of rows.
-pub fn visit_bundle_rows(
-    bundle: &Path,
-    mut visit: impl FnMut(&str, &[&str], &[Value]) -> Result<()>,
-) -> Result<()> {
-    for_each_table(bundle, |table, names, rows| {
-        while let Some(values) = rows.next()? {
-            visit(table, names, values)?;
-        }
-        Ok(())
-    })
 }
 
 #[cfg(test)]

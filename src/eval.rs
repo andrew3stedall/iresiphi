@@ -12,16 +12,7 @@ fn fail(code: &str, message: impl Into<String>) -> Error {
 }
 fn decimal(v: &Value) -> Result<Decimal> {
     if let Value::Decimal { value } = v {
-        Decimal::parse(value).map_err(|e| {
-            fail(
-                if e.is_overflow() {
-                    "PRECISION_OVERFLOW"
-                } else {
-                    "INVALID_VALUE"
-                },
-                e.to_string(),
-            )
-        })
+        Decimal::parse(value).map_err(|e| fail(e.code("INVALID_VALUE"), e.to_string()))
     } else {
         Err(fail("TYPE_MISMATCH", "decimal required"))
     }

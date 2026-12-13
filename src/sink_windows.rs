@@ -3,11 +3,19 @@
 //! Staging is created as a unique sibling of the destination with a current-user
 //! ACL inherited by its files. The final MoveFile operation is same-volume and
 //! refuses to replace an existing bundle.
-use crate::{
-    cancel::{Cancellation, RunPhase},
-    model::{Error, Policy, Result, Type, Value},
+pub use crate::bundle::{
+    DeliveryCleanup, DeliveryFailure, Leftover, Published, Skipped, StagingCleanup, publish_bundle,
 };
-use serde::{Deserialize, Serialize};
+pub(crate) use crate::bundle::{leftover_context, push_csv_text, schema_columns};
+pub use crate::bundle_reader::{read_bundle, visit_bundle_rows};
+use crate::{
+    bundle::{
+        BudgetWriter, MANIFEST_FILE, SCHEMA_FILE, bundle_file_name, csv_text, fail, io_error,
+        lexical, under_output_root, writer_error,
+    },
+    cancel::{Cancellation, RunPhase},
+    model::{Error, Policy, Result, Value},
+};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -15,35 +23,13 @@ use std::{
     fs::{File, OpenOptions},
     io::{BufWriter, Write},
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::Ordering,
 };
 
 const STAGE_PREFIX: &str = ".iresiphi-";
 const STAGE_LOCK: &str = ".iresiphi-active.lock";
-const SCHEMA_FILE: &str = "schema.json";
-const MANIFEST_FILE: &str = "manifest.json";
-
-fn fail(code: &str, message: impl Into<String>) -> Error {
-    Error::new(code, "delivery", message)
-}
-fn io_error(error: std::io::Error) -> Error {
-    fail("OUTPUT_IO", error.to_string())
-}
-fn lexical(directory: &Path) -> bool {
-    directory.is_absolute()
-        && !directory
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-}
-fn under_output_root(directory: &Path, policy: &Policy) -> bool {
-    policy.allowed_output_roots.iter().any(|root| {
-        root.is_absolute()
-            && directory.starts_with(root)
-            && !root.components().any(|c| matches!(c, Component::ParentDir))
-    })
-}
 fn is_reparse(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     metadata.file_attributes() & 0x400 != 0
@@ -285,41 +271,9 @@ fn stage_name(name: &OsStr) -> bool {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
+/// Files of the bundle, and the lock that keeps another run from removing the stage.
 fn staged_file_name(name: &[u8]) -> bool {
-    name == SCHEMA_FILE.as_bytes()
-        || name == MANIFEST_FILE.as_bytes()
-        || name == STAGE_LOCK.as_bytes()
-        || [b"table-".as_slice(), b"part-".as_slice()]
-            .iter()
-            .any(|&prefix| {
-                name.strip_prefix(prefix)
-                    .and_then(|name| name.strip_suffix(b".csv"))
-                    .is_some_and(|digits| {
-                        !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
-                    })
-            })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Leftover {
-    pub path: PathBuf,
-    pub error: String,
-}
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct DeliveryCleanup {
-    pub staging: Option<PathBuf>,
-    pub committed: bool,
-    pub leftovers: Vec<Leftover>,
-}
-#[derive(Debug, Clone)]
-pub struct Published {
-    pub bytes: usize,
-    pub cleanup: DeliveryCleanup,
-}
-#[derive(Debug, Clone)]
-pub struct DeliveryFailure {
-    pub error: Error,
-    pub cleanup: DeliveryCleanup,
+    name == STAGE_LOCK.as_bytes() || bundle_file_name(name)
 }
 
 struct Stage {
@@ -401,41 +355,6 @@ impl Drop for Stage {
         let _ = self.cleanup();
     }
 }
-
-struct BudgetWriter<'a> {
-    file: File,
-    total: Rc<Cell<usize>>,
-    pending: Rc<Cell<usize>>,
-    limit: usize,
-    cancel: &'a AtomicBool,
-    evidence: bool,
-}
-impl Write for BudgetWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if self.cancel.load(Ordering::Acquire) {
-            return Err(std::io::Error::other("CANCELLED"));
-        }
-        let total = self.total.get();
-        let pending = self.pending.get();
-        let remaining = if self.evidence {
-            pending.min(self.limit.saturating_sub(total))
-        } else {
-            self.limit.saturating_sub(total).saturating_sub(pending)
-        };
-        if bytes.len() > remaining {
-            return Err(std::io::Error::other("RESOURCE_LIMIT"));
-        }
-        let count = self.file.write(bytes)?;
-        self.total.set(total + count);
-        if self.evidence {
-            self.pending.set(pending - count);
-        }
-        Ok(count)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
-    }
-}
 enum TableWriter<'a> {
     Csv(csv::Writer<BudgetWriter<'a>>),
     Evidence(BufWriter<BudgetWriter<'a>>),
@@ -451,7 +370,7 @@ pub(crate) struct Staged<'a> {
     stage: Option<Stage>,
     tables: BTreeMap<String, TableFile<'a>>,
     total: Rc<Cell<usize>>,
-    pending: Rc<Cell<usize>>,
+    pending_evidence: Rc<Cell<usize>>,
     limit: usize,
     cancel: &'a dyn Cancellation,
 }
@@ -479,7 +398,7 @@ impl<'a> Staged<'a> {
             stage: None,
             tables: BTreeMap::new(),
             total: Rc::new(Cell::new(0)),
-            pending: Rc::new(Cell::new(0)),
+            pending_evidence: Rc::new(Cell::new(0)),
             limit: policy.limits.output_bytes,
             cancel,
         })
@@ -528,7 +447,7 @@ impl<'a> Staged<'a> {
         let budget = BudgetWriter {
             file: self.stage.as_mut().unwrap().file(&filename)?,
             total: self.total.clone(),
-            pending: self.pending.clone(),
+            pending_evidence: self.pending_evidence.clone(),
             limit: self.limit,
             cancel: self.cancel.flag(),
             evidence,
@@ -563,11 +482,12 @@ impl<'a> Staged<'a> {
             > self
                 .limit
                 .saturating_sub(self.total.get())
-                .saturating_sub(self.pending.get())
+                .saturating_sub(self.pending_evidence.get())
         {
             return Err(writer_error("RESOURCE_LIMIT".into()));
         }
-        self.pending.set(self.pending.get() + bytes);
+        self.pending_evidence
+            .set(self.pending_evidence.get() + bytes);
         Ok(())
     }
     pub(crate) fn evidence_rows(&mut self, table: &str, rows: &[u8]) -> Result<()> {
@@ -634,7 +554,7 @@ impl<'a> Staged<'a> {
         let writer = BudgetWriter {
             file: self.stage.as_mut().unwrap().file(filename)?,
             total: self.total.clone(),
-            pending: self.pending.clone(),
+            pending_evidence: self.pending_evidence.clone(),
             limit: self.limit,
             cancel: self.cancel.flag(),
             evidence: false,
@@ -747,109 +667,6 @@ impl<'a> Staged<'a> {
         DeliveryFailure { error, cleanup }
     }
 }
-
-fn writer_error(message: String) -> Error {
-    let code = if message.contains("CANCELLED") {
-        "CANCELLED"
-    } else if message.contains("RESOURCE_LIMIT") {
-        "RESOURCE_LIMIT"
-    } else {
-        "OUTPUT_IO"
-    };
-    fail(code, message)
-}
-fn csv_text(value: &Value) -> String {
-    let mut bytes = Vec::new();
-    push_csv_text(&mut bytes, value);
-    String::from_utf8(bytes).expect("value text is UTF-8")
-}
-pub(crate) fn push_csv_text(into: &mut Vec<u8>, value: &Value) {
-    let text = match value {
-        Value::Null => return into.extend_from_slice(b"\\N"),
-        Value::Boolean { value: true } => "true",
-        Value::Boolean { value: false } => "false",
-        Value::Int64 { value }
-        | Value::String { value }
-        | Value::Decimal { value, .. }
-        | Value::Date { value } => value,
-    };
-    if text.starts_with('\\') {
-        into.push(b'\\');
-    }
-    into.extend_from_slice(text.as_bytes());
-}
-pub(crate) fn schema_columns(schema: &serde_json::Value, table: &str) -> Result<Vec<String>> {
-    schema
-        .get(table)
-        .and_then(|table| table.get("columns"))
-        .and_then(|columns| columns.as_array())
-        .ok_or_else(|| {
-            fail(
-                "INVALID_SCHEMA",
-                format!("missing columns for output {table}"),
-            )
-        })?
-        .iter()
-        .map(|column| {
-            column
-                .get("name")
-                .and_then(|name| name.as_str())
-                .map(str::to_owned)
-                .ok_or_else(|| fail("INVALID_SCHEMA", "column lacks a name"))
-        })
-        .collect()
-}
-pub(crate) fn leftover_context(cleanup: &DeliveryCleanup) -> String {
-    format!(
-        "cleanup left: {}",
-        cleanup
-            .leftovers
-            .iter()
-            .map(|l| format!("{} ({})", l.path.display(), l.error))
-            .collect::<Vec<_>>()
-            .join("; ")
-    )
-}
-pub fn publish_bundle(
-    destination: &Path,
-    policy: &Policy,
-    tables: &BTreeMap<String, Vec<BTreeMap<String, Value>>>,
-    schema: &serde_json::Value,
-    manifest: &serde_json::Value,
-    cancel: &dyn Cancellation,
-) -> std::result::Result<Published, DeliveryFailure> {
-    let mut staged =
-        Staged::open(destination, policy, cancel).map_err(|error| DeliveryFailure {
-            error,
-            cleanup: DeliveryCleanup::default(),
-        })?;
-    let written = (|| -> Result<()> {
-        staged.start()?;
-        for (table, rows) in tables {
-            staged.begin(table, schema_columns(schema, table)?)?;
-            for row in rows {
-                staged.row(table, row)?;
-            }
-        }
-        Ok(())
-    })();
-    match written {
-        Ok(()) => staged.commit(schema, manifest),
-        Err(error) => Err(staged.fail(error)),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Skipped {
-    pub path: PathBuf,
-    pub reason: String,
-}
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct StagingCleanup {
-    pub removed: Vec<PathBuf>,
-    pub skipped: Vec<Skipped>,
-    pub leftovers: Vec<Leftover>,
-}
 pub fn cleanup_staging(directory: &Path, policy: &Policy) -> Result<StagingCleanup> {
     let parent = checked_directory(directory, policy)?;
     let mut report = StagingCleanup::default();
@@ -923,5 +740,3 @@ pub fn cleanup_staging(directory: &Path, policy: &Policy) -> Result<StagingClean
     }
     Ok(report)
 }
-
-include!("sink_windows_reader.rs");
