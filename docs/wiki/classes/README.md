@@ -1,6 +1,6 @@
 # Classes Reference
 
-[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · **Classes** · [Functions](../functions/README.md) · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · [Types](../types/README.md) · [Exceptions](../exceptions/README.md)
+[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Writing a Recipe](../writing/README.md) · **Classes** · [Functions](../functions/README.md) · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · [Types](../types/README.md) · [Exceptions](../exceptions/README.md)
 
 Iresiphi exposes seven classes in Python. Six are Rust-owned native classes from `iresiphi._native`; [`Pipeline`](pipeline.md) is a pure-Python wrapper over [`Recipe`](recipe.md), runtime bindings, and policy.
 
@@ -36,4 +36,5 @@ Iresiphi exposes seven classes in Python. Six are Rust-owned native classes from
 
 - [Top-Level Functions & Constants](../functions/README.md)
 - [Exceptions & Diagnostic Records](../exceptions/README.md)
-- [Recipe Builders (`iresiphi.build`)](../builders/README.md)
+- [Writing a Recipe](../writing/README.md)
+- [Document Builders (`iresiphi.build`)](../builders/README.md)

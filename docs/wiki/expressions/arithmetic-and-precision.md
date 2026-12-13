@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Expressions](README.md) · **Arithmetic & Precision**
 
+> These functions write the recipe document. To write a recipe by hand, see [Values](../writing/values.md).
+
 | Builder | Summary |
 | --- | --- |
 | [`add`](#add) | Exact integer or decimal addition (`left + right`). |

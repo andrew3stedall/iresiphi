@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Builders](README.md) · **Outputs, Features & Recipes**
 
+> These functions write the recipe document. To write a recipe by hand, see [Outputs](../writing/outputs.md).
+
 Builders for reusable named features, output columns, output tables (line-level, detail, grouped, or population-anchored), and the top-level `.iresiphi` recipe document.
 
 | Builder | Summary |

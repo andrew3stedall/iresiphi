@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Expressions](README.md) · **References & Literals**
 
+> These functions write the recipe document. To write a recipe by hand, see [Values](../writing/values.md).
+
 | Builder | Summary |
 | --- | --- |
 | [`lit`](#lit) | Wrap an exact Python scalar as a literal expression. |

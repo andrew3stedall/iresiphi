@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Builders](README.md) · **Relationships**
 
+> These functions write the recipe document. To write a recipe by hand, see [Related rows](../writing/related-rows.md).
+
 Builders for declaring typed, directional joins between sources or populations, with optional effective-date windows, numeric range bands, and calendar-month period derivations.
 
 | Builder | Summary |

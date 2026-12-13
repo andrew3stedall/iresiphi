@@ -1,8 +1,43 @@
 # All Symbols (Alphabetical)
 
-[Home](README.md) · [All Symbols (A–Z)](all-symbols.md) · [Classes](classes/README.md) · [Functions](functions/README.md) · [Builders](builders/README.md) · [Expressions](expressions/README.md) · [Types](types/README.md) · [Exceptions](exceptions/README.md)
+[Home](README.md) · [All Symbols (A–Z)](all-symbols.md) · [Writing a Recipe](writing/README.md) · [Classes](classes/README.md) · [Functions](functions/README.md) · [Builders](builders/README.md) · [Expressions](expressions/README.md) · [Types](types/README.md) · [Exceptions](exceptions/README.md)
 
 Complete alphabetical index of every public class, method, property, top-level function, builder, constant, and exception in `iresiphi` (`0.1.0`).
+
+---
+
+## Writing a recipe (`iresiphi`)
+
+| Symbol | Summary |
+| --- | --- |
+| [`allocate`](writing/populations-and-shares.md#allocate) | A population row's share of a looked-up quantity. |
+| [`boolean`](writing/records-and-sources.md#fields) | Declare a true or false field of a `Record`. |
+| [`case`](writing/values.md#case) | One of two values, by a condition. |
+| [`coalesce`](writing/values.md#coalesce) | The first value that is not null. |
+| [`constant`](writing/values.md#constant) | A constant as a value. |
+| [`count`](writing/values.md#count) | Count detail rows, rows of a group, or their values that are not null. |
+| [`date`](writing/records-and-sources.md#fields) | Declare a calendar date field. |
+| [`decimal`](writing/records-and-sources.md#fields) | Declare an exact decimal field. |
+| [`Expr`](writing/values.md) | Class of a value, for annotations. Its methods are below. |
+| [`Field`](writing/records-and-sources.md#fields) | Class of a declared field, for annotations. |
+| [`in_month`](writing/related-rows.md#in_month) | Condition: a date falls in the month of a population row. |
+| [`in_range`](writing/related-rows.md#in_range) | Condition: a number falls in a band. |
+| [`integer`](writing/records-and-sources.md#fields) | Declare a whole-number field. |
+| [`month`](writing/populations-and-shares.md#month) | Declare the month of a population row. |
+| [`Output`](writing/outputs.md#output) | Class of a finished table, for annotations. |
+| [`output`](writing/outputs.md#output) | A table of results. |
+| [`population`](writing/populations-and-shares.md#population) | One row for every record in every month. |
+| [`Record`](writing/records-and-sources.md#record) | Base class that says what one row holds. |
+| [`recipe`](writing/outputs.md#recipe) | The outputs and what they use, as a checked [`Recipe`](classes/recipe.md). |
+| [`source`](writing/records-and-sources.md#source) | A named input, as rows of a `Record`. |
+| [`status`](writing/outputs.md#status) | Whether a row resolved. |
+| [`text`](writing/records-and-sources.md#fields) | Declare a text field. |
+| [`valid_on`](writing/related-rows.md#valid_on) | Condition: a row is in effect on a date. |
+
+| On | Methods |
+| --- | --- |
+| Rows of a `Record` | [`lookup`](writing/related-rows.md#lookup), [`details`](writing/related-rows.md#details) |
+| A value (`Expr`) | [`round`](writing/values.md#round), [`divide`](writing/values.md#divide), [`is_null`](writing/values.md#is_null), [`is_in`](writing/values.md#is_in), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](writing/values.md#conversions), [`sum`, `min`, `max`](writing/values.md#sum-min-and-max), [`single`](writing/values.md#single) |
 
 ---
 
@@ -17,27 +52,6 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`Pipeline`](classes/pipeline.md) | `iresiphi` | Deferred binding of a recipe, bindings, and policy prior to execution. |
 | [`Recipe`](classes/recipe.md) | `iresiphi` | Rust-owned validated `.iresiphi` recipe handle. |
 | [`RunResult`](classes/run-result.md) | `iresiphi` | Rust-owned finished run report, tables, manifest, diagnostics, and evidence. |
-
----
-
-## Writing a recipe (`iresiphi`)
-
-[Write a recipe in Python](../authoring.md) explains each of these.
-
-| Symbol | Kind | Summary |
-| --- | --- | --- |
-| `allocate` | Function | A population row's share of a looked-up quantity. |
-| `case`, `coalesce` | Function | Choose a value by a condition, or take the first that is not null. |
-| `count` | Function | Count detail rows, rows of a group, or their non-null values. |
-| `Expr`, `Field`, `Output` | Class | The types of a value, a declared field and a finished table, for annotations. |
-| `in_month`, `in_range`, `valid_on` | Function | Conditions for `when=` on a lookup or details. |
-| `output` | Function | A table, with `one_row_per`, `columns`, `eligible`, `filter` and `include`. |
-| `population` | Function | One row for every record in every month. |
-| `Record` | Class | Base class that names the fields and identity of one row. |
-| `recipe` | Function | Collect outputs, and what they use, into a [`Recipe`](classes/recipe.md). |
-| `source` | Function | A named input, as rows of a `Record`. |
-| `status` | Function | Whether a row resolved. |
-| `text`, `decimal`, `integer`, `boolean`, `date`, `month` | Function | Declare a field of a `Record`. |
 
 ---
 
@@ -63,7 +77,9 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`from_tagged`](functions/README.md#from_tagged) | Function | Convert a tagged exact JSON value into its exact Python scalar equivalent. |
 | [`load`](functions/README.md#load) | Function | Read and validate a `.iresiphi` JSON file from disk into a [`Recipe`](classes/recipe.md). |
 | [`MAX_BATCH_ROWS`](functions/README.md#constants) | Constant | Hard ceiling on rows copied per batch (`8192`). |
+| [`csv`, `json`, `sqlite`, `xlsx`](builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite) | Function | Name the file a source is read from. |
 | [`plan`](functions/README.md#plan) | Function | Create a deferred [`Pipeline`](classes/pipeline.md) without touching sources. |
+| [`policy`](builders/runtime-bindings-policy.md#policy) | Function | Set what a run may read and write, and its limits. |
 | [`read_bundle`](functions/README.md#read_bundle) | Function | Read a committed output directory bundle into exact Python row dicts. |
 | [`run`](functions/README.md#run) | Function | Execute a recipe on a fresh [`ExecutionContext`](classes/execution-context.md). |
 | [`save`](functions/README.md#save) | Function | Write a [`Recipe`](classes/recipe.md) to a new `.iresiphi` file on disk. |
@@ -71,7 +87,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 
 ---
 
-## Recipe Builders & Expressions (`iresiphi.build`)
+## The Document: Builders & Expressions (`iresiphi.build`)
 
 | Symbol | Category | Summary |
 | --- | --- | --- |

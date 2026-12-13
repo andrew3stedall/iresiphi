@@ -2,6 +2,8 @@
 
 [Home](../README.md) · [Expressions](README.md) · **Comparison & Logic**
 
+> These functions write the recipe document. To write a recipe by hand, see [Values](../writing/values.md).
+
 | Builder | Summary |
 | --- | --- |
 | [`equal`](#equal) | Exact equality comparison (`left == right`). |

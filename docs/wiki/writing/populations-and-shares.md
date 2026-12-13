@@ -1,0 +1,179 @@
+# Populations and Shares
+
+[Home](../README.md) · [Writing a Recipe](README.md) · [Records and sources](records-and-sources.md) · [Related rows](related-rows.md) · [Values](values.md) · [Outputs](outputs.md) · **Populations and shares**
+
+A population has a row for every record in every month, also where nothing happened. A
+quantity that is known for a group, such as a region's target, can be shared out over
+its rows.
+
+The examples on this page use these files.
+
+`stores.csv`:
+
+```csv stores.csv
+id,region,size
+a,North,1
+b,North,2
+c,South,1
+```
+
+`sales.csv`:
+
+```csv sales.csv
+id,store,sold,amount
+1,a,2026-01-03,10.00
+2,a,2026-01-20,15.00
+3,b,2026-02-11,40.00
+```
+
+`targets.csv`:
+
+```csv targets.csv
+region,month,goal
+North,2026-01,100.00
+North,2026-02,50.00
+South,2026-01,30.00
+South,2026-02,30.00
+```
+
+---
+
+## `population`
+
+```python signature
+rsp.population(id, record, *, each, months, where=None)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `id` | The name of the population. |
+| `record` | The `Record` class of its rows: a subclass of the one for `each`, with a [`month`](#month) added. |
+| `each` | The rows of a source, as [`source`](records-and-sources.md#source) returned them. |
+| `months` | The months, as `["2026-01", "2026-02"]`, or a field of a source that holds them, such as `targets.month`. |
+| `where` | A condition that picks the `each` rows that take part. It reads their own fields. |
+
+Returns the rows. Use them like the rows of a source: look up from them, take details, and
+give them to [`output`](outputs.md#output) as `one_row_per`.
+
+### Example
+
+```python
+import iresiphi as rsp
+
+
+class Store(rsp.Record, identity="id"):
+    id = rsp.text()
+    region = rsp.text()
+    size = rsp.integer()
+
+
+class StoreMonth(Store):
+    month = rsp.month()
+
+
+class Sale(rsp.Record, identity="id"):
+    id = rsp.text()
+    store = rsp.text()
+    sold = rsp.date()
+    amount = rsp.decimal()
+
+
+class Target(rsp.Record, identity=["region", "month"]):
+    region = rsp.text()
+    month = rsp.text()
+    goal = rsp.decimal()
+
+
+stores = rsp.source("stores", Store)
+sales = rsp.source("sales", Sale)
+targets = rsp.source("targets", Target)
+files = {name: rsp.csv(f"{name}.csv") for name in ("stores", "sales", "targets")}
+
+store_month = rsp.population("store_month", StoreMonth, each=stores, months=["2026-01", "2026-02"])
+sold = store_month.details(sales, on={"store": store_month.id},
+                           when=rsp.in_month(sales.sold, store_month.month), complete=True)
+
+report = rsp.output("report", one_row_per=store_month, columns={
+    "store": store_month.id, "month": store_month.month, "sales": sold.amount.sum()})
+with rsp.run(rsp.recipe("Sales by month", report), {k: files[k] for k in ("stores", "sales")}) as result:
+    for row in result.rows("report"):
+        print(row["store"], row["month"], row["sales"])
+```
+
+```text
+a 2026-01 25.00
+a 2026-02 0
+b 2026-01 0
+b 2026-02 40.00
+c 2026-01 0
+c 2026-02 0
+```
+
+`complete=True` says that the file holds every sale, so a month without one has sold
+nothing. Without it those sums are null.
+
+---
+
+## `month`
+
+The field that holds the month of a population row, as text such as `"2026-01"`.
+
+```python signature
+rsp.month()
+```
+
+Declare one on the population's record, as `StoreMonth` does above.
+
+---
+
+## `allocate`
+
+Each population row's share of a quantity.
+
+```python signature
+rsp.allocate(quantity, *, by, scale, residual, among=None, null_weight=None, unallocated=None)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `quantity` | A field read through one [`.lookup()`](related-rows.md#lookup). The rows that find the same record share its quantity. |
+| `by` | The weight of each row. Shares are in proportion to it. |
+| `scale` | Decimal places of each share. |
+| `residual` | `"largest_remainder"`: the shares add up to the quantity exactly. `"report"`: each share is rounded by itself, and the run reports what is left. |
+| `among` | A condition that picks the rows that take a share. |
+| `null_weight` | `"zero"` counts a missing weight as zero. Otherwise it fails the run. |
+| `unallocated` | `"report"` reports a quantity that no row can take. Otherwise it fails the run. |
+
+Returns a value that is a column by itself: no calculation reads it, only the output's
+`filter`. A later output can total it.
+
+### Example
+
+```python
+target = store_month.lookup(targets, on={"region": store_month.region, "month": store_month.month})
+shares = rsp.output("shares", one_row_per=store_month, columns={
+    "store": store_month.id,
+    "month": store_month.month,
+    "region_goal": target.goal,
+    "goal": rsp.allocate(target.goal, by=store_month.size, scale=2, residual="largest_remainder"),
+})
+with rsp.run(rsp.recipe("Goals", shares), {k: files[k] for k in ("stores", "targets")}) as result:
+    for row in result.rows("shares"):
+        print(row["store"], row["month"], row["region_goal"], row["goal"])
+```
+
+```text
+a 2026-01 100.00 33.33
+a 2026-02 50.00 16.67
+b 2026-01 100.00 66.67
+b 2026-02 50.00 33.33
+c 2026-01 30.00 30.00
+c 2026-02 30.00 30.00
+```
+
+---
+
+## See Also
+
+- [Explicit populations and allocation](../../allocation.md): what each option decides, and what a run checks
+- [Population and allocation builders](../builders/populations-and-allocation.md): the same declarations in the document

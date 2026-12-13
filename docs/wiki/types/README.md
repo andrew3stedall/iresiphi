@@ -1,6 +1,6 @@
 # Data Types & Exact Values
 
-[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Classes](../classes/README.md) · [Functions](../functions/README.md) · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · **Types** · [Exceptions](../exceptions/README.md)
+[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Writing a Recipe](../writing/README.md) · [Classes](../classes/README.md) · [Functions](../functions/README.md) · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · **Types** · [Exceptions](../exceptions/README.md)
 
 Iresiphi uses **five exact scalar types** plus null. Binary floating point (`float`) and timestamps (`datetime.datetime`) are intentionally rejected so calculations, serialization, and cross-language hashes stay exact and deterministic.
 

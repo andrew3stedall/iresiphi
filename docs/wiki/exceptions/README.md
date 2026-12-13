@@ -1,6 +1,6 @@
 # Exceptions & Diagnostic Records
 
-[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Classes](../classes/README.md) · [Functions](../functions/README.md) · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · [Types](../types/README.md) · **Exceptions**
+[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Writing a Recipe](../writing/README.md) · [Classes](../classes/README.md) · [Functions](../functions/README.md) · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · [Types](../types/README.md) · **Exceptions**
 
 Every Iresiphi error carries a structured diagnostic record produced by Rust. Programmatic callers should inspect **`code`**, **`phase`**, and **`context`** (the stable interface), rather than parsing human-readable `message` text.
 

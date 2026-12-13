@@ -1,0 +1,358 @@
+# Values
+
+[Home](../README.md) · [Writing a Recipe](README.md) · [Records and sources](records-and-sources.md) · [Related rows](related-rows.md) · **Values** · [Outputs](outputs.md) · [Populations and shares](populations-and-shares.md)
+
+A value is what a recipe calculates for each row. A field read from rows is one, and
+operators and methods make others from it. Its type is `rsp.Expr`.
+
+Nothing is calculated while the recipe is written. A value therefore has no truth:
+`if line.quantity > 1` raises `TypeError`, and [`case`](#case) is the way to choose.
+
+The examples on this page use one file, `lines.csv`:
+
+```csv lines.csv
+id,sku,quantity,paid,code
+1,A,3,10.00,7
+2,A,0,4.00,\N
+3,B,8,2.25,9
+```
+
+```python
+from decimal import Decimal
+
+import iresiphi as rsp
+
+
+class Line(rsp.Record, identity="id"):
+    id = rsp.text()
+    sku = rsp.text()
+    quantity = rsp.decimal()
+    paid = rsp.decimal()
+    code = rsp.text(nullable=True)
+
+
+lines = rsp.source("lines", Line)
+
+
+def show(**columns):
+    """Print columns of every line, in the order of the file."""
+    output = rsp.output("example", one_row_per=lines, columns=columns)
+    with rsp.run(rsp.recipe("Example", output), {"lines": rsp.csv("lines.csv")}) as result:
+        for row in result.rows("example"):
+            print(*(row[name] for name in columns))
+```
+
+---
+
+## Operators
+
+| Write | Meaning | Takes |
+| --- | --- | --- |
+| `a + b`, `a - b`, `a * b` | Exact arithmetic | Two decimals or two integers |
+| `-a`, `abs(a)` | The other sign, the size without the sign | A number |
+| `a == b`, `a != b`, `a < b`, `a <= b`, `a > b`, `a >= b` | Comparison | Two values of one type |
+| `a & b`, `a \| b`, `~a` | And, or, not | Conditions |
+
+Put each comparison in parentheses: `(line.quantity > 1) & (line.sku == "A")`. Python
+gives `&` and `|` precedence over `>`.
+
+A constant stands beside a value as it is: `str`, `int`, `Decimal`, `datetime.date` or
+`bool`. A `float` raises `TypeError`, because it is not exact. An `int` beside a decimal
+becomes one. Two fields of different types need a [conversion](#conversions).
+
+A null in a calculation or comparison gives null. A condition that is null does not count
+as true.
+
+`/` raises `TypeError`. Use [`.divide()`](#divide).
+
+```python
+show(id=lines.id, total=lines.quantity * 2 + Decimal("0.5"),
+     large=(lines.quantity > 1) & (lines.sku == "A"))
+```
+
+```text
+1 6.5 True
+2 0.5 False
+3 16.5 False
+```
+
+---
+
+## `.round()`
+
+Round a decimal.
+
+```python signature
+Expr.round(self, scale, rounding="half_even")
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `scale` | Decimal places, from 0 to 38. |
+| `rounding` | `"half_even"`: to the nearest, and an exact half to the even digit, so 0.125 becomes 0.12. `"toward_zero"`, `"ceiling"` and `"away_from_zero"` round in one direction. |
+
+```python
+show(paid=lines.paid, even=lines.paid.round(1), up=lines.paid.round(1, "ceiling"))
+```
+
+```text
+10.00 10.0 10.0
+4.00 4.0 4.0
+2.25 2.2 2.3
+```
+
+---
+
+## `.divide()`
+
+The quotient as a decimal. The exact quotient is rounded once, to `scale` places.
+
+```python signature
+Expr.divide(self, other, scale, rounding="half_even", on_zero="error")
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `other` | What to divide by: a value of the same type, or a constant. |
+| `scale`, `rounding` | As for [`.round()`](#round). |
+| `on_zero` | `"error"` fails the run when `other` is zero. `"null"` gives null. |
+
+```python
+show(id=lines.id, each=lines.paid.divide(lines.quantity, scale=4, on_zero="null"))
+```
+
+```text
+1 3.3333
+2 None
+3 0.2812
+```
+
+---
+
+## `.is_null()`
+
+Whether the value is missing. `== None` raises `TypeError`.
+
+```python signature
+Expr.is_null(self)
+```
+
+```python
+show(id=lines.id, missing=lines.code.is_null())
+```
+
+```text
+1 False
+2 True
+3 False
+```
+
+---
+
+## `.is_in()`
+
+Whether the value equals one of several.
+
+```python signature
+Expr.is_in(self, values)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `values` | A list of constants or values of the same type, with at least one. |
+
+```python
+show(id=lines.id, known=lines.sku.is_in(["A", "C"]))
+```
+
+```text
+1 True
+2 True
+3 False
+```
+
+---
+
+## Conversions
+
+The value as another type. Text that does not hold the type fails the run.
+
+```python signature
+Expr.to_text(self)
+Expr.to_integer(self)
+Expr.to_decimal(self)
+Expr.to_date(self)
+Expr.to_boolean(self)
+```
+
+```python
+show(id=lines.id, code=lines.code.to_integer(), paid=rsp.constant("paid ") == lines.sku)
+```
+
+```text
+1 7 False
+2 None False
+3 9 False
+```
+
+---
+
+## `constant`
+
+A constant as a value, for where no other value stands before it.
+
+```python signature
+rsp.constant(value)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `value` | A `str`, `int`, `Decimal`, `datetime.date` or `bool`. |
+
+```python
+show(id=lines.id, share=rsp.constant(Decimal(1)).divide(lines.paid, scale=3))
+```
+
+```text
+1 0.100
+2 0.250
+3 0.444
+```
+
+---
+
+## `coalesce`
+
+The first value that is not null.
+
+```python signature
+rsp.coalesce(value, *others)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `value` | The value to prefer. |
+| `others` | What to take instead, in order. Values of the same type, or constants. |
+
+```python
+show(id=lines.id, code=rsp.coalesce(lines.code, "none"))
+```
+
+```text
+1 7
+2 none
+3 9
+```
+
+---
+
+## `case`
+
+One of two values.
+
+```python signature
+rsp.case(when, then, otherwise)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `when` | A condition. |
+| `then` | The value where the condition is true. |
+| `otherwise` | The value where it is false or null. The same type as `then`. |
+
+```python
+show(id=lines.id, size=rsp.case(lines.quantity >= 5, "large", "small"))
+```
+
+```text
+1 small
+2 small
+3 large
+```
+
+For more than two, put a `case` in `otherwise`.
+
+---
+
+## Totals
+
+A total reads many rows and gives one value. It works in two places:
+
+- over [`.details()`](related-rows.md#details) rows, as a column of the row they belong to
+- over the rows of an earlier [output](outputs.md#output), as a column of a summary
+
+Every total takes `where`, a condition that picks the rows counted in this total only.
+Nulls are left out. A total of no values is null, and a count is zero.
+
+The examples summarise this output:
+
+```python
+paid = rsp.output("paid", one_row_per=lines, columns={
+    "id": lines.id, "sku": lines.sku, "paid": lines.paid, "code": lines.code})
+
+
+def total(**columns):
+    """Print a summary of the output `paid`, with a row for each sku."""
+    output = rsp.output("example", one_row_per=paid.sku, columns=columns)
+    with rsp.run(rsp.recipe("Example", [paid, output]), {"lines": rsp.csv("lines.csv")}) as result:
+        for row in result.rows("example"):
+            print(row["sku"], *(row[name] for name in columns))
+```
+
+### `.sum()`, `.min()` and `.max()`
+
+```python signature
+Expr.sum(self, where=None)
+Expr.min(self, where=None)
+Expr.max(self, where=None)
+```
+
+```python
+total(paid=paid.paid.sum(), most=paid.paid.max(), small=paid.paid.sum(where=paid.paid < 5))
+```
+
+```text
+A 14.00 10.00 4.00
+B 2.25 2.25 2.25
+```
+
+In a summary, a value that came from a lookup raises `TypeError`, because several rows
+repeat it. Read it with `.single()`, or total it in an output of the rows it comes from.
+
+### `.single()`
+
+The one value that every row of a group shares. The run fails if they differ.
+
+```python signature
+Expr.single(self)
+```
+
+Use it in a summary for a value read through a lookup, such as the name of the customer
+that every line of the group belongs to. [`output`](outputs.md#output) has an example.
+
+### `count`
+
+```python signature
+rsp.count(what, where=None)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `what` | `.details()` rows or an earlier output, to count its rows. One of their values, to count the rows where it is not null. |
+| `where` | Which rows to count. |
+
+```python
+total(rows=rsp.count(paid), with_code=rsp.count(paid.code))
+```
+
+```text
+A 2 1
+B 1 1
+```
+
+---
+
+## See Also
+
+- [Expressions reference](../expressions/README.md): the same operations in the document
+- [Types reference](../types/README.md): the exact types and their limits
