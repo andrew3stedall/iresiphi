@@ -7,7 +7,9 @@ use super::{
     files::{open_permitted, read_bytes},
     io_error,
     json::json_preflight,
-    micros, sqlite, tag_source,
+    micros,
+    ndjson::json_document,
+    sqlite, tag_source,
 };
 use crate::model::*;
 use sha2::{Digest, Sha256};
@@ -82,25 +84,35 @@ pub(super) fn sqlite_snapshots(
 /// The deepest projection validates every subtree. Other projections can
 /// skip unselected subtrees because publication requires all reads to pass.
 pub(super) struct JsonSnapshot {
+    /// Bytes of the file.
+    pub(super) size: usize,
     pub(super) cuts: Vec<(usize, usize)>,
     pub(super) access_us: u64,
     pub(super) bytes: Arc<Vec<u8>>,
-    pub(super) fingerprint: std::sync::OnceLock<String>,
+    pub(super) fingerprint: String,
     pub(super) owner: String,
+}
+
+/// What tells the documents of a run apart: the file, and how it is read.
+pub(crate) type DocumentKey = (Adapter, Vec<u8>);
+
+pub(crate) fn document_key(binding: &Binding) -> DocumentKey {
+    let path = binding.path.as_os_str().as_encoded_bytes();
+    (binding.adapter, path.to_vec())
 }
 
 pub(crate) fn nested_owners<'a>(
     recipe: &'a Recipe,
     bindings: &Bindings,
-) -> BTreeMap<Vec<u8>, &'a Source> {
-    let mut groups = BTreeMap::<Vec<u8>, Vec<&Source>>::new();
+) -> BTreeMap<DocumentKey, &'a Source> {
+    let mut groups = BTreeMap::<DocumentKey, Vec<&Source>>::new();
     for source in &recipe.sources {
         let Some(binding) = bindings.get(&source.id) else {
             continue;
         };
-        if binding.adapter == Adapter::Json {
+        if binding.adapter.reads_json() {
             groups
-                .entry(binding.path.as_os_str().as_encoded_bytes().to_vec())
+                .entry(document_key(binding))
                 .or_default()
                 .push(source);
         }
@@ -124,28 +136,34 @@ pub(super) fn nested_snapshots(
     policy: &Policy,
     total: &mut usize,
     cancel: &AtomicBool,
-) -> Result<BTreeMap<Vec<u8>, JsonSnapshot>> {
+) -> Result<BTreeMap<DocumentKey, JsonSnapshot>> {
     for source in &recipe.sources {
         let binding = &bindings[&source.id];
-        if !source.projection.each.is_empty() && binding.adapter != Adapter::Json {
+        if !source.projection.each.is_empty() && !binding.adapter.reads_json() {
             return Err(tag_source(
-                err("INVALID_PROJECTION", "each requires a JSON binding"),
+                err(
+                    "INVALID_PROJECTION",
+                    "each requires a JSON or NDJSON binding",
+                ),
                 &source.id,
             ));
         }
     }
     let mut snapshots = BTreeMap::new();
-    for (path, owner) in nested_owners(recipe, bindings) {
+    for (key, owner) in nested_owners(recipe, bindings) {
         let subject = |e| tag_source(e, &owner.id);
         let accessed = std::time::Instant::now();
-        let bytes =
-            read_bytes(&bindings[&owner.id], policy, total, None, cancel).map_err(subject)?;
+        let binding = &bindings[&owner.id];
+        let file = read_bytes(binding, policy, total, None, cancel).map_err(subject)?;
+        let (size, fingerprint) = (file.len(), crate::validation::hex(&Sha256::digest(&file)));
+        let bytes = json_document(binding, file, cancel).map_err(subject)?;
         let cuts = json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;
         snapshots.insert(
-            path,
+            key,
             JsonSnapshot {
+                size,
                 cuts,
-                fingerprint: std::sync::OnceLock::new(),
+                fingerprint,
                 access_us: micros(accessed),
                 bytes: Arc::new(bytes),
                 owner: owner.id.clone(),

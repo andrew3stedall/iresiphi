@@ -108,8 +108,8 @@ const result = await rsp.run(recipe, {
 for (const row of result.rows('review')) console.log(row.id, row.variance, row._status);
 ```
 
-`rsp.json`, `rsp.xlsx(path, {sheet})` and `rsp.sqlite(path, {table})` name the other
-file types. `recipe.save(path)` writes a new `.iresiphi` file and `rsp.load(path)`
+`rsp.json`, `rsp.ndjson`, `rsp.xlsx(path, {sheet})` and `rsp.sqlite(path, {table})` name
+the other file types. `recipe.save(path)` writes a new `.iresiphi` file and `rsp.load(path)`
 opens one, in either language.
 
 The third argument holds the settings: `destination` writes the outputs to a new

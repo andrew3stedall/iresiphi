@@ -45,7 +45,7 @@ iresiphi.plan(recipe: Recipe, bindings: dict, policy: dict | None = None) -> Pip
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(required)*: The file for each source, by source ID: what [`json`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite) returns.
+- **`bindings`** *(required)*: The file for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) returns.
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 
 ### Returns
@@ -183,7 +183,7 @@ iresiphi.run(
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(required)*: The file for each source, by source ID: what [`json`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite) returns.
+- **`bindings`** *(required)*: The file for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) returns.
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 - **`cancel`** *(optional)*: [`CancellationToken`](../classes/cancellation-token.md) for cooperative cancellation.
 - **`destination`** *(optional)*: New directory path for writing a committed bundle. Omit (`None`) to collect results in memory.

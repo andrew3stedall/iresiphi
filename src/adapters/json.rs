@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 /// Index of the first `"` or `\\` at or after `from`, or `bytes.len()`. Scans
 /// eight bytes at a time; on little-endian words the lowest flagged byte of the
 /// zero-byte test is exact.
-fn string_stop(bytes: &[u8], mut from: usize) -> usize {
+pub(super) fn string_stop(bytes: &[u8], mut from: usize) -> usize {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGHS: u64 = 0x8080_8080_8080_8080;
     let zero = |v: u64| v.wrapping_sub(ONES) & !v & HIGHS;
@@ -228,6 +228,8 @@ pub(super) enum JsonRead<'a> {
     Replay,
 }
 
+/// Read the records of a JSON document. With `by_line` it is an array of the lines of an
+/// NDJSON file, and a record is located by its line.
 pub(super) fn read_json(
     source: &Source,
     bytes: &[u8],
@@ -235,6 +237,7 @@ pub(super) fn read_json(
     read: JsonRead<'_>,
     cancel: &AtomicBool,
     split: Split<'_>,
+    by_line: bool,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     source.projection.check_json_projection()?;
@@ -258,9 +261,20 @@ pub(super) fn read_json(
         }),
         JsonRead::Replay => None,
     };
-    json_records::decode(source, bytes, reference, cancel, scan, split, rows)
+    json_records::decode(source, bytes, reference, cancel, scan, split, by_line, rows)
 }
 
 pub(super) fn json_root(bytes: &[u8]) -> Result<&serde_json::value::RawValue> {
-    serde_json::from_slice(bytes).map_err(|e| err("INVALID_JSON", e.to_string()))
+    serde_json::from_slice(bytes).map_err(|e| invalid_json(&e))
+}
+
+pub(super) fn invalid_json(error: &serde_json::Error) -> Error {
+    let message = error.to_string();
+    let values_follow = message.starts_with("trailing characters");
+    let error = err("INVALID_JSON", message);
+    if values_follow {
+        error.with_remediation("If the file holds one JSON value on each line, read it as ndjson.")
+    } else {
+        error
+    }
 }

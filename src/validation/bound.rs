@@ -356,7 +356,7 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
     }
     let shared_json = crate::adapters::nested_owners(recipe, bindings);
     let capabilities = |binding: &Binding| {
-        let shared = shared_json.contains_key(binding.path.as_os_str().as_encoded_bytes());
+        let shared = shared_json.contains_key(&crate::adapters::document_key(binding));
         crate::adapters::adapter_capabilities(binding.adapter, shared)
     };
     let reads: Vec<_> = recipe

@@ -13,8 +13,9 @@ use super::{
     key_records::{Periods, key_fields, period_fields},
     materialize::Retention,
     micros,
+    ndjson::json_document,
     rows::RowSink,
-    snapshots::{JsonSnapshot, SqliteSnapshot},
+    snapshots::{DocumentKey, JsonSnapshot, SqliteSnapshot, document_key},
     sqlite,
     store::Store,
     tag_source,
@@ -48,7 +49,7 @@ pub(super) struct SourceReader<'a> {
     pub(super) policy: &'a Policy,
     pub(super) plan: &'a crate::placement::Plan,
     pub(super) snapshots: &'a BTreeMap<Vec<u8>, SqliteSnapshot>,
-    pub(super) json: &'a BTreeMap<Vec<u8>, JsonSnapshot>,
+    pub(super) json: &'a BTreeMap<DocumentKey, JsonSnapshot>,
     pub(super) fallbacks: &'a BTreeMap<String, sqlite::Fallback>,
     pub(super) retention: &'a Retention,
     pub(super) cancel: &'a AtomicBool,
@@ -60,8 +61,10 @@ struct Opened<'a> {
     database: Option<&'a SqliteSnapshot>,
     /// The document the bytes belong to, when several sources read it.
     document: Option<&'a JsonSnapshot>,
-    /// The file's bytes, or none for a SQLite source: its snapshot holds them.
+    /// The bytes to decode, or none for a SQLite source: its snapshot holds them.
     file: Arc<Vec<u8>>,
+    /// Bytes of the file itself.
+    size: usize,
     fingerprint: String,
     access_us: u64,
 }
@@ -208,7 +211,7 @@ impl SourceReader<'_> {
             bytes_read: if opened.read_by_another(source) {
                 0
             } else {
-                opened.bytes().len()
+                opened.size
             },
             shared_read: self.shared_with(source, binding, document),
             rows: scanned.as_ref().map_or(rows.len(), |scan| scan.total_rows),
@@ -313,7 +316,6 @@ impl SourceReader<'_> {
     ) -> Result<Opened<'_>> {
         let opening = std::time::Instant::now();
         let path = binding.path.as_os_str().as_encoded_bytes();
-        let digest = |bytes: &[u8]| crate::validation::hex(&Sha256::digest(bytes));
         let time_of = |owner: &str, us: u64| if owner == source.id { us } else { 0 };
         if binding.adapter == Adapter::Sqlite
             && let Some(database) = self.snapshots.get(path)
@@ -322,20 +324,19 @@ impl SourceReader<'_> {
                 database: Some(database),
                 document: None,
                 file: Arc::default(),
+                size: database.bytes.len(),
                 fingerprint: database.fingerprint.clone(),
                 access_us: time_of(&database.owner, database.access_us),
             });
         }
-        if binding.adapter == Adapter::Json
-            && let Some(doc) = self.json.get(path)
-        {
-            let fingerprint = doc.fingerprint.get_or_init(|| digest(&doc.bytes)).clone();
+        if let Some(doc) = self.json.get(&document_key(binding)) {
             let access_us = doc.access_us.saturating_add(micros(opening));
             return Ok(Opened {
                 database: None,
                 document: Some(doc),
                 file: Arc::clone(&doc.bytes),
-                fingerprint,
+                size: doc.size,
+                fingerprint: doc.fingerprint.clone(),
                 access_us: time_of(&doc.owner, access_us),
             });
         }
@@ -344,8 +345,9 @@ impl SourceReader<'_> {
         Ok(Opened {
             database: None,
             document: None,
-            fingerprint: digest(&file),
-            file: Arc::new(file),
+            fingerprint: crate::validation::hex(&Sha256::digest(&file)),
+            size: file.len(),
+            file: Arc::new(json_document(binding, file, self.cancel)?),
             access_us: micros(opening),
         })
     }
@@ -421,9 +423,7 @@ impl SourceReader<'_> {
     fn shared_with(&self, source: &Source, binding: &Binding, document: bool) -> Vec<String> {
         let same_file = |other: &Binding| {
             crate::placement::colocated(binding, other)
-                || (document
-                    && other.adapter == Adapter::Json
-                    && other.path.as_os_str() == binding.path.as_os_str())
+                || (document && document_key(other) == document_key(binding))
         };
         let others = self.recipe.sources.iter().filter(|s| s.id != source.id);
         others

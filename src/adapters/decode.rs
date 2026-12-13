@@ -6,6 +6,7 @@ use super::{
     err,
     json::{JsonRead, read_json},
     key_records::{key_record, take_key_record},
+    ndjson::source_of_lines,
     rows::{Prepare, Ready, RowSink},
     values::{ValueFailures, blank_row, projected_names},
     xlsx::read_xlsx,
@@ -22,7 +23,7 @@ pub(super) const SPLIT_BYTES: usize = 256 << 10;
 /// Bytes a worker decodes between charges of the shared meter.
 const CHARGE_BYTES: usize = 64 << 10;
 
-/// Decode a JSON, CSV or XLSX file and push its records into `rows`. `json` says what
+/// Decode a JSON, NDJSON, CSV or XLSX file and push its records into `rows`. `json` says what
 /// is known of a JSON document already, and `expanded` counts what workbooks expand to.
 pub(super) fn read_file(
     source: &Source,
@@ -37,7 +38,11 @@ pub(super) fn read_file(
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     match binding.adapter {
-        Adapter::Json => read_json(source, bytes, reference, json, cancel, split, rows),
+        Adapter::Json => read_json(source, bytes, reference, json, cancel, split, false, rows),
+        Adapter::Ndjson => {
+            let source = source_of_lines(source)?;
+            read_json(&source, bytes, reference, json, cancel, split, true, rows)
+        }
         Adapter::Csv => read_csv(
             source, binding, bytes, reference, policy, cancel, split, rows,
         ),

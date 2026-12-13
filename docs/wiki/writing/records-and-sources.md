@@ -136,7 +136,9 @@ Returns the rows. Read a field as `lines.quantity`, or go on to
 [related rows](related-rows.md).
 
 `header`, `array` and `nested` are for JSON. A CSV file, a sheet or a table has one row
-per record.
+per record, and so has an NDJSON file: each line is a row, and a field is read from the
+key that has its name. When those lines hold arrays, start `nested` from the line itself:
+`nested=[("", {"invoice_id": "/id"}), ("/lines", {})]`.
 
 ### Example: rows in a JSON document
 
@@ -231,6 +233,6 @@ with rsp.run(rsp.recipe("Charges", billed), {"charges": rsp.csv("charges.csv")})
 
 ## See Also
 
-- [`json`, `csv`, `xlsx` and `sqlite`](../builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite): the file each source is read from
+- [`json`, `ndjson`, `csv`, `xlsx` and `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite): the file each source is read from
 - [Sources & schema builders](../builders/sources-and-schema.md): the same declarations in the document
 - [Nested invoices](../../../examples/authoring/nested_invoices.py): a larger nested example

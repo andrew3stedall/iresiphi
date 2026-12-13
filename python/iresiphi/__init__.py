@@ -31,7 +31,7 @@ from .authoring import (
     integer, month, output, population, recipe, source, status, text, valid_on,
 )
 from .build import policy
-from .files import csv, json, sqlite, xlsx
+from .files import csv, json, ndjson, sqlite, xlsx
 from .errors import HandleClosedError, IresiphiError, RunCancelled, RunInterrupted
 
 __all__ = [
@@ -61,6 +61,7 @@ __all__ = [
     "Output",
     # Running one
     "json",
+    "ndjson",
     "csv",
     "xlsx",
     "sqlite",

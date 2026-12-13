@@ -22,7 +22,7 @@ pub(super) fn binding_identity(binding: &Binding) -> Result<String> {
 /// rather than silently falling back to a default.
 pub(super) fn check_text_settings(binding: &Binding) -> Result<()> {
     let allowed: &[&str] = match binding.adapter {
-        Adapter::Json => &[],
+        Adapter::Json | Adapter::Ndjson => &[],
         Adapter::Csv => &["delimiter", "quote", "null_tokens"],
         Adapter::Sqlite => &["table"],
         Adapter::Xlsx => return Ok(()),
@@ -44,10 +44,10 @@ pub(super) fn check_text_settings(binding: &Binding) -> Result<()> {
 /// never opens its binding or implies that it supports executor pushdown.
 pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json::Value {
     match adapter {
-        Adapter::Json | Adapter::Csv | Adapter::Xlsx => serde_json::json!({
+        Adapter::Json | Adapter::Ndjson | Adapter::Csv | Adapter::Xlsx => serde_json::json!({
             "location": "local", "typed_read": true,
             "pushdown": false, "streaming": false,
-            "materialization": "bounded", "snapshot": if shared && adapter==Adapter::Json {"bytes_read"} else {"none"},
+            "materialization": "bounded", "snapshot": if shared && adapter.reads_json() {"bytes_read"} else {"none"},
             "source_identity": "fingerprint_bytes_read",
         }),
         Adapter::Sqlite => serde_json::json!({

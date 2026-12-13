@@ -33,6 +33,7 @@ iresiphi.build.field(
 
 - **`path`** *(required)*: Location of the value in the raw source:
   - For **CSV**, **XLSX**, and **SQLite**: exact column header name (e.g., `"unit_rate"`, `"OrderNo"`).
+  - For **NDJSON**: the key on each line (e.g., `"id"`), or a JSON Pointer relative to the line (e.g., `"/customer/id"`).
   - For **JSON**: RFC 6901 JSON Pointer relative to each array element (e.g., `"/id"`, `"/billed"`), or relative to the document root when `header=True` (e.g., `"/supplier"`, `"/date"`).
 - **`data_type`** *(required)*: One of the five scalar type descriptors from [Types Reference](../types/README.md): [`string_type()`](../types/README.md#string_type), [`int64_type()`](../types/README.md#int64_type), [`boolean_type()`](../types/README.md#boolean_type), [`date_type()`](../types/README.md#date_type), or [`decimal_type()`](../types/README.md#decimal_type).
 - **`nullable`** *(optional, default `False`)*: If `True`, null/missing values are allowed for this field. If `False`, a null value fails with `NULL_REQUIRED`.
@@ -142,7 +143,7 @@ iresiphi.build.source(
 - **`fields`** *(required)*: Mapping of recipe field names (`str`) to [`field`](#field) dicts.
 - **`identity`** *(required)*: Non-empty sequence of projected field names that uniquely identify each physical record in this source. Duplicate or null identity values fail the run (`DUPLICATE_IDENTITY` / `NULL_IDENTITY`).
 - **`grain`** *(optional, default `identity`)*: Sequence of projected field names describing the business grain of one record (for example, `identity=["rate_id"]` vs. `grain=["supplier", "item", "start"]`, or a coarse target's `grain=["Territory", "Period"]` used as an [`allocation`](populations-and-allocation.md#allocation) `partition`). Defaults to `identity`.
-- **`array`** *(optional, default `None`)*: For JSON documents whose records live inside a nested array (e.g., `{"supplier": "A", "lines": [...]}`), the RFC 6901 JSON Pointer to that array (e.g., `"/lines"`). Omit for flat JSON arrays, CSV, XLSX, and SQLite sources.
+- **`array`** *(optional, default `None`)*: For JSON documents whose records live inside a nested array (e.g., `{"supplier": "A", "lines": [...]}`), the RFC 6901 JSON Pointer to that array (e.g., `"/lines"`). Use `""` when the document is the array. Omit for NDJSON, CSV, XLSX, and SQLite sources.
 - **`unique`** *(optional, default `()`)*: Sequence of [`unique_key`](#unique_key) checks to evaluate per line.
 
 ### Returns

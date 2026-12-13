@@ -58,6 +58,16 @@ class Files(unittest.TestCase):
                      {"items": rsp.json(self.write("a.json", '[{"id":"1","amount":"1.50"}]'))}) as result:
             self.assertEqual([row["amount"] for row in result.rows("out")], [Decimal("1.50")])
         self.assertIn('array=""', self.refused("INVALID_PROJECTION", self.amounts, rsp.json(self.root / "a.json")))
+        lines = self.write("a.ndjson", '{"id":"1","amount":1.50}\n{"id":"2","amount":null}\n')
+        self.assertEqual(self.amounts(rsp.ndjson(lines)), [Decimal("1.50"), None])
+        with rsp.run(rsp.recipe("x", rsp.output("out", one_row_per=listed, columns={"amount": listed.amount})),
+                     {"items": rsp.ndjson(lines)}) as result:
+            self.assertEqual([row["amount"] for row in result.rows("out")], [Decimal("1.50"), None])
+        self.assertIn("read it as ndjson", self.refused(
+            "INVALID_JSON", rsp.run, rsp.recipe("x", rsp.output("out", one_row_per=listed, columns={"id": listed.id})),
+            {"items": rsp.json(lines)}))
+        self.assertIn("line 2 is blank", self.refused(
+            "INVALID_JSON", self.amounts, rsp.ndjson(self.write("b.ndjson", '{"id":"1"}\n\n{"id":"2"}'))))
         database = self.root / "a.sqlite"
         with contextlib.closing(sqlite3.connect(database)) as connection:
             connection.execute("create table stock (id text, amount text)")

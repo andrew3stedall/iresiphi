@@ -732,7 +732,8 @@ def source[R: Record](id: str, record: type[R], *, array: str | None = None,
     A field is read from the column that has its name. For JSON, ``array`` points at the
     array of rows (``""`` when the document is one) and a field is read from the key that
     has its name. ``fields`` maps the fields stored elsewhere to their column or pointer,
-    and ``header`` maps the ones read from the document around the array.
+    and ``header`` maps the ones read from the document around the array. An NDJSON file
+    needs neither ``array`` nor ``header``: its rows are its lines.
 
     ``nested`` reads arrays inside arrays. It lists each array from the outermost in, with
     the fields read at that level::

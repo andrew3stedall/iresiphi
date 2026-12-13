@@ -19,7 +19,7 @@ iresiphi.Pipeline(recipe: Recipe, bindings: dict, policy: dict | None = None) ->
 #### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](recipe.md) handle.
-- **`bindings`** *(required)*: The file for each source, by source ID: what [`json`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite) returns.
+- **`bindings`** *(required)*: The file for each source, by source ID: what [`json`, `ndjson`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) returns.
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 
 #### Returns

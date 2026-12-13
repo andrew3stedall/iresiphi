@@ -228,7 +228,7 @@ impl Streams {
         let alongside = deferred.bytes.len() >= SPLIT_BYTES && crate::parallel::workers() > 1;
         let split = Split {
             policy,
-            threads: if alongside && binding.adapter == Adapter::Json {
+            threads: if alongside && binding.adapter.reads_json() {
                 2
             } else {
                 1

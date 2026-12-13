@@ -1,5 +1,5 @@
 //! Read the files a recipe's sources are bound to, and keep where every record came
-//! from. `files` opens a file, `json`, `csv`, `xlsx` and `sqlite` decode it, and
+//! from. `files` opens a file, `json`, `ndjson`, `csv`, `xlsx` and `sqlite` decode it, and
 //! `rows`, `key_records` and `targets` hold what the run keeps of it.
 mod bindings;
 mod budgets;
@@ -14,6 +14,7 @@ mod json_records;
 mod key_records;
 mod loading;
 mod materialize;
+mod ndjson;
 mod rows;
 mod snapshots;
 mod sqlite;
@@ -34,7 +35,7 @@ pub(crate) use {
     bindings::adapter_capabilities,
     files::unreadable,
     materialize::{Retention, read_for_run},
-    snapshots::nested_owners,
+    snapshots::{document_key, nested_owners},
     streams::Streams,
     values::{blank_row, projected_names},
 };

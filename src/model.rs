@@ -396,9 +396,16 @@ names! {
     /// The kind of file a source is read from.
     pub enum Adapter {
         Json = "json",
+        Ndjson = "ndjson",
         Csv = "csv",
         Xlsx = "xlsx",
         Sqlite = "sqlite",
+    }
+}
+impl Adapter {
+    /// Whether records are read from JSON, where a pointer names one value.
+    pub(crate) fn reads_json(self) -> bool {
+        matches!(self, Adapter::Json | Adapter::Ndjson)
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

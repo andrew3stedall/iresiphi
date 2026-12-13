@@ -27,6 +27,11 @@ def json(path: Path) -> dict[str, Any]:
     return _file(path, "json")
 
 
+def ndjson(path: Path) -> dict[str, Any]:
+    """An NDJSON file: one JSON value on each line, and each line is a row."""
+    return _file(path, "ndjson")
+
+
 def csv(path: Path, *, delimiter: str | None = None, quote: str | None = None,
         null_tokens: str | Sequence[str] | None = None) -> dict[str, Any]:
     r"""A CSV file with one header row, read as UTF-8.

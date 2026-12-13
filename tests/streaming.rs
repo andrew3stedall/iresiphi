@@ -179,3 +179,40 @@ fn a_streamed_anchor_is_checked_in_full_before_output() {
         "no staging began"
     );
 }
+
+/// A streamed anchor is decoded twice. The second read takes lines as the first does,
+/// and the manifest gives the size of the file itself.
+#[test]
+fn a_streamed_ndjson_anchor_gives_what_the_same_json_array_gives() {
+    let (dir, recipe, mut bindings, policy) = wide_anchor();
+    let array = std::fs::read_to_string(&bindings["lines"].path).unwrap();
+    let lines = array[1..array.len() - 1].replace("},{", "}\n{") + "\n";
+    let path = dir.path().join("lines.ndjson");
+    std::fs::write(&path, &lines).unwrap();
+    let mut read = |name: &str| {
+        let destination = dir.path().join(name);
+        let cancel = AtomicBool::new(false);
+        let report = ExecutionContext::default().run_bundle(
+            &recipe,
+            &bindings,
+            &policy,
+            &destination,
+            &cancel,
+        );
+        assert_eq!(report.status.as_str(), "succeeded");
+        let binding = bindings.get_mut("lines").unwrap();
+        binding.path = path.clone();
+        binding.adapter = Adapter::Ndjson;
+        let source = report.manifest["sources"]["lines"].clone();
+        (
+            source,
+            iresiphi::sink::read_bundle(&destination).unwrap()["review"].clone(),
+        )
+    };
+    let (_, expected) = read("from-array");
+    let (source, rows) = read("from-lines");
+    assert_eq!(json!(rows), json!(expected));
+    assert_eq!(source["adapter"], "ndjson");
+    assert_eq!(source["bytes_read"], lines.len());
+    assert!(source["streamed"].is_object());
+}
