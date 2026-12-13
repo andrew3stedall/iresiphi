@@ -273,6 +273,7 @@ that the recipe does not have is an error:
 | --- | --- |
 | `rsp.csv(path)` | A CSV file with a header row. An empty cell is null, except in a text field, where it is empty text. `\N` is null in any field. `null_tokens` names other texts instead, and `""` among them makes blank text null too. |
 | `rsp.json(path)` | A JSON file. The source's `array` says where its rows are. |
+| `rsp.ndjson(path)` | An NDJSON file: one JSON value on each line, and each line is a row. The source needs no `array`. |
 | `rsp.xlsx(path, sheet="Review")` | One sheet. The column names are in row 1 unless you pass `header_row`. |
 | `rsp.sqlite(path, table="orders")` | One table or view. |
 

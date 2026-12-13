@@ -7,7 +7,8 @@ use super::{
     err,
     files::read_bytes,
     json::{json_preflight, json_root, raw_json_lookup},
-    snapshots::{nested_snapshots, sqlite_snapshots},
+    ndjson::{json_document, source_of_lines},
+    snapshots::{document_key, nested_snapshots, sqlite_snapshots},
     sqlite, tag_source,
     xlsx::xlsx_reader_error,
     xlsx_package::xlsx_preflight,
@@ -84,12 +85,8 @@ pub fn inspect_schemas_with_cancel(
             policy,
             &mut total,
             &mut expanded,
-            json.get(binding.path.as_os_str().as_encoded_bytes())
-                .map(|doc| {
-                    &*roots
-                        .entry(binding.path.as_os_str().as_encoded_bytes())
-                        .or_insert_with(|| json_root(&doc.bytes))
-                }),
+            json.get_key_value(&document_key(binding))
+                .map(|(key, doc)| &*roots.entry(key).or_insert_with(|| json_root(&doc.bytes))),
             cancel,
         )
         .map_err(|e| tag_source(e, &source.id).with_check("source_schema"))?;
@@ -121,12 +118,19 @@ fn inspect_schema(
             xlsx_preflight(&bytes, &policy.limits, expanded, cancel, None)?;
             inspect_xlsx(source, &bytes, &settings, policy)
         }
-        Adapter::Json => {
+        Adapter::Json | Adapter::Ndjson => {
+            let lines;
+            let source = if binding.adapter == Adapter::Ndjson {
+                lines = source_of_lines(source)?;
+                &lines
+            } else {
+                source
+            };
             source.projection.check_json_projection()?;
             if let Some(root) = shared {
                 return inspect_json(source, root.clone()?);
             }
-            let bytes = read()?;
+            let bytes = json_document(binding, read()?, cancel)?;
             json_preflight(&bytes, &policy.limits, cancel)?;
             inspect_json(source, json_root(&bytes)?)
         }

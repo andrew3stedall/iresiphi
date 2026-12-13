@@ -15,6 +15,9 @@ const file = (path: string, adapter: Binding['adapter'], settings: {[name: strin
 /** A JSON file. The recipe's source says where its rows are. */
 export const json = (path: string): Binding => file(path, 'json');
 
+/** An NDJSON file: one JSON value on each line, and each line is a row. */
+export const ndjson = (path: string): Binding => file(path, 'ndjson');
+
 /**
  * A CSV file with one header row, read as UTF-8. An empty cell is a missing value, except
  * in a text field, where it is empty text. `nullTokens` are the cells that mean a missing

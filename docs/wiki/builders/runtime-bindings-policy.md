@@ -6,13 +6,13 @@ Runtime inputs kept strictly outside the `.iresiphi` recipe document so the same
 
 | Builder | Summary |
 | --- | --- |
-| [`json`, `csv`, `xlsx`, `sqlite`](#json-csv-xlsx-and-sqlite) | Name the file a source is read from, by its type. |
+| [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](#json-ndjson-csv-xlsx-and-sqlite) | Name the file a source is read from, by its type. |
 | [`binding`](#binding) | Bind one recipe source ID to a concrete local file or SQLite table with adapter settings. |
 | [`policy`](#policy) | Declare allowed read/output roots, resource budgets, placement, key transfers, and evidence policy. |
 
 ---
 
-## `json`, `csv`, `xlsx` and `sqlite`
+## `json`, `ndjson`, `csv`, `xlsx` and `sqlite`
 
 Name the file a source is read from. `iresiphi` exports them at the top level.
 
@@ -20,6 +20,7 @@ Name the file a source is read from. `iresiphi` exports them at the top level.
 
 ```python
 iresiphi.json(path)
+iresiphi.ndjson(path)
 iresiphi.csv(path, *, delimiter=None, quote=None, null_tokens=None)
 iresiphi.xlsx(path, *, sheet, header_row=1, decimal_quantization=None, excel_dates=None)
 iresiphi.sqlite(path, *, table)
@@ -34,6 +35,7 @@ import iresiphi as rsp
 
 files = {
     "a": rsp.json("supplier_a.json"),
+    "orders_log": rsp.ndjson("orders.ndjson"),
     "rates": rsp.csv("rates.csv", null_tokens=["NULL", "\\N"]),
     "enrichment": rsp.xlsx("enrichment.xlsx", sheet="Review"),
     "orders": rsp.sqlite("sales.sqlite", table="orders"),
@@ -61,7 +63,7 @@ iresiphi.build.binding(
 ### Arguments
 
 - **`path`** *(required)*: Path to the local file or SQLite database. It must be absolute, and inside `policy["allowed_read_roots"]` when the policy has roots.
-- **`adapter`** *(required)*: One of the four supported adapters in `0.1.0`: `"json"`, `"csv"`, `"xlsx"`, or `"sqlite"`. Any other is refused with `UNSUPPORTED_ADAPTER` by the call that takes the bindings, before anything is checked or run.
+- **`adapter`** *(required)*: One of the five supported adapters in `0.1.0`: `"json"`, `"ndjson"`, `"csv"`, `"xlsx"`, or `"sqlite"`. Any other is refused with `UNSUPPORTED_ADAPTER` by the call that takes the bindings, before anything is checked or run.
 - **`**settings`** *(optional, adapter-specific)*: Explicit dialect and source settings. Unknown or misspelled settings fail immediately with `INVALID_BINDING` rather than silently falling back.
 
 ### Supported Adapters & Settings
@@ -69,6 +71,7 @@ iresiphi.build.binding(
 | Adapter | Required Settings | Optional Settings | Notes |
 | --- | --- | --- | --- |
 | `"json"` | *(none)* | *(none — any setting raises `INVALID_BINDING`)* | Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`). Use `array="/..."` on [`source`](sources-and-schema.md#source) for nested arrays and `header=True` on [`field`](sources-and-schema.md#field) for header fields. |
+| `"ndjson"` | *(none)* | *(none — any setting raises `INVALID_BINDING`)* | One JSON value on each line, and each line is a row. Give the source no `array` or `header`; `nested` starts from `""`. Blank lines may only end the file, and a value may not be split over lines (`INVALID_JSON`, with the line). Evidence locates a record as `line:2`. |
 | `"csv"` | *(none)* | `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`) | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
 | `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
 | `"sqlite"` | `table` (`str`, table or view name) | *(none)* | Supports source-side eligibility filtering (`placement`) and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |

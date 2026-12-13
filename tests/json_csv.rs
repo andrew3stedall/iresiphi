@@ -1274,3 +1274,156 @@ fn an_empty_csv_cell_is_missing_unless_it_is_text() {
         "NULL_REQUIRED"
     );
 }
+
+// ------------------------------------------------------------------------- NDJSON
+
+/// The same records as one JSON array and as lines, small and large enough to be
+/// decoded on several threads.
+#[test]
+fn ndjson_lines_read_as_the_elements_of_a_json_array_do() {
+    let fields = json!({"id":string("id"),"amount":nullable(dec("amount")),"a/b":string("a/b")});
+    for (count, note) in [(3, ""), (2000, "escaped \" }, { \\ \u{e9}")] {
+        let lines: Vec<String> = (0..count)
+            .map(|i| {
+                let amount = if i == 1 {
+                    "null".into()
+                } else {
+                    format!("{i}.50")
+                };
+                let note = json!(note.repeat(10));
+                format!(
+                    r#"{{"id":"{i}","amount":{amount},"a/b":"x","note":{note},"deep":[{{}},1]}}"#
+                )
+            })
+            .collect();
+        let pointers =
+            json!({"id":string("/id"),"amount":nullable(dec("/amount")),"a/b":string("/a~1b")});
+        let array = format!("[{}]", lines.join(","));
+        let expected = One::new("json", array.as_bytes(), Some(""), pointers.clone())
+            .read()
+            .unwrap();
+        for (ending, last) in [
+            ("\n", "\n"),
+            ("\n", ""),
+            ("\r\n", "\r\n"),
+            ("\n", "\n\n \n"),
+        ] {
+            let file = lines.join(ending) + last;
+            assert!(count < 2000 || file.len() > 256 * 1024);
+            for (array, fields) in [(None, &fields), (None, &pointers), (Some(""), &pointers)] {
+                let one = One::new("ndjson", file.as_bytes(), array, fields.clone());
+                assert_eq!(validate_schema(&one).unwrap(), 1);
+                let rows = one.read().unwrap();
+                assert_eq!(rows.len(), expected.len());
+                for (i, (row, expected)) in rows.iter().zip(&expected).enumerate() {
+                    assert_eq!(row.fields, expected.fields);
+                    assert_eq!(row.reference.location, format!("line:{}", i + 1));
+                }
+            }
+        }
+    }
+    for empty in ["", "\n", " \r\n\n"] {
+        let one = One::new("ndjson", empty.as_bytes(), None, fields.clone());
+        assert!(one.read().unwrap().is_empty());
+    }
+}
+
+fn validate_schema(one: &One) -> Result<usize> {
+    iresiphi::adapters::inspect_schemas(&one.recipe, &one.bindings, &one.policy)
+}
+
+#[test]
+fn a_malformed_ndjson_line_is_named() {
+    let good = r#"{"id":"1"}"#;
+    for (line, code, message) in [
+        ("", "INVALID_JSON", "line 2 is blank"),
+        (" \t", "INVALID_JSON", "line 2 is blank"),
+        (
+            r#"{"id":"#,
+            "INVALID_JSON",
+            "line 2 does not hold one complete",
+        ),
+        (
+            r#"{"id":"2"},{"id":"4"}"#,
+            "INVALID_JSON",
+            "line 2 does not hold one complete",
+        ),
+        (
+            r#"{"id":"2"}{"id":"4"}"#,
+            "INVALID_JSON",
+            "line 2 does not hold one complete",
+        ),
+        (r#"{"id":2 2}"#, "INVALID_JSON", "line 2 "),
+        (r#"{"id":"2","id":"4"}"#, "DUPLICATE_JSON_KEY", "line 2 "),
+    ] {
+        // A long file is decoded in parts.
+        for padding in [0, 300 * 1024] {
+            let last = format!(r#"{{"id":"3","note":"{}"}}"#, "x".repeat(padding));
+            let file = format!("{good}\n{line}\n{last}\n");
+            let one = One::new("ndjson", file.as_bytes(), None, json!({"id":string("id")}));
+            let error = one.read().unwrap_err();
+            assert_eq!(error.code, code, "{line}: {}", error.message);
+            assert!(error.message.contains(message), "{line}: {}", error.message);
+        }
+    }
+    let misfit = One::new(
+        "ndjson",
+        b"{\"id\":1}\n{\"id\":\"x\"}",
+        None,
+        json!({"id":int("id")}),
+    );
+    let error = misfit.read().unwrap_err();
+    assert!(error.to_string().contains("line 2, field id"), "{error}");
+}
+
+#[test]
+fn an_ndjson_file_has_no_array_or_document_around_its_lines() {
+    let file = br#"{"id":"1","rows":[]}"#;
+    for (array, fields) in [
+        (Some("/rows"), json!({"id":string("/id")})),
+        (None, json!({"id":header(string("id"))})),
+        (
+            Some(""),
+            json!({"id":string("/id"),"no":nullable(header(string("/no")))}),
+        ),
+    ] {
+        let one = One::new("ndjson", file, array, fields);
+        assert_eq!(one.code(), "INVALID_PROJECTION");
+        assert_eq!(
+            validate_schema(&one).unwrap_err().code,
+            "INVALID_PROJECTION"
+        );
+    }
+    let one = One::new("ndjson", file, None, json!({"id":string("id")}));
+    assert_eq!(
+        one.setting("delimiter", json!(",")).code(),
+        "INVALID_BINDING"
+    );
+}
+
+/// Arrays inside each line are located by the line, and evidence describes the file as
+/// it is, also when two sources read it.
+#[test]
+fn nested_arrays_of_ndjson_lines_keep_the_line_and_the_fingerprint_of_the_file() {
+    let file = b"{\"lines\":[]}\n{\"lines\":[{\"id\":\"a\"},{\"id\":\"b\"}]}\n";
+    let digest = Sha256::digest(file)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let mut one = nested_lines(file);
+    one.bindings.get_mut("lines").unwrap().adapter = Adapter::Ndjson;
+    assert_eq!(validate_schema(&one).unwrap(), 1);
+    let mut invoices = one.recipe.sources[0].clone();
+    invoices.id = "more".into();
+    one.bindings
+        .insert("more".into(), one.bindings["lines"].clone());
+    for shared in [false, true] {
+        if shared {
+            one.recipe.sources.push(invoices.clone());
+        }
+        let rows = one.read().unwrap();
+        let places: Vec<_> = rows.iter().map(|r| r.reference.location.as_str()).collect();
+        assert_eq!(places, ["line:2/lines/0", "line:2/lines/1"]);
+        assert!(rows.iter().all(|r| *r.reference.fingerprint == *digest));
+    }
+}

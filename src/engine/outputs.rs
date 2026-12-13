@@ -103,7 +103,7 @@ pub(super) fn write_outputs(
                 // key is rejected, so a pointer never names two records.
                 let json = bindings
                     .get(&output.anchor)
-                    .is_some_and(|b| b.adapter == Adapter::Json);
+                    .is_some_and(|b| b.adapter.reads_json());
                 written.lines(position, output, json, &mut decoders, progress)?;
                 written.describe_population(output, &populations.info);
             }

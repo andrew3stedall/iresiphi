@@ -13,7 +13,7 @@ use super::{
     check_cancel,
     decode::{CHUNK_ROWS, Decoded, Shared, Split, decode_records, runs},
     err,
-    json::json_pointer_tokens,
+    json::{invalid_json, json_pointer_tokens},
     rows::RowSink,
     values::{misfit, value_from_text},
 };
@@ -159,6 +159,8 @@ struct Decoder<'t, 'de> {
     depth: usize,
     outer_start: usize,
     prefix: String,
+    /// Whether the outermost array holds the lines of an NDJSON file.
+    by_line: bool,
     locations: Vec<(usize, String)>,
     inherited: Vec<Vec<(usize, Converted)>>,
     fields: &'t [(&'t String, &'t Field)],
@@ -463,13 +465,13 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
                 next.push(&decoder.levels[depth].trie);
                 decoder.depth += 1;
                 if parent {
-                    use std::fmt::Write;
-                    let index = if depth == 0 {
-                        decoder.outer_start + i
+                    if depth == 0 {
+                        let index = decoder.outer_start + i;
+                        push_place(&mut decoder.prefix, index, decoder.by_line);
                     } else {
-                        i
-                    };
-                    let _ = write!(decoder.prefix, "/{index}{}", decoder.steps[depth].path);
+                        push_place(&mut decoder.prefix, i, false);
+                    }
+                    decoder.prefix.push_str(&decoder.steps[depth].path);
                     decoder.array = ArrayFound::Absent;
                 } else {
                     decoder.begin_record();
@@ -547,7 +549,7 @@ fn json_error(error: serde_json::Error, cancel: &AtomicBool) -> Error {
     } else if error.to_string().contains(DUPLICATE) {
         err("DUPLICATE_JSON_KEY", error.to_string())
     } else {
-        err("INVALID_JSON", error.to_string())
+        invalid_json(&error)
     }
 }
 
@@ -565,6 +567,17 @@ struct Projected {
     shared: Vec<Option<Converted>>,
 }
 
+/// Add the place of element `index` of an array: the next step of a JSON pointer, or the
+/// number of a line.
+fn push_place(location: &mut String, index: usize, by_line: bool) {
+    use std::fmt::Write;
+    let _ = if by_line {
+        write!(location, "line:{}", index + 1)
+    } else {
+        write!(location, "/{index}")
+    };
+}
+
 /// Decode the projected records of a JSON document. The caller has checked
 /// every pointer and run the byte preflight.
 ///
@@ -578,6 +591,7 @@ pub(super) fn decode(
     cancel: &AtomicBool,
     scan: Option<Scan<'_>>,
     split: Split<'_>,
+    by_line: bool,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     let fields: Vec<(&String, &Field)> = source.projection.fields.iter().collect();
@@ -631,6 +645,7 @@ pub(super) fn decode(
             levels: &levels,
             depth: 0,
             prefix: array.unwrap_or("").to_owned(),
+            by_line,
             locations: Vec::new(),
             inherited: (0..fields.len()).map(|_| Vec::new()).collect(),
             fields: &fields,
@@ -737,7 +752,6 @@ pub(super) fn decode(
             }
             let mut row = template.blank();
             if let Some(array) = array {
-                use std::fmt::Write;
                 let location = &mut row.reference.location;
                 let (array, index) = if steps.is_empty() {
                     (array, index)
@@ -754,7 +768,7 @@ pub(super) fn decode(
                 };
                 location.reserve(array.len() + 21);
                 location.push_str(array);
-                let _ = write!(location, "/{index}");
+                push_place(location, index, by_line && steps.is_empty());
             }
             // This record's values, consumed in field order even past a failure.
             let mut filled = Ok(());

@@ -37,7 +37,7 @@ The evaluation method is described in [Evaluating Iresiphi against its original 
 
 ### Deferred
 
-The source families, hybrid execution, and planning requirements under [Source and execution requirements](#source-and-execution-requirements) are deferred goals, not current requirements. JSON, CSV, XLSX and SQLite sources exist. The pilot's data chooses the next adapter.
+The source families, hybrid execution, and planning requirements under [Source and execution requirements](#source-and-execution-requirements) are deferred goals, not current requirements. JSON, NDJSON, CSV, XLSX and SQLite sources exist. The pilot's data chooses the next adapter.
 
 ## Vocabulary
 
@@ -71,7 +71,7 @@ Execution should support operations pushed to a source's execution environment, 
 
 Plan from the requested fields and their relationship and transformation dependencies. Depending on that route, execution may load external data into Snowflake, process Snowflake results elsewhere, or combine both. Preserve semantic path choices and consider shared dependencies across the complete output when choosing placement.
 
-These are product requirements for the long term. Today a run reads local JSON, CSV, XLSX and SQLite files and executes locally, except that a SQLite database can apply filters and receive lookup keys. Proposed module responsibilities, constraints, and examples are recorded in [Sources and execution](docs/design/sources-and-execution.md).
+These are product requirements for the long term. Today a run reads local JSON, NDJSON, CSV, XLSX and SQLite files and executes locally, except that a SQLite database can apply filters and receive lookup keys. Proposed module responsibilities, constraints, and examples are recorded in [Sources and execution](docs/design/sources-and-execution.md).
 
 ## Granularity operations
 
@@ -95,7 +95,7 @@ The Python distribution, Python import package, npm package, Rust crate, reposit
 These questions started the [developer-preview decision map](https://github.com/andrew3stedall/iresiphi/issues/2), whose linked resolutions give the reasons.
 
 1. **Which recurring workflow comes first?** Invoice review against contracted rates, and from it the freight reconciliation described above.
-2. **Which sources come first?** JSON, CSV and XLSX files, then SQLite, which can also filter at the source. Other databases, dataframes and Spark are open.
+2. **Which sources come first?** JSON, NDJSON, CSV and XLSX files, then SQLite, which can also filter at the source. Other databases, dataframes and Spark are open.
 3. **Are recipes written in Python and TypeScript, or as data?** Both. The code compiles to the document.
 4. **Which format and versioning?** JSON with a `format_version`, currently `0.1`, and a hash of its canonical form.
 5. **How are unmatched keys, duplicates and changed row counts reported?** Every line keeps a status and a reason, relationships declare how many matches they expect, and each run writes the checks it made to its manifest.

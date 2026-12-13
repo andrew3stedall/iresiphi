@@ -632,7 +632,7 @@ export const inMonth = (date: Expr<'date'>, month: Expr<'text'>): When => ({[inn
 export type Places<F> = {[N in keyof F]?: string};
 /** Where a source's fields are stored, when not under their own names. */
 export interface Layout<F extends Fields> {
-  /** Points at the array of rows in a JSON document: `''` when the document is one. */
+  /** Points at the array of rows in a JSON document: `''` when the document is one. Leave it out for NDJSON. */
   array?: string;
   /** Fields read from the JSON document around the array. */
   header?: Places<F>;

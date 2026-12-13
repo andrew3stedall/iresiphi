@@ -71,7 +71,7 @@ O2 12.75 matched
 | --- | --- | --- |
 | **Writing a recipe** | [Records and sources](writing/records-and-sources.md), [related rows](writing/related-rows.md), [values](writing/values.md), [outputs](writing/outputs.md), [populations and shares](writing/populations-and-shares.md). | [Writing a Recipe](writing/README.md) |
 | **Functions and constants** | Running, checking, explaining, saving and loading a recipe, and reading a written result. | [Functions](functions/README.md) |
-| **Files and policy** | [`json`, `csv`, `xlsx` and `sqlite`](builders/runtime-bindings-policy.md#json-csv-xlsx-and-sqlite) name the file of each source. [`policy`](builders/runtime-bindings-policy.md#policy) sets limits and access. | [Bindings and policy](builders/runtime-bindings-policy.md) |
+| **Files and policy** | [`json`, `ndjson`, `csv`, `xlsx` and `sqlite`](builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) name the file of each source. [`policy`](builders/runtime-bindings-policy.md#policy) sets limits and access. | [Bindings and policy](builders/runtime-bindings-policy.md) |
 | **Classes** | [`Recipe`](classes/recipe.md), [`RunResult`](classes/run-result.md), [`BatchIterator`](classes/batch-iterator.md), [`Pipeline`](classes/pipeline.md), [`ExecutionContext`](classes/execution-context.md), [`CancellationToken`](classes/cancellation-token.md) and [`Catalog`](classes/catalog.md). | [Classes](classes/README.md) |
 | **Exceptions** | [`IresiphiError`](exceptions/README.md#iresiphierror) and its subclasses, the diagnostic record and the stable error codes. | [Exceptions](exceptions/README.md) |
 | **All symbols** | Every public name, in alphabetical order. | [All Symbols (A–Z)](all-symbols.md) |
@@ -92,8 +92,8 @@ reading a saved one:
 ```text
   records, lookups, outputs        rsp.recipe(...)             rsp.run(recipe, files)
  ┌─────────────────────────┐      ┌────────────────────┐      ┌─────────────────────────┐
- │ class Order(rsp.Record) │      │ Checked by Rust    │      │ Reads JSON, CSV, XLSX   │
- │ rsp.source(...)         │─────▶│ One document,      │─────▶│ and SQLite files        │
+ │ class Order(rsp.Record) │      │ Checked by Rust    │      │ Reads JSON, NDJSON, CSV,│
+ │ rsp.source(...)         │─────▶│ One document,      │─────▶│ XLSX and SQLite files   │
  │ .lookup() .details()    │      │ with a hash        │      │ Rows with a status      │
  │ rsp.output(...)         │      │ .iresiphi file     │      │ Evidence and manifest   │
  └─────────────────────────┘      └────────────────────┘      └─────────────────────────┘

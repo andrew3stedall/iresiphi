@@ -21,12 +21,13 @@ pub(super) fn check_format(r: &Recipe) -> Result<()> {
 }
 
 pub(super) fn check_capabilities(r: &Recipe) -> Result<()> {
-    const SUPPORTED: [&str; 14] = [
+    const SUPPORTED: [&str; 15] = [
         "sqlite",
         "population",
         "allocation",
         "local",
         "json",
+        "ndjson",
         "csv",
         "xlsx",
         "exact_decimal",

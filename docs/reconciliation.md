@@ -96,13 +96,13 @@ In `recipe.iresiphi`, each source declares a `projection` that maps raw paths on
 - Each entry in `projection.fields` gives a raw `path`, a `data_type` (`string`, `date`, `decimal`, `int64`, or `boolean`), and optional `header` and `nullable` flags.
 - Setting `"header": true` copies a document-level JSON field (such as `/supplier`, `/vendor`, `/date`, `/issued`, or `/currency`) onto every projected line.
 
-For CSV, XLSX, and SQLite sources, `projection.array` is omitted and each field's `path` is the column header or column name.
+For NDJSON, CSV, XLSX, and SQLite sources, `projection.array` is omitted and each field's `path` is the key, column header or column name.
 
 ### Separating recipes, bindings, and policy
 
 A saved `.iresiphi` document holds zero file paths, data, or secrets. At run time you pass two separate JSON documents.
 
-- `bindings.json` associates each logical source ID with a `path`, an `adapter` (`json`, `csv`, `xlsx`, or `sqlite`), and adapter `settings` (for example `{"sheet": "Review", "header_row": 1}` on `enrichment.xlsx`). Rebinding `rates` in the walkthrough swapped `rates.csv` for `rates-2027.csv` and kept the recipe hash identical.
+- `bindings.json` associates each logical source ID with a `path`, an `adapter` (`json`, `ndjson`, `csv`, `xlsx`, or `sqlite`), and adapter `settings` (for example `{"sheet": "Review", "header_row": 1}` on `enrichment.xlsx`). Rebinding `rates` in the walkthrough swapped `rates.csv` for `rates-2027.csv` and kept the recipe hash identical.
 - `policy.json` restricts file access through `allowed_read_roots` and `allowed_output_roots`, selects `evidence` level (`"problems"` by default, or `"full"`), and configures resource `limits`.
 
 ### Value mappings, multi-hop keys, and validity windows

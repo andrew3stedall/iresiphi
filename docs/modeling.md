@@ -14,7 +14,7 @@ Start with the question the output should answer. Write down what one result row
 
 An identity identifies a particular record. Grain describes its business meaning. A rate can have a single `rate_id` as its identity and one row per supplier, item, and effective date as its grain. The lookup key can use the supplier and item, then use the date to qualify a rate. Keep all three decisions visible in the recipe.
 
-The preview can bind local JSON, CSV, XLSX, and SQLite sources in the same recipe. Once the projections and relationships are declared, rebind a source to compare a different dataset with compatible fields.
+The preview can bind local JSON, NDJSON, CSV, XLSX, and SQLite sources in the same recipe. Once the projections and relationships are declared, rebind a source to compare a different dataset with compatible fields.
 
 ### Nested JSON arrays
 
