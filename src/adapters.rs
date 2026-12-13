@@ -1,7 +1,6 @@
 //! Read the files a recipe's sources are bound to, and keep where every record came
 //! from. `files` opens a file, `json`, `csv`, `xlsx` and `sqlite` decode it, and
 //! `rows`, `key_records` and `targets` hold what the run keeps of it.
-mod batches;
 mod bindings;
 mod budgets;
 mod collector;
@@ -28,7 +27,6 @@ mod xlsx_package;
 mod xlsx_settings;
 mod xlsx_values;
 
-pub use batches::{AdapterBatch, SourceBatches, read_batches};
 pub use inspect::{inspect_schemas, inspect_schemas_with_cancel};
 pub use materialize::{read_sources, read_sources_observed};
 pub use values::plain_value;

@@ -1,16 +1,11 @@
 //! Public contract tests for the local JSON and CSV source adapters.
-use iresiphi::{
-    ExecutionContext,
-    adapters::{read_batches, read_sources},
-    model::*,
-    validation::validate_bound,
-};
+use iresiphi::{ExecutionContext, adapters::read_sources, model::*, validation::validate_bound};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
 };
 
 fn go() -> AtomicBool {
@@ -868,73 +863,6 @@ fn batch_byte_limit_rejects_a_single_oversized_record() {
     let small = serde_json::to_vec(&rows[0]).unwrap().len();
     one.policy.limits.batch_bytes = small;
     assert_eq!(one.code(), "RESOURCE_LIMIT");
-}
-
-#[test]
-fn json_and_csv_deliver_the_same_typed_batch_contract() {
-    let fields =
-        json!({"id":string("id"),"amount":dec("amount"),"day":date("day"),"n":nullable(int("n"))});
-    let mut csv = One::new(
-        "csv",
-        b"id,amount,day,n\n1,1.10,2026-01-01,\\N\n2,2,2026-01-02,7\n3,3.30,2026-01-03,8\n4,4.40,2026-01-04,9\n5,5.50,2026-01-05,10\n",
-        None,
-        fields,
-    );
-    let mut json_fields = json!({"id":string("/id"),"amount":dec("/amount"),"day":date("/day"),"n":nullable(int("/n"))});
-    let doc = json!({"lines":(1..=5).map(|i|json!({"id":i.to_string(),"amount":format!("{i}.{i}0"),"day":format!("2026-01-0{i}"),"n":if i==1{Json::Null}else{json!(i+5)}})).collect::<Vec<_>>()}).to_string();
-    let mut json = One::new("json", doc.as_bytes(), Some("/lines"), json_fields.take());
-    let mut schemas = vec![];
-    for one in [&mut json, &mut csv] {
-        one.policy.limits.batch_rows = 2;
-        let cancel = go();
-        let mut sources = read_batches(&one.recipe, &one.bindings, &one.policy, &cancel).unwrap();
-        let batches: Vec<_> = sources
-            .remove("lines")
-            .unwrap()
-            .collect::<Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(
-            batches
-                .iter()
-                .map(|b| b.batch.num_rows())
-                .collect::<Vec<_>>(),
-            vec![2, 2, 1]
-        );
-        assert!(
-            batches
-                .iter()
-                .all(|b| b.observations.len() == b.batch.num_rows())
-        );
-        schemas.push(batches[0].batch.schema());
-    }
-    assert_eq!(schemas[0], schemas[1]);
-    let schema = &schemas[0];
-    use datafusion::arrow::datatypes::DataType;
-    assert_eq!(
-        schema.field_with_name("amount").unwrap().data_type(),
-        &DataType::Decimal128(38, 2)
-    );
-    assert_eq!(
-        schema.field_with_name("day").unwrap().data_type(),
-        &DataType::Date32
-    );
-    assert!(schema.field_with_name("n").unwrap().is_nullable());
-    assert!(!schema.field_with_name("id").unwrap().is_nullable());
-}
-
-// ---------------------------------------------------------------------- cancellation
-
-#[test]
-fn cancellation_between_batches_stops_delivery() {
-    let mut one = One::new("csv", b"id\n1\n2\n3\n4\n", None, json!({"id":string("id")}));
-    one.policy.limits.batch_rows = 2;
-    let cancel = go();
-    let mut sources = read_batches(&one.recipe, &one.bindings, &one.policy, &cancel).unwrap();
-    let mut lines = sources.remove("lines").unwrap();
-    assert_eq!(lines.next().unwrap().unwrap().batch.num_rows(), 2);
-    cancel.store(true, Ordering::Relaxed);
-    assert_eq!(lines.next().unwrap().err().unwrap().code, "CANCELLED");
-    assert!(lines.next().is_none());
 }
 
 // ---------------------------------------------------------------- public run seam

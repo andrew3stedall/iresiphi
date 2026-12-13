@@ -124,7 +124,6 @@ the finished directory into place in one step.
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
 | `adapters/decode.rs` | Decoding a large file on several threads |
 | `adapters/streams.rs` | Reading a source's records again after the first read |
-| `adapters/batches.rs` | Records as Arrow batches, for callers |
 | `adapters/xlsx_*.rs` | Checking a workbook, its settings, its cells, and a fast reader for plain sheets |
 | `engine/batches.rs` | Cutting the records of an output into parts |
 | `engine/totals.rs` | Totals of every numeric column |
