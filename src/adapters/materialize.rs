@@ -1,14 +1,12 @@
 //! Read every source of a run, independent files at the same time.
 use super::{
     SourceRead,
-    batches::typed_columns,
     budgets::{Meters, Used, decode_weight},
     check_cancel,
     collector::Keep,
-    decode::{CHUNK_ROWS, SPLIT_BYTES},
+    decode::SPLIT_BYTES,
     err,
     loading::{Load, SourceReader},
-    micros,
     snapshots::{SqliteSnapshot, nested_snapshots, sqlite_snapshots},
     sqlite,
     streams::{Deferred, Streams},
@@ -290,8 +288,7 @@ impl Kept {
 /// Smallest bound files for which sources are read at the same time at all.
 const CONCURRENT_BYTES: u64 = 64 << 10;
 
-/// Compatibility materializer for the local executor; each source crosses the
-/// same typed-batch boundary before its observations are retained for evidence.
+/// Read and check every source, and keep all its records.
 pub fn read_sources(
     recipe: &Recipe,
     bindings: &Bindings,
@@ -328,57 +325,8 @@ pub(crate) fn read_for_run(
 )> {
     let Kept {
         rows,
-        mut reads,
+        reads,
         streams,
     } = materialize_sources(recipe, bindings, policy, cancel, retention)?;
-    // Records that were not kept were converted as whole records before.
-    let converted = |id: &String| {
-        retention.streamed.contains(id)
-            || retention.periods_only.contains(id)
-            || streams.targets.contains_key(id)
-    };
-    let held = rows.iter().filter(|(id, _)| !converted(id));
-    let held: usize = held.map(|(_, rows)| rows.len()).sum();
-    let threads = if held > CHUNK_ROWS {
-        crate::parallel::workers()
-    } else {
-        1
-    };
-    for (id, rows) in rows.iter().filter(|(id, _)| !converted(id)) {
-        let converting = std::time::Instant::now();
-        check_conversion(recipe, id, rows, threads, policy, cancel)?;
-        if let Some(read) = reads.get_mut(id) {
-            read.conversion_us = micros(converting);
-        }
-    }
     Ok((rows, reads, streams))
-}
-
-/// Check that the records of source `id` convert to typed batches. They are kept as
-/// they were read.
-fn check_conversion(
-    recipe: &Recipe,
-    id: &str,
-    rows: &[Row],
-    threads: usize,
-    policy: &Policy,
-    cancel: &AtomicBool,
-) -> Result<()> {
-    let source = recipe.source(id);
-    let source = source.ok_or_else(|| err("INVALID_SOURCE", "missing source declaration"))?;
-    let fields = source.projection.fields.iter();
-    let fields: Vec<(String, Field)> = fields.map(|(n, f)| (n.clone(), f.clone())).collect();
-    crate::parallel::ordered(
-        threads,
-        |rows: &[Row]| {
-            check_cancel(cancel)?;
-            typed_columns(&fields, rows.iter()).map(drop)
-        },
-        |submit| {
-            rows.chunks(policy.limits.batch_rows.max(1))
-                .try_for_each(submit)
-        },
-        |converted| converted,
-    )?;
-    check_cancel(cancel)
 }

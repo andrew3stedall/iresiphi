@@ -8,11 +8,10 @@ use std::sync::atomic::AtomicBool;
 
 /// Phases every run reports, in microseconds. `delivery_us` is added only to the
 /// report of a committed bundle run.
-const PHASES: [&str; 8] = [
+const PHASES: [&str; 7] = [
     "static_validation",
     "source_access",
     "parse",
-    "conversion",
     "data_validation",
     "planning",
     "execution",

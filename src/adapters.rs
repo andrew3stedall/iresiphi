@@ -89,9 +89,6 @@ pub struct SourceRead {
     /// Decoding the bytes into typed, identity-checked observations.
     #[serde(default)]
     pub parse_us: u64,
-    /// Converting the observations to typed Arrow batches and back.
-    #[serde(default)]
-    pub conversion_us: u64,
     /// Present when the executor streamed this source as an output anchor: the
     /// fields it held of each record and how many times it read the source.
     #[serde(default, skip_serializing_if = "Option::is_none")]

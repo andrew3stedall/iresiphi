@@ -48,32 +48,21 @@ impl Iterator for SourceBatches<'_> {
         if observations.is_empty() {
             return None;
         }
-        Some(typed_batch(&self.fields, observations))
+        let batch = typed_columns(&self.fields, &observations);
+        Some(batch.map(|batch| AdapterBatch {
+            batch,
+            observations,
+        }))
     }
 }
 
-pub(super) fn typed_batch(
-    fields: &[(String, Field)],
-    observations: Vec<Row>,
-) -> Result<AdapterBatch> {
-    let batch = typed_columns(fields, observations.iter())?;
-    Ok(AdapterBatch {
-        batch,
-        observations,
-    })
-}
-
-/// The typed columns of `observations`; also the typed conversion check of
-/// records that stay where they are.
-pub(super) fn typed_columns<'r>(
-    fields: &[(String, Field)],
-    observations: impl Iterator<Item = &'r Row> + Clone,
-) -> Result<RecordBatch> {
+/// The typed columns of `observations`.
+fn typed_columns(fields: &[(String, Field)], observations: &[Row]) -> Result<RecordBatch> {
     let mut arrays: Vec<ArrayRef> = Vec::new();
     let mut schema = Vec::new();
     for (name, field) in fields {
         let values: Vec<_> = observations
-            .clone()
+            .iter()
             .map(|r| r.fields.get(name).unwrap_or(&Value::Null))
             .collect();
         let (data_type, array): (DataType, ArrayRef) = match field.data_type {
