@@ -23,7 +23,7 @@ When [`batch()`](#batch) or [`batches()`](#batches) copies rows from Rust into P
 | [`boolean_type`](../types/README.md#boolean_type) | `bool` |
 | Null | `None` |
 
-Standard line outputs also include system status columns such as `_status` (e.g., `"matched"`, `"unmatched"`, `"ambiguous"`, `"duplicate"`) and `_reason`.
+Standard line outputs also include system status columns such as `_status` (e.g., `"matched"`, `"unmatched"`, `"ambiguous"`, `"duplicate"`) and `_reason`. Grouped outputs have both columns too, with `_status` `"matched"`, `"incomplete"` or `"unresolved"`.
 
 ---
 

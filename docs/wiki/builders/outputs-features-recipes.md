@@ -216,6 +216,7 @@ totals = b.output(
 - It must declare `aggregates`. It has no `eligibility`, `detail`, `complete` or `allocations`, and no relationship starts or ends at an output. Leave `group_by` out for one row in all.
 - The output it reads is declared before it. A later one fails with `FORWARD_REFERENCE`, and outputs that read each other fail with `DEPENDENCY_CYCLE`.
 - `b.ref(<its own id>, "_status")` in an aggregate's `filter` is the status of the row it reads. A group is `unresolved` if any of its rows is, whatever the filters leave out. Otherwise it is `incomplete` if a row is, or if a measure skipped a null.
+- A grouped output also has a `_reason` column: null for a `matched` group, and otherwise the causes, with how many of its rows had each. Its `computed` columns and `filter` cannot read it.
 - A column keeps its ownership. A value read through a lookup, or a `context` measure, stays broadcast under another name, as a group key, in a `computed` column and in later summaries.
 - `manifest["counts"]` gives each such output its own `resolved_rows`, `unresolved_rows` and `incomplete_rows`, counted in rows it read. The run's `resolved_rows` and `unresolved_rows` count each source line once and do not include them.
 - An evidence record's `source` has the ID of the output that was read, and the location of the line or the key values of the group the row was made from. When the output that was read has a final filter, its lines that did not resolve and were left out are recorded with `"excluded": true` and counted as `excluded_unresolved_rows`.

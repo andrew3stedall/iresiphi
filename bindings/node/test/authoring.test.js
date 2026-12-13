@@ -217,6 +217,7 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
     assert.deepEqual(out.map(values), [{sku: 'A', lines: 2n, unresolved: 0n, quantity: '5', over: '17.50', priced: 2n},
       {sku: 'Z', lines: 1n, unresolved: 1n, quantity: '5', over: null, priced: 0n}]);
     assert.deepEqual(column(out, '_status'), ['matched', 'unresolved']);
+    assert.deepEqual(column(out, '_reason'), [null, '1 of 1 row: lines_prices unmatched: no candidate with an equal key']);
   });
 
   test('summary calculates with totals', async () => {

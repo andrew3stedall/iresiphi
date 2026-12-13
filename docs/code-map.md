@@ -94,7 +94,7 @@ the recipe gives.
 - `records.rs` gives a line the records it reads, fetching them from disk if needed.
 - `line_evidence.rs` records where the line's values came from.
 - `groups.rs` reduces lines to one row per group. `summaries.rs` does it for an output
-  that reads another output.
+  that reads another output. `reasons.rs` says why a group did not resolve.
 - `allocation_entries.rs` collects what an allocation shares out, and `allocation.rs`
   shares it.
 - `results.rs` passes rows on to memory or to the destination, and counts them

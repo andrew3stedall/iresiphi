@@ -238,12 +238,13 @@ fn grouped_counts_sums_and_extremes_execute_at_declared_keys() {
     let usd = row(table, &[("currency", "USD")]);
     assert_eq!(text(&usd["total"]), "5");
     assert_eq!(text(&usd["lines"]), "1");
-    // Grouped rows carry exactly the keys, the measures and a status.
+    // Grouped rows carry exactly the keys, the measures, a status and a reason.
     let mut columns: Vec<_> = aud.keys().map(String::as_str).collect();
     columns.sort_unstable();
     assert_eq!(
         columns,
         [
+            "_reason",
             "_status",
             "billed_lines",
             "currency",
@@ -498,6 +499,11 @@ fn empty_detail_sets_and_all_null_observations_follow_decision7() {
     assert_eq!(text(&january["observed"]), "1");
     assert_eq!(text(&january["lines"]), "2");
     assert_eq!(text(&january["_status"]), "incomplete");
+    // Counts of nothing are counts, so only the other measures left out a null.
+    assert_eq!(
+        text(&january["_reason"]),
+        "adjusted skipped 1 null input; lowest skipped 1 null input; highest skipped 1 null input"
+    );
     let march = row(table, &[("currency", "AUD"), ("month", "2026-03")]);
     for name in ["adjusted", "lowest", "highest"] {
         assert_eq!(march[name], Value::Null, "{name}");
@@ -689,6 +695,11 @@ fn computed_columns_combine_the_totals_of_a_group() {
     assert_eq!(text(&aud["variance"]), "140");
     assert_eq!(text(&aud["line_variance"]), "100");
     assert_eq!(text(&aud["_status"]), "unresolved");
+    assert_eq!(
+        text(&aud["_reason"]),
+        "1 of 2 rows: customer unmatched: no candidate with an equal key; \
+         expected skipped 1 null input; line_variance skipped 1 null input"
+    );
     let usd = row(table, &[("currency", "USD")]);
     assert_eq!(text(&usd["variance"]), "-100");
     assert_eq!(text(&usd["_status"]), "matched");
@@ -706,7 +717,14 @@ fn computed_columns_combine_the_totals_of_a_group() {
         .collect();
     assert_eq!(
         names,
-        ["currency", "billed", "line_variance", "variance", "_status"]
+        [
+            "currency",
+            "billed",
+            "line_variance",
+            "variance",
+            "_status",
+            "_reason"
+        ]
     );
     assert_eq!(columns[3]["role"], "computed");
     assert_eq!(columns[3]["type"]["kind"], "decimal");
@@ -1305,7 +1323,7 @@ fn explain_and_output_schema_expose_grain_transitions_and_measure_origins() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["currency", "total", "large", "_status"]);
+    assert_eq!(names, ["currency", "total", "large", "_status", "_reason"]);
     let total = &schema["columns"][1];
     assert_eq!(total["type"], decimal());
     assert_eq!(total["role"], "aggregate");
@@ -1400,7 +1418,13 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
     // complete: its group carries the unresolved status.
     assert_eq!(text(&a["expected_ignoring_nulls"]), "100.00");
     assert_eq!(text(&a["_status"]), "unresolved");
+    assert_eq!(
+        text(&a["_reason"]),
+        "1 of 2 rows: a_rate unmatched: requires a_mapping (a_mapping unmatched: no candidate with an equal key); \
+         expected_ignoring_nulls skipped 1 null input; component_total skipped 1 null input"
+    );
     assert_eq!(text(&b["_status"]), "matched");
+    assert_eq!(b["_reason"], Value::Null);
     assert_eq!(b["billed_unresolved"], Value::Null);
     // Observed component totals are their own measure, unrelated to billed.
     assert_eq!(text(&a["component_total"]), "6");
