@@ -187,6 +187,15 @@ pub struct Relationship {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub range_keys: Vec<RangeKey>,
 }
+impl Relationship {
+    /// Every key read from the starting record: equality keys, the date and the values
+    /// compared with a range. Each may follow another lookup.
+    pub(crate) fn read_keys(&self) -> impl Iterator<Item = &String> {
+        let ranges = self.range_keys.iter().map(|range| &range.value);
+        let date = self.validity.iter().map(|validity| &validity.date);
+        self.from_keys.iter().chain(date).chain(ranges)
+    }
+}
 /// Bound inclusivity for a numeric [`RangeKey`].
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

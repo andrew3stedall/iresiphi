@@ -3,6 +3,8 @@ use super::{
     declarations::{activity, completeness_rule, key_path, population_output},
     expand::expand,
     expressions::check_expression_depth,
+    formula::{formula, measure_formula},
+    levels::{level_of, levels},
     lineage::{anchor_node, expression_node},
     output_scope::{
         Purpose, aggregate_type, computed_scope, computed_type, group_scope, line_scope,
@@ -74,6 +76,18 @@ fn source_node(s: &Source) -> Json {
         "grain": s.grain,
         "estimates": {"rows":null,"bytes":null,"status":"unknown"},
     });
+    // A source without an array has one level, which says nothing.
+    if s.projection.array.is_some() {
+        scan["levels"] = json!(levels(&s.projection));
+        for (field, name) in scan["fields"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .zip(s.projection.fields.keys())
+        {
+            field["level"] = json!(level_of(&s.projection, name));
+        }
+    }
     if !s.unique.is_empty() {
         scan["unique"] = json!(
             s.unique
@@ -220,7 +234,7 @@ fn predicate_nodes(r: &Recipe, out: &Output) -> Vec<Json> {
         } else {
             "population_eligibility"
         };
-        nodes.push(("eligibility", p.clone(), applies));
+        nodes.push(("eligibility", p, p.clone(), applies));
     }
     if let Some(p) = &out.filter {
         // Lineage of output-column references is the lineage of their values.
@@ -231,13 +245,14 @@ fn predicate_nodes(r: &Recipe, out: &Output) -> Vec<Json> {
         } else {
             (line_scope(p, out, Purpose::Lineage), "final_selection")
         };
-        nodes.push(("filter", lineage.unwrap_or_else(|_| p.clone()), applies));
+        nodes.push(("filter", p, lineage.unwrap_or_else(|_| p.clone()), applies));
     }
     nodes
         .into_iter()
-        .map(|(name, lineage, applies)| {
+        .map(|(name, declared, lineage, applies)| {
             let id = format!("output:{}/{name}", out.id);
             let mut node = expression_node(id, "population_stage", &lineage, r);
+            node["formula"] = json!(formula(declared));
             node["applies"] = json!(applies);
             node["retains"] = json!(match applies {
                 "after_allocation" =>
@@ -261,6 +276,7 @@ fn measure_node(r: &Recipe, out: &Output, a: &GroupAggregate, anchor_grain: &[St
     );
     node["type"] = json!(aggregate_type(a, r, out).ok().flatten());
     node["function"] = json!(a.function);
+    node["formula"] = json!(measure_formula(a));
     node["context_reduction"] = json!(a.context);
     if a.hidden {
         node["hidden"] = json!(true);
@@ -274,6 +290,7 @@ fn measure_node(r: &Recipe, out: &Output, a: &GroupAggregate, anchor_grain: &[St
             &line_scope(p, out, Purpose::Lineage).unwrap_or_else(|_| p.clone()),
             r,
         );
+        filter["formula"] = json!(formula(p));
         filter["applies"] = json!("before_grouping");
         filter["retains"] = json!(
             "lines where the predicate is true contribute to this measure only; the group population is unchanged"
@@ -291,6 +308,7 @@ fn computed_node(r: &Recipe, out: &Output, c: &Column) -> Json {
         r,
     );
     node["type"] = json!(computed_type(c, r, out).ok().flatten());
+    node["formula"] = json!(formula(&c.expr));
     node["applies"] = json!("after_grouping");
     node["grain"] = json!(out.group_by);
     node

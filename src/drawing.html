@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Recipe</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #fafafa; --card: #fff; --text: #18181b; --quiet: #63636e; --line: #d8d8de; --strong: #18181b;
+  --warn: #a34a00;
+  --l1: #1d4ed8; --l2: #0f7f74; --l3: #b45309; --l4: #7e22ce; --l5: #be185d; --l6: #3f6212;
+  --change: #1d4ed8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0c0c0e; --card: #161619; --text: #f4f4f5; --quiet: #a1a1aa; --line: #34343b; --strong: #f4f4f5;
+    --warn: #fbbf24;
+    --l1: #60a5fa; --l2: #2dd4bf; --l3: #fbbf24; --l4: #c084fc; --l5: #f472b6; --l6: #a3e635;
+    --change: #60a5fa;
+  }
+}
+* { box-sizing: border-box }
+body { margin: 0 auto; padding: 24px 16px 48px; max-width: 1280px; background: var(--page); color: var(--text);
+  font: 14px/1.45 system-ui, sans-serif }
+h1 { font-size: 22px; line-height: 1.25; margin: 0; overflow-wrap: anywhere }
+h2 { font-size: 17px; margin: 36px 0 4px }
+p { margin: 0 0 12px; color: var(--quiet); max-width: 70ch }
+code, .mono { font-family: ui-monospace, monospace; font-size: 12.5px }
+#hash { overflow-wrap: anywhere; margin-top: 4px }
+button { font: inherit; padding: 5px 12px; border-radius: 7px; border: 1px solid var(--line); background: none;
+  color: var(--quiet); cursor: pointer }
+button[aria-pressed=true] { background: var(--card); color: var(--text); border-color: var(--quiet) }
+button:focus-visible { outline: 2px solid var(--l1); outline-offset: 2px }
+.bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px }
+.scroll { overflow-x: auto; padding: 2px 2px 10px }
+.stage { position: relative; margin: 0 auto }
+svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible }
+path { fill: none; stroke: var(--quiet); stroke-width: 1.5 }
+path.rows { stroke: var(--strong); stroke-width: 3.5 }
+.arrow { fill: var(--quiet); stroke: none }
+.arrow.rows { fill: var(--strong); stroke: none }
+
+.node { position: absolute; width: max-content; max-width: 250px; padding: 9px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card); color: var(--text); text-align: left; overflow-wrap: anywhere }
+.node[aria-pressed=true] { border-color: var(--l1); box-shadow: 0 0 0 2px var(--l1) }
+.node b { display: block; font-size: 14px }
+.node .label, .quiet { font-size: 12px; color: var(--quiet) }
+.node .label, .node .text { display: block }
+.node .text { font-size: 12.5px }
+.node.file { border-style: dashed; border-color: var(--quiet) }
+.node.change { border: 2px solid var(--change) }
+.node.output { border: 2px solid var(--strong) }
+.node.match { padding: 4px 8px; border-color: transparent; background: var(--page); text-align: center }
+.node.match b { font-size: 12.5px; font-weight: 500; color: var(--quiet) }
+.node.match .text, .node.change .text { font-family: ui-monospace, monospace; font-size: 12px }
+.node.unused { opacity: .75 }
+.warn { display: block; font-size: 12.5px; font-weight: 600; color: var(--warn) }
+#about:not(:empty) { border-top: 1px solid var(--line); padding-top: 12px }
+#about dl { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 4px 18px; margin: 6px 0 0 }
+#about dt { color: var(--quiet) }
+#about dd { margin: 0; font-family: ui-monospace, monospace; font-size: 12.5px; overflow-wrap: anywhere }
+
+#fields { display: grid; grid-template-columns: minmax(230px, 1.25fr) minmax(210px, 1fr); column-gap: 120px;
+  min-width: 620px; max-width: 940px; padding-right: 40px; align-items: start }
+.card { border: 1px solid var(--line); border-radius: 8px; background: var(--card); margin-bottom: 16px; padding: 10px 0 8px 12px }
+.card > b { font-size: 14px; overflow-wrap: anywhere }
+.card > .quiet { display: block; margin-right: 10px }
+.level { border-left: 4px solid var(--level); border-top: 1px solid var(--line); border-radius: 8px 0 0 8px;
+  margin-top: 8px; padding: 7px 0 4px 10px }
+.level > .head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding-right: 10px }
+.badge { font-size: 11.5px; font-weight: 600; color: var(--level); border: 1px solid var(--level); border-radius: 4px;
+  padding: 0 5px; white-space: nowrap }
+.field { display: flex; justify-content: space-between; gap: 10px; padding: 2px 10px 2px 0; color: var(--quiet);
+  overflow-wrap: anywhere }
+.field.joined { color: var(--text); font-weight: 600 }
+.field .quiet { font-weight: 400; text-align: right }
+.needs { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; margin: 3px 10px 3px 0; font-size: 12.5px }
+details { margin-right: 10px } summary { cursor: pointer; color: var(--quiet); font-size: 12.5px }
+.off { opacity: .16 }
+.card, .join { transition: opacity .15s }
+@media (prefers-reduced-motion: reduce) { .card, .join { transition: none } }
+</style>
+</head>
+<body>
+<h1 id="name"></h1>
+<div id="hash" class="quiet"></div>
+
+<h2>From files to outputs</h2>
+<p>The heavy line follows the records that decide which rows there are. Choose a box to see all it does.</p>
+<div class="bar" role="group" aria-label="Direction">
+  <button type="button" id="down" aria-pressed="true">Top to bottom</button>
+  <button type="button" id="across" aria-pressed="false">Left to right</button>
+</div>
+<div class="scroll"><div class="stage" id="graph"></div></div>
+<div id="about" aria-live="polite"></div>
+
+<section id="matching">
+<h2>Field to field</h2>
+<p id="key"></p>
+<div class="bar" role="group" aria-label="Show matches" id="choices"></div>
+<div class="scroll"><div class="stage" id="fields"></div></div>
+</section>
+
+<script type="application/json" id="data">"drawing data"</script>
+<script>
+'use strict';
+const data = JSON.parse(document.getElementById('data').textContent);
+const $ = id => document.getElementById(id);
+/** An element with text. Names come from the recipe, so they are never read as markup. */
+function make(tag, name, text) {
+  const e = document.createElement(tag);
+  if (name) e.className = name;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+function shape(tag, attributes) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) e.setAttribute(name, value);
+  return e;
+}
+const colour = level => level ? `var(--l${(level - 1) % 6 + 1})` : 'var(--quiet)';
+
+document.title = data.name;
+$('name').textContent = data.name;
+$('hash').append('Recipe hash ', make('code', '', data.hash));
+
+// ---- From files to outputs ----
+const {nodes, links} = data.graph;
+const box = new Map();
+for (const node of nodes) {
+  const e = make('button', `node ${node.kind}`);
+  e.type = 'button';
+  if (node.label) e.append(make('span', 'label', node.label));
+  if (node.title) e.append(make('b', '', node.title));
+  for (const line of node.lines) if (line) e.append(make('span', 'text', line));
+  if (node.warn) e.append(make('span', 'warn', node.warn));
+  if (node.unused) { e.append(make('span', 'label', node.unused)); e.classList.add('unused'); }
+  e.setAttribute('aria-pressed', 'false');
+  e.onclick = () => choose(node.id);
+  box.set(node.id, e);
+}
+let chosen = null;
+function choose(id) {
+  chosen = chosen === id ? null : id;
+  for (const [key, e] of box) e.setAttribute('aria-pressed', key === chosen);
+  const about = $('about');
+  about.replaceChildren();
+  const node = nodes.find(node => node.id === chosen);
+  if (!node) return;
+  about.append(make('b', '', [node.label, node.title].filter(Boolean).join(' ')));
+  const list = make('dl');
+  const rows = node.more.length ? node.more : node.lines.map(line => ['', line]);
+  for (const [name, text] of rows) list.append(make('dt', '', name), make('dd', '', text));
+  about.append(list);
+}
+
+/** Put each box in a rank: files first, outputs last, and every link going forward. */
+function ranked() {
+  const rank = new Map();
+  const visit = id => {
+    if (!rank.has(id)) {
+      const before = links.filter(link => link.to === id).map(link => visit(link.from) + 1);
+      rank.set(id, Math.max(0, ...before));
+    }
+    return rank.get(id);
+  };
+  nodes.forEach(node => visit(node.id));
+  const last = Math.max(0, ...rank.values());
+  for (const node of nodes) {
+    if (node.kind === 'output' && !links.some(link => link.from === node.id)) rank.set(node.id, last);
+  }
+  const ranks = Array.from({length: last + 1}, () => []);
+  // A link over several ranks gets a point in each, so that boxes make room for it.
+  const points = nodes.map(node => ({id: node.id, rank: rank.get(node.id), next: [], before: []}));
+  const byId = new Map(points.map(point => [point.id, point]));
+  const join = (a, b, rows) => { a.next.push([b, rows]); b.before.push([a, rows]); };
+  const lines = links.map(link => {
+    const line = [byId.get(link.from)];
+    const end = byId.get(link.to);
+    for (let r = line[0].rank + 1; r < end.rank; r++) {
+      const point = {id: null, rank: r, next: [], before: []};
+      points.push(point);
+      join(line.at(-1), point, link.rows);
+      line.push(point);
+    }
+    join(line.at(-1), end, link.rows);
+    return {points: [...line, end], rows: link.rows};
+  });
+  points.forEach(point => ranks[point.rank].push(point));
+  return {ranks, lines};
+}
+function crossings(ranks) {
+  let total = 0;
+  for (const rank of ranks) {
+    const ends = rank.flatMap(point => point.next.map(([to]) => [point.order, to.order]));
+    for (let i = 0; i < ends.length; i++) for (let j = i + 1; j < ends.length; j++) {
+      if ((ends[i][0] - ends[j][0]) * (ends[i][1] - ends[j][1]) < 0) total++;
+    }
+  }
+  return total;
+}
+/** Order the boxes of each rank by where their neighbours are, keeping the best order. */
+function arrange(ranks) {
+  const number = () => ranks.forEach(rank => rank.forEach((point, order) => { point.order = order; }));
+  number();
+  let best = ranks.map(rank => [...rank]), fewest = crossings(ranks);
+  for (let sweep = 0; sweep < 24 && fewest; sweep++) {
+    const side = sweep % 2 ? 'next' : 'before';
+    for (const rank of sweep % 2 ? [...ranks].reverse() : ranks) {
+      const middle = new Map(rank.map(point => [point, point[side].length
+        ? point[side].reduce((sum, [other]) => sum + other.order, 0) / point[side].length : point.order]));
+      rank.sort((a, b) => middle.get(a) - middle.get(b) || a.order - b.order);
+      rank.forEach((point, order) => { point.order = order; });
+    }
+    const now = crossings(ranks);
+    if (now < fewest) { fewest = now; best = ranks.map(rank => [...rank]); }
+  }
+  ranks.forEach((rank, i) => rank.splice(0, rank.length, ...best[i]));
+  number();
+}
+/** Move each box of a rank as near as its order allows to the middle of its neighbours. */
+function align(ranks, gap) {
+  for (const rank of ranks) {
+    let at = 0;
+    for (const point of rank) { point.at = at + point.size / 2; at += point.size + gap; }
+  }
+  for (let sweep = 0; sweep < 40; sweep++) {
+    for (const rank of sweep % 2 ? [...ranks].reverse() : ranks) {
+      let offset = 0;
+      const blocks = [];
+      rank.forEach((point, i) => {
+        if (i) offset += (rank[i - 1].size + point.size) / 2 + gap;
+        point.offset = offset;
+        let sum = 0, weight = 0;
+        for (const [other, rows] of [...point.before, ...point.next]) {
+          const pull = rows ? 4 : 1;
+          sum += other.at * pull; weight += pull;
+        }
+        blocks.push({sum: (weight ? sum / weight : point.at) - offset, count: 1});
+        // Boxes that want to overlap move as one, to the mean of where each wants to be.
+        while (blocks.length > 1) {
+          const [a, b] = blocks.slice(-2);
+          if (a.sum / a.count <= b.sum / b.count) break;
+          blocks.splice(-2, 2, {sum: a.sum + b.sum, count: a.count + b.count});
+        }
+      });
+      let i = 0;
+      for (const block of blocks) {
+        for (let k = 0; k < block.count; k++, i++) rank[i].at = rank[i].offset + block.sum / block.count;
+      }
+    }
+  }
+}
+function drawGraph(down) {
+  const stage = $('graph');
+  stage.replaceChildren(...box.values());
+  const {ranks, lines} = ranked();
+  for (const point of ranks.flat()) {
+    const e = box.get(point.id);
+    const [width, height] = e ? [e.offsetWidth, e.offsetHeight] : [14, 14];
+    [point.size, point.depth] = down ? [width, height] : [height, width];
+  }
+  arrange(ranks);
+  align(ranks, down ? 26 : 18);
+  const low = Math.min(...ranks.flat().map(point => point.at - point.size / 2));
+  const high = Math.max(...ranks.flat().map(point => point.at + point.size / 2));
+  let start = 0;
+  for (const rank of ranks) {
+    const depth = Math.max(...rank.map(point => point.depth));
+    for (const point of rank) {
+      point.at -= low;
+      // Files start level with each other. Later boxes sit in the middle of their rank.
+      const room = point.id && point.rank ? (depth - point.depth) / 2 : 0;
+      point.start = start + room;
+      point.end = point.id ? point.start + point.depth : start + depth;
+    }
+    start += depth + 44;
+  }
+  const [width, height] = down ? [high - low, start - 44] : [start - 44, high - low];
+  stage.style.width = `${width}px`;
+  stage.style.height = `${height}px`;
+  for (const point of ranks.flat()) {
+    const e = box.get(point.id);
+    if (!e) continue;
+    const [x, y] = down ? [point.at - point.size / 2, point.start] : [point.start, point.at - point.size / 2];
+    e.style.left = `${x}px`;
+    e.style.top = `${y}px`;
+  }
+  const svg = shape('svg', {'aria-hidden': 'true'});
+  const xy = (at, along) => down ? `${at} ${along}` : `${along} ${at}`;
+  // Links that meet a box side by side arrive in the order they come from.
+  const port = (point, other, side) => {
+    const all = point[side].map(([p]) => p).sort((a, b) => a.at - b.at);
+    const spread = Math.min(22, point.size * .6 / all.length);
+    return point.at + (all.indexOf(other) - (all.length - 1) / 2) * spread;
+  };
+  for (const line of [...lines].sort((a, b) => a.rows - b.rows)) {
+    const points = line.points;
+    let path = '', to, end;
+    points.slice(1).forEach((point, i) => {
+      const before = points[i];
+      const from = before.id ? port(before, point, 'next') : before.at;
+      to = point.id ? port(point, before, 'before') : point.at;
+      end = point.id ? point.start - (line.rows ? 9 : 7) : point.start;
+      const half = (end - before.end) / 2;
+      if (!i) path = `M${xy(from, before.end)}`;
+      else path += `L${xy(from, before.end)}`;
+      path += `C${xy(from, before.end + half)} ${xy(to, end - half)} ${xy(to, end)}`;
+    });
+    const name = line.rows ? 'rows' : '';
+    const wide = line.rows ? 6 : 4.5, tip = end + (line.rows ? 9 : 7);
+    svg.append(shape('path', {d: path, class: name}),
+      shape('path', {d: `M${xy(to - wide, end - 1)}L${xy(to + wide, end - 1)}L${xy(to, tip)}Z`, class: `arrow ${name}`}));
+  }
+  stage.prepend(svg);
+  $('down').setAttribute('aria-pressed', down);
+  $('across').setAttribute('aria-pressed', !down);
+}
+$('down').onclick = () => drawGraph(true);
+$('across').onclick = () => drawGraph(false);
+
+// ---- Field to field ----
+const {cards, joins} = data.fields;
+const names = [...new Set(joins.map(join => join.join))];
+const nested = cards.some(card => card.nested);
+$('key').textContent = 'Each line joins two fields that a match compares.'
+  + (nested ? ' Its colour is the level of the nested file that the field is read from. A match happens at the deepest level it needs.' : '');
+/** A match, and the matches that its keys come from. */
+function needed(name, found = new Set()) {
+  if (!found.has(name)) {
+    found.add(name);
+    joins.filter(join => join.join === name && join.via).forEach(join => needed(join.via, found));
+  }
+  return found;
+}
+const badge = level => {
+  const e = make('span', 'badge', `Level ${level}`);
+  e.style.setProperty('--level', colour(level));
+  return e;
+};
+const fieldRows = new Map();
+function fieldRow(field) {
+  const e = make('div', 'field mono');
+  e.append(make('span', '', field.name));
+  if (field.id) {
+    e.classList.add('joined');
+    const note = joins.filter(join => join.to === field.id && join.note).map(join => join.note);
+    const beside = [...new Set([field.raw, ...note])].filter(Boolean);
+    if (beside.length) e.append(make('span', 'quiet', beside.join(', ')));
+    fieldRows.set(field.id, e);
+  } else if (field.raw) {
+    e.append(make('span', 'quiet', field.raw));
+  }
+  return e;
+}
+function cardOf(card) {
+  const e = make('div', 'card');
+  e.append(make('b', '', card.title));
+  if (card.label) e.append(make('span', 'quiet', card.label));
+  for (const {join, levels} of card.joined) {
+    const needs = make('div', 'needs');
+    needs.append(make('span', '', join));
+    if (levels.length) needs.append('at', badge(levels.at(-1)));
+    if (levels.length > 1) {
+      needs.append(make('span', 'quiet', `needs keys from levels ${levels.slice(0, -1).join(', ')} and ${levels.at(-1)}`));
+    }
+    e.append(needs);
+  }
+  const open = [];
+  for (const level of card.levels) {
+    let inside = open.filter(([depth]) => depth < level.depth).at(-1)?.[1] ?? e;
+    if (card.nested) {
+      const block = make('div', 'level');
+      block.style.setProperty('--level', colour(level.depth));
+      const head = make('div', 'head');
+      head.append(badge(level.depth), make('span', '', level.title));
+      if (level.rows) head.append(make('span', 'quiet', level.rows));
+      block.append(head);
+      inside.append(block);
+      inside = block;
+    } else if (level.rows) {
+      e.append(make('span', 'quiet', level.rows));
+    }
+    open.splice(0, open.length, ...open.filter(([depth]) => depth < level.depth), [level.depth, inside]);
+    const rest = level.fields.filter(field => !field.id);
+    level.fields.filter(field => field.id).forEach(field => inside.append(fieldRow(field)));
+    // A wide file would push its joined fields out of sight.
+    if (rest.length > 8) {
+      const more = make('details');
+      more.append(make('summary', '', `${rest.length} more fields`), ...rest.map(fieldRow));
+      more.ontoggle = () => drawFields();
+      inside.append(more);
+    } else {
+      rest.forEach(field => inside.append(fieldRow(field)));
+    }
+  }
+  for (const text of card.within) e.append(make('span', 'quiet', text));
+  return e;
+}
+const shown = new Map(cards.map(card => [card.id, cardOf(card)]));
+const left = make('div'), right = make('div');
+{
+  const linked = new Set(joins.flatMap(join => [join.from, join.to]));
+  const uses = card => card.levels.some(level => level.fields.some(field => linked.has(field.id)));
+  const used = cards.filter(card => uses(card) || card.within.length);
+  const starts = used.filter(card => card.start);
+  const ends = used.filter(card => !card.start);
+  for (const card of starts) left.append(shown.get(card.id));
+  $('fields').append(left, right);
+  // Put each file beside the fields that lead to it.
+  for (const card of ends) right.append(shown.get(card.id));
+  const height = id => fieldRows.get(id).getBoundingClientRect().top;
+  const fieldsOf = card => new Set(card.levels.flatMap(level => level.fields.map(field => field.id)));
+  const lead = card => {
+    const mine = fieldsOf(card);
+    const from = joins.filter(join => mine.has(join.to) && left.contains(fieldRows.get(join.from)));
+    return from.length ? from.reduce((sum, join) => sum + height(join.from), 0) / from.length : Infinity;
+  };
+  const order = new Map(ends.map(card => [card, lead(card)]));
+  ends.sort((a, b) => order.get(a) - order.get(b)).forEach(card => right.append(shown.get(card.id)));
+  if (!used.length) $('matching').hidden = true;
+}
+let only = null;
+function drawFields() {
+  const stage = $('fields'), origin = stage.getBoundingClientRect();
+  stage.querySelector(':scope > svg')?.remove();
+  const svg = shape('svg', {'aria-hidden': 'true'});
+  const on = only && needed(only);
+  for (const join of joins) {
+    const [from, to] = [join.from, join.to].map(id => fieldRows.get(id));
+    const [a, b] = [from, to].map(e => e.getBoundingClientRect());
+    const [p, q] = [from, to].map(e => e.closest('.card').getBoundingClientRect());
+    const y1 = a.top + a.height / 2 - origin.top, y2 = b.top + b.height / 2 - origin.top;
+    // Two files in one column are joined around its outer side.
+    const same = left.contains(from) === left.contains(to);
+    const outer = same && left.contains(from);
+    const x1 = p.right - origin.left, x2 = (same ? q.right : q.left) - origin.left;
+    const bend = same ? 38 : (x2 - x1) / 2;
+    const path = `M${x1} ${y1}C${x1 + bend} ${y1} ${same ? x2 + bend : x2 - bend} ${y2} ${x2} ${y2}`;
+    const group = shape('g', {class: on && !on.has(join.join) ? 'join off' : 'join'});
+    const line = shape('path', {d: path});
+    line.style.stroke = colour(join.level);
+    line.style.strokeWidth = 2;
+    group.append(line);
+    for (const [x, y] of [[x1, y1], [x2, y2]]) {
+      const dot = shape('circle', {cx: x, cy: y, r: 4});
+      dot.style.fill = colour(join.level);
+      group.append(dot);
+    }
+    svg.append(group);
+  }
+  stage.prepend(svg);
+  for (const card of cards) {
+    const mine = card.levels.flatMap(level => level.fields.map(field => field.id)).filter(Boolean);
+    const part = joins.some(join => on?.has(join.join) && (mine.includes(join.from) || mine.includes(join.to)));
+    shown.get(card.id).classList.toggle('off', Boolean(on) && !part);
+  }
+  for (const button of $('choices').children) button.setAttribute('aria-pressed', button.value === (only ?? ''));
+}
+for (const name of [null, ...names]) {
+  const button = make('button', '', name ?? 'All matches');
+  button.type = 'button';
+  button.value = name ?? '';
+  button.onclick = () => { only = name; drawFields(); };
+  $('choices').append(button);
+}
+drawGraph(true);
+drawFields();
+addEventListener('resize', drawFields);
+</script>
+</body>
+</html>

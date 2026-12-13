@@ -109,6 +109,7 @@ Returns `True` if [`close()`](#close) has already been called, otherwise `False`
 | [`to_dict`](#to_dict) | `recipe.to_dict()` | Export the recipe as plain Python dictionaries and lists. |
 | [`validate`](#validate) | `recipe.validate(bindings=None, policy=None, data_checks="none")` | Run static or bound validation and return a structured report. |
 | [`explain`](#explain) | `recipe.explain(bindings=None, policy=None)` | Return the logical plan, lineage, and optional bound execution plan. |
+| [`draw`](#draw) | `recipe.draw(bindings=None, result=None)` | Draw the recipe as one HTML page, from its files to its outputs. |
 | [`bundle_from`](#bundle_from) | `recipe.bundle_from(catalog, id, alias=None)` | Copy and record a declaration from a [`Catalog`](catalog.md) into this recipe. |
 | [`bundle_definition`](#bundle_definition) | `recipe.bundle_definition(id, provenance=None)` | Record an existing declaration in `bundled_definitions` with its content hash. |
 | [`save`](#save) | `recipe.save(path)` | Write the recipe to a **new** `.iresiphi` file on disk (never overwrites). |
@@ -319,6 +320,45 @@ An explanation `dict` containing logical `nodes`, lineage metadata, and (when bo
 plan_info = recipe.explain(bindings, policy)
 print("nodes:", len(plan_info["nodes"]))
 print("feasible:", plan_info["bound"]["feasible"])
+```
+
+---
+
+### `draw`
+
+Draw the recipe as one HTML page for a person to check. The page has two parts:
+
+- **From files to outputs**: each file or source, the matches between them, each aggregation, and the outputs they lead to.
+- **Field to field**: a line between every two fields that a match compares. For a nested JSON file, each field is under the level it is read from, and each match says the level it needs.
+
+#### Syntax
+
+```python
+recipe.draw(
+    bindings: dict | None = None,
+    result: RunResult | None = None,
+) -> str
+```
+
+#### Arguments
+
+- **`bindings`** *(optional)*: The file for each source, by source ID. Sources that read the same JSON file are drawn as that file. Only the names of the files are shown, not their folders.
+- **`result`** *(optional)*: A finished run of this recipe. Each step then shows how many rows it had, and each match how many it did not find.
+
+#### Returns
+
+The page, as a `str`. It loads nothing from the network, and it shows the recipe's hash.
+
+#### Usage Notes
+
+- Does not open any file.
+- A `result` from another recipe raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_ARGUMENT`).
+- The page holds names, formulas and fixed values from the recipe, and row counts. It holds no values from the files.
+
+#### Example
+
+```python
+Path("recipe.html").write_text(recipe.draw(bindings), encoding="utf-8")
 ```
 
 ---

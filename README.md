@@ -162,6 +162,10 @@ TypeScript prints `null` where Python prints `None`. Line 1 was billed 10.00 too
 
 Both programs build the same recipe, with the same hash. `recipe.save("review.iresiphi")` writes it to a file that either language opens with `rsp.load`.
 
+### See the recipe
+
+`recipe.draw(files)` returns one HTML page, in either language. It shows how the files become the outputs, and which field matches which. For nested JSON, it shows the level of each field.
+
 ### Files and access
 
 A recipe holds no paths. You name the files when you run it, by the name each source has in the recipe: `rsp.json(path)`, `rsp.ndjson(path)`, `rsp.csv(path)`, `rsp.xlsx(path, sheet="Review")` or `rsp.sqlite(path, table="orders")`. In TypeScript, the options go in an object: `rsp.xlsx(path, {sheet: 'Review'})`.

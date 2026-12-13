@@ -15,7 +15,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`IresiphiError`](classes/iresiphi-error.md) | Class | Structured error carrying `code`, `phase`, `record`, and optional `report` (`Run`) and `report_id`. |
 | [`Output<C>`](classes/output.md) | Type | Declared output table handle returned by `rsp.output()`. |
 | [`Pipeline`](classes/pipeline.md) | Class | Deferred binding of a `Recipe`, `Bindings`, and optional `Policy`. |
-| [`Recipe`](classes/recipe.md) | Class | Rust-validated `.iresiphi` recipe handle with `hash`, `save()`, `validate()`, and `explain()`. |
+| [`Recipe`](classes/recipe.md) | Class | Rust-validated `.iresiphi` recipe handle with `hash`, `save()`, `validate()`, `explain()`, and `draw()`. |
 | [`RecordType<F>`](classes/record-type.md) | Interface | Row schema declaring fields, `identity`, `grain`, and `.with()`. |
 | [`Row<F>`](classes/row.md) | Type | Row handle exposing typed field `Expr`s plus `.lookup()` and `.details()`. |
 | [`Run`](classes/run.md) | Class | Finished run handle holding `status`, `manifest`, `diagnostics`, `rows()`, `batches()`, and `evidence()`. |
@@ -67,7 +67,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`IresiphiError`](classes/iresiphi-error.md) | *(inherited from `Error`)* | `name`, `message`, `code`, `phase`, `record`, `report`, `report_id` |
 | [`Output<C>`](classes/output.md) | — | Declared output columns (`Column<N, K>`) |
 | [`Pipeline`](classes/pipeline.md) | [`explain`](classes/pipeline.md#explain), [`collect`](classes/pipeline.md#collect), [`run`](classes/pipeline.md#run) | — |
-| [`Recipe`](classes/recipe.md) | [`toJson`](classes/recipe.md#tojson), [`canonicalJson`](classes/recipe.md#canonicaljson), [`save`](classes/recipe.md#save), [`validate`](classes/recipe.md#validate), [`explain`](classes/recipe.md#explain), [`close`](classes/recipe.md#close) | [`hash`](classes/recipe.md#hash) |
+| [`Recipe`](classes/recipe.md) | [`toJson`](classes/recipe.md#tojson), [`canonicalJson`](classes/recipe.md#canonicaljson), [`save`](classes/recipe.md#save), [`validate`](classes/recipe.md#validate), [`explain`](classes/recipe.md#explain), [`draw`](classes/recipe.md#draw), [`close`](classes/recipe.md#close) | [`hash`](classes/recipe.md#hash) |
 | [`RecordType<F>`](classes/record-type.md) | [`with`](classes/record-type.md#with) | `fields`, `identity`, `grain` |
 | [`Row<F>`](classes/row.md) | [`lookup`](classes/row.md#lookup), [`details`](classes/row.md#details) | Declared record fields (`Expr<F[N]['kind']>`) |
 | [`Run`](classes/run.md) | [`schema`](classes/run.md#schema), [`rowCount`](classes/run.md#rowcount), [`rows`](classes/run.md#rows), [`batch`](classes/run.md#batch), [`batches`](classes/run.md#batches), [`evidence`](classes/run.md#evidence), [`close`](classes/run.md#close) | [`runId`](classes/run.md#runid), [`status`](classes/run.md#status), [`manifest`](classes/run.md#manifest), [`diagnostics`](classes/run.md#diagnostics), [`outputs`](classes/run.md#outputs) |

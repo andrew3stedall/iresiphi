@@ -1,6 +1,7 @@
 //! Trace what an expression reads, and how each value reached its grain.
 use super::{
     expressions::{children, expression_type},
+    formula::formula,
     ownership::own_field,
 };
 use crate::model::*;
@@ -149,6 +150,7 @@ pub(super) fn expression_node(id: String, kind: &str, e: &Expr, r: &Recipe) -> J
     json!({
         "id": id,
         "kind": kind,
+        "formula": formula(e),
         "type": expression_type(e, r).ok().flatten(),
         "depends_on": lineage.depends_on,
         "operations": lineage.operations,

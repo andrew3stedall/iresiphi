@@ -24,6 +24,7 @@ calculation and file access is in Rust, so a rule changed there changes for both
 | How a recipe is written | `python/iresiphi/authoring.py` and `bindings/node/src/authoring.ts`, together |
 | What a recipe document may say | `src/model.rs`, then the `check_*.rs` files in `src/validation/` |
 | What `explain` says | `src/validation/explain.rs`, `lineage.rs` and `schema.rs` |
+| What a drawing of a recipe shows | `src/drawing.rs`. `src/drawing.html` places it on the page |
 | What happens in a run | `src/engine.rs` and `src/engine/` |
 | How a file type is read | `src/adapters/` |
 | How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs`, over `src/bundle.rs` |
@@ -114,6 +115,7 @@ the finished directory into place in one step.
 | `validation/identity.rs` | The canonical JSON of a recipe, and its hash |
 | `validation/bundling.rs` | Copying a catalog's declarations into a recipe |
 | `validation/bound.rs` | `validate` and `explain` with the files a recipe is bound to |
+| `validation/formula.rs`, `levels.rs` | Writing an expression for a person to read, and the level of a nested file each field is read from |
 | `validation/declarations.rs`, `values.rs`, `known_names.rs` | Finding a declaration by its ID, checking one value, and suggesting a name |
 | `cancel.rs` | Stopping a run when its caller asks |
 | `record.rs` | How one record is held in memory |

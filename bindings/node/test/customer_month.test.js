@@ -29,6 +29,9 @@ test('shared customer/month golden: population, allocation, totals and conservat
     assert.equal(recipe.validate(bindings, policy, 'full').valid, true);
     const result = await api.run(recipe, bindings, policy);
     assert.equal(result.status, golden.expected.status);
+    const page = recipe.draw(bindings, result);
+    assert.deepEqual(JSON.parse(page.split('id="data">')[1].split('</script>')[0]), golden.drawing);
+    assert.equal(recipe.draw(), new api.Recipe(recipe.toJson()).draw());
     assert.deepEqual(normalize(result.manifest.totals), golden.expected.totals);
     assert.deepEqual(normalize(result.manifest.allocations), golden.expected.allocations);
     for (const [name, expected] of Object.entries(golden.expected.tables)) {

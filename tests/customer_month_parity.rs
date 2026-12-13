@@ -10,7 +10,7 @@
 #[path = "support/customer_month.rs"]
 mod customer_month;
 use customer_month::*;
-use iresiphi::RunReport;
+use iresiphi::{Counts, RunReport, draw};
 use serde_json::{Value as Json, json};
 
 const GOLDEN: &str = concat!(
@@ -86,10 +86,22 @@ fn outcome(report: &RunReport) -> Json {
     })
 }
 
+/// What the page that draws the recipe, its files and this run places.
+fn drawing(f: &Fixture, report: &RunReport) -> Json {
+    let counts = Counts {
+        manifest: &report.manifest,
+        diagnostics: &report.diagnostics,
+    };
+    let page = draw(&f.recipe(), Some(&f.bindings), Some(counts)).unwrap();
+    let (_, rest) = page.split_once(r#"id="data">"#).unwrap();
+    serde_json::from_str(rest.split_once("</script>").unwrap().0).unwrap()
+}
+
 fn parity() -> Json {
     let f = fixture();
     let recipe = f.recipe();
-    let full = expected(&f.succeeded());
+    let report = f.succeeded();
+    let full = expected(&report);
 
     // Selecting A after allocation keeps its shares.
     let mut selected = fixture();
@@ -125,6 +137,7 @@ fn parity() -> Json {
         "recipe_hash": recipe.hash().unwrap(),
         "canonical_json": recipe.canonical_json().unwrap(),
         "expected": full,
+        "drawing": drawing(&f, &report),
         "scenarios": {
             "selected_a": selected,
             "north_restricted_to_a": restricted,

@@ -10,6 +10,8 @@ test('recipe load, save, hash, validate, explain and owned close', () => {
   assert.equal(new api.Recipe(recipe.toJson()).hash, recipe.hash);
   assert.equal(recipe.validate().valid, true);
   assert.ok(recipe.explain());
+  assert.ok(recipe.draw().startsWith('<!doctype html>'));
+  assert.throws(() => recipe.draw({unknown: {path: 'a.csv', adapter: 'csv', settings: {}}}), api.IresiphiError);
   recipe.close(); recipe.close();
   assert.throws(() => recipe.hash, {code: 'HANDLE_CLOSED'});
 });

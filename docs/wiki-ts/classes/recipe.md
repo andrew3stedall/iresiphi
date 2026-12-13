@@ -57,6 +57,7 @@ Deterministic SHA-256 digest of [`canonicalJson()`](#canonicaljson). Identical a
 | [`save`](#save) | `recipe.save(path)` | Write the recipe to a **new** `.iresiphi` file on disk (never overwrites). |
 | [`validate`](#validate) | `recipe.validate(bindings?, policy?, dataChecks?)` | Run static or bound validation checks synchronously. |
 | [`explain`](#explain) | `recipe.explain(bindings?, policy?)` | Return logical plan, lineage, and optional bound execution plan synchronously. |
+| [`draw`](#draw) | `recipe.draw(bindings?, run?)` | Draw the recipe as one HTML page, from its files to its outputs. |
 | [`close`](#close) | `recipe.close()` | Release the loaded recipe handle (idempotent). |
 
 ---
@@ -140,6 +141,41 @@ recipe.explain(
 #### Returns
 
 Explanation object (`RecordData`, with integer metadata as `bigint`).
+
+---
+
+### `draw`
+
+Draw the recipe as one HTML page for a person to check. The page has two parts:
+
+- **From files to outputs**: each file or source, the matches between them, each aggregation, and the outputs they lead to.
+- **Field to field**: a line between every two fields that a match compares. For a nested JSON file, each field is under the level it is read from, and each match says the level it needs.
+
+#### Syntax
+
+```ts
+recipe.draw(
+  bindings?: Bindings,
+  run?: Run,
+): string
+```
+
+#### Arguments
+
+- **`bindings`** *(optional)*: Map of source IDs to [`Binding`](../types/README.md#binding-and-bindings) objects. Sources that read the same JSON file are drawn as that file. Only the names of the files are shown, not their folders.
+- **`run`** *(optional)*: A finished [`Run`](run.md) of this recipe. Each step then shows how many rows it had, and each match how many it did not find.
+
+#### Returns
+
+The page, as a `string`. It loads nothing from the network, and it shows the recipe's hash. Python gives the same page for the same recipe. It holds names, formulas and fixed values from the recipe, and row counts, but no values from the files.
+
+A `run` of another recipe throws [`IresiphiError`](iresiphi-error.md) (`INVALID_ARGUMENT`). The call is synchronous and opens no file.
+
+#### Example
+
+```ts
+fs.writeFileSync('recipe.html', recipe.draw(files, result));
+```
 
 ---
 

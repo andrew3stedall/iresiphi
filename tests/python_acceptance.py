@@ -280,6 +280,9 @@ class CustomerMonthParity(unittest.TestCase):
         recipe = iresiphi.Recipe(support.customer_month_declaration())
         with iresiphi.run(recipe, self.bindings, self.policy) as result:
             self.assertMatchesGolden(result, self.golden["expected"])
+            page = recipe.draw(self.bindings, result)
+            drawn = page.split('id="data">')[1].split("</script>")[0]
+            self.assertEqual(json.loads(drawn), self.golden["drawing"])
             rows = {(r["CustNo"], r["month"]): r for r in result.batch("customer_targets")}
             self.assertEqual(len(rows), 6)
             allocated = {key: row["allocated_target"] for key, row in rows.items()}

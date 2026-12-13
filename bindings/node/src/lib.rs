@@ -93,6 +93,31 @@ pub fn inspect_recipe(
         })
     })())
 }
+/// A recipe drawn as one HTML page, with the files and the counts of a run if given.
+#[napi]
+pub fn draw_recipe(text: String, bindings: Option<String>, run: Option<String>) -> String {
+    #[derive(serde::Deserialize)]
+    struct Finished {
+        manifest: Value,
+        diagnostics: Vec<iresiphi::Error>,
+    }
+    envelope((|| {
+        let recipe = Recipe::from_json(&text)?;
+        let bindings = match bindings {
+            Some(bindings) => Some(access(&bindings, None, None)?.bindings),
+            None => None,
+        };
+        let run: Option<Finished> = match run {
+            Some(run) => Some(parse(&run, "INVALID_ARGUMENT", Phase::Node)?),
+            None => None,
+        };
+        let counts = run.as_ref().map(|run| iresiphi::Counts {
+            manifest: &run.manifest,
+            diagnostics: &run.diagnostics,
+        });
+        iresiphi::draw(&recipe, bindings.as_ref(), counts).map(Value::String)
+    })())
+}
 /// Why a run with this manifest holds no rows of the output `name`.
 #[napi]
 pub fn missing_table(name: String, manifest: String) -> String {

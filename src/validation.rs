@@ -17,8 +17,10 @@ mod declarations;
 mod expand;
 mod explain;
 mod expressions;
+mod formula;
 mod identity;
 mod known_names;
+mod levels;
 mod lineage;
 mod loading;
 mod output_scope;
@@ -40,7 +42,9 @@ pub(crate) use {
     },
     expand::expand,
     expressions::{EXPRESSION_DEPTH, children, typed_null},
+    formula::{formula, measure_formula},
     known_names::known_names,
+    levels::{level_of, levels},
     output_scope::rewrite_output_refs,
     ownership::additive,
 };

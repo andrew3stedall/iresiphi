@@ -502,6 +502,27 @@ impl PyRecipe {
         };
         to_py(py, &explanation)
     }
+    /// This recipe drawn as one HTML page. With ``bindings``, sources that share a file
+    /// are drawn as that file. With ``result``, each step shows its row counts.
+    #[pyo3(signature = (bindings=None, result=None))]
+    fn draw(
+        &self,
+        py: Python<'_>,
+        bindings: Option<&Bound<'_, PyAny>>,
+        result: Option<PyRef<'_, PyRun>>,
+    ) -> PyResult<String> {
+        let recipe = self.snapshot(py)?;
+        let bindings = match bindings {
+            Some(bindings) => Some(arguments(py, bindings, None, None)?.bindings),
+            None => None,
+        };
+        let report = result.map(|result| result.report(py)).transpose()?;
+        let counts = report.as_ref().map(|report| crate::Counts {
+            manifest: &report.manifest,
+            diagnostics: &report.diagnostics,
+        });
+        crate::draw(&recipe, bindings.as_ref(), counts).map_err(|e| iresiphi_error(py, &e))
+    }
     /// Copy a catalog declaration into this recipe (self-contained bundling).
     #[pyo3(signature = (catalog, id, alias=None))]
     fn bundle_from(
