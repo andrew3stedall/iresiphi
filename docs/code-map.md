@@ -22,7 +22,8 @@ calculation and file access is in Rust, so a rule changed there changes for both
 | To change | Look in |
 | --- | --- |
 | How a recipe is written | `python/iresiphi/authoring.py` and `bindings/node/src/authoring.ts`, together |
-| What a recipe document may say | `src/model.rs`, then `src/validation.rs` |
+| What a recipe document may say | `src/model.rs`, then the `check_*.rs` files in `src/validation/` |
+| What `explain` says | `src/validation/explain.rs`, `lineage.rs` and `schema.rs` |
 | What happens in a run | `src/engine.rs` and `src/engine/` |
 | How a file type is read | `src/adapters/` |
 | How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs` |
@@ -37,9 +38,19 @@ directory instead of keeping them. The steps between are the same.
 types in `model.rs`. `recipe_fault.rs` finds the declaration to name when it does not
 parse. `access.rs` works out which files the run may read and write.
 
-**2. Check the recipe.** `validation.rs` runs its `STAGES` in order without opening a
-file. `expand` then adds each population as a source, and each output that another
-output reads, so later steps treat them like any other source.
+**2. Check the recipe.** `validation/loading.rs` refuses a document with a repeated key
+or an operation the format does not have. `validation.rs` then runs its `STAGES` in
+order without opening a file:
+
+- `expand.rs` first adds each population as a source, and each output that another
+  output reads, so later steps treat them like any other source.
+- `check_document.rs` checks the version, the capabilities and the IDs.
+  `check_sources.rs`, `check_populations.rs` and `check_outputs.rs` check the
+  declarations.
+- `expressions.rs` gives each expression its type. `output_scope.rs` does it for one
+  that reads an output's own columns.
+- `ownership.rs` decides whether a value may be added up, or is repeated from a coarser
+  record.
 
 The remaining steps are the body of `execute` in `src/engine.rs`.
 
@@ -96,6 +107,10 @@ the finished directory into place in one step.
 
 | Module | For |
 | --- | --- |
+| `validation/identity.rs` | The canonical JSON of a recipe, and its hash |
+| `validation/bundling.rs` | Copying a catalog's declarations into a recipe |
+| `validation/bound.rs` | `validate` and `explain` with the files a recipe is bound to |
+| `validation/declarations.rs`, `values.rs`, `known_names.rs` | Finding a declaration by its ID, checking one value, and suggesting a name |
 | `cancel.rs` | Stopping a run when its caller asks |
 | `record.rs` | How one record is held in memory |
 | `spill.rs` | The format of a record moved to disk |

@@ -1,0 +1,418 @@
+//! Give the type of an expression, or say why it has none.
+use super::{
+    declarations::{field, relationship},
+    error,
+    values::value_type,
+};
+use crate::model::*;
+use std::collections::BTreeSet;
+
+pub(super) fn check_scale(scale: u8) -> Result<()> {
+    if scale > crate::scalar::MAX_PRECISION {
+        return Err(error("INVALID_TYPE", "decimal scale must be at most 38"));
+    }
+    Ok(())
+}
+
+/// The one type that both values have.
+fn compatible(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
+    match (a, b) {
+        (None, b) => Ok(b),
+        (a, None) => Ok(a),
+        (Some(a), Some(b)) if a == b => Ok(Some(a)),
+        _ => Err(error("TYPE_MISMATCH", "explicit cast required")),
+    }
+}
+
+/// Fail unless the type is Boolean, or that of a bare null.
+pub(super) fn boolean(t: Option<Type>) -> Result<()> {
+    if t.is_some() && t != Some(Type::Boolean) {
+        return Err(error("TYPE_MISMATCH", "Boolean required"));
+    }
+    Ok(())
+}
+
+/// Aggregate functions supported by format 0.1. Everything else, including
+/// average, distinct count and allocation, is an explicit unsupported operation.
+pub(super) const AGGREGATES: [&str; 5] = ["count_records", "count_non_null", "sum", "min", "max"];
+
+pub(super) fn unsupported_aggregate(function: &str) -> Error {
+    error(
+        "UNSUPPORTED_OPERATION",
+        format!("aggregate function {function} is not supported in format 0.1"),
+    )
+}
+
+/// The type of an expression. `None` is the type of a bare null, which fits any other.
+pub fn expression_type(e: &Expr, r: &Recipe) -> Result<Option<Type>> {
+    expression_depth(e, r)?;
+    infer(e, r, &mut BTreeSet::new())
+}
+
+/// `visiting` holds the features being typed, so that one that reads itself is found.
+fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option<Type>> {
+    use Expr::*;
+    match e {
+        Literal { value } => value_type(value),
+        Field {
+            source,
+            field,
+            path,
+        } => field_type(r, source, field, path),
+        Feature { id } => {
+            if !visiting.insert(id.clone()) {
+                return Err(error("CYCLIC_DEPENDENCY", id));
+            }
+            let feature = r
+                .features
+                .iter()
+                .find(|f| f.id == *id)
+                .ok_or_else(|| error("MISSING_REFERENCE", format!("feature {id}")))?;
+            let result = infer(&feature.expr, r, visiting);
+            visiting.remove(id);
+            result
+        }
+        Divide {
+            left, right, scale, ..
+        } => {
+            check_scale(*scale)?;
+            quotient_type(infer(left, r, visiting)?, infer(right, r, visiting)?)
+        }
+        Add { left, right } | Subtract { left, right } | Multiply { left, right } => {
+            arithmetic_type(infer(left, r, visiting)?, infer(right, r, visiting)?)
+        }
+        Equal { left, right } | Less { left, right } | LessEqual { left, right } => {
+            let a = infer(left, r, visiting)?;
+            let b = infer(right, r, visiting)?;
+            compatible(a, b)?;
+            Ok(Some(Type::Boolean))
+        }
+        And { left, right } | Or { left, right } => {
+            boolean(infer(left, r, visiting)?)?;
+            boolean(infer(right, r, visiting)?)?;
+            Ok(Some(Type::Boolean))
+        }
+        Not { expr } => {
+            boolean(infer(expr, r, visiting)?)?;
+            Ok(Some(Type::Boolean))
+        }
+        IsNull { expr } => {
+            infer(expr, r, visiting)?;
+            Ok(Some(Type::Boolean))
+        }
+        ValidOn {
+            date,
+            valid_from,
+            valid_to,
+        } => {
+            for part in [date, valid_from, valid_to] {
+                if !matches!(infer(part, r, visiting)?, None | Some(Type::Date)) {
+                    return Err(error("TYPE_MISMATCH", "validity predicate requires dates"));
+                }
+            }
+            Ok(Some(Type::Boolean))
+        }
+        Coalesce { values } => {
+            if values.is_empty() {
+                return Err(error("INVALID_EXPRESSION", "coalesce requires values"));
+            }
+            let mut ty = None;
+            for v in values {
+                ty = compatible(ty, infer(v, r, visiting)?)?;
+            }
+            Ok(ty)
+        }
+        Case {
+            condition,
+            then,
+            otherwise,
+        } => {
+            boolean(infer(condition, r, visiting)?)?;
+            compatible(infer(then, r, visiting)?, infer(otherwise, r, visiting)?)
+        }
+        Cast { expr, data_type } => cast_type(infer(expr, r, visiting)?, data_type),
+        Quantize { expr, scale, .. } => {
+            if !matches!(infer(expr, r, visiting)?, None | Some(Type::Decimal)) {
+                return Err(error("TYPE_MISMATCH", "quantize requires decimal"));
+            }
+            check_scale(*scale)?;
+            Ok(Some(Type::Decimal))
+        }
+        Aggregate {
+            relationship: id,
+            function,
+            field,
+            expr,
+            filter,
+        } => {
+            let rel = relationship(r, id)?;
+            if expr.is_some() && (field.is_some() || function == "count_records") {
+                return Err(two_inputs(rel, field.is_some()));
+            }
+            let input = || detail_type(r, rel, field.as_deref(), expr.as_deref(), visiting);
+            let result = reduced_type(function, input)?;
+            // Only an observed detail collection is reduced per anchor; reducing the
+            // candidates of a to-one lookup would select among ambiguous context.
+            if rel.cardinality != Cardinality::OneToMany {
+                return Err(error(
+                    "GRAIN_VIOLATION",
+                    format!(
+                        "aggregate over {} requires a one_to_many detail relationship; a to-one lookup is broadcast context",
+                        rel.id
+                    ),
+                ));
+            }
+            if let Some(p) = filter {
+                boolean(infer(p, r, visiting)?)?;
+                detail_input(p, r, rel, &mut BTreeSet::new())?;
+            }
+            Ok(result)
+        }
+    }
+}
+
+/// The type of a field, which is read here or along a path of to-one relationships.
+fn field_type(r: &Recipe, source: &str, name: &str, path: &[String]) -> Result<Option<Type>> {
+    let mut end = None;
+    for id in path {
+        let rel = relationship(r, id)?;
+        if end.is_some_and(|x| x != &rel.from) {
+            return Err(error("INVALID_PATH", "disconnected relationship path"));
+        }
+        if rel.cardinality == Cardinality::OneToMany {
+            return Err(error("GRAIN_VIOLATION", "scalar detail requires aggregate"));
+        }
+        end = Some(&rel.to);
+    }
+    if end.is_some_and(|x| x != source) {
+        return Err(error("INVALID_PATH", "path does not reach source"));
+    }
+    Ok(Some(field(r, source, name)?.data_type.clone()))
+}
+
+fn quotient_type(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
+    let same = a == b || a.is_none() || b.is_none();
+    if same && matches!(a.or(b), None | Some(Type::Int64 | Type::Decimal)) {
+        return Ok(Some(Type::Decimal));
+    }
+    Err(error(
+        "TYPE_MISMATCH",
+        "division requires two integers or two decimals",
+    ))
+}
+
+/// The type of a sum, a difference or a product.
+fn arithmetic_type(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
+    match (a, b) {
+        (None, None) => Ok(None),
+        (None, Some(t)) | (Some(t), None) if matches!(t, Type::Int64 | Type::Decimal) => {
+            Ok(Some(t))
+        }
+        (Some(Type::Int64), Some(Type::Int64)) => Ok(Some(Type::Int64)),
+        (Some(Type::Decimal), Some(Type::Decimal)) => Ok(Some(Type::Decimal)),
+        _ => Err(error(
+            "TYPE_MISMATCH",
+            "arithmetic requires same numeric domains",
+        )),
+    }
+}
+
+fn cast_type(from: Option<Type>, to: &Type) -> Result<Option<Type>> {
+    let allowed = match (&from, to) {
+        (None, _) | (_, Type::String) | (Some(Type::String), _) => true,
+        (Some(Type::Int64), Type::Decimal) | (Some(Type::Decimal), Type::Int64) => true,
+        (Some(a), b) => a == b,
+    };
+    if !allowed {
+        return Err(error("INVALID_CAST", "unsupported explicit conversion"));
+    }
+    Ok(Some(to.clone()))
+}
+
+/// An aggregate reduces one thing: a field, an expression, or the records themselves.
+fn two_inputs(rel: &Relationship, has_field: bool) -> Error {
+    let why = if has_field {
+        "and field; declare the one it reduces"
+    } else {
+        "but count_records counts records and reads no value"
+    };
+    error(
+        "INVALID_RECIPE",
+        format!("aggregate over {} declares expr {why}", rel.id),
+    )
+}
+
+/// The type of what an aggregate reads from each detail record.
+fn detail_type(
+    r: &Recipe,
+    rel: &Relationship,
+    name: Option<&str>,
+    expr: Option<&Expr>,
+    visiting: &mut BTreeSet<String>,
+) -> Result<Option<Type>> {
+    match (name, expr) {
+        (_, Some(e)) => {
+            detail_input(e, r, rel, &mut BTreeSet::new())?;
+            infer(e, r, visiting)
+        }
+        (Some(name), None) => Ok(Some(field(r, &rel.to, name)?.data_type.clone())),
+        (None, None) => Err(error("MISSING_REFERENCE", "aggregate field or expr")),
+    }
+}
+
+/// The type an aggregate function gives. `input` types what it reduces, and is not
+/// called for a function that reads no value.
+pub(super) fn reduced_type(
+    function: &str,
+    input: impl FnOnce() -> Result<Option<Type>>,
+) -> Result<Option<Type>> {
+    match function {
+        "count_records" => Ok(Some(Type::Int64)),
+        "count_non_null" => {
+            input()?;
+            Ok(Some(Type::Int64))
+        }
+        "sum" => match input()? {
+            t @ (None | Some(Type::Decimal | Type::Int64)) => Ok(t),
+            _ => Err(error("TYPE_MISMATCH", "sum requires numeric input")),
+        },
+        "min" | "max" => input(),
+        other => Err(unsupported_aggregate(other)),
+    }
+}
+
+/// What an aggregate reduces, and its input predicate, read only the detail record
+/// being reduced: a lookup inside a total would need a status of its own.
+fn detail_input(
+    e: &Expr,
+    r: &Recipe,
+    rel: &Relationship,
+    seen: &mut BTreeSet<String>,
+) -> Result<()> {
+    match e {
+        Expr::Field { source, path, .. } => {
+            if *source != rel.to || !path.is_empty() {
+                return Err(error(
+                    "INVALID_PATH",
+                    format!(
+                        "an aggregate over {} may read only {} fields; to total a looked-up value, make an output with a row per {} record, then group it",
+                        rel.id, rel.to, rel.to
+                    ),
+                ));
+            }
+        }
+        Expr::Aggregate { .. } => {
+            return Err(error(
+                "GRAIN_VIOLATION",
+                "an aggregate's expr and filter cannot contain nested aggregates",
+            ));
+        }
+        Expr::Feature { id } => {
+            if seen.insert(id.clone()) {
+                if let Some(f) = r.features.iter().find(|f| f.id == *id) {
+                    detail_input(&f.expr, r, rel, seen)?;
+                }
+            }
+        }
+        _ => {
+            for child in children(e) {
+                detail_input(child, r, rel, seen)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A null that has the type `t`.
+pub(crate) fn typed_null(t: Option<Type>) -> Expr {
+    let null = Expr::Literal { value: Value::Null };
+    match t {
+        Some(data_type) => Expr::Cast {
+            expr: Box::new(null),
+            data_type,
+        },
+        None => null,
+    }
+}
+
+/// The expressions directly inside `e`.
+pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
+    use Expr::*;
+    match e {
+        Add { left, right }
+        | Subtract { left, right }
+        | Multiply { left, right }
+        | Divide { left, right, .. }
+        | Equal { left, right }
+        | Less { left, right }
+        | LessEqual { left, right }
+        | And { left, right }
+        | Or { left, right } => vec![left, right],
+        Not { expr } | IsNull { expr } | Cast { expr, .. } | Quantize { expr, .. } => vec![expr],
+        ValidOn {
+            date,
+            valid_from,
+            valid_to,
+        } => vec![date, valid_from, valid_to],
+        Coalesce { values } => values.iter().collect(),
+        Case {
+            condition,
+            then,
+            otherwise,
+        } => vec![condition, then, otherwise],
+        Aggregate { expr, filter, .. } => expr.iter().chain(filter).map(|e| &**e).collect(),
+        _ => vec![],
+    }
+}
+
+/// Conservative bound for recursive typing on an ordinary 2 MiB host thread.
+/// Check iteratively before expansion (which clones expressions) or validation.
+pub(crate) const EXPRESSION_DEPTH: usize = 18;
+
+pub(super) fn expression_depth(e: &Expr, r: &Recipe) -> Result<()> {
+    let mut pending = vec![(e, 0, Vec::<&str>::new())];
+    while let Some((expr, depth, mut features)) = pending.pop() {
+        if depth > EXPRESSION_DEPTH {
+            return Err(error(
+                "EXPRESSION_DEPTH",
+                "expression exceeds the maximum depth of 18 (including feature references)",
+            ));
+        }
+        if let Expr::Feature { id } = expr {
+            // Leave cycles to the existing cycle diagnostic.
+            if !features.contains(&id.as_str()) {
+                if let Some(f) = r.features.iter().find(|f| f.id == *id) {
+                    features.push(id);
+                    pending.push((&f.expr, depth + 1, features));
+                }
+            }
+        } else {
+            for child in children(expr) {
+                pending.push((child, depth + 1, features.clone()));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_expression_depth(r: &Recipe) -> Result<()> {
+    let mut roots: Vec<&Expr> = r.features.iter().map(|f| &f.expr).collect();
+    roots.extend(r.populations.iter().filter_map(|p| p.filter.as_ref()));
+    for o in &r.outputs {
+        roots.extend(o.columns.iter().map(|c| &c.expr));
+        roots.extend(o.eligibility.iter().chain(o.filter.iter()));
+        for a in &o.aggregates {
+            roots.push(&a.expr);
+            roots.extend(a.filter.iter());
+        }
+        roots.extend(o.computed.iter().map(|c| &c.expr));
+        for a in &o.allocations {
+            roots.push(&a.weight);
+            roots.extend(a.recipient_filter.iter());
+        }
+    }
+    for root in roots {
+        expression_depth(root, r)?;
+    }
+    Ok(())
+}

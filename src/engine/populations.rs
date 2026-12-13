@@ -390,7 +390,7 @@ pub(super) fn population_activity(
             .iter()
             .filter(|m| m.is_empty())
             .count();
-        let (rule, statement) = crate::validation::completeness_rule(recipe, output, rel);
+        let (rule, statement) = crate::validation::completeness_rule(output, rel);
         activity.insert(
             rel.id.clone(),
             serde_json::json!({
