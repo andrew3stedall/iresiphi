@@ -77,6 +77,19 @@ sum exceeds the decimal limit, preserving cancellation between opposite amounts.
 Ordinary bundle rows can use declaration order directly when it matches the CSV
 schema.
 
+### Results at `9e7c798`
+
+Measured 2026-12-13 with `--pairs 7`, against the release before
+[#166](https://github.com/andrew3stedall/iresiphi/pull/166). Median wall time
+fell 23.6% and median peak RSS 19.8%. All 14 runs produced identical CSV files.
+
+| Release | Wall times in seconds, in run order | Median | Median peak RSS | Median bundle bytes |
+| --- | --- | ---: | ---: | ---: |
+| `648cf90` | 3.477, 3.113, 3.102, 3.227, 2.936, 3.109, 3.047 | 3.109 s | 561.1 MiB | 54,518,653 |
+| `9e7c798` | 2.474, 2.331, 2.263, 2.376, 2.504, 2.279, 2.458 | 2.376 s | 450.1 MiB | 54,518,505 |
+
+Both binaries were built with line-table debug information.
+
 ## Initial native results at `f19aa88`
 
 Intel Core i7-8750H, 6 cores, 12 logical CPUs, 15 GiB RAM. Medians of three
