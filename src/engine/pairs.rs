@@ -110,13 +110,12 @@ impl<'a> KeyIndex<'a> {
 ///
 /// Every way of matching gives the same pairs. Long histories of dated records are
 /// swept in date order. Otherwise an index of the right side finds them, when it
-/// and the pairs fit in the run's memory budget, and the engine joins them when
-/// not.
+/// and the pairs fit in the run's memory budget. When they may not, the index only
+/// counts the pairs and DataFusion joins them.
 pub(super) fn find_pairs(
     recipe: &Recipe,
     sides: &Sides<'_>,
     derived_target: bool,
-    engine: &EngineJoin,
     total: &mut usize,
     policy: &Policy,
     cancel: &RunControl<'_>,
@@ -159,22 +158,18 @@ pub(super) fn find_pairs(
         }
         reservation.free();
     }
-    // Reuse pairs from the ordered scan for large joins without range keys
-    // when the upper bound fits the pool. The engine join can make smaller
-    // reservations when it does not fit.
+    // The engine can work with smaller reservations than the most this may need.
     let most = left.len().saturating_mul(index.largest);
-    let keep = rel.range_keys.is_empty() && left.len().max(sides.right.len()) >= LINE_CHUNK && {
-        let pair_bytes = remaining
-            .min(most)
-            .saturating_mul(4 * std::mem::size_of::<usize>());
-        let result_bytes = left
-            .len()
-            .saturating_mul(std::mem::size_of::<Candidates>())
-            .saturating_add(pair_bytes);
-        reservation
-            .try_grow(index.bytes().saturating_add(result_bytes).max(1))
-            .is_ok()
-    };
+    let pair_bytes = remaining
+        .min(most)
+        .saturating_mul(4 * std::mem::size_of::<usize>());
+    let result_bytes = left
+        .len()
+        .saturating_mul(std::mem::size_of::<Candidates>())
+        .saturating_add(pair_bytes);
+    let keep = reservation
+        .try_grow(index.bytes().saturating_add(result_bytes).max(1))
+        .is_ok();
     if keep && most <= remaining && left.len() > PARALLEL_LEFT {
         let pairs = scan_in_parallel(sides, &index, total, cancel)?;
         check(cancel)?;
@@ -187,7 +182,7 @@ pub(super) fn find_pairs(
             check(cancel)?;
             found
         }
-        None => engine.pairs(recipe, sides, cancel)?,
+        None => EngineJoin::new(policy, cancel)?.pairs(recipe, sides, cancel)?,
     };
     Ok(Pairs { found, equal_keys })
 }

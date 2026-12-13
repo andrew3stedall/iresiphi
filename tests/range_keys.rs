@@ -1096,6 +1096,65 @@ fn multiple_range_keys_and_high_precision_decimal_fallback() {
     );
 }
 
+/// 200 lines and 200 rates share one lane, so the index may have to hold 40,000 pairs
+/// of 32 bytes. Under 1 MiB the engine joins them, and must find what the index does.
+#[test]
+fn the_engine_join_finds_the_pairs_the_index_does() {
+    let wide = "12345678901234567890123456789012345678";
+    for (kind, scale, widest, bounds) in [
+        ("int64", "", "", "half_open"),
+        ("int64", "", "", "inclusive"),
+        ("decimal", ".5", "", "upper_inclusive"),
+        // Too wide for one engine type beside a fraction of 30 digits.
+        (
+            "decimal",
+            ".000000000000000000000000000005",
+            wide,
+            "exclusive",
+        ),
+    ] {
+        let mut recipe = weight_break_recipe(Some(bounds));
+        recipe["sources"][0]["projection"]["fields"]["chargeable_kg"]["data_type"]["kind"] =
+            json!(kind);
+        for bound in ["min_kg", "max_kg"] {
+            recipe["sources"][1]["projection"]["fields"][bound]["data_type"]["kind"] = json!(kind);
+        }
+        let mut lines = String::from("id,lane,chargeable_kg,billed,currency\n");
+        let mut rates = String::from("id,lane,min_kg,max_kg,rate,currency\n");
+        for i in 0..200 {
+            // Some weights are on a bound, some between bounds and some past the last.
+            let weight = i * 11;
+            lines += &format!("l{i},A,{weight}{scale},1,USD\n");
+            let (low, high) = (i * 10, (i + 1) * 10);
+            let high = if i == 199 && !widest.is_empty() {
+                widest.to_string()
+            } else {
+                format!("{high}{scale}")
+            };
+            rates += &format!("r{i},A,{low}{scale},{high},{i},USD\n");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let bindings = Bindings::from([
+            ("lines".into(), csv_binding(&root, "lines", &lines)),
+            ("rates".into(), csv_binding(&root, "rates", &rates)),
+        ]);
+        let recipe = recipe_from(recipe);
+        let mut policy = test_policy(&root);
+        let by_index = run_mem(&recipe, &bindings, &policy);
+        policy.limits.engine_bytes = 1 << 20;
+        let by_engine = run_mem(&recipe, &bindings, &policy);
+        for report in [&by_index, &by_engine] {
+            assert!(
+                report.status.as_str().starts_with("succeeded"),
+                "{kind} {bounds}: {:?}",
+                report.diagnostics
+            );
+        }
+        assert_eq!(by_index.tables, by_engine.tables, "{kind} {bounds}");
+    }
+}
+
 #[test]
 fn sqlite_placement_keeps_range_qualified_target_local_and_validates_all_intervals() {
     let dir = tempfile::tempdir().unwrap();

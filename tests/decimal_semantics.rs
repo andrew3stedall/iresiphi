@@ -41,7 +41,7 @@ fn value_text(v: &Value) -> String {
         Value::String { value }
         | Value::Decimal { value, .. }
         | Value::Int64 { value }
-        | Value::Date { value } => value.clone(),
+        | Value::Date { value } => value.to_string(),
         Value::Boolean { value } => value.to_string(),
         Value::Null => "null".into(),
     }

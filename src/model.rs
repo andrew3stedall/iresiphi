@@ -7,6 +7,7 @@
 //! JSON when it is unused and older recipes keep their hashes.
 use crate::names::names;
 use serde::{Deserialize, Serialize};
+use smol_str::SmolStr;
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -46,15 +47,17 @@ impl<'de> Deserialize<'de> for Type {
         })
     }
 }
+/// One value of a record. Numbers and dates are exact text. A run holds millions of
+/// them, and [`SmolStr`] keeps up to 23 bytes of text without memory of its own.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Value {
     Null,
     Boolean { value: bool },
-    Int64 { value: String },
-    String { value: String },
-    Decimal { value: String },
-    Date { value: String },
+    Int64 { value: SmolStr },
+    String { value: SmolStr },
+    Decimal { value: SmolStr },
+    Date { value: SmolStr },
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

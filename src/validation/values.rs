@@ -1,6 +1,7 @@
 //! Check a single value and write it in its one canonical form.
 use super::error;
 use crate::model::*;
+use smol_str::ToSmolStr;
 
 fn iso_date_shape(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -60,12 +61,12 @@ pub fn canonical_value(v: &Value) -> Result<Value> {
     value_type(v)?;
     Ok(match v {
         Value::Int64 { value } => Value::Int64 {
-            value: value.parse::<i64>().expect("validated").to_string(),
+            value: value.parse::<i64>().expect("validated").to_smolstr(),
         },
         Value::Decimal { value } => Value::Decimal {
             value: crate::scalar::Decimal::parse(value)
                 .expect("validated")
-                .to_string(),
+                .to_smolstr(),
         },
         other => other.clone(),
     })

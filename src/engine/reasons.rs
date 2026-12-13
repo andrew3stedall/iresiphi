@@ -95,7 +95,7 @@ pub(super) fn group_reason(
         Value::Null
     } else {
         Value::String {
-            value: texts.join("; "),
+            value: texts.join("; ").into(),
         }
     };
     (reason, causes)
@@ -117,7 +117,7 @@ mod tests {
     fn reason(read: &[Causes], of_groups: bool, skipped: &[(&str, usize)]) -> (String, Causes) {
         let read: Vec<&Causes> = read.iter().collect();
         match group_reason("sums", &read, of_groups, skipped) {
-            (Value::String { value }, causes) => (value, causes),
+            (Value::String { value }, causes) => (value.to_string(), causes),
             (other, _) => panic!("{other:?}"),
         }
     }

@@ -444,7 +444,12 @@ fn bundle_preserves_accepted_date_and_decimal_spellings() {
         let tables = iresiphi::sink::read_bundle(&destination).unwrap();
         let row = &tables["review"][0];
         assert_eq!(row["day"], Value::Date { value: date.into() });
-        assert_eq!(row["amount"], Value::Decimal { value: decimal });
+        assert_eq!(
+            row["amount"],
+            Value::Decimal {
+                value: decimal.into()
+            }
+        );
     }
     corrupt_cell(&file, "day", "2023-02-29");
     let error = iresiphi::sink::read_bundle(&destination).unwrap_err();
@@ -545,8 +550,22 @@ fn visitor_streams_rows_in_physical_order_and_agrees_with_read_bundle() {
     let (_dir, destination, _file) = multi_table_bundle();
     let (visits, result) = visit_all(&destination);
     result.unwrap();
-    let int = |v| text(|value| Value::Int64 { value }, v);
-    let string = |v| text(|value| Value::String { value }, v);
+    let int = |v| {
+        text(
+            |value| Value::Int64 {
+                value: value.into(),
+            },
+            v,
+        )
+    };
+    let string = |v| {
+        text(
+            |value| Value::String {
+                value: value.into(),
+            },
+            v,
+        )
+    };
     let review = ["z", "z", "a", "missing"].map(String::from).to_vec();
     assert_eq!(
         visits,

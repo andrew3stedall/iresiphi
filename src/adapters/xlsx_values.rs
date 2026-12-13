@@ -7,6 +7,7 @@ use super::{
 use crate::model::*;
 use crate::scalar::Decimal;
 use calamine::Data;
+use smol_str::ToSmolStr;
 
 /// The value of a cell that is not plain text, and the name of the conversion that
 /// made it when the stored number does not say the value exactly.
@@ -52,7 +53,7 @@ pub(super) fn cell_value(
         }
         (Data::Bool(value), Type::Boolean) => Value::Boolean { value: *value },
         (Data::Int(value), Type::Int64) => Value::Int64 {
-            value: value.to_string(),
+            value: value.to_smolstr(),
         },
         (Data::Float(value), Type::Int64) => {
             // Beyond 2^53 a stored double no longer identifies one integer.
@@ -61,7 +62,7 @@ pub(super) fn cell_value(
                 return Err(misfit(name, field, instead, value.to_string()));
             }
             Value::Int64 {
-                value: (*value as i64).to_string(),
+                value: (*value as i64).to_smolstr(),
             }
         }
         (Data::Int(value), Type::Decimal) => {
@@ -71,7 +72,7 @@ pub(super) fn cell_value(
             let decimal = Decimal::from_big(coefficient, scale)
                 .map_err(|e| err("PRECISION_OVERFLOW", format!("field {name}: {e}")))?;
             Value::Decimal {
-                value: decimal.to_string(),
+                value: decimal.to_smolstr(),
             }
         }
         (Data::Float(value), Type::Decimal) => {
@@ -144,7 +145,7 @@ fn excel_date(field_name: &str, serial: f64, epoch1904: bool) -> Result<Value> {
     if text.len() != 10 {
         return Err(invalid("Excel date outside ISO four-digit year range"));
     }
-    Ok(Value::Date { value: text })
+    Ok(Value::Date { value: text.into() })
 }
 
 /// Convert a finite stored double to its shortest round-trip decimal text, then apply
@@ -181,6 +182,6 @@ fn numeric_decimal(number: f64, field_name: &str, policy: XlsxQuantization) -> R
         )
     })?;
     Ok(Value::Decimal {
-        value: decimal.to_string(),
+        value: decimal.to_smolstr(),
     })
 }

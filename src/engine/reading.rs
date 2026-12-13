@@ -44,11 +44,10 @@ fn share_reading_time(
     progress: &mut Progress,
 ) {
     let wall = crate::adapters::micros(started);
-    let mut phases = [("source_access", 0), ("parse", 0), ("conversion", 0)];
+    let mut phases = [("source_access", 0), ("parse", 0)];
     for read in reads.values() {
         phases[0].1 += read.access_us;
         phases[1].1 += read.parse_us;
-        phases[2].1 += read.conversion_us;
     }
     let summed: u64 = phases.iter().map(|(_, us)| us).sum();
     for (phase, us) in phases {

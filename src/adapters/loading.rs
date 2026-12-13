@@ -187,9 +187,7 @@ impl SourceReader<'_> {
             .map_err(subject)?;
         }
         used.peak = used.retained.saturating_add(collector.peak());
-        let workers_us = prepare.map_or(0, |p| p.conversion_us.into_inner() / threads as u64);
-        let (rows, conversion_us, spill, eligible) = collector.finish().map_err(subject)?;
-        let conversion_us = conversion_us.saturating_add(workers_us);
+        let (rows, spill, eligible) = collector.finish().map_err(subject)?;
 
         limit(rows.len() <= row_limit, "source row count").map_err(subject)?;
         // A source read only for its periods keeps none of its records.
@@ -220,8 +218,7 @@ impl SourceReader<'_> {
                 .map(|_| rows.len()),
             placement: scanned.and_then(|scan| scan.placement),
             access_us: opened.access_us,
-            parse_us: micros(parsing).saturating_sub(conversion_us),
-            conversion_us,
+            parse_us: micros(parsing),
             streamed: (keep == Keep::Keys).then(|| describe_streamed(recipe, source, policy)),
             spilled: spill
                 .as_ref()

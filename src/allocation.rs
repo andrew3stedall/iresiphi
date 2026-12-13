@@ -551,7 +551,7 @@ pub(crate) fn allocate(
             let value = assigned[i]
                 .as_ref()
                 .map(|c| Value::Decimal {
-                    value: render(c, scale),
+                    value: render(c, scale).into(),
                 })
                 .unwrap_or(Value::Null);
             let unresolved = (status == MemberStatus::MissingQuantity).then(|| {

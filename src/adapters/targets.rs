@@ -1,11 +1,9 @@
 //! Collect a source that lookups reach: in memory while it is small, and on disk
 //! with only its keys in memory once it is larger than `limits.target_bytes`.
 use super::{
-    batches::typed_batch,
     budgets::{charge, limit},
     err,
     key_records::{key_fields, key_record, with_populations},
-    micros,
     rows::{Ready, RowSink},
     store::{SPILL_BUFFER_BYTES, Store, spill_directory, spill_file, spill_write_error},
     values::projected_names,
@@ -71,8 +69,7 @@ pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::reco
 /// Records are held as a held source's are until their serialized bytes pass
 /// the budget. From then on every record, including those already held, goes to
 /// the spill store (a temporary file, or nothing when the SQLite snapshot is
-/// queried again), crosses the typed-batch boundary in batches, and only its
-/// key record is kept. `limits.retained_bytes` counts what is kept. A
+/// queried again), and only its key record is kept. `limits.retained_bytes` counts what is kept. A
 /// population's recipient source evaluates the population's filter on every
 /// full record and keeps the positions of the eligible ones.
 pub(super) struct TargetCollector<'a> {
@@ -83,7 +80,6 @@ pub(super) struct TargetCollector<'a> {
     pub(super) populations: Vec<(&'a Population, Eligible)>,
     /// Position of the next record.
     pub(super) position: usize,
-    pub(super) fields: Vec<(String, Field)>,
     pub(super) keep: crate::record::FieldNames,
     pub(super) at_source: bool,
     /// Held records, or key records once spilling.
@@ -93,16 +89,12 @@ pub(super) struct TargetCollector<'a> {
     /// Start of each written record, and the end of the last.
     pub(super) offsets: Vec<u64>,
     pub(super) buffer: Vec<u8>,
-    pub(super) pending: Vec<Row>,
     pub(super) decoded_bytes: usize,
     pub(super) bytes: usize,
     pub(super) batch_bytes: usize,
-    pub(super) conversion_us: u64,
     pub(super) meter: Option<&'a AtomicUsize>,
     /// The most `bytes` reached before spilling replaced the held records.
     pub(super) held_peak: usize,
-    /// Whether workers convert this source's records.
-    pub(super) converted: bool,
     /// Whether workers hand over each record's spill encoding and key record
     /// in place of the record. Records are then held in that encoding until
     /// spilling begins, and decoded again only if it never does.
@@ -133,12 +125,6 @@ impl<'a> TargetCollector<'a> {
                 .map(|p| (p, Ok(Vec::new())))
                 .collect(),
             position: 0,
-            fields: source
-                .projection
-                .fields
-                .iter()
-                .map(|(n, f)| (n.clone(), f.clone()))
-                .collect(),
             keep: target_key_fields(recipe, source),
             at_source,
             rows: Vec::new(),
@@ -146,14 +132,11 @@ impl<'a> TargetCollector<'a> {
             file: None,
             offsets: vec![0],
             buffer: Vec::new(),
-            pending: Vec::new(),
             decoded_bytes: 0,
             bytes: 0,
             batch_bytes: 0,
-            conversion_us: 0,
             meter: None,
             held_peak: 0,
-            converted: false,
             encoded: false,
             held: Vec::new(),
             held_ends: Vec::new(),
@@ -179,10 +162,7 @@ impl<'a> TargetCollector<'a> {
         }
         self.bytes = 0;
         for row in std::mem::take(&mut self.rows) {
-            self.spill(Ready {
-                converted: self.converted,
-                ..Ready::only(row)
-            })?;
+            self.spill(Ready::only(row))?;
         }
         let held = std::mem::take(&mut self.held);
         let mut start = 0;
@@ -192,7 +172,6 @@ impl<'a> TargetCollector<'a> {
                 size: None,
                 kept: Some((kept, size)),
                 text: Some(&held[start..end]),
-                converted: true,
             })?;
             start = end;
         }
@@ -236,28 +215,11 @@ impl<'a> TargetCollector<'a> {
             "retained source materialization bytes",
         )?;
         self.rows.push(kept);
-        if !ready.converted {
-            self.pending.push(row.ok_or_else(lost)?);
-            if self.pending.len() >= self.policy.limits.batch_rows.max(1) {
-                self.convert()?;
-            }
-        }
         Ok(())
     }
-    pub(super) fn convert(&mut self) -> Result<()> {
-        if self.pending.is_empty() {
-            return Ok(());
-        }
-        let converted = std::time::Instant::now();
-        typed_batch(&self.fields, std::mem::take(&mut self.pending))?;
-        self.conversion_us = self.conversion_us.saturating_add(micros(converted));
-        Ok(())
-    }
-    /// The held records, or the key records and the spill store, the time
-    /// spent converting (held records are converted by the caller), and the
+    /// The held records, or the key records and the spill store, and the
     /// eligible recipients of each population.
     pub(super) fn finish(mut self) -> Result<Collected> {
-        self.convert()?;
         let eligible = self
             .populations
             .into_iter()
@@ -276,7 +238,7 @@ impl<'a> TargetCollector<'a> {
                 self.rows.push(row);
                 start = end;
             }
-            return Ok((self.rows, 0, None, eligible));
+            return Ok((self.rows, None, eligible));
         }
         let store = match self.file {
             Some(writer) => Store::File {
@@ -287,13 +249,13 @@ impl<'a> TargetCollector<'a> {
             },
             None => Store::Snapshot,
         };
-        Ok((self.rows, self.conversion_us, Some(store), eligible))
+        Ok((self.rows, Some(store), eligible))
     }
 }
 
-/// What a [`TargetCollector`] leaves: held or key records, conversion time,
-/// the spill store, and the eligible recipients of each population by id.
-pub(super) type Collected = (Vec<Row>, u64, Option<Store>, BTreeMap<String, Eligible>);
+/// What a [`TargetCollector`] leaves: held or key records, the spill store, and
+/// the eligible recipients of each population by id.
+pub(super) type Collected = (Vec<Row>, Option<Store>, BTreeMap<String, Eligible>);
 
 /// Positions of the recipient records a population's filter keeps, in read
 /// order, or the error its first failing evaluation raised.
@@ -316,7 +278,6 @@ impl RowSink for TargetCollector<'_> {
         )?;
         let position = self.position;
         self.position += 1;
-        self.converted |= ready.converted;
         for (population, eligible) in &mut self.populations {
             if let Ok(positions) = eligible {
                 let row = ready.row.as_ref().ok_or_else(lost)?;
@@ -363,25 +324,18 @@ impl RowSink for TargetCollector<'_> {
         }
         // Held in the spill encoding, in order with the records before it.
         let kept = match (ready.text, ready.kept, ready.row) {
-            (Some(text), Some(kept), _) if ready.converted => {
+            (Some(text), Some(kept), _) => {
                 self.held.extend_from_slice(text);
                 kept
             }
             (_, kept, row) => {
                 let row = row.ok_or_else(lost)?;
                 crate::spill::encode(&mut self.held, &row);
-                let kept = kept.unwrap_or_else(|| {
+                kept.unwrap_or_else(|| {
                     let kept = key_record(&row, &self.keep);
                     let size = crate::admission::row_json_size(&kept);
                     (kept, size)
-                });
-                if !ready.converted {
-                    self.pending.push(row);
-                    if self.pending.len() >= self.policy.limits.batch_rows.max(1) {
-                        self.convert()?;
-                    }
-                }
-                kept
+                })
             }
         };
         self.held_ends.push((self.held.len(), kept.0, kept.1));

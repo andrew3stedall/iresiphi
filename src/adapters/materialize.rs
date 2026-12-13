@@ -1,20 +1,20 @@
 //! Read every source of a run, independent files at the same time.
 use super::{
     SourceRead,
-    batches::typed_columns,
-    budgets::{Meters, Used, decode_weight},
+    budgets::{Meters, Used, decode_weight, limit},
     check_cancel,
     collector::Keep,
-    decode::{CHUNK_ROWS, SPLIT_BYTES},
+    decode::SPLIT_BYTES,
     err,
+    files::open_permitted,
     loading::{Load, SourceReader},
-    micros,
     snapshots::{SqliteSnapshot, nested_snapshots, sqlite_snapshots},
     sqlite,
     streams::{Deferred, Streams},
     tag_source,
     targets::Target,
     values::projected_names,
+    xlsx_package::check_declared_size,
 };
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +55,7 @@ pub(super) fn materialize_sources(
     let mut used = Used::default();
     // Placement is decided from declarations and policy before any source opens.
     let plan = crate::placement::plan(recipe, bindings, policy)?;
+    check_sizes(recipe, bindings, policy, cancel)?;
     let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut used.input, cancel)?;
     let json = nested_snapshots(recipe, bindings, policy, &mut used.input, cancel)?;
     let fallbacks = local_groups(recipe, bindings, policy, &plan, &snapshots, cancel)?;
@@ -117,6 +118,38 @@ pub(super) fn materialize_sources(
         kept.streams.snapshots = snapshots;
     }
     Ok(kept)
+}
+
+/// Fail before any source is read when a file is larger than the policy allows, so that
+/// the last one does not fail only after the others were read. A file that cannot be
+/// opened is reported when its source is read.
+fn check_sizes(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    for source in &recipe.sources {
+        let Some(binding) = bindings.get(&source.id) else {
+            continue;
+        };
+        let Ok(file) = open_permitted(&binding.path, &policy.allowed_read_roots) else {
+            continue;
+        };
+        let check = || {
+            let size = file.metadata().map_or(0, |file| file.len());
+            limit(
+                size <= policy.limits.file_bytes as u64,
+                "encoded file bytes",
+            )?;
+            if binding.adapter == Adapter::Xlsx {
+                check_declared_size(file, &policy.limits, cancel)?;
+            }
+            Ok(())
+        };
+        check().map_err(|e| tag_source(e, &source.id))?;
+    }
+    Ok(())
 }
 
 /// The SQLite sources that cannot be reduced at the source after all, and why. Sources
@@ -290,8 +323,7 @@ impl Kept {
 /// Smallest bound files for which sources are read at the same time at all.
 const CONCURRENT_BYTES: u64 = 64 << 10;
 
-/// Compatibility materializer for the local executor; each source crosses the
-/// same typed-batch boundary before its observations are retained for evidence.
+/// Read and check every source, and keep all its records.
 pub fn read_sources(
     recipe: &Recipe,
     bindings: &Bindings,
@@ -328,57 +360,8 @@ pub(crate) fn read_for_run(
 )> {
     let Kept {
         rows,
-        mut reads,
+        reads,
         streams,
     } = materialize_sources(recipe, bindings, policy, cancel, retention)?;
-    // Records that were not kept were converted as whole records before.
-    let converted = |id: &String| {
-        retention.streamed.contains(id)
-            || retention.periods_only.contains(id)
-            || streams.targets.contains_key(id)
-    };
-    let held = rows.iter().filter(|(id, _)| !converted(id));
-    let held: usize = held.map(|(_, rows)| rows.len()).sum();
-    let threads = if held > CHUNK_ROWS {
-        crate::parallel::workers()
-    } else {
-        1
-    };
-    for (id, rows) in rows.iter().filter(|(id, _)| !converted(id)) {
-        let converting = std::time::Instant::now();
-        check_conversion(recipe, id, rows, threads, policy, cancel)?;
-        if let Some(read) = reads.get_mut(id) {
-            read.conversion_us = micros(converting);
-        }
-    }
     Ok((rows, reads, streams))
-}
-
-/// Check that the records of source `id` convert to typed batches. They are kept as
-/// they were read.
-fn check_conversion(
-    recipe: &Recipe,
-    id: &str,
-    rows: &[Row],
-    threads: usize,
-    policy: &Policy,
-    cancel: &AtomicBool,
-) -> Result<()> {
-    let source = recipe.source(id);
-    let source = source.ok_or_else(|| err("INVALID_SOURCE", "missing source declaration"))?;
-    let fields = source.projection.fields.iter();
-    let fields: Vec<(String, Field)> = fields.map(|(n, f)| (n.clone(), f.clone())).collect();
-    crate::parallel::ordered(
-        threads,
-        |rows: &[Row]| {
-            check_cancel(cancel)?;
-            typed_columns(&fields, rows.iter()).map(drop)
-        },
-        |submit| {
-            rows.chunks(policy.limits.batch_rows.max(1))
-                .try_for_each(submit)
-        },
-        |converted| converted,
-    )?;
-    check_cancel(cancel)
 }

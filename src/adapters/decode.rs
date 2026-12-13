@@ -1,13 +1,11 @@
 //! Decode a large file on several threads, with its records in file order.
 use super::{
-    batches::typed_columns,
     budgets::charge,
     check_cancel,
     csv::read_csv,
     err,
     json::{JsonRead, read_json},
     key_records::{key_record, take_key_record},
-    micros,
     rows::{Prepare, Ready, RowSink},
     values::{ValueFailures, blank_row, projected_names},
     xlsx::read_xlsx,
@@ -157,8 +155,6 @@ fn decode_chunk<'a, J>(
     // A record is dropped here once its collector has no use for it.
     let drop_rows =
         keep.is_some() && prepare.is_some_and(|p| !p.takes_rows.load(Ordering::Relaxed));
-    // Records still to be converted, kept only while this job runs.
-    let mut dropped = Vec::new();
     let mut ended = decode(job, &mut |record| {
         let DecodedRow { row, spill } = match record {
             Ok(record) => record,
@@ -196,21 +192,18 @@ fn decode_chunk<'a, J>(
                 "retained source materialization bytes",
             )?;
         }
-        // A dropped record's key record is taken from it once it is converted.
-        let kept = match keep.as_ref().filter(|_| !drop_rows) {
+        let (row, kept) = match &keep {
+            Some(keep) if drop_rows => (None, Some(take_key_record(row, keep))),
             Some(keep) => {
                 let kept = key_record(&row, keep);
-                let size = crate::admission::row_json_size(&kept);
-                Some((kept, size))
+                (Some(row), Some(kept))
             }
-            None => None,
+            None => (Some(row), None),
         };
-        let row = if drop_rows {
-            dropped.push(row);
-            None
-        } else {
-            Some(row)
-        };
+        let kept = kept.map(|kept| {
+            let size = crate::admission::row_json_size(&kept);
+            (kept, size)
+        });
         items.push(Item::Record {
             row,
             size,
@@ -233,30 +226,6 @@ fn decode_chunk<'a, J>(
             prepare.max,
             "retained source materialization bytes",
         ));
-        if prepare.convert {
-            let converting = std::time::Instant::now();
-            let rows = dropped
-                .iter()
-                .chain(items.iter().filter_map(|item| match item {
-                    Item::Record { row, .. } => row.as_ref(),
-                    Item::Failed(_) => None,
-                }));
-            ended = ended.and(typed_columns(&prepare.fields, rows).map(drop));
-            prepare
-                .conversion_us
-                .fetch_add(micros(converting), Ordering::Relaxed);
-        }
-    }
-    if let Some(keep) = keep.as_ref().filter(|_| drop_rows) {
-        let records = items.iter_mut().filter_map(|item| match item {
-            Item::Record { kept, .. } => Some(kept),
-            Item::Failed(_) => None,
-        });
-        for (kept, row) in records.zip(dropped) {
-            let key = take_key_record(row, keep);
-            let size = crate::admission::row_json_size(&key);
-            *kept = Some((key, size));
-        }
     }
     Chunk {
         items,
@@ -322,7 +291,6 @@ pub(super) fn decode_records<J: Send>(
                             size: prepare.map(|_| size),
                             kept,
                             text: prepare.filter(|p| p.text).map(|_| &chunk.text[start..end]),
-                            converted: prepare.is_some_and(|p| p.convert),
                         })?;
                         start = end;
                     }
@@ -350,7 +318,6 @@ pub(super) fn runs(count: usize) -> impl Iterator<Item = std::ops::Range<usize>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicU64;
 
     #[test]
     fn chunks_dropped_after_a_failed_chunk_give_back_their_charge() {
@@ -363,14 +330,11 @@ mod tests {
         }
         let held = AtomicUsize::new(0);
         let prepare = Prepare {
-            fields: Vec::new(),
             keep: None,
             text: false,
-            convert: false,
             takes_rows: AtomicBool::new(true),
             held: &held,
             max: usize::MAX,
-            conversion_us: AtomicU64::new(0),
         };
         let policy = serde_json::from_value(
             serde_json::json!({"allowed_read_roots": [], "allowed_output_roots": []}),

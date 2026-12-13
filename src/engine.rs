@@ -36,7 +36,6 @@ use crate::results::{Record, Retained, Rows};
 use checks::{
     check_every_interval, check_partitions, check_uniqueness, orphan_details, report_details,
 };
-use engine_join::EngineJoin;
 use lines::Inputs;
 use lookups::{key_paths, match_relationships, matching_order};
 use outputs::write_outputs;
@@ -471,19 +470,10 @@ fn execute(
     let matching = Instant::now();
     check_every_interval(records, policy, progress)?;
     let planning = Instant::now();
-    let engine = EngineJoin::new(policy, cancel)?;
     let order = matching_order(recipe)?;
     progress.time("planning", planning);
     let executing = Instant::now();
-    let matches = match_relationships(
-        records,
-        order,
-        &engine,
-        policy,
-        cancel,
-        progress,
-        &mut diagnostics,
-    )?;
+    let matches = match_relationships(records, order, policy, cancel, progress, &mut diagnostics)?;
     diagnostics.extend(orphan_details(records, &matches));
     report_details(recipe, progress);
     progress.took("lookups", matching);

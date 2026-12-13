@@ -54,7 +54,7 @@ impl From<Standing> for RowStatus {
 impl From<RowStatus> for crate::model::Value {
     fn from(status: RowStatus) -> Self {
         Self::String {
-            value: status.to_string(),
+            value: status.as_str().into(),
         }
     }
 }

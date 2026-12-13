@@ -83,7 +83,7 @@ impl Transfer {
                         })?)
                     }
                     Some(Value::String { value } | Value::Date { value }) => {
-                        SqlValue::Text(value.clone())
+                        SqlValue::Text(value.to_string())
                     }
                     Some(Value::Boolean { value }) => SqlValue::Integer((*value).into()),
                     // Null keys match nothing. Decimal keys are never planned.
@@ -188,7 +188,7 @@ impl Translator<'_> {
                         Kind::Integer,
                     ),
                     Value::String { value } | Value::Date { value } => {
-                        (SqlValue::Text(value.clone()), Kind::Text)
+                        (SqlValue::Text(value.to_string()), Kind::Text)
                     }
                     Value::Boolean { value } => (SqlValue::Integer((*value).into()), Kind::Boolean),
                     Value::Decimal { .. } => return Err(decimal_reason()),

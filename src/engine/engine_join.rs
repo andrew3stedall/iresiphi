@@ -1,6 +1,5 @@
-//! Find the matching records of a relationship with a DataFusion join, for small
-//! inputs, for numeric ranges, and when the matches would not fit in the memory an
-//! index may use.
+//! Find the matching records of a relationship with a DataFusion join, when the
+//! matches might not fit in the memory an index may use.
 use super::{check, engine_error, key, lookups::Candidates, pairs::Sides, qualify::qualified};
 use crate::admission::{PARTITIONS, RunControl, WORKER_THREAD, engine_batch_rows};
 use crate::model::*;
@@ -20,7 +19,7 @@ use futures::StreamExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The engine of one run and the threads it works on.
+/// The engine of one join and the threads it works on.
 pub(super) struct EngineJoin {
     context: SessionContext,
     runtime: tokio::runtime::Runtime,
@@ -395,7 +394,7 @@ fn batch(
             rows.iter()
                 .map(|r| {
                     field.and_then(|f| match r.fields.get(f) {
-                        Some(Value::Date { value }) => Some(value.clone()),
+                        Some(Value::Date { value }) => Some(value.as_str()),
                         _ => None,
                     })
                 })

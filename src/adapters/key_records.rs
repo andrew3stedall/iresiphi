@@ -1,9 +1,8 @@
 //! Keep only the keys of a source's records: for an anchor that is read again for
 //! each output, and for a source that gives a population its periods.
 use super::{
-    batches::typed_batch,
     budgets::{charge, limit},
-    err, micros,
+    err,
     rows::{Ready, RowSink},
 };
 use crate::model::*;
@@ -107,8 +106,8 @@ impl Periods {
         for row in rows {
             match row.fields.get(field) {
                 Some(Value::String { value }) if crate::validation::calendar_month(value) => {
-                    if !periods.distinct.contains(value) {
-                        periods.distinct.insert(value.clone());
+                    if !periods.distinct.contains(value.as_str()) {
+                        periods.distinct.insert(value.to_string());
                     }
                 }
                 _ => {
@@ -123,20 +122,15 @@ impl Periods {
     }
 }
 
-/// First read of a streamed anchor. Every record is admitted and crosses the
-/// typed-batch boundary as a held record would; then only its key fields and
-/// its reference are kept. `limits.retained_bytes` counts what is kept.
+/// First read of a streamed anchor. Every record is admitted as a held record
+/// would be; then only its key fields and its reference are kept. `limits.retained_bytes` counts what is kept.
 pub(super) struct KeyCollector<'a> {
     pub(super) meter: Option<&'a AtomicUsize>,
     pub(super) policy: &'a Policy,
-    pub(super) fields: Vec<(String, Field)>,
     pub(super) keep: crate::record::FieldNames,
-    /// Decoded records waiting for typed conversion; at most one batch.
-    pub(super) pending: Vec<Row>,
     pub(super) rows: Vec<Row>,
     pub(super) bytes: usize,
     pub(super) batch_bytes: usize,
-    pub(super) conversion_us: u64,
 }
 
 impl<'a> KeyCollector<'a> {
@@ -144,33 +138,11 @@ impl<'a> KeyCollector<'a> {
         Self {
             meter: None,
             policy,
-            fields: source
-                .projection
-                .fields
-                .iter()
-                .map(|(n, f)| (n.clone(), f.clone()))
-                .collect(),
             keep: key_fields(recipe, source),
-            pending: Vec::new(),
             rows: Vec::new(),
             bytes: 0,
             batch_bytes: 0,
-            conversion_us: 0,
         }
-    }
-    pub(super) fn convert(&mut self) -> Result<()> {
-        if self.pending.is_empty() {
-            return Ok(());
-        }
-        let converted = std::time::Instant::now();
-        typed_batch(&self.fields, std::mem::take(&mut self.pending))?;
-        self.conversion_us = self.conversion_us.saturating_add(micros(converted));
-        Ok(())
-    }
-    /// The kept records, in source order, and the time spent converting.
-    pub(super) fn finish(mut self) -> Result<(Vec<Row>, u64)> {
-        self.convert()?;
-        Ok((self.rows, self.conversion_us))
     }
 }
 
@@ -220,12 +192,6 @@ impl RowSink for KeyCollector<'_> {
             "retained source materialization bytes",
         )?;
         self.rows.push(kept);
-        if !ready.converted {
-            self.pending.push(row.ok_or_else(lost)?);
-            if self.pending.len() >= self.policy.limits.batch_rows.max(1) {
-                self.convert()?;
-            }
-        }
         Ok(())
     }
 }

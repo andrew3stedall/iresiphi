@@ -395,7 +395,7 @@ impl<'p> Line<'p, '_> {
                 "identity": identity,
             });
             parent = Value::String {
-                value: named.to_string(),
+                value: named.to_string().into(),
             };
             reference = Some(row.reference.clone());
         }
@@ -497,7 +497,7 @@ impl<'p> Line<'p, '_> {
                 Value::Null
             } else {
                 Value::String {
-                    value: texts.join("; "),
+                    value: texts.join("; ").into(),
                 }
             },
             agreed: reasons.iter().any(|o| o.agreed_duplicates),

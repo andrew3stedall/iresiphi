@@ -26,6 +26,7 @@ use datafusion::execution::memory_pool::{
     GreedyMemoryPool, MemoryPool, PeakRecordingPool, TrackConsumersPool,
 };
 use serde_json::{Value as JsonValue, json};
+use smol_str::ToSmolStr;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc, sync::atomic::AtomicBool};
 
 pub(crate) const PARTITIONS: usize = 2;
@@ -406,7 +407,7 @@ fn manifest_count(value: &JsonValue, path: impl FnOnce() -> String) -> Result<Va
         )
     })?;
     Ok(Value::Int64 {
-        value: number.to_string(),
+        value: number.to_smolstr(),
     })
 }
 
@@ -438,9 +439,7 @@ fn write_scope_rows(
     })?;
 
     let text = |value: &JsonValue| match value {
-        JsonValue::String(text) => Value::String {
-            value: text.clone(),
-        },
+        JsonValue::String(text) => Value::String { value: text.into() },
         _ => Value::Null,
     };
     let mut row = BTreeMap::from([
@@ -461,7 +460,7 @@ fn write_scope_rows(
         row.insert(
             "column".into(),
             Value::String {
-                value: column.clone(),
+                value: column.into(),
             },
         );
         row.insert("null_rows".into(), null_rows);

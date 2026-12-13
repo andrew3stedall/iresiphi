@@ -44,7 +44,7 @@ fn unknown_fields_versions_cycles_and_decimal_inference_fail() {
         id: "overflow".into(),
         expr: Expr::Literal {
             value: Value::Decimal {
-                value: "9".repeat(39),
+                value: "9".repeat(39).into(),
             },
         },
     }];
@@ -85,7 +85,7 @@ fn scalar_null_logic_and_integer_overflow_are_public() {
     );
     let max = Expr::Literal {
         value: Value::Int64 {
-            value: i64::MAX.to_string(),
+            value: i64::MAX.to_string().into(),
         },
     };
     let one = Expr::Literal {

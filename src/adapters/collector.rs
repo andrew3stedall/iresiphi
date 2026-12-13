@@ -7,7 +7,7 @@ use super::{
 };
 use crate::model::*;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 /// What the run keeps of a source's records.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,21 +77,16 @@ impl<'a> Collector<'a> {
         if let Self::RecordsOrKeys(target) = self {
             target.encoded = spills && !at_source;
         }
-        let fields = source.projection.fields.iter();
         Prepare {
-            fields: fields.map(|(n, f)| (n.clone(), f.clone())).collect(),
             keep: if keys {
                 Some(key_fields(recipe, source))
             } else {
                 spills.then(|| target_key_fields(recipe, source))
             },
             text: spills && !at_source,
-            // Collectors that keep key records convert whole records.
-            convert: keys || spills,
             takes_rows: AtomicBool::new(true),
             held: &meters.retained,
             max: policy.limits.retained_bytes,
-            conversion_us: AtomicU64::new(0),
         }
     }
 
@@ -114,10 +109,8 @@ impl<'a> Collector<'a> {
 
     pub(super) fn finish(self) -> Result<Collected> {
         match self {
-            Self::Records(rows) => Ok((rows.rows, 0, None, BTreeMap::new())),
-            Self::Keys(keys) => keys
-                .finish()
-                .map(|(rows, conversion_us)| (rows, conversion_us, None, BTreeMap::new())),
+            Self::Records(rows) => Ok((rows.rows, None, BTreeMap::new())),
+            Self::Keys(keys) => Ok((keys.rows, None, BTreeMap::new())),
             Self::RecordsOrKeys(target) => target.finish(),
         }
     }

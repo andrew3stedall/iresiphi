@@ -6,15 +6,15 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 
 `normal` crates are linked into the built library. `build` crates run only at compile time (build scripts and procedural macros) and are not shipped in a wheel, though an sdist build downloads and runs them.
 
-253 crates in total.
+256 crates in total.
 
 ## License expressions
 
 | License expression | Crates |
 | --- | ---: |
-| `MIT OR Apache-2.0` | 109 |
+| `MIT OR Apache-2.0` | 111 |
 | `Apache-2.0` | 47 |
-| `MIT` | 26 |
+| `MIT` | 27 |
 | `Unicode-3.0` | 18 |
 | `Apache-2.0 OR MIT` | 16 |
 | `MIT/Apache-2.0` | 13 |
@@ -61,12 +61,14 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | bigdecimal | 0.4.11 | `MIT/Apache-2.0` | normal | both | https://github.com/akubera/bigdecimal-rs |
 | bitflags | 2.13.2 | `MIT OR Apache-2.0` | normal | both | https://github.com/bitflags/bitflags |
 | block-buffer | 0.12.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/RustCrypto/utils |
+| borsh | 1.9.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/near/borsh-rs |
 | bumpalo | 3.20.3 | `MIT OR Apache-2.0` | normal | both | https://github.com/fitzgen/bumpalo |
 | byteorder | 1.5.0 | `Unlicense OR MIT` | normal | both | https://github.com/BurntSushi/byteorder |
 | bytes | 1.12.1 | `MIT` | normal | both | https://github.com/tokio-rs/bytes |
 | calamine | 0.38.0 | `MIT` | normal | both | https://github.com/tafia/calamine |
 | cc | 1.11.1 | `MIT OR Apache-2.0` | build | both | https://github.com/rust-lang/cc-rs |
 | cfg-if | 1.0.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/cfg-if |
+| cfg_aliases | 0.2.2 | `MIT` | build | both | https://github.com/katharostech/cfg_aliases |
 | chrono | 0.4.45 | `MIT OR Apache-2.0` | normal | both | https://github.com/chronotope/chrono |
 | chrono-tz | 0.10.4 | `MIT OR Apache-2.0` | normal | both | https://github.com/chronotope/chrono-tz |
 | codepage | 0.1.3 | `Apache-2.0 OR MIT` | normal | both | https://github.com/hsivonen/codepage |
@@ -238,6 +240,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | siphasher | 1.0.4 | `MIT OR Apache-2.0` | normal | both | https://github.com/jedisct1/rust-siphash |
 | slab | 0.4.12 | `MIT` | normal | both | https://github.com/tokio-rs/slab |
 | smallvec | 1.16.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/servo/rust-smallvec |
+| smol_str | 0.3.7 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str |
 | sqlparser | 0.62.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion-sqlparser-rs |
 | sqlparser_derive | 0.5.0 | `Apache-2.0` | build | both | https://github.com/sqlparser-rs/sqlparser-rs |
 | stable_deref_trait | 1.2.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/storyyeller/stable_deref_trait |
@@ -310,6 +313,37 @@ This product includes software from the chronoutil crate (MIT)
 This product includes software from the compact-thrift project (Apache 2.0)
  * Copyright Jörn Horstmann
  * https://github.com/jhorstmann/compact-thrift
+```
+
+### cfg_aliases 0.2.2 (NOTICES.md)
+
+```text
+# 3rd Party Notices
+
+The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::target_cfg!`] macro which is under the following license:
+
+[`tectonic_cfg_support::target_cfg!`]: https://github.com/tectonic-typesetting/tectonic/blob/f2439b936470ad27bdf92882064bc4702ee01899/cfg_support/src/lib.rs#L166
+
+    tectonic_cfg_support is licensed under the MIT License.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the “Software”), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+---
 ```
 
 ### datafusion 55.2.0 (NOTICE.txt) and 29 more

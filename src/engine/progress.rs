@@ -29,7 +29,7 @@ pub(super) struct Progress {
     pub(super) nodes: Vec<String>,
     pub(super) timings: BTreeMap<&'static str, u128>,
     /// Workload phases in microseconds: static and data validation, source access,
-    /// parsing, Arrow conversion, planning, execution and evidence.
+    /// parsing, planning, execution and evidence.
     pub(super) phases: BTreeMap<&'static str, u64>,
 }
 

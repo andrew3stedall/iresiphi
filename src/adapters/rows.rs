@@ -5,7 +5,7 @@ use super::{
     err,
 };
 use crate::model::*;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 /// Where an adapter delivers the records it decodes, in source order.
 pub(crate) trait RowSink {
@@ -37,8 +37,6 @@ pub(crate) struct Ready<'a> {
     pub(super) kept: Option<(Row, usize)>,
     /// Its serialized form, as a spill file holds it.
     pub(super) text: Option<&'a [u8]>,
-    /// Whether it has passed typed conversion.
-    pub(super) converted: bool,
 }
 
 impl Ready<'_> {
@@ -49,7 +47,6 @@ impl Ready<'_> {
             size: None,
             kept: None,
             text: None,
-            converted: false,
         }
     }
 }
@@ -58,20 +55,16 @@ impl Ready<'_> {
 /// read is repeated in order when it fails, so which error a worker returns
 /// does not matter, only that it fails when the read in order would.
 pub(super) struct Prepare<'a> {
-    pub(super) fields: Vec<(String, Field)>,
     /// The fields of the key records the collector keeps, if it keeps any.
     pub(super) keep: Option<crate::record::FieldNames>,
     /// Whether the collector writes records to a spill file.
     pub(super) text: bool,
-    /// Whether the collector discards records, which must be converted first.
-    pub(super) convert: bool,
     /// [`RowSink::takes_rows`] of the collector.
     pub(super) takes_rows: AtomicBool,
     /// Bytes of decoded records the sources being read at the same time hold,
     /// those still waiting for their collector included.
     pub(super) held: &'a AtomicUsize,
     pub(super) max: usize,
-    pub(super) conversion_us: AtomicU64,
 }
 
 /// Holds every admitted record of a source.
