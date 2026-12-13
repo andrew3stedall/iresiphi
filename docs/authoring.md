@@ -69,7 +69,7 @@ with TemporaryDirectory() as folder:
     (Path(folder) / "prices.csv").write_text(
         "id,sku,price,start,end\n"
         "p1,A,10.00,2026-01-01,2026-02-01\n"
-        "p2,A,12.50,2026-02-01,\\N\n")
+        "p2,A,12.50,2026-02-01,\n")
     files = {name: rsp.csv(f"{folder}/{name}.csv") for name in ("lines", "prices")}
     with rsp.run(recipe, files) as result:
         for row in result.rows("review"):
@@ -269,7 +269,7 @@ that the recipe does not have is an error:
 
 | Write | Reads |
 | --- | --- |
-| `rsp.csv(path)` | A CSV file with a header row. Only `\N` is null unless you pass `null_tokens`. An empty field is always empty text. |
+| `rsp.csv(path)` | A CSV file with a header row. An empty cell is null, except in a text field, where it is empty text. `\N` is null in any field. `null_tokens` names other texts instead, and `""` among them makes blank text null too. |
 | `rsp.json(path)` | A JSON file. The source's `array` says where its rows are. |
 | `rsp.xlsx(path, sheet="Review")` | One sheet. The column names are in row 1 unless you pass `header_row`. |
 | `rsp.sqlite(path, table="orders")` | One table or view. |

@@ -193,7 +193,7 @@ An XLSX binding must name its sheet and its 1-based header row:
 
 ## CSV input dialect and bundle escaping
 
-CSV inputs are UTF-8 with one header record and RFC 4180 quoting. A binding may set `delimiter` and `quote` (one ASCII byte each, which must differ and must not be a line ending or a backslash). It may also set `null_tokens`, a list of non-empty strings, which defaults to `["\N"]`. An empty field is an empty string, never null. A field that starts with two backslashes loses one, so `\\N` reads as the text `\N`.
+CSV inputs are UTF-8 with one header record and RFC 4180 quoting. A binding may set `delimiter` and `quote` (one ASCII byte each, which must differ and must not be a line ending or a backslash). It may also set `null_tokens`, a list of cell texts that mean null in any field, which defaults to `["\N"]`. An empty cell of a date, decimal, integer or boolean field is null. An empty cell of a text field is empty text, unless `null_tokens` contains `""`. A field that starts with two backslashes loses one, so `\\N` reads as the text `\N`.
 
 Bundle CSV tables use UTF-8, commas, RFC 4180 quoting, LF line endings and one header row. Escaping works like this:
 

@@ -242,9 +242,9 @@ fn type_errors_say_where_the_value_is_and_what_was_expected() {
             "Correct the value",
         ),
         (
-            "r1,A,1.50,2026-01-01,\n",
-            "record 2, field end: expected a date written YYYY-MM-DD, not empty text",
-            "\\N or one of the null_tokens",
+            "r1,A,1.50,,2026-02-01\n",
+            "record 2, field start: the value is missing, and the field is not nullable",
+            "declare the field nullable",
         ),
         (
             "r1,A,\\N,2026-01-01,\\N\n",

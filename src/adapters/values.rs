@@ -164,7 +164,7 @@ pub(super) fn value_from_text(
             return misfit(field_name, field, "", text);
         }
         misfit(field_name, field, "empty text", text).with_remediation(
-            "Empty text is not a missing value. Where the value is missing, write a null: \\N or one of the null_tokens in CSV, null in JSON, an empty cell in XLSX. Then declare the field nullable.",
+            "Empty text is not a missing value here. Where the value is missing, write null in JSON, leave the cell empty in XLSX, or store NULL in SQLite. Then declare the field nullable.",
         )
     };
     Ok(match field.data_type {

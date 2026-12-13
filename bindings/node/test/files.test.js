@@ -29,6 +29,7 @@ test('each file type', async t => {
   assert.deepEqual(await amounts(recipe, files.items), ['1.50', null]);
   const settings = {delimiter: ';', quote: "'", nullTokens: ['-']};
   assert.deepEqual(await amounts(recipe, rsp.csv(write('a.txt', "id;amount\n'1';1.50\n2;-\n"), settings)), ['1.50', null]);
+  assert.deepEqual(await amounts(recipe, rsp.csv(write('blank.csv', 'id,amount\n1,1.50\n2,\n'))), ['1.50', null]);
   assert.deepEqual(await amounts(itemRecipe({array: ''}), rsp.json(write('a.json', '[{"id":"1","amount":"1.50"}]'))), ['1.50']);
   const file = path.join(root, 'a.sqlite'), database = new DatabaseSync(file);
   database.exec("create table stock (id text, amount text); insert into stock values ('1', '1.50')");

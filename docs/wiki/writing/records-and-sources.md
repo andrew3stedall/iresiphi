@@ -86,7 +86,7 @@ another name, and the original as `path`.
 ```csv accounts.csv
 Account No,opened,limit
 A1,2026-01-05,500.00
-A2,2026-02-11,\N
+A2,2026-02-11,
 ```
 
 ```python

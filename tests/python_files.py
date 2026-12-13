@@ -52,6 +52,7 @@ class Files(unittest.TestCase):
         self.assertEqual(self.amounts(rsp.csv(self.items)), [Decimal("1.50"), None])
         self.assertEqual(self.amounts(rsp.csv(self.write("a.txt", "id;amount\n'1';1.50\n2;-\n"),
                                               delimiter=";", quote="'", null_tokens="-")), [Decimal("1.50"), None])
+        self.assertEqual(self.amounts(rsp.csv(self.write("blank.csv", "id,amount\n1,1.50\n2,\n"))), [Decimal("1.50"), None])
         listed = rsp.source("items", Item, array="")
         with rsp.run(rsp.recipe("x", rsp.output("out", one_row_per=listed, columns={"amount": listed.amount})),
                      {"items": rsp.json(self.write("a.json", '[{"id":"1","amount":"1.50"}]'))}) as result:
