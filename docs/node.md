@@ -117,6 +117,9 @@ directory, `signal` cancels the run, and `policy` limits it. Without a policy th
 lists roots, a run reads the files you name and writes to `destination`, and nothing
 else. `run(recipe, files, policy, settings)` also works.
 
+`await rsp.readBundle(destination)` reads the tables of that directory, by name, with
+the same values as `result.rows`.
+
 `recipe.validate(files, policy, 'full')` and `recipe.explain(files, policy)` use the
 core's bound checks, and the policy is optional there too. Runs use napi-rs workers and return promises. Abort requests the
 core cancellation token; cancellation is cooperative. A rejected run's

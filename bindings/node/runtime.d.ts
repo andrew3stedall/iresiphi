@@ -39,7 +39,7 @@ export class Run {
   rows(table: string): Generator<{[column: string]: Scalar}>;
   batch(table: string, offset?: number, rows?: number): {[column: string]: Scalar}[];
   batches(table: string, rows?: number): Generator<{[column: string]: Scalar}[]>;
-  /** The evidence records of one kind. After a run with a `destination` they are in that directory, and this fails with `OUTPUT_WRITTEN`. */
+  /** The evidence records of one kind. After a run with a `destination`, `readBundle` has them, and this fails with `OUTPUT_WRITTEN`. */
   evidence(kind?: 'primary' | 'candidate' | 'detail' | 'allocation'): RecordData[];
   close(): void;
 }
@@ -47,7 +47,7 @@ export class Run {
 export function load(path: string): Recipe;
 export interface RunSettings {
   signal?: AbortSignal;
-  /** Writes the outputs to a new directory instead of keeping them in the result. */
+  /** Writes the outputs to a new directory instead of keeping them in the result. `readBundle` reads it. */
   destination?: string;
   policy?: Policy;
 }
@@ -58,6 +58,12 @@ export interface RunSettings {
  */
 export function run(recipe: Recipe, bindings: Bindings, settings?: RunSettings): Promise<Run>;
 export function run(recipe: Recipe, bindings: Bindings, policy: Policy, settings?: Omit<RunSettings, 'policy'>): Promise<Run>;
+/**
+ * Read every table of a directory that a run with a `destination` wrote: the outputs, and
+ * the tables the run adds, whose names start with `_`, such as `_evidence`. The rows have
+ * the values that `Run.rows` gives. Every row is held in memory.
+ */
+export function readBundle(directory: string): Promise<{[table: string]: {[column: string]: Scalar}[]}>;
 
 /** Deferred declarations. No sources open until collect/run. Execution currently
  * materializes source rows; collect also retains output rows. */

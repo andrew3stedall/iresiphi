@@ -1,6 +1,7 @@
 'use strict';
 const native = require('./iresiphi.node');
 const fs = require('node:fs');
+const path = require('node:path');
 const lossless = require('lossless-json');
 const json = {stringify: lossless.stringify, parse: text => lossless.parse(text, undefined, token => /^-?\d+$/.test(token) ? BigInt(token) : token)};
 const copy = value => json.parse(json.stringify(value));
@@ -62,6 +63,8 @@ function fromTagged(value) {
     default: throw failure('INVALID_VALUE', 'Unknown scalar kind');
   }
 }
+/** A row with the value of each column as JavaScript has it. */
+function plainRow(row) { return Object.fromEntries(Object.entries(row).map(([column, value]) => [column, fromTagged(value)])); }
 class Run {
   #report;
   constructor(report) { this.#report = report; }
@@ -80,7 +83,7 @@ class Run {
   rowCount(name) { return BigInt(this.#table(name).length); }
   batch(name, offset = 0, rows = 8192) {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(rows) || rows < 1 || rows > 8192) throw failure('INVALID_ARGUMENT', 'Batch rows must be 1..8192; offset must be nonnegative');
-    return this.#table(name).slice(offset, offset + rows).map(row => Object.fromEntries(Object.entries(row).map(([k,v]) => [k, fromTagged(v)])));
+    return this.#table(name).slice(offset, offset + rows).map(plainRow);
   }
   *batches(name, rows = 8192) { let offset = 0; while (true) { const batch = this.batch(name, offset, rows); if (!batch.length) return; yield batch; offset += batch.length; } }
   *rows(name) { for (const batch of this.batches(name)) yield* batch; }
@@ -125,4 +128,10 @@ class Pipeline {
   }
 }
 function plan(recipe, bindings, policy) { return new Pipeline(recipe, bindings, policy); }
-module.exports = {Recipe, Run, Pipeline, load, plan, run, IresiphiError};
+/** Read every table of a directory that a run with a `destination` wrote. */
+async function readBundle(directory) {
+  if (typeof directory !== 'string') throw failure('INVALID_ARGUMENT', 'readBundle takes the path of a directory');
+  const tables = unwrap(await native.readBundle(path.resolve(directory)));
+  return Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, rows.map(plainRow)]));
+}
+module.exports = {Recipe, Run, Pipeline, load, plan, run, readBundle, IresiphiError};

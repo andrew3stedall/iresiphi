@@ -158,7 +158,7 @@ class Files(unittest.TestCase):
         with rsp.run(recipe, self.files, destination=self.root / "bundle") as result:
             self.assertEqual(self.refused("OUTPUT_WRITTEN", result.rows, "out"),
                              "OUTPUT_WRITTEN [result] output:out: the rows of out are in the run's destination and not in its result\n"
-                             "How to fix: Read them from that directory, with read_bundle in Python. "
+                             "How to fix: Read them from that directory, with read_bundle in Python or readBundle in TypeScript. "
                              "To have them in the result, run without a destination.")
             self.refused("OUTPUT_WRITTEN", result.row_count, "out")
             self.assertIn("the run has no output ot; did you mean out?", self.refused("UNKNOWN_OUTPUT", result.rows, "ot"))
@@ -178,7 +178,7 @@ class Files(unittest.TestCase):
         with rsp.run(recipe, self.files, full, destination=self.root / "bundle") as written:
             self.assertEqual(self.refused("OUTPUT_WRITTEN", written.evidence),
                              "OUTPUT_WRITTEN [result] output:_evidence: the primary evidence is in the run's destination and not in its result\n"
-                             "How to fix: Read the table _evidence from that directory, with read_bundle in Python. "
+                             "How to fix: Read the table _evidence from that directory, with read_bundle in Python or readBundle in TypeScript. "
                              "To have the evidence in the result, run without a destination.")
             self.refused("OUTPUT_WRITTEN", written.evidence_batches, "detail")
             # Refused even though there is none, so that a first run shows it.
