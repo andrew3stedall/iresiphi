@@ -120,10 +120,10 @@
                 ],
                 "path": [],
                 "source": "source:a",
-                "transition": "owned"
+                "transition": "repeated"
               }
             ],
-            "ownership": "owned",
+            "ownership": "repeated",
             "role": "column",
             "type": {
               "kind": "string"
@@ -351,10 +351,10 @@
                 ],
                 "path": [],
                 "source": "source:b",
-                "transition": "owned"
+                "transition": "repeated"
               }
             ],
-            "ownership": "owned",
+            "ownership": "repeated",
             "role": "column",
             "type": {
               "kind": "string"

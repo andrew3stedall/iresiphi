@@ -50,6 +50,13 @@ be inherited at only one step. Fields marked `header` refer to the document
 root. All remaining fields refer to the last array's elements. Each emitted
 row carries its original pointer, such as `/6/products/25/store_totals/0/sales/1`.
 
+An inherited or `header` field has the same value on every row below its level.
+A row can show it, match on it, or multiply it by a value of its own. Adding it
+up would count it once per row, so a `sum` of it is refused with
+`GRAIN_VIOLATION`, as is a `sum` of a value read through a lookup. Sum it in a
+projection that ends at its own level: the invoice total in `invoices`, not in
+`sales_lines`.
+
 End a separate projection at any parent or follow a different sibling array.
 Join by explicit keys. An empty array emits zero rows and leaves the parent
 available in its own projection. Missing, null and non-array collections fail

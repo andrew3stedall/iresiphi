@@ -4,7 +4,7 @@ use super::{
     declarations::{finished_columns, source},
     error,
     expressions::expression_type,
-    output_scope::{aggregate_type, computed_type},
+    output_scope::{Purpose, aggregate_type, computed_type, line_scope},
     ownership::{Ownership, combined_ownership, ownership},
 };
 use crate::model::*;
@@ -19,6 +19,12 @@ fn output_rows(r: &Recipe, out: &Output) -> Source {
     let column = |name: &str| out.columns.iter().find(|c| c.name == name);
     let in_group = |name: &str| match out.aggregates.iter().find(|a| a.name == name) {
         Some(a) if a.context => Ownership::Broadcast,
+        Some(a) if matches!(a.function, AggregateFunction::Min | AggregateFunction::Max) => {
+            match line_scope(&a.expr, out, Purpose::Lineage).map(|e| owner(&e)) {
+                Ok(Ownership::Repeated) => Ownership::Repeated,
+                _ => Ownership::Owned,
+            }
+        }
         Some(_) => Ownership::Owned,
         None => column(name).map_or(Ownership::Constant, |c| owner(&c.expr)),
     };

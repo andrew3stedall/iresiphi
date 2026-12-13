@@ -2,6 +2,7 @@
 use super::{
     declarations::{field, relationship},
     error,
+    ownership::check_not_repeated,
     values::value_type,
 };
 use crate::model::*;
@@ -148,6 +149,16 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                         rel.id
                     ),
                 ));
+            }
+            if *function == AggregateFunction::Sum {
+                let named = field.as_ref().map(|field| Field {
+                    source: rel.to.clone(),
+                    field: field.clone(),
+                    path: vec![],
+                });
+                if let Some(input) = expr.as_deref().or(named.as_ref()) {
+                    check_not_repeated(&format!("the total over {id}"), input, r, &rel.to)?;
+                }
             }
             if let Some(p) = filter {
                 boolean(infer(p, r, visiting)?)?;

@@ -140,7 +140,7 @@ result.schema(table: str) -> list[dict]
 
 #### Returns
 
-A list of column descriptor dicts, each containing `"name"`, `"type"` (`{"kind": ...}`), and `"ownership"` (e.g., `"owned"`, `"broadcast"`).
+A list of column descriptor dicts, each containing `"name"`, `"type"` (`{"kind": ...}`), and `"ownership"` (e.g., `"owned"`, `"broadcast"` for a looked-up value, `"repeated"` for one from an outer JSON level).
 
 #### Usage Notes
 
