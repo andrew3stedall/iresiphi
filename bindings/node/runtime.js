@@ -71,7 +71,11 @@ class Run {
   get manifest() { return copy(this.#get().manifest); }
   get diagnostics() { return copy(this.#get().diagnostics); }
   get outputs() { return Object.keys(this.#get().tables); }
-  #table(name) { const rows = this.#get().tables[name]; if (!rows) throw failure('UNKNOWN_OUTPUT', `Unknown output ${name}`); return rows; }
+  #table(name) {
+    const {tables, manifest} = this.#get();
+    if (!Object.hasOwn(tables, name)) unwrap(native.missingTable(String(name), json.stringify(manifest)));
+    return tables[name];
+  }
   schema(name) { this.#table(name); return copy(this.#get().manifest.schema[name].columns); }
   rowCount(name) { return BigInt(this.#table(name).length); }
   batch(name, offset = 0, rows = 8192) {

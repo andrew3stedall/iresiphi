@@ -761,17 +761,9 @@ impl PyRun {
         report: &'a RunReport,
         name: &str,
     ) -> PyResult<&'a crate::engine::Table> {
-        report.tables.get(name).ok_or_else(|| {
-            iresiphi_error(
-                py,
-                &record(
-                    "UNKNOWN_OUTPUT",
-                    "python",
-                    format!("run has no memory result table {name:?}"),
-                )
-                .with_subject(format!("output:{name}")),
-            )
-        })
+        report
+            .table(name)
+            .map_err(|error| iresiphi_error(py, &error.completed()))
     }
     fn columns(report: &RunReport, name: &str) -> Option<Vec<String>> {
         report.manifest["schema"][name]["columns"]

@@ -44,7 +44,7 @@ iresiphi.IresiphiError(
 | Attribute | Type | Description |
 | --- | --- | --- |
 | `code` | `str \| None` | Stable machine-readable error code (e.g., `"MISSING_BINDING"`, `"TYPE_MISMATCH"`). |
-| `phase` | `str \| None` | Lifecycle phase where the error arose (`"validation"`, `"portability"`, `"binding"`, `"policy"`, `"execution"`, `"python"`, `"cancellation"`, etc.). |
+| `phase` | `str \| None` | Lifecycle phase where the error arose (`"validation"`, `"portability"`, `"binding"`, `"policy"`, `"execution"`, `"result"`, `"python"`, `"cancellation"`, etc.). |
 | `message` | `str \| None` | Human-readable explanation (never contains source data values; not a stable API contract). |
 | `context` | `str \| None` | Optional structured context text from Rust. |
 | `severity` | `str \| None` | `"error"` or `"warning"`. |
@@ -169,7 +169,7 @@ except iresiphi.RunInterrupted as err:
 | **Data & Source Integrity** | `INVALID_VALUE`, `INVALID_DECIMAL`, `INVALID_DATE`, `NULL_REQUIRED`, `NULL_IDENTITY`, `DUPLICATE_IDENTITY`, `DUPLICATE_BUSINESS_KEY`, `INVALID_INTERVAL`, `INVALID_PROJECTION`, `INVALID_CSV`, `INVALID_JSON`, `INVALID_XLSX`, `XLSX_CELL_ERROR`, `FORMULA_CACHE_MISSING`, `FORMULA_CACHE_UNCERTAIN`, `XLSX_QUANTIZATION_REQUIRED` | Corrupt input data, missing/duplicate source identity, business-key duplicate (`unique_key`), bad date interval (`valid_from >= valid_to`), or uncached XLSX formula. |
 | **Lookups & Details** | `CARDINALITY_VIOLATION`, `LOOKUP_AMBIGUOUS`, `LOOKUP_DUPLICATE_CANDIDATES`, `LOOKUP_UNMATCHED`, `ORPHAN_DETAIL`, `DETAIL_MULTIPLE_PARENTS` | Strict lookup violation, ambiguous or agreeing-duplicate lookup candidates, unmatched lookup keys, or detail parent issues. |
 | **Populations & Allocations** | `INVALID_POPULATION`, `INVALID_PERIOD`, `POPULATION_UNMATCHED`, `INVALID_ALLOCATION`, `ALLOCATION_NULL_WEIGHT`, `ALLOCATION_NEGATIVE_WEIGHT`, `ALLOCATION_ZERO_WEIGHT`, `ALLOCATION_NO_RECIPIENTS`, `ALLOCATION_MISSING_QUANTITY`, `ALLOCATION_CONSERVATION` | Bad `YYYY-MM` period, unmatched activity rows (warning), missing/negative/zero weights, or conservation failure. |
-| **Access, Runtime & Handles** | `MISSING_BINDING`, `UNKNOWN_SOURCE`, `INVALID_BINDING`, `UNSUPPORTED_ADAPTER`, `INVALID_POLICY`, `POLICY_DENIED`, `SOURCE_ACCESS`, `SOURCE_CHANGED`, `RESOURCE_LIMIT`, `RUN_BUSY`, `UNKNOWN_OUTPUT`, `HANDLE_CLOSED`, `CANCELLED`, `INTERRUPTED` | Missing or unreadable bound file, a file for a source the recipe does not have (`UNKNOWN_SOURCE`) (`SOURCE_ACCESS`), file outside allowed roots (`POLICY_DENIED`), unknown adapter setting, policy limit exceeded, concurrent runs on one `ExecutionContext`, or closed handle access. |
+| **Access, Runtime & Handles** | `MISSING_BINDING`, `UNKNOWN_SOURCE`, `INVALID_BINDING`, `UNSUPPORTED_ADAPTER`, `INVALID_POLICY`, `POLICY_DENIED`, `SOURCE_ACCESS`, `SOURCE_CHANGED`, `RESOURCE_LIMIT`, `RUN_BUSY`, `UNKNOWN_OUTPUT`, `OUTPUT_WRITTEN`, `HANDLE_CLOSED`, `CANCELLED`, `INTERRUPTED` | Missing or unreadable bound file (`SOURCE_ACCESS`), a file for a source the recipe does not have (`UNKNOWN_SOURCE`), rows read from a result whose run wrote them to its destination (`OUTPUT_WRITTEN`), file outside allowed roots (`POLICY_DENIED`), unknown adapter setting, policy limit exceeded, concurrent runs on one `ExecutionContext`, or closed handle access. |
 
 ---
 

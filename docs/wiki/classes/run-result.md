@@ -144,7 +144,7 @@ A list of column descriptor dicts, each containing `"name"`, `"type"` (`{"kind":
 
 #### Usage Notes
 
-- Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`UNKNOWN_OUTPUT`) if `table` is not present in memory.
+- Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`UNKNOWN_OUTPUT`) if the run has no output `table`, or (`OUTPUT_WRITTEN`) if it wrote its rows to a `destination`.
 
 #### Example
 
@@ -171,7 +171,7 @@ result.row_count(table: str) -> int
 
 #### Returns
 
-Row count as `int`. Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`UNKNOWN_OUTPUT`) if `table` does not exist in memory.
+Row count as `int`. Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`UNKNOWN_OUTPUT`) if the run has no output `table`, or (`OUTPUT_WRITTEN`) if it wrote its rows to a `destination`.
 
 #### Example
 

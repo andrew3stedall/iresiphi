@@ -138,6 +138,9 @@ class Handles(unittest.TestCase):
             with self.assertRaises(iresiphi.IresiphiError) as raised:
                 result.batch("nope")
             self.assertEqual(raised.exception.code, "UNKNOWN_OUTPUT")
+            self.assertIn("the run has no output nope; it has lines_out", str(raised.exception))
+            with self.assertRaisesRegex(iresiphi.IresiphiError, "did you mean lines_out[?]"):
+                result.rows("line_out")
             evidence = [r for batch in result.evidence_batches("primary", rows=100) for r in batch]
             self.assertEqual(len(evidence), result.evidence_count("primary"))
 

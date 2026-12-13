@@ -92,6 +92,14 @@ pub fn inspect_recipe(
         })
     })())
 }
+/// Why a run with this manifest holds no rows of the output `name`.
+#[napi]
+pub fn missing_table(name: String, manifest: String) -> String {
+    envelope(
+        parse(&manifest, "INVALID_ARGUMENT", "node")
+            .and_then(|manifest| Err(iresiphi::engine::missing_table(&name, &manifest))),
+    )
+}
 #[napi]
 pub struct CancelToken {
     inner: CancellationToken,
