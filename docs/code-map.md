@@ -26,7 +26,8 @@ calculation and file access is in Rust, so a rule changed there changes for both
 | What `explain` says | `src/validation/explain.rs`, `lineage.rs` and `schema.rs` |
 | What happens in a run | `src/engine.rs` and `src/engine/` |
 | How a file type is read | `src/adapters/` |
-| How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs` |
+| How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs`, over `src/bundle.rs` |
+| How a result directory is read | `src/bundle_reader.rs` |
 
 ## One run, step by step
 

@@ -176,12 +176,10 @@ fn numeric_decimal(number: f64, field_name: &str, policy: XlsxQuantization) -> R
         coefficient *= num_bigint::BigInt::from(10).pow((scale as usize - source_scale) as u32);
     }
     let decimal = Decimal::from_big(coefficient, scale).map_err(|e| {
-        let code = if e.is_overflow() {
-            "PRECISION_OVERFLOW"
-        } else {
-            "INVALID_DECIMAL"
-        };
-        err(code, format!("field {field_name}: {e}"))
+        err(
+            e.code("INVALID_DECIMAL"),
+            format!("field {field_name}: {e}"),
+        )
     })?;
     Ok(Value::Decimal {
         value: decimal.to_string(),

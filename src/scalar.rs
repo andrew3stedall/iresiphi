@@ -85,6 +85,14 @@ pub struct ScalarError {
     pub overflow: bool,
 }
 impl ScalarError {
+    /// The code of this error where `other` is that of text that is no decimal.
+    pub(crate) fn code(&self, other: &'static str) -> &'static str {
+        if self.overflow {
+            "PRECISION_OVERFLOW"
+        } else {
+            other
+        }
+    }
     pub fn is_overflow(&self) -> bool {
         self.overflow
     }
@@ -499,16 +507,26 @@ fn push_decimal_key_text(key: &mut String, text: &str) -> Result<(), ScalarError
 impl fmt::Display for Decimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let digits = self.coefficient.unsigned_abs().to_string();
-        if self.coefficient < 0 {
-            f.write_str("-")?;
-        }
-        if self.scale == 0 {
-            return f.write_str(&digits);
-        }
-        let padded = format!("{:0>width$}", digits, width = usize::from(self.scale) + 1);
-        let split = padded.len() - usize::from(self.scale);
-        write!(f, "{}.{}", &padded[..split], &padded[split..])
+        write_decimal(f, self.coefficient < 0, &digits, self.scale)
     }
+}
+
+/// Write the decimal that has these digits, the last `scale` of them after the point.
+pub(crate) fn write_decimal(
+    into: &mut impl fmt::Write,
+    negative: bool,
+    digits: &str,
+    scale: u8,
+) -> fmt::Result {
+    if negative {
+        into.write_str("-")?;
+    }
+    if scale == 0 {
+        return into.write_str(digits);
+    }
+    let padded = format!("{digits:0>width$}", width = usize::from(scale) + 1);
+    let split = padded.len() - usize::from(scale);
+    write!(into, "{}.{}", &padded[..split], &padded[split..])
 }
 
 #[cfg(test)]
@@ -843,4 +861,21 @@ fn decimal_sum_can_fit_when_an_aligned_operand_exceeds_i128() {
             scale: 1
         },
     );
+}
+#[test]
+fn only_an_overflow_changes_the_code_of_a_decimal_error() {
+    let code = |text: &str| Decimal::parse(text).unwrap_err().code("INVALID_VALUE");
+    assert_eq!(code(&"9".repeat(39)), "PRECISION_OVERFLOW");
+    assert_eq!(code("ten"), "INVALID_VALUE");
+}
+#[test]
+fn a_decimal_is_written_with_every_digit_of_its_scale() {
+    let write = |coefficient, scale| Decimal { coefficient, scale }.to_string();
+    assert_eq!(write(-5, 3), "-0.005");
+    assert_eq!(write(1250, 2), "12.50");
+    assert_eq!(write(-7, 0), "-7");
+    // An allocation's sums can have more digits than a Decimal holds.
+    let mut text = String::new();
+    write_decimal(&mut text, true, &"9".repeat(60), 2).unwrap();
+    assert_eq!(text, format!("-{}.99", "9".repeat(58)));
 }

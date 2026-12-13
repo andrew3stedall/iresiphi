@@ -252,9 +252,8 @@ impl<'a, 'r> Written<'a, 'r> {
                 cancel,
             )?;
             let quantities = &records.sources[&declared.quantity.source];
-            let mut outcome = crate::allocation::allocate(
-                output, declared, quantities, &members, policy, cancel,
-            )?;
+            let mut outcome =
+                crate::allocation::allocate(output, declared, quantities, &members, cancel)?;
             outcome.summary["entries"] = members.len().into();
             outcome.summary["entry_bytes"] = bytes.into();
             self.diagnostics.append(&mut outcome.warnings);

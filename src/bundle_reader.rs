@@ -1,5 +1,12 @@
-// Read a published bundle back on Windows. `sink_windows.rs` includes this file, so
-// it shares that module's imports. The Linux half is at the end of `sink.rs`.
+//! Read a result directory back into typed rows, and refuse one that is incomplete or
+//! whose files do not match its schema.
+use crate::{
+    bundle::{MANIFEST_FILE, SCHEMA_FILE, bundle_file_name, fail, io_error},
+    model::{Error, Result, Type, Value},
+};
+use serde::Deserialize;
+use std::{collections::BTreeMap, fs::File, path::Path};
+
 fn valid_bundle_date(text: &str) -> bool {
     if let [y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1] = *text.as_bytes() {
         let digits = [y0, y1, y2, y3, m0, m1, d0, d1].map(|b| b.wrapping_sub(b'0'));
@@ -167,7 +174,7 @@ fn for_each_table(
     for (name, file) in files {
         let file = file
             .as_str()
-            .filter(|f| staged_file_name(f.as_bytes()))
+            .filter(|f| bundle_file_name(f.as_bytes()))
             .ok_or_else(|| fail("INVALID_BUNDLE", "invalid table file name"))?;
         let columns = schema["tables"][name]["columns"]
             .as_array()

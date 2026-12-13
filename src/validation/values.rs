@@ -27,14 +27,8 @@ pub fn value_type(v: &Value) -> Result<Option<Type>> {
             Some(Type::Int64)
         }
         Value::Decimal { value } => {
-            crate::scalar::Decimal::parse(value).map_err(|e| {
-                let code = if e.is_overflow() {
-                    "PRECISION_OVERFLOW"
-                } else {
-                    "INVALID_VALUE"
-                };
-                error(code, e.to_string())
-            })?;
+            crate::scalar::Decimal::parse(value)
+                .map_err(|e| error(e.code("INVALID_VALUE"), e.to_string()))?;
             Some(Type::Decimal)
         }
         Value::Date { value } => {

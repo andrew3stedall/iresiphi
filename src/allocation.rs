@@ -28,14 +28,10 @@ fn ten(power: u32) -> BigInt {
 /// Decimal text of `coefficient × 10^-scale`.
 pub(crate) fn render(coefficient: &BigInt, scale: u8) -> String {
     let digits = coefficient.abs().to_string();
-    let sign = if coefficient.is_negative() { "-" } else { "" };
-    if scale == 0 {
-        return format!("{sign}{digits}");
-    }
-    let width = usize::from(scale) + 1;
-    let padded = format!("{digits:0>width$}");
-    let split = padded.len() - usize::from(scale);
-    format!("{sign}{}.{}", &padded[..split], &padded[split..])
+    let mut text = String::new();
+    crate::scalar::write_decimal(&mut text, coefficient.is_negative(), &digits, scale)
+        .expect("a String takes any text");
+    text
 }
 
 /// A numeric value as an integer coefficient and its scale.
@@ -233,7 +229,6 @@ pub(crate) fn allocate(
     allocation: &Allocation,
     quantities: &[Row],
     members: &[Member],
-    policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<Outcome> {
     let subject = format!("output:{}/allocation:{}", output.id, allocation.name);
@@ -601,7 +596,6 @@ pub(crate) fn allocate(
             p
         }).collect::<Vec<_>>(),
     });
-    let _ = policy;
     if [&source_total, &assigned_total, &residual_total]
         .iter()
         .any(|t| t.abs() >= ten(38))
