@@ -663,7 +663,7 @@ fn collect_upstream_agreed(
             if outcome.status != "matched" || matches.candidates[id][source_row].is_empty() {
                 break;
             }
-            if let Some(hop) = recipe.relationships.iter().find(|r| r.id == id) {
+            if let Some(hop) = recipe.relationship(id) {
                 collect_upstream_agreed(recipe, matches, hop, source_row, reasons);
             }
             source_row = matches.candidates[id][source_row][0];
@@ -687,9 +687,7 @@ pub(super) fn resolve_path(
     let mut position = row;
     for rel_id in path {
         let rel = recipe
-            .relationships
-            .iter()
-            .find(|r| &r.id == rel_id)
+            .relationship(rel_id)
             .ok_or_else(|| Error::new("UNKNOWN_PATH", "execution", rel_id.clone()))?;
         if rel.from != current {
             return Err(Error::new("INVALID_PATH", "execution", rel.id.clone()));

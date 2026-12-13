@@ -64,9 +64,7 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                 return Err(error("CYCLIC_DEPENDENCY", id));
             }
             let feature = r
-                .features
-                .iter()
-                .find(|f| f.id == *id)
+                .feature(id)
                 .ok_or_else(|| error("MISSING_REFERENCE", format!("feature {id}")))?;
             let result = infer(&feature.expr, r, visiting);
             visiting.remove(id);
@@ -309,7 +307,7 @@ fn detail_input(
         }
         Expr::Feature { id } => {
             if seen.insert(id.clone()) {
-                if let Some(f) = r.features.iter().find(|f| f.id == *id) {
+                if let Some(f) = r.feature(id) {
                     detail_input(&f.expr, r, rel, seen)?;
                 }
             }
@@ -381,7 +379,7 @@ pub(super) fn expression_depth(e: &Expr, r: &Recipe) -> Result<()> {
         if let Expr::Feature { id } = expr {
             // Leave cycles to the existing cycle diagnostic.
             if !features.contains(&id.as_str()) {
-                if let Some(f) = r.features.iter().find(|f| f.id == *id) {
+                if let Some(f) = r.feature(id) {
                     features.push(id);
                     pending.push((&f.expr, depth + 1, features));
                 }

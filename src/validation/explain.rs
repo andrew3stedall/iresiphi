@@ -1,8 +1,6 @@
 //! Describe a recipe's steps as nodes that name what they depend on. It reads no file.
 use super::{
-    declarations::{
-        activity, completeness_rule, declared_output, key_path, population, population_output,
-    },
+    declarations::{activity, completeness_rule, key_path, population_output},
     expand::expand,
     expressions::{AGGREGATES, check_expression_depth},
     lineage::{anchor_node, expression_node},
@@ -32,7 +30,7 @@ pub fn explain(declared: &Recipe) -> Json {
     let mut nodes = vec![];
     let mut unsupported = vec![];
     for s in sorted(&r.sources, |s| &s.id) {
-        if population(r, &s.id).is_none() && declared_output(r, &s.id).is_none() {
+        if r.population(&s.id).is_none() && r.output(&s.id).is_none() {
             nodes.push(source_node(s));
         }
     }
@@ -165,9 +163,7 @@ fn range_predicate(range: &RangeKey) -> String {
 fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>, unsupported: &mut Vec<Json>) {
     let base = format!("output:{}", out.id);
     let anchor_grain = r
-        .sources
-        .iter()
-        .find(|s| s.id == out.anchor)
+        .source(&out.anchor)
         .map(|s| s.grain.clone())
         .unwrap_or_default();
     let grouped = !out.aggregates.is_empty();
@@ -334,7 +330,7 @@ pub(super) fn completeness(r: &Recipe, out: &Output) -> Json {
 }
 
 fn population_node(r: &Recipe, p: &Population, unsupported: &mut Vec<Json>) -> Json {
-    let member = r.sources.iter().find(|s| s.id == p.id);
+    let member = r.source(&p.id);
     let mut depends_on = vec![format!("source:{}", p.recipients)];
     let period = match (&p.period.values, &p.period.from) {
         (Some(values), _) => {

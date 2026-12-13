@@ -36,8 +36,7 @@ pub(crate) use {
     bound::check_files_have_sources,
     check_populations::calendar_month,
     declarations::{
-        activity, completeness_rule, declared_output, finished_columns, key_field, key_path,
-        population, population_output,
+        activity, completeness_rule, finished_columns, key_field, key_path, population_output,
     },
     expand::expand,
     expressions::{EXPRESSION_DEPTH, children, typed_null},

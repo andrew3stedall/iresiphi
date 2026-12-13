@@ -95,7 +95,7 @@ pub(super) fn write_outputs(
         for (position, output) in inputs.records.recipe.outputs.iter().enumerate() {
             progress.nodes.push(format!("output:{}", output.id));
             written.results.begin(&output.id)?;
-            if crate::validation::declared_output(inputs.records.recipe, &output.anchor).is_some() {
+            if inputs.records.recipe.output(&output.anchor).is_some() {
                 written.summarise(output)?;
             } else {
                 // Each position of a JSON array is visited once and a repeated object
@@ -412,7 +412,7 @@ impl<'a, 'r> Written<'a, 'r> {
         let Inputs {
             records, matches, ..
         } = self.inputs;
-        if let Some(population) = crate::validation::population(records.recipe, &output.anchor) {
+        if let Some(population) = records.recipe.population(&output.anchor) {
             let mut report = info[&population.id].clone();
             report["activity"] = population_activity(records, output, matches);
             self.populations.insert(output.id.clone(), report);

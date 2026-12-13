@@ -179,11 +179,7 @@ fn period_sources(recipe: &Recipe) -> std::collections::BTreeSet<String> {
         .filter_map(|p| p.period.from.as_ref())
         .map(|from| from.source.as_str())
         .filter(|id| {
-            recipe
-                .sources
-                .iter()
-                .find(|s| s.id == *id)
-                .is_none_or(|s| s.unique.is_empty())
+            recipe.source(id).is_none_or(|s| s.unique.is_empty())
                 && !recipe.outputs.iter().any(|o| o.anchor == *id)
                 && !recipe
                     .relationships

@@ -1,7 +1,7 @@
 //! Checks of sources and of the relationships between them.
 use super::{
     check_populations::{check_period_match, check_populations},
-    declarations::{declared_output, field, key_field, key_path, relationship, source},
+    declarations::{field, key_field, key_path, relationship, source},
     error,
 };
 use crate::model::*;
@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 pub(super) fn check_sources(r: &Recipe) -> Result<()> {
     for s in &r.sources {
         // The rows of an output, whose columns are checked with it.
-        if declared_output(r, &s.id).is_some() {
+        if r.output(&s.id).is_some() {
             continue;
         }
         if !s.projection.each.is_empty() {
@@ -88,7 +88,7 @@ pub(super) fn check_relationships(r: &Recipe) -> Result<()> {
 /// A relationship joins two declared sources.
 fn check_ends(r: &Recipe, rel: &Relationship) -> Result<()> {
     for end in [&rel.from, &rel.to] {
-        if declared_output(r, end).is_some() {
+        if r.output(end).is_some() {
             return Err(error(
                 "INVALID_RELATIONSHIP",
                 format!(

@@ -1,7 +1,7 @@
 //! Whether a value belongs to its own record or is repeated from a coarser one. Only a
 //! value the record owns may be added up.
 use super::{
-    declarations::{declared_output, field},
+    declarations::field,
     expressions::{children, expression_type},
 };
 use crate::model::*;
@@ -49,7 +49,7 @@ pub(super) fn ownership(e: &Expr, r: &Recipe, anchor: &str) -> Ownership {
     let read = |source: &str, name: &str, path: &[String]| {
         if !path.is_empty() || source != anchor {
             Ownership::Broadcast
-        } else if declared_output(r, anchor).is_some() {
+        } else if r.output(anchor).is_some() {
             Ownership::of_column(r, anchor, name)
         } else {
             Ownership::Owned
@@ -86,13 +86,9 @@ pub(super) fn combined_ownership(
             if !seen.insert(id.clone()) {
                 return Ownership::Constant;
             }
-            let result = r
-                .features
-                .iter()
-                .find(|f| f.id == *id)
-                .map_or(Ownership::Constant, |f| {
-                    combined_ownership(&f.expr, r, read, seen)
-                });
+            let result = r.feature(id).map_or(Ownership::Constant, |f| {
+                combined_ownership(&f.expr, r, read, seen)
+            });
             seen.remove(id);
             result
         }

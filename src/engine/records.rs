@@ -97,19 +97,13 @@ pub(super) fn spill_projections<'a>(
                 relationships.insert(relationship);
                 if let Some(field) = field {
                     let rel = recipe
-                        .relationships
-                        .iter()
-                        .find(|r| r.id == *relationship)
+                        .relationship(relationship)
                         .expect("validated detail aggregation");
                     fields.entry(&rel.to).or_default().insert(field);
                 }
             }
             Expr::Feature { id } if features.insert(id) => {
-                let feature = recipe
-                    .features
-                    .iter()
-                    .find(|feature| feature.id == *id)
-                    .expect("validated feature reference");
+                let feature = recipe.feature(id).expect("validated feature reference");
                 collect(&feature.expr, recipe, fields, relationships, features);
             }
             _ => {}

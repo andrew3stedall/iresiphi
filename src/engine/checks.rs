@@ -287,7 +287,7 @@ pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Err
             let activity = recipe.relationships.iter().any(|r| {
                 r.to == detail
                     && r.cardinality == Cardinality::OneToMany
-                    && crate::validation::population(recipe, &r.from).is_some()
+                    && recipe.population(&r.from).is_some()
             });
             let (code, phase, check, message) = if activity {
                 (

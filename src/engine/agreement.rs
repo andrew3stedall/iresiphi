@@ -13,7 +13,7 @@ fn rel_direct_inputs(
     visited: &mut BTreeSet<String>,
     out: &mut BTreeSet<String>,
 ) {
-    let Some(rel) = recipe.relationships.iter().find(|r| r.id == rel_id) else {
+    let Some(rel) = recipe.relationship(rel_id) else {
         return;
     };
     for key_name in rel
@@ -71,7 +71,7 @@ fn collect_expr_reads(
         }
         Expr::Feature { id } => {
             if seen_features.insert(id.clone()) {
-                if let Some(f) = recipe.features.iter().find(|f| f.id == *id) {
+                if let Some(f) = recipe.feature(id) {
                     collect_expr_reads(&f.expr, recipe, seen_features, read_fields);
                 }
             }

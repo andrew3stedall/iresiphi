@@ -266,7 +266,7 @@ fn retained_bytes(
     sources: &BTreeMap<String, Vec<Row>>,
     cancel: &AtomicBool,
 ) -> Result<usize> {
-    let reads_rows = |o: &Output| crate::validation::declared_output(recipe, &o.anchor).is_some();
+    let reads_rows = |o: &Output| recipe.output(&o.anchor).is_some();
     let retains = |o: &Output| !o.allocations.is_empty() || reads_rows(o);
     let mut retained = 0usize;
     if recipe.outputs.iter().any(retains) {

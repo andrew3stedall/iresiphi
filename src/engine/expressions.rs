@@ -177,11 +177,7 @@ pub(super) fn prepare<'a>(
                 filter,
             } = &expr
             {
-                let rel = recipe
-                    .relationships
-                    .iter()
-                    .find(|r| r.id == *relationship)
-                    .unwrap();
+                let rel = recipe.relationship(relationship).unwrap();
                 if rel.from != anchor {
                     return Err(Error::new(
                         "INVALID_PATH",
@@ -211,7 +207,7 @@ pub(super) fn prepare<'a>(
         }
         if value.get("op").and_then(|x| x.as_str()) == Some("feature") {
             let id = value["id"].as_str().unwrap();
-            let feature = recipe.features.iter().find(|f| f.id == id).unwrap();
+            let feature = recipe.feature(id).unwrap();
             *value = serde_json::to_value(&feature.expr).map_err(engine_error)?;
             return visit(value, recipe, sources, matches, anchor, row_index, complete);
         }
@@ -398,11 +394,7 @@ impl<'a> OutputExpression<'a> {
                 expr: calculation,
                 filter,
             } => {
-                let rel = recipe
-                    .relationships
-                    .iter()
-                    .find(|r| r.id == *relationship)
-                    .unwrap();
+                let rel = recipe.relationship(relationship).unwrap();
                 let aggregate = DetailAggregate::new(
                     recipe,
                     rel,
@@ -472,9 +464,7 @@ fn zero_sum(
     let data_type = match calculation {
         Some(e) => crate::validation::expression_type(e, recipe).ok().flatten(),
         None => recipe
-            .sources
-            .iter()
-            .find(|s| s.id == rel.to)
+            .source(&rel.to)
             .and_then(|s| field.and_then(|f| s.projection.fields.get(f)))
             .map(|f| f.data_type.clone()),
     };

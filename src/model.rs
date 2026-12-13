@@ -77,6 +77,28 @@ pub struct Recipe {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub populations: Vec<Population>,
 }
+/// Find a declaration by its ID.
+impl Recipe {
+    pub(crate) fn source(&self, id: &str) -> Option<&Source> {
+        self.sources.iter().find(|source| source.id == id)
+    }
+    pub(crate) fn relationship(&self, id: &str) -> Option<&Relationship> {
+        self.relationships
+            .iter()
+            .find(|relationship| relationship.id == id)
+    }
+    pub(crate) fn feature(&self, id: &str) -> Option<&Feature> {
+        self.features.iter().find(|feature| feature.id == id)
+    }
+    pub(crate) fn output(&self, id: &str) -> Option<&Output> {
+        self.outputs.iter().find(|output| output.id == id)
+    }
+    pub(crate) fn population(&self, id: &str) -> Option<&Population> {
+        self.populations
+            .iter()
+            .find(|population| population.id == id)
+    }
+}
 /// A declared business-key uniqueness check on a [`Source`]. Every record
 /// sharing a non-null key tuple with another record of the same source is
 /// flagged per line with status `duplicate` and evidence listing the clashing

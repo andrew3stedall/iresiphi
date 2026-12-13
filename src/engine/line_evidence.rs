@@ -209,7 +209,7 @@ impl<'p> Line<'p, '_> {
             declared, records, ..
         } = &self.plan.inputs;
         let id = self.plan.inputs.checked_source(&self.plan.output.anchor);
-        let source = declared.sources.iter().find(|s| s.id == id);
+        let source = declared.source(id);
         let rows = &records.sources[id];
         let own = self.checked_record();
         let other = |&index: &usize| {

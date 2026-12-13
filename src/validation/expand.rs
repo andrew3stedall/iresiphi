@@ -81,7 +81,7 @@ fn output_rows(r: &Recipe, out: &Output) -> Source {
 pub(crate) fn expand(r: &Recipe) -> Recipe {
     let mut expanded = r.clone();
     for p in &r.populations {
-        let recipients = r.sources.iter().find(|s| s.id == p.recipients);
+        let recipients = r.source(&p.recipients);
         let mut fields = recipients
             .map(|s| s.projection.fields.clone())
             .unwrap_or_default();
