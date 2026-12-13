@@ -106,8 +106,8 @@ impl Periods {
         for row in rows {
             match row.fields.get(field) {
                 Some(Value::String { value }) if crate::validation::calendar_month(value) => {
-                    if !periods.distinct.contains(value) {
-                        periods.distinct.insert(value.clone());
+                    if !periods.distinct.contains(value.as_str()) {
+                        periods.distinct.insert(value.to_string());
                     }
                 }
                 _ => {

@@ -2,6 +2,7 @@
 //! Intermediate coefficients never use binary floats.
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
+use smol_str::{SmolStr, SmolStrBuilder};
 use std::{cmp::Ordering, fmt};
 
 /// Maximum significant decimal digits (and maximum fractional scale) supported
@@ -151,10 +152,10 @@ fn fixed_parts(text: &str) -> Result<(bool, &str, &str), ScalarError> {
 /// The text a decimal is kept as: its digits as written, without a plus sign, leading
 /// zeros or a minus sign on zero. It accepts what [`Decimal::parse`] does, which
 /// leaves out an exponent such as `1e5`.
-pub(crate) fn plain_text(text: &str) -> Result<String, ScalarError> {
+pub(crate) fn plain_text(text: &str) -> Result<SmolStr, ScalarError> {
     let (negative, integer, fraction) = fixed_parts(text)?;
     let zero = integer.is_empty() && fraction.bytes().all(|b| b == b'0');
-    let mut plain = String::with_capacity(text.len() + 1);
+    let mut plain = SmolStrBuilder::new();
     if negative && !zero {
         plain.push('-');
     }
@@ -163,7 +164,7 @@ pub(crate) fn plain_text(text: &str) -> Result<String, ScalarError> {
         plain.push('.');
         plain.push_str(fraction);
     }
-    Ok(plain)
+    Ok(plain.finish())
 }
 
 /// Whether `text` is a number written with an exponent, such as `1e5` or `-2.5E-3`.
@@ -534,8 +535,16 @@ fn push_decimal_key_text(key: &mut String, text: &str) -> Result<(), ScalarError
 
 impl fmt::Display for Decimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let digits = self.coefficient.unsigned_abs().to_string();
-        write_decimal(f, self.coefficient < 0, &digits, self.scale)
+        let digits = self.coefficient.unsigned_abs();
+        if self.coefficient < 0 {
+            f.write_str("-")?;
+        }
+        if self.scale == 0 {
+            return write!(f, "{digits}");
+        }
+        let places = usize::from(self.scale);
+        let unit = POWERS_OF_TEN[places].unsigned_abs();
+        write!(f, "{}.{:0places$}", digits / unit, digits % unit)
     }
 }
 
@@ -709,7 +718,7 @@ mod canonical_key_tests {
                 value: "plain".into(),
             },
             Value::String {
-                value: String::new(),
+                value: String::new().into(),
             },
             Value::String {
                 value: "quote \" back \\ slash".into(),
@@ -755,10 +764,10 @@ mod canonical_key_tests {
             for padding in 0..32 {
                 let values = [
                     Value::String {
-                        value: format!("{}{ch}é日😀", "a".repeat(padding)),
+                        value: format!("{}{ch}é日😀", "a".repeat(padding)).into(),
                     },
                     Value::String {
-                        value: format!("é日😀{ch}{ch}"),
+                        value: format!("é日😀{ch}{ch}").into(),
                     },
                 ];
                 assert_eq!(
@@ -817,11 +826,11 @@ mod canonical_key_tests {
             .map(|i| {
                 [
                     Value::String {
-                        value: format!("customer-{:06}", i % 50_000),
+                        value: format!("customer-{:06}", i % 50_000).into(),
                     },
                     decimal(&format!("{}.{:02}00", i % 9_973, i % 100)),
                     Value::Int64 {
-                        value: (i % 12).to_string(),
+                        value: (i % 12).to_string().into(),
                     },
                 ]
             })
@@ -858,20 +867,20 @@ mod canonical_key_tests {
             .map(|i| {
                 [
                     Value::Date {
-                        value: format!("2024-{:02}-{:02}", 1 + i % 12, 1 + i % 28),
+                        value: format!("2024-{:02}-{:02}", 1 + i % 12, 1 + i % 28).into(),
                     },
                     Value::Date {
                         value: "2025-01-31".into(),
                     },
                     Value::Int64 {
-                        value: (i % 1000).to_string(),
+                        value: (i % 1000).to_string().into(),
                     },
                     Value::Boolean { value: i % 2 == 0 },
                     Value::String {
-                        value: format!("{:06}", i % 999_983),
+                        value: format!("{:06}", i % 999_983).into(),
                     },
                     Value::Int64 {
-                        value: (i * 7).to_string(),
+                        value: (i * 7).to_string().into(),
                     },
                     Value::String {
                         value: "abcdef".into(),
@@ -887,7 +896,7 @@ mod canonical_key_tests {
                 s.replace_range(i % 100..i % 100 + 1, "\"");
                 s.replace_range(100 + i % 99..100 + i % 99 + 1, "\n");
                 [
-                    Value::String { value: s },
+                    Value::String { value: s.into() },
                     decimal(&format!("{}.{:02}0", i % 977, i % 100)),
                 ]
             })

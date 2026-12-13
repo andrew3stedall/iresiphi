@@ -394,7 +394,7 @@ fn batch(
             rows.iter()
                 .map(|r| {
                     field.and_then(|f| match r.fields.get(f) {
-                        Some(Value::Date { value }) => Some(value.clone()),
+                        Some(Value::Date { value }) => Some(value.as_str()),
                         _ => None,
                     })
                 })

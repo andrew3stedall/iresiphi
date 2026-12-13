@@ -3,6 +3,7 @@
 use super::err;
 use crate::model::*;
 use crate::scalar::{ScalarError, has_exponent, plain_text};
+use smol_str::ToSmolStr;
 use std::collections::BTreeSet;
 
 /// Identity components as plain JSON scalars, for opted-in diagnostic values.
@@ -27,7 +28,7 @@ pub fn plain_value(value: &Value) -> serde_json::Value {
         Value::Int64 { value }
         | Value::String { value }
         | Value::Decimal { value, .. }
-        | Value::Date { value } => serde_json::Value::String(value.clone()),
+        | Value::Date { value } => serde_json::Value::String(value.to_string()),
     }
 }
 
@@ -200,7 +201,7 @@ pub(super) fn value_from_text(
             }
             let n = text.parse::<i64>().map_err(|_| bad())?;
             Value::Int64 {
-                value: n.to_string(),
+                value: n.to_smolstr(),
             }
         }
         Type::Decimal => match plain_text(text) {

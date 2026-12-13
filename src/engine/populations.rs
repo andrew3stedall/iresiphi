@@ -38,7 +38,7 @@ impl Members {
         fields.insert(
             self.field.clone(),
             Value::String {
-                value: period.clone(),
+                value: period.into(),
             },
         );
         Row {
@@ -168,7 +168,7 @@ pub(super) fn with_periods(rows: &[Row], date: &str) -> Vec<Row> {
             let mut row = row.clone();
             let period = match row.fields.get(date) {
                 Some(Value::Date { value }) => Value::String {
-                    value: value[..7].to_string(),
+                    value: value[..7].into(),
                 },
                 _ => Value::Null,
             };

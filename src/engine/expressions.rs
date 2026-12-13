@@ -7,6 +7,7 @@ use super::{
     totals::{Sum, add_decimal},
 };
 use crate::model::*;
+use smol_str::ToSmolStr;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,7 +54,7 @@ pub(super) fn reduce<'a>(
     let records = values.len();
     let mut values = values.filter(|v| **v != Value::Null);
     let count = |n: usize| Value::Int64 {
-        value: n.to_string(),
+        value: n.to_smolstr(),
     };
     match function {
         AggregateFunction::CountRecords => Ok(count(records)),
@@ -103,7 +104,7 @@ fn sum<'a>(values: impl Iterator<Item = &'a Value>) -> Result<Value> {
                 }
             }
             Ok(Value::Int64 {
-                value: sum.to_string(),
+                value: sum.to_smolstr(),
             })
         }
         Value::Decimal { .. } => {
@@ -146,7 +147,7 @@ fn sum<'a>(values: impl Iterator<Item = &'a Value>) -> Result<Value> {
                 }
             };
             Ok(Value::Decimal {
-                value: d.to_string(),
+                value: d.to_smolstr(),
             })
         }
         _ => Err(Error::new(
@@ -297,7 +298,7 @@ impl<'a> DetailAggregate<'a> {
         let shared = matches.shared_detail.get(relationship);
         if *function == AggregateFunction::CountRecords && filter.is_none() && shared.is_none() {
             return Ok(Value::Int64 {
-                value: candidates.len().to_string(),
+                value: candidates.len().to_smolstr(),
             });
         }
         let mut values = smallvec::SmallVec::<[Cow<'_, Value>; 4]>::new();

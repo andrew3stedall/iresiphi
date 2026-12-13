@@ -267,7 +267,7 @@ impl<'a> Reader<'a> {
             2 => return Some(Value::Boolean { value: true }),
             _ => {}
         }
-        let value = self.text()?.to_owned();
+        let value = self.text()?.into();
         Some(match tag {
             3 => Value::String { value },
             4 => Value::Int64 { value },
@@ -452,7 +452,7 @@ mod tests {
                     Value::Boolean { value: false },
                     Value::Boolean { value: true },
                     Value::String {
-                        value: format!("🧾\u{1f}\t{}", "x".repeat(255)),
+                        value: format!("🧾\u{1f}\t{}", "x".repeat(255)).into(),
                     },
                     Value::Int64 {
                         value: "9007199254740993".into(),

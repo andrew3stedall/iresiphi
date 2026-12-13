@@ -6,6 +6,7 @@ use crate::{
     scalar::Decimal,
     validation::{canonical_value, expression_type, value_type},
 };
+use smol_str::ToSmolStr;
 use std::cmp::Ordering;
 fn fail(code: &str, message: impl Into<String>) -> Error {
     Error::new(code, Phase::Execution, message)
@@ -19,7 +20,7 @@ fn decimal(v: &Value) -> Result<Decimal> {
 }
 fn dv(d: Decimal) -> Value {
     Value::Decimal {
-        value: d.to_string(),
+        value: d.to_smolstr(),
     }
 }
 fn integer(v: &Value) -> Result<i64> {
@@ -70,7 +71,7 @@ pub fn cast(value: Value, target: &Type) -> Result<Value> {
                 | Value::Date { value }
                 | Value::Int64 { value }
                 | Value::Decimal { value } => value,
-                Value::Boolean { value } => value.to_string(),
+                Value::Boolean { value } => value.to_smolstr(),
                 Value::Null => unreachable!(),
             },
         },
@@ -92,7 +93,7 @@ pub fn cast(value: Value, target: &Type) -> Result<Value> {
                 _ => return Err(fail("INVALID_CAST", "cannot convert value to Int64")),
             };
             Value::Int64 {
-                value: n.to_string(),
+                value: n.to_smolstr(),
             }
         }
         Type::Decimal => match &value {
@@ -210,7 +211,7 @@ where
                     }
                     .ok_or_else(|| fail("ARITHMETIC_OVERFLOW", "Int64 arithmetic"))?;
                     Ok(Value::Int64 {
-                        value: n.to_string(),
+                        value: n.to_smolstr(),
                     })
                 }
                 (Value::Decimal { .. }, Value::Decimal { .. }) => {

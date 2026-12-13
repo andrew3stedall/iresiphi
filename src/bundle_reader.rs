@@ -5,6 +5,7 @@ use crate::{
     model::{Error, Result, Type, Value},
 };
 use serde::Deserialize;
+use smol_str::SmolStr;
 use std::{collections::BTreeMap, fs::File, path::Path};
 
 fn valid_bundle_date(text: &str) -> bool {
@@ -44,7 +45,7 @@ fn check_bundle_decimal(text: &str) -> CellResult<()> {
 }
 
 fn update_bundle_text(
-    value: &mut String,
+    value: &mut SmolStr,
     text: &str,
     validate: impl FnOnce(&str) -> CellResult<()>,
 ) -> CellResult<()> {
@@ -54,7 +55,7 @@ fn update_bundle_text(
         return Ok(());
     }
     validate(text)?;
-    text.clone_into(value);
+    *value = text.into();
     Ok(())
 }
 

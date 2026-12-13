@@ -209,7 +209,7 @@ fn date_qualification_preserves_unsorted_rows_and_source_order_evidence() {
         assert_eq!(
             row["id"],
             Value::String {
-                value: i.to_string()
+                value: i.to_string().into()
             }
         );
         let location = format!("/{i}");
