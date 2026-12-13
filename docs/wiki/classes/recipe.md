@@ -4,7 +4,7 @@
 
 A validated, Rust-owned `.iresiphi` recipe handle.
 
-`Recipe` parses and statically validates a declaration built with [`iresiphi.build`](../builders/README.md) or serialized as `.iresiphi` JSON. Once constructed, the Rust core owns an independent copy of the recipe; mutating the original Python dictionary does not affect the handle.
+Obtain a `Recipe` from [`rsp.recipe()`](../writing/outputs.md#recipe), from [`rsp.load()`](../functions/README.md#load), or by constructing `Recipe(document)` directly from a [`iresiphi.build`](../builders/README.md) dictionary or `.iresiphi` JSON string. Once constructed, the Rust core owns an independent copy of the recipe; mutating the original Python dictionary does not affect the handle.
 
 Supports Python's context manager protocol (`with Recipe(...) as recipe:`).
 
@@ -111,6 +111,7 @@ Returns `True` if [`close()`](#close) has already been called, otherwise `False`
 | [`explain`](#explain) | `recipe.explain(bindings=None, policy=None)` | Return the logical plan, lineage, and optional bound execution plan. |
 | [`bundle_from`](#bundle_from) | `recipe.bundle_from(catalog, id, alias=None)` | Copy and record a declaration from a [`Catalog`](catalog.md) into this recipe. |
 | [`bundle_definition`](#bundle_definition) | `recipe.bundle_definition(id, provenance=None)` | Record an existing declaration in `bundled_definitions` with its content hash. |
+| [`save`](#save) | `recipe.save(path)` | Write the recipe to a **new** `.iresiphi` file on disk (never overwrites). |
 | [`copy`](#copy) | `recipe.copy()` | Create an independent [`Recipe`](recipe.md) handle over a clone of this recipe. |
 | [`close`](#close) | `recipe.close()` | Release the underlying Rust recipe handle. |
 
@@ -254,11 +255,11 @@ recipe.validate(
 
 #### Arguments
 
-- **`bindings`** *(optional)*: Mapping of source IDs to [`build.binding`](../builders/runtime-bindings-policy.md#binding) dicts. Must be passed together with `policy`.
-- **`policy`** *(optional)*: Runtime policy dict built with [`build.policy`](../builders/runtime-bindings-policy.md#policy). Must be passed together with `bindings`.
+- **`bindings`** *(optional)*: Mapping of source IDs to file bindings (from [`csv`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), [`json`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite), etc., or [`build.binding`](../builders/runtime-bindings-policy.md#binding)).
+- **`policy`** *(optional)*: Runtime policy dict built with [`policy()`](../builders/runtime-bindings-policy.md#policy). Omit it (or pass one without roots) to allow the files named in `bindings` and nothing else. Cannot be passed without `bindings`.
 - **`data_checks`** *(optional, default `"none"`)*: Controls source-data inspection during bound validation:
   - `"none"`: Checks access policy, adapter settings, and source schemas without scanning data rows.
-  - `"full"`: Also reads sources (with the Python GIL released) to validate data types, identities, uniqueness, and intervals.
+  - `"full"`: Also reads sources (on a dedicated Rust worker thread with the Python GIL released, interruptible via Ctrl-C) to validate data types, identities, uniqueness, and intervals.
 
 #### Returns
 
@@ -266,8 +267,9 @@ A structured validation report `dict` with keys including `valid` (`bool`), `che
 
 #### Usage Notes
 
-- Supplying only one of `bindings` or `policy` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`INVALID_ARGUMENT`).
-- Supplying `data_checks != "none"` without `bindings` and `policy` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`MISSING_BINDING`).
+- Supplying `policy` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_ARGUMENT`).
+- Supplying `data_checks != "none"` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`MISSING_BINDING`).
+- With `data_checks="full"`, Ctrl-C raises [`RunInterrupted`](../exceptions/run-interrupted.md).
 - Also callable via the top-level shortcut [`iresiphi.validate`](../functions/README.md#validate).
 
 #### Example
@@ -308,7 +310,7 @@ An explanation `dict` containing logical `nodes`, lineage metadata, and (when bo
 #### Usage Notes
 
 - Does not read source rows or execute outputs.
-- Supplying only one of `bindings` or `policy` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`INVALID_ARGUMENT`).
+- Supplying `policy` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_ARGUMENT`). Passing `bindings` with `policy=None` is valid and uses default access rules for those files.
 - Also callable via [`iresiphi.explain`](../functions/README.md#explain) or [`Pipeline.explain`](pipeline.md#explain).
 
 #### Example
@@ -417,6 +419,44 @@ print(entry["provenance"], len(entry["content_hash"]))
 
 ---
 
+### `save`
+
+Write this recipe to a **new** `.iresiphi` file using Rust's exact UTF-8 JSON serializer.
+
+#### Syntax
+
+```python
+recipe.save(path: str | os.PathLike[str]) -> None
+```
+
+#### Arguments
+
+- **`path`** *(required)*: Destination file path. **Must not already exist.**
+
+#### Returns
+
+`None`.
+
+#### Usage Notes
+
+- Creates `path` exclusively (`File::create_new` in Rust), so an existing file is never overwritten (`FileExistsError` is raised if `path` exists).
+- Reopening the saved file with [`iresiphi.load()`](../functions/README.md#load) produces the exact same [`recipe.hash`](#hash).
+- Equivalent to [`iresiphi.save(recipe, path)`](../functions/README.md#save).
+
+#### Example
+
+```python
+from pathlib import Path
+import iresiphi as rsp
+
+out_path = Path(work_dir) / "orders.iresiphi"
+recipe.save(out_path)
+with rsp.load(out_path) as reopened:
+    assert reopened.hash == recipe.hash
+```
+
+---
+
 ### `copy`
 
 Create an independent [`Recipe`](recipe.md) handle over a deep Rust clone of this recipe.
@@ -474,10 +514,20 @@ recipe.close()  # harmless
 
 ---
 
+## Edge Cases & Gotchas
+
+- **Use after close**: Reading `name`, `format_version`, `hash`, or calling any method other than `close()` on a closed `Recipe` raises [`HandleClosedError`](../exceptions/handle-closed-error.md) (`HANDLE_CLOSED`). `recipe.closed` remains safe to read.
+- **Annotations and hash stability**: `annotations` are excluded from `canonical_json()` and `hash`, so changing annotations does not change a recipe's semantic identity; however, annotations still cannot contain machine-local paths.
+- **Existing file on `save()`**: `recipe.save(path)` refuses to overwrite an existing file and raises `FileExistsError`.
+- **`validate()` / `explain()` with `policy` alone**: Passing `policy` without `bindings` raises `IresiphiError` (`INVALID_ARGUMENT`). Passing `bindings` without `policy` is allowed.
+- **Snapshot isolation**: Running a `Recipe` snapshots its Rust state before execution starts, so calling `recipe.close()` or `recipe.bundle_from(...)` in another thread does not affect an in-flight run.
+
+---
+
 ## See Also
 
 - [`Catalog`](catalog.md) — reusable declaration catalogs for [`bundle_from`](#bundle_from)
 - [`Pipeline`](pipeline.md) — deferred execution wrapper over a recipe
 - [`build.recipe`](../builders/outputs-features-recipes.md#recipe) — build a recipe declaration dict
 - [`iresiphi.load`](../functions/README.md#load) and [`iresiphi.save`](../functions/README.md#save) — disk persistence
-- [`HandleClosedError`](../exceptions/README.md#handleclosederror) — error raised on closed handle access
+- [`HandleClosedError`](../exceptions/handle-closed-error.md) — error raised on closed handle access

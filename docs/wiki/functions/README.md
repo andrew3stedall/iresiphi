@@ -76,7 +76,7 @@ with pipeline.collect() as result:
 
 ## `validate`
 
-Run static validation on a [`Recipe`](../classes/recipe.md), or bound validation (access, schemas, and optionally full data checks) when `bindings` and `policy` are supplied.
+Run static validation on a [`Recipe`](../classes/recipe.md), or bound validation (access, schemas, and optionally full data checks) when `bindings` is supplied.
 
 ### Syntax
 
@@ -92,9 +92,9 @@ iresiphi.validate(
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(optional)*: Source bindings dict. Must be provided together with `policy`.
-- **`policy`** *(optional)*: Runtime policy dict. Must be provided together with `bindings`.
-- **`data_checks`** *(optional, default `"none"`)*: `"none"` (access and schema checks only) or `"full"` (also reads and checks source data).
+- **`bindings`** *(optional)*: Source bindings dict (from `csv`, `json`, etc., or `build.binding`).
+- **`policy`** *(optional)*: Runtime policy dict. Omit it (or pass one without roots) to allow the files named in `bindings` and nothing else. Cannot be passed without `bindings`.
+- **`data_checks`** *(optional, default `"none"`)*: `"none"` (access and schema checks only) or `"full"` (also reads and checks source data; interruptible via Ctrl-C).
 
 ### Returns
 
@@ -103,7 +103,8 @@ A validation report `dict` containing `valid` (`bool`) and `checks` (`list[dict]
 ### Usage Notes
 
 - Thin wrapper around [`Recipe.validate`](../classes/recipe.md#validate).
-- Supplying `data_checks="full"` without `bindings` and `policy` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`MISSING_BINDING`).
+- Supplying `policy` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_ARGUMENT`).
+- Supplying `data_checks="full"` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`MISSING_BINDING`).
 
 ### Example
 
@@ -137,8 +138,8 @@ iresiphi.explain(
 ### Arguments
 
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
-- **`bindings`** *(optional)*: Source bindings dict. Must be provided together with `policy`.
-- **`policy`** *(optional)*: Runtime policy dict. Must be provided together with `bindings`.
+- **`bindings`** *(optional)*: Source bindings dict.
+- **`policy`** *(optional)*: Runtime policy dict. Optional when `bindings` is given; passing `policy` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_ARGUMENT`).
 
 ### Returns
 
@@ -406,7 +407,7 @@ The exact Python scalar (`str`, `int`, `decimal.Decimal`, `datetime.date`, `bool
 ### Usage Notes
 
 - Validates and canonicalizes the value through Rust before conversion.
-- Invalid tags, out-of-range dates (e.g., `"0000-01-01"`), or malformed decimals raise [`IresiphiError`](../exceptions/README.md#iresiphierror) (`INVALID_VALUE` or `INVALID_DATE`).
+- Invalid tags or malformed decimals/dates raise [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_VALUE` or `INVALID_DATE`); a valid calendar date whose year is outside Python's `datetime.date` range (`1..9999`) raises `VALUE_OUT_OF_RANGE`.
 - Inverse of [`build.tagged`](../types/README.md#tagged).
 
 ### Example

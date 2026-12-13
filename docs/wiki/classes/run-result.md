@@ -115,7 +115,7 @@ Returns `True` if [`close()`](#close) has been called, else `False`. Safe to rea
 | [`schema`](#schema) | `result.schema(table)` | Return the typed column schema of an in-memory result table. |
 | [`row_count`](#row_count) | `result.row_count(table)` | Return the total number of rows in an in-memory result table. |
 | [`batch`](#batch) | `result.batch(table, offset=0, rows=None)` | Copy one bounded batch of rows from `table`. |
-| [`rows`](#rows) | `result.rows(table)` | Iterate over every row of `table`. |
+| [`rows`](#rows) | `result.rows(table)` | Return a [`RowIterator`](row-iterator.md) over every row of `table`. |
 | [`batches`](#batches) | `result.batches(table, rows=None)` | Return a [`BatchIterator`](batch-iterator.md) over all rows of `table`. |
 | [`evidence_count`](#evidence_count) | `result.evidence_count(kind="primary")` | Return the number of recorded evidence entries of `kind`. |
 | [`evidence`](#evidence) | `result.evidence(kind="primary", offset=0, rows=None)` | Copy one bounded batch of evidence records of `kind`. |
@@ -223,22 +223,26 @@ next_ten = result.batch("totals", offset=10, rows=10)
 
 ### `rows`
 
-Iterate over every row of `table`, in order.
+Return a lazy [`RowIterator`](row-iterator.md) over every row of `table`, in order.
 
 #### Syntax
 
 ```python
-result.rows(table: str) -> Iterator[dict]
+result.rows(table: str) -> RowIterator
 ```
 
 #### Arguments
 
 - **`table`** *(required)*: Name of an output table in [`result.outputs`](#outputs).
 
+#### Returns
+
+A [`RowIterator`](row-iterator.md) yielding one `dict` per row with exact Python values.
+
 #### Usage Notes
 
 - Copies one bounded batch at a time from Rust into Python. The run itself has already finished and holds every row until [`close()`](#close); write to a `destination` when the results are too large for that.
-- Advancing the iterator after [`result.close()`](#close) raises [`HandleClosedError`](../exceptions/README.md#handleclosederror).
+- Advancing the iterator after [`result.close()`](#close) raises [`HandleClosedError`](../exceptions/handle-closed-error.md).
 
 #### Example
 
@@ -280,9 +284,10 @@ A [`BatchIterator`](batch-iterator.md) yielding `list[dict]` per iteration step.
 #### Example
 
 ```python
+total = 0
 for batch in result.batches("totals", rows=100):
-    write_rows(batch)
-print(len(all_rows))
+    total += len(batch)
+print("total rows:", total)
 ```
 
 ---
@@ -434,10 +439,21 @@ assert len(rows) >= 0  # already copied into Python
 
 ---
 
+## Edge Cases & Gotchas
+
+- **Bundle runs (`destination=...`)**: `result.outputs` is `[]`, and calling `schema()`, `row_count()`, `batch()`, `rows()`, `batches()`, `evidence()`, or `evidence_batches()` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`OUTPUT_WRITTEN`) naming the bundle table to read with [`iresiphi.read_bundle()`](../functions/README.md#read_bundle). `evidence_count()` still works and reports the count written to disk.
+- **Evidence values stay tagged**: Table rows from `batch()` / `rows()` / `batches()` decode scalars to native Python types (`Decimal`, `datetime.date`, etc.), whereas records from `evidence()` / `evidence_batches()` keep tagged JSON dicts (`{"kind": ..., "value": ...}`) — decode them with [`iresiphi.from_tagged()`](../functions/README.md#from_tagged).
+- **Single-row byte limit**: If one row or evidence record exceeds `policy.limits.batch_bytes`, `batch()`, `batches()`, `rows()`, `evidence()`, and `evidence_batches()` raise `RESOURCE_LIMIT` rather than truncating.
+- **Properties safe after close**: Only `result.closed`, `result.batch_row_limit`, `result.close()`, and `repr(result)` are safe after closing; every other property and method raises [`HandleClosedError`](../exceptions/handle-closed-error.md).
+- **Date range edge case**: A date outside Python's `datetime.date` range (`1..9999`) raises `VALUE_OUT_OF_RANGE` when materialized into Python; read it from a bundle or tagged evidence text instead.
+
+---
+
 ## See Also
 
+- [`RowIterator`](row-iterator.md) — iterator returned by `rows()`
 - [`BatchIterator`](batch-iterator.md) — iterator returned by `batches()` and `evidence_batches()`
 - [`build.policy`](../builders/runtime-bindings-policy.md#policy) — configuring `evidence`, `batch_rows`, and `batch_bytes`
 - [`iresiphi.read_bundle`](../functions/README.md#read_bundle) — reading tables from a bundle run
 - [`iresiphi.from_tagged`](../functions/README.md#from_tagged) — decoding tagged scalar values inside evidence records
-- [`HandleClosedError`](../exceptions/README.md#handleclosederror) — raised on closed handle access
+- [`HandleClosedError`](../exceptions/handle-closed-error.md) — raised on closed handle access

@@ -116,6 +116,7 @@ iresiphi.build.policy(
     placement: str | None = None,
     transfers: str | None = None,
     evidence: str | None = None,
+    spill_directory: str | os.PathLike | None = None,
 ) -> dict
 ```
 
@@ -137,6 +138,7 @@ iresiphi.build.policy(
 - **`evidence`** *(optional, default `None` → `"problems"`)*: Controls per-line evidence retention (never changes output rows, counts, totals, or diagnostics):
   - `"problems"` *(default)* — records primary, candidate, and detail evidence only for lines whose `_status != "matched"`.
   - `"full"` — records evidence for every selected line.
+- **`spill_directory`** *(optional, default `None`)*: Directory where large lookup targets exceeding `limits["target_bytes"]` write temporary spill files. When `read_roots`/`output_roots` are declared, `spill_directory` must lie inside one of `output_roots`; when omitted, the system temporary directory is used.
 
 ### Resource Limits (`limits`)
 

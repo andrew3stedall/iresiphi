@@ -63,9 +63,19 @@ with iresiphi.run(recipe, bindings, policy) as result:
 
 ---
 
+## Edge Cases & Gotchas
+
+- **Bounded memory**: Each call to `next()` copies at most `rows` (or `result.batch_row_limit`, capped at [`MAX_BATCH_ROWS`](../functions/README.md#constants) = `8192`) records and stops before exceeding `policy.limits.batch_bytes` (so a batch may contain fewer than `rows` items).
+- **Single-record overflow**: If a single record's decoded size exceeds `policy.limits.batch_bytes`, `next()` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`RESOURCE_LIMIT`) without truncating the record.
+- **Owning handle lifetime**: `BatchIterator` borrows from its parent [`RunResult`](run-result.md). Calling `next()` after `result.close()` raises [`HandleClosedError`](../exceptions/handle-closed-error.md). Any batches already yielded before `close()` remain valid Python lists.
+- **Single-pass**: Once exhausted, subsequent `next()` calls raise `StopIteration`. Create a new iterator with `result.batches(...)` to iterate again.
+
+---
+
 ## See Also
 
+- [`RowIterator`](row-iterator.md) — iterate over individual rows instead of batches
 - [`RunResult.batches`](run-result.md#batches) — create a `BatchIterator` for output table rows
 - [`RunResult.evidence_batches`](run-result.md#evidence_batches) — create a `BatchIterator` for evidence records
 - [`MAX_BATCH_ROWS`](../functions/README.md#constants) — hard batch row ceiling (`8192`)
-- [`HandleClosedError`](../exceptions/README.md#handleclosederror) — raised if parent `RunResult` is closed mid-iteration
+- [`HandleClosedError`](../exceptions/handle-closed-error.md) — raised if parent `RunResult` is closed mid-iteration
