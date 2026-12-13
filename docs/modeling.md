@@ -216,7 +216,7 @@ with TemporaryDirectory() as work:
 
 | Source | One record represents | How it connects |
 | --- | --- | --- |
-| Customers CSV | A customer, their region, and their allocation weight | Cross the customers with the requested months to form the output population |
+| Customers CSV | A customer, their region, and their allocation weight | Cross the customers with the requested months to form an explicit population |
 | Transactions CSV | One receipt, with customer ID, booking date, and amount | Match customer ID and the month derived from the booking date. Sum receipts per customer and month. |
 | Targets CSV | A region's goal for one month | Match the customer's region and the output month |
 
