@@ -515,9 +515,8 @@ fn csv_dialect_and_schema_are_explicit() {
     let one =
         One::new("csv", b"id;note\n1;a\n", None, fields.clone()).setting("delimeter", json!(";"));
     assert_eq!(one.code(), "INVALID_BINDING");
-    // An empty null token would erase the difference between empty text and null.
     let one =
-        One::new("csv", b"id,note\n1,\n", None, fields.clone()).setting("null_tokens", json!([""]));
+        One::new("csv", b"id,note\n1,\n", None, fields.clone()).setting("null_tokens", json!([7]));
     assert_eq!(one.code(), "INVALID_BINDING");
     let one =
         One::new("csv", b"id,note\n1,a\n", None, fields.clone()).setting("delimiter", json!("\""));
@@ -607,7 +606,6 @@ fn dates_accept_only_iso_calendar_text() {
         "2026-11-12T00:00:00",
         " 2026-11-12",
         "2025-02-29",
-        "",
     ] {
         let csv = format!("id,day\n1,{text}\n");
         let one = One::new(
@@ -1293,4 +1291,44 @@ fn large_nested_arrays_preserve_global_indices_and_validate_every_fragment() {
     assert_eq!(nested_lines(bad.as_bytes()).code(), "DUPLICATE_JSON_KEY");
     let malformed = bad.replace(r#",{"lines":[],"extra""#, r#",,{"lines":[],"extra""#);
     assert_eq!(nested_lines(malformed.as_bytes()).code(), "INVALID_JSON");
+}
+
+/// Only text can be written as nothing. In any other field an empty cell, quoted or
+/// not, is a missing value, and its evidence shows the cell as it was.
+#[test]
+fn an_empty_csv_cell_is_missing_unless_it_is_text() {
+    let field = |name: &str, kind: &str| json!({"path": name, "data_type": {"kind": kind}, "nullable": true});
+    let fields = |nullable: bool| {
+        let mut all = json!({
+            "id": string("id"), "note": field("note", "string"), "on": field("on", "date"),
+            "net": field("net", "decimal"), "units": field("units", "int64"), "paid": field("paid", "boolean"),
+        });
+        all["on"]["nullable"] = json!(nullable);
+        all
+    };
+    let csv = b"id,note,on,net,units,paid\n1,,,,,\n2,,\"\",\"\",\"\",\"\"\n";
+    let rows = One::new("csv", csv, None, fields(true)).read().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.fields["note"], s(""));
+        for name in ["on", "net", "units", "paid"] {
+            assert_eq!(row.fields[name], Value::Null, "{name}");
+            assert_eq!(row.raw[name], json!(""), "{name}");
+        }
+    }
+    // A binding can say that blank text is missing too. Its list replaces the default.
+    let one = One::new(
+        "csv",
+        b"id,note,on,net,units,paid\n1,,,,,\n2,\\N,,,,\n",
+        None,
+        fields(true),
+    )
+    .setting("null_tokens", json!([""]));
+    let rows = one.read().unwrap();
+    assert_eq!(rows[0].fields["note"], Value::Null);
+    assert_eq!(rows[1].fields["note"], s("\\N"));
+    assert_eq!(
+        One::new("csv", csv, None, fields(false)).code(),
+        "NULL_REQUIRED"
+    );
 }

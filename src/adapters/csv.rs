@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicBool;
 pub(super) struct CsvDialect {
     pub(super) delimiter: u8,
     pub(super) quote: u8,
+    /// Cells that mean a missing value, whatever the type of their field.
     pub(super) nulls: Vec<String>,
 }
 
@@ -31,30 +32,26 @@ impl CsvDialect {
                 "CSV delimiter and quote must differ and must not be a line ending or backslash",
             ));
         }
+        let not_strings = || err("INVALID_BINDING", "null_tokens must be an array of strings");
         let nulls = match binding.settings.get("null_tokens") {
             None => vec!["\\N".to_owned()],
             Some(serde_json::Value::Array(tokens)) => tokens
                 .iter()
-                .map(|t| match t.as_str() {
-                    Some(t) if !t.is_empty() => Ok(t.to_owned()),
-                    _ => Err(err(
-                        "INVALID_BINDING",
-                        "null_tokens must be non-empty strings; empty text is never null",
-                    )),
-                })
-                .collect::<Result<_>>()?,
-            Some(_) => {
-                return Err(err(
-                    "INVALID_BINDING",
-                    "null_tokens must be an array of strings",
-                ));
-            }
+                .map(|t| t.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(not_strings)?,
+            Some(_) => return Err(not_strings()),
         };
         Ok(Self {
             delimiter,
             quote,
             nulls,
         })
+    }
+    /// Whether `cell` holds no value. An empty cell does not, except for text: there
+    /// it may be a value of its own, so only the binding can say that it is missing.
+    fn is_missing(&self, cell: &str, field: &Field) -> bool {
+        (cell.is_empty() && field.data_type != Type::String) || self.nulls.iter().any(|n| n == cell)
     }
 }
 
@@ -233,12 +230,12 @@ pub(super) fn read_csv(
         row.reference.location = format!("record:{number}");
         for (name, field, col) in &columns {
             let original = record[*col].as_ref();
-            let null = dialect.nulls.iter().any(|n| n == original);
+            let missing = dialect.is_missing(original, field);
             // A field that starts with two backslashes loses one, so that `\\N`
             // reads as the text `\N` and not as null.
             let escaped = original.starts_with("\\\\");
             let text = if escaped { &original[1..] } else { original };
-            match value_from_text((!null).then_some(text), name, field) {
+            match value_from_text((!missing).then_some(text), name, field) {
                 Ok(value) => row.fields.insert_borrowed(name, value),
                 Err(error) => return Ok(Err(Box::new((error, row.reference)))),
             };

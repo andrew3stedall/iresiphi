@@ -21,7 +21,7 @@ id,sku,sold,weight
 ```csv prices.csv
 id,sku,price,start,end
 p1,A,10.00,2026-01-01,2026-02-01
-p2,A,12.50,2026-02-01,\N
+p2,A,12.50,2026-02-01,
 ```
 
 `bands.csv`:
@@ -29,7 +29,7 @@ p2,A,12.50,2026-02-01,\N
 ```csv bands.csv
 id,low,high,fee
 light,0,10,5.00
-heavy,10,\N,9.00
+heavy,10,,9.00
 ```
 
 `refunds.csv`:

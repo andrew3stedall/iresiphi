@@ -16,8 +16,9 @@ const file = (path: string, adapter: Binding['adapter'], settings: {[name: strin
 export const json = (path: string): Binding => file(path, 'json');
 
 /**
- * A CSV file with one header row, read as UTF-8. `nullTokens` are the texts that mean a
- * missing value. Only `\N` does unless you say so, and an empty field is always empty text.
+ * A CSV file with one header row, read as UTF-8. An empty cell is a missing value, except
+ * in a text field, where it is empty text. `nullTokens` are the cells that mean a missing
+ * value in any field, instead of `\N`. Include `''` when blank text is missing too.
  */
 export const csv = (path: string, {delimiter, quote, nullTokens}: {delimiter?: string; quote?: string; nullTokens?: string[]} = {}): Binding =>
   file(path, 'csv', {delimiter, quote, null_tokens: nullTokens});

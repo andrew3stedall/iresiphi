@@ -31,8 +31,9 @@ def csv(path: Path, *, delimiter: str | None = None, quote: str | None = None,
         null_tokens: str | Sequence[str] | None = None) -> dict[str, Any]:
     r"""A CSV file with one header row, read as UTF-8.
 
-    ``null_tokens`` are the texts that mean a missing value. Only ``\N`` does unless you
-    say so, and an empty field is always empty text."""
+    An empty cell is a missing value, except in a text field, where it is empty text.
+    ``null_tokens`` are the cells that mean a missing value in any field, instead of
+    ``\N``. Include ``""`` when blank text is missing too."""
     return _file(path, "csv", delimiter=delimiter, quote=quote,
                  null_tokens=None if null_tokens is None else b._list(null_tokens))
 
