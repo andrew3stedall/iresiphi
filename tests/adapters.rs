@@ -342,21 +342,21 @@ fn json_null_identity_depth_and_token_limits_fail() {
     );
 }
 #[test]
-fn json_exponent_is_exact_and_fingerprint_tracks_read_bytes() {
+fn json_numbers_are_exact_and_the_fingerprint_tracks_read_bytes() {
     let (dir, r, b, p) = fixture(
         "json",
-        br#"{"supplier":"A","lines":[{"id":"x","amount":1.01e2}]}"#,
+        br#"{"supplier":"A","lines":[{"id":"x","amount":101.10}]}"#,
     );
     let first = read_sources(&r, &b, &p, &AtomicBool::new(false)).unwrap();
     assert_eq!(
         first["lines"][0].fields["amount"],
         Value::Decimal {
-            value: "101".into(),
+            value: "101.10".into(),
         }
     );
     std::fs::write(
         dir.path().join("input"),
-        br#"{"supplier":"A","lines":[{"id":"x","amount":1.02e2}]}"#,
+        br#"{"supplier":"A","lines":[{"id":"x","amount":102.10}]}"#,
     )
     .unwrap();
     let second = read_sources(&r, &b, &p, &AtomicBool::new(false)).unwrap();

@@ -746,6 +746,18 @@ fn quantization_policy_is_validated_even_without_numeric_cells() {
     assert_eq!(case.code(), "INVALID_BINDING");
 }
 
+/// Excel stores a number cell as a binary double, and may write it with an exponent that
+/// nobody typed. A text cell holds what was typed.
+#[test]
+fn only_a_number_cell_may_be_stored_with_an_exponent() {
+    let case = Case::new(&standard(&number("1.5E2"))).half_even();
+    assert_eq!(case.amount(), decimal("150.00"));
+    let case = Case::new(&standard(&number("4.0000000000000001E-2"))).half_even();
+    assert_eq!(case.amount(), decimal("0.04"));
+    let case = Case::new(&standard(r#"<c r="B2" t="str"><v>1.5E2</v></c>"#));
+    assert_eq!(case.code(), "INVALID_DECIMAL");
+}
+
 #[test]
 fn nonfinite_numeric_cells_are_rejected_not_null() {
     for stored in ["NaN", "inf", "1e400"] {

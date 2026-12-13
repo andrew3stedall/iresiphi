@@ -336,7 +336,7 @@ fn json_duplicate_keys_are_detected_after_escape_decoding() {
 fn json_numeric_literals_parse_exactly_or_fail() {
     let one = One::new(
         "json",
-        br#"{"lines":[{"id":"1","v":0.1},{"id":"2","v":1E-2},{"id":"3","v":-0.50},{"id":"4","v":1.005}]}"#,
+        br#"{"lines":[{"id":"1","v":0.1},{"id":"2","v":0.01},{"id":"3","v":-0.50},{"id":"4","v":1.005}]}"#,
         Some("/lines"),
         json!({"id":string("/id"),"v":dec("/v")}),
     );
@@ -347,7 +347,10 @@ fn json_numeric_literals_parse_exactly_or_fail() {
     assert_eq!(rows[2].fields["v"], d("-0.50"));
     assert_eq!(rows[3].fields["v"], d("1.005"));
     // Overflow past Decimal128's 38-digit / scale-38 ceiling fails with PRECISION_OVERFLOW; floats are never an intermediate.
-    for literal in ["100000000000000000000000000000000000000", "1e400", "1e-39"] {
+    for literal in [
+        "100000000000000000000000000000000000000".to_owned(),
+        format!("0.{}1", "0".repeat(38)),
+    ] {
         let doc = format!(r#"{{"lines":[{{"id":"1","v":{literal}}}]}}"#);
         let one = One::new(
             "json",

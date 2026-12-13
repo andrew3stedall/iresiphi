@@ -1,6 +1,5 @@
 //! Turn one workbook cell into a typed value, and describe the cell as it was stored.
 use super::{
-    decimal_text::expand_decimal,
     err,
     values::{misfit, value_from_text},
     xlsx_settings::{XlsxQuantization, XlsxSettings},
@@ -157,8 +156,8 @@ fn numeric_decimal(number: f64, field_name: &str, policy: XlsxQuantization) -> R
             format!("field {field_name}: nonfinite XLSX numeric cell"),
         ));
     }
-    let observed = number.to_string();
-    let text = expand_decimal(&observed, field_name)?;
+    // Rust writes every digit of a double, and never an exponent.
+    let text = number.to_string();
     let source_scale = text.split('.').nth(1).map(str::len).unwrap_or(0);
     let scale = policy.scale;
     let digits = text.replace('.', "");

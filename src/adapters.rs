@@ -6,7 +6,6 @@ mod bindings;
 mod budgets;
 mod collector;
 mod csv;
-mod decimal_text;
 mod decode;
 mod files;
 mod identities;

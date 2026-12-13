@@ -4,7 +4,7 @@
 //! in raw data rather than a library concept.
 use iresiphi::{
     Binding, Bindings, ExecutionContext, Limits, Policy, Recipe,
-    model::{Error, Value},
+    model::{Adapter, Error, Value},
 };
 use serde_json::json;
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
@@ -18,7 +18,7 @@ fn csv_bindings(root: &Path, files: &[(&str, &str)]) -> (Bindings, Policy) {
             (*id).into(),
             Binding {
                 path,
-                adapter: iresiphi::model::Adapter::Csv,
+                adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
         );
@@ -1051,41 +1051,112 @@ fn decimal_keys_join_and_check_uniqueness_by_exact_value_across_scales() {
     }
 }
 
+/// A decimal field refuses a number written with an exponent in every kind of file, and
+/// says how to write it. The same number written out is read.
 #[test]
-fn csv_exponent_decimal_with_mixed_signs_fails_without_echoing_value() {
-    let doc = json!({
-        "format_version": "0.1",
-        "name": "mixed sign exponent",
-        "sources": [{
-            "id": "lines",
-            "identity": ["id"],
-            "grain": ["id"],
-            "projection": {
-                "fields": {
+fn a_number_with_an_exponent_is_refused_from_every_kind_of_file() {
+    let recipe = Recipe::from_json(
+        &json!({
+            "format_version": "0.1",
+            "name": "exponents",
+            "sources": [{
+                "id": "lines",
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {"fields": {
                     "id": {"path": "id", "data_type": {"kind": "string"}},
                     "amt": {"path": "amt", "data_type": {"kind": "decimal"}}
-                }
-            }
-        }],
-        "outputs": [{
-            "id": "review",
-            "anchor": "lines",
-            "columns": [{"name": "amt", "expr": {"op": "field", "source": "lines", "field": "amt"}}]
-        }]
-    });
-    let recipe = Recipe::from_json(&doc.to_string()).unwrap();
-    let run = |cell: &str| {
+                }}
+            }],
+            "outputs": [{"id": "review", "anchor": "lines", "columns": [
+                {"name": "amt", "expr": {"op": "field", "source": "lines", "field": "amt"}}
+            ]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut json_recipe = recipe.clone();
+    let projection = &mut json_recipe.sources[0].projection;
+    projection.array = Some(String::new());
+    for (name, field) in &mut projection.fields {
+        field.path = format!("/{name}");
+    }
+    let run = |kind: &str, number: &str| {
         let dir = tempfile::tempdir().unwrap();
-        let (bindings, policy) =
-            csv_bindings(dir.path(), &[("lines", &format!("id,amt\nL1,{cell}\n"))]);
-        ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false))
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("lines");
+        let mut settings = BTreeMap::new();
+        let adapter = match kind {
+            "csv" => {
+                std::fs::write(&path, format!("id,amt\nL1,{number}\n")).unwrap();
+                Adapter::Csv
+            }
+            "json number" => {
+                std::fs::write(&path, format!(r#"[{{"id":"L1","amt":{number}}}]"#)).unwrap();
+                Adapter::Json
+            }
+            "json text" => {
+                std::fs::write(&path, format!(r#"[{{"id":"L1","amt":"{number}"}}]"#)).unwrap();
+                Adapter::Json
+            }
+            _ => {
+                rusqlite::Connection::open(&path)
+                    .unwrap()
+                    .execute_batch(&format!(
+                        "CREATE TABLE lines (id TEXT, amt TEXT); INSERT INTO lines VALUES ('L1','{number}');"
+                    ))
+                    .unwrap();
+                settings.insert("table".into(), json!("lines"));
+                Adapter::Sqlite
+            }
+        };
+        let file = Binding {
+            path,
+            adapter,
+            settings,
+        };
+        let policy: Policy = serde_json::from_value(
+            json!({"allowed_read_roots": [root], "allowed_output_roots": []}),
+        )
+        .unwrap();
+        let recipe = if adapter == Adapter::Json {
+            &json_recipe
+        } else {
+            &recipe
+        };
+        let bindings = Bindings::from([("lines".to_string(), file)]);
+        ExecutionContext::default().run(recipe, &bindings, &policy, &AtomicBool::new(false))
     };
-    let plain = run("+-5");
-    assert_eq!(plain.status.as_str(), "failed");
-    let report = run("+-5e0");
-    assert_eq!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
-    let err = &report.diagnostics[0];
-    assert_eq!(err.code, plain.diagnostics[0].code, "{err:?}");
-    assert!(err.message.contains("amt"), "{err:?}");
-    assert!(!err.message.contains("+-5"), "{err:?}");
+    for kind in ["csv", "json number", "json text", "sqlite text"] {
+        for number in ["1.5E2", "1e5", "-2.50e-1", "0e0", "1e400"] {
+            let report = run(kind, number);
+            assert_eq!(report.status.as_str(), "failed", "{kind} {number}");
+            let error = &report.diagnostics[0];
+            assert_eq!(error.code, "INVALID_DECIMAL", "{kind} {number}");
+            assert!(
+                error.message.ends_with(
+                    "field amt: expected a decimal number such as 12.50, not a number with an exponent"
+                ),
+                "{kind} {number}: {}",
+                error.message
+            );
+            assert_eq!(
+                error.remediation.as_deref(),
+                Some("Write every digit of the number in the file, such as 150 in place of 1.5E2.")
+            );
+        }
+        let report = run(kind, "150");
+        assert_eq!(
+            value_text(&report.tables["review"][0]["amt"]),
+            "150",
+            "{kind}"
+        );
+    }
+    // What is no number at all is not said to have an exponent.
+    for text in ["ten", "+-5e0", "1e", "e5", "1e5x"] {
+        let error = &run("csv", text).diagnostics[0];
+        assert_eq!(error.code, "INVALID_DECIMAL", "{text}");
+        assert!(!error.message.contains("exponent"), "{}", error.message);
+        assert!(!error.message.contains(text), "{}", error.message);
+    }
 }

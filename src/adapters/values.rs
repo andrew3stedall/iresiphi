@@ -1,10 +1,8 @@
 //! Turn the text of a field into a typed value, and say what is wrong with one that
 //! does not fit.
-use super::{
-    decimal_text::{DecimalError, decimal_error, normalize_decimal_core},
-    err,
-};
+use super::err;
 use crate::model::*;
+use crate::scalar::{ScalarError, has_exponent, plain_text};
 use std::collections::BTreeSet;
 
 /// Identity components as plain JSON scalars, for opted-in diagnostic values.
@@ -142,6 +140,26 @@ pub(super) fn misfit(name: &str, field: &Field, instead: &str, found: impl Into<
     error
 }
 
+/// The error for text that no decimal is written as. `misfit` is the one for text that
+/// does not fit its field.
+#[cold]
+fn not_decimal(name: &str, text: &str, cause: &ScalarError, misfit: Error) -> Error {
+    if cause.is_overflow() {
+        let mut error = err("PRECISION_OVERFLOW", format!("field {name}: {cause}"));
+        error.found = misfit.found;
+        return error;
+    }
+    let mut error = misfit;
+    error.code = "INVALID_DECIMAL".into();
+    if has_exponent(text) {
+        error.message += ", not a number with an exponent";
+        error.remediation = Some(
+            "Write every digit of the number in the file, such as 150 in place of 1.5E2.".into(),
+        );
+    }
+    error
+}
+
 #[inline]
 pub(super) fn value_from_text(
     text: Option<&str>,
@@ -185,25 +203,9 @@ pub(super) fn value_from_text(
                 value: n.to_string(),
             }
         }
-        Type::Decimal => Value::Decimal {
-            value: match normalize_decimal_core::<String, true>(text) {
-                Ok(value) => value,
-                // "ten" has an e, so which part failed to parse says little.
-                Err(
-                    DecimalError::Malformed
-                    | DecimalError::InvalidExponentMantissa
-                    | DecimalError::InvalidExponent,
-                ) => {
-                    let mut error = bad();
-                    error.code = "INVALID_DECIMAL".into();
-                    return Err(error);
-                }
-                Err(cause) => {
-                    let mut error = decimal_error(field_name, cause);
-                    error.found = Some(serde_json::json!({ field_name: text }));
-                    return Err(error);
-                }
-            },
+        Type::Decimal => match plain_text(text) {
+            Ok(value) => Value::Decimal { value },
+            Err(cause) => return Err(not_decimal(field_name, text, &cause, bad())),
         },
         Type::Date => {
             if text.len() != 10 || text.as_bytes()[4] != b'-' || text.as_bytes()[7] != b'-' {
