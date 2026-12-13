@@ -1,0 +1,196 @@
+# `Recipe`
+
+[Home](../README.md) · [Classes](README.md) · **`Recipe`**
+
+A validated `.iresiphi` recipe handle backed by the Rust core.
+
+Obtain a `Recipe` from [`rsp.recipe()`](../writing/README.md#recipe), from [`rsp.load()`](../functions/README.md#load), or by calling `new rsp.Recipe(document)` with a `.iresiphi` JSON string or [`RecipeDocument`](../types/README.md#low-level-iresiphi-01-document-types-documentdts). Once constructed, mutating the original JavaScript object has no effect on the handle.
+
+---
+
+## Constructor
+
+### `new Recipe(document)`
+
+```ts
+new rsp.Recipe(document: string | RecipeDocument): Recipe
+```
+
+#### Arguments
+
+- **`document`** *(required)*: Either a UTF-8 `.iresiphi` JSON `string` or a portable [`RecipeDocument`](../types/README.md#low-level-iresiphi-01-document-types-documentdts) object.
+
+#### Returns
+
+A validated [`Recipe`](recipe.md) handle.
+
+#### Usage Notes
+
+- Rust performs full static validation on construction (IDs, types, relationship paths, grains, capabilities, no duplicate JSON keys, no unknown fields, and no machine-local paths in annotations).
+- Invalid recipes throw [`IresiphiError`](iresiphi-error.md) immediately.
+- Non-portable JS values inside an object document (fractional numbers, functions, class instances, circular references) throw [`IresiphiError`](iresiphi-error.md) with `code === 'NON_PORTABLE'`.
+
+---
+
+## Properties
+
+| Property | Type | Description |
+| --- | --- | --- |
+| [`hash`](#hash) | `readonly string` | 64-character lowercase hex SHA-256 of [`canonicalJson()`](#canonicaljson) — the recipe's semantic identity. |
+
+### `hash`
+
+```ts
+recipe.hash: string
+```
+
+Deterministic SHA-256 digest of [`canonicalJson()`](#canonicaljson). Identical across TypeScript, Python, and Rust for semantically equivalent recipes. Throws [`IresiphiError`](iresiphi-error.md) (`HANDLE_CLOSED`) if closed.
+
+---
+
+## Methods
+
+| Method | Signature | Description |
+| --- | --- | --- |
+| [`toJson`](#tojson) | `recipe.toJson()` | Serialize the recipe as exact UTF-8 `.iresiphi` JSON. |
+| [`canonicalJson`](#canonicaljson) | `recipe.canonicalJson()` | Serialize the recipe in deterministic canonical JSON form. |
+| [`save`](#save) | `recipe.save(path)` | Write the recipe to a **new** `.iresiphi` file on disk (never overwrites). |
+| [`validate`](#validate) | `recipe.validate(bindings?, policy?, dataChecks?)` | Run static or bound validation checks synchronously. |
+| [`explain`](#explain) | `recipe.explain(bindings?, policy?)` | Return logical plan, lineage, and optional bound execution plan synchronously. |
+| [`close`](#close) | `recipe.close()` | Release the loaded recipe handle (idempotent). |
+
+---
+
+### `toJson`
+
+```ts
+recipe.toJson(): string
+```
+
+Returns the UTF-8 `.iresiphi` JSON text produced by Rust. Never contains runtime file paths or source data.
+
+---
+
+### `canonicalJson`
+
+```ts
+recipe.canonicalJson(): string
+```
+
+Returns the compact, key-sorted canonical JSON string whose SHA-256 digest is [`recipe.hash`](#hash).
+
+---
+
+### `save`
+
+```ts
+recipe.save(path: string): void
+```
+
+Writes `this.toJson()` to a **new** file at `path` using exclusive creation (`flag: 'wx'`). Existing files are never overwritten (Node throws `EEXIST`). Reopening with [`rsp.load(path)`](../functions/README.md#load) produces the exact same `recipe.hash`.
+
+---
+
+### `validate`
+
+Run static checks on the recipe, or bound checks (access, schemas, and optionally full data checks) against `bindings` and optional `policy`.
+
+#### Syntax
+
+```ts
+recipe.validate(
+  bindings?: Bindings,
+  policy?: Policy,
+  dataChecks: 'none' | 'full' = 'none',
+): RecordData & {valid: boolean}
+```
+
+#### Arguments
+
+- **`bindings`** *(optional)*: Map of source IDs to [`Binding`](../types/README.md#binding-and-bindings) objects (from `rsp.csv()`, `rsp.json()`, etc.).
+- **`policy`** *(optional)*: [`Policy`](../types/README.md#policy-and-policyoptions) object. Omit (or omit roots) to allow the files named in `bindings` and nothing else. Cannot be passed without `bindings`.
+- **`dataChecks`** *(optional, default `'none'`)*:
+  - `'none'` — checks access policy, adapter settings, and schemas without reading rows.
+  - `'full'` — also scans source data to verify types, identities, uniqueness, and intervals.
+
+#### Returns
+
+Structured validation report object with `valid: boolean` and `checks`.
+
+---
+
+### `explain`
+
+Inspect the recipe's logical plan, column lineage, and—when `bindings` is supplied—its bound execution plan, placement, key transfers, and feasibility without reading source rows.
+
+#### Syntax
+
+```ts
+recipe.explain(
+  bindings?: Bindings,
+  policy?: Policy,
+): RecordData
+```
+
+#### Arguments
+
+- **`bindings`** *(optional)*: Map of source IDs to [`Binding`](../types/README.md#binding-and-bindings) objects.
+- **`policy`** *(optional)*: Optional [`Policy`](../types/README.md#policy-and-policyoptions) object (cannot be passed without `bindings`).
+
+#### Returns
+
+Explanation object (`RecordData`, with integer metadata as `bigint`).
+
+---
+
+### `close`
+
+```ts
+recipe.close(): void
+```
+
+Releases the handle's state. Calling `close()` multiple times is harmless.
+
+---
+
+## Example
+
+```ts
+import * as rsp from '@iresiphi/node';
+
+const Order = rsp.record({id: rsp.text()}, {identity: 'id'});
+const orders = rsp.source('orders', Order);
+const recipe = rsp.recipe('Orders', rsp.output('out', {
+  oneRowPer: orders,
+  columns: {id: orders.id},
+}));
+
+try {
+  console.log('hash:', recipe.hash);
+  const report = recipe.validate();
+  console.log('valid:', report.valid);
+  recipe.save('orders.iresiphi');
+} finally {
+  recipe.close();
+}
+```
+
+---
+
+## Edge Cases & Gotchas
+
+- **Synchronous `validate()` and `explain()`**: Unlike `rsp.run()`, both `validate()` and `explain()` are synchronous calls (including `dataChecks: 'full'`).
+- **Passing `policy` without `bindings`**: Throws [`IresiphiError`](iresiphi-error.md) (`INVALID_ARGUMENT`). Passing `bindings` without `policy` is valid.
+- **Passing `dataChecks: 'full'` without `bindings`**: Throws [`IresiphiError`](iresiphi-error.md) (`MISSING_BINDING`).
+- **Use after `close()`**: Accessing `hash` or calling any method other than `close()` throws [`IresiphiError`](iresiphi-error.md) with `code === 'HANDLE_CLOSED'`.
+- **Snapshot isolation**: Starting `rsp.run(recipe, ...)` or `new Pipeline(recipe, ...)` snapshots `recipe.toJson()` immediately, so closing `recipe` afterward never affects an in-flight run or pipeline.
+- **Metadata integers are `bigint`**: Counts returned inside `validate()` and `explain()` reports are parsed losslessly as `bigint`.
+
+---
+
+## See Also
+
+- [`rsp.recipe()`](../writing/README.md#recipe) — compile outputs into a `Recipe`
+- [`rsp.load()`](../functions/README.md#load) — open a saved `.iresiphi` file
+- [`Pipeline`](pipeline.md) — deferred binding of a `Recipe`, `Bindings`, and `Policy`
+- [`rsp.run()`](../functions/README.md#run) — execute a `Recipe`
