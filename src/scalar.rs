@@ -148,6 +148,34 @@ fn fixed_parts(text: &str) -> Result<(bool, &str, &str), ScalarError> {
     Ok((negative, integer, fraction))
 }
 
+/// The text a decimal is kept as: its digits as written, without a plus sign, leading
+/// zeros or a minus sign on zero. It accepts what [`Decimal::parse`] does, which
+/// leaves out an exponent such as `1e5`.
+pub(crate) fn plain_text(text: &str) -> Result<String, ScalarError> {
+    let (negative, integer, fraction) = fixed_parts(text)?;
+    let zero = integer.is_empty() && fraction.bytes().all(|b| b == b'0');
+    let mut plain = String::with_capacity(text.len() + 1);
+    if negative && !zero {
+        plain.push('-');
+    }
+    plain.push_str(if integer.is_empty() { "0" } else { integer });
+    if !fraction.is_empty() {
+        plain.push('.');
+        plain.push_str(fraction);
+    }
+    Ok(plain)
+}
+
+/// Whether `text` is a number written with an exponent, such as `1e5` or `-2.5E-3`.
+pub(crate) fn has_exponent(text: &str) -> bool {
+    text.split_once(['e', 'E']).is_some_and(|(number, power)| {
+        let digits = power.strip_prefix(['+', '-']).unwrap_or(power);
+        fixed_parts(number).is_ok()
+            && !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
 impl Decimal {
     /// Construct a validated exact decimal from an arbitrary-precision coefficient
     /// and scale, rejecting scales above 38 or magnitudes with more than 38 digits.
@@ -168,7 +196,7 @@ impl Decimal {
 
     /// Parse fixed-point decimal text keeping its written fractional scale
     /// (including trailing fractional zeros); exponents and surrounding
-    /// whitespace are rejected.
+    /// whitespace are rejected, in source files as in recipes.
     pub fn parse(text: &str) -> Result<Self, ScalarError> {
         let (negative, integer, fraction) = fixed_parts(text)?;
         // At most 38 digits, so every intermediate coefficient fits in i128.
@@ -536,6 +564,48 @@ mod canonical_key_tests {
 
     fn decimal(text: &str) -> Value {
         Value::Decimal { value: text.into() }
+    }
+
+    #[test]
+    fn plain_text_keeps_the_written_digits() {
+        let longest = "9".repeat(38);
+        let smallest = format!("0.{}1", "0".repeat(37));
+        for (text, plain) in [
+            ("12.50", "12.50"),
+            ("+12.50", "12.50"),
+            ("-12.50", "-12.50"),
+            ("0012.30", "12.30"),
+            ("-0012.30", "-12.30"),
+            ("000", "0"),
+            ("-0", "0"),
+            ("-0.00", "0.00"),
+            ("00.05", "0.05"),
+            ("-00.05", "-0.05"),
+            (&longest, &longest),
+            (&smallest, &smallest),
+        ] {
+            assert_eq!(super::plain_text(text).unwrap(), plain, "{text}");
+            assert_eq!(
+                super::Decimal::parse(text).unwrap().to_string(),
+                plain,
+                "{text}"
+            );
+        }
+        let zeros = "0".repeat(38);
+        for text in [format!("1{zeros}"), format!("0.{zeros}1")] {
+            assert!(
+                super::plain_text(&text).unwrap_err().is_overflow(),
+                "{text}"
+            );
+        }
+        for text in [
+            "", "-", ".", ".5", "5.", "1.2.3", "--5", "+-5", " 5", "1e5", "1,0", "\u{663}",
+        ] {
+            assert!(
+                !super::plain_text(text).unwrap_err().is_overflow(),
+                "{text}"
+            );
+        }
     }
 
     #[test]

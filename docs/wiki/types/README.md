@@ -116,6 +116,7 @@ Returns `{"kind": "decimal"}`.
 
 - Exact base-10 arithmetic up to 38 significant digits. Exceeding 38 digits raises `PRECISION_OVERFLOW` or `ARITHMETIC_OVERFLOW`; use [`build.quantize`](../expressions/arithmetic-and-precision.md#quantize) to round intermediate products explicitly.
 - Unlike SQL `DECIMAL(p, s)`, a `decimal` field does not silently rescale values on read; each value keeps its own scale until explicitly quantized.
+- A file has to write the number out. One with an exponent, such as `1.5E2` or the `1e-05` that Python's `json` writes for a small float, fails with `INVALID_DECIMAL`. Only a number cell in an XLSX file may be stored that way, because Excel decides how it is written.
 
 #### Example
 
