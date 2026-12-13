@@ -18,16 +18,16 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`count`](writing/values.md#count) | Count detail rows, rows of a group, or their values that are not null. |
 | [`date`](writing/records-and-sources.md#fields) | Declare a calendar date field. |
 | [`decimal`](writing/records-and-sources.md#fields) | Declare an exact decimal field. |
-| [`Expr`](writing/values.md) | Class of a value, for annotations. Its methods are below. |
-| [`Field`](writing/records-and-sources.md#fields) | Class of a declared field, for annotations. |
+| [`Expr`](classes/expr.md) | Declarative typed expression class (operators, conversions, totals). |
+| [`Field`](classes/field.md) | Typed field descriptor class declared on a [`Record`](classes/record.md). |
 | [`in_month`](writing/related-rows.md#in_month) | Condition: a date falls in the month of a population row. |
 | [`in_range`](writing/related-rows.md#in_range) | Condition: a number falls in a band. |
 | [`integer`](writing/records-and-sources.md#fields) | Declare a whole-number field. |
 | [`month`](writing/populations-and-shares.md#month) | Declare the month of a population row. |
-| [`Output`](writing/outputs.md#output) | Class of a finished table, for annotations. |
+| [`Output`](classes/output.md) | Declared output table class returned by [`output()`](writing/outputs.md#output). |
 | [`output`](writing/outputs.md#output) | A table of results. |
 | [`population`](writing/populations-and-shares.md#population) | One row for every record in every month. |
-| [`Record`](writing/records-and-sources.md#record) | Base class that says what one row holds. |
+| [`Record`](classes/record.md) | Base class that says what one row holds; handle type for `source()`, `.lookup()`, `.details()`. |
 | [`recipe`](writing/outputs.md#recipe) | The outputs and what they use, as a checked [`Recipe`](classes/recipe.md). |
 | [`source`](writing/records-and-sources.md#source) | A named input, as rows of a `Record`. |
 | [`status`](writing/outputs.md#status) | Whether a row resolved. |
@@ -49,8 +49,13 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`CancellationToken`](classes/cancellation-token.md) | `iresiphi` | Cooperative thread-safe cancellation handle for active runs. |
 | [`Catalog`](classes/catalog.md) | `iresiphi` | In-memory collection of reusable source, relationship, and feature declarations. |
 | [`ExecutionContext`](classes/execution-context.md) | `iresiphi` | Serialized execution runtime (one active run at a time). |
+| [`Expr`](classes/expr.md) | `iresiphi` | Declarative typed expression for row calculations, comparisons, and totals. |
+| [`Field`](classes/field.md) | `iresiphi` | Typed column or JSON-pointer descriptor on a [`Record`](classes/record.md). |
+| [`Output`](classes/output.md) | `iresiphi` | Declared result table returned by `rsp.output()`; exposes columns for summaries. |
 | [`Pipeline`](classes/pipeline.md) | `iresiphi` | Deferred binding of a recipe, bindings, and policy prior to execution. |
 | [`Recipe`](classes/recipe.md) | `iresiphi` | Rust-owned validated `.iresiphi` recipe handle. |
+| [`Record`](classes/record.md) | `iresiphi` | Base class for row schemas and handle type for `source()`, `population()`, `.lookup()`, `.details()`. |
+| [`RowIterator`](classes/row-iterator.md) | `iresiphi._native` | Lazy iterator yielding one exact Python row `dict` at a time from a [`RunResult`](classes/run-result.md). |
 | [`RunResult`](classes/run-result.md) | `iresiphi` | Rust-owned finished run report, tables, manifest, diagnostics, and evidence. |
 
 ---
@@ -59,10 +64,10 @@ Complete alphabetical index of every public class, method, property, top-level f
 
 | Symbol | Base Class | Summary |
 | --- | --- | --- |
-| [`HandleClosedError`](exceptions/README.md#handleclosederror) | [`IresiphiError`](exceptions/README.md#iresiphierror) | Raised (`HANDLE_CLOSED`) when using a closed `Recipe`, `Catalog`, or `RunResult`. |
-| [`IresiphiError`](exceptions/README.md#iresiphierror) | `Exception` | Base structured error carrying a full Rust diagnostic record and optional run report. |
-| [`RunCancelled`](exceptions/README.md#runcancelled) | [`IresiphiError`](exceptions/README.md#iresiphierror) | Raised when a run stops via a [`CancellationToken`](classes/cancellation-token.md). |
-| [`RunInterrupted`](exceptions/README.md#runinterrupted) | [`RunCancelled`](exceptions/README.md#runcancelled), `KeyboardInterrupt` | Raised when a `KeyboardInterrupt` cancels or follows a run. |
+| [`HandleClosedError`](exceptions/handle-closed-error.md) | [`IresiphiError`](exceptions/iresiphi-error.md) | Raised (`HANDLE_CLOSED`) when using a closed `Recipe`, `Catalog`, or `RunResult`. |
+| [`IresiphiError`](exceptions/iresiphi-error.md) | `Exception` | Base structured error carrying a full Rust diagnostic record and optional run report. |
+| [`RunCancelled`](exceptions/run-cancelled.md) | [`IresiphiError`](exceptions/iresiphi-error.md) | Raised when a run stops via a [`CancellationToken`](classes/cancellation-token.md). |
+| [`RunInterrupted`](exceptions/run-interrupted.md) | [`RunCancelled`](exceptions/run-cancelled.md), `KeyboardInterrupt` | Raised when a `KeyboardInterrupt` cancels or follows a run or full validation. |
 
 ---
 
@@ -139,12 +144,21 @@ Complete alphabetical index of every public class, method, property, top-level f
 
 ## All Methods & Properties by Class
 
-| Class | Methods | Properties |
+| Class | Methods | Properties / Attributes |
 | --- | --- | --- |
 | [`BatchIterator`](classes/batch-iterator.md) | [`__iter__`](classes/batch-iterator.md#__iter__), [`__next__`](classes/batch-iterator.md#__next__) | — |
 | [`CancellationToken`](classes/cancellation-token.md) | [`cancel`](classes/cancellation-token.md#cancel), [`cancel_at`](classes/cancellation-token.md#cancel_at) | [`cancelled`](classes/cancellation-token.md#cancelled) |
 | [`Catalog`](classes/catalog.md) | [`close`](classes/catalog.md#close) (context manager) | [`closed`](classes/catalog.md#closed) |
 | [`ExecutionContext`](classes/execution-context.md) | [`run`](classes/execution-context.md#run) | — |
+| [`Expr`](classes/expr.md) | [`divide`](classes/expr.md#divide), [`round`](classes/expr.md#round), [`is_in`](classes/expr.md#is_in), [`is_null`](classes/expr.md#is_null), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](classes/expr.md#conversions), [`sum`, `min`, `max`](classes/expr.md#sum-min-max), [`single`](classes/expr.md#single), operators (`+ - * -x abs == != < <= > >= & \| ~`) | — |
+| [`Field`](classes/field.md) | [`__set_name__`, `__get__`](classes/field.md#descriptor-protocol) | [`name`, `kind`, `path`, `nullable`, `month`](classes/field.md#attributes) |
+| [`HandleClosedError`](exceptions/handle-closed-error.md) | Inherited from [`IresiphiError`](exceptions/iresiphi-error.md) | [`code`, `phase`, `subject`, `record`, `report`](exceptions/handle-closed-error.md#inherited-attributes) |
+| [`IresiphiError`](exceptions/iresiphi-error.md) | [`__str__`, `__reduce__`](exceptions/iresiphi-error.md#methods-and-formatting) | [`code`, `phase`, `message`, `context`, `severity`, `subject`, `check`, `remediation`, `record`, `report`, `report_id`](exceptions/iresiphi-error.md#attributes) |
+| [`Output`](classes/output.md) | [`__getitem__`, `__getattr__`, `__dir__`, `__repr__`](classes/output.md#column-access-and-protocols) | Declared output columns |
 | [`Pipeline`](classes/pipeline.md) | [`explain`](classes/pipeline.md#explain), [`collect`](classes/pipeline.md#collect), [`run`](classes/pipeline.md#run) | — |
-| [`Recipe`](classes/recipe.md) | [`from_json`](classes/recipe.md#from_json), [`to_json`](classes/recipe.md#to_json), [`canonical_json`](classes/recipe.md#canonical_json), [`to_dict`](classes/recipe.md#to_dict), [`validate`](classes/recipe.md#validate), [`explain`](classes/recipe.md#explain), [`bundle_from`](classes/recipe.md#bundle_from), [`bundle_definition`](classes/recipe.md#bundle_definition), [`copy`](classes/recipe.md#copy), [`close`](classes/recipe.md#close) (context manager) | [`name`](classes/recipe.md#name), [`format_version`](classes/recipe.md#format_version), [`hash`](classes/recipe.md#hash), [`closed`](classes/recipe.md#closed) |
+| [`Recipe`](classes/recipe.md) | [`from_json`](classes/recipe.md#from_json), [`to_json`](classes/recipe.md#to_json), [`canonical_json`](classes/recipe.md#canonical_json), [`to_dict`](classes/recipe.md#to_dict), [`validate`](classes/recipe.md#validate), [`explain`](classes/recipe.md#explain), [`bundle_from`](classes/recipe.md#bundle_from), [`bundle_definition`](classes/recipe.md#bundle_definition), [`save`](classes/recipe.md#save), [`copy`](classes/recipe.md#copy), [`close`](classes/recipe.md#close) (context manager) | [`name`](classes/recipe.md#name), [`format_version`](classes/recipe.md#format_version), [`hash`](classes/recipe.md#hash), [`closed`](classes/recipe.md#closed) |
+| [`Record`](classes/record.md) | [`lookup`](classes/record.md#lookup), [`details`](classes/record.md#details), [`__init_subclass__`](classes/record.md#subclassing-schema-declaration) | Declared [`Field`](classes/field.md) attributes |
+| [`RowIterator`](classes/row-iterator.md) | [`__iter__`](classes/row-iterator.md#__iter__), [`__next__`](classes/row-iterator.md#__next__) | — |
+| [`RunCancelled`](exceptions/run-cancelled.md) | Inherited from [`IresiphiError`](exceptions/iresiphi-error.md) | [`code`, `phase`, `report`, `report_id`](exceptions/run-cancelled.md#inherited-attributes) |
+| [`RunInterrupted`](exceptions/run-interrupted.md) | Inherited from [`RunCancelled`](exceptions/run-cancelled.md) and `KeyboardInterrupt` | [`code`, `phase`, `report`, `report_id`](exceptions/run-interrupted.md#dual-inheritance) |
 | [`RunResult`](classes/run-result.md) | [`schema`](classes/run-result.md#schema), [`row_count`](classes/run-result.md#row_count), [`batch`](classes/run-result.md#batch), [`rows`](classes/run-result.md#rows), [`batches`](classes/run-result.md#batches), [`evidence_count`](classes/run-result.md#evidence_count), [`evidence`](classes/run-result.md#evidence), [`evidence_batches`](classes/run-result.md#evidence_batches), [`close`](classes/run-result.md#close) (context manager) | [`run_id`](classes/run-result.md#run_id), [`status`](classes/run-result.md#status), [`manifest`](classes/run-result.md#manifest), [`diagnostics`](classes/run-result.md#diagnostics), [`outputs`](classes/run-result.md#outputs), [`batch_row_limit`](classes/run-result.md#batch_row_limit), [`closed`](classes/run-result.md#closed) |

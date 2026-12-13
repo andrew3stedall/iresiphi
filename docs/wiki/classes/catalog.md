@@ -15,12 +15,12 @@ Supports Python's context manager protocol (`with Catalog(...) as catalog:`).
 ### `Catalog(document)`
 
 ```python
-iresiphi.Catalog(document: dict) -> Catalog
+iresiphi.Catalog(document: dict | str) -> Catalog
 ```
 
 #### Arguments
 
-- **`document`** *(required)*: A dictionary with the following keys:
+- **`document`** *(required)*: A portable dictionary or UTF-8 JSON string with the following keys:
   - `name` (`str`, *required*): Catalog name (recorded in provenance when bundling).
   - `revision` (`str`, *optional*): Revision label (e.g., `"7"` or `"2026-11"`), included in bundled provenance.
   - `sources` (`list[dict]`, *optional*): Reusable [`build.source`](../builders/sources-and-schema.md#source) declarations.
@@ -117,8 +117,16 @@ assert catalog.closed is True
 
 ---
 
+## Edge Cases & Gotchas
+
+- **Unknown keys**: Extra or misspelled keys in `document` raise [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_CATALOG`).
+- **Use after close**: Passing a closed `Catalog` to [`Recipe.bundle_from()`](recipe.md#bundle_from) raises [`HandleClosedError`](../exceptions/handle-closed-error.md) (`HANDLE_CLOSED`). `catalog.closed` remains safe to read.
+- **Self-contained bundling**: Once a declaration is copied via `recipe.bundle_from(catalog, id)`, closing or discarding the `Catalog` has no effect on the `Recipe`.
+
+---
+
 ## See Also
 
 - [`Recipe.bundle_from`](recipe.md#bundle_from) — copy a catalog declaration into a recipe
 - [`Recipe.bundle_definition`](recipe.md#bundle_definition) — record provenance for a recipe's own declaration
-- [`HandleClosedError`](../exceptions/README.md#handleclosederror) — raised when using a closed catalog
+- [`HandleClosedError`](../exceptions/handle-closed-error.md) — raised when using a closed catalog

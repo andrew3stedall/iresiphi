@@ -130,10 +130,20 @@ with TemporaryDirectory() as tmp:
 
 ---
 
+## Edge Cases & Gotchas
+
+- **Concurrent runs on one context (`RUN_BUSY`)**: Calling `ctx.run(...)` from a second thread while a run is already active on `ctx` immediately raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`RUN_BUSY`). Use separate `ExecutionContext` instances or [`iresiphi.run()`](../functions/README.md#run) for concurrent runs.
+- **Always close `error.report`**: When `run()` raises [`IresiphiError`](../exceptions/iresiphi-error.md), [`RunCancelled`](../exceptions/run-cancelled.md), or [`RunInterrupted`](../exceptions/run-interrupted.md) due to a run failure/cancellation, `error.report` holds an open [`RunResult`](run-result.md) with the run's manifest and diagnostics. Close it (e.g., `with err.report:`) to release Rust memory.
+- **Custom Python signal handlers**: If a custom signal handler raises an exception other than `KeyboardInterrupt` while a run is in progress, the run is cooperatively cancelled, the original exception type is re-raised, and the finished `RunResult` is attached as `exc.iresiphi_report`.
+- **Non-existent `destination` required**: `destination` must not already exist; bundle delivery writes to a sibling staging directory and atomically renames it into place on commit.
+- **Non-portable values in bindings/policy**: Passing floats, bare `Decimal`/`date` objects, or callables inside raw bindings/policy dicts raises `IresiphiError` (`NON_PORTABLE`).
+
+---
+
 ## See Also
 
 - [`iresiphi.run`](../functions/README.md#run) — convenience function using a fresh `ExecutionContext`
 - [`Pipeline`](pipeline.md) — deferred execution wrapper
 - [`CancellationToken`](cancellation-token.md) — cooperative cancellation
 - [`RunResult`](run-result.md) — reading results, manifests, and diagnostics
-- [`IresiphiError`](../exceptions/README.md#iresiphierror), [`RunCancelled`](../exceptions/README.md#runcancelled), [`RunInterrupted`](../exceptions/README.md#runinterrupted)
+- [`IresiphiError`](../exceptions/iresiphi-error.md), [`RunCancelled`](../exceptions/run-cancelled.md), [`RunInterrupted`](../exceptions/run-interrupted.md)

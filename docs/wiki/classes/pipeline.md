@@ -153,6 +153,15 @@ print(tables["totals"])
 
 ---
 
+## Edge Cases & Gotchas
+
+- **Closed recipe passed to constructor**: `Pipeline(recipe, bindings, policy)` snapshots `recipe` via `Recipe.from_json(recipe.to_json())` immediately; passing a closed `Recipe` raises [`HandleClosedError`](../exceptions/handle-closed-error.md) right away. Closing the original `recipe` *after* constructing the `Pipeline` is safe.
+- **Live files on re-run**: Calling `pipeline.collect()` or `pipeline.run(dest)` multiple times re-reads the current files on disk each time — it does not cache source data between runs.
+- **Fresh `destination` per `run()`**: Because `destination` must not already exist, repeated calls to `pipeline.run(destination)` must use a new path each time.
+- **Memory model**: `collect()` retains output tables in memory inside the returned [`RunResult`](run-result.md); `run(destination)` streams output rows to the bundle on disk and retains none.
+
+---
+
 ## See Also
 
 - [`iresiphi.plan`](../functions/README.md#plan) — factory function returning a `Pipeline`

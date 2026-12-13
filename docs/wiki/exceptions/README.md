@@ -18,10 +18,12 @@ Exception
 
 | Exception | Trigger | Stable Code(s) | Carries `report`? |
 | --- | --- | --- | --- |
-| [`IresiphiError`](#iresiphierror) | Static validation, portability, binding, policy, execution, or budget failure. | Any stable code (see [Error Codes](#common-error-codes)) | On run failures (`RunResult`) |
-| [`HandleClosedError`](#handleclosederror) | Accessing a closed [`Recipe`](../classes/recipe.md), [`Catalog`](../classes/catalog.md), or [`RunResult`](../classes/run-result.md) (or its [`BatchIterator`](../classes/batch-iterator.md)). | `"HANDLE_CLOSED"` | No (`None`) |
-| [`RunCancelled`](#runcancelled) | Run stopped cooperatively via a [`CancellationToken`](../classes/cancellation-token.md). | `"CANCELLED"` | Yes (`RunResult`) |
-| [`RunInterrupted`](#runinterrupted) | `KeyboardInterrupt` (Ctrl-C) during a run. | `"CANCELLED"` or `"INTERRUPTED"` | Yes (`RunResult`) |
+| [`IresiphiError`](iresiphi-error.md) | Static validation, portability, binding, policy, execution, or budget failure. | Any stable code (see [Error Codes](#common-error-codes)) | On run failures (`RunResult`) |
+| [`HandleClosedError`](handle-closed-error.md) | Accessing a closed [`Recipe`](../classes/recipe.md), [`Catalog`](../classes/catalog.md), or [`RunResult`](../classes/run-result.md) (or its [`BatchIterator`](../classes/batch-iterator.md) / [`RowIterator`](../classes/row-iterator.md)). | `"HANDLE_CLOSED"` | No (`None`) |
+| [`RunCancelled`](run-cancelled.md) | Run stopped cooperatively via a [`CancellationToken`](../classes/cancellation-token.md). | `"CANCELLED"` | Yes (`RunResult`) |
+| [`RunInterrupted`](run-interrupted.md) | `KeyboardInterrupt` (Ctrl-C) during a run or full validation. | `"CANCELLED"` or `"INTERRUPTED"` | Yes (`RunResult`, except `validate`) |
+
+Each exception class has its own full reference page linked above; the summaries below give a quick overview alongside the stable error code table.
 
 ---
 

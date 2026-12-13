@@ -4,9 +4,33 @@
 
 Welcome to the **Iresiphi Python API Developer Reference** for developer preview `0.1.0` (recipe format `0.1`).
 
-A recipe says what to calculate: the records in each file, how they relate, and the tables to make. You write it as Python classes and expressions. A run then takes the recipe and the files, and gives the tables with exact values and a record of where each came from.
+Iresiphi lets you write **source-preserving, exact-arithmetic data recipes** in Python and execute them in Rust. You declare what each file's rows look like ([`Record`](classes/record.md)), how datasets relate (`.lookup()`, `.details()`), and what tables to compute ([`Output`](classes/output.md)). Python compiles those declarations into a portable `.iresiphi` [`Recipe`](classes/recipe.md) document; Rust validates it, executes it deterministically over local files (`csv`, `json`, `ndjson`, `xlsx`, `sqlite`), and returns exact Python values (`Decimal`, `int`, `datetime.date`, `str`, `bool`, `None`) with full row-level status and audit evidence.
 
-The recipe is data. Python builds a document, and Rust checks it, runs it and can save it for any other program to run.
+---
+
+## How Iresiphi Works (Top-Down)
+
+```text
+  1. Author (Python)               2. Compile & Check (Rust)      3. Bind & Execute (Rust)         4. Read Results (Python)
+ ┌─────────────────────────┐      ┌─────────────────────────┐    ┌─────────────────────────┐      ┌─────────────────────────┐
+ │ class Order(rsp.Record) │      │ rsp.recipe(...)         │    │ rsp.csv / json / ndjson │      │ result.rows("totals")   │
+ │ rsp.source(...)         │─────▶│ Validated Recipe handle │───▶│ rsp.xlsx / sqlite       │─────▶│ result.batches(...)     │
+ │ .lookup() / .details()  │      │ Canonical SHA-256 hash  │    │ rsp.policy(...) (opt.)  │      │ result.evidence(...)    │
+ │ rsp.output(...)         │      │ .validate() / .explain()│    │ rsp.run(...) / plan(...)│      │ rsp.read_bundle(dir)    │
+ └─────────────────────────┘      └─────────────────────────┘    └─────────────────────────┘      └─────────────────────────┘
+```
+
+Follow this reference **from top to bottom** in the order you build and run a recipe:
+
+| Step | Goal | Start Here | Key Classes & Functions |
+| --- | --- | --- | --- |
+| **1. Author a Recipe** | Describe rows, join related datasets, write exact expressions, define outputs & populations. | [Writing a Recipe](writing/README.md) | [`Record`](classes/record.md), [`Field`](classes/field.md), [`Expr`](classes/expr.md), [`Output`](classes/output.md), `source`, `population`, `output`, `recipe` |
+| **2. Bind Files & Policy** | Point each source ID at a file or SQLite table; optionally set access roots, limits, placement, and evidence level. | [Bindings & Policy](builders/runtime-bindings-policy.md) | `csv`, `json`, `ndjson`, `xlsx`, `sqlite`, `policy` |
+| **3. Validate, Plan & Run** | Inspect plans without scanning rows, check data, save/load `.iresiphi` files, execute in memory or to a bundle. | [Functions](functions/README.md) · [Classes](classes/README.md) | [`Recipe`](classes/recipe.md), [`Catalog`](classes/catalog.md), [`Pipeline`](classes/pipeline.md), [`ExecutionContext`](classes/execution-context.md), [`CancellationToken`](classes/cancellation-token.md), `run`, `plan`, `validate`, `explain`, `load`, `save` |
+| **4. Read Results & Bundles** | Iterate exact rows or bounded batches, inspect manifest/schema/evidence, or read a committed bundle directory. | [`RunResult`](classes/run-result.md) | [`RunResult`](classes/run-result.md), [`RowIterator`](classes/row-iterator.md), [`BatchIterator`](classes/batch-iterator.md), `read_bundle`, `cleanup_staging`, `from_tagged` |
+| **5. Handle Errors** | Catch structured Rust diagnostics by stable `code`/`phase`, handle closed handles, cancellation, and Ctrl-C. | [Exceptions](exceptions/README.md) | [`IresiphiError`](exceptions/iresiphi-error.md), [`HandleClosedError`](exceptions/handle-closed-error.md), [`RunCancelled`](exceptions/run-cancelled.md), [`RunInterrupted`](exceptions/run-interrupted.md) |
+| **Low-Level Document API** | Build or inspect raw `.iresiphi` 0.1 dictionaries directly (`iresiphi.build`). | [Builders](builders/README.md) · [Expressions](expressions/README.md) · [Types](types/README.md) | `iresiphi.build.*`, `tagged`, `lit`, `ref` |
+| **Complete Lookup** | Find any public class, method, property, function, or builder alphabetically. | [All Symbols (A–Z)](all-symbols.md) | Every exported symbol in `iresiphi` |
 
 ---
 
@@ -65,51 +89,24 @@ O2 12.75 matched
 
 ---
 
-## Reference Categories
+## Key Rules & Agent Quick-Reference
 
-| Category | Holds | Start at |
-| --- | --- | --- |
-| **Writing a recipe** | [Records and sources](writing/records-and-sources.md), [related rows](writing/related-rows.md), [values](writing/values.md), [outputs](writing/outputs.md), [populations and shares](writing/populations-and-shares.md). | [Writing a Recipe](writing/README.md) |
-| **Functions and constants** | Running, checking, explaining, saving and loading a recipe, and reading a written result. | [Functions](functions/README.md) |
-| **Files and policy** | [`json`, `ndjson`, `csv`, `xlsx` and `sqlite`](builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) name the file of each source. [`policy`](builders/runtime-bindings-policy.md#policy) sets limits and access. | [Bindings and policy](builders/runtime-bindings-policy.md) |
-| **Classes** | [`Recipe`](classes/recipe.md), [`RunResult`](classes/run-result.md), [`BatchIterator`](classes/batch-iterator.md), [`Pipeline`](classes/pipeline.md), [`ExecutionContext`](classes/execution-context.md), [`CancellationToken`](classes/cancellation-token.md) and [`Catalog`](classes/catalog.md). | [Classes](classes/README.md) |
-| **Exceptions** | [`IresiphiError`](exceptions/README.md#iresiphierror) and its subclasses, the diagnostic record and the stable error codes. | [Exceptions](exceptions/README.md) |
-| **All symbols** | Every public name, in alphabetical order. | [All Symbols (A–Z)](all-symbols.md) |
+Keep these invariants in mind when writing or generating Iresiphi code:
 
-These describe the recipe document itself, for a program that writes recipes or for
-reading a saved one:
-
-| Category | Holds | Start at |
-| --- | --- | --- |
-| **Document builders** | `iresiphi.build`: functions that return the parts of the document as dictionaries. | [Builders](builders/README.md) |
-| **Expressions** | The operations a document can hold, one by one. | [Expressions](expressions/README.md) |
-| **Types** | The five exact types and how a value is written in the document. | [Types](types/README.md) |
-
----
-
-## From Files to Results
-
-```text
-  records, lookups, outputs        rsp.recipe(...)             rsp.run(recipe, files)
- ┌─────────────────────────┐      ┌────────────────────┐      ┌─────────────────────────┐
- │ class Order(rsp.Record) │      │ Checked by Rust    │      │ Reads JSON, NDJSON, CSV,│
- │ rsp.source(...)         │─────▶│ One document,      │─────▶│ XLSX and SQLite files   │
- │ .lookup() .details()    │      │ with a hash        │      │ Rows with a status      │
- │ rsp.output(...)         │      │ .iresiphi file     │      │ Evidence and manifest   │
- └─────────────────────────┘      └────────────────────┘      └─────────────────────────┘
-```
-
-1. **Write** the records, what relates them and the outputs. See [Writing a Recipe](writing/README.md).
-2. **Make the recipe** with [`recipe`](writing/outputs.md#recipe), or open a saved one with [`load`](functions/README.md#load).
-3. **Check it against the files**, if you like, with [`validate`](functions/README.md#validate) and [`explain`](functions/README.md#explain). Neither reads the records unless you ask `validate` to.
-4. **Run it** with [`run`](functions/README.md#run), or prepare the run for later with [`plan`](functions/README.md#plan).
-5. **Read the rows** from the [`RunResult`](classes/run-result.md), or from a directory with [`read_bundle`](functions/README.md#read_bundle).
+1. **No binary floats anywhere**: Use `Decimal("1.25")` or `int`, never `1.25`. Floats raise `TypeError` (authoring) or `IresiphiError` (`NON_PORTABLE`).
+2. **Division requires an explicit scale**: `a / b` raises `TypeError`. Write `a.divide(b, scale=2, rounding="half_even", on_zero="error")`.
+3. **Expressions have no Python truth value**: Never use `if expr:`, `and`, `or`, `not`, or `in` on an [`Expr`](classes/expr.md). Use `rsp.case(cond, then, otherwise)`, `&`, `|`, `~`, and `.is_in([...])`, and always parenthesize comparisons: `(a > 1) & (b == "X")`.
+4. **Test nulls with `.is_null()`**: `expr == None` raises `TypeError`. Use `expr.is_null()` or `~expr.is_null()`.
+5. **Unmatched lookups are kept, not dropped**: Every output table has `_status` (`"matched"`, `"unmatched"`, `"ambiguous"`, `"duplicate"`, or `"unresolved"` for groups) and `_reason`. Pass `strict=True` to `.lookup()` only when lookup failures should abort the run.
+6. **Always close Rust handles**: Use `with rsp.run(...) as result:` (and `with err.report:` in `except` handlers). Accessing a closed [`Recipe`](classes/recipe.md), [`Catalog`](classes/catalog.md), or [`RunResult`](classes/run-result.md) raises [`HandleClosedError`](exceptions/handle-closed-error.md).
+7. **`policy` is optional for normal runs**: Omit `policy` to allow reading the files in `bindings` and writing to `destination` and nothing else. Pass `rsp.policy(...)` when restricting roots, raising `limits`, enabling SQLite `placement`/`transfers`, turning on `evidence="full"`, or setting `diagnostic_values=True`.
+8. **Branch on `err.code` and `err.phase`**: Human `err.message` text is not a stable API contract and never includes raw data values unless `diagnostic_values=True`.
 
 ---
 
 ## Guides and Deeper Reading
 
-- [Write a recipe in Python](../authoring.md) — the guide to everything under Writing a Recipe, in one page.
+- [Write a recipe in Python](../authoring.md) — end-to-end authoring guide in one page.
 - [Dataset modeling guide](../modeling.md) — worked multi-source scenarios (invoice reconciliation, order payments & shipments, grain changes).
 - [Invoice reconciliation quickstart](../reconciliation.md) — tracing invoice lines through mappings, rates, and evidence.
 - [Explicit populations and allocation](../allocation.md) — calendar-month populations, completeness, and conservation-checked allocation.

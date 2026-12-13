@@ -130,8 +130,17 @@ except iresiphi.RunCancelled as err:
 
 ---
 
+## Edge Cases & Gotchas
+
+- **Pre-cancelled token**: Passing a token whose `token.cancelled` is already `True` cancels the run immediately at the earliest checkpoint and raises [`RunCancelled`](../exceptions/run-cancelled.md).
+- **One token per run**: A token cannot be reset once cancelled. Create a new `CancellationToken()` for subsequent runs.
+- **Committed bundles are never revoked**: If `cancel()` or `cancel_at("committed")` fires after the bundle directory has already been atomically committed, the committed output remains intact.
+- **Unknown phase in `cancel_at()`**: Only `"parse"`, `"join"`, `"write"`, and `"committed"` are valid; any other string raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_ARGUMENT`, phase `"cancellation"`).
+
+---
+
 ## See Also
 
-- [`RunCancelled`](../exceptions/README.md#runcancelled) — exception raised when cancellation stops a run
-- [`RunInterrupted`](../exceptions/README.md#runinterrupted) — exception raised on `KeyboardInterrupt`
+- [`RunCancelled`](../exceptions/run-cancelled.md) — exception raised when cancellation stops a run
+- [`RunInterrupted`](../exceptions/run-interrupted.md) — exception raised on `KeyboardInterrupt`
 - [`ExecutionContext.run`](execution-context.md#run) — passing a token to a run
