@@ -79,8 +79,8 @@ order that has each one's keys ready. For each it decides whether every record f
 one match, none or several.
 
 - `pairs.rs` finds the matches with an index of the keys. `engine_join.rs` finds them
-  with a DataFusion join for small inputs, for numeric ranges, and when the matches
-  would not fit in the memory the index may use.
+  with a DataFusion join when the matches might not fit in the memory the index may
+  use.
 - `qualify.rs` and `temporal.rs` apply dates and ranges.
 - `agreement.rs` accepts several matches that agree on everything the recipe reads.
 

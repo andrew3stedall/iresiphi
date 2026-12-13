@@ -4,7 +4,6 @@ use super::{
     agreement::{candidates_agree_for_rel, read_fields_by_relationship},
     batches::LINE_CHUNK,
     check,
-    engine_join::EngineJoin,
     pairs::{Pairs, Sides, find_pairs},
     populations::{DERIVED_PERIOD, with_periods},
     progress::Progress,
@@ -134,7 +133,6 @@ pub(super) fn key_paths(recipe: &Recipe) -> BTreeMap<&str, Vec<Vec<&Relationship
 pub(super) fn match_relationships(
     records: Records<'_>,
     order: Vec<&Relationship>,
-    engine: &EngineJoin,
     policy: &Policy,
     cancel: &RunControl<'_>,
     progress: &mut Progress,
@@ -142,7 +140,6 @@ pub(super) fn match_relationships(
 ) -> Result<Matches> {
     let mut matcher = Matcher {
         records,
-        engine,
         policy,
         cancel,
         read_fields: read_fields_by_relationship(records.recipe),
@@ -190,7 +187,6 @@ pub(super) fn match_relationships(
 /// through those before it.
 struct Matcher<'a, 'd> {
     records: Records<'a>,
-    engine: &'a EngineJoin,
     policy: &'a Policy,
     cancel: &'a RunControl<'a>,
     /// The fields the recipe reads through each relationship.
@@ -247,7 +243,6 @@ impl Matcher<'_, '_> {
             records.recipe,
             &sides,
             records.populations.get(&rel.to).is_some(),
-            self.engine,
             &mut self.pairs,
             self.policy,
             self.cancel,
