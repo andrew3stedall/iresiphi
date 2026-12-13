@@ -1,0 +1,401 @@
+//! Check and describe a recipe together with the files it is bound to.
+use super::{Check, Report, error, explain::explain, known_names::known_names, validate};
+use crate::cancel::Cancellation;
+use crate::model::*;
+use serde_json::{Value as Json, json};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+fn unreadable(cause: &std::io::Error, source: &str) -> Error {
+    error("SOURCE_ACCESS", crate::adapters::unreadable(cause))
+        .with_subject(format!("source:{source}"))
+}
+
+/// Every file is for a source the recipe has. A file under another name would
+/// never be read, and the caller would not know.
+pub(crate) fn check_files_have_sources(recipe: &Recipe, bindings: &Bindings) -> Result<()> {
+    let sources: Vec<&str> = recipe.sources.iter().map(|s| s.id.as_str()).collect();
+    let Some(unknown) = bindings
+        .keys()
+        .find(|name| !sources.contains(&name.as_str()))
+    else {
+        return Ok(());
+    };
+    let hint = known_names(unknown, &sources);
+    Err(error(
+        "UNKNOWN_SOURCE",
+        format!("a file is given for {unknown}, and the recipe has no such source; {hint}"),
+    ))
+}
+
+/// Whether the files, the limits and the policy let a run start. With `inspect` it
+/// looks at the files' metadata too, and at the directory for temporary files.
+fn bound_feasibility(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    inspect: bool,
+) -> Result<()> {
+    check_files_have_sources(recipe, bindings)?;
+    // Say which file is missing before saying that none may be read.
+    for source in &recipe.sources {
+        if !bindings.contains_key(&source.id) {
+            return Err(error(
+                "MISSING_BINDING",
+                format!("missing binding {}", source.id),
+            ));
+        }
+    }
+    if policy.allowed_read_roots.is_empty() {
+        return Err(error("POLICY_DENIED", "no allowed read roots"));
+    }
+    crate::sink::check_spill_directory(policy, "validation")?;
+    if inspect && let Some(directory) = &policy.spill_directory {
+        crate::sink::open_spill_directory(directory, policy).map_err(|mut e| {
+            e.phase = "validation".into();
+            e
+        })?;
+    }
+    // A placement the policy requires but the plan cannot give is infeasible
+    // before any source is opened.
+    crate::placement::plan(recipe, bindings, policy)?;
+    for source in &recipe.sources {
+        let binding = &bindings[&source.id];
+        check_binding(binding, policy)?;
+        if inspect {
+            check_file(&source.id, &binding.path, policy)?;
+        }
+    }
+    Ok(())
+}
+
+/// The adapter is known, and the path is below an allowed root.
+fn check_binding(binding: &Binding, policy: &Policy) -> Result<()> {
+    if !["json", "csv", "xlsx", "sqlite"].contains(&binding.adapter.as_str()) {
+        return Err(error("UNSUPPORTED_ADAPTER", &binding.adapter));
+    }
+    let climbs = |part| matches!(part, std::path::Component::ParentDir);
+    if !binding.path.is_absolute() || binding.path.components().any(climbs) {
+        return Err(error(
+            "POLICY_DENIED",
+            "bound source path must be absolute and contain no parent traversal",
+        ));
+    }
+    let holds = |root: &PathBuf| root.is_absolute() && binding.path.starts_with(root);
+    if !policy.allowed_read_roots.iter().any(holds) {
+        return Err(error("POLICY_DENIED", "source outside allowed read roots"));
+    }
+    Ok(())
+}
+
+/// The file is there, is reached without a link, and is within the size limit.
+fn check_file(source: &str, path: &Path, policy: &Policy) -> Result<()> {
+    let mut current = PathBuf::new();
+    for part in path.components() {
+        current.push(part.as_os_str());
+        let metadata = std::fs::symlink_metadata(&current).map_err(|e| unreadable(&e, source))?;
+        if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
+            return Err(error("POLICY_DENIED", "source path contains symlink"));
+        }
+    }
+    let metadata = std::fs::metadata(path).map_err(|e| unreadable(&e, source))?;
+    if !metadata.is_file() {
+        return Err(error("SOURCE_ACCESS", "source must be a file"));
+    }
+    if metadata.len() > policy.limits.file_bytes as u64 {
+        return Err(error(
+            "RESOURCE_LIMIT",
+            "encoded source exceeds file budget",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Data-check categories reported by full bound validation, with the run
+/// diagnostic codes that establish a failure in each category.
+const DATA_CHECKS: [(&str, &[&str]); 4] = [
+    (
+        "data.types",
+        &[
+            "INVALID_VALUE",
+            "INVALID_DECIMAL",
+            "PRECISION_OVERFLOW",
+            "INVALID_DATE",
+            "TYPE_MISMATCH",
+            "NULL_REQUIRED",
+            "UNKNOWN_PATH",
+            "INVALID_JSON",
+            "DUPLICATE_JSON_KEY",
+            "INVALID_CSV",
+            "INVALID_XLSX",
+            "INVALID_SQLITE",
+            "XLSX_QUANTIZATION_REQUIRED",
+            "XLSX_CELL_ERROR",
+            "FORMULA_CACHE_MISSING",
+        ],
+    ),
+    ("data.identity", &["NULL_IDENTITY", "DUPLICATE_IDENTITY"]),
+    ("data.relationships", &["CARDINALITY_VIOLATION"]),
+    ("data.rate_validity", &["INVALID_INTERVAL"]),
+];
+
+/// `validate(recipe, bindings, policy)`. With `data_checks = "none"` (the
+/// default) it adds binding/access feasibility without reading file contents;
+/// `"full"` scans every selected source population. There is no sampled mode.
+pub fn validate_bound(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    data_checks: &str,
+) -> Report {
+    let never = AtomicBool::new(false);
+    validate_bound_with_cancel(recipe, bindings, policy, data_checks, &never)
+}
+
+/// [`validate_bound`] whose `"full"` data checks run under `cancel`. A
+/// cancelled run leaves the report invalid: the `data` check is `"cancelled"`
+/// with the run's `CANCELLED` diagnostic and every `data.*` check is
+/// `"not-run"`. Modes that do not execute never read `cancel`.
+pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    data_checks: &str,
+    cancel: &C,
+) -> Report {
+    let mut report = validate(recipe);
+    if !report.valid {
+        return report;
+    }
+    if !["none", "full"].contains(&data_checks) {
+        report.valid = false;
+        report.checks.push(Check {
+            id: "data_mode".into(),
+            status: "failed".into(),
+            coverage: "requested mode".into(),
+            diagnostic: Some(error(
+                "UNSUPPORTED_OPERATION",
+                "data_checks accepts none or full; there is no sampled mode",
+            )),
+        });
+        return report;
+    }
+    let access = access_check(recipe, bindings, policy);
+    report.valid = access.status == "passed";
+    report.checks.push(access);
+    if !report.valid {
+        return report;
+    }
+    // Only a full check honours the token: the other modes never execute.
+    let never = AtomicBool::new(false);
+    let schema_cancel = if data_checks == "full" {
+        cancel.flag()
+    } else {
+        &never
+    };
+    let schema = schema_check(recipe, bindings, policy, schema_cancel);
+    report.valid = schema.status == "passed";
+    // A cancelled inspection still reaches the run below, which sees the token
+    // before reading any source and reports the data checks as cancelled.
+    let go_on = schema.status != "failed";
+    report.checks.push(schema);
+    if go_on && data_checks == "full" {
+        let run = crate::engine::ExecutionContext::default().run(recipe, bindings, policy, cancel);
+        let checks = checks_of_run(run);
+        report.valid = checks.iter().all(|c| c.status == "passed");
+        report.checks.retain(|c| c.id != "data");
+        report.checks.extend(checks);
+    }
+    report
+}
+
+fn access_check(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Check {
+    let feasibility = bound_feasibility(recipe, bindings, policy, true);
+    Check {
+        id: "access".into(),
+        status: if feasibility.is_ok() {
+            "passed"
+        } else {
+            "failed"
+        }
+        .into(),
+        coverage: "declared bindings and local file metadata; file contents not scanned".into(),
+        diagnostic: feasibility
+            .err()
+            .map(|e| e.with_check("access").completed()),
+    }
+}
+
+/// Compare the columns of the files with the fields the recipe reads.
+fn schema_check(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    cancel: &AtomicBool,
+) -> Check {
+    let schema = crate::adapters::inspect_schemas_with_cancel(recipe, bindings, policy, cancel);
+    let cancelled = schema.as_ref().is_err_and(|e| e.code == "CANCELLED")
+        && cancel.load(std::sync::atomic::Ordering::Acquire);
+    let (status, coverage) = match &schema {
+        Ok(n) => (
+            "passed",
+            format!(
+                "{n} bound sources: CSV headers, XLSX sheets and header rows, JSON array and required header pointers; no records decoded"
+            ),
+        ),
+        Err(_) if cancelled => (
+            "cancelled",
+            "incomplete; cancelled before every source was inspected".into(),
+        ),
+        Err(_) => (
+            "failed",
+            "incomplete; stopped at the first schema mismatch".into(),
+        ),
+    };
+    Check {
+        id: "source_schema".into(),
+        status: status.into(),
+        coverage,
+        diagnostic: schema.err().map(Error::completed),
+    }
+}
+
+/// What a run of the recipe says about its data: the `data` check, then one check for
+/// each of [`DATA_CHECKS`].
+fn checks_of_run(run: crate::engine::RunReport) -> Vec<Check> {
+    let passed = matches!(
+        run.status.as_str(),
+        "succeeded" | "succeeded_with_unresolved"
+    );
+    let manifest = run.manifest;
+    let diagnostic = run.diagnostics.into_iter().find(|d| d.severity == "error");
+    let (status, coverage) = if passed {
+        (
+            "passed",
+            format!(
+                "complete selected materialization and required execution checks; source rows {}",
+                manifest["source_rows"]
+            ),
+        )
+    } else if run.status == "cancelled" {
+        (
+            "cancelled",
+            "incomplete; cancelled before the run finished".into(),
+        )
+    } else {
+        ("failed", "incomplete; stopped at first failure".into())
+    };
+    let mut checks = vec![Check {
+        id: "data".into(),
+        status: status.into(),
+        coverage,
+        diagnostic: diagnostic.clone(),
+    }];
+    let failed_category = diagnostic.as_ref().and_then(|d| {
+        DATA_CHECKS
+            .iter()
+            .find(|(_, codes)| codes.contains(&d.code.as_str()))
+            .map(|(id, _)| *id)
+    });
+    for (id, _) in DATA_CHECKS {
+        let failed = !passed && failed_category == Some(id);
+        let (status, coverage) = if passed {
+            let coverage = manifest["check_results"]
+                .as_array()
+                .and_then(|checks| checks.iter().find(|check| check["id"] == id))
+                .and_then(|check| check["coverage"].as_str())
+                .unwrap_or("complete selected materialization; see source placement coverage");
+            ("passed", coverage)
+        } else if failed {
+            ("failed", "incomplete; run stopped at the first failure")
+        } else {
+            (
+                "not-run",
+                "incomplete; run stopped before this check completed",
+            )
+        };
+        checks.push(Check {
+            id: id.into(),
+            status: status.into(),
+            coverage: coverage.into(),
+            diagnostic: diagnostic.clone().filter(|_| failed),
+        });
+    }
+    checks
+}
+
+/// Describe bound placement without opening source files or performing data checks.
+pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Json {
+    let mut explanation = explain(recipe);
+    let feasibility = bound_feasibility(recipe, bindings, policy, false);
+    // With a lenient copy of the policy the plan always resolves, so explain can
+    // still show each placement and reason when the real policy is infeasible.
+    let mut lenient = policy.clone();
+    if lenient.placement == Placement::RequireSource {
+        lenient.placement = Placement::PreferSource;
+    }
+    let mut plan = crate::placement::plan(recipe, bindings, &lenient).unwrap_or_default();
+    for decision in &mut plan.decisions {
+        decision["policy"] = json!(policy.placement);
+    }
+    let shared_json = crate::adapters::nested_owners(recipe, bindings);
+    let capabilities = |binding: &Binding| {
+        let shared = shared_json.contains_key(binding.path.as_os_str().as_encoded_bytes());
+        crate::adapters::adapter_capabilities(&binding.adapter, shared)
+    };
+    let reads: Vec<_> = recipe
+        .sources
+        .iter()
+        .map(|source| {
+            let binding = bindings.get(&source.id);
+            json!({
+                "source": format!("source:{}", source.id),
+                "adapter": binding.map(|b| &b.adapter),
+                "capabilities": binding.map(capabilities),
+                "location": "local",
+                "scan": scan_of(&plan, &source.id),
+                "rows": null,
+                "bytes": null,
+                "estimate_status": "unknown",
+            })
+        })
+        .collect();
+    explanation["bound"] = json!({
+        "feasible": feasibility.is_ok(),
+        "diagnostic": feasibility.err(),
+        "budgets": policy.limits,
+        "reads": reads,
+        "transfers": plan.transfer_records,
+        "placement": {"policy": policy.placement, "transfers": policy.transfers, "operations": plan.decisions},
+        "source_access": "not-run",
+        "data_checks": "not-run",
+    });
+    explanation
+}
+
+/// Which records of a source a run reads.
+fn scan_of(plan: &crate::placement::Plan, source: &str) -> String {
+    if let Some(transfer) = plan.transfers.get(source) {
+        format!(
+            "reduced at the source to keys transferred from `{}`",
+            transfer.from
+        )
+    } else if let Some(from) = plan.reductions.get(source) {
+        format!("reduced at the source to keys of `{from}`")
+    } else if plan.pushed.contains_key(source) {
+        "filtered at the source".into()
+    } else {
+        "every record".into()
+    }
+}
