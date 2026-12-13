@@ -289,7 +289,7 @@ print(len(all_rows))
 
 ### `evidence_count`
 
-Return the number of evidence records of the specified kind retained for this run.
+Return the number of evidence records of the specified kind that this run made.
 
 #### Syntax
 
@@ -312,6 +312,7 @@ Record count as `int`.
 #### Usage Notes
 
 - Passing an unknown `kind` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`INVALID_ARGUMENT`).
+- After a run with a `destination` it counts the records in that directory, which [`evidence`](#evidence) cannot read.
 - By default (`policy.evidence == "problems"`), `"primary"`, `"candidate"`, and `"detail"` evidence records only unresolved lines; pass `evidence="full"` to [`build.policy`](../builders/runtime-bindings-policy.md#policy) to record evidence for every selected line.
 
 #### Example
@@ -351,6 +352,7 @@ result.evidence(
 
 - Unlike table rows from [`batch()`](#batch), scalar values inside evidence records stay in exact tagged JSON form (`{"kind": ..., "value": ...}`); decode them with [`iresiphi.from_tagged`](../functions/README.md#from_tagged) if needed.
 - Subject to the same `batch_rows` and `batch_bytes` limits as [`batch()`](#batch).
+- Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`OUTPUT_WRITTEN`) after a run with a `destination`, also when there are no such records. The error names the table that has them, such as `_evidence`; read it with [`iresiphi.read_bundle`](../functions/README.md#read_bundle). For a recipe that allocates nothing, `"allocation"` gives none instead.
 
 #### Example
 
@@ -385,6 +387,10 @@ result.evidence_batches(
 #### Returns
 
 A [`BatchIterator`](batch-iterator.md) yielding `list[dict]`.
+
+#### Usage Notes
+
+- Like [`evidence`](#evidence), raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`OUTPUT_WRITTEN`) after a run with a `destination`, also when there are no such records. The error names the table that has them, such as `_evidence`; read it with [`iresiphi.read_bundle`](../functions/README.md#read_bundle). For a recipe that allocates nothing, `"allocation"` gives none instead.
 
 #### Example
 

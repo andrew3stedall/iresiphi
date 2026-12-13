@@ -141,6 +141,21 @@ test('rows that a result does not hold', async t => {
   refused(failed.report, 'out', 'UNKNOWN_OUTPUT', 'the run did not finish, so it has no rows of out');
 });
 
+test('evidence that a result does not hold', async t => {
+  const {root, files} = temporary(t), policy = {evidence: 'full'};
+  const kept = await rsp.run(recipe, files, {policy});
+  assert.ok(kept.evidence().length > 0);
+  assert.deepEqual([kept.evidence('candidate'), kept.evidence('allocation')], [[], []]);
+  assert.throws(() => kept.evidence('lines'), {code: 'INVALID_ARGUMENT'});
+  const written = await rsp.run(recipe, files, {policy, destination: path.join(root, 'bundle')});
+  // tests/python_files.py expects the same text.
+  assert.throws(() => written.evidence(), error => error.code === 'OUTPUT_WRITTEN' && error.message.includes(
+    "OUTPUT_WRITTEN [result] output:_evidence: the primary evidence is in the run's destination and not in its result\n"
+    + 'How to fix: Read the table _evidence from that directory, with read_bundle in Python. To have the evidence in the result, run without a destination.'));
+  assert.throws(() => written.evidence('candidate'), {code: 'OUTPUT_WRITTEN'});
+  assert.deepEqual(written.evidence('allocation'), []);
+});
+
 describe('the README example', () => {
   const blocks = language => [...fs.readFileSync('../../README.md', 'utf8').matchAll(new RegExp(`^\`\`\`${language}\n(.*?)^\`\`\``, 'gms'))].map(match => match[1]);
   test('compiles with type checking and prints what the README says', t => {

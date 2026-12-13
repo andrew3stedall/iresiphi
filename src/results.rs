@@ -37,6 +37,15 @@ impl Record {
             Record::Allocation => "_allocation_evidence",
         }
     }
+    /// What a caller asks for this evidence by.
+    pub(crate) fn kind(self) -> &'static str {
+        match self {
+            Record::Primary => "primary",
+            Record::Candidate => "candidate",
+            Record::Detail => "detail",
+            Record::Allocation => "allocation",
+        }
+    }
     fn index(self) -> usize {
         self as usize
     }

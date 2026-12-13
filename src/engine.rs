@@ -29,7 +29,7 @@ mod totals;
 use crate::admission::{RunControl, busy, run_id};
 use crate::cancel::{Cancellation, RunPhase};
 use crate::model::*;
-use crate::results::{Retained, Rows};
+use crate::results::{Record, Retained, Rows};
 use checks::{
     check_every_interval, check_partitions, check_uniqueness, orphan_details, report_details,
 };
@@ -77,6 +77,62 @@ impl RunReport {
             .get(name)
             .ok_or_else(|| missing_table(name, &self.manifest))
     }
+    /// The evidence records of one kind: `primary`, `candidate`, `detail` or
+    /// `allocation`.
+    pub fn evidence_of(&self, kind: &str) -> Result<&[serde_json::Value]> {
+        check_evidence(kind, &self.manifest)?;
+        Ok(self.records(evidence_kind(kind)?))
+    }
+    /// How many evidence records of one kind the run made, wherever it put them.
+    pub fn evidence_count(&self, kind: &str) -> Result<usize> {
+        let record = evidence_kind(kind)?;
+        Ok(written_evidence(record, &self.manifest).unwrap_or(self.records(record).len()))
+    }
+    fn records(&self, record: Record) -> &[serde_json::Value] {
+        match record {
+            Record::Primary => &self.evidence,
+            Record::Candidate => &self.candidate_evidence,
+            Record::Detail => &self.detail_evidence,
+            Record::Allocation => &self.allocation_evidence,
+        }
+    }
+}
+
+fn evidence_kind(kind: &str) -> Result<Record> {
+    let known = Record::ALL.into_iter().find(|record| record.kind() == kind);
+    known.ok_or_else(|| {
+        Error::new(
+            "INVALID_ARGUMENT",
+            "result",
+            format!("evidence kind {kind:?} is not primary, candidate, detail or allocation"),
+        )
+    })
+}
+
+/// How many records of this kind are in the run's destination. `None` when they are in
+/// the result, and for allocation evidence of a recipe that allocates nothing.
+fn written_evidence(record: Record, manifest: &serde_json::Value) -> Option<usize> {
+    let written = manifest["delivery"]["committed"] == true;
+    let rows = &manifest["evidence"][format!("{}_rows", record.kind())];
+    rows.as_u64().filter(|_| written).map(|rows| rows as usize)
+}
+
+/// Fail when a run with this manifest has no evidence of this kind in its result,
+/// because there is no such kind or because it is in the run's destination. That holds
+/// for a run that made no such record too, so that a caller meets it on the first run.
+pub fn check_evidence(kind: &str, manifest: &serde_json::Value) -> Result<()> {
+    let record = evidence_kind(kind)?;
+    if written_evidence(record, manifest).is_none() {
+        return Ok(());
+    }
+    let table = record.table();
+    Err(Error::new(
+        "OUTPUT_WRITTEN",
+        "result",
+        format!("the {kind} evidence is in the run's destination and not in its result"),
+    )
+    .with_subject(format!("output:{table}"))
+    .with_remediation(format!("Read the table {table} from that directory, with read_bundle in Python. To have the evidence in the result, run without a destination.")))
 }
 
 /// Why a run with this manifest holds no rows of the output `name`: it wrote them to
