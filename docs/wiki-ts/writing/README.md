@@ -1,0 +1,238 @@
+# Writing a Recipe in TypeScript
+
+[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · **Writing a Recipe** · [Classes](../classes/README.md) · [Functions & Files](../functions/README.md) · [Types & Document Schema](../types/README.md)
+
+Everything used to write a recipe is exported from `@iresiphi/node`. Follow this page **top-down** in the order you write a recipe:
+
+1. Declare schemas and fields → [`record`](#record), [`text` / `decimal` / `integer` / `boolean` / `date` / `month`](#field-helpers)
+2. Name inputs and populations → [`source`](#source), [`population`](#population)
+3. Relate rows → [`.lookup()`](../classes/row.md#lookup), [`.details()`](../classes/row.md#details), [`validOn`](#validon), [`inRange`](#inrange), [`inMonth`](#inmonth)
+4. Compute values and shares → [`Expr`](../classes/expr.md), [`constant`](#constant), [`coalesce`](#coalesce), [`case`](#case), [`count`](#count), [`status`](#status), [`allocate`](#allocate)
+5. Assemble tables and compile → [`output`](#output), [`recipe`](#recipe)
+
+TypeScript catches misspelled fields, bad lookup keys, and mixed types at compile time; structural errors (such as combining values from unrelated rows) throw `TypeError` on the line that holds them; Rust validates the finished document inside `recipe()` and throws [`IresiphiError`](../classes/iresiphi-error.md).
+
+---
+
+## `record`
+
+```ts
+rsp.record<F extends Fields>(
+  fields: F & {lookup?: never; details?: never},
+  options: {identity: Names<F>; grain?: Names<F>},
+): RecordType<F>
+```
+
+Declares what one row of a dataset holds. Returns a [`RecordType<F>`](../classes/record-type.md) with `.with(more)` for extending schemas.
+
+---
+
+## Field Helpers
+
+```ts
+rsp.text(options?: {path?: string; nullable?: boolean}): Field<'text'>
+rsp.decimal(options?: {path?: string; nullable?: boolean}): Field<'decimal'>
+rsp.integer(options?: {path?: string; nullable?: boolean}): Field<'integer'>
+rsp.boolean(options?: {path?: string; nullable?: boolean}): Field<'boolean'>
+rsp.date(options?: {path?: string; nullable?: boolean}): Field<'date'>
+rsp.month(): Field<'text'>
+```
+
+Create typed [`Field<K>`](../classes/field.md) descriptors inside `record()`.
+
+---
+
+## `source`
+
+```ts
+rsp.source<F extends Fields>(
+  id: string,
+  record: RecordType<F>,
+  layout?: {
+    array?: string;
+    header?: {[N in keyof F]?: string};
+    fields?: {[N in keyof F]?: string};
+    nested?: readonly (readonly [path: string, fields: {[N in keyof F]?: string}])[];
+    unique?: {[check: string]: Names<F>};
+  },
+): Row<F>
+```
+
+Declares a named input returning a [`Row<F>`](../classes/row.md) handle. Bind a file to `id` at run time with [`csv`, `json`, `ndjson`, `xlsx`, or `sqlite`](../functions/README.md#file-bindings).
+
+- **`array`**: JSON pointer to the array of rows (`''` when the root JSON document is an array). Omit for CSV, XLSX, SQLite, and NDJSON.
+- **`header`**: Fields read from the JSON object surrounding `array`.
+- **`fields`**: Per-source column name or JSON pointer overrides.
+- **`nested`**: Arrays inside arrays from outermost in, each paired with fields inherited at that level, e.g. `nested: [['/invoices', {invoiceId: '/id'}], ['/lines', {}]]`. Cannot be combined with `array`.
+- **`unique`**: Business-key uniqueness checks, e.g. `{billedOnce: ['shipment', 'charge']}`. Clashing rows are kept with `_status === 'duplicate'`.
+
+---
+
+## `population`
+
+```ts
+rsp.population<F extends Fields>(
+  id: string,
+  record: RecordType<F>,
+  options: {
+    each: AnyRows;
+    months: string | readonly string[] | Expr<'text'>;
+    where?: Expr<'boolean'>;
+  },
+): Row<F>
+```
+
+Creates one row for every `each` row in every calendar month (`'YYYY-MM'`), even where no activity occurred.
+
+- `record` must be `each`'s record extended with exactly one `rsp.month()` field (e.g. `Store.with({month: rsp.month()})`).
+- `months` is an explicit list like `['2026-01', '2026-02']`, a single `'YYYY-MM'` string, or a field `Expr<'text'>` on a source holding the months.
+- `where` filters `each` rows before any lookup (cannot reference lookups).
+
+---
+
+## Relationship Conditions (`When`)
+
+Pass these in `when` on [`.lookup()`](../classes/row.md#lookup) or [`.details()`](../classes/row.md#details):
+
+### `validOn`
+
+```ts
+rsp.validOn(date: Expr<'date'>, validFrom: Expr<'date'>, validTo: Expr<'date'>): When
+```
+
+Matches target rows in effect on `date`: `validFrom <= date < validTo`. A `null` `validTo` is open-ended.
+
+### `inRange`
+
+```ts
+rsp.inRange<K extends 'decimal' | 'integer'>(
+  value: Expr<K>,
+  lower: Expr<NoInfer<K>>,
+  upper: Expr<NoInfer<K>>,
+  bounds: 'half_open' | 'inclusive' | 'upper_inclusive' | 'exclusive' = 'half_open',
+): When
+```
+
+Matches target rows whose band contains `value` (default `lower <= value < upper`). A `null` bound is open-ended. Multiple `inRange()` conditions may be passed in `when: [...]`.
+
+### `inMonth`
+
+```ts
+rsp.inMonth(date: Expr<'date'>, month: Expr<'text'>): When
+```
+
+Matches target rows whose calendar `date` falls within a population row's `month` (`'YYYY-MM'`).
+
+---
+
+## Expression Helpers
+
+### `constant`
+
+```ts
+rsp.constant<K extends Kind>(kind: K, value: Constant<K>): Expr<K>
+```
+
+Creates a typed literal [`Expr<K>`](../classes/expr.md) when no other `Expr` establishes the type (e.g. `rsp.constant('decimal', 100).minus(share)` or `rsp.constant('decimal', '0.00')` as a column value).
+
+### `coalesce`
+
+```ts
+rsp.coalesce<K extends Kind>(value: Expr<K>, ...others: Operand<K>[]): Expr<K>
+```
+
+Returns the first non-null value among `value` and `others` (all of type `K`).
+
+### `case`
+
+```ts
+rsp.case<K extends Kind>(
+  when: Expr<'boolean'>,
+  then: Expr<K> | Constant<K>,
+  otherwise: Expr<K> | Constant<K>,
+): Expr<K>
+```
+
+Returns `then` where `when` is `true`, and `otherwise` where `when` is `false` or `null`. Note: `case` is a reserved keyword in JS, so access it as `rsp.case(...)` or `import {case as whenCase} from '@iresiphi/node'`.
+
+### `count`
+
+```ts
+rsp.count(what: AnyRows | AnyOutput | Expr<Kind>, options?: {where?: Expr<'boolean'>}): Expr<'integer'>
+```
+
+Pass `.details()` rows or an earlier [`Output`](../classes/output.md) to count rows (`count_records`), or pass one of their field/column `Expr` values to count non-null values (`count_non_null`).
+
+### `status`
+
+```ts
+rsp.status(rows?: AnyOutput): Expr<'text'>
+```
+
+- `rsp.status(lines)` — status of each row of output `lines`, for use in `where` when summarizing `lines`.
+- `rsp.status()` — status of the row being written, for use in an output's `filter` and in summary columns.
+
+Values: `'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'` (and `'unresolved'` / `'incomplete'` on grouped outputs).
+
+### `allocate`
+
+```ts
+rsp.allocate(
+  quantity: Expr<'decimal'>,
+  options: {
+    by: Expr<'decimal'> | Expr<'integer'>;
+    scale: number;
+    residual: 'largest_remainder' | 'report';
+    among?: Expr<'boolean'>;
+    nullWeight?: 'zero';
+    unallocated?: 'report';
+  },
+): Expr<'decimal'>
+```
+
+Shares a decimal `quantity` (read through a single `.lookup()` from a population) across matching population rows in proportion to `by`.
+
+- `residual: 'largest_remainder'` distributes the rounding remainder deterministically so shares sum exactly to `quantity`; `'report'` rounds each share and records the remainder in evidence.
+- `among` restricts which population rows receive a share.
+- `nullWeight: 'zero'` and `unallocated: 'report'` opt into non-error handling for missing weights or unallocated partitions.
+- Must stand alone as a column value in `output({columns})`; only the output's `filter` may reference that allocation expression.
+
+---
+
+## `output`
+
+```ts
+rsp.output<C extends Columns, P extends AnyRows | Expr<any> | readonly Expr<any>[]>(
+  id: string,
+  options: {
+    oneRowPer: P;
+    columns: C;
+    eligible?: Expr<'boolean'>;
+    filter?: Expr<'boolean'>;
+    include?: AnyRows | readonly AnyRows[];
+  },
+): Output<C> & KeyColumns<P>
+```
+
+Defines a result table returning an [`Output`](../classes/output.md). See [`Output`](../classes/output.md) for grouping (`oneRowPer`), summary rules, and edge cases.
+
+---
+
+## `recipe`
+
+```ts
+rsp.recipe(
+  name: string,
+  outputs: AnyOutput | readonly AnyOutput[],
+  options?: {annotations?: {[name: string]: unknown}},
+): Recipe
+```
+
+Collects all sources, populations, relationships, and required capabilities (`'population'`, `'allocation'`) from `outputs`, orders dependent summaries after the outputs they read, and returns a Rust-validated [`Recipe`](../classes/recipe.md). `annotations` are metadata notes that do not change `recipe.hash` (and cannot contain machine-local paths).
+
+---
+
+## See Also
+
+- [Classes & Handle Types](../classes/README.md) — dedicated pages for `RecordType`, `Field`, `Row`, `Expr`, `Output`, `Recipe`
+- [Functions & Files](../functions/README.md) — binding files and executing the compiled `Recipe`

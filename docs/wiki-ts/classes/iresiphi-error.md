@@ -1,0 +1,87 @@
+# `IresiphiError`
+
+[Home](../README.md) · [Classes](README.md) · **`IresiphiError`**
+
+Structured error class thrown by all `@iresiphi/node` runtime, validation, binding, policy, execution, cancellation, and handle-lifecycle failures.
+
+- **Base class**: `Error`
+- **`error.name`**: `'IresiphiError'`
+
+Programmatic callers and agents should inspect **`error.code`**, **`error.phase`**, and **`error.record`** (the stable contract) rather than parsing `error.message`.
+
+---
+
+## Properties
+
+| Property | Type | Description |
+| --- | --- | --- |
+| `name` | `string` | Always `'IresiphiError'`. |
+| `message` | `string` | Formatted human summary: `` `${code} [${phase}] ${subject}: ${record.message}` ``, plus optional `\nFound: ...` (up to 3 values when `policy.diagnostic_values: true`) and `\nHow to fix: ${remediation}`. |
+| `code` | `readonly string` | Stable machine-readable error code (e.g. `'MISSING_BINDING'`, `'POLICY_DENIED'`, `'HANDLE_CLOSED'`, `'CANCELLED'`, `'OUTPUT_WRITTEN'`, `'RESOURCE_LIMIT'`). |
+| `phase` | `readonly string` | Lifecycle phase where the error arose (`'validation'`, `'binding'`, `'policy'`, `'execution'`, `'node'`, `'cancellation'`, etc.). |
+| `record` | `readonly Diagnostic` | Complete Rust diagnostic record (`code`, `phase`, `message`, `severity`, `subject`, `context`, `check`, `remediation`, `affected_outputs`, `affected_count`, `count_status`, `samples`, `samples_truncated`, `values`, `report_id`). |
+| `report` | `readonly Run \| undefined` | Owning [`Run`](run.md) handle for failed or cancelled runs, carrying `manifest` and `diagnostics`. `undefined` for pre-run errors. **Always close `error.report?.close()`.** |
+| `report_id` | `readonly string \| null` | `report.runId` when `report` is present, otherwise `null`. |
+
+Note: Structured fields (`code`, `phase`, `record`, `report`, `report_id`, etc.) are defined as non-enumerable properties on the error instance so `console.error(err)` prints the formatted `message` cleanly without dumping duplicate JSON fields.
+
+---
+
+## Example
+
+```ts
+import * as rsp from '@iresiphi/node';
+
+try {
+  const result = await rsp.run(recipe, files);
+  try {
+    console.log(result.status);
+  } finally {
+    result.close();
+  }
+} catch (err) {
+  if (err instanceof rsp.IresiphiError) {
+    console.error('code:', err.code, 'phase:', err.phase);
+    if (err.report) {
+      try {
+        console.error('runId:', err.report.runId, 'status:', err.report.status);
+        console.error('diagnostics:', err.report.diagnostics.length);
+      } finally {
+        err.report.close();
+      }
+    }
+  } else {
+    throw err;
+  }
+}
+```
+
+---
+
+## Common Error Codes
+
+| Category | Codes | Typical Cause |
+| --- | --- | --- |
+| **Portability & Recipe** | `NON_PORTABLE`, `INVALID_RECIPE`, `DUPLICATE_ID`, `DUPLICATE_JSON_KEY`, `MISSING_REFERENCE`, `FORWARD_REFERENCE`, `UNSUPPORTED_VERSION`, `UNSUPPORTED_OPERATION`, `UNDECLARED_CAPABILITY` | Fractional JS `number` or callback in document/bindings/policy, unknown field, duplicate JSON key, or missing capability. |
+| **Types & Expressions** | `TYPE_MISMATCH`, `INVALID_PATH`, `GRAIN_VIOLATION`, `INVALID_CAST`, `PRECISION_OVERFLOW`, `ARITHMETIC_OVERFLOW`, `DIVISION_BY_ZERO`, `CONTEXT_NOT_CONSTANT` | Type mismatch, summing a repeated lookup/outer value, exceeding 38 decimal digits, or dividing by zero. |
+| **Data & Source Integrity** | `INVALID_VALUE`, `INVALID_DECIMAL`, `INVALID_DATE`, `NULL_REQUIRED`, `NULL_IDENTITY`, `DUPLICATE_IDENTITY`, `DUPLICATE_BUSINESS_KEY`, `INVALID_INTERVAL`, `INVALID_CSV`, `INVALID_JSON`, `INVALID_XLSX`, `XLSX_CELL_ERROR`, `FORMULA_CACHE_MISSING`, `XLSX_QUANTIZATION_REQUIRED` | Corrupt input data, missing/duplicate identity, business-key duplicate (`unique`), bad date interval, or uncached XLSX formula. |
+| **Lookups & Details** | `CARDINALITY_VIOLATION`, `LOOKUP_AMBIGUOUS`, `LOOKUP_DUPLICATE_CANDIDATES`, `LOOKUP_UNMATCHED`, `ORPHAN_DETAIL`, `DETAIL_MULTIPLE_PARENTS` | Strict lookup failure, ambiguous candidates, or detail parent mismatch. |
+| **Populations & Allocations** | `INVALID_POPULATION`, `INVALID_PERIOD`, `INVALID_ALLOCATION`, `ALLOCATION_NULL_WEIGHT`, `ALLOCATION_NEGATIVE_WEIGHT`, `ALLOCATION_ZERO_WEIGHT`, `ALLOCATION_NO_RECIPIENTS`, `ALLOCATION_MISSING_QUANTITY`, `ALLOCATION_CONSERVATION` | Invalid `YYYY-MM` period, missing/negative/zero weights, or conservation failure. |
+| **Access, Runtime & Handles** | `INVALID_ARGUMENT`, `MISSING_BINDING`, `UNKNOWN_SOURCE`, `INVALID_BINDING`, `UNSUPPORTED_ADAPTER`, `INVALID_POLICY`, `POLICY_DENIED`, `SOURCE_ACCESS`, `SOURCE_CHANGED`, `RESOURCE_LIMIT`, `UNKNOWN_OUTPUT`, `OUTPUT_WRITTEN`, `HANDLE_CLOSED`, `CANCELLED` | Missing file (`SOURCE_ACCESS`), path outside policy roots or via symlink (`POLICY_DENIED`), budget exceeded (`RESOURCE_LIMIT`), reading rows from a bundle run (`OUTPUT_WRITTEN`), closed handle (`HANDLE_CLOSED`), or `AbortSignal` cancellation (`CANCELLED`). |
+
+---
+
+## Edge Cases & Gotchas
+
+- **Always close `error.report`**: When a run fails or is cancelled via `AbortSignal`, `error.report` is an open [`Run`](run.md) handle. Close it in a `finally` block (`error.report?.close()`).
+- **No raw data values by default**: Unless `policy.diagnostic_values` is `true`, `record.values` is absent and error messages never expose source file paths or raw data values.
+- **Authoring-time errors are `TypeError`**: Mistakes caught while building `record`, `source`, `Expr`, `output`, or `recipe` (before Rust validation) throw standard JS `TypeError`, not `IresiphiError`.
+- **`save()` filesystem errors**: `recipe.save(path)` uses `fs.writeFileSync(..., {flag: 'wx'})`, so an existing file throws Node's `Error` with `code === 'EEXIST'`, not `IresiphiError`.
+
+---
+
+## See Also
+
+- [`Run`](run.md) — inspecting `error.report`
+- [`Policy`](../types/README.md#policy-and-policyoptions) — setting `diagnostic_values: true` and `limits`
+- [`rsp.run()`](../functions/README.md#run) — `AbortSignal` cancellation behavior

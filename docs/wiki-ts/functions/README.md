@@ -1,0 +1,204 @@
+# Functions & File Bindings
+
+[Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Writing a Recipe](../writing/README.md) · [Classes](../classes/README.md) · **Functions & Files** · [Types & Document Schema](../types/README.md)
+
+Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
+
+---
+
+## Summary
+
+| Function | Signature | Purpose |
+| --- | --- | --- |
+| [`csv`](#csv) | `csv(path, {delimiter?, quote?, nullTokens?}?)` | Bind a UTF-8 CSV file with one header row. |
+| [`json`](#json) | `json(path)` | Bind a JSON file (array path declared on `source()`). |
+| [`ndjson`](#ndjson) | `ndjson(path)` | Bind a newline-delimited JSON file (one JSON value per line). |
+| [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?})` | Bind one sheet of an Excel workbook. |
+| [`sqlite`](#sqlite) | `sqlite(path, {table})` | Bind one table or view of a SQLite database. |
+| [`load`](#load) | `load(path)` | Open and validate a saved `.iresiphi` file into a [`Recipe`](../classes/recipe.md). |
+| [`plan`](#plan) | `plan(recipe, bindings, policy?)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening files. |
+| [`run`](#run) | `await run(recipe, bindings, settings?)` | Execute a recipe asynchronously on a napi-rs worker thread. |
+| [`readBundle`](#readbundle) | `await readBundle(directory)` | Read every table of a committed output bundle directory. |
+
+---
+
+## File Bindings
+
+Every file helper resolves relative `path` arguments against `process.cwd()` at the time of the call and returns a [`Binding`](../types/README.md#binding-and-bindings) object (`{path, adapter, settings}`).
+
+### `csv`
+
+```ts
+rsp.csv(
+  path: string,
+  options?: {
+    delimiter?: string;
+    quote?: string;
+    nullTokens?: string[];
+  },
+): Binding
+```
+
+- Reads a UTF-8 CSV file with one header row.
+- An empty cell is `null`, except in a `text()` field where it is `''` unless `''` is listed in `nullTokens`.
+- Default `nullTokens` is `['\\N']`.
+
+### `json`
+
+```ts
+rsp.json(path: string): Binding
+```
+
+- Reads a JSON file; the recipe's `source(..., {array, header, nested})` declares where rows live.
+- Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`).
+
+### `ndjson`
+
+```ts
+rsp.ndjson(path: string): Binding
+```
+
+- One JSON value per line; each line is one row.
+- Do not pass `array` or `header` on the `source()` (for `nested`, start from `''`).
+- Blank lines are only permitted at the end of the file; multi-line values fail with `INVALID_JSON`.
+
+### `xlsx`
+
+```ts
+rsp.xlsx(
+  path: string,
+  options: {
+    sheet: string;
+    headerRow?: number; // default 1 (1-based)
+    decimalQuantization?: {[field: string]: {scale: number; rounding: Rounding}};
+    excelDates?: string[];
+  },
+): Binding
+```
+
+- Excel stores numeric cells as binary floats; any `decimal()` field read from numeric cells must declare an entry in `decimalQuantization` (otherwise fails with `XLSX_QUANTIZATION_REQUIRED`).
+- `excelDates` lists `date()` fields stored as Excel date serials rather than ISO text.
+- Formulas are never evaluated; formula cells require a stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`), and error cells fail with `XLSX_CELL_ERROR`.
+
+### `sqlite`
+
+```ts
+rsp.sqlite(path: string, options: {table: string}): Binding
+```
+
+- Reads one table or view from a local SQLite database.
+- Supports source-side eligibility pushdown (`policy.placement: 'prefer_source' | 'require_source'`) and lookup key transfers (`policy.transfers: 'keys'`).
+- Multiple sources bound to the same SQLite file share one immutable read snapshot.
+
+---
+
+## Recipe Loading & Execution
+
+### `load`
+
+```ts
+rsp.load(path: string): Recipe
+```
+
+Synchronously reads a saved UTF-8 `.iresiphi` file from disk and validates it in Rust via `new Recipe(...)`. Throws Node `ENOENT`/filesystem errors for missing files or [`IresiphiError`](../classes/iresiphi-error.md) for invalid documents.
+
+---
+
+### `plan`
+
+```ts
+rsp.plan(recipe: Recipe, bindings: Bindings, policy?: Policy): Pipeline
+```
+
+Creates a deferred [`Pipeline`](../classes/pipeline.md) without opening files or running checks. Equivalent to `new rsp.Pipeline(recipe, bindings, policy)`.
+
+---
+
+### `run`
+
+Execute a [`Recipe`](../classes/recipe.md) asynchronously on a napi-rs worker thread.
+
+#### Overloads
+
+```ts
+rsp.run(
+  recipe: Recipe,
+  bindings: Bindings,
+  settings?: {
+    signal?: AbortSignal;
+    destination?: string;
+    policy?: Policy;
+  },
+): Promise<Run>
+
+rsp.run(
+  recipe: Recipe,
+  bindings: Bindings,
+  policy: Policy,
+  settings?: {
+    signal?: AbortSignal;
+    destination?: string;
+  },
+): Promise<Run>
+```
+
+#### Arguments
+
+- **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md) handle (snapshotted immediately via `recipe.toJson()`).
+- **`bindings`** *(required)*: Map of source IDs to [`Binding`](../types/README.md#binding-and-bindings) objects.
+- **`policy`** *(optional)*: [`Policy`](../types/README.md#policy-and-policyoptions) object (passed either inside `settings.policy` or as the 3rd positional argument). Without roots, the run may read only the files named in `bindings` and write only to `destination`.
+- **`signal`** *(optional)*: Standard Web/Node `AbortSignal` for cooperative cancellation.
+- **`destination`** *(optional)*: Path to a **new** directory for atomic bundle delivery. When omitted, results are kept in memory on the returned [`Run`](../classes/run.md).
+
+#### Returns
+
+`Promise<Run>` resolving to an open [`Run`](../classes/run.md) when `status` is `'succeeded'` or `'succeeded_with_unresolved'`.
+
+#### Rejections & Edge Cases
+
+- When `status` is `'failed'` or `'cancelled'`, rejects with [`IresiphiError`](../classes/iresiphi-error.md) whose `error.report` holds the open [`Run`](../classes/run.md) (close it with `error.report?.close()`).
+- **Overload disambiguation**: When called with 3 arguments, `run()` treats the 3rd argument as `RunSettings` if any of `'signal'`, `'destination'`, or `'policy'` is present on it; otherwise it treats it as a `Policy` object.
+- **Pre-aborted signal**: If `signal.aborted` is already `true`, cancellation is requested immediately before execution starts.
+- **Always close handles**: Call `result.close()` in a `finally` block.
+
+#### Example
+
+```ts
+import * as rsp from '@iresiphi/node';
+
+const controller = new AbortController();
+const result = await rsp.run(recipe, {
+  orders: rsp.csv('orders.csv'),
+  prices: rsp.csv('prices.csv'),
+}, {signal: controller.signal});
+
+try {
+  console.log(result.status, result.rowCount('totals'));
+  for (const row of result.rows('totals')) {
+    console.log(row);
+  }
+} finally {
+  result.close();
+}
+```
+
+---
+
+### `readBundle`
+
+```ts
+rsp.readBundle(directory: string): Promise<{[table: string]: {[column: string]: Scalar}[]}>
+```
+
+Asynchronously reads every table of a committed bundle directory written by `run(..., {destination})` or `pipeline.run(destination)`.
+
+- Returns an object mapping each output table name—plus system tables prefixed with `_` (such as `_reconciliation`, `_evidence`, `_candidate_evidence`, `_detail_evidence`, `_allocation_evidence`)—to an array of exact row objects matching [`Run.rows()`](../classes/run.md#rows).
+- **Edge cases**: Holds all rows of all tables in memory. Passing a non-string argument throws [`IresiphiError`](../classes/iresiphi-error.md) (`INVALID_ARGUMENT`); missing, uncommitted, or corrupt bundles reject with `IresiphiError`.
+
+---
+
+## See Also
+
+- [`Run`](../classes/run.md) — reading in-memory rows, batches, schema, and evidence
+- [`Pipeline`](../classes/pipeline.md) — reusable deferred execution
+- [`Policy` & `Binding` types](../types/README.md) — policy limits, placement, transfers, and spill directory

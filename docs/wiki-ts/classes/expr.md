@@ -1,0 +1,133 @@
+# `Expr<K>`
+
+[Home](../README.md) · [Classes](README.md) · **`Expr`**
+
+Declarative typed expression class representing a value computed for each row at run time.
+
+Obtain `Expr<K>` values by reading fields from a [`Row`](row.md) (`orders.qty`), reading columns from an [`Output`](output.md) (`review.billed`), wrapping a literal with [`rsp.constant()`](../writing/README.md#constant), or calling methods on an existing `Expr`.
+
+Because JavaScript does not support operator overloading, all arithmetic, comparison, and boolean operations are methods on `Expr<K>`.
+
+---
+
+## Properties
+
+| Property | Type | Description |
+| --- | --- | --- |
+| `kind` | `readonly K` | Logical type of the expression: `'text' \| 'decimal' \| 'integer' \| 'date' \| 'boolean'`. |
+
+---
+
+## Methods
+
+### Arithmetic (`decimal` or `integer`)
+
+| Method | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `plus` | `expr.plus(other)` | `Expr<K>` | Exact addition (`this + other`). |
+| `minus` | `expr.minus(other)` | `Expr<K>` | Exact subtraction (`this - other`). |
+| `times` | `expr.times(other)` | `Expr<K>` | Exact multiplication (`this * other`). |
+| `divide` | `expr.divide(other, {scale, rounding?, onZero?})` | `Expr<'decimal'>` | Exact quotient rounded once to `scale` decimal places (`0..38`). `rounding` defaults to `'half_even'`; `onZero` is `'error'` (default) or `'null'`. |
+| `negate` | `expr.negate()` | `Expr<K>` | Sign negation (`-this`). |
+| `abs` | `expr.abs()` | `Expr<K>` | Absolute value (`abs(this)`). |
+| `round` | `expr.round(scale, rounding = 'half_even')` | `Expr<'decimal'>` | *(Decimal only)* Round to `scale` (`0..38`) decimal places. `rounding`: `'half_even'`, `'toward_zero'`, `'ceiling'`, or `'away_from_zero'`. |
+
+### Comparisons & Null Checks (Any `K`)
+
+| Method | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `equals` | `expr.equals(other)` | `Expr<'boolean'>` | Exact equality (`this == other`). |
+| `lessThan` | `expr.lessThan(other)` | `Expr<'boolean'>` | Strict less-than (`this < other`). |
+| `atMost` | `expr.atMost(other)` | `Expr<'boolean'>` | Less-than-or-equal (`this <= other`). |
+| `moreThan` | `expr.moreThan(other)` | `Expr<'boolean'>` | Strict greater-than (`this > other`). |
+| `atLeast` | `expr.atLeast(other)` | `Expr<'boolean'>` | Greater-than-or-equal (`this >= other`). |
+| `isIn` | `expr.isIn(values)` | `Expr<'boolean'>` | Whether `this` equals any element of the non-empty array `values`. |
+| `isNull` | `expr.isNull()` | `Expr<'boolean'>` | Whether `this` is `null` (always `true` or `false`). |
+
+### Boolean Logic (`Expr<'boolean'>` only)
+
+| Method | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `and` | `cond.and(other)` | `Expr<'boolean'>` | Three-valued Kleene logical AND. |
+| `or` | `cond.or(other)` | `Expr<'boolean'>` | Three-valued Kleene logical OR. |
+| `not` | `cond.not()` | `Expr<'boolean'>` | Three-valued Kleene logical NOT. |
+
+### Type Conversions (Any `K`)
+
+| Method | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `toText` | `expr.toText()` | `Expr<'text'>` | Convert to text. |
+| `toInteger` | `expr.toInteger()` | `Expr<'integer'>` | Convert to Int64 integer. |
+| `toDecimal` | `expr.toDecimal()` | `Expr<'decimal'>` | Convert to exact decimal. |
+| `toDate` | `expr.toDate()` | `Expr<'date'>` | Convert to calendar date. |
+| `toBoolean` | `expr.toBoolean()` | `Expr<'boolean'>` | Convert to boolean. |
+
+### Aggregations (On `.details()` Rows or Earlier `Output` Columns)
+
+| Method | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `sum` | `expr.sum({where?} = {})` | `Expr<K>` | *(Numeric only)* Sum over detail rows or summary group rows. |
+| `min` | `expr.min({where?} = {})` | `Expr<K>` | Smallest value over detail rows or summary group rows. |
+| `max` | `expr.max({where?} = {})` | `Expr<K>` | Largest value over detail rows or summary group rows. |
+| `single` | `expr.single()` | `Expr<K>` | *(Summary groups only)* Read the one value shared by every row in the group; fails with `CONTEXT_NOT_CONSTANT` if rows differ. |
+
+### Formatting & Primitive Trap
+
+| Method | Behavior |
+| --- | --- |
+| `toString()` | Readable expression preview (truncated at 80 chars). |
+| `[Symbol.toPrimitive](hint)` | Returns `toString()` when `hint === 'string'`; throws `TypeError` for numeric/default coercion (catching accidental `+`, `-`, `*`, `/`, `<`, `>` on `Expr` in JS). |
+
+---
+
+## Constants Beside an `Expr` (`Operand<K>`)
+
+When passing a plain JS constant as `other` to a method on `Expr<K>`, the constant's required JS type depends on `K`:
+
+| `K` | Accepted `Constant<K>` | Example |
+| --- | --- | --- |
+| `'text'` | `string` | `line.sku.equals('A')` |
+| `'date'` | `'YYYY-MM-DD'` `string` | `line.sold.atLeast('2026-01-01')` |
+| `'boolean'` | `boolean` | `line.active.equals(true)` |
+| `'integer'` | Safe integer `number` or `bigint` | `line.count.plus(1)` |
+| `'decimal'` | Exact decimal `string` (`'1.10'`), safe integer `number`, or `bigint` | `line.price.times('1.10')`, `line.price.plus(5)` |
+
+To start an expression from a constant (e.g., `100 - share`), use [`rsp.constant(kind, value)`](../writing/README.md#constant):
+
+```ts
+const remaining = rsp.constant('decimal', 100).minus(share);
+```
+
+---
+
+## Companion Functions
+
+| Function | Purpose |
+| --- | --- |
+| `rsp.constant(kind, value)` | Lift a constant into an `Expr<K>`. |
+| `rsp.coalesce(value, ...others)` | First non-null value among expressions/constants of type `K`. |
+| `rsp.case(when, then, otherwise)` | Conditional expression (`then` where `when` is true, else `otherwise`). |
+| `rsp.count(what, {where?} = {})` | Count detail rows, `Output` rows, or non-null values of an `Expr`. |
+| `rsp.status(rows?)` | Row resolution status (`'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'`, `'unresolved'`). |
+| `rsp.allocate(quantity, options)` | Share a looked-up decimal quantity across population rows with exact conservation. |
+
+---
+
+## Edge Cases & Gotchas
+
+- **Never use `&&`, `||`, or `!` on `Expr`**: In JavaScript, `a.moreThan(1) && b.equals('A')` evaluates to `b.equals('A')` alone (since objects are truthy) and silently drops the first condition! Always use `.and()`, `.or()`, and `.not()`.
+- **Never use JS `+`, `-`, `*`, `/`, `<`, `>`**: Triggers `[Symbol.toPrimitive]` and throws `TypeError` (except `expr + ''` string concatenation, which calls `toString()`). Always use `.plus()`, `.minus()`, `.times()`, `.divide()`, `.lessThan()`, etc.
+- **Fractional JS numbers are rejected**: `line.price.times(1.1)` throws `TypeError` because binary floats are not exact; write `line.price.times('1.1')`.
+- **Null comparison**: `line.code.equals(null as any)` throws `TypeError`; write `line.code.isNull()`.
+- **Mixing `integer` and `decimal` `Expr`**: `line.qtyInt.times(price.unitPrice)` is a TypeScript compile error and runtime `TypeError`; write `line.qtyInt.toDecimal().times(price.unitPrice)`.
+- **Empty `isIn([])`**: Throws `TypeError`; `isIn` requires a non-empty array. Large arrays are automatically balanced into a binary tree of `or` nodes to avoid JSON depth limits.
+- **Summing a looked-up value in a summary**: Calling `.sum()` on a column that came solely from a lookup throws `TypeError` to prevent double-counting; use `.single()` or multiply by a row-owned value first.
+- **`.single()` on `.details()` rows**: Throws `TypeError`; `.single()` only applies to summary groups of an earlier `Output`.
+
+---
+
+## See Also
+
+- [`Row<F>`](row.md) — row handles that expose fields as `Expr`
+- [`Output<C>`](output.md) — building tables and summaries from `Expr`
+- [Writing a Recipe](../writing/README.md) — `constant`, `coalesce`, `case`, `count`, `status`, `allocate`

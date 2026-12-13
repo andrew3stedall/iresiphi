@@ -1,5 +1,7 @@
 # Node.js bindings
 
+For the complete top-down API reference—with a dedicated page for every class and handle type, parameters, examples, and edge cases—see the [TypeScript / Node.js Developer Reference](wiki-ts/README.md).
+
 The source-only `bindings/node` package supports Node **22 and 24** on Linux
 **glibc x86_64**. Nothing is published to npm. Browser, Deno, Bun,
 Windows and macOS are outside this contract.

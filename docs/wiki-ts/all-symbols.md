@@ -1,0 +1,84 @@
+# All Symbols (Alphabetical)
+
+[Home](README.md) · **All Symbols (A–Z)** · [Writing a Recipe](writing/README.md) · [Classes](classes/README.md) · [Functions & Files](functions/README.md) · [Types & Document Schema](types/README.md)
+
+Complete alphabetical index of every public class, handle type, function, method, property, and TypeScript type exported by `@iresiphi/node` (`0.1.0`).
+
+---
+
+## Classes & Primary Handle Types
+
+| Symbol | Kind | Summary |
+| --- | --- | --- |
+| [`Expr<K>`](classes/expr.md) | Class | Declarative typed expression with exact arithmetic, comparisons, Kleene logic, casts, and aggregations. |
+| [`Field<K>`](classes/field.md) | Interface | Typed column or JSON-pointer descriptor inside a `RecordType`. |
+| [`IresiphiError`](classes/iresiphi-error.md) | Class | Structured error carrying `code`, `phase`, `record`, and optional `report` (`Run`) and `report_id`. |
+| [`Output<C>`](classes/output.md) | Type | Declared output table handle returned by `rsp.output()`. |
+| [`Pipeline`](classes/pipeline.md) | Class | Deferred binding of a `Recipe`, `Bindings`, and optional `Policy`. |
+| [`Recipe`](classes/recipe.md) | Class | Rust-validated `.iresiphi` recipe handle with `hash`, `save()`, `validate()`, and `explain()`. |
+| [`RecordType<F>`](classes/record-type.md) | Interface | Row schema declaring fields, `identity`, `grain`, and `.with()`. |
+| [`Row<F>`](classes/row.md) | Type | Row handle exposing typed field `Expr`s plus `.lookup()` and `.details()`. |
+| [`Run`](classes/run.md) | Class | Finished run handle holding `status`, `manifest`, `diagnostics`, `rows()`, `batches()`, and `evidence()`. |
+
+---
+
+## Functions
+
+| Symbol | Category | Summary |
+| --- | --- | --- |
+| [`allocate`](writing/README.md#allocate) | Authoring | Share a looked-up decimal quantity across population rows with exact conservation. |
+| [`boolean`](writing/README.md#field-helpers) | Authoring | Declare a boolean `Field<'boolean'>`. |
+| [`case`](writing/README.md#case) | Authoring | Conditional expression (`then` where `when` is true, else `otherwise`). |
+| [`coalesce`](writing/README.md#coalesce) | Authoring | First non-null value among expressions/constants of one type. |
+| [`constant`](writing/README.md#constant) | Authoring | Lift a typed constant into an `Expr<K>`. |
+| [`count`](writing/README.md#count) | Authoring | Count `.details()` rows, `Output` rows, or non-null values of an `Expr`. |
+| [`csv`](functions/README.md#csv) | File Binding | Bind a UTF-8 CSV file with optional `delimiter`, `quote`, `nullTokens`. |
+| [`date`](writing/README.md#field-helpers) | Authoring | Declare a calendar date `Field<'date'>`. |
+| [`decimal`](writing/README.md#field-helpers) | Authoring | Declare an exact decimal `Field<'decimal'>`. |
+| [`inMonth`](writing/README.md#inmonth) | Authoring | Relationship condition: target date falls in a population row's month. |
+| [`inRange`](writing/README.md#inrange) | Authoring | Relationship condition: numeric value falls inside a target band. |
+| [`integer`](writing/README.md#field-helpers) | Authoring | Declare an Int64 `Field<'integer'>`. |
+| [`json`](functions/README.md#json) | File Binding | Bind a JSON file. |
+| [`load`](functions/README.md#load) | Runtime | Synchronously open and validate a saved `.iresiphi` file into a `Recipe`. |
+| [`month`](writing/README.md#field-helpers) | Authoring | Declare the `'YYYY-MM'` month field of a population record. |
+| [`ndjson`](functions/README.md#ndjson) | File Binding | Bind a newline-delimited JSON file. |
+| [`output`](writing/README.md#output) | Authoring | Declare a result table or grouped summary `Output`. |
+| [`plan`](functions/README.md#plan) | Runtime | Create a deferred `Pipeline` without opening files. |
+| [`population`](writing/README.md#population) | Authoring | Declare an explicit recipient × month population `Row`. |
+| [`readBundle`](functions/README.md#readbundle) | Runtime | Asynchronously read all tables from a committed output bundle directory. |
+| [`recipe`](writing/README.md#recipe) | Authoring | Compile one or more `Output`s into a validated `Recipe`. |
+| [`record`](writing/README.md#record) | Authoring | Declare a `RecordType` schema (`fields`, `identity`, `grain`). |
+| [`run`](functions/README.md#run) | Runtime | Asynchronously execute a `Recipe` on a napi-rs worker thread. |
+| [`source`](writing/README.md#source) | Authoring | Declare a named input `Row` handle with optional JSON/uniqueness layout. |
+| [`sqlite`](functions/README.md#sqlite) | File Binding | Bind one table or view of a SQLite database. |
+| [`status`](writing/README.md#status) | Authoring | Read a row's resolution status (`'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'`, `'unresolved'`). |
+| [`text`](writing/README.md#field-helpers) | Authoring | Declare a UTF-8 text `Field<'text'>`. |
+| [`validOn`](writing/README.md#validon) | Authoring | Relationship condition: half-open effective date window (`validFrom <= date < validTo`). |
+| [`xlsx`](functions/README.md#xlsx) | File Binding | Bind one worksheet of an Excel workbook. |
+
+---
+
+## Methods & Properties by Class / Handle
+
+| Class / Handle | Methods | Properties |
+| --- | --- | --- |
+| [`Expr<K>`](classes/expr.md) | `plus`, `minus`, `times`, `divide`, `negate`, `abs`, `round`, `equals`, `lessThan`, `atMost`, `moreThan`, `atLeast`, `and`, `or`, `not`, `isIn`, `isNull`, `toText`, `toInteger`, `toDecimal`, `toDate`, `toBoolean`, `sum`, `min`, `max`, `single`, `toString` | `kind` |
+| [`Field<K>`](classes/field.md) | — | `kind`, `path`, `nullable`, `month` |
+| [`IresiphiError`](classes/iresiphi-error.md) | *(inherited from `Error`)* | `name`, `message`, `code`, `phase`, `record`, `report`, `report_id` |
+| [`Output<C>`](classes/output.md) | — | Declared output columns (`Column<N, K>`) |
+| [`Pipeline`](classes/pipeline.md) | [`explain`](classes/pipeline.md#explain), [`collect`](classes/pipeline.md#collect), [`run`](classes/pipeline.md#run) | — |
+| [`Recipe`](classes/recipe.md) | [`toJson`](classes/recipe.md#tojson), [`canonicalJson`](classes/recipe.md#canonicaljson), [`save`](classes/recipe.md#save), [`validate`](classes/recipe.md#validate), [`explain`](classes/recipe.md#explain), [`close`](classes/recipe.md#close) | [`hash`](classes/recipe.md#hash) |
+| [`RecordType<F>`](classes/record-type.md) | [`with`](classes/record-type.md#with) | `fields`, `identity`, `grain` |
+| [`Row<F>`](classes/row.md) | [`lookup`](classes/row.md#lookup), [`details`](classes/row.md#details) | Declared record fields (`Expr<F[N]['kind']>`) |
+| [`Run`](classes/run.md) | [`schema`](classes/run.md#schema), [`rowCount`](classes/run.md#rowcount), [`rows`](classes/run.md#rows), [`batch`](classes/run.md#batch), [`batches`](classes/run.md#batches), [`evidence`](classes/run.md#evidence), [`close`](classes/run.md#close) | [`runId`](classes/run.md#runid), [`status`](classes/run.md#status), [`manifest`](classes/run.md#manifest), [`diagnostics`](classes/run.md#diagnostics), [`outputs`](classes/run.md#outputs) |
+
+---
+
+## Exported TypeScript Types & Interfaces
+
+See [Types & Document Schema](types/README.md) for definitions of:
+
+- **Scalars & Data**: `Scalar`, `Kind`, `Constant`, `Operand`, `Data`, `RecordData`
+- **Runtime**: `Binding`, `Bindings`, `Policy`, `PolicyOptions`, `RunSettings`, `Diagnostic`
+- **Authoring**: `FieldOptions`, `Fields`, `Places`, `Layout`, `AnyRows`, `RowOf`, `Matching`, `When`, `Where`, `Division`, `Columns`, `Column`, `AnyOutput`, `KeyColumns`
+- **Document (`document.d.ts`)**: `DataType`, `TaggedValue`, `Rounding`, `RangeBounds`, `AggregateFunction`, `Expression`, `SourceDeclaration`, `RelationshipDeclaration`, `PopulationDeclaration`, `AllocationDeclaration`, `OutputDeclaration`, `RecipeDocument`
