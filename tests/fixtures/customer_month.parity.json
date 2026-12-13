@@ -1,5 +1,439 @@
 {
   "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"customer month targets\",\"outputs\":[{\"aggregates\":[],\"allocations\":[{\"name\":\"allocated_target\",\"partition\":[\"Territory\",\"Period\"],\"quantity\":{\"field\":\"Goal\",\"source\":\"targets\"},\"residual\":\"largest_remainder\",\"scale\":2,\"via\":\"region_target\",\"weight\":{\"field\":\"Share\",\"op\":\"field\",\"path\":[],\"source\":\"customer_month\"}}],\"anchor\":\"customer_month\",\"columns\":[{\"expr\":{\"field\":\"CustNo\",\"op\":\"field\",\"path\":[],\"source\":\"customer_month\"},\"name\":\"CustNo\"},{\"expr\":{\"field\":\"month\",\"op\":\"field\",\"path\":[],\"source\":\"customer_month\"},\"name\":\"month\"},{\"expr\":{\"field\":\"gross\",\"filter\":null,\"function\":\"sum\",\"op\":\"aggregate\",\"relationship\":\"sales\"},\"name\":\"sales\"},{\"expr\":{\"field\":null,\"filter\":null,\"function\":\"count_records\",\"op\":\"aggregate\",\"relationship\":\"sales\"},\"name\":\"transactions\"},{\"expr\":{\"field\":\"Goal\",\"op\":\"field\",\"path\":[\"region_target\"],\"source\":\"targets\"},\"name\":\"target_context\"}],\"complete\":[\"sales\"],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"customer_targets\"}],\"populations\":[{\"id\":\"customer_month\",\"period\":{\"calendar\":\"month\",\"field\":\"month\",\"values\":[\"2026-01\",\"2026-02\"]},\"recipients\":\"customers\"}],\"relationships\":[{\"cardinality\":\"many_to_one\",\"from\":\"customer_month\",\"from_keys\":[\"SalesArea\",\"month\"],\"id\":\"region_target\",\"strict\":false,\"to\":\"targets\",\"to_keys\":[\"Territory\",\"Period\"],\"validity\":null},{\"cardinality\":\"one_to_many\",\"from\":\"customer_month\",\"from_keys\":[\"CustNo\"],\"id\":\"sales\",\"period\":{\"calendar\":\"month\",\"date\":\"booked_at\",\"key\":\"month\"},\"strict\":false,\"to\":\"transactions\",\"to_keys\":[\"buyer_ref\"],\"validity\":null}],\"required_capabilities\":[\"allocation\",\"population\"],\"sources\":[{\"grain\":[\"CustNo\"],\"id\":\"customers\",\"identity\":[\"CustNo\"],\"projection\":{\"array\":null,\"fields\":{\"CustNo\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"CustNo\"},\"SalesArea\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"SalesArea\"},\"Share\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"Share\"}}}},{\"grain\":[\"Territory\",\"Period\"],\"id\":\"targets\",\"identity\":[\"Territory\",\"Period\"],\"projection\":{\"array\":null,\"fields\":{\"Goal\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":true,\"path\":\"Goal\"},\"Period\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Period\"},\"Territory\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"Territory\"}}}},{\"grain\":[\"receipt_id\"],\"id\":\"transactions\",\"identity\":[\"receipt_id\"],\"projection\":{\"array\":null,\"fields\":{\"booked_at\":{\"data_type\":{\"kind\":\"date\"},\"header\":false,\"nullable\":true,\"path\":\"booked_at\"},\"buyer_ref\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"buyer_ref\"},\"gross\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"gross\"},\"receipt_id\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"receipt_id\"}}}}]}",
+  "drawing": {
+    "fields": {
+      "cards": [
+        {
+          "id": "population:customer_month",
+          "joined": [],
+          "label": "customers × months",
+          "levels": [
+            {
+              "depth": 1,
+              "fields": [
+                {
+                  "id": "f4",
+                  "name": "CustNo"
+                },
+                {
+                  "id": "f0",
+                  "name": "SalesArea"
+                },
+                {
+                  "id": null,
+                  "name": "Share"
+                },
+                {
+                  "id": "f2",
+                  "name": "month"
+                }
+              ],
+              "title": ""
+            }
+          ],
+          "nested": false,
+          "start": true,
+          "title": "customer_month",
+          "within": []
+        },
+        {
+          "id": "leaf:0",
+          "joined": [],
+          "label": "customers",
+          "levels": [
+            {
+              "depth": 1,
+              "fields": [
+                {
+                  "id": null,
+                  "name": "CustNo",
+                  "raw": null
+                },
+                {
+                  "id": null,
+                  "name": "SalesArea",
+                  "raw": null
+                },
+                {
+                  "id": null,
+                  "name": "Share",
+                  "raw": null
+                }
+              ],
+              "rows": "3 rows",
+              "title": "document"
+            }
+          ],
+          "nested": false,
+          "start": false,
+          "title": "customers.csv",
+          "within": []
+        },
+        {
+          "id": "leaf:1",
+          "joined": [
+            {
+              "join": "region_target",
+              "levels": []
+            }
+          ],
+          "label": "targets",
+          "levels": [
+            {
+              "depth": 1,
+              "fields": [
+                {
+                  "id": null,
+                  "name": "Goal",
+                  "raw": null
+                },
+                {
+                  "id": "f3",
+                  "name": "Period",
+                  "raw": null
+                },
+                {
+                  "id": "f1",
+                  "name": "Territory",
+                  "raw": null
+                }
+              ],
+              "rows": "4 rows",
+              "title": "document"
+            }
+          ],
+          "nested": false,
+          "start": false,
+          "title": "targets.csv",
+          "within": []
+        },
+        {
+          "id": "leaf:2",
+          "joined": [
+            {
+              "join": "sales",
+              "levels": []
+            }
+          ],
+          "label": "transactions",
+          "levels": [
+            {
+              "depth": 1,
+              "fields": [
+                {
+                  "id": "f6",
+                  "name": "booked_at",
+                  "raw": null
+                },
+                {
+                  "id": "f5",
+                  "name": "buyer_ref",
+                  "raw": null
+                },
+                {
+                  "id": null,
+                  "name": "gross",
+                  "raw": null
+                },
+                {
+                  "id": null,
+                  "name": "receipt_id",
+                  "raw": null
+                }
+              ],
+              "rows": "5 rows",
+              "title": "document"
+            }
+          ],
+          "nested": false,
+          "start": false,
+          "title": "transactions.csv",
+          "within": []
+        }
+      ],
+      "joins": [
+        {
+          "from": "f0",
+          "join": "region_target",
+          "level": null,
+          "note": "",
+          "to": "f1",
+          "via": null
+        },
+        {
+          "from": "f2",
+          "join": "region_target",
+          "level": null,
+          "note": "",
+          "to": "f3",
+          "via": null
+        },
+        {
+          "from": "f4",
+          "join": "sales",
+          "level": null,
+          "note": "",
+          "to": "f5",
+          "via": null
+        },
+        {
+          "from": "f2",
+          "join": "sales",
+          "level": null,
+          "note": "in month",
+          "to": "f6",
+          "via": null
+        }
+      ]
+    },
+    "graph": {
+      "links": [
+        {
+          "from": "leaf:0",
+          "rows": true,
+          "to": "population:customer_month"
+        },
+        {
+          "from": "leaf:1",
+          "rows": false,
+          "to": "match:region_target"
+        },
+        {
+          "from": "match:region_target",
+          "rows": false,
+          "to": "output:customer_targets"
+        },
+        {
+          "from": "leaf:2",
+          "rows": false,
+          "to": "match:sales"
+        },
+        {
+          "from": "match:sales",
+          "rows": false,
+          "to": "total:output:customer_targets:sales"
+        },
+        {
+          "from": "total:output:customer_targets:sales",
+          "rows": false,
+          "to": "output:customer_targets"
+        },
+        {
+          "from": "match:region_target",
+          "rows": false,
+          "to": "allocation:customer_targets:allocated_target"
+        },
+        {
+          "from": "allocation:customer_targets:allocated_target",
+          "rows": false,
+          "to": "output:customer_targets"
+        },
+        {
+          "from": "population:customer_month",
+          "rows": true,
+          "to": "output:customer_targets"
+        }
+      ],
+      "nodes": [
+        {
+          "id": "leaf:0",
+          "kind": "file",
+          "label": "customers.csv",
+          "lines": [
+            "3 rows"
+          ],
+          "more": [
+            [
+              "Rows",
+              "One row per CustNo"
+            ]
+          ],
+          "title": "customers"
+        },
+        {
+          "id": "leaf:1",
+          "kind": "file",
+          "label": "targets.csv",
+          "lines": [
+            "4 rows"
+          ],
+          "more": [
+            [
+              "Rows",
+              "One row per Territory + Period"
+            ]
+          ],
+          "title": "targets"
+        },
+        {
+          "id": "leaf:2",
+          "kind": "file",
+          "label": "transactions.csv",
+          "lines": [
+            "5 rows"
+          ],
+          "more": [
+            [
+              "Rows",
+              "One row per receipt_id"
+            ]
+          ],
+          "title": "transactions"
+        },
+        {
+          "id": "population:customer_month",
+          "kind": "step",
+          "label": "Combine",
+          "lines": [
+            "customers × months",
+            "One row per CustNo + month"
+          ],
+          "more": [
+            [
+              "Rows",
+              "Every record of customers with every month"
+            ],
+            [
+              "Months",
+              "2026-01, 2026-02"
+            ]
+          ],
+          "title": "customer_month"
+        },
+        {
+          "id": "match:region_target",
+          "kind": "match",
+          "label": "",
+          "lines": [
+            "SalesArea = Territory",
+            "month = Period"
+          ],
+          "more": [
+            [
+              "From",
+              "customer_month"
+            ],
+            [
+              "To",
+              "targets"
+            ],
+            [
+              "Expects",
+              "One match for each row"
+            ],
+            [
+              "No match",
+              "Its values are null, and a row that shows them is marked unmatched"
+            ],
+            [
+              "Too many matches",
+              "Resolves only if they agree on every field read. Otherwise as above, marked ambiguous"
+            ]
+          ],
+          "title": "region_target",
+          "warn": null
+        },
+        {
+          "id": "total:output:customer_targets:sales",
+          "kind": "change",
+          "label": "Aggregate",
+          "lines": [
+            "sum(gross over sales)",
+            "count(sales)"
+          ],
+          "more": [],
+          "title": "transactions per CustNo + month"
+        },
+        {
+          "id": "match:sales",
+          "kind": "match",
+          "label": "",
+          "lines": [
+            "CustNo = buyer_ref",
+            "month = month of booked_at"
+          ],
+          "more": [
+            [
+              "From",
+              "customer_month"
+            ],
+            [
+              "To",
+              "transactions"
+            ],
+            [
+              "Expects",
+              "Any number of matches for each row"
+            ]
+          ],
+          "title": "sales",
+          "warn": null
+        },
+        {
+          "id": "allocation:customer_targets:allocated_target",
+          "kind": "change",
+          "label": "Split",
+          "lines": [
+            "targets.Goal",
+            "by customer_month.Share"
+          ],
+          "more": [
+            [
+              "Splits",
+              "targets.Goal"
+            ],
+            [
+              "By",
+              "customer_month.Share"
+            ],
+            [
+              "Within each",
+              "Territory + Period"
+            ],
+            [
+              "Decimal places",
+              "2"
+            ]
+          ],
+          "title": "allocated_target"
+        },
+        {
+          "id": "output:customer_targets",
+          "kind": "output",
+          "label": "Output",
+          "lines": [
+            "One row per CustNo + month",
+            "6 rows, all resolved"
+          ],
+          "more": [
+            [
+              "CustNo",
+              "customer_month.CustNo"
+            ],
+            [
+              "month",
+              "customer_month.month"
+            ],
+            [
+              "sales",
+              "sum(gross over sales)"
+            ],
+            [
+              "transactions",
+              "count(sales)"
+            ],
+            [
+              "target_context",
+              "region_target.Goal"
+            ]
+          ],
+          "title": "customer_targets"
+        }
+      ]
+    },
+    "hash": "071b3fce24356ffd4ffc5acead2502d1dc6ca64a5099f9ae679427a08e82a0cc",
+    "name": "customer month targets"
+  },
   "errors": {
     "null_weight": {
       "check": "allocation.weights",

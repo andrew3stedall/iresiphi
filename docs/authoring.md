@@ -287,6 +287,17 @@ allows only certain directories whatever files a caller names.
 
 `recipe.save("review.iresiphi")` writes the recipe to a new file, and `rsp.load` opens it.
 
+## See it
+
+`recipe.draw(files)` returns one HTML page that shows how the files become the outputs,
+and which field matches which. A field of a nested file is under its level, so you can
+see that one match happens for each product and another for each store. Give it a
+finished run too, as `recipe.draw(files, result)`, and each step shows its row counts.
+
+```python
+Path("recipe.html").write_text(recipe.draw(files), encoding="utf-8")
+```
+
 ## What it cannot say yet
 
 Python variables and functions take the

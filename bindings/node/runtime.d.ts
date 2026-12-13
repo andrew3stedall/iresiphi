@@ -27,6 +27,12 @@ export class Recipe {
   canonicalJson(): string;
   validate(bindings?: Bindings, policy?: Policy, dataChecks?: 'none' | 'full'): RecordData & {valid: boolean};
   explain(bindings?: Bindings, policy?: Policy): RecordData;
+  /**
+   * This recipe drawn as one HTML page that loads nothing else: how files become outputs, and
+   * which field matches which. With `bindings`, sources that share a file are drawn as that
+   * file. With `run`, each step shows its row counts. No file is opened.
+   */
+  draw(bindings?: Bindings, run?: Run): string;
   close(): void;
 }
 export class Run {

@@ -26,7 +26,7 @@ Used to hold validated recipes, prepare deferred pipelines, execute runs asynchr
 
 | Class | Created By | Purpose |
 | --- | --- | --- |
-| [`Recipe`](recipe.md) | `rsp.recipe()`, `rsp.load()`, `new rsp.Recipe()` | Rust-validated `.iresiphi` recipe handle with `hash`, `toJson()`, `canonicalJson()`, `save()`, `validate()`, `explain()`, and `close()`. |
+| [`Recipe`](recipe.md) | `rsp.recipe()`, `rsp.load()`, `new rsp.Recipe()` | Rust-validated `.iresiphi` recipe handle with `hash`, `toJson()`, `canonicalJson()`, `save()`, `validate()`, `explain()`, `draw()`, and `close()`. |
 | [`Pipeline`](pipeline.md) | `rsp.plan()`, `new rsp.Pipeline()` | Deferred combination of a `Recipe`, `Bindings`, and optional `Policy` prior to `explain()`, `collect()`, or `run()`. |
 | [`Run`](run.md) | `await rsp.run()`, `await pipeline.collect()`, `await pipeline.run()` | Finished run report holding `runId`, `status`, `manifest`, `diagnostics`, `outputs`, bounded row/batch generators, and `evidence()`. |
 

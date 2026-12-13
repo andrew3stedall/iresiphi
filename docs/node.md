@@ -123,7 +123,13 @@ else. `run(recipe, files, policy, settings)` also works.
 the same values as `result.rows`.
 
 `recipe.validate(files, policy, 'full')` and `recipe.explain(files, policy)` use the
-core's bound checks, and the policy is optional there too. Runs use napi-rs workers and return promises. Abort requests the
+core's bound checks, and the policy is optional there too.
+
+`recipe.draw(files, result)` returns one HTML page that shows how the files become the
+outputs, and which field matches which. Both arguments are optional. See
+[what the page shows](wiki/classes/recipe.md#draw).
+
+Runs use napi-rs workers and return promises. Abort requests the
 core cancellation token; cancellation is cooperative. A rejected run's
 `error.message` gives the code, where it happened and how to fix it. `error.record` has
 each of those by itself, and `error.report` and `error.report_id` the run's report,

@@ -53,6 +53,7 @@ class Recipe {
   canonicalJson() { return this.#get().canonical; }
   validate(bindings, policy, dataChecks = 'none') { return unwrap(native.inspectRecipe(this.toJson(), 'validate', bindings === undefined ? undefined : document(bindings), policy === undefined ? undefined : document(policy), dataChecks)); }
   explain(bindings, policy) { return unwrap(native.inspectRecipe(this.toJson(), 'explain', bindings === undefined ? undefined : document(bindings), policy === undefined ? undefined : document(policy))); }
+  draw(bindings, run) { return unwrap(native.drawRecipe(this.toJson(), bindings === undefined ? undefined : document(bindings), run === undefined ? undefined : json.stringify({manifest: run.manifest, diagnostics: run.diagnostics}))); }
   close() { this.#loaded = null; }
 }
 function fromTagged(value) {
