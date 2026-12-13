@@ -1,7 +1,7 @@
 //! Trace what an expression reads, and how each value reached its grain.
 use super::{
     expressions::{children, expression_type},
-    ownership::Ownership,
+    ownership::own_field,
 };
 use crate::model::*;
 use serde_json::{Value as Json, json};
@@ -160,13 +160,13 @@ pub(super) fn expression_node(id: String, kind: &str, e: &Expr, r: &Recipe) -> J
 }
 
 /// A contributing source field with the grain it originates at and how it reached
-/// the expression: `owned` (read directly), `broadcast` (along a to-one path) or
-/// `aggregated` (reduced from a one-to-many detail collection).
+/// the expression: `owned` (read directly), `repeated` (read directly from an outer
+/// level of its file, which is coarser than the grain given here), `broadcast` (along a
+/// to-one path) or `aggregated` (reduced from a one-to-many detail collection).
 fn origin_json(r: &Recipe, (s, f, p): &(String, String, Vec<String>)) -> Json {
     let grain = r.source(s).map(|x| &x.grain);
     let transition = match p.last().and_then(|id| r.relationship(id)) {
-        _ if r.output(s).is_some() => Ownership::of_column(r, s, f).name(),
-        _ if p.is_empty() => "owned",
+        _ if r.output(s).is_some() || p.is_empty() => own_field(r, s, f).name(),
         Some(rel) if rel.cardinality == Cardinality::OneToMany => "aggregated",
         _ => "broadcast",
     };

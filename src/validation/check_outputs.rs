@@ -9,7 +9,7 @@ use super::{
         Purpose, STATUS_COLUMNS, aggregate_type, computed_type, group_scope, line_scope,
         rewrite_output_refs,
     },
-    ownership::{Ownership, ownership},
+    ownership::{Ownership, check_not_repeated, ownership},
 };
 use crate::model::*;
 use std::collections::BTreeSet;
@@ -204,6 +204,14 @@ fn check_measure(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Result
     check_output_paths(&expr, r, &out.anchor)?;
     if let Some(p) = &aggregate.filter {
         check_output_paths(&line_scope(p, out, Purpose::Typing)?, r, &out.anchor)?;
+    }
+    if aggregate.function == AggregateFunction::Sum {
+        check_not_repeated(
+            &format!("measure {}", aggregate.name),
+            &expr,
+            r,
+            &out.anchor,
+        )?;
     }
     if ownership(&expr, r, &out.anchor) != Ownership::Broadcast {
         return Ok(());

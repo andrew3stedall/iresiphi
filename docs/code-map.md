@@ -52,7 +52,7 @@ order without opening a file:
 - `expressions.rs` gives each expression its type. `output_scope.rs` does it for one
   that reads an output's own columns.
 - `ownership.rs` decides whether a value may be added up, or is repeated from a coarser
-  record.
+  record, found by a lookup or surrounding the row in its JSON file.
 
 The remaining steps are the body of `execute` in `src/engine.rs`.
 

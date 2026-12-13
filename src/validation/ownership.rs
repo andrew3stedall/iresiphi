@@ -1,7 +1,9 @@
-//! Whether a value belongs to its own record or is repeated from a coarser one. Only a
-//! value the record owns may be added up.
+//! Whether a value belongs to its own record or is repeated from a coarser one, which a
+//! lookup found or which surrounds the record in its file. Only a value the record owns
+//! may be added up.
 use super::{
     declarations::field,
+    error,
     expressions::{children, expression_type},
 };
 use crate::model::*;
@@ -14,6 +16,9 @@ pub(crate) enum Ownership {
     Constant,
     /// Owned by the recipient (anchor) record, including per-anchor detail aggregates.
     Owned,
+    /// Read from an outer level of the record's own file, so it is the same on every
+    /// record below that level.
+    Repeated,
     /// Repeated context from a coarser record along a to-one path.
     Broadcast,
 }
@@ -23,6 +28,7 @@ impl Ownership {
         match self {
             Ownership::Constant => "constant",
             Ownership::Owned => "owned",
+            Ownership::Repeated => "repeated",
             Ownership::Broadcast => "broadcast",
         }
     }
@@ -31,13 +37,27 @@ impl Ownership {
         match field(r, output, column).map(|f| f.path.as_str()) {
             Ok("constant") => Ownership::Constant,
             Ok("owned") => Ownership::Owned,
+            Ok("repeated") => Ownership::Repeated,
             _ => Ownership::Broadcast,
         }
     }
 }
 
-/// Ownership of an expression. Any additive broadcast term makes the result
-/// broadcast (summing it would count the context once per recipient), while a
+/// The ownership of a field that `anchor` has itself: a source, a population, which
+/// has its recipients' fields, or an output that a later one reads.
+pub(super) fn own_field(r: &Recipe, anchor: &str, name: &str) -> Ownership {
+    if r.output(anchor).is_some() {
+        return Ownership::of_column(r, anchor, name);
+    }
+    let read = r.population(anchor).map_or(anchor, |p| &p.recipients);
+    match r.source(read) {
+        Some(source) if source.projection.repeats(name) => Ownership::Repeated,
+        _ => Ownership::Owned,
+    }
+}
+
+/// Ownership of an expression. Any additive broadcast or repeated term makes the
+/// result so (summing it would count the context once per recipient), while a
 /// product with a recipient-owned factor is owned by the recipient, such as a line
 /// quantity times a broadcast unit rate. A quotient follows its numerator: a line
 /// charge over a broadcast total is owned, a broadcast fee over a line quantity
@@ -49,10 +69,8 @@ pub(super) fn ownership(e: &Expr, r: &Recipe, anchor: &str) -> Ownership {
     let read = |source: &str, name: &str, path: &[String]| {
         if !path.is_empty() || source != anchor {
             Ownership::Broadcast
-        } else if r.output(anchor).is_some() {
-            Ownership::of_column(r, anchor, name)
         } else {
-            Ownership::Owned
+            own_field(r, anchor, name)
         }
     };
     combined_ownership(e, r, &read, &mut BTreeSet::new())
@@ -68,11 +86,13 @@ pub(super) fn combined_ownership(
 ) -> Ownership {
     let combine = |parts: Vec<Ownership>, product: bool| {
         let has = |o| parts.contains(&o);
-        match (product, has(Ownership::Owned), has(Ownership::Broadcast)) {
-            (true, true, _) | (false, true, false) => Ownership::Owned,
-            (_, _, true) => Ownership::Broadcast,
-            _ => Ownership::Constant,
+        if product && has(Ownership::Owned) {
+            return Ownership::Owned;
         }
+        [Ownership::Broadcast, Ownership::Repeated, Ownership::Owned]
+            .into_iter()
+            .find(|o| has(*o))
+            .unwrap_or(Ownership::Constant)
     };
     match e {
         Expr::Literal { .. } => Ownership::Constant,
@@ -121,6 +141,42 @@ pub(super) fn combined_ownership(
                 .collect(),
             false,
         ),
+    }
+}
+
+/// Refuse to add up `e` over the records of `anchor` when it repeats on them from an
+/// outer level of their file. `what` names the sum.
+pub(super) fn check_not_repeated(what: &str, e: &Expr, r: &Recipe, anchor: &str) -> Result<()> {
+    if ownership(e, r, anchor) != Ownership::Repeated {
+        return Ok(());
+    }
+    let field = repeated_field(e, r, &mut BTreeSet::new()).unwrap_or(anchor.into());
+    Err(error(
+        "GRAIN_VIOLATION",
+        format!(
+            "{what} sums {field}, which comes from an outer level of the file and repeats on every record below it, so it would be counted once for each"
+        ),
+    )
+    .with_remediation(
+        "Read the field in a source with one row per record of that level, and sum it there.",
+    ))
+}
+
+/// The first field in `e` that repeats, as `source.field`.
+fn repeated_field(e: &Expr, r: &Recipe, seen: &mut BTreeSet<String>) -> Option<String> {
+    match e {
+        Expr::Field {
+            source,
+            field,
+            path,
+        } => (path.is_empty() && own_field(r, source, field) == Ownership::Repeated)
+            .then(|| format!("{source}.{field}")),
+        Expr::Feature { id } if seen.insert(id.clone()) => {
+            repeated_field(&r.feature(id)?.expr, r, seen)
+        }
+        _ => children(e)
+            .into_iter()
+            .find_map(|child| repeated_field(child, r, seen)),
     }
 }
 

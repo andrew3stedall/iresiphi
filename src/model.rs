@@ -135,6 +135,18 @@ pub struct Projection {
     pub each: Vec<ChildArray>,
     pub fields: BTreeMap<String, Field>,
 }
+impl Projection {
+    /// Whether `field` is read outside the array whose elements are the records, so
+    /// that its value is the same on several of them.
+    pub(crate) fn repeats(&self, field: &str) -> bool {
+        let of_document = || self.fields.get(field).is_some_and(|f| f.header);
+        self.array.is_some() && of_document()
+            || self
+                .each
+                .iter()
+                .any(|step| step.inherit.iter().any(|f| f == field))
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChildArray {

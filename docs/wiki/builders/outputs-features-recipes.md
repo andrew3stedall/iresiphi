@@ -154,7 +154,7 @@ An output declaration `dict`.
 ### Usage Notes
 
 - Standard source-anchored outputs automatically include `_status` and `_reason` columns reflecting lookup resolution and `unique_key` checks.
-- Columns read along a to-one relationship path are tracked as `"broadcast"` ownership in `result.schema(id)` and are excluded from summed totals on population outputs (and guarded against double-counting in grouped `aggregates`).
+- Columns read along a to-one relationship path are tracked as `"broadcast"` ownership in `result.schema(id)` and are excluded from summed totals on population outputs (and guarded against double-counting in grouped `aggregates`). A field from an outer JSON level or the document `header` is tracked as `"repeated"` and cannot be summed either.
 
 ### Example
 
@@ -217,7 +217,7 @@ totals = b.output(
 - The output it reads is declared before it. A later one fails with `FORWARD_REFERENCE`, and outputs that read each other fail with `DEPENDENCY_CYCLE`.
 - `b.ref(<its own id>, "_status")` in an aggregate's `filter` is the status of the row it reads. A group is `unresolved` if any of its rows is, whatever the filters leave out. Otherwise it is `incomplete` if a row is, or if a measure skipped a null.
 - A grouped output also has a `_reason` column: null for a `matched` group, and otherwise the causes, with how many of its rows had each. Its `computed` columns and `filter` cannot read it.
-- A column keeps its ownership. A value read through a lookup, or a `context` measure, stays broadcast under another name, as a group key, in a `computed` column and in later summaries.
+- A column keeps its ownership. A value read through a lookup, or a `context` measure, stays broadcast under another name, as a group key, in a `computed` column and in later summaries. A value from an outer JSON level stays repeated in the same way.
 - `manifest["counts"]` gives each such output its own `resolved_rows`, `unresolved_rows` and `incomplete_rows`, counted in rows it read. The run's `resolved_rows` and `unresolved_rows` count each source line once and do not include them.
 - An evidence record's `source` has the ID of the output that was read, and the location of the line or the key values of the group the row was made from. When the output that was read has a final filter, its lines that did not resolve and were left out are recorded with `"excluded": true` and counted as `excluded_unresolved_rows`.
 

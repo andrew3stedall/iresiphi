@@ -121,6 +121,7 @@ When a source-anchored [`output`](../builders/outputs-features-recipes.md#output
 - **Measure-local `filter`**: Excludes lines from that specific measure without removing groups or changing the group population.
 - **Broadcast protection (`context=True`)**:
   - Summing a broadcast column (one read across a to-one relationship) in a grouped output is rejected statically to prevent double-counting.
+  - A field inherited from an outer JSON level, or read from the document `header`, repeats in the same way. Summing it is rejected here and over a detail relationship. Its `"min"`, `"max"` and counts need nothing more.
   - Taking `"min"` or `"max"` of a broadcast value requires `"context": True`, which verifies at runtime that every non-null value within each group is identical (failing with `CONTEXT_NOT_CONSTANT` otherwise).
 - Not allowed on population-anchored outputs. [Anchor another output](../builders/outputs-features-recipes.md#summarise-another-output) at that one to group its rows.
 
