@@ -12,9 +12,9 @@ scripts/ci/local.sh rust node           # run only some jobs
 The script checks out the commit into a clean, detached worktree and runs these
 jobs:
 
-- **rust:** `cargo fmt --check`, `cargo test --locked --all-targets`, the
-  dependency-notice diff, the 100,000-line workload with cancellation, and the
-  customer/month workload. The toolchain comes from `rust-toolchain.toml`.
+- **rust:** `cargo fmt --check`, `cargo test --locked --all-targets`, `cargo test
+  --locked --doc` for the examples in doc comments, the dependency-notice diff, the
+  100,000-line workload with cancellation, and the customer/month workload. The toolchain comes from `rust-toolchain.toml`.
 - **wheels:** cp312 and cp313 wheels built from the sdist and audited inside the
   pinned manylinux_2_28 image, then installed and tested offline on glibc 2.28.
 - **node:** the napi-rs addon built and tested, with the strict TypeScript check,

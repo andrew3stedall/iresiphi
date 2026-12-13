@@ -105,7 +105,7 @@ The run counts finer records that join no member and reports them with the warni
 
 An output anchored at a population has one row per population member. It cannot declare `eligibility` (put the recipient subset in the population's `filter`), `detail`, `group_by` or `aggregates`. Each of these fails validation with `INVALID_POPULATION`.
 
-The run keeps a population output's totals under `totals.by_output.<output>` with no currency dimension. The totals cover only additive columns. Those are numeric columns the member owns (its own fields and aggregates over its records) and allocated columns. A column read along a to-one path, such as the regional goal, is broadcast context. The totals list it under `excluded` with `"transition": "broadcast"` and never sum it. Population outputs appear under `totals.by_output` only, not in the `combined` totals of the review outputs.
+The run keeps a population output's totals under `totals.by_output.<output>`. The totals cover only additive columns. Those are numeric columns the member owns (its own fields and aggregates over its records) and allocated columns. A column read along a to-one path, such as the regional goal, is broadcast context. The totals list it under `excluded` with `"transition": "broadcast"` and never sum it. Population outputs appear under `totals.by_output` only, not in the `combined` totals of the review outputs.
 
 ## Allocation
 

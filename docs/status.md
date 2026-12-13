@@ -12,8 +12,7 @@ Tickets [#17](https://github.com/andrew3stedall/iresiphi/issues/17) through
 and public Rust/Python tests on `main`. Follow-up integration work has fixed:
 
 - Bundles overwriting outputs whose names collide with internal metadata tables.
-- Currency checks missing predicates or incorrectly combining independent
-  branches, and mixed source-value errors inheriting the first error's code.
+- Mixed source-value errors inheriting the first error's code.
 - Uninterruptible whole-document JSON execution parsing.
 - Missing Python access to the safe abandoned-staging cleanup API.
 - Delivery timing being added to a manifest already committed to disk.

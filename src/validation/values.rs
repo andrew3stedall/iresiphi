@@ -42,8 +42,20 @@ pub fn value_type(v: &Value) -> Result<Option<Type>> {
     })
 }
 
-/// Validate a tagged value and return its canonical transport form
-/// (`+007.5` at scale 2 becomes `7.50`; `-0` becomes `0`).
+/// Validate a tagged value and return its canonical transport form. A decimal
+/// keeps the fractional digits it was written with.
+///
+/// ```
+/// use iresiphi::{model::Value, validation::canonical_value};
+///
+/// let canonical = |text: &str| {
+///     canonical_value(&Value::Decimal { value: text.into() })
+/// };
+/// assert_eq!(canonical("+007.5")?, Value::Decimal { value: "7.5".into() });
+/// assert_eq!(canonical("7.50")?, Value::Decimal { value: "7.50".into() });
+/// assert_eq!(canonical("-0")?, Value::Decimal { value: "0".into() });
+/// # Ok::<(), iresiphi::model::Error>(())
+/// ```
 pub fn canonical_value(v: &Value) -> Result<Value> {
     value_type(v)?;
     Ok(match v {
