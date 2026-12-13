@@ -150,7 +150,7 @@ impl<'a> LinePlan<'a> {
             kept_names,
             ordered,
             member_identity: crate::validation::population_output(recipe, output)
-                .then(|| recipe.sources.iter().find(|s| s.id == output.anchor))
+                .then(|| recipe.source(&output.anchor))
                 .flatten()
                 .map(|source| source.identity.clone()),
             unique_locations,

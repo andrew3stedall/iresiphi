@@ -203,9 +203,7 @@ fn line_values(e: &Expr, r: &Recipe, output: &str, seen: &mut BTreeSet<String>) 
         Expr::Aggregate { .. } => true,
         Expr::Feature { id } => {
             seen.insert(id.clone())
-                && r.features
-                    .iter()
-                    .find(|f| f.id == *id)
+                && r.feature(id)
                     .is_some_and(|f| line_values(&f.expr, r, output, seen))
         }
         _ => children(e)

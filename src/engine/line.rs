@@ -378,9 +378,7 @@ impl<'p> Line<'p, '_> {
             let row = records.record(&rel.from, *index);
             let identity = records
                 .recipe
-                .sources
-                .iter()
-                .find(|s| s.id == rel.from)
+                .source(&rel.from)
                 .map(|s| key_values(&row, &s.identity))
                 .unwrap_or_default();
             let named = serde_json::json!({

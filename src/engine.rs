@@ -285,9 +285,8 @@ impl ExecutionContext {
 }
 /// The relationship `id` of a validated recipe.
 fn relationship<'a>(recipe: &'a Recipe, id: &str) -> &'a Relationship {
-    let mut relationships = recipe.relationships.iter();
-    relationships
-        .find(|rel| rel.id == id)
+    recipe
+        .relationship(id)
         .expect("validation resolved every relationship name")
 }
 fn check(cancel: &AtomicBool) -> Result<()> {

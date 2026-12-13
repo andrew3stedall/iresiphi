@@ -1,6 +1,5 @@
 //! Trace what an expression reads, and how each value reached its grain.
 use super::{
-    declarations::declared_output,
     expressions::{AGGREGATES, children, expression_type},
     ownership::Ownership,
 };
@@ -41,7 +40,7 @@ fn trace(e: &Expr, r: &Recipe, direct: bool, seen: &mut BTreeSet<String>, out: &
                 out.depends_on.insert(format!("feature:{id}"));
             }
             if seen.insert(id.clone()) {
-                if let Some(f) = r.features.iter().find(|f| f.id == *id) {
+                if let Some(f) = r.feature(id) {
                     trace(&f.expr, r, false, seen, out);
                 }
             }
@@ -83,7 +82,7 @@ fn trace_field(
 ) {
     let via: Vec<_> = path.iter().map(|p| format!("relationship:{p}")).collect();
     if direct {
-        out.depends_on.insert(match declared_output(r, source) {
+        out.depends_on.insert(match r.output(source) {
             Some(read) => output_column_node(read, field),
             None => format!("source:{source}/field:{field}"),
         });
@@ -93,10 +92,7 @@ fn trace_field(
         .insert((source.into(), field.into(), path.to_vec()));
     // A field reached along a to-one path is broadcast context from a
     // coarser record; it keeps that record's grain as its origin.
-    let rels: Vec<_> = path
-        .iter()
-        .filter_map(|id| r.relationships.iter().find(|x| x.id == *id))
-        .collect();
+    let rels: Vec<_> = path.iter().filter_map(|id| r.relationship(id)).collect();
     let Some(first) = rels.first() else {
         return;
     };
@@ -142,7 +138,7 @@ fn trace_reduction(
             "reason": "aggregate function is not supported in format 0.1",
         }));
     }
-    if let Some(rel) = r.relationships.iter().find(|x| x.id == relationship) {
+    if let Some(rel) = r.relationship(relationship) {
         if let Some(f) = field {
             out.origins
                 .insert((rel.to.clone(), f.clone(), vec![relationship.to_owned()]));
@@ -186,12 +182,9 @@ pub(super) fn expression_node(
 /// the expression: `owned` (read directly), `broadcast` (along a to-one path) or
 /// `aggregated` (reduced from a one-to-many detail collection).
 fn origin_json(r: &Recipe, (s, f, p): &(String, String, Vec<String>)) -> Json {
-    let grain = r.sources.iter().find(|x| x.id == *s).map(|x| &x.grain);
-    let transition = match p
-        .last()
-        .and_then(|id| r.relationships.iter().find(|x| x.id == *id))
-    {
-        _ if declared_output(r, s).is_some() => Ownership::of_column(r, s, f).name(),
+    let grain = r.source(s).map(|x| &x.grain);
+    let transition = match p.last().and_then(|id| r.relationship(id)) {
+        _ if r.output(s).is_some() => Ownership::of_column(r, s, f).name(),
         _ if p.is_empty() => "owned",
         Some(rel) if rel.cardinality == Cardinality::OneToMany => "aggregated",
         _ => "broadcast",
@@ -207,7 +200,7 @@ pub(super) fn origins(e: &Expr, r: &Recipe) -> Vec<Json> {
 
 /// The node ID of a source, or of the output whose rows are read as one.
 pub(super) fn anchor_node(r: &Recipe, id: &str) -> String {
-    let kind = declared_output(r, id).map_or("source", |_| "output");
+    let kind = r.output(id).map_or("source", |_| "output");
     format!("{kind}:{id}")
 }
 

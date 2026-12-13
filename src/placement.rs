@@ -282,12 +282,7 @@ fn kind(data_type: &Type) -> Reasoned<Kind> {
 
 /// Another use of `source` that needs the rows a pushed filter would drop.
 fn other_use(recipe: &Recipe, source: &str, output: &str) -> Option<String> {
-    if recipe
-        .sources
-        .iter()
-        .find(|s| s.id == source)
-        .is_some_and(|s| !s.unique.is_empty())
-    {
+    if recipe.source(source).is_some_and(|s| !s.unique.is_empty()) {
         return Some("source declares uniqueness checks that need every record".into());
     }
     if let Some(o) = recipe
@@ -350,7 +345,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
             continue;
         };
         let stage = format!("output:{}/eligibility", output.id);
-        let source = recipe.sources.iter().find(|s| s.id == output.anchor);
+        let source = recipe.source(&output.anchor);
         let adapter = bindings.get(&output.anchor).map(|b| b.adapter.as_str());
         let capable = adapter.is_some_and(filter_pushdown);
         let mut decision = json!({
@@ -442,10 +437,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
         }
         plan.candidates.push((r.from.clone(), r.to.clone()));
         let stage = format!("relationship:{}/target", r.id);
-        let (Some(from), Some(to)) = (
-            recipe.sources.iter().find(|s| s.id == r.from),
-            recipe.sources.iter().find(|s| s.id == r.to),
-        ) else {
+        let (Some(from), Some(to)) = (recipe.source(&r.from), recipe.source(&r.to)) else {
             return Err(Error::new(
                 "INVALID_RELATIONSHIP",
                 "planning",
@@ -596,10 +588,7 @@ fn plan_transfer(
     r: &Relationship,
     policy: &Policy,
 ) -> Result<()> {
-    let (Some(from), Some(to)) = (
-        recipe.sources.iter().find(|s| s.id == r.from),
-        recipe.sources.iter().find(|s| s.id == r.to),
-    ) else {
+    let (Some(from), Some(to)) = (recipe.source(&r.from), recipe.source(&r.to)) else {
         return Ok(());
     };
     if r.to_keys

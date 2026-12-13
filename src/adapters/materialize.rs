@@ -363,7 +363,7 @@ fn check_conversion(
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let source = recipe.sources.iter().find(|s| s.id == id);
+    let source = recipe.source(id);
     let source = source.ok_or_else(|| err("INVALID_SOURCE", "missing source declaration"))?;
     let fields = source.projection.fields.iter();
     let fields: Vec<(String, Field)> = fields.map(|(n, f)| (n.clone(), f.clone())).collect();

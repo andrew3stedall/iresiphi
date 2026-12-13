@@ -234,17 +234,13 @@ fn range_arrow_specs(
     left: &[Row],
     right: &[Row],
 ) -> Result<Vec<RangeArrowSpec>> {
-    let target = recipe
-        .sources
-        .iter()
-        .find(|s| s.id == rel.to)
-        .ok_or_else(|| {
-            Error::new(
-                "MISSING_REFERENCE",
-                "validation",
-                format!("source {}", rel.to),
-            )
-        })?;
+    let target = recipe.source(&rel.to).ok_or_else(|| {
+        Error::new(
+            "MISSING_REFERENCE",
+            "validation",
+            format!("source {}", rel.to),
+        )
+    })?;
     let mut specs = Vec::with_capacity(rel.range_keys.len());
     for rk in &rel.range_keys {
         let val_ty = &crate::validation::key_field(recipe, &rel.from, &rk.value)?.data_type;

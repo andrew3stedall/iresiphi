@@ -212,9 +212,7 @@ pub fn read_batches<'a>(
     rows.into_iter()
         .map(|(id, rows)| {
             let source = recipe
-                .sources
-                .iter()
-                .find(|s| s.id == id)
+                .source(&id)
                 .ok_or_else(|| err("INVALID_SOURCE", "missing source declaration"))?;
             Ok((
                 id,

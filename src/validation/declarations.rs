@@ -4,9 +4,7 @@ use super::error;
 use crate::model::*;
 
 pub(super) fn source<'a>(r: &'a Recipe, id: &str) -> Result<&'a Source> {
-    r.sources
-        .iter()
-        .find(|s| s.id == id)
+    r.source(id)
         .ok_or_else(|| error("MISSING_REFERENCE", format!("source {id}")))
 }
 
@@ -19,9 +17,7 @@ pub(super) fn field<'a>(r: &'a Recipe, s: &str, f: &str) -> Result<&'a Field> {
 }
 
 pub(super) fn relationship<'a>(r: &'a Recipe, id: &str) -> Result<&'a Relationship> {
-    r.relationships
-        .iter()
-        .find(|x| x.id == id)
+    r.relationship(id)
         .ok_or_else(|| error("MISSING_REFERENCE", format!("relationship {id}")))
 }
 
@@ -52,19 +48,9 @@ pub(crate) fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result
     field(r, current, terminal)
 }
 
-/// The population declared with `id`, if any.
-pub(crate) fn population<'a>(r: &'a Recipe, id: &str) -> Option<&'a Population> {
-    r.populations.iter().find(|p| p.id == id)
-}
-
 /// True when `out` anchors at an explicit population.
 pub(crate) fn population_output(r: &Recipe, out: &Output) -> bool {
-    population(r, &out.anchor).is_some()
-}
-
-/// The output declared with `id`, if any.
-pub(crate) fn declared_output<'a>(r: &'a Recipe, id: &str) -> Option<&'a Output> {
-    r.outputs.iter().find(|o| o.id == id)
+    r.population(&out.anchor).is_some()
 }
 
 /// The columns of an output's rows that a later output may read, in result order.

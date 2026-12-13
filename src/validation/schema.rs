@@ -25,9 +25,7 @@ pub fn output_schema(r: &Recipe) -> Json {
 
 pub(super) fn output_columns(r: &Recipe, out: &Output) -> Json {
     let anchor_grain = r
-        .sources
-        .iter()
-        .find(|s| s.id == out.anchor)
+        .source(&out.anchor)
         .map(|s| s.grain.clone())
         .unwrap_or_default();
     let grouped = !out.aggregates.is_empty();
@@ -155,7 +153,7 @@ fn allocation_column(r: &Recipe, a: &Allocation, grain: &[String]) -> Json {
             "source": format!("source:{}", a.quantity.source),
             "field": a.quantity.field,
             "path": [a.via],
-            "origin_grain": r.sources.iter().find(|s| s.id == a.quantity.source).map(|s| &s.grain),
+            "origin_grain": r.source(&a.quantity.source).map(|s| &s.grain),
             "transition": "allocated",
         }],
     })

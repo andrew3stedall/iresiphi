@@ -2,7 +2,7 @@
 //! contract is in docs/spec/slice-2.md.
 use super::{
     check_outputs::check_output_paths,
-    declarations::{declared_output, field, population, population_output, relationship, source},
+    declarations::{field, population_output, relationship, source},
     error,
     expressions::{boolean, check_scale, children, expression_type},
 };
@@ -46,7 +46,7 @@ fn recipient_predicate(
         }
         Expr::Feature { id } => {
             if seen.insert(id.clone()) {
-                if let Some(f) = r.features.iter().find(|f| f.id == *id) {
+                if let Some(f) = r.feature(id) {
                     recipient_predicate(&f.expr, r, recipients, seen)?;
                 }
             }
@@ -73,14 +73,14 @@ pub(super) fn check_populations(r: &Recipe) -> Result<()> {
     for p in &r.populations {
         let period_source = p.period.from.as_ref().map(|from| &from.source);
         for id in std::iter::once(&p.recipients).chain(period_source) {
-            if declared_output(r, id).is_some() {
+            if r.output(id).is_some() {
                 return Err(invalid_population(format!(
                     "population {} must read a declared source, not output {id}",
                     p.id
                 )));
             }
         }
-        if population(r, &p.recipients).is_some() {
+        if r.population(&p.recipients).is_some() {
             return Err(invalid_population(format!(
                 "population {} must cross a declared source, not another population",
                 p.id
@@ -141,7 +141,7 @@ fn check_listed_periods(p: &Population, values: &[String]) -> Result<()> {
 }
 
 fn check_period_source(r: &Recipe, p: &Population, from: &FieldRef) -> Result<()> {
-    if population(r, &from.source).is_some() {
+    if r.population(&from.source).is_some() {
         return Err(invalid_population(
             "a period set is read from a declared source",
         ));
@@ -164,7 +164,7 @@ pub(super) fn check_period_match(r: &Recipe, rel: &Relationship) -> Result<()> {
     let Some(pm) = &rel.period else {
         return Ok(());
     };
-    let Some(p) = population(r, &rel.from) else {
+    let Some(p) = r.population(&rel.from) else {
         return Err(error(
             "INVALID_RELATIONSHIP",
             format!(

@@ -32,7 +32,7 @@ fn outputs_reading(recipe: &Recipe, source: &str) -> Vec<String> {
             // An output of another output reads what that one read.
             let mut anchor = output.anchor.as_str();
             for _ in &recipe.outputs {
-                match crate::validation::declared_output(recipe, anchor) {
+                match recipe.output(anchor) {
                     Some(read) => anchor = &read.anchor,
                     None => break,
                 }
@@ -64,9 +64,7 @@ pub(super) fn finalize(diagnostics: Vec<Error>, recipe: &Recipe) -> Vec<Error> {
                         outputs_reading(recipe, id.split('/').next().unwrap_or(id))
                     }
                     Some(("relationship", id)) => recipe
-                        .relationships
-                        .iter()
-                        .find(|r| r.id == id)
+                        .relationship(id)
                         .map(|r| outputs_reading(recipe, &r.from))
                         .unwrap_or_default(),
                     Some(("output", id)) => vec![id.split('/').next().unwrap_or(id).to_owned()],

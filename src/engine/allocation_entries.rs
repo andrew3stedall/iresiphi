@@ -45,7 +45,7 @@ pub(super) fn allocation_members(
 ) -> Result<AllocationMembers> {
     let recipe = records.recipe;
     let count = records.count(&output.anchor);
-    let anchor = recipe.sources.iter().find(|s| s.id == output.anchor);
+    let anchor = recipe.source(&output.anchor);
     let identity = anchor.map(|s| s.identity.as_slice()).unwrap_or_default();
     let projections = spill_projections(
         records,

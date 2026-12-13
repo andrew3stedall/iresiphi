@@ -65,14 +65,14 @@ impl<'a> Finished<'a> {
     pub(super) fn new(recipe: &'a Recipe, retained: usize, policy: &Policy) -> Self {
         let mut readers = BTreeMap::new();
         for output in &recipe.outputs {
-            if let Some(read) = crate::validation::declared_output(recipe, &output.anchor) {
+            if let Some(read) = recipe.output(&output.anchor) {
                 *readers.entry(read.id.as_str()).or_default() += 1;
             }
         }
         let names = readers
             .keys()
             .map(|id| {
-                let output = crate::validation::declared_output(recipe, id).expect("read output");
+                let output = recipe.output(id).expect("read output");
                 let columns: BTreeSet<&str> = crate::validation::finished_columns(output)
                     .into_iter()
                     .collect();

@@ -36,7 +36,8 @@ calculation and file access is in Rust, so a rule changed there changes for both
 directory instead of keeping them. The steps between are the same.
 
 **1. Take the inputs.** `python.rs` or the Node `lib.rs` parses the document into the
-types in `model.rs`. `recipe_fault.rs` finds the declaration to name when it does not
+types in `model.rs`, where `Recipe::source` and its neighbours find a declaration by its
+ID. `recipe_fault.rs` finds the declaration to name when it does not
 parse. `access.rs` works out which files the run may read and write.
 
 **2. Check the recipe.** `validation/loading.rs` refuses a document with a repeated key

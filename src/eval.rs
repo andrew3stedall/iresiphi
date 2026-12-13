@@ -147,7 +147,7 @@ where
 {
     eval_bound(
         expr,
-        &|id| recipe.features.iter().find(|f| f.id == id).map(|f| &f.expr),
+        &|id| recipe.feature(id).map(|f| &f.expr),
         resolver,
         &mut |_| {
             Err(fail(

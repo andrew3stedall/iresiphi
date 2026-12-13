@@ -308,11 +308,7 @@ impl ReviewTotals {
         };
         let mut by_output = serde_json::Map::new();
         for (id, totals) in &self.outputs {
-            let output = recipe
-                .outputs
-                .iter()
-                .find(|o| &o.id == id)
-                .expect("totalled output is declared");
+            let output = recipe.output(id).expect("totalled output is declared");
             let entry = if totals.totals.rows[0] == 0 {
                 serde_json::json!({})
             } else {

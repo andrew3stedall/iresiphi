@@ -2,7 +2,7 @@
 //! grain of what they add up.
 use super::{
     check_populations::{check_allocation_types, check_population_output},
-    declarations::{declared_output, relationship, source},
+    declarations::{relationship, source},
     error,
     expressions::{AGGREGATES, boolean, children, expression_type, unsupported_aggregate},
     output_scope::{
@@ -35,7 +35,7 @@ fn paths_from(e: &Expr, r: &Recipe, anchor: &str, seen: &mut BTreeSet<String>) -
         }
         Expr::Feature { id } => {
             if seen.insert(id.clone()) {
-                if let Some(f) = r.features.iter().find(|f| f.id == *id) {
+                if let Some(f) = r.feature(id) {
                     paths_from(&f.expr, r, anchor, seen)?;
                 }
             }
@@ -123,7 +123,7 @@ pub(super) fn check_outputs(r: &Recipe) -> Result<()> {
     for out in &r.outputs {
         source(r, &out.anchor)?;
         check_population_output(r, out)?;
-        if declared_output(r, &out.anchor).is_some() {
+        if r.output(&out.anchor).is_some() {
             check_summary_of_output(out)?;
         }
         for c in &out.columns {

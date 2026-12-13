@@ -6,20 +6,11 @@ use serde_json::{Value as Json, json};
 
 /// The declaration with `id`, as the document writes it.
 fn declaration(r: &Recipe, id: &str) -> Option<Json> {
-    r.sources
-        .iter()
-        .find(|s| s.id == id)
+    r.source(id)
         .and_then(|s| serde_json::to_value(s).ok())
+        .or_else(|| r.feature(id).and_then(|f| serde_json::to_value(f).ok()))
         .or_else(|| {
-            r.features
-                .iter()
-                .find(|f| f.id == id)
-                .and_then(|f| serde_json::to_value(f).ok())
-        })
-        .or_else(|| {
-            r.relationships
-                .iter()
-                .find(|x| x.id == id)
+            r.relationship(id)
                 .and_then(|x| serde_json::to_value(x).ok())
         })
 }
