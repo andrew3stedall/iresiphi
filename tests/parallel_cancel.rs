@@ -65,7 +65,7 @@ fn cancelling_during_reads_or_lines_publishes_nothing_and_leaves_no_threads() {
         &fixture.destination("reference"),
         &AtomicBool::new(false),
     );
-    assert_eq!(reference.status, "succeeded_with_unresolved");
+    assert_eq!(reference.status.as_str(), "succeeded_with_unresolved");
     let wall = reference.manifest["elapsed_ms"].as_u64().unwrap();
     let expected = bundle_digest(&fixture, &fixture.destination("reference"));
     assert!(settled(&baseline), "threads outlived an uncancelled run");

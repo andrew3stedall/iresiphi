@@ -8,6 +8,7 @@ use super::{
 };
 use crate::model::*;
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Bind an output's own column references to this line's values, then resolve
@@ -43,104 +44,115 @@ pub(super) fn bind_line(
     .map(Cow::into_owned)
 }
 
+/// Reduce the values of the records an aggregate counts. Only `count_records`
+/// counts a null.
 pub(super) fn reduce<'a>(
     values: impl ExactSizeIterator<Item = &'a Value>,
-    function: &str,
+    function: AggregateFunction,
 ) -> Result<Value> {
-    if function == "count_records" {
-        return Ok(Value::Int64 {
-            value: values.len().to_string(),
-        });
-    }
-    let mut values = values.filter(|v| **v != Value::Null).peekable();
-    if function == "count_non_null" {
-        return Ok(Value::Int64 {
-            value: values.count().to_string(),
-        });
-    }
-    let Some(first) = values.peek() else {
-        return Ok(Value::Null);
+    let records = values.len();
+    let mut values = values.filter(|v| **v != Value::Null);
+    let count = |n: usize| Value::Int64 {
+        value: n.to_string(),
     };
     match function {
-        "min" | "max" => {
-            let mut chosen = *first;
-            for value in values.skip(1) {
-                let cmp = crate::eval::compare(value, chosen)?;
-                if (function == "min" && cmp == Some(std::cmp::Ordering::Less))
-                    || (function == "max" && cmp == Some(std::cmp::Ordering::Greater))
-                {
+        AggregateFunction::CountRecords => Ok(count(records)),
+        AggregateFunction::CountNonNull => Ok(count(values.count())),
+        AggregateFunction::Sum => sum(values),
+        AggregateFunction::Min | AggregateFunction::Max => {
+            let wanted = if function == AggregateFunction::Min {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+            let Some(mut chosen) = values.next() else {
+                return Ok(Value::Null);
+            };
+            for value in values {
+                if crate::eval::compare(value, chosen)? == Some(wanted) {
                     chosen = value;
                 }
             }
             Ok(chosen.clone())
         }
-        "sum" => match first {
-            Value::Int64 { .. } => {
-                let mut sum = 0i64;
-                for value in values {
-                    if let Value::Int64 { value } = value {
-                        sum = sum
-                            .checked_add(value.parse().map_err(engine_error)?)
-                            .ok_or_else(|| {
-                                Error::new("ARITHMETIC_OVERFLOW", "aggregate", "Int64 sum")
-                            })?;
-                    } else {
-                        return Err(Error::new("TYPE_MISMATCH", "aggregate", "mixed sum types"));
-                    }
+    }
+}
+
+/// The exact sum of `values`, none of them null. The sum of no values is null.
+fn sum<'a>(values: impl Iterator<Item = &'a Value>) -> Result<Value> {
+    let mut values = values.peekable();
+    let Some(first) = values.peek() else {
+        return Ok(Value::Null);
+    };
+    match first {
+        Value::Int64 { .. } => {
+            let mut sum = 0i64;
+            for value in values {
+                if let Value::Int64 { value } = value {
+                    sum = sum
+                        .checked_add(value.parse().map_err(engine_error)?)
+                        .ok_or_else(|| {
+                            Error::new("ARITHMETIC_OVERFLOW", Phase::Aggregate, "Int64 sum")
+                        })?;
+                } else {
+                    return Err(Error::new(
+                        "TYPE_MISMATCH",
+                        Phase::Aggregate,
+                        "mixed sum types",
+                    ));
                 }
-                Ok(Value::Int64 {
-                    value: sum.to_string(),
-                })
             }
-            Value::Decimal { .. } => {
-                // Accumulate ordinary fixed-scale amounts in a register. If a
-                // partial sum outgrows a decimal, keep exact wide arithmetic
-                // until the end: later terms can cancel the excess.
-                let mut narrow = crate::scalar::Decimal {
-                    coefficient: 0,
-                    scale: 0,
+            Ok(Value::Int64 {
+                value: sum.to_string(),
+            })
+        }
+        Value::Decimal { .. } => {
+            // Accumulate ordinary fixed-scale amounts in a register. If a
+            // partial sum outgrows a decimal, keep exact wide arithmetic
+            // until the end: later terms can cancel the excess.
+            let mut narrow = crate::scalar::Decimal {
+                coefficient: 0,
+                scale: 0,
+            };
+            let mut wide = None;
+            for value in values {
+                let Value::Decimal { value } = value else {
+                    return Err(Error::new(
+                        "TYPE_MISMATCH",
+                        Phase::Aggregate,
+                        "mixed sum types",
+                    ));
                 };
-                let mut wide = None;
-                for value in values {
-                    let Value::Decimal { value } = value else {
-                        return Err(Error::new("TYPE_MISMATCH", "aggregate", "mixed sum types"));
-                    };
-                    let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
-                    if wide.is_none()
-                        && let Ok(total) = narrow.checked_add(d)
-                    {
-                        narrow = total;
-                        continue;
-                    }
-                    let sum = wide.get_or_insert_with(|| Sum {
-                        value: narrow.coefficient.into(),
-                        scale: narrow.scale,
-                        nulls: 0,
-                    });
-                    add_decimal(sum, Some((d.coefficient, d.scale)));
+                let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
+                if wide.is_none()
+                    && let Ok(total) = narrow.checked_add(d)
+                {
+                    narrow = total;
+                    continue;
                 }
-                let d = match wide {
-                    None => narrow,
-                    Some(sum) => {
-                        crate::scalar::Decimal::from_big(sum.value, sum.scale).map_err(|e| {
-                            Error::new("ARITHMETIC_OVERFLOW", "aggregate", e.to_string())
-                        })?
-                    }
-                };
-                Ok(Value::Decimal {
-                    value: d.to_string(),
-                })
+                let sum = wide.get_or_insert_with(|| Sum {
+                    value: narrow.coefficient.into(),
+                    scale: narrow.scale,
+                    nulls: 0,
+                });
+                add_decimal(sum, Some((d.coefficient, d.scale)));
             }
-            _ => Err(Error::new(
-                "TYPE_MISMATCH",
-                "aggregate",
-                "sum requires numeric values",
-            )),
-        },
+            let d = match wide {
+                None => narrow,
+                Some(sum) => {
+                    crate::scalar::Decimal::from_big(sum.value, sum.scale).map_err(|e| {
+                        Error::new("ARITHMETIC_OVERFLOW", Phase::Aggregate, e.to_string())
+                    })?
+                }
+            };
+            Ok(Value::Decimal {
+                value: d.to_string(),
+            })
+        }
         _ => Err(Error::new(
-            "UNSUPPORTED_OPERATION",
-            "aggregate",
-            function.to_string(),
+            "TYPE_MISMATCH",
+            Phase::Aggregate,
+            "sum requires numeric values",
         )),
     }
 }
@@ -181,14 +193,14 @@ pub(super) fn prepare<'a>(
                 if rel.from != anchor {
                     return Err(Error::new(
                         "INVALID_PATH",
-                        "aggregate",
+                        Phase::Aggregate,
                         "aggregate must start at anchor",
                     ));
                 }
                 let reduced = DetailAggregate::new(
                     recipe,
                     rel,
-                    function,
+                    *function,
                     (field.as_deref(), calculation.as_deref()),
                     filter.as_deref(),
                     complete,
@@ -236,7 +248,7 @@ pub(super) fn prepare<'a>(
 
 pub(super) struct DetailAggregate<'a> {
     pub(super) rel: &'a Relationship,
-    pub(super) function: &'a str,
+    pub(super) function: AggregateFunction,
     pub(super) field: Option<&'a str>,
     /// Reduced instead of `field`.
     pub(super) calculation: Option<&'a Expr>,
@@ -248,12 +260,12 @@ impl<'a> DetailAggregate<'a> {
     pub(super) fn new(
         recipe: &Recipe,
         rel: &'a Relationship,
-        function: &'a str,
+        function: AggregateFunction,
         (field, calculation): (Option<&'a str>, Option<&'a Expr>),
         filter: Option<&'a Expr>,
         complete: &[String],
     ) -> Self {
-        let empty_sum = (function == "sum" && complete.contains(&rel.id))
+        let empty_sum = (function == AggregateFunction::Sum && complete.contains(&rel.id))
             .then(|| zero_sum(recipe, rel, field, calculation));
         Self {
             rel,
@@ -283,7 +295,7 @@ impl<'a> DetailAggregate<'a> {
         let relationship = &rel.id;
         let candidates = &matches.candidates[relationship][row_index];
         let shared = matches.shared_detail.get(relationship);
-        if *function == "count_records" && filter.is_none() && shared.is_none() {
+        if *function == AggregateFunction::CountRecords && filter.is_none() && shared.is_none() {
             return Ok(Value::Int64 {
                 value: candidates.len().to_string(),
             });
@@ -296,7 +308,7 @@ impl<'a> DetailAggregate<'a> {
                     if source != rel.to || !path.is_empty() {
                         return Err(Error::new(
                             "INVALID_PATH",
-                            "aggregate",
+                            Phase::Aggregate,
                             "an aggregate must read its detail source",
                         ));
                     }
@@ -312,7 +324,7 @@ impl<'a> DetailAggregate<'a> {
             if shared.is_some_and(|children| children.contains(candidate)) {
                 let mut error = Error::new(
                     "DETAIL_MULTIPLE_PARENTS",
-                    "aggregate",
+                    Phase::Aggregate,
                     "cannot aggregate a detail record claimed by multiple parents",
                 )
                 .with_subject(format!("relationship:{relationship}"))
@@ -335,10 +347,10 @@ impl<'a> DetailAggregate<'a> {
         {
             return Ok(zero.clone());
         }
-        let value = reduce(values.iter().map(AsRef::as_ref), function)?;
+        let value = reduce(values.iter().map(AsRef::as_ref), *function)?;
         // The numeric reducers build canonical text themselves. An extremum
         // comes directly from the source, so normalize it as a literal would.
-        if matches!(*function, "min" | "max") {
+        if matches!(function, AggregateFunction::Min | AggregateFunction::Max) {
             crate::validation::canonical_value(&value)
         } else {
             Ok(value)
@@ -398,7 +410,7 @@ impl<'a> OutputExpression<'a> {
                 let aggregate = DetailAggregate::new(
                     recipe,
                     rel,
-                    function,
+                    *function,
                     (field.as_deref(), calculation.as_deref()),
                     filter.as_deref(),
                     &output.complete,

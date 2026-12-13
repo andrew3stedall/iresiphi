@@ -62,7 +62,7 @@ pub(super) fn date_key<'a>(row: &'a Row, name: &str) -> Result<&'a str> {
         Some(Value::Date { value }) => Ok(value),
         _ => Err(Error::new(
             "INVALID_DATE",
-            "data",
+            Phase::Data,
             format!("required date {name}"),
         )),
     }
@@ -79,7 +79,7 @@ pub(super) fn qualified(rel: &Relationship, left: &Row, right: &Row) -> Result<b
         if end.is_some_and(|e| e <= start) {
             return Err(Error::new(
                 "INVALID_INTERVAL",
-                "data",
+                Phase::Data,
                 "rate interval must have start < end",
             ));
         }

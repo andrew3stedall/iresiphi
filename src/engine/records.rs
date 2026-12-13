@@ -225,7 +225,7 @@ pub(super) fn fetch_batch(
             .map_err(|e| {
                 // Cancellation noticed while reading is the run's cancellation.
                 if e.code == "CANCELLED" {
-                    Error::new("CANCELLED", "execution", "run cancelled")
+                    Error::new("CANCELLED", Phase::Execution, "run cancelled")
                 } else {
                     e
                 }

@@ -96,7 +96,7 @@ mod tests {
     use super::*;
 
     fn error(code: &str) -> Error {
-        Error::new(code, "execution", "")
+        Error::new(code, Phase::Execution, "")
     }
 
     #[test]

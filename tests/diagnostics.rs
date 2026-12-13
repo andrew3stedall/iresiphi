@@ -20,31 +20,32 @@ fn check<'a>(
         .find(|c| c.id == id)
         .unwrap_or_else(|| panic!("no check {id} in {report:?}"))
 }
-fn average() -> Expr {
+/// A total that validation refuses: `id` is text.
+fn sum_of_text() -> Expr {
     Expr::Aggregate {
         relationship: "a_components".into(),
-        function: "average".into(),
-        field: Some("amount".into()),
+        function: AggregateFunction::Sum,
+        field: Some("id".into()),
         expr: None,
         filter: None,
     }
 }
 
 #[test]
-fn run_with_an_unsupported_operation_fails_with_that_operations_code() {
+fn run_with_an_invalid_expression_fails_with_that_expressions_code() {
     let root = tempfile::tempdir().unwrap();
     let (mut recipe, bindings, policy) = fixture(root.path());
     recipe.outputs[0].columns.push(Column {
         name: "unit".into(),
-        expr: average(),
+        expr: sum_of_text(),
     });
     let report = run(&recipe, &bindings, &policy);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let d = &report.diagnostics[0];
-    assert_eq!(d.code, "UNSUPPORTED_OPERATION");
-    assert_eq!(d.phase, "validation");
+    assert_eq!(d.code, "TYPE_MISMATCH");
+    assert_eq!(d.phase.as_str(), "validation");
     assert_eq!(d.check.as_deref(), Some("expressions"));
-    assert_eq!(d.severity, "error");
+    assert_eq!(d.severity.as_str(), "error");
     assert!(d.remediation.as_deref().is_some_and(|r| !r.is_empty()));
     assert!(report.tables.is_empty());
     assert_eq!(report.manifest["complete"], false);
@@ -56,13 +57,13 @@ fn static_validation_diagnostics_name_their_check_and_remediation() {
     let (mut recipe, _, _) = fixture(root.path());
     recipe.outputs[0].columns.push(Column {
         name: "unit".into(),
-        expr: average(),
+        expr: sum_of_text(),
     });
     let report = validate(&recipe);
     let d = check(&report, "expressions").diagnostic.as_ref().unwrap();
-    assert_eq!(d.code, "UNSUPPORTED_OPERATION");
+    assert_eq!(d.code, "TYPE_MISMATCH");
     assert_eq!(d.check.as_deref(), Some("expressions"));
-    assert_eq!(d.severity, "error");
+    assert_eq!(d.severity.as_str(), "error");
     assert!(d.remediation.is_some());
 }
 
@@ -77,13 +78,13 @@ fn lookup_diagnostics_are_complete_bounded_records_without_values() {
     );
     let report = run(&recipe, &bindings, &policy);
     let d = diagnostic(&report, "LOOKUP_AMBIGUOUS");
-    assert_eq!(d.severity, "warning");
-    assert_eq!(d.phase, "lookup");
+    assert_eq!(d.severity.as_str(), "warning");
+    assert_eq!(d.phase.as_str(), "lookup");
     assert_eq!(d.subject.as_deref(), Some("relationship:a_rate"));
     assert_eq!(d.check.as_deref(), Some("lookup.cardinality"));
     assert_eq!(d.affected_outputs, ["a_review"]);
     assert_eq!(d.affected_count, Some(1));
-    assert_eq!(d.count_status, "exact");
+    assert_eq!(d.count_status.as_str(), "exact");
     assert_eq!(d.samples.len(), 1);
     assert_eq!(d.samples[0].location, "/lines/0");
     assert_eq!(&*d.samples[0].source, "a");
@@ -125,7 +126,8 @@ fn samples_are_capped_at_twenty_with_explicit_truncation_and_exact_count() {
     );
     let report = run(&recipe, &bindings, &policy);
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -138,7 +140,7 @@ fn samples_are_capped_at_twenty_with_explicit_truncation_and_exact_count() {
         })
         .unwrap();
     assert_eq!(d.affected_count, Some(25));
-    assert_eq!(d.count_status, "exact");
+    assert_eq!(d.count_status.as_str(), "exact");
     assert_eq!(d.samples.len(), 20);
     assert!(d.samples_truncated);
 }
@@ -153,11 +155,11 @@ fn identity_failures_name_source_check_count_and_samples() {
         &A_JSON.replace(r#""id":"2""#, r#""id":"1""#),
     );
     let report = run(&recipe, &bindings, &policy);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert!(report.tables.is_empty());
     let d = &report.diagnostics[0];
     assert_eq!(d.code, "DUPLICATE_IDENTITY");
-    assert_eq!(d.severity, "error");
+    assert_eq!(d.severity.as_str(), "error");
     assert_eq!(d.subject.as_deref(), Some("source:a"));
     assert_eq!(d.check.as_deref(), Some("data.identity"));
     assert_eq!(d.affected_outputs, ["a_review"]);
@@ -179,11 +181,11 @@ fn adapter_type_failures_name_their_source_and_check() {
         &A_JSON.replace(r#""quantity":"2""#, r#""quantity":"two""#),
     );
     let report = run(&recipe, &bindings, &policy);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let d = &report.diagnostics[0];
     assert_eq!(d.subject.as_deref(), Some("source:a"));
     assert_eq!(d.check.as_deref(), Some("data.types"));
-    assert_eq!(d.severity, "error");
+    assert_eq!(d.severity.as_str(), "error");
     assert_eq!(d.affected_outputs, ["a_review"]);
     assert!(d.remediation.is_some());
     assert!(!d.message.contains("two"));
@@ -198,9 +200,9 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
     let none = validate_bound(&recipe, &bindings, &policy, "none");
     assert!(none.valid, "{none:?}");
     let schema = check(&none, "source_schema");
-    assert_eq!(schema.status, "passed");
+    assert_eq!(schema.status.as_str(), "passed");
     assert!(schema.coverage.contains("headers"), "{}", schema.coverage);
-    assert_eq!(check(&none, "data").status, "not-run");
+    assert_eq!(check(&none, "data").status.as_str(), "not-run");
     // A malformed data value is not a schema problem: none-mode does not scan for it.
     write(
         root.path(),
@@ -214,7 +216,7 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
         let report = validate_bound(&recipe, bindings, &policy, "none");
         assert!(!report.valid, "{report:?}");
         let check = check(&report, "source_schema");
-        assert_eq!(check.status, "failed");
+        assert_eq!(check.status.as_str(), "failed");
         check.diagnostic.clone().unwrap()
     };
     // Missing CSV header.
@@ -259,7 +261,7 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
         .unwrap()
         .path = "total".into();
     let report = validate_bound(&renamed, &bindings, &policy, "none");
-    assert_eq!(check(&report, "source_schema").status, "failed");
+    assert_eq!(check(&report, "source_schema").status.as_str(), "failed");
     assert_eq!(
         check(&report, "source_schema")
             .diagnostic

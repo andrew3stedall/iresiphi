@@ -40,7 +40,8 @@ fn report_keeps_comparable_totals_distinct_from_the_full_population() {
     let (recipe, bindings, policy) = fixture(root.path());
     let report = run(&recipe, &bindings, &policy);
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -133,7 +134,8 @@ fn overlapping_qualified_rates_are_ambiguous_never_latest_wins() {
     );
     let report = run(&recipe, &bindings, &policy);
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -183,7 +185,7 @@ fn duplicate_rate_records_with_equal_read_values_resolve_with_evidence_and_warni
             .all(|c| c["status"] == "matched" && c["agreed"] == true)
     );
     let warning = diagnostic(&report, "LOOKUP_DUPLICATE_CANDIDATES");
-    assert_eq!(warning.severity, "warning");
+    assert_eq!(warning.severity.as_str(), "warning");
     assert_eq!(warning.subject.as_deref(), Some("relationship:a_rate"));
     assert_eq!(warning.affected_count, Some(1));
 }
@@ -200,7 +202,8 @@ fn validity_is_inclusive_lower_exclusive_upper_with_open_upper_bound() {
     );
     let report = run(&recipe, &bindings, &policy);
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -227,7 +230,7 @@ fn invalid_and_empty_intervals_fail_the_run_and_full_validation() {
         // population is validated, not only the rows a lookup happens to touch.
         write(root.path(), "rates.csv", &format!("{RATES}{row}\n"));
         let report = run(&recipe, &bindings, &policy);
-        assert_eq!(report.status, "failed", "{label}");
+        assert_eq!(report.status.as_str(), "failed", "{label}");
         assert!(report.tables.is_empty(), "{label}");
         let d = diagnostic(&report, "INVALID_INTERVAL");
         assert_eq!(d.subject.as_deref(), Some("source:rates"), "{label}");
@@ -237,7 +240,7 @@ fn invalid_and_empty_intervals_fail_the_run_and_full_validation() {
         let full = validate_bound(&recipe, &bindings, &policy, "full");
         assert!(!full.valid, "{label}");
         assert_eq!(
-            check(&full, "data.rate_validity").status,
+            check(&full, "data.rate_validity").status.as_str(),
             "failed",
             "{label}"
         );
@@ -274,7 +277,8 @@ fn null_key_components_never_match_and_keys_are_not_coerced() {
     );
     let report = run(&recipe, &bindings, &policy);
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -308,18 +312,18 @@ fn strict_cardinality_fails_the_run_while_default_quarantines_per_anchor() {
         &format!("{RATES}r3,A,shared,60,2026-06-01,\\N\n"),
     );
     let default = run(&recipe, &bindings, &policy);
-    assert_eq!(default.status, "succeeded_with_unresolved");
+    assert_eq!(default.status.as_str(), "succeeded_with_unresolved");
     let warning = diagnostic(&default, "LOOKUP_AMBIGUOUS");
-    assert_eq!(warning.severity, "warning");
+    assert_eq!(warning.severity.as_str(), "warning");
     assert_eq!(warning.affected_outputs, ["a_review"]);
     assert_eq!(warning.affected_count, Some(1));
     relationship_mut(&mut recipe, "a_rate").strict = true;
     let strict = run(&recipe, &bindings, &policy);
-    assert_eq!(strict.status, "failed");
+    assert_eq!(strict.status.as_str(), "failed");
     assert!(strict.tables.is_empty());
     assert!(strict.evidence.is_empty());
     let d = diagnostic(&strict, "CARDINALITY_VIOLATION");
-    assert_eq!(d.severity, "error");
+    assert_eq!(d.severity.as_str(), "error");
     assert_eq!(d.subject.as_deref(), Some("relationship:a_rate"));
     assert_eq!(d.affected_count, Some(1));
     assert_eq!(d.samples[0].location, "/lines/0");
@@ -337,7 +341,8 @@ fn one_to_one_lookup_sharing_a_target_is_a_cardinality_violation() {
     );
     let report = run(&recipe, &bindings, &policy);
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -348,7 +353,7 @@ fn one_to_one_lookup_sharing_a_target_is_a_cardinality_violation() {
     }
     relationship_mut(&mut recipe, "a_mapping").strict = true;
     let strict = run(&recipe, &bindings, &policy);
-    assert_eq!(strict.status, "failed");
+    assert_eq!(strict.status.as_str(), "failed");
     assert_eq!(
         diagnostic(&strict, "CARDINALITY_VIOLATION").affected_count,
         Some(2)
@@ -382,7 +387,7 @@ fn competing_paths_require_an_explicit_named_choice() {
     omitted.outputs[0].columns.push(column(vec![]));
     assert_eq!(static_code(&omitted), "INVALID_PATH");
     let failed = run(&omitted, &bindings, &policy);
-    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.status.as_str(), "failed");
     assert_eq!(failed.diagnostics[0].code, "INVALID_PATH");
     let mut unknown = recipe.clone();
     unknown.outputs[0]
@@ -399,7 +404,7 @@ fn competing_paths_require_an_explicit_named_choice() {
         .push(column(vec!["a_enrichment_by_line"]));
     let report = run(&recipe, &bindings, &policy);
     assert!(
-        report.status.starts_with("succeeded"),
+        report.status.as_str().starts_with("succeeded"),
         "{:?}",
         report.diagnostics
     );
@@ -420,7 +425,7 @@ fn scalar_component_selection_at_line_grain_is_rejected() {
     });
     assert_eq!(static_code(&recipe), "GRAIN_VIOLATION");
     let report = run(&recipe, &bindings, &policy);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert_eq!(report.diagnostics[0].code, "GRAIN_VIOLATION");
 }
 
@@ -469,7 +474,8 @@ fn components_are_a_separate_keyed_detail_output_with_parent_references() {
     );
     let report = run(&recipe, &bindings, &policy);
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -662,7 +668,7 @@ fn evidence_budget_fails_rather_than_truncating() {
             _ => policy.limits.output_bytes = 2_000,
         }
         let report = run(&recipe, &bindings, &policy);
-        assert_eq!(report.status, "failed", "{squeeze}");
+        assert_eq!(report.status.as_str(), "failed", "{squeeze}");
         assert!(report.tables.is_empty(), "{squeeze}");
         assert!(report.evidence.is_empty(), "{squeeze}");
         assert!(report.candidate_evidence.is_empty(), "{squeeze}");
@@ -687,7 +693,7 @@ fn full_validation_is_evidence_and_runs_recheck_changed_inputs() {
         "data.relationships",
         "data.rate_validity",
     ] {
-        assert_eq!(check(&full, id).status, "passed", "{id}");
+        assert_eq!(check(&full, id).status.as_str(), "passed", "{id}");
     }
     let first = run(&recipe, &bindings, &policy);
     // Inputs change after validation; the run checks its own read materialization.
@@ -697,7 +703,7 @@ fn full_validation_is_evidence_and_runs_recheck_changed_inputs() {
         &format!("{RATES}r3,A,x,1,2026-05-01,2026-04-01\n"),
     );
     let changed = run(&recipe, &bindings, &policy);
-    assert_eq!(changed.status, "failed");
+    assert_eq!(changed.status.as_str(), "failed");
     assert_eq!(changed.diagnostics[0].code, "INVALID_INTERVAL");
     write(root.path(), "rates.csv", &RATES.replace(",50,", ",49,"));
     let rebound = run(&recipe, &bindings, &policy);
@@ -724,7 +730,12 @@ fn run_statuses_distinguish_complete_unresolved_empty_and_cancelled() {
         &format!("{MAPPING}m3,A,unknown,shared\n"),
     );
     let report = run(&recipe, &bindings, &policy);
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     assert_eq!(report.manifest["reconciliation"]["status"], "complete");
     assert_eq!(
         report.manifest["totals"]["combined"]["columns"]["expected"]["population"],
@@ -737,7 +748,12 @@ fn run_statuses_distinguish_complete_unresolved_empty_and_cancelled() {
         });
     }
     let empty = run(&recipe, &bindings, &policy);
-    assert_eq!(empty.status, "succeeded", "{:?}", empty.diagnostics);
+    assert_eq!(
+        empty.status.as_str(),
+        "succeeded",
+        "{:?}",
+        empty.diagnostics
+    );
     assert!(empty.tables.values().all(|t| t.is_empty()));
     assert_eq!(empty.manifest["reconciliation"]["status"], "empty");
     assert_eq!(empty.manifest["counts"]["a_review"]["source_rows"], 2);
@@ -745,7 +761,7 @@ fn run_statuses_distinguish_complete_unresolved_empty_and_cancelled() {
     assert_eq!(empty.manifest["counts"]["a_review"]["output_rows"], 0);
     let cancelled =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(true));
-    assert_eq!(cancelled.status, "cancelled");
+    assert_eq!(cancelled.status.as_str(), "cancelled");
     assert!(cancelled.tables.is_empty());
 }
 
@@ -857,7 +873,7 @@ fn failed_runs_mark_incomplete_checks_and_counts_explicitly() {
         &format!("{RATES}r3,A,x,1,2026-05-01,2026-04-01\n"),
     );
     let report = run(&recipe, &bindings, &policy);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let m = &report.manifest;
     assert_eq!(m["complete"], false);
     assert_eq!(m["recipe_hash"], json!(recipe.hash().unwrap()));
@@ -896,12 +912,12 @@ fn detail_records_matched_by_several_parent_lines_are_flagged_not_duplicated() {
     with_detail_output(&mut recipe);
     let report = run(&recipe, &bindings, &policy);
     assert!(
-        report.status.starts_with("succeeded"),
+        report.status.as_str().starts_with("succeeded"),
         "{:?}",
         report.diagnostics
     );
     let d = diagnostic(&report, "DETAIL_MULTIPLE_PARENTS");
-    assert_eq!(d.severity, "warning");
+    assert_eq!(d.severity.as_str(), "warning");
     assert_eq!(d.subject.as_deref(), Some("relationship:a_components"));
     assert_eq!(d.check.as_deref(), Some("detail.parent"));
     assert_eq!(d.affected_count, Some(2));
@@ -918,7 +934,7 @@ fn detail_records_matched_by_several_parent_lines_are_flagged_not_duplicated() {
     assert_eq!(c1["_parent"], Value::Null);
     relationship_mut(&mut recipe, "a_components").strict = true;
     let strict = run(&recipe, &bindings, &policy);
-    assert_eq!(strict.status, "failed");
+    assert_eq!(strict.status.as_str(), "failed");
     assert_eq!(
         diagnostic(&strict, "CARDINALITY_VIOLATION").affected_count,
         Some(2)

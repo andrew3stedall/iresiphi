@@ -1,5 +1,5 @@
 //! Text-only transport delegates all recipe semantics to the core.
-use iresiphi::{CancellationToken, ExecutionContext, Recipe, access::Access};
+use iresiphi::{CancellationToken, ExecutionContext, Recipe, access::Access, model::Phase};
 use napi::{Env, JsString, Task, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ fn envelope(result: Result<Value, iresiphi::Error>) -> String {
 fn parse<T: serde::de::DeserializeOwned>(
     text: &str,
     code: &str,
-    phase: &str,
+    phase: Phase,
 ) -> Result<T, iresiphi::Error> {
     serde_json::from_str(text).map_err(|e| iresiphi::Error::new(code, phase, e.to_string()))
 }
@@ -25,9 +25,9 @@ fn access(
     destination: Option<&str>,
 ) -> Result<Access, iresiphi::Error> {
     iresiphi::access::resolve(
-        parse(bindings, "INVALID_BINDING", "binding")?,
+        parse(bindings, "INVALID_BINDING", Phase::Binding)?,
         policy
-            .map(|policy| parse(policy, "INVALID_POLICY", "policy"))
+            .map(|policy| parse(policy, "INVALID_POLICY", Phase::Policy))
             .transpose()?,
         destination.map(std::path::Path::new),
     )
@@ -48,7 +48,7 @@ pub fn inspect_recipe(
             (None, Some(_)) => {
                 return Err(iresiphi::Error::new(
                     "INVALID_ARGUMENT",
-                    "node",
+                    Phase::Node,
                     "a policy applies to bindings; supply them too",
                 ));
             }
@@ -68,7 +68,7 @@ pub fn inspect_recipe(
                     if data_checks.as_deref().unwrap_or("none") != "none" {
                         return Err(iresiphi::Error::new(
                             "MISSING_BINDING",
-                            "validation",
+                            Phase::Validation,
                             "data checks require bindings",
                         ));
                     }
@@ -86,7 +86,7 @@ pub fn inspect_recipe(
             _ => {
                 return Err(iresiphi::Error::new(
                     "INVALID_ARGUMENT",
-                    "node",
+                    Phase::Node,
                     "unknown operation",
                 ));
             }
@@ -97,7 +97,7 @@ pub fn inspect_recipe(
 #[napi]
 pub fn missing_table(name: String, manifest: String) -> String {
     envelope(
-        parse(&manifest, "INVALID_ARGUMENT", "node")
+        parse(&manifest, "INVALID_ARGUMENT", Phase::Node)
             .and_then(|manifest| Err(iresiphi::engine::missing_table(&name, &manifest))),
     )
 }
@@ -105,7 +105,7 @@ pub fn missing_table(name: String, manifest: String) -> String {
 #[napi]
 pub fn check_evidence(kind: String, manifest: String) -> String {
     envelope(
-        parse(&manifest, "INVALID_ARGUMENT", "node")
+        parse(&manifest, "INVALID_ARGUMENT", Phase::Node)
             .and_then(|manifest| iresiphi::engine::check_evidence(&kind, &manifest))
             .map(|()| Value::Null),
     )

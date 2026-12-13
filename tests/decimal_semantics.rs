@@ -18,7 +18,7 @@ fn csv_bindings(root: &Path, files: &[(&str, &str)]) -> (Bindings, Policy) {
             (*id).into(),
             Binding {
                 path,
-                adapter: "csv".into(),
+                adapter: iresiphi::model::Adapter::Csv,
                 settings: BTreeMap::new(),
             },
         );
@@ -155,7 +155,12 @@ fn any_decimals_can_be_added_multiplied_compared_and_summed() {
     let recipe = Recipe::from_json(&doc.to_string()).expect("recipe loads");
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
 
     let rows = &report.tables["detail"];
     let l1 = rows
@@ -292,7 +297,12 @@ fn currency_is_an_ordinary_field_in_expressions_grouping_and_detail_aggregates()
         Recipe::from_json(&doc.to_string()).expect("recipe valid without currency grouping");
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
 
     let l1 = report.tables["review"]
         .iter()
@@ -388,7 +398,12 @@ fn allocation_ignores_currency_and_omits_by_currency_summary() {
         .expect("population output does not require keeping a currency column");
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
 
     let summary = &report.manifest["allocations"]["alloc"]["share"];
     assert_eq!(summary["source_total"], "100.00");
@@ -470,7 +485,12 @@ fn agreeing_candidates_ignore_unread_currency_and_respect_read_currency() {
     let unread = Recipe::from_json(&base(false).to_string()).unwrap();
     let report =
         ExecutionContext::default().run(&unread, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     assert_eq!(
         value_text(&report.tables["review"][0]["_status"]),
         "matched"
@@ -481,7 +501,7 @@ fn agreeing_candidates_ignore_unread_currency_and_respect_read_currency() {
     let read = Recipe::from_json(&base(true).to_string()).unwrap();
     let report =
         ExecutionContext::default().run(&read, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(
         value_text(&report.tables["review"][0]["_status"]),
         "ambiguous"
@@ -562,7 +582,7 @@ fn reconciliation_and_manifest_totals_cover_all_decimal_columns_without_currency
         &bundle,
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
 
     // Manifest totals have no currency nesting and no `quantities` section.
     assert!(report.manifest["totals"].get("quantities").is_none());
@@ -810,7 +830,7 @@ fn mixed_scale_csv_reads_exact_computes_full_precision_sums_and_roundtrips_bundl
     });
     let recipe = Recipe::from_json(&doc.to_string()).expect("precisionless recipe loads");
     let mem = ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(mem.status, "succeeded", "{:?}", mem.diagnostics);
+    assert_eq!(mem.status.as_str(), "succeeded", "{:?}", mem.diagnostics);
 
     let detail = &mem.tables["detail"];
     let row = |id: &str| {
@@ -862,7 +882,12 @@ fn mixed_scale_csv_reads_exact_computes_full_precision_sums_and_roundtrips_bundl
         &bundle,
         &AtomicBool::new(false),
     );
-    assert_eq!(bundled.status, "succeeded", "{:?}", bundled.diagnostics);
+    assert_eq!(
+        bundled.status.as_str(),
+        "succeeded",
+        "{:?}",
+        bundled.diagnostics
+    );
     let read_back = iresiphi::sink::read_bundle(&bundle).unwrap();
     assert_eq!(read_back["detail"], mem.tables["detail"]);
     assert_eq!(read_back["summary"], mem.tables["summary"]);
@@ -898,7 +923,7 @@ fn decimal_overflow_past_38_digits_fails_with_named_diagnostic() {
     let recipe = Recipe::from_json(&doc.to_string()).unwrap();
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let err = &report.diagnostics[0];
     assert_eq!(err.code, "PRECISION_OVERFLOW", "{err:?}");
     assert!(
@@ -944,7 +969,7 @@ fn decimal_overflow_past_38_digits_fails_with_named_diagnostic() {
     let recipe2 = Recipe::from_json(&doc2.to_string()).unwrap();
     let report2 =
         ExecutionContext::default().run(&recipe2, &bindings2, &policy2, &AtomicBool::new(false));
-    assert_eq!(report2.status, "failed");
+    assert_eq!(report2.status.as_str(), "failed");
     let err2 = &report2.diagnostics[0];
     assert_eq!(err2.code, "ARITHMETIC_OVERFLOW", "{err2:?}");
     assert_eq!(
@@ -1017,7 +1042,7 @@ fn decimal_keys_join_and_check_uniqueness_by_exact_value_across_scales() {
     let recipe = Recipe::from_json(&doc.to_string()).unwrap();
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     for row in &report.tables["review"] {
         // Both 10.5 and 10.50 join R1 (10.500) by exact value...
         assert_eq!(value_text(&row["rate"]), "99.95");
@@ -1056,9 +1081,9 @@ fn csv_exponent_decimal_with_mixed_signs_fails_without_echoing_value() {
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false))
     };
     let plain = run("+-5");
-    assert_eq!(plain.status, "failed");
+    assert_eq!(plain.status.as_str(), "failed");
     let report = run("+-5e0");
-    assert_eq!(report.status, "failed", "{:?}", report.diagnostics);
+    assert_eq!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
     let err = &report.diagnostics[0];
     assert_eq!(err.code, plain.diagnostics[0].code, "{err:?}");
     assert!(err.message.contains("amt"), "{err:?}");

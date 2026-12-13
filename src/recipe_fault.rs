@@ -6,8 +6,8 @@
 //! fails by itself and names that declaration instead. It runs only after a
 //! parse failure.
 use crate::model::{
-    Allocation, Column, Error, Expr, Feature, Field, GroupAggregate, Output, Population, Recipe,
-    Relationship, Source, Type,
+    Allocation, Column, Error, Expr, Feature, Field, GroupAggregate, Output, Phase, Population,
+    Recipe, Relationship, Source, Type,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -56,7 +56,7 @@ pub(crate) fn not_a_recipe(document: &Json, cause: &serde_json::Error) -> Error 
 }
 
 fn invalid(message: String) -> Error {
-    Error::new("INVALID_RECIPE", "validation", message)
+    Error::new("INVALID_RECIPE", Phase::Validation, message)
 }
 
 /// The fault in `value` read as a `T`: the one `inner` finds in a nested

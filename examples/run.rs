@@ -58,7 +58,7 @@ fn main() -> Result<(), Failure> {
         let failed: Vec<_> = report
             .checks
             .iter()
-            .filter(|c| c.status == "failed")
+            .filter(|c| c.status.as_str() == "failed")
             .collect();
         println!(
             "validate ({label}): valid={} checks={} failed={}",
@@ -118,7 +118,7 @@ fn run(
     bundle: &Path,
 ) -> Result<RunReport, Failure> {
     let report = context.run_bundle(recipe, bindings, policy, bundle, &AtomicBool::new(false));
-    if report.status == "failed" || report.status == "cancelled" {
+    if report.status.as_str() == "failed" || report.status.as_str() == "cancelled" {
         return Err(format!("{}: {:?}", report.status, report.diagnostics).into());
     }
     let m = &report.manifest;

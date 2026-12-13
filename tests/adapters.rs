@@ -10,7 +10,7 @@ fn fixture(adapter: &str, contents: &[u8]) -> (tempfile::TempDir, Recipe, Bindin
         "lines".into(),
         Binding {
             path,
-            adapter: adapter.into(),
+            adapter: Adapter::named(adapter).unwrap(),
             settings: BTreeMap::new(),
         },
     )]);

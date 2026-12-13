@@ -46,12 +46,23 @@ pub(crate) use {
 };
 
 use crate::model::*;
+use crate::names::names;
 use serde::Serialize;
 
+names! {
+    /// How a check ended.
+    pub enum CheckStatus {
+        Passed = "passed",
+        Failed = "failed",
+        Cancelled = "cancelled",
+        /// Something before it failed, or the call did not ask for it.
+        NotRun = "not-run",
+    }
+}
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
     pub id: String,
-    pub status: String,
+    pub status: CheckStatus,
     pub coverage: String,
     pub diagnostic: Option<Error>,
 }
@@ -61,7 +72,7 @@ pub struct Report {
     pub checks: Vec<Check>,
 }
 fn error(code: &str, message: impl Into<String>) -> Error {
-    Error::new(code, "validation", message)
+    Error::new(code, Phase::Validation, message)
 }
 
 /// The ID of a check, what it covers, and the check itself.
@@ -114,7 +125,7 @@ fn static_report(r: &Recipe) -> Vec<Check> {
     if let Err(e) = expressions::check_expression_depth(r) {
         return vec![Check {
             id: "expressions".into(),
-            status: "failed".into(),
+            status: CheckStatus::Failed,
             coverage: "iterative expression depth preflight; no source data read".into(),
             diagnostic: Some(e.with_check("expressions").completed()),
         }];
@@ -127,7 +138,7 @@ fn static_report(r: &Recipe) -> Vec<Check> {
             if failed {
                 return Check {
                     id: (*id).into(),
-                    status: "not-run".into(),
+                    status: CheckStatus::NotRun,
                     coverage: "none; an earlier static check failed".into(),
                     diagnostic: None,
                 };
@@ -136,7 +147,11 @@ fn static_report(r: &Recipe) -> Vec<Check> {
             failed = result.is_err();
             Check {
                 id: (*id).into(),
-                status: if failed { "failed" } else { "passed" }.into(),
+                status: if failed {
+                    CheckStatus::Failed
+                } else {
+                    CheckStatus::Passed
+                },
                 coverage: (*coverage).into(),
                 diagnostic: result.err().map(|e| e.with_check(*id).completed()),
             }
@@ -158,12 +173,12 @@ pub fn validate(r: &Recipe) -> Report {
     let mut checks = static_report(r);
     checks.push(Check {
         id: "data".into(),
-        status: "not-run".into(),
+        status: CheckStatus::NotRun,
         coverage: "none; static validation reads no source data".into(),
         diagnostic: None,
     });
     Report {
-        valid: checks.iter().all(|c| c.status != "failed"),
+        valid: checks.iter().all(|c| c.status != CheckStatus::Failed),
         checks,
     }
 }

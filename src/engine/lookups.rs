@@ -11,6 +11,7 @@ use super::{
     reading::pushed_eligibility_note,
     records::{Records, View},
     relationship,
+    status::RowStatus,
 };
 use crate::admission::RunControl;
 use crate::cancel::RunPhase;
@@ -57,7 +58,7 @@ pub(super) struct Matches {
 /// candidate. Only `matched` selects a value.
 #[derive(Clone, Debug)]
 pub(super) struct Outcome {
-    pub(super) status: &'static str,
+    pub(super) status: RowStatus,
     pub(super) reason: Option<String>,
     /// Unresolved because a key component comes from an unresolved earlier lookup.
     pub(super) inherited: bool,
@@ -67,7 +68,7 @@ pub(super) struct Outcome {
 }
 
 impl Outcome {
-    pub(super) fn new(rel: &Relationship, status: &'static str, detail: Option<String>) -> Self {
+    pub(super) fn new(rel: &Relationship, status: RowStatus, detail: Option<String>) -> Self {
         Self {
             status,
             reason: detail.map(|d| format!("{} {status}: {d}", rel.id)),
@@ -97,7 +98,7 @@ pub(super) fn matching_order(recipe: &Recipe) -> Result<Vec<&Relationship>> {
         if pending.len() == before {
             return Err(Error::new(
                 "DEPENDENCY_CYCLE",
-                "validation",
+                Phase::Validation,
                 "relationship key dependencies",
             ));
         }
@@ -306,22 +307,22 @@ impl Matcher<'_, '_> {
                 .filter(|&l| !outcomes[l].inherited && wanted(&outcomes[l]))
                 .collect()
         };
-        let ambiguous = which(&|o| o.status == "ambiguous");
-        let unmatched = which(&|o| o.status == "unmatched");
+        let ambiguous = which(&|o| o.status == RowStatus::Ambiguous);
+        let unmatched = which(&|o| o.status == RowStatus::Unmatched);
         self.ambiguous += ambiguous.len();
         self.unmatched += unmatched.len();
         for (affected, code, status, check, what) in [
             (
                 ambiguous,
                 "LOOKUP_AMBIGUOUS",
-                "ambiguous",
+                RowStatus::Ambiguous,
                 "lookup.cardinality",
                 "more than one qualified candidate",
             ),
             (
                 unmatched,
                 "LOOKUP_UNMATCHED",
-                "unmatched",
+                RowStatus::Unmatched,
                 "lookup.coverage",
                 "no qualified candidate",
             ),
@@ -373,7 +374,7 @@ impl Matcher<'_, '_> {
             });
             serde_json::Value::Object(pairs.collect())
         };
-        Error::new(code, "lookup", message)
+        Error::new(code, Phase::Lookup, message)
             .with_subject(format!("relationship:{}", sides.rel.id))
             .with_affected(
                 affected.len(),
@@ -422,7 +423,7 @@ fn read_bridges<'a>(
             let mut position = i;
             for &(outcomes, candidates, dependency) in &lookups {
                 let outcome = &outcomes[position];
-                if outcome.status != "matched" {
+                if outcome.status != RowStatus::Matched {
                     blocked.resize(count, None);
                     blocked[i].get_or_insert_with(|| Outcome {
                         status: outcome.status,
@@ -430,7 +431,7 @@ fn read_bridges<'a>(
                             "{} {}: requires {dependency} ({})",
                             rel.id,
                             outcome.status,
-                            outcome.reason.as_deref().unwrap_or(outcome.status)
+                            outcome.reason.as_deref().unwrap_or(outcome.status.as_str())
                         )),
                         inherited: true,
                         agreed_duplicates: false,
@@ -544,25 +545,37 @@ fn outcome(
     let rel = sides.rel;
     let found = pairs.found[l].len();
     if rel.cardinality == Cardinality::OneToMany {
-        return Outcome::new(rel, if found > 0 { "matched" } else { "unmatched" }, None);
+        return Outcome::new(
+            rel,
+            if found > 0 {
+                RowStatus::Matched
+            } else {
+                RowStatus::Unmatched
+            },
+            None,
+        );
     }
     if shared {
         let reason = "one_to_one target record is also matched by another anchor";
-        return Outcome::new(rel, "ambiguous", Some(reason.into()));
+        return Outcome::new(rel, RowStatus::Ambiguous, Some(reason.into()));
     }
     match found {
         0 => blocked.unwrap_or_else(|| {
             let reason = why_unmatched(sides, l, pairs.equal_keys[l]);
-            Outcome::new(rel, "unmatched", Some(reason))
+            Outcome::new(rel, RowStatus::Unmatched, Some(reason))
         }),
-        1 => Outcome::new(rel, "matched", None),
+        1 => Outcome::new(rel, RowStatus::Matched, None),
         n if agreed => Outcome {
-            status: "matched",
+            status: RowStatus::Matched,
             reason: Some(format!("{} matched: {n} agreeing candidates", rel.id)),
             inherited: false,
             agreed_duplicates: true,
         },
-        n => Outcome::new(rel, "ambiguous", Some(format!("{n} qualified candidates"))),
+        n => Outcome::new(
+            rel,
+            RowStatus::Ambiguous,
+            Some(format!("{n} qualified candidates")),
+        ),
     }
 }
 
@@ -660,7 +673,8 @@ fn collect_upstream_agreed(
             if outcome.agreed_duplicates {
                 reasons.push(outcome.clone());
             }
-            if outcome.status != "matched" || matches.candidates[id][source_row].is_empty() {
+            if outcome.status != RowStatus::Matched || matches.candidates[id][source_row].is_empty()
+            {
                 break;
             }
             if let Some(hop) = recipe.relationship(id) {
@@ -688,15 +702,16 @@ pub(super) fn resolve_path(
     for rel_id in path {
         let rel = recipe
             .relationship(rel_id)
-            .ok_or_else(|| Error::new("UNKNOWN_PATH", "execution", rel_id.clone()))?;
+            .ok_or_else(|| Error::new("UNKNOWN_PATH", Phase::Execution, rel_id.clone()))?;
         if rel.from != current {
-            return Err(Error::new("INVALID_PATH", "execution", rel.id.clone()));
+            return Err(Error::new("INVALID_PATH", Phase::Execution, rel.id.clone()));
         }
         if current != anchor {
             extra_hops.push((rel.id.clone(), position));
         }
         let outcome = &matches.outcomes[&rel.id][position];
-        if outcome.status != "matched" || matches.candidates[&rel.id][position].is_empty() {
+        if outcome.status != RowStatus::Matched || matches.candidates[&rel.id][position].is_empty()
+        {
             reasons.push(outcome.clone());
             return Ok(Value::Null);
         }
@@ -710,7 +725,11 @@ pub(super) fn resolve_path(
         current = &rel.to;
     }
     if current != source {
-        return Err(Error::new("INVALID_PATH", "execution", source.to_string()));
+        return Err(Error::new(
+            "INVALID_PATH",
+            Phase::Execution,
+            source.to_string(),
+        ));
     }
     Ok(sources
         .row(current, position)

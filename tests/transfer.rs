@@ -88,7 +88,7 @@ fn database(path: &Path, statements: &[&str]) {
 fn binding(path: &Path, adapter: &str, settings: Json) -> Binding {
     Binding {
         path: path.into(),
-        adapter: adapter.into(),
+        adapter: Adapter::named(adapter).unwrap(),
         settings: serde_json::from_value(settings).unwrap(),
     }
 }
@@ -175,7 +175,7 @@ impl Fixture {
     fn succeeded(&self) -> RunReport {
         let report = self.run();
         assert!(
-            report.status.starts_with("succeeded"),
+            report.status.as_str().starts_with("succeeded"),
             "{} {:?}",
             report.status,
             report.diagnostics
@@ -184,7 +184,7 @@ impl Fixture {
     }
     fn failure(&self) -> Error {
         let report = self.run();
-        assert_eq!(report.status, "failed", "{:?}", report.diagnostics);
+        assert_eq!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
         assert!(report.tables.is_empty(), "failed runs publish no tables");
         report.diagnostics[0].clone()
     }
@@ -429,7 +429,7 @@ fn a_transfer_above_the_key_limit_stays_local_or_is_infeasible() {
     f.policy.placement = Placement::RequireSource;
     let error = f.failure();
     assert_eq!(error.code, "PLACEMENT_INFEASIBLE");
-    assert_eq!(error.phase, "source");
+    assert_eq!(error.phase.as_str(), "source");
     assert_eq!(
         error.subject.as_deref(),
         Some("relationship:customer/target")
@@ -468,7 +468,7 @@ fn a_target_with_another_use_is_never_reduced() {
     }
     let error = f.failure();
     assert_eq!(error.code, "PLACEMENT_INFEASIBLE");
-    assert_eq!(error.phase, "planning");
+    assert_eq!(error.phase.as_str(), "planning");
     assert_eq!(
         error.subject.as_deref(),
         Some("relationship:customer/target")
@@ -632,7 +632,7 @@ fn compound_keys_compare_stored_values_without_affinity_or_collation() {
         let report =
             ExecutionContext::default().run(&recipe, &bindings, policy, &AtomicBool::new(false));
         assert!(
-            report.status.starts_with("succeeded"),
+            report.status.as_str().starts_with("succeeded"),
             "{:?}",
             report.diagnostics
         );
@@ -725,7 +725,7 @@ fn thousands_of_keys_transfer_within_the_default_limit() {
     let reduced =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
     assert!(
-        reduced.status.starts_with("succeeded"),
+        reduced.status.as_str().starts_with("succeeded"),
         "{:?}",
         reduced.diagnostics
     );

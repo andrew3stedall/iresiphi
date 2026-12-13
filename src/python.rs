@@ -16,9 +16,10 @@
 //! raises `iresiphi.errors.RunInterrupted` (a `KeyboardInterrupt` subclass)
 //! carrying the run report.
 use crate::{
-    CancellationToken, Error, ExecutionContext, Policy, Recipe, RunPhase, RunReport,
+    CancellationToken, Error, ExecutionContext, Policy, Recipe, RunPhase, RunReport, RunStatus,
     access::Access,
-    model::{Catalog, Value},
+    model::{Catalog, Phase, Severity, Value},
+    validation::CheckStatus,
 };
 use pyo3::{
     exceptions::{PyKeyboardInterrupt, PyRuntimeError, PyUnicodeEncodeError},
@@ -43,7 +44,7 @@ const MAX_BATCH_ROWS: usize = 8192;
 // ---------------------------------------------------------------------------
 // Errors: every failure is an `iresiphi.errors` exception carrying a full record.
 
-fn record(code: &str, phase: &str, message: impl Into<String>) -> Error {
+fn record(code: &str, phase: Phase, message: impl Into<String>) -> Error {
     Error::new(code, phase, message).completed()
 }
 
@@ -79,7 +80,7 @@ fn closed_error(py: Python<'_>, handle: &str) -> PyErr {
         py,
         &record(
             "HANDLE_CLOSED",
-            "python",
+            Phase::Python,
             format!("the {handle} handle is closed"),
         )
         .with_subject(handle.to_string())
@@ -93,7 +94,7 @@ fn closed_error(py: Python<'_>, handle: &str) -> PyErr {
 // Python -> Rust: only portable declarative values cross the boundary.
 
 fn non_portable(place: &str, message: impl Into<String>) -> Error {
-    record("NON_PORTABLE", "portability", message)
+    record("NON_PORTABLE", Phase::Portability, message)
         .with_subject(if place.is_empty() { "/" } else { place }.to_string())
         .with_remediation(
             "Recipes, bindings and policies are portable data: use str, int, bool, None, lists, dicts and the tagged literal builders in iresiphi.build. Host callbacks, floats and live objects are rejected.",
@@ -201,7 +202,7 @@ fn document_text(value: &Bound<'_, PyAny>) -> Result<String, Error> {
 fn parse_argument<T: serde::de::DeserializeOwned>(
     value: &Bound<'_, PyAny>,
     code: &str,
-    phase: &str,
+    phase: Phase,
 ) -> Result<T, Error> {
     let text = document_text(value)?;
     serde_json::from_str(&text).map_err(|e| record(code, phase, e.to_string()))
@@ -235,7 +236,7 @@ fn value_to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny
                     py,
                     &record(
                         "INVALID_VALUE",
-                        "python",
+                        Phase::Python,
                         "Int64 text is not a signed 64-bit integer",
                     ),
                 )
@@ -247,7 +248,7 @@ fn value_to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny
             let date = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| {
                 iresiphi_error(
                     py,
-                    &record("INVALID_VALUE", "python", "invalid calendar date"),
+                    &record("INVALID_VALUE", Phase::Python, "invalid calendar date"),
                 )
             })?;
             use chrono::Datelike;
@@ -256,7 +257,7 @@ fn value_to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny
                     py,
                     &record(
                         "VALUE_OUT_OF_RANGE",
-                        "python",
+                        Phase::Python,
                         "date year is outside datetime.date's 1..9999 range",
                     )
                     .with_remediation(
@@ -303,7 +304,7 @@ fn json_to_py<'py>(py: Python<'py>, value: &Json) -> PyResult<Bound<'py, PyAny>>
 
 fn to_py<T: serde::Serialize>(py: Python<'_>, value: &T) -> PyResult<Py<PyAny>> {
     let value = serde_json::to_value(value)
-        .map_err(|e| iresiphi_error(py, &record("INTERNAL_ERROR", "python", e.to_string())))?;
+        .map_err(|e| iresiphi_error(py, &record("INTERNAL_ERROR", Phase::Python, e.to_string())))?;
     Ok(json_to_py(py, &value)?.unbind())
 }
 
@@ -397,7 +398,7 @@ impl PyRecipe {
                         py,
                         &record(
                             "MISSING_BINDING",
-                            "validation",
+                            Phase::Validation,
                             "data checks require bindings",
                         ),
                     ));
@@ -434,12 +435,12 @@ impl PyRecipe {
                     let error = report
                         .checks
                         .iter()
-                        .find(|c| c.id == "data" && c.status == "cancelled")
+                        .find(|c| c.id == "data" && c.status == CheckStatus::Cancelled)
                         .and_then(|c| c.diagnostic.clone())
                         .unwrap_or_else(|| {
                             record(
                                 "INTERRUPTED",
-                                "python",
+                                Phase::Python,
                                 "KeyboardInterrupt arrived after validation had finished its data checks",
                             )
                         });
@@ -464,7 +465,7 @@ impl PyRecipe {
                     py,
                     &record(
                         "INVALID_ARGUMENT",
-                        "validation",
+                        Phase::Validation,
                         "a policy applies to bindings; supply them too",
                     ),
                 ));
@@ -493,7 +494,7 @@ impl PyRecipe {
                     py,
                     &record(
                         "INVALID_ARGUMENT",
-                        "explain",
+                        Phase::Explain,
                         "a policy applies to bindings; supply them too",
                     ),
                 ));
@@ -577,10 +578,10 @@ fn arguments(
     policy: Option<&Bound<'_, PyAny>>,
     destination: Option<&std::path::Path>,
 ) -> PyResult<Access> {
-    parse_argument(bindings, "INVALID_BINDING", "binding")
+    parse_argument(bindings, "INVALID_BINDING", Phase::Binding)
         .and_then(|bindings| {
             let policy = policy
-                .map(|policy| parse_argument(policy, "INVALID_POLICY", "policy"))
+                .map(|policy| parse_argument(policy, "INVALID_POLICY", Phase::Policy))
                 .transpose()?;
             crate::access::resolve(bindings, policy, destination)
         })
@@ -605,7 +606,7 @@ impl PyCatalog {
 impl PyCatalog {
     #[new]
     fn new(py: Python<'_>, document: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let catalog: Catalog = parse_argument(document, "INVALID_CATALOG", "catalog")
+        let catalog: Catalog = parse_argument(document, "INVALID_CATALOG", Phase::Catalog)
             .map_err(|e| iresiphi_error(py, &e))?;
         Ok(Self {
             inner: Mutex::new(Some(catalog)),
@@ -671,7 +672,7 @@ impl PyToken {
                     py,
                     &record(
                         "INVALID_ARGUMENT",
-                        "cancellation",
+                        Phase::Cancellation,
                         format!("unknown run phase {other:?}"),
                     ),
                 ));
@@ -719,13 +720,17 @@ impl PyRun {
             None => Ok(cap),
             Some(0) => Err(iresiphi_error(
                 py,
-                &record("INVALID_ARGUMENT", "python", "batch rows must be positive"),
+                &record(
+                    "INVALID_ARGUMENT",
+                    Phase::Python,
+                    "batch rows must be positive",
+                ),
             )),
             Some(rows) if rows > cap => Err(iresiphi_error(
                 py,
                 &record(
                     "RESOURCE_LIMIT",
-                    "python",
+                    Phase::Python,
                     format!("a batch of {rows} rows exceeds the batch row limit {cap}"),
                 )
                 .with_check("budget".to_string()),
@@ -781,7 +786,7 @@ impl PyRun {
                 py,
                 &record(
                     "RESOURCE_LIMIT",
-                    "python",
+                    Phase::Python,
                     format!(
                         "one record of {size} decoded bytes exceeds the batch byte limit {}",
                         self.batch_bytes
@@ -870,7 +875,7 @@ impl PyRun {
     /// `succeeded`, `succeeded_with_unresolved`, `failed` or `cancelled`.
     #[getter]
     fn status(&self, py: Python<'_>) -> PyResult<String> {
-        Ok(self.report(py)?.status.clone())
+        Ok(self.report(py)?.status.to_string())
     }
     #[getter]
     fn manifest(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -1129,11 +1134,11 @@ impl PyContext {
                 Some(path) => context.run_bundle(&recipe, &bindings, &policy, &path, &worker_token),
                 None => context.run(&recipe, &bindings, &policy, &worker_token),
             })?;
-        let status = report.status.clone();
+        let status = report.status;
         let primary = report
             .diagnostics
             .iter()
-            .find(|d| d.severity == "error")
+            .find(|d| d.severity == Severity::Error)
             .or_else(|| report.diagnostics.first())
             .cloned();
         let handle = Py::new(
@@ -1153,11 +1158,11 @@ impl PyContext {
                     .setattr("iresiphi_report", handle.clone_ref(py));
                 return Err(signal);
             }
-            let error = match (status.as_str(), primary) {
-                ("cancelled", Some(error)) => error,
+            let error = match (status, primary) {
+                (RunStatus::Cancelled, Some(error)) => error,
                 _ => record(
                     "INTERRUPTED",
-                    "python",
+                    Phase::Python,
                     format!(
                         "KeyboardInterrupt arrived after the run finished with status {status}; the result was not revoked"
                     ),
@@ -1167,16 +1172,16 @@ impl PyContext {
             err.set_cause(py, Some(signal));
             return Err(err);
         }
-        match status.as_str() {
-            "succeeded" | "succeeded_with_unresolved" => Ok(handle),
-            "cancelled" => {
-                let error =
-                    primary.unwrap_or_else(|| record("CANCELLED", "execution", "run cancelled"));
+        match status {
+            RunStatus::Succeeded | RunStatus::SucceededWithUnresolved => Ok(handle),
+            RunStatus::Cancelled => {
+                let error = primary
+                    .unwrap_or_else(|| record("CANCELLED", Phase::Execution, "run cancelled"));
                 Err(raise(py, "RunCancelled", &error, Some(handle)))
             }
-            _ => {
-                let error =
-                    primary.unwrap_or_else(|| record("EXECUTION_ERROR", "execution", "run failed"));
+            RunStatus::Failed => {
+                let error = primary
+                    .unwrap_or_else(|| record("EXECUTION_ERROR", Phase::Execution, "run failed"));
                 Err(raise(py, "IresiphiError", &error, Some(handle)))
             }
         }
@@ -1208,7 +1213,12 @@ fn wait_for_worker<T: Send + 'static>(
             drop(sender);
             worker_wake.finish();
         })
-        .map_err(|e| iresiphi_error(py, &record("INTERNAL_ERROR", "execution", e.to_string())))?;
+        .map_err(|e| {
+            iresiphi_error(
+                py,
+                &record("INTERNAL_ERROR", Phase::Execution, e.to_string()),
+            )
+        })?;
     let mut receiver = Some(receiver);
     let mut signal: Option<PyErr> = None;
     let outcome = loop {
@@ -1243,7 +1253,7 @@ fn wait_for_worker<T: Send + 'static>(
                     .unwrap_or_else(|| "worker panicked".into()),
                 _ => "worker exited without a report".into(),
             };
-            let err = iresiphi_error(py, &record("INTERNAL_ERROR", "execution", detail));
+            let err = iresiphi_error(py, &record("INTERNAL_ERROR", Phase::Execution, detail));
             if let Some(signal) = signal {
                 err.set_cause(py, Some(signal));
             }
@@ -1340,13 +1350,14 @@ fn cleanup_staging(
     directory: PathBuf,
     policy: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
-    let policy: Policy =
-        parse_argument(policy, "INVALID_POLICY", "policy").map_err(|e| iresiphi_error(py, &e))?;
+    let policy: Policy = parse_argument(policy, "INVALID_POLICY", Phase::Policy)
+        .map_err(|e| iresiphi_error(py, &e))?;
     let report = py
         .detach(move || crate::sink::cleanup_staging(&directory, &policy))
         .map_err(|e| iresiphi_error(py, &e.completed()))?;
-    let json = serde_json::to_value(report)
-        .map_err(|e| iresiphi_error(py, &record("INTERNAL_ERROR", "cleanup", e.to_string())))?;
+    let json = serde_json::to_value(report).map_err(|e| {
+        iresiphi_error(py, &record("INTERNAL_ERROR", Phase::Cleanup, e.to_string()))
+    })?;
     Ok(json_to_py(py, &json)?.unbind())
 }
 
@@ -1402,7 +1413,7 @@ fn from_tagged(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> 
     let tagged: Value = serde_json::from_value(json).map_err(|error| {
         iresiphi_error(
             py,
-            &record("INVALID_VALUE", "python", tagged_error_message(error)),
+            &record("INVALID_VALUE", Phase::Python, tagged_error_message(error)),
         )
     })?;
     let tagged = crate::validation::canonical_value(&tagged)

@@ -82,7 +82,7 @@ fn ledger() -> Ledger {
             id.into(),
             Binding {
                 path,
-                adapter: "csv".into(),
+                adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
         );
@@ -165,7 +165,7 @@ impl Ledger {
     fn succeeded(&self) -> RunReport {
         let report = self.run();
         assert!(
-            report.status.starts_with("succeeded"),
+            report.status.as_str().starts_with("succeeded"),
             "{} {:?}",
             report.status,
             report.diagnostics
@@ -198,7 +198,7 @@ fn row<'a>(table: &'a Table, keys: &[(&str, &str)]) -> &'a BTreeMap<String, Valu
         .unwrap_or_else(|| panic!("no row {keys:?} in {table:?}"))
 }
 fn failure(report: &RunReport) -> &str {
-    assert_eq!(report.status, "failed", "{:?}", report.diagnostics);
+    assert_eq!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
     assert!(report.tables.is_empty(), "failed runs publish no tables");
     &report.diagnostics[0].code
 }
@@ -309,14 +309,14 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
     l.policy.limits.target_bytes = 0;
     l.add_column("cost", detail("line_components", "sum", Some("amount")));
     let report = l.run();
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     let error = report
         .diagnostics
         .iter()
-        .find(|d| d.code == "DETAIL_MULTIPLE_PARENTS" && d.severity == "error")
+        .find(|d| d.code == "DETAIL_MULTIPLE_PARENTS" && d.severity.as_str() == "error")
         .unwrap();
     assert_eq!(error.check.as_deref(), Some("aggregate.detail_parent"));
-    assert_eq!(error.count_status, "unknown");
+    assert_eq!(error.count_status.as_str(), "unknown");
     assert_eq!(error.affected_count, None);
     assert_eq!(error.samples.len(), 1);
     assert_eq!(error.samples[0].source.as_ref(), "components");
@@ -338,7 +338,7 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
         filtered
             .diagnostics
             .iter()
-            .any(|d| d.code == "DETAIL_MULTIPLE_PARENTS" && d.severity == "warning")
+            .any(|d| d.code == "DETAIL_MULTIPLE_PARENTS" && d.severity.as_str() == "warning")
     );
     assert_eq!(
         text(&row(&filtered.tables["review"], &[("id", "L5")])["cost"]),
@@ -373,11 +373,11 @@ fn detail_aggregates_in_unselected_feature_branches_still_check_parentage() {
     );
 
     let report = l.run();
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert!(report.diagnostics.iter().any(|error| {
         error.code == "DETAIL_MULTIPLE_PARENTS"
             && error.check.as_deref() == Some("aggregate.detail_parent")
-            && error.severity == "error"
+            && error.severity.as_str() == "error"
     }));
 }
 
@@ -531,7 +531,12 @@ fn empty_anchor_population_succeeds_with_zero_counts_and_no_manufactured_groups(
     );
     l.output()["eligibility"] = json!({"op":"literal","value":{"kind":"boolean","value":false}});
     let report = l.run();
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     assert!(
         report.tables["review"].is_empty(),
         "no group is manufactured"
@@ -1194,7 +1199,7 @@ fn duplicate_detail_identity_fails_instead_of_deduplicating_amounts() {
 // --- Unsupported operations ------------------------------------------------------
 
 #[test]
-fn deferred_aggregations_and_allocation_fail_validation_without_inventing_shares() {
+fn deferred_aggregations_and_allocation_do_not_load() {
     for function in [
         "average",
         "avg",
@@ -1210,27 +1215,16 @@ fn deferred_aggregations_and_allocation_fail_validation_without_inventing_shares
         "allocate",
         "allocation",
     ] {
+        let refused = |l: &Ledger| Recipe::from_json(&l.doc.to_string()).unwrap_err().code;
         let mut l = ledger();
         l.group(
             &["currency"],
             vec![measure("m", function, field("lines", "billed"))],
         );
-        assert_eq!(
-            static_code(&l.recipe()),
-            "UNSUPPORTED_OPERATION",
-            "{function}"
-        );
-        let report = l.run();
-        assert_eq!(failure(&report), "UNSUPPORTED_OPERATION", "{function}");
-
+        assert_eq!(refused(&l), "UNSUPPORTED_OPERATION", "{function}");
         let mut l = ledger();
         l.add_column("m", detail("line_components", function, Some("amount")));
-        assert_eq!(
-            static_code(&l.recipe()),
-            "UNSUPPORTED_OPERATION",
-            "{function}"
-        );
-        assert_eq!(failure(&l.run()), "UNSUPPORTED_OPERATION", "{function}");
+        assert_eq!(refused(&l), "UNSUPPORTED_OPERATION", "{function}");
     }
     // An allocation of the invoice total across components by weight is deferred:
     // the document fails to load instead of producing invented shares.
@@ -1389,7 +1383,8 @@ fn comparison_summary_selects_resolved_lines_explicitly_and_never_claims_complet
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );

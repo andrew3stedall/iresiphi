@@ -14,6 +14,7 @@ pub mod eval;
 mod evidence;
 mod json_string;
 pub mod model;
+mod names;
 mod parallel;
 mod recipe_fault;
 pub mod record;
@@ -25,7 +26,7 @@ pub use model::{Binding, Bindings, Error, Limits, Policy, Recipe};
 pub use validation::{explain, validate};
 pub mod engine;
 pub use cancel::{Cancellation, CancellationToken, RunPhase};
-pub use engine::{ExecutionContext, RunReport};
+pub use engine::{ExecutionContext, RunReport, RunStatus};
 #[cfg(unix)]
 pub mod sink;
 #[cfg(windows)]

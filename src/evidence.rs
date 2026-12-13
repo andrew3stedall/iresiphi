@@ -2,6 +2,7 @@
 //! Fields are declared in lexical order to preserve the JSON previously emitted
 //! from sorted JSON objects, including inside CSV cells.
 use crate::{
+    engine::RowStatus,
     model::{Cardinality, Row, SourceReference, Value},
     record::FieldMap,
 };
@@ -56,7 +57,7 @@ pub(crate) struct Candidate<'a> {
     pub(crate) output: &'a str,
     pub(crate) relationship: &'a str,
     pub(crate) selected: bool,
-    pub(crate) status: &'a str,
+    pub(crate) status: RowStatus,
 }
 
 #[derive(Serialize)]
@@ -80,7 +81,7 @@ pub(crate) struct Lookup<'a> {
     pub(crate) reason: Option<&'a str>,
     pub(crate) relationship: &'a str,
     pub(crate) selected: Option<Reference<'a>>,
-    pub(crate) status: &'a str,
+    pub(crate) status: RowStatus,
 }
 
 #[derive(Serialize)]
@@ -107,7 +108,7 @@ pub(crate) struct Primary<'a> {
     #[serde(serialize_with = "lookups")]
     pub(crate) relationships: smallvec::SmallVec<[Lookup<'a>; 4]>,
     pub(crate) source: Reference<'a>,
-    pub(crate) status: &'a str,
+    pub(crate) status: RowStatus,
 }
 
 fn observations<S: serde::Serializer>(

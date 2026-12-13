@@ -207,7 +207,7 @@ pub(super) fn inspect(
             .query_row("PRAGMA encoding", [], |r| r.get(0))
             .map_err(sql_error)?;
         if encoding != "UTF-8" {
-            return Err(Error::new("PLACEMENT_INFEASIBLE", "source", format!("policy placement require_source cannot be met for {}: the database stores text as {encoding}", pushed.stage)).with_subject(pushed.stage.clone()).with_remediation("Use placement prefer_source or local; the policy is not overridden."));
+            return Err(Error::new("PLACEMENT_INFEASIBLE", Phase::Source, format!("policy placement require_source cannot be met for {}: the database stores text as {encoding}", pushed.stage)).with_subject(pushed.stage.clone()).with_remediation("Use placement prefer_source or local; the policy is not overridden."));
         }
     }
     Ok(())
@@ -557,7 +557,7 @@ pub(super) fn read(
         if reason.is_encoding() {
             return Err(Error::new(
                 "PLACEMENT_INFEASIBLE",
-                "source",
+                Phase::Source,
                 format!(
                     "policy placement require_source cannot be met for {}: {reason}",
                     pushed.stage

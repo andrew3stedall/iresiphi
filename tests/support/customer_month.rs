@@ -122,7 +122,7 @@ fn files(dir: &std::path::Path) -> Bindings {
             id.into(),
             Binding {
                 path,
-                adapter: "csv".into(),
+                adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
         );
@@ -210,7 +210,7 @@ impl Fixture {
     pub fn succeeded(&self) -> RunReport {
         let report = self.run();
         assert!(
-            report.status.starts_with("succeeded"),
+            report.status.as_str().starts_with("succeeded"),
             "{} {:?}",
             report.status,
             report.diagnostics
@@ -255,7 +255,7 @@ pub fn cell<'a>(table: &'a Table, customer: &str, month: &str, column: &str) -> 
 }
 
 pub fn failure(report: &RunReport) -> &Error {
-    assert_eq!(report.status, "failed", "{:?}", report.diagnostics);
+    assert_eq!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
     assert!(report.tables.is_empty(), "failed runs publish no tables");
     &report.diagnostics[0]
 }

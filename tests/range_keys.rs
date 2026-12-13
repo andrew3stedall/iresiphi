@@ -328,7 +328,7 @@ fn csv_binding(dir: &Path, name: &str, contents: &str) -> Binding {
     fs::write(&path, contents).unwrap();
     Binding {
         path,
-        adapter: "csv".into(),
+        adapter: iresiphi::model::Adapter::Csv,
         settings: BTreeMap::new(),
     }
 }
@@ -410,7 +410,8 @@ fn half_open_decimal_weight_breaks_handle_boundaries_open_bounds_gaps_and_nulls(
     let policy = test_policy(dir.path());
     let report = run_mem(&recipe, &bindings, &policy);
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -511,7 +512,7 @@ fn inclusive_upper_inclusive_and_exclusive_bounds_and_overlapping_ambiguity() {
         ),
     );
     let report = run_mem(&inc_recipe, &bindings, &policy);
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     let amb = row_by_id(&report, "review", "L_boundary");
     assert_eq!(str_val(&amb["_status"]), Some("ambiguous"));
     assert_eq!(amb["rate"], Value::Null);
@@ -540,7 +541,7 @@ fn inclusive_upper_inclusive_and_exclusive_bounds_and_overlapping_ambiguity() {
     let mut strict_doc = weight_break_recipe(Some("inclusive"));
     strict_doc["relationships"][0]["strict"] = json!(true);
     let strict_report = run_mem(&recipe_from(strict_doc), &bindings, &policy);
-    assert_eq!(strict_report.status, "failed");
+    assert_eq!(strict_report.status.as_str(), "failed");
     assert!(strict_report.tables.is_empty());
     assert!(
         strict_report
@@ -720,7 +721,7 @@ fn range_only_int64_lookup_and_combined_validity_with_range_keys() {
         ),
     );
     let report = run_mem(&recipe, &bindings, &policy);
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(
         str_val(&row_by_id(&report, "out", "S_frozen")["tier"]),
         Some("frozen_h1")
@@ -798,7 +799,7 @@ fn invalid_and_empty_range_intervals_fail_run_and_full_validation() {
         );
         let policy = test_policy(dir.path());
         let report = run_mem(&recipe, &bindings, &policy);
-        assert_eq!(report.status, "failed", "{label}");
+        assert_eq!(report.status.as_str(), "failed", "{label}");
         assert!(report.tables.is_empty(), "{label}");
         let d = report
             .diagnostics
@@ -822,7 +823,7 @@ fn invalid_and_empty_range_intervals_fail_run_and_full_validation() {
             .iter()
             .find(|c| c.id == "data.rate_validity")
             .unwrap();
-        assert_eq!(rv.status, "failed", "{label}");
+        assert_eq!(rv.status.as_str(), "failed", "{label}");
     }
 }
 
@@ -953,7 +954,8 @@ fn bridged_range_key_works_when_targets_spill_and_inherits_upstream_ambiguity() 
         policy.limits.target_bytes = budget;
         let report = run_mem(&recipe, &bindings, &policy);
         assert_eq!(
-            report.status, "succeeded_with_unresolved",
+            report.status.as_str(),
+            "succeeded_with_unresolved",
             "budget={budget}"
         );
         assert_eq!(
@@ -1074,7 +1076,12 @@ fn multiple_range_keys_and_high_precision_decimal_fallback() {
     );
     let policy = test_policy(dir.path());
     let report = run_mem(&recipe, &bindings, &policy);
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     assert_eq!(
         str_val(&row_by_id(&report, "out", "L1")["code"]),
         Some("LIGHT_SHORT")
@@ -1164,7 +1171,7 @@ fn sqlite_placement_keeps_range_qualified_target_local_and_validates_all_interva
         "lines".into(),
         Binding {
             path: db_path.clone(),
-            adapter: "sqlite".into(),
+            adapter: iresiphi::model::Adapter::Sqlite,
             settings: BTreeMap::from([("table".into(), json!("lines"))]),
         },
     );
@@ -1172,7 +1179,7 @@ fn sqlite_placement_keeps_range_qualified_target_local_and_validates_all_interva
         "rates".into(),
         Binding {
             path: db_path,
-            adapter: "sqlite".into(),
+            adapter: iresiphi::model::Adapter::Sqlite,
             settings: BTreeMap::from([("table".into(), json!("rates"))]),
         },
     );
@@ -1190,7 +1197,7 @@ fn sqlite_placement_keeps_range_qualified_target_local_and_validates_all_interva
         .expect("target placement decision");
     assert_eq!(decision["placement"], "local", "decision={decision:?}");
     let report = run_mem(&recipe, &bindings, &prefer);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert!(
         report
             .diagnostics
@@ -1204,7 +1211,7 @@ fn sqlite_placement_keeps_range_qualified_target_local_and_validates_all_interva
     let mut require = test_policy(dir.path());
     require.placement = Placement::RequireSource;
     let req_report = run_mem(&recipe, &bindings, &require);
-    assert_eq!(req_report.status, "failed");
+    assert_eq!(req_report.status.as_str(), "failed");
     assert!(
         req_report
             .diagnostics

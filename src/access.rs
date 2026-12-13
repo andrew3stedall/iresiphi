@@ -2,10 +2,11 @@
 //!
 //! Naming a file in the call that uses it is permission for that file. A policy that
 //! lists roots is checked as it stands; one that lists none gets the roots here.
-use crate::model::{Binding, Bindings, Error, Policy};
+use crate::model::{Adapter, Binding, Bindings, Error, Phase, Policy};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+const NAME_FILES: &str = "Name each source's file by its type: json(path), csv(path), xlsx(path, sheet) or sqlite(path, table).";
 const ROOTS: [&str; 2] = ["allowed_read_roots", "allowed_output_roots"];
 
 /// A run's files and the policy they are used under.
@@ -60,25 +61,33 @@ fn files(bindings: Value) -> Result<Bindings, Error> {
     };
     bindings
         .into_iter()
-        .map(|(source, file)| {
-            let file: Binding = match file {
-                Value::Object(_) => {
-                    serde_json::from_value(file).map_err(|e| not_a_binding(e.to_string()))
-                }
-                _ => Err(not_a_binding("expected a file, such as csv(path)".into())),
-            }
-            .map_err(|e| e.with_subject(format!("source:{source}")))?;
-            Ok((source, file))
+        .map(|(source, named)| match file(named) {
+            Ok(binding) => Ok((source, binding)),
+            Err(e) => Err(e.with_subject(format!("source:{source}"))),
         })
         .collect()
 }
+fn file(named: Value) -> Result<Binding, Error> {
+    if !named.is_object() {
+        return Err(not_a_binding("expected a file, such as csv(path)".into()));
+    }
+    if let Some(adapter) = named["adapter"].as_str()
+        && Adapter::named(adapter).is_none()
+    {
+        return Err(Error::new(
+            "UNSUPPORTED_ADAPTER",
+            Phase::Binding,
+            format!("there is no adapter {adapter:?}"),
+        )
+        .with_remediation(NAME_FILES));
+    }
+    serde_json::from_value(named).map_err(|e| not_a_binding(e.to_string()))
+}
 fn not_a_binding(message: String) -> Error {
-    Error::new("INVALID_BINDING", "binding", message).with_remediation(
-        "Name each source's file by its type: json(path), csv(path), xlsx(path, sheet) or sqlite(path, table).",
-    )
+    Error::new("INVALID_BINDING", Phase::Binding, message).with_remediation(NAME_FILES)
 }
 fn invalid(cause: serde_json::Error) -> Error {
-    Error::new("INVALID_POLICY", "policy", cause.to_string())
+    Error::new("INVALID_POLICY", Phase::Policy, cause.to_string())
 }
 
 /// The real path of `named`. The part that does not exist is kept as it was written, so

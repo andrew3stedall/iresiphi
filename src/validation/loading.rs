@@ -91,8 +91,23 @@ const DEFERRED_TYPES: [&str; 7] = [
     "double",
 ];
 
-/// Name the first deferred operation or type in the document, and where it is.
-fn deferred(value: &Json, pointer: &str) -> Result<()> {
+/// The aggregate function of an aggregate expression, or of a measure in an output's
+/// list of `aggregates`.
+fn aggregate_function<'a>(
+    map: &'a serde_json::Map<String, Json>,
+    pointer: &str,
+) -> Option<&'a str> {
+    let measure = || pointer.rsplit('/').nth(1) == Some("aggregates");
+    if map.get("op").is_some_and(|op| op == "aggregate") || measure() {
+        map.get("function").and_then(Json::as_str)
+    } else {
+        None
+    }
+}
+
+/// Name the first operation, aggregate function or type in the document that format
+/// 0.1 does not have, and where it is.
+fn refuse_unsupported(value: &Json, pointer: &str) -> Result<()> {
     match value {
         Json::Object(map) => {
             if let Some(op) = map.get("op").and_then(Json::as_str) {
@@ -102,6 +117,18 @@ fn deferred(value: &Json, pointer: &str) -> Result<()> {
                         format!("operation {op} at {pointer} is deferred in format 0.1"),
                     ));
                 }
+            }
+            if let Some(function) = aggregate_function(map, pointer)
+                && AggregateFunction::named(function).is_none()
+            {
+                let known: Vec<_> = AggregateFunction::ALL.iter().map(|f| f.as_str()).collect();
+                return Err(error(
+                    "UNSUPPORTED_OPERATION",
+                    format!(
+                        "aggregate function {function} at {pointer} is not supported in format 0.1; use one of {}",
+                        known.join(", ")
+                    ),
+                ));
             }
             if let Some(kind) = map.get("kind").and_then(Json::as_str) {
                 if DEFERRED_TYPES.contains(&kind) {
@@ -115,12 +142,12 @@ fn deferred(value: &Json, pointer: &str) -> Result<()> {
                 if pointer.is_empty() && key == "annotations" {
                     continue;
                 }
-                deferred(child, &format!("{pointer}/{key}"))?;
+                refuse_unsupported(child, &format!("{pointer}/{key}"))?;
             }
         }
         Json::Array(values) => {
             for (i, child) in values.iter().enumerate() {
-                deferred(child, &format!("{pointer}/{i}"))?;
+                refuse_unsupported(child, &format!("{pointer}/{i}"))?;
             }
         }
         _ => {}
@@ -169,7 +196,7 @@ impl Recipe {
         })?;
         let value: Json =
             serde_json::from_str(text).map_err(|e| error("INVALID_RECIPE", e.to_string()))?;
-        deferred(&value, "")?;
+        refuse_unsupported(&value, "")?;
         let r: Self = serde_json::from_str(text)
             .map_err(|e| crate::recipe_fault::not_a_recipe(&value, &e))?;
         static_checks(&r)?;

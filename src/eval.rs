@@ -8,7 +8,7 @@ use crate::{
 };
 use std::cmp::Ordering;
 fn fail(code: &str, message: impl Into<String>) -> Error {
-    Error::new(code, "execution", message)
+    Error::new(code, Phase::Execution, message)
 }
 fn decimal(v: &Value) -> Result<Decimal> {
     if let Value::Decimal { value } = v {

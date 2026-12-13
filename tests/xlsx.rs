@@ -70,7 +70,7 @@ impl Case {
             "lines".into(),
             Binding {
                 path,
-                adapter: "xlsx".into(),
+                adapter: Adapter::Xlsx,
                 settings: BTreeMap::from([
                     ("sheet".into(), json!("Review")),
                     ("header_row".into(), json!(1)),
@@ -206,7 +206,7 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
             "invoice".to_string(),
             Binding {
                 path: root.path().join("invoice.json"),
-                adapter: "json".into(),
+                adapter: Adapter::Json,
                 settings: BTreeMap::new(),
             },
         ),
@@ -214,7 +214,7 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
             "enrichment".to_string(),
             Binding {
                 path: root.path().join("enrichment.xlsx"),
-                adapter: "xlsx".into(),
+                adapter: Adapter::Xlsx,
                 settings: BTreeMap::from([
                     ("sheet".into(), json!("Review")),
                     ("header_row".into(), json!(1)),
@@ -234,7 +234,12 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
     };
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     let enriched: BTreeMap<_, _> = report.tables["review"]
         .iter()
         .map(|r| {
@@ -329,7 +334,7 @@ fn a_large_dense_workbook_target_reads_alike_held_and_spilled() {
     let binding =
         |file: &str, adapter: &str, settings: BTreeMap<String, serde_json::Value>| Binding {
             path: root.path().join(file),
-            adapter: adapter.into(),
+            adapter: Adapter::named(adapter).unwrap(),
             settings,
         };
     let bindings = BTreeMap::from([
@@ -364,7 +369,12 @@ fn a_large_dense_workbook_target_reads_alike_held_and_spilled() {
         };
         let report =
             ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-        assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+        assert_eq!(
+            report.status.as_str(),
+            "succeeded",
+            "{:?}",
+            report.diagnostics
+        );
         report
     };
     let workbook = std::fs::metadata(root.path().join("enrichment.xlsx"))

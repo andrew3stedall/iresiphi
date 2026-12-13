@@ -144,7 +144,7 @@ pub(crate) fn recipient_eligible(recipe: &Recipe, p: &Population, row: &Row) -> 
                 if source != p.recipients || !path.is_empty() {
                     return Err(Error::new(
                         "INVALID_PATH",
-                        "execution",
+                        Phase::Execution,
                         "a population filter reads recipient fields only",
                     ));
                 }
@@ -276,7 +276,7 @@ fn retained_bytes(
             }
             retained = retained.saturating_add(
                 crate::admission::serialized_size(row)
-                    .map_err(|e| Error::new("SOURCE_ACCESS", "execution", e.to_string()))?,
+                    .map_err(|e| Error::new("SOURCE_ACCESS", Phase::Execution, e.to_string()))?,
             );
         }
     }
@@ -312,7 +312,7 @@ fn periods(p: &Population, streams: &crate::adapters::Streams) -> Result<(Vec<St
     let Some(from) = &p.period.from else {
         return Err(Error::new(
             "INVALID_POPULATION",
-            "execution",
+            Phase::Execution,
             format!("population {} declares no period set", p.id),
         ));
     };
@@ -322,7 +322,7 @@ fn periods(p: &Population, streams: &crate::adapters::Streams) -> Result<(Vec<St
     if found.invalid > 0 {
         return Err(Error::new(
             "INVALID_PERIOD",
-            "data",
+            Phase::Data,
             format!(
                 "{} {} records hold a {} that is not a calendar month YYYY-MM; the period set of population {} is never guessed",
                 found.invalid,
@@ -352,7 +352,7 @@ fn count_members(
     members.filter(|n| *n <= limit).ok_or_else(|| {
         Error::new(
             "RESOURCE_LIMIT",
-            "execution",
+            Phase::Execution,
             format!(
                 "population {} has {recipients} recipients × {periods} periods = {} members, more than limits.anchor_rows ({limit}); counted before any member was read",
                 p.id,

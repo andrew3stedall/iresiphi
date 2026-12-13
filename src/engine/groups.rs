@@ -2,6 +2,7 @@
 use super::{
     expressions::reduce,
     reasons::{Causes, group_reason},
+    status::{RowStatus, Standing},
     tag_expr,
 };
 use crate::model::*;
@@ -25,36 +26,10 @@ pub(super) struct Member {
     pub(super) reference: SourceReference,
 }
 
-/// How far a group can be trusted, from its least certain line.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Standing {
-    Matched,
-    /// A measure skipped a null input.
-    Incomplete,
-    Unresolved,
-}
-
-impl Standing {
-    /// The standing of a row with this `_status`.
-    pub(super) fn named(status: &str) -> Self {
-        match status {
-            "matched" => Standing::Matched,
-            "incomplete" => Standing::Incomplete,
-            _ => Standing::Unresolved,
-        }
-    }
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Standing::Matched => "matched",
-            Standing::Incomplete => "incomplete",
-            Standing::Unresolved => "unresolved",
-        }
-    }
-}
-
 /// One group, as the row it became.
 pub(super) struct GroupRow {
     pub(super) values: BTreeMap<String, Value>,
+    pub(super) status: RowStatus,
     /// What its `_reason` is made from, for an output that summarises this one.
     pub(super) causes: Causes,
 }
@@ -88,7 +63,7 @@ pub(super) fn group(
         let mut skipped = vec![];
         for (i, aggregate) in output.aggregates.iter().enumerate() {
             let values: Vec<Value> = lines.iter().filter_map(|m| m.inputs[i].clone()).collect();
-            if ["sum", "min", "max"].contains(&aggregate.function.as_str()) {
+            if aggregate.function.reads_value() {
                 let nulls = values.iter().filter(|v| **v == Value::Null).count();
                 if nulls > 0 {
                     skipped.push((aggregate.name.as_str(), nulls));
@@ -100,7 +75,7 @@ pub(super) fn group(
             }
             result.insert(
                 aggregate.name.clone(),
-                reduce(values.iter(), &aggregate.function).map_err(|e| {
+                reduce(values.iter(), aggregate.function).map_err(|e| {
                     tag_expr(
                         e,
                         format!("output:{}/aggregate:{}", output.id, aggregate.name),
@@ -115,13 +90,9 @@ pub(super) fn group(
         } else {
             Standing::Incomplete
         };
-        let status = lines.iter().map(|m| m.standing).fold(complete, Ord::max);
-        result.insert(
-            "_status".into(),
-            Value::String {
-                value: status.name().into(),
-            },
-        );
+        let standing = lines.iter().map(|m| m.standing).fold(complete, Ord::max);
+        let status = RowStatus::from(standing);
+        result.insert("_status".into(), status.into());
         let read: Vec<&Causes> = lines.iter().map(|line| &line.causes).collect();
         let (reason, causes) = group_reason(&output.id, &read, of_groups, &skipped);
         result.insert("_reason".into(), reason);
@@ -134,7 +105,7 @@ pub(super) fn group(
                     if source != output.id {
                         return Err(Error::new(
                             "GRAIN_VIOLATION",
-                            "execution",
+                            Phase::Execution,
                             format!("{source} has no single value after grouping"),
                         ));
                     }
@@ -162,6 +133,7 @@ pub(super) fn group(
         }
         rows.push(GroupRow {
             values: result,
+            status,
             causes,
         });
     }
@@ -201,7 +173,7 @@ fn check_context(
         .collect();
     Err(Error::new(
         "CONTEXT_NOT_CONSTANT",
-        "aggregate",
+        Phase::Aggregate,
         format!(
             "context reduction {} of output {} found {} different values in one group of {} lines; broadcast context is not additive and has no single value here",
             aggregate.name,

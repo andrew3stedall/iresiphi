@@ -227,7 +227,7 @@ fn explain_exposes_declared_unique_checks_and_omits_when_absent() {
 fn csv_binding(path: &Path) -> Binding {
     Binding {
         path: path.to_path_buf(),
-        adapter: "csv".into(),
+        adapter: iresiphi::model::Adapter::Csv,
         settings: BTreeMap::new(),
     }
 }
@@ -288,7 +288,7 @@ fn duplicate_shipment_flags_clashing_lines_with_evidence_without_failing_run() {
     let cancel = AtomicBool::new(false);
 
     let report = ExecutionContext::default().run(&recipe, &bindings, &policy, &cancel);
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
 
     let rows: BTreeMap<String, &BTreeMap<String, Value>> = report.tables["review"]
         .iter()
@@ -379,7 +379,7 @@ fn duplicate_shipment_flags_clashing_lines_with_evidence_without_failing_run() {
         .iter()
         .find(|d| d.code == "DUPLICATE_BUSINESS_KEY")
         .expect("DUPLICATE_BUSINESS_KEY warning");
-    assert_eq!(dup_diag.severity, "warning");
+    assert_eq!(dup_diag.severity.as_str(), "warning");
     assert_eq!(
         dup_diag.subject.as_deref(),
         Some("source:invoice/unique:shipment_once")
@@ -387,7 +387,7 @@ fn duplicate_shipment_flags_clashing_lines_with_evidence_without_failing_run() {
     assert_eq!(dup_diag.check.as_deref(), Some("source.uniqueness"));
     assert_eq!(dup_diag.affected_outputs, vec!["review"]);
     assert_eq!(dup_diag.affected_count, Some(2));
-    assert_eq!(dup_diag.count_status, "exact");
+    assert_eq!(dup_diag.count_status.as_str(), "exact");
     assert_eq!(dup_diag.samples.len(), 2);
     assert_eq!(dup_diag.samples[0].location, "record:3");
     assert_eq!(dup_diag.samples[1].location, "record:4");
@@ -442,7 +442,7 @@ fn clean_invoice_with_declared_unique_key_succeeds_with_zero_duplicates() {
     let cancel = AtomicBool::new(false);
 
     let report = ExecutionContext::default().run(&recipe, &bindings, &policy, &cancel);
-    assert_eq!(report.status, "succeeded");
+    assert_eq!(report.status.as_str(), "succeeded");
     assert!(report.diagnostics.is_empty());
     assert!(report.evidence.is_empty());
     assert_eq!(report.manifest["resolved_rows"], 2);
@@ -489,7 +489,7 @@ fn group_of_three_lists_both_siblings_with_plural_reason_and_read_order() {
         &default_policy(dir.path()),
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(report.evidence.len(), 3);
 
     for row in &report.tables["review"] {
@@ -546,7 +546,7 @@ fn composite_key_distinguishes_charge_types_and_null_keys_never_clash() {
         &default_policy(dir.path()),
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     let rows: BTreeMap<String, &BTreeMap<String, Value>> = report.tables["review"]
         .iter()
         .map(|r| (str_val(r, "line_id").unwrap().to_owned(), r))
@@ -617,7 +617,7 @@ fn decimal_and_int64_unique_keys_normalize_canonical_values() {
         &default_policy(dir.path()),
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     let rows: BTreeMap<String, &BTreeMap<String, Value>> = report.tables["review"]
         .iter()
         .map(|r| (str_val(r, "line_id").unwrap().to_owned(), r))
@@ -657,7 +657,7 @@ fn multiple_unique_checks_and_combined_lookup_failure_report_all_reasons_and_evi
         &default_policy(dir.path()),
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
 
     let rows: BTreeMap<String, &BTreeMap<String, Value>> = report.tables["review"]
         .iter()
@@ -791,7 +791,7 @@ fn output_filter_grouped_output_bundle_and_bound_validation_handle_duplicates() 
 
     // Memory run: verify filtered and grouped outputs.
     let report = ExecutionContext::default().run(&recipe, &bindings, &policy, &cancel);
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(report.tables["duplicates_only"].len(), 2);
     assert!(
         report.tables["duplicates_only"]
@@ -812,7 +812,7 @@ fn output_filter_grouped_output_bundle_and_bound_validation_handle_duplicates() 
     let bundle_dir = dir.path().join("bundle");
     let b_report =
         ExecutionContext::default().run_bundle(&recipe, &bindings, &policy, &bundle_dir, &cancel);
-    assert_eq!(b_report.status, "succeeded_with_unresolved");
+    assert_eq!(b_report.status.as_str(), "succeeded_with_unresolved");
     let loaded = iresiphi::sink::read_bundle(&bundle_dir).unwrap();
     assert_eq!(loaded["duplicates_only"].len(), 2);
     let ev_rows = &loaded["_evidence"];
@@ -873,7 +873,7 @@ fn streamed_anchor_and_spilled_target_retain_unique_keys() {
 
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
 
     // Verify invoice actually streamed and rates actually spilled.
     assert!(
@@ -999,7 +999,7 @@ fn population_recipient_and_period_source_unique_checks_run() {
         &default_policy(dir.path()),
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
 
     let rows: BTreeMap<String, &BTreeMap<String, Value>> = report.tables["members"]
         .iter()
@@ -1105,7 +1105,7 @@ fn sqlite_placement_keeps_sources_with_unique_checks_local_so_results_match() {
 
     let sqlite_binding = |table: &str| Binding {
         path: db_path.clone(),
-        adapter: "sqlite".into(),
+        adapter: iresiphi::model::Adapter::Sqlite,
         settings: BTreeMap::from([("table".into(), json!(table))]),
     };
     let bindings = Bindings::from([
@@ -1127,8 +1127,8 @@ fn sqlite_placement_keeps_sources_with_unique_checks_local_so_results_match() {
 
     // Local and PreferSource must agree identically: L2 clashes with L3 (even though L3 is VIC),
     // and rates detects R1/R2 clashing on G1 (even though R2 is unused by NSW).
-    assert_eq!(local_run.status, "succeeded_with_unresolved");
-    assert_eq!(prefer_run.status, "succeeded_with_unresolved");
+    assert_eq!(local_run.status.as_str(), "succeeded_with_unresolved");
+    assert_eq!(prefer_run.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(local_run.tables["review"], prefer_run.tables["review"]);
     let rows: BTreeMap<String, &BTreeMap<String, Value>> = prefer_run.tables["review"]
         .iter()
@@ -1151,7 +1151,7 @@ fn sqlite_placement_keeps_sources_with_unique_checks_local_so_results_match() {
     );
 
     // RequireSource refuses honestly rather than silently weakening uniqueness checks.
-    assert_eq!(require_run.status, "failed");
+    assert_eq!(require_run.status.as_str(), "failed");
     assert_eq!(require_run.diagnostics[0].code, "PLACEMENT_INFEASIBLE");
 
     // explain_bound reports local placement with uniqueness reason.

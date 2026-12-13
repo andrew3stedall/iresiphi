@@ -105,7 +105,7 @@ fn fixture(root: &std::path::Path) -> (Recipe, Bindings, Policy) {
             id.into(),
             Binding {
                 path: root.join(path),
-                adapter: adapter.into(),
+                adapter: Adapter::named(adapter).unwrap(),
                 settings: if adapter == "xlsx" {
                     BTreeMap::from([
                         ("sheet".into(), json!("Review")),
@@ -143,7 +143,8 @@ fn two_supplier_review_preserves_unresolved_lines_and_component_fanout() {
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -194,7 +195,7 @@ fn duplicate_anchor_fails_without_publishing_partial_tables() {
     std::fs::write(path, doc.to_string()).unwrap();
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert!(report.tables.is_empty());
     assert_eq!(report.diagnostics[0].code, "DUPLICATE_IDENTITY");
 }
@@ -210,7 +211,8 @@ fn rebind_saved_recipe_uses_new_rates_without_editing_invoices() {
     let report =
         ExecutionContext::default().run(&reopened, &bindings, &policy, &AtomicBool::new(false));
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -236,13 +238,13 @@ fn bound_validation_reports_coverage_without_implicitly_scanning() {
         report
             .checks
             .iter()
-            .any(|c| c.id == "data" && c.status == "not-run")
+            .any(|c| c.id == "data" && c.status.as_str() == "not-run")
     );
     assert!(
         report
             .checks
             .iter()
-            .any(|c| c.id == "source_schema" && c.status == "passed")
+            .any(|c| c.id == "source_schema" && c.status.as_str() == "passed")
     );
     let report = iresiphi::validation::validate_bound(&recipe, &bindings, &policy, "full");
     assert!(!report.valid);
@@ -250,7 +252,7 @@ fn bound_validation_reports_coverage_without_implicitly_scanning() {
         report
             .checks
             .iter()
-            .any(|c| c.id == "data" && c.status == "failed")
+            .any(|c| c.id == "data" && c.status.as_str() == "failed")
     );
     let explained = iresiphi::validation::explain_bound(&recipe, &bindings, &policy);
     assert_eq!(explained["bound"]["source_access"], "not-run");
@@ -263,7 +265,8 @@ fn overlapping_rates_remain_ambiguous_and_ending_interval_is_excluded() {
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -288,7 +291,7 @@ fn currency_safe_grouping_retains_owned_totals_and_filters_after_sum() {
     out.group_by = vec!["currency".into()];
     out.aggregates = vec![GroupAggregate {
         name: "total".into(),
-        function: "sum".into(),
+        function: AggregateFunction::Sum,
         expr: Expr::Field {
             source: "a".into(),
             field: "billed".into(),
@@ -318,7 +321,7 @@ fn currency_safe_grouping_retains_owned_totals_and_filters_after_sum() {
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
     assert!(
-        report.status.starts_with("succeeded"),
+        report.status.as_str().starts_with("succeeded"),
         "{:?}",
         report.diagnostics
     );
@@ -331,7 +334,7 @@ fn summing_broadcast_rates_is_rejected_while_grouping_without_currency_is_allowe
     let (mut recipe, _, _) = fixture(root.path());
     recipe.outputs[0].aggregates = vec![GroupAggregate {
         name: "wrong".into(),
-        function: "sum".into(),
+        function: AggregateFunction::Sum,
         expr: Expr::Field {
             source: "rates".into(),
             field: "rate".into(),
@@ -371,7 +374,7 @@ fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() 
         "other_components".into(),
         Binding {
             path: root.path().join("other.csv"),
-            adapter: "csv".into(),
+            adapter: Adapter::Csv,
             settings: BTreeMap::new(),
         },
     );
@@ -404,7 +407,7 @@ fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() 
             expr: Expr::Aggregate {
                 expr: None,
                 relationship: relationship.into(),
-                function: function.into(),
+                function: AggregateFunction::named(function).unwrap(),
                 field: field.map(str::to_owned),
                 filter: None,
             },
@@ -413,7 +416,8 @@ fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() 
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );

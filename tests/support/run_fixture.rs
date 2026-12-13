@@ -99,7 +99,7 @@ pub fn fixture() -> Fixture {
             id.to_owned(),
             Binding {
                 path: root.join(file),
-                adapter: adapter.into(),
+                adapter: Adapter::named(adapter).unwrap(),
                 settings: BTreeMap::new(),
             },
         )
@@ -180,7 +180,7 @@ pub fn result_bytes(report: &iresiphi::RunReport) -> usize {
 }
 
 pub fn assert_failed_without_results(report: &iresiphi::RunReport, status: &str, code: &str) {
-    assert_eq!(report.status, status, "{:?}", report.diagnostics);
+    assert_eq!(report.status.as_str(), status, "{:?}", report.diagnostics);
     assert_eq!(report.diagnostics[0].code, code, "{:?}", report.diagnostics);
     assert!(report.tables.is_empty(), "no partial tables");
     assert!(report.evidence.is_empty(), "no partial evidence");

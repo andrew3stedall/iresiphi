@@ -463,7 +463,7 @@ fn key_text<'a>(
                 push_decimal_key_text(&mut key, value).map_err(|cause| {
                     crate::model::Error::new(
                         "INTERNAL_ERROR",
-                        "execution",
+                        crate::model::Phase::Execution,
                         format!("invalid decimal key component: {cause}"),
                     )
                 })?;
@@ -715,7 +715,7 @@ mod canonical_key_tests {
                 super::key_with_nulls(&values).unwrap_err(),
             ] {
                 assert_eq!(error.code, "INTERNAL_ERROR");
-                assert_eq!(error.phase, "execution");
+                assert_eq!(error.phase, crate::model::Phase::Execution);
                 assert!(error.message.contains(expected_cause), "{}", error.message);
                 assert!(!error.message.contains(text));
             }

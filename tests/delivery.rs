@@ -46,11 +46,12 @@ fn memory_and_bundle_share_typed_schema_and_manifest_and_csv_round_trips_exactly
     let f = fixture();
     let context = ExecutionContext::default();
     let memory = context.run(&f.recipe, &f.bindings, &f.policy, &go());
-    assert_eq!(memory.status, "succeeded_with_unresolved");
+    assert_eq!(memory.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(memory.manifest["complete"], true);
     let bundled = context.run_bundle(&f.recipe, &f.bindings, &f.policy, &f.destination(), &go());
     assert_eq!(
-        bundled.status, "succeeded_with_unresolved",
+        bundled.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         bundled.diagnostics
     );
@@ -144,7 +145,8 @@ fn staging_is_owner_only_unpredictable_and_inside_the_approved_parent() {
         let destination = f.root().join(format!("bundle-{index}"));
         let report = context.run_bundle(&f.recipe, &f.bindings, &f.policy, &destination, &observe);
         assert_eq!(
-            report.status, "succeeded_with_unresolved",
+            report.status.as_str(),
+            "succeeded_with_unresolved",
             "{:?}",
             report.diagnostics
         );
@@ -206,7 +208,7 @@ fn cancellation_at_parse_join_and_write_publishes_nothing_and_stops_owned_work()
         );
         match phase {
             RunPhase::Parse => {
-                assert_eq!(report.diagnostics[0].phase, "source");
+                assert_eq!(report.diagnostics[0].phase.as_str(), "source");
                 assert_eq!(report.manifest["checks"]["data"], "incomplete");
             }
             RunPhase::Join => {
@@ -214,7 +216,7 @@ fn cancellation_at_parse_join_and_write_publishes_nothing_and_stops_owned_work()
                 assert_eq!(report.manifest["checks"]["data"], "incomplete");
             }
             _ => {
-                assert_eq!(report.diagnostics[0].phase, "delivery");
+                assert_eq!(report.diagnostics[0].phase.as_str(), "delivery");
                 assert_eq!(report.manifest["delivery"]["status"], "cancelled");
                 assert_eq!(
                     report.manifest["cleanup"]["leftovers"],
@@ -226,7 +228,7 @@ fn cancellation_at_parse_join_and_write_publishes_nothing_and_stops_owned_work()
     }
     // The context is reusable after every cancellation.
     let ok = context.run_bundle(&f.recipe, &f.bindings, &f.policy, &f.destination(), &go());
-    assert_eq!(ok.status, "succeeded_with_unresolved");
+    assert_eq!(ok.status.as_str(), "succeeded_with_unresolved");
 }
 
 #[test]
@@ -244,7 +246,8 @@ fn cancellation_after_commit_cannot_revoke_the_bundle() {
     );
     assert!(token.is_cancelled());
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -294,12 +297,12 @@ fn existing_destinations_are_refused_on_every_retry_without_overwrite_or_merge()
     let f = fixture();
     let context = ExecutionContext::default();
     let first = context.run_bundle(&f.recipe, &f.bindings, &f.policy, &f.destination(), &go());
-    assert_eq!(first.status, "succeeded_with_unresolved");
+    assert_eq!(first.status.as_str(), "succeeded_with_unresolved");
     let before = snapshot(&f.destination());
     for _ in 0..3 {
         let retry = context.run_bundle(&f.recipe, &f.bindings, &f.policy, &f.destination(), &go());
         assert_failed_without_results(&retry, "failed", "DESTINATION_EXISTS");
-        assert_eq!(retry.diagnostics[0].phase, "delivery");
+        assert_eq!(retry.diagnostics[0].phase.as_str(), "delivery");
         assert_eq!(snapshot(&f.destination()), before);
         assert!(staging_entries(f.root()).is_empty());
     }
@@ -436,7 +439,8 @@ fn explicit_cleanup_removes_only_inactive_run_owned_staging() {
         &during,
     );
     assert_eq!(
-        run.status, "succeeded_with_unresolved",
+        run.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         run.diagnostics
     );
@@ -555,7 +559,8 @@ fn process_interruption_before_and_after_commit() {
             assert!(staging_entries(&root).is_empty());
             let retry = context.run_bundle(&f.recipe, &bindings, &policy, &destination, &go());
             assert_eq!(
-                retry.status, "succeeded_with_unresolved",
+                retry.status.as_str(),
+                "succeeded_with_unresolved",
                 "{:?}",
                 retry.diagnostics
             );

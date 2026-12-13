@@ -4,7 +4,7 @@ use super::{
     check_populations::{check_allocation_types, check_population_output},
     declarations::{relationship, source},
     error,
-    expressions::{AGGREGATES, boolean, children, expression_type, unsupported_aggregate},
+    expressions::{boolean, children, expression_type},
     output_scope::{
         Purpose, STATUS_COLUMNS, aggregate_type, computed_type, group_scope, line_scope,
         rewrite_output_refs,
@@ -97,12 +97,13 @@ pub(super) fn check_expressions(r: &Recipe) -> Result<()> {
     Ok(())
 }
 
-/// A measure uses a supported function on a type that the function accepts.
+/// A measure reduces a type that its function accepts.
 fn check_measure_type(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Result<()> {
-    if !AGGREGATES.contains(&aggregate.function.as_str()) {
-        return Err(unsupported_aggregate(&aggregate.function));
-    }
-    if aggregate.context && !["min", "max"].contains(&aggregate.function.as_str()) {
+    let extremum = matches!(
+        aggregate.function,
+        AggregateFunction::Min | AggregateFunction::Max
+    );
+    if aggregate.context && !extremum {
         return Err(error(
             "UNSUPPORTED_OPERATION",
             format!(
@@ -207,15 +208,15 @@ fn check_measure(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Result
     if ownership(&expr, r, &out.anchor) != Ownership::Broadcast {
         return Ok(());
     }
-    match aggregate.function.as_str() {
-        "sum" => Err(error(
+    match aggregate.function {
+        AggregateFunction::Sum => Err(error(
             "GRAIN_VIOLATION",
             format!(
                 "measure {} sums a value broadcast along a to-one path; it is context, not additive at {} grain; aggregate it from its original source",
                 aggregate.name, out.anchor
             ),
         )),
-        "min" | "max" if !aggregate.context => Err(error(
+        AggregateFunction::Min | AggregateFunction::Max if !aggregate.context => Err(error(
             "GRAIN_VIOLATION",
             format!(
                 "measure {} reduces a broadcast value; declare it a context reduction (\"context\": true) so equality is validated, or aggregate it from its original source",

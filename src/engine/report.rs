@@ -1,18 +1,18 @@
 //! The run report and its manifest, from what a run produced or how it failed.
-use super::{Execution, RunReport, progress::Progress};
+use super::{Execution, RunReport, RunStatus, progress::Progress};
 use crate::model::*;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
 pub(crate) fn failed(id: String, error: Error, started: Instant) -> RunReport {
     let status = if error.code == "CANCELLED" {
-        "cancelled"
+        RunStatus::Cancelled
     } else {
-        "failed"
+        RunStatus::Failed
     };
     RunReport {
         run_id: id.clone(),
-        status: status.into(),
+        status,
         tables: BTreeMap::new(),
         evidence: vec![],
         candidate_evidence: vec![],

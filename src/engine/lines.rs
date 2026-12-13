@@ -7,6 +7,7 @@ use super::{
     groups::Member,
     lookups::{Matches, Outcome, detail_parents},
     records::{CalculationReads, Fetched, Records, View, fetch_batch, spill_projections},
+    status::RowStatus,
     summaries::FinishedRow,
     totals::{Numeric, ScopeTotals},
 };
@@ -352,7 +353,7 @@ impl<'scope> Decoder<'scope> {
             streams.read(anchor, batch_rows, cancel, &mut |first, rows| {
                 // Nobody receives once the run has failed.
                 send.send((first, rows))
-                    .map_err(|_| Error::new("CANCELLED", "execution", "run cancelled"))
+                    .map_err(|_| Error::new("CANCELLED", Phase::Execution, "run cancelled"))
             })
         })?;
         Some(Self { batches, thread })
@@ -386,7 +387,7 @@ pub(super) struct Lines {
     /// Selected lines whose evidence the policy does not ask for.
     pub(super) unrecorded: usize,
     pub(super) agreed_duplicate_recorded: usize,
-    pub(super) statuses: BTreeMap<&'static str, usize>,
+    pub(super) statuses: BTreeMap<RowStatus, usize>,
     /// Each selected line of a primary output, and whether it resolved.
     pub(super) resolved: Vec<(usize, bool)>,
     /// The source location of each selected line.

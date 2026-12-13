@@ -32,7 +32,8 @@ fn default_profile_matches_the_decision_and_is_recorded_in_every_manifest() {
     let f = fixture();
     let ok = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
     assert_eq!(
-        ok.status, "succeeded_with_unresolved",
+        ok.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         ok.diagnostics
     );
@@ -61,7 +62,7 @@ fn raised_limits_are_admission_choices_recorded_verbatim() {
     f.policy.limits.engine_bytes = 512 * MIB;
     f.policy.limits.candidate_pairs = 2_000_000;
     let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(
         report.manifest["limits"],
         serde_json::to_value(&f.policy.limits).unwrap()
@@ -97,7 +98,12 @@ fn each_budget_overflow_fails_the_run_with_resource_limit() {
         limits[name] = json!(value);
         policy.limits = serde_json::from_value(limits).unwrap();
         let report = ExecutionContext::default().run(&base.recipe, &base.bindings, &policy, &go());
-        assert_eq!(report.status, "failed", "{name}: {:?}", report.diagnostics);
+        assert_eq!(
+            report.status.as_str(),
+            "failed",
+            "{name}: {:?}",
+            report.diagnostics
+        );
         assert_eq!(
             report.diagnostics[0].code, "RESOURCE_LIMIT",
             "{name}: {:?}",
@@ -121,7 +127,8 @@ fn candidate_pairs_are_capped_exactly_at_the_budget() {
     policy.limits.candidate_pairs = 5;
     let ok = ExecutionContext::default().run(&f.recipe, &f.bindings, &policy, &go());
     assert_eq!(
-        ok.status, "succeeded_with_unresolved",
+        ok.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         ok.diagnostics
     );
@@ -182,7 +189,8 @@ fn date_qualification_preserves_unsorted_rows_and_source_order_evidence() {
     let f = long_rate_history();
     let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -232,7 +240,8 @@ fn long_rate_history_counts_only_qualified_pairs_against_the_limit() {
     f.policy.limits.candidate_pairs = 10;
     let fits = context.run(&f.recipe, &f.bindings, &f.policy, &go());
     assert_eq!(
-        fits.status, "succeeded_with_unresolved",
+        fits.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         fits.diagnostics
     );
@@ -298,7 +307,8 @@ fn date_and_weight_filters_share_the_qualified_candidate_budget() {
     f.policy.limits.candidate_pairs = 3;
     let held = ctx.run(&f.recipe, &f.bindings, &f.policy, &go());
     assert_eq!(
-        held.status, "succeeded_with_unresolved",
+        held.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         held.diagnostics
     );
@@ -372,7 +382,7 @@ fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
         "lines".to_owned(),
         Binding {
             path,
-            adapter: "xlsx".into(),
+            adapter: Adapter::Xlsx,
             settings: BTreeMap::from([
                 ("sheet".into(), json!("Review")),
                 ("header_row".into(), json!(1)),
@@ -390,7 +400,7 @@ fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
         spill_directory: None,
     };
     let ok = ExecutionContext::default().run(&recipe, &bindings, &policy, &go());
-    assert_eq!(ok.status, "succeeded", "{:?}", ok.diagnostics);
+    assert_eq!(ok.status.as_str(), "succeeded", "{:?}", ok.diagnostics);
     for (name, value) in [("xlsx_bytes", 20usize), ("worksheet_cells", 5)] {
         let mut tight = policy.clone();
         let mut limits = serde_json::to_value(&tight.limits).unwrap();
@@ -422,7 +432,7 @@ fn unknown_size_input_is_counted_while_reading_and_aborts() {
     // With room to read it, the same source gets past admission and fails as JSON.
     f.policy.limits.file_bytes = 64 * MIB;
     let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert_ne!(report.diagnostics[0].code, "RESOURCE_LIMIT");
 }
 
@@ -440,12 +450,12 @@ fn memory_results_must_fit_serialized_and_retained_budgets_before_success() {
         limits[name] = json!(bytes);
         policy.limits = serde_json::from_value(limits.clone()).unwrap();
         let fits = ExecutionContext::default().run(&f.recipe, &f.bindings, &policy, &go());
-        assert_eq!(fits.status, "succeeded_with_unresolved", "{name}");
+        assert_eq!(fits.status.as_str(), "succeeded_with_unresolved", "{name}");
         limits[name] = json!(bytes - 1);
         policy.limits = serde_json::from_value(limits).unwrap();
         let over = ExecutionContext::default().run(&f.recipe, &f.bindings, &policy, &go());
         assert_failed_without_results(&over, "failed", "RESOURCE_LIMIT");
-        assert_eq!(over.diagnostics[0].phase, "delivery", "{name}");
+        assert_eq!(over.diagnostics[0].phase.as_str(), "delivery", "{name}");
     }
 }
 
@@ -491,7 +501,7 @@ fn one_active_run_per_context_returns_run_busy() {
     let probe = hook(|phase, _| {
         if matches!(phase, RunPhase::Parse | RunPhase::Join | RunPhase::Write) {
             let nested = context.run(&f.recipe, &f.bindings, &f.policy, &go());
-            assert_eq!(nested.diagnostics[0].phase, "admission");
+            assert_eq!(nested.diagnostics[0].phase.as_str(), "admission");
             assert_eq!(nested.manifest["complete"], false);
             seen.lock()
                 .unwrap()
@@ -500,7 +510,8 @@ fn one_active_run_per_context_returns_run_busy() {
     });
     let report = context.run_bundle(&f.recipe, &f.bindings, &f.policy, &f.destination(), &probe);
     assert_eq!(
-        report.status, "succeeded_with_unresolved",
+        report.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         report.diagnostics
     );
@@ -509,12 +520,12 @@ fn one_active_run_per_context_returns_run_busy() {
     assert!(seen.iter().any(|(p, ..)| *p == RunPhase::Write));
     assert!(
         seen.iter()
-            .all(|(_, status, code)| status == "failed" && code == "RUN_BUSY"),
+            .all(|(_, status, code)| status.as_str() == "failed" && code == "RUN_BUSY"),
         "{seen:?}"
     );
     // A separate context is independent, and this one is free again afterwards.
     let other = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
-    assert_eq!(other.status, "succeeded_with_unresolved");
+    assert_eq!(other.status.as_str(), "succeeded_with_unresolved");
     let again = context.run(&f.recipe, &f.bindings, &f.policy, &CancellationToken::new());
-    assert_eq!(again.status, "succeeded_with_unresolved");
+    assert_eq!(again.status.as_str(), "succeeded_with_unresolved");
 }

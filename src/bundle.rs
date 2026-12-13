@@ -3,7 +3,7 @@
 //! `sink_windows.rs` create the directory, and `bundle_reader.rs` reads it.
 use crate::{
     cancel::Cancellation,
-    model::{Error, Policy, Result, Value},
+    model::{Error, Phase, Policy, Result, Value},
     sink::Staged,
 };
 use serde::Serialize;
@@ -21,7 +21,7 @@ pub(crate) const SCHEMA_FILE: &str = "schema.json";
 pub(crate) const MANIFEST_FILE: &str = "manifest.json";
 
 pub(crate) fn fail(code: &str, message: impl Into<String>) -> Error {
-    Error::new(code, "delivery", message)
+    Error::new(code, Phase::Delivery, message)
 }
 
 pub(crate) fn io_error(error: std::io::Error) -> Error {

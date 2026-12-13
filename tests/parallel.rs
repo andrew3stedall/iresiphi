@@ -70,7 +70,7 @@ fn bundle_case(case: &str, args: &[&str], set: Json) {
     limits(&mut fixture, set);
     let report = run(&fixture, "bundle");
     assert!(
-        report.status.starts_with("succeeded"),
+        report.status.as_str().starts_with("succeeded"),
         "{case}: {:?}",
         report.diagnostics
     );
@@ -83,7 +83,12 @@ fn bundle_case(case: &str, args: &[&str], set: Json) {
 
 fn failure_case(case: &str, fixture: &Generated) {
     let report = run(fixture, "bundle");
-    assert_eq!(report.status, "failed", "{case}: {:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "failed",
+        "{case}: {:?}",
+        report.diagnostics
+    );
     assert!(!fixture.destination("bundle").exists(), "{case}");
     check_golden(
         case,
@@ -270,7 +275,7 @@ fn casting(rows: usize, bad_n: usize, bad_flag: usize) -> Generated {
             id.to_owned(),
             Binding {
                 path: root.join(file),
-                adapter: adapter.into(),
+                adapter: Adapter::named(adapter).unwrap(),
                 settings: BTreeMap::new(),
             },
         )

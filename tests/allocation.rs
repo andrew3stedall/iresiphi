@@ -40,7 +40,7 @@ fn the_customer_month_fixture_allocates_regional_targets_by_share() {
     let f = fixture();
     assert_eq!(static_code(&f.doc), "valid");
     let report = f.succeeded();
-    assert_eq!(report.status, "succeeded");
+    assert_eq!(report.status.as_str(), "succeeded");
     let table = &report.tables["customer_targets"];
     assert_eq!(table.len(), 6);
     for (customer, january, february) in [
@@ -493,7 +493,7 @@ fn a_missing_target_leaves_the_recipient_null_and_unresolved_never_zero() {
         "Territory,Period,Goal\nNorth,2026-01,900\nSouth,2026-01,300\nNorth,2026-02,800\nSouth,2026-02,\\N\n",
     );
     let report = f.succeeded();
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     let table = &report.tables["customer_targets"];
     assert_eq!(allocated(table, "C", "2026-02"), None);
     assert_eq!(cell(table, "C", "2026-02", "_status"), Some("unmatched"));
@@ -507,7 +507,7 @@ fn a_missing_target_leaves_the_recipient_null_and_unresolved_never_zero() {
         .iter()
         .find(|d| d.code == "ALLOCATION_MISSING_QUANTITY")
         .unwrap();
-    assert_eq!(diagnostic.severity, "warning");
+    assert_eq!(diagnostic.severity.as_str(), "warning");
     assert_eq!(diagnostic.affected_count, Some(1));
 
     // No target record at all: the via lookup is unmatched.
@@ -516,7 +516,7 @@ fn a_missing_target_leaves_the_recipient_null_and_unresolved_never_zero() {
         "Territory,Period,Goal\nNorth,2026-01,900\nSouth,2026-01,300\nNorth,2026-02,800\n",
     );
     let report = f.succeeded();
-    assert_eq!(report.status, "succeeded_with_unresolved");
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
     let table = &report.tables["customer_targets"];
     assert_eq!(allocated(table, "C", "2026-02"), None);
     assert_eq!(cell(table, "C", "2026-02", "_status"), Some("unmatched"));
@@ -675,7 +675,12 @@ fn bundles_carry_allocation_evidence_and_cancellation_applies_unchanged() {
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     let tables = iresiphi::sink::read_bundle(&destination).unwrap();
     assert_eq!(tables["customer_targets"].len(), 6);
     assert_eq!(tables["_allocation_evidence"].len(), 4);
@@ -689,7 +694,7 @@ fn bundles_carry_allocation_evidence_and_cancellation_applies_unchanged() {
     let token = CancellationToken::new();
     token.cancel();
     let report = ExecutionContext::default().run(&f.recipe(), &f.bindings, &f.policy, &token);
-    assert_eq!(report.status, "cancelled");
+    assert_eq!(report.status.as_str(), "cancelled");
     assert!(report.allocation_evidence.is_empty());
 }
 

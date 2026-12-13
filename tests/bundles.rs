@@ -19,7 +19,7 @@ fn fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         "lines".into(),
         Binding {
             path: input,
-            adapter: "json".into(),
+            adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
     )]);
@@ -47,7 +47,7 @@ fn bundle_roundtrips_csv_null_empty_backslash_and_quoting_and_refuses_retry() {
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(run.status, "succeeded", "{:?}", run.diagnostics);
+    assert_eq!(run.status.as_str(), "succeeded", "{:?}", run.diagnostics);
     let schema: serde_json::Value =
         serde_json::from_slice(&std::fs::read(destination.join("schema.json")).unwrap()).unwrap();
     let filename = schema["csv"]["files"]["review"].as_str().unwrap();
@@ -71,7 +71,7 @@ fn bundle_roundtrips_csv_null_empty_backslash_and_quoting_and_refuses_retry() {
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(retry.status, "failed");
+    assert_eq!(retry.status.as_str(), "failed");
     assert_eq!(retry.diagnostics[0].code, "DESTINATION_EXISTS");
     assert_eq!(
         std::fs::read(destination.join("manifest.json")).unwrap(),
@@ -90,7 +90,7 @@ fn cancelled_and_over_budget_runs_publish_nothing_and_leave_no_staging() {
         &destination,
         &AtomicBool::new(true),
     );
-    assert_eq!(cancelled.status, "cancelled");
+    assert_eq!(cancelled.status.as_str(), "cancelled");
     assert!(!destination.exists());
     policy.limits.output_bytes = 1;
     let failed = context.run_bundle(
@@ -100,7 +100,7 @@ fn cancelled_and_over_budget_runs_publish_nothing_and_leave_no_staging() {
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.status.as_str(), "failed");
     assert!(!destination.exists());
     assert!(std::fs::read_dir(dir.path()).unwrap().all(|entry| {
         !entry
@@ -125,7 +125,7 @@ fn bundle_rejects_symlink_parent_and_outside_roots() {
             &destination,
             &AtomicBool::new(false),
         );
-        assert_eq!(report.status, "failed");
+        assert_eq!(report.status.as_str(), "failed");
         assert!(!destination.exists());
     }
 }
@@ -165,15 +165,20 @@ fn bundle_runs_retain_no_results() {
     let (dir, recipe, bindings, mut policy) = wide();
     let context = ExecutionContext::default();
     let memory = context.run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(memory.status, "succeeded", "{:?}", memory.diagnostics);
+    assert_eq!(
+        memory.status.as_str(),
+        "succeeded",
+        "{:?}",
+        memory.diagnostics
+    );
     let bytes = memory.manifest["retained_result_bytes"].as_u64().unwrap() as usize;
     assert!(bytes > 4096, "{bytes}");
 
     policy.limits.retained_bytes = bytes - 1;
     let refused = context.run(&recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(refused.status, "failed");
+    assert_eq!(refused.status.as_str(), "failed");
     assert_eq!(refused.diagnostics[0].code, "RESOURCE_LIMIT");
-    assert_eq!(refused.diagnostics[0].phase, "delivery");
+    assert_eq!(refused.diagnostics[0].phase.as_str(), "delivery");
 
     let destination = dir.path().join("bundle");
     let bundled = context.run_bundle(
@@ -183,7 +188,12 @@ fn bundle_runs_retain_no_results() {
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(bundled.status, "succeeded", "{:?}", bundled.diagnostics);
+    assert_eq!(
+        bundled.status.as_str(),
+        "succeeded",
+        "{:?}",
+        bundled.diagnostics
+    );
     assert!(bundled.tables.is_empty() && bundled.evidence.is_empty());
     // Counts, totals and the measured result size match the memory run exactly.
     for key in [
@@ -207,7 +217,7 @@ fn bundle_runs_retain_no_results() {
         &dir.path().join("over"),
         &AtomicBool::new(false),
     );
-    assert_eq!(over.status, "failed");
+    assert_eq!(over.status.as_str(), "failed");
     assert_eq!(over.diagnostics[0].code, "RESOURCE_LIMIT");
     assert_eq!(over.manifest["delivery"]["committed"], false);
     assert!(!dir.path().join("over").exists());
@@ -231,9 +241,9 @@ fn an_existing_destination_is_refused_before_any_source_is_read() {
     let phases = Phases::default();
     let report =
         ExecutionContext::default().run_bundle(&recipe, &bindings, &policy, &destination, &phases);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert_eq!(report.diagnostics[0].code, "DESTINATION_EXISTS");
-    assert_eq!(report.diagnostics[0].phase, "delivery");
+    assert_eq!(report.diagnostics[0].phase.as_str(), "delivery");
     assert_eq!(report.manifest["complete"], false);
     assert_eq!(report.manifest["delivery"]["committed"], false);
     assert!(
@@ -251,7 +261,7 @@ fn a_run_failing_while_writing_removes_its_staging() {
     let destination = dir.path().join("bundle");
     let report =
         ExecutionContext::default().run_bundle(&recipe, &bindings, &policy, &destination, &phases);
-    assert_eq!(report.status, "failed");
+    assert_eq!(report.status.as_str(), "failed");
     assert_eq!(report.diagnostics[0].code, "RESOURCE_LIMIT");
     assert_eq!(
         *phases.seen.lock().unwrap(),
@@ -303,7 +313,7 @@ fn typed_bundle() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf)
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(run.status, "succeeded", "{:?}", run.diagnostics);
+    assert_eq!(run.status.as_str(), "succeeded", "{:?}", run.diagnostics);
     let schema: serde_json::Value =
         serde_json::from_slice(&std::fs::read(destination.join("schema.json")).unwrap()).unwrap();
     let file = destination.join(schema["csv"]["files"]["review"].as_str().unwrap());
@@ -581,7 +591,7 @@ fn visitor_error_stops_reading_and_is_returned_unchanged() {
     let error = iresiphi::sink::visit_bundle_rows(&destination, |table, _, _| {
         calls += 1;
         assert_eq!(table, "a");
-        Err(Error::new("CALLER_STOP", "caller", "enough"))
+        Err(Error::new("CALLER_STOP", Phase::Result, "enough"))
     })
     .unwrap_err();
     assert_eq!(calls, 1);

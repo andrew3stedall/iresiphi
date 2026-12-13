@@ -49,7 +49,8 @@ fn problems_evidence_is_full_evidence_restricted_to_unresolved_lines() {
     policy.evidence = Evidence::Problems;
     let problems = run(&recipe, &bindings, &policy);
     assert_eq!(
-        problems.status, "succeeded_with_unresolved",
+        problems.status.as_str(),
+        "succeeded_with_unresolved",
         "{:?}",
         problems.diagnostics
     );
@@ -149,7 +150,12 @@ fn a_run_in_which_every_line_resolves_records_no_line_evidence() {
         &destination,
         &AtomicBool::new(false),
     );
-    assert_eq!(report.status, "succeeded", "{:?}", report.diagnostics);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
     assert_eq!(report.manifest["resolved_rows"], 2);
     assert_eq!(report.manifest["evidence"]["primary_rows"], 0);
     assert_eq!(report.manifest["evidence"]["candidate_rows"], 0);
@@ -174,7 +180,7 @@ fn the_default_level_fits_a_budget_full_evidence_exceeds() {
     let (recipe, bindings, mut policy) = fixture(root.path());
     policy.evidence = Evidence::Problems;
     let measured = run(&recipe, &bindings, &policy);
-    assert_eq!(measured.status, "succeeded_with_unresolved");
+    assert_eq!(measured.status.as_str(), "succeeded_with_unresolved");
     let bytes = serde_json::to_vec(&(
         &measured.tables,
         &measured.evidence,
@@ -186,12 +192,12 @@ fn the_default_level_fits_a_budget_full_evidence_exceeds() {
     // Exactly what the default level serialized; full evidence needs more.
     policy.limits.output_bytes = bytes;
     assert_eq!(
-        run(&recipe, &bindings, &policy).status,
+        run(&recipe, &bindings, &policy).status.as_str(),
         "succeeded_with_unresolved"
     );
     policy.evidence = Evidence::Full;
     let refused = run(&recipe, &bindings, &policy);
-    assert_eq!(refused.status, "failed");
+    assert_eq!(refused.status.as_str(), "failed");
     assert_eq!(refused.diagnostics[0].code, "RESOURCE_LIMIT");
     assert!(refused.tables.is_empty());
 }
@@ -205,7 +211,7 @@ fn escaped_evidence_counts_toward_the_physical_bundle_limit() {
     let cancel = AtomicBool::new(false);
     let destination = root.path().join("full");
     let full = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-    assert_eq!(full.status, "succeeded_with_unresolved");
+    assert_eq!(full.status.as_str(), "succeeded_with_unresolved");
     let csv_bytes: u64 = std::fs::read_dir(&destination)
         .unwrap()
         .map(|entry| entry.unwrap())
@@ -218,7 +224,7 @@ fn escaped_evidence_counts_toward_the_physical_bundle_limit() {
     policy.limits.output_bytes = usize::try_from(csv_bytes - 1).unwrap();
     let destination = root.path().join("over");
     let failed = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.status.as_str(), "failed");
     assert_eq!(failed.diagnostics[0].code, "RESOURCE_LIMIT");
     assert_eq!(failed.manifest["delivery"]["committed"], false);
     assert!(!destination.exists());
