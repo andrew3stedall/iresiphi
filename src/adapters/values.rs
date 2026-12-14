@@ -210,7 +210,7 @@ pub(super) fn value_from_text(
                 "NULL_REQUIRED",
                 format!("field {field_name}: the value is missing, and the field is not nullable"),
             )
-            .with_remediation("Supply the value in the file, or declare the field nullable."))
+            .with_remediation("Supply the value in the file, or declare the field nullable. If the row is not a record, such as a total in a CSV or XLSX file, leave it out in the binding with leave_out."))
         };
     };
     let bad = || {

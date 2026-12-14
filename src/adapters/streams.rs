@@ -270,6 +270,7 @@ impl Streams {
                 split,
                 &mut batches,
             )
+            .map(|_| ())
         };
         read.and_then(|()| batches.flush()).map_err(|e| {
             // Cancellation noticed by the reader is the run's cancellation.

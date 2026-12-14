@@ -64,7 +64,10 @@ then reads the sources, independent files at the same time:
 
 - `loading.rs` reads one source, and `files.rs` opens its file.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
-  `ndjson.rs` first turns lines into a JSON array.
+  `ndjson.rs` first turns lines into a JSON array, and `encodings.rs` turns the text of a
+  CSV file into UTF-8.
+- `csv_settings.rs` and `xlsx_settings.rs` read the settings of a binding, and
+  `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
   that the binding says is written another way.
 - `collector.rs` passes each record to what keeps it: `rows.rs`, `key_records.rs` or

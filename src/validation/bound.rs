@@ -2,7 +2,7 @@
 use super::{
     Check, CheckStatus, Report, error, explain::explain, known_names::known_names, validate,
 };
-use crate::adapters::Formats;
+use crate::adapters::declared_format;
 use crate::cancel::Cancellation;
 use crate::engine::RunStatus;
 use crate::model::*;
@@ -375,7 +375,7 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
                 "bytes": null,
                 "estimate_status": "unknown",
             });
-            let formats = binding.and_then(|b| Formats::from_binding(source, b).ok()?.describe());
+            let formats = binding.and_then(|b| declared_format(source, b).ok()?);
             if let Some(formats) = formats {
                 read["formats"] = formats;
             }

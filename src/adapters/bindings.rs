@@ -1,8 +1,11 @@
 //! What a binding says about its file: the adapter, its settings and its identity.
 use super::{
+    csv_settings::{CSV_SETTINGS, HEADER_ROW},
+    encodings::{ENCODING, TextEncoding},
     err,
-    formats::{DATE_FORMAT, NUMBER_FORMAT},
+    formats::{DATE_FORMAT, Formats, NUMBER_FORMAT},
     io_error,
+    leave_out::{LEAVE_OUT, LeaveOut},
 };
 use crate::model::*;
 use sha2::{Digest, Sha256};
@@ -27,13 +30,7 @@ pub(super) fn binding_identity(binding: &Binding) -> Result<String> {
 pub(super) fn check_text_settings(binding: &Binding) -> Result<()> {
     let allowed: &[&str] = match binding.adapter {
         Adapter::Json | Adapter::Ndjson => &[DATE_FORMAT, NUMBER_FORMAT],
-        Adapter::Csv => &[
-            "delimiter",
-            "quote",
-            "null_tokens",
-            DATE_FORMAT,
-            NUMBER_FORMAT,
-        ],
+        Adapter::Csv => CSV_SETTINGS,
         Adapter::Sqlite => &["table"],
         Adapter::Xlsx => return Ok(()),
     };
@@ -48,6 +45,46 @@ pub(super) fn check_text_settings(binding: &Binding) -> Result<()> {
         )),
         None => Ok(()),
     }
+}
+
+/// Everything `binding` says about how its file is written, for the manifest. None when it
+/// says nothing. The rules for the number and date cells of a workbook are not here: each
+/// cell's evidence has the one that was used.
+pub(crate) fn declared_format(
+    source: &Source,
+    binding: &Binding,
+) -> Result<Option<serde_json::Value>> {
+    let mut declared = Formats::from_binding(source, binding)?.describe();
+    for (key, value) in &binding.settings {
+        let value = match key.as_str() {
+            DATE_FORMAT | NUMBER_FORMAT => continue,
+            ENCODING => TextEncoding::from_binding(binding)?.name().into(),
+            key if key == LEAVE_OUT || binding.adapter == Adapter::Csv => value.clone(),
+            _ => continue,
+        };
+        declared.insert(key.clone(), value);
+    }
+    Ok((!declared.is_empty()).then(|| declared.into()))
+}
+
+/// [`declared_format`] for a person to read, each part with its name.
+pub(crate) fn declared_format_in_words(
+    source: &Source,
+    binding: &Binding,
+) -> Result<Vec<(&'static str, String)>> {
+    let mut words = Formats::from_binding(source, binding)?.in_words();
+    if binding.adapter == Adapter::Csv {
+        if let Some(row) = binding.settings.get(HEADER_ROW) {
+            words.push(("Column names", format!("On line {row}")));
+        }
+        if binding.settings.contains_key(ENCODING) {
+            let encoding = TextEncoding::from_binding(binding)?;
+            words.push(("Encoding", encoding.name().to_owned()));
+        }
+    }
+    let left_out = LeaveOut::from_binding(binding)?.in_words();
+    words.extend(left_out.map(|rows| ("Left out", rows)));
+    Ok(words)
 }
 
 /// Concrete capabilities of the built-in source readers. Describing a reader

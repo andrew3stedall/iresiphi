@@ -10,10 +10,10 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 
 | Function | Signature | Purpose |
 | --- | --- | --- |
-| [`csv`](#csv) | `csv(path, {delimiter?, quote?, nullTokens?, dateFormat?, numberFormat?}?)` | Bind a UTF-8 CSV file with one header row. |
+| [`csv`](#csv) | `csv(path, {headerRow?, encoding?, delimiter?, quote?, nullTokens?, leaveOut?, dateFormat?, numberFormat?}?)` | Bind a CSV file. |
 | [`json`](#json) | `json(path, {dateFormat?, numberFormat?}?)` | Bind a JSON file (array path declared on `source()`). |
 | [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
-| [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?, dateFormat?, numberFormat?})` | Bind one sheet of an Excel workbook. |
+| [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, numberFormat?})` | Bind one sheet of an Excel workbook. |
 | [`sqlite`](#sqlite) | `sqlite(path, {table})` | Bind one table or view of a SQLite database. |
 | [`load`](#load) | `load(path)` | Open and validate a saved `.iresiphi` file into a [`Recipe`](../classes/recipe.md). |
 | [`plan`](#plan) | `plan(recipe, bindings, policy?)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening files. |
@@ -54,20 +54,41 @@ rsp.csv('orders.csv', {
 - Each option applies to every field of its type, or to the fields it names: `{dateFormat: {sold: 'DD/MM/YYYY', paid: 'MM/DD/YYYY'}}`.
 - [Dates and numbers](../../wiki/builders/runtime-bindings-policy.md#dates-and-numbers) lists the parts of a pattern and what each rule reads.
 
+### `LeaveOut`
+
+```ts
+type LeaveOut = {
+  [column: string]: string | string[] | {equals?: string | string[]; starts_with?: string | string[]};
+};
+```
+
+The rows of a CSV file or sheet that are not records, such as totals, by what a column holds:
+
+```ts
+rsp.csv('orders.csv', {leaveOut: {Invoice: {equals: ['Total', ''], starts_with: 'Printed on'}}});
+```
+
+- A column has the name that the file gives it, and `''` is a blank cell.
+- The manifest counts the rows as `left_out`. [How rows are matched](../../wiki/builders/runtime-bindings-policy.md#rows-that-are-not-records).
+
 ### `csv`
 
 ```ts
 rsp.csv(
   path: string,
   options?: {
+    headerRow?: number; // default 1
+    encoding?: string; // default UTF-8
     delimiter?: string;
     quote?: string;
     nullTokens?: string[];
+    leaveOut?: LeaveOut;
   } & Formats,
 ): Binding
 ```
 
-- Reads a UTF-8 CSV file with one header row.
+- Reads the column names from line `headerRow` of the file, and nothing above it.
+- Reads UTF-8 unless `encoding` names another, such as `'windows-1252'` or `'utf-16'`. [More on both](../../wiki/builders/runtime-bindings-policy.md#csv-text-above-the-header-and-other-encodings).
 - An empty cell is `null`, except in a `text()` field where it is `''` unless `''` is listed in `nullTokens`.
 - Default `nullTokens` is `['\\N']`.
 
@@ -101,6 +122,7 @@ rsp.xlsx(
     headerRow?: number; // default 1 (1-based)
     decimalQuantization?: {[field: string]: {scale: number; rounding: Rounding}};
     excelDates?: string[];
+    leaveOut?: LeaveOut;
   } & Formats,
 ): Binding
 ```

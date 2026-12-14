@@ -19,6 +19,11 @@ moved to another time zone.
 
 Each applies to every date or number field of the file. To format fields apart, name them:
 ``date_format={"sold": "DD/MM/YYYY", "paid": "MM/DD/YYYY"}``.
+
+``leave_out`` names the rows of a CSV or Excel file that are not records, such as totals,
+by what a column holds: ``{"Invoice": "Total"}``, or a list of texts. A column is named as
+in the file. ``{"Invoice": {"starts_with": "Printed on"}}`` takes the start of a text, and
+``{"Invoice": ""}`` the rows where the column is blank. The manifest counts these rows.
 """
 from __future__ import annotations
 
@@ -30,12 +35,22 @@ from . import build as b
 
 type Path = str | os.PathLike[str]
 type DateFormat = str | Mapping[str, str]
+type LeaveOut = Mapping[str, str | Sequence[str] | Mapping[str, str | Sequence[str]]]
 type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
 
 
 def _file(path: Path, adapter: str, **settings: Any) -> dict[str, Any]:
     return b.binding(os.path.abspath(path), adapter,
                      **{name: value for name, value in settings.items() if value is not None})
+
+
+def _leave_out(rows: LeaveOut | None) -> dict[str, Any] | None:
+    """``rows`` with plain lists and dicts, which is what a binding holds."""
+    def plain(texts: Any) -> Any:
+        if isinstance(texts, Mapping):
+            return {rule: plain(value) for rule, value in texts.items()}
+        return texts if isinstance(texts, str) else list(texts)
+    return None if rows is None else {column: plain(texts) for column, texts in rows.items()}
 
 
 def json(path: Path, *, date_format: DateFormat | None = None,
@@ -54,22 +69,29 @@ def ndjson(path: Path, *, date_format: DateFormat | None = None,
     return _file(path, "ndjson", date_format=date_format, number_format=number_format)
 
 
-def csv(path: Path, *, delimiter: str | None = None, quote: str | None = None,
-        null_tokens: str | Sequence[str] | None = None, date_format: DateFormat | None = None,
+def csv(path: Path, *, header_row: int | None = None, encoding: str | None = None,
+        delimiter: str | None = None, quote: str | None = None,
+        null_tokens: str | Sequence[str] | None = None,
+        leave_out: LeaveOut | None = None, date_format: DateFormat | None = None,
         number_format: NumberFormat | None = None) -> dict[str, Any]:
-    r"""A CSV file with one header row, read as UTF-8.
+    r"""A CSV file, with its column names on line 1 unless ``header_row`` says which.
+
+    It is read as UTF-8 unless ``encoding`` names another, such as ``"windows-1252"`` or
+    ``"utf-16"``. Lines above the column names are not read.
 
     An empty cell is a missing value, except in a text field, where it is empty text.
     ``null_tokens`` are the cells that mean a missing value in any field, instead of
     ``\N``. Include ``""`` when blank text is missing too."""
-    return _file(path, "csv", delimiter=delimiter, quote=quote,
+    return _file(path, "csv", header_row=header_row, encoding=encoding, delimiter=delimiter, quote=quote,
+                 leave_out=_leave_out(leave_out),
                  null_tokens=None if null_tokens is None else b._list(null_tokens),
                  date_format=date_format, number_format=number_format)
 
 
 def xlsx(path: Path, *, sheet: str, header_row: int = 1,
          decimal_quantization: Mapping[str, Mapping[str, Any]] | None = None,
-         excel_dates: str | Sequence[str] | None = None, date_format: DateFormat | None = None,
+         excel_dates: str | Sequence[str] | None = None, leave_out: LeaveOut | None = None,
+         date_format: DateFormat | None = None,
          number_format: NumberFormat | None = None) -> dict[str, Any]:
     """One sheet of an Excel workbook, with its column names in ``header_row``.
 
@@ -80,6 +102,7 @@ def xlsx(path: Path, *, sheet: str, header_row: int = 1,
     return _file(path, "xlsx", sheet=sheet, header_row=header_row,
                  decimal_quantization=None if decimal_quantization is None else dict(decimal_quantization),
                  excel_dates=None if excel_dates is None else b._list(excel_dates),
+                 leave_out=_leave_out(leave_out),
                  date_format=date_format, number_format=number_format)
 
 

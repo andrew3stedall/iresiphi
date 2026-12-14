@@ -47,6 +47,7 @@ serde = { version = "=1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "=1.0.154", features = ["raw_value", "arbitrary_precision"] }
 csv = "=1.4.0"
 crc32fast = "=1.5.5"
+encoding_rs = "=0.8.44"
 calamine = "=0.38.0"
 # Runs allocate many small values on several threads, where the system allocator is slow.
 # Only what loads the library chooses an allocator: the Python module and the examples

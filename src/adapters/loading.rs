@@ -2,16 +2,17 @@
 //! them, and check their identities.
 use super::{
     SourceRead,
-    bindings::{adapter_capabilities, binding_identity, check_text_settings},
+    bindings::{adapter_capabilities, binding_identity, check_text_settings, declared_format},
     budgets::{Meters, Used, decode_weight, limit},
     collector::{Collector, Keep},
     decode::{SPLIT_BYTES, Split, read_file},
+    encodings::to_utf8,
     err,
     files::read_bytes,
-    formats::Formats,
     identities::check_identities,
     json::JsonRead,
     key_records::{Periods, key_fields, period_fields},
+    leave_out::LEAVE_OUT,
     materialize::Retention,
     micros,
     ndjson::json_document,
@@ -156,6 +157,7 @@ impl SourceReader<'_> {
             .filter(|_| binding.adapter == Adapter::Xlsx)
             .map(|m| m.workbook.lock().unwrap_or_else(PoisonError::into_inner));
         let mut scanned = None;
+        let mut left_out = 0;
         if let Some(database) = opened.database {
             let scan = self.scan(
                 source,
@@ -176,7 +178,7 @@ impl SourceReader<'_> {
                 },
                 None => JsonRead::Independent(&admission.limits),
             };
-            read_file(
+            left_out = read_file(
                 source,
                 binding,
                 opened.bytes(),
@@ -208,9 +210,7 @@ impl SourceReader<'_> {
             adapter: binding.adapter,
             capabilities: adapter_capabilities(binding.adapter, document),
             binding: reference.binding.to_string(),
-            formats: Formats::from_binding(source, binding)
-                .map_err(subject)?
-                .describe(),
+            formats: declared_format(source, binding).map_err(subject)?,
             fingerprint: reference.fingerprint.to_string(),
             bytes_read: if opened.read_by_another(source) {
                 0
@@ -219,6 +219,7 @@ impl SourceReader<'_> {
             },
             shared_read: self.shared_with(source, binding, document),
             rows: scanned.as_ref().map_or(rows.len(), |scan| scan.total_rows),
+            left_out: binding.settings.contains_key(LEAVE_OUT).then_some(left_out),
             scanned_rows: scanned
                 .as_ref()
                 .filter(|scan| scan.placement.is_some())
@@ -346,12 +347,18 @@ impl SourceReader<'_> {
         }
         let meter = meters.map(|m| &m.input);
         let file = read_bytes(binding, self.policy, &mut used.input, meter, self.cancel)?;
+        let fingerprint = crate::validation::hex(&Sha256::digest(&file));
+        let size = file.len();
+        let file = match binding.adapter {
+            Adapter::Csv => to_utf8(binding, file, self.policy, self.cancel)?,
+            _ => json_document(binding, file, self.cancel)?,
+        };
         Ok(Opened {
             database: None,
             document: None,
-            fingerprint: crate::validation::hex(&Sha256::digest(&file)),
-            size: file.len(),
-            file: Arc::new(json_document(binding, file, self.cancel)?),
+            fingerprint,
+            size,
+            file: Arc::new(file),
             access_us: micros(opening),
         })
     }
