@@ -139,7 +139,7 @@ fn write(root: &Path) -> Bindings {
             bindings.insert(
                 name,
                 Binding {
-                    path,
+                    path: path.into(),
                     adapter,
                     settings,
                 },
