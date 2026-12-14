@@ -9,15 +9,18 @@ use super::{
 };
 use crate::model::*;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 /// A stable, path-free identity for one binding: a digest of its adapter, supplied
-/// location and declared settings. Rebinding the same bytes elsewhere yields a new identity.
+/// locations and declared settings. Rebinding the same bytes elsewhere yields a new identity.
 pub(super) fn binding_identity(binding: &Binding) -> Result<String> {
-    let declared = serde_json::to_vec(&(
-        &binding.adapter,
-        binding.path.as_os_str().as_encoded_bytes(),
-        &binding.settings,
-    ))
+    let bytes = |path: &std::path::PathBuf| path.as_os_str().as_encoded_bytes().to_vec();
+    let paths: Vec<_> = binding.path.iter().map(bytes).collect();
+    let (adapter, settings) = (&binding.adapter, &binding.settings);
+    let declared = match paths.as_slice() {
+        [path] => serde_json::to_vec(&(adapter, path, settings)),
+        paths => serde_json::to_vec(&(adapter, paths, settings)),
+    }
     .map_err(io_error)?;
     Ok(format!(
         "binding:{}",
@@ -25,9 +28,41 @@ pub(super) fn binding_identity(binding: &Binding) -> Result<String> {
     ))
 }
 
+/// A source can have several files, each of them once.
+fn check_files(binding: &Binding) -> Result<()> {
+    if binding.path.count() > 1 && binding.adapter == Adapter::Sqlite {
+        return Err(err(
+            "INVALID_BINDING",
+            "a SQLite source is read from one database, not from a list of files",
+        ));
+    }
+    let mut seen = BTreeMap::new();
+    for (number, path) in (1..).zip(binding.path.iter()) {
+        if let Some(first) = seen.insert(path.as_os_str(), number) {
+            return Err(err(
+                "INVALID_BINDING",
+                format!("file {number} is file {first} again; name each file once"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What `e` says, of file `number` of a source that has several.
+pub(super) fn in_file(mut e: Error, files: &SourceFiles, number: usize) -> Error {
+    // An error about records has said where they are.
+    if files.count() > 1 && e.samples.is_empty() && e.code != "CANCELLED" {
+        let count = files.count();
+        e.message
+            .insert_str(0, &format!("file {number} of {count}: "));
+    }
+    e
+}
+
 /// JSON and CSV dialects are explicit: an unknown (for example misspelt) setting fails
 /// rather than silently falling back to a default.
-pub(super) fn check_text_settings(binding: &Binding) -> Result<()> {
+pub(super) fn check_settings(binding: &Binding) -> Result<()> {
+    check_files(binding)?;
     let allowed: &[&str] = match binding.adapter {
         Adapter::Json | Adapter::Ndjson => &[DATE_FORMAT, NUMBER_FORMAT],
         Adapter::Csv => CSV_SETTINGS,
@@ -72,7 +107,11 @@ pub(crate) fn declared_format_in_words(
     source: &Source,
     binding: &Binding,
 ) -> Result<Vec<(&'static str, String)>> {
-    let mut words = Formats::from_binding(source, binding)?.in_words();
+    let mut words = Vec::new();
+    if binding.path.count() > 1 {
+        words.push(("Files", files_in_words(&binding.path)));
+    }
+    words.extend(Formats::from_binding(source, binding)?.in_words());
     if binding.adapter == Adapter::Csv {
         if let Some(row) = binding.settings.get(HEADER_ROW) {
             words.push(("Column names", format!("On line {row}")));
@@ -85,6 +124,21 @@ pub(crate) fn declared_format_in_words(
     let left_out = LeaveOut::from_binding(binding)?.in_words();
     words.extend(left_out.map(|rows| ("Left out", rows)));
     Ok(words)
+}
+
+/// The names of `files` in the order they are read, without their folders.
+fn files_in_words(files: &SourceFiles) -> String {
+    /// A year of months.
+    const SHOWN: usize = 12;
+    let name = |path: &std::path::PathBuf| match path.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => String::new(),
+    };
+    let names: Vec<_> = files.iter().take(SHOWN).map(name).collect();
+    match files.count().saturating_sub(SHOWN) {
+        0 => names.join(", "),
+        more => format!("{} and {more} more", names.join(", ")),
+    }
 }
 
 /// Concrete capabilities of the built-in source readers. Describing a reader

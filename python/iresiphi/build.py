@@ -336,7 +336,7 @@ def recipe(name, sources, outputs, relationships=(), features=(),
 # -- runtime inputs ------------------------------------------------------------------
 
 def binding(path, adapter, **settings):
-    """Bind one source to a local file at run time (never saved in the recipe)."""
+    """Bind one source to a local file, or a list of them, at run time (never saved in the recipe)."""
     return {"path": path, "adapter": adapter, "settings": settings}
 
 

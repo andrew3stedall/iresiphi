@@ -39,7 +39,7 @@ pub(crate) use {
     bindings::{adapter_capabilities, declared_format, declared_format_in_words},
     files::unreadable,
     materialize::{Retention, read_for_run},
-    snapshots::{document_key, nested_owners},
+    snapshots::{document_keys, nested_owners},
     streams::Streams,
     values::{blank_row, projected_names},
 };
@@ -76,8 +76,14 @@ pub struct SourceRead {
     /// number field, and of a CSV file what its settings declare.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formats: Option<serde_json::Value>,
+    /// SHA-256 of the file. Of several files it is taken over their fingerprints, one
+    /// after another, and `files` has each.
     pub fingerprint: String,
     pub bytes_read: usize,
+    /// Each file of a source that has several, in the order of its binding. The
+    /// location of a record names the file by its place here, counted from 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileRead>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_read: Vec<String>,
     /// Records in the source. Under a pushed predicate this still counts every
@@ -111,6 +117,16 @@ pub struct SourceRead {
     /// number of distinct periods each field gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub periods: Option<serde_json::Value>,
+}
+
+/// What was read of one file of a source that has several.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FileRead {
+    pub fingerprint: String,
+    pub bytes_read: usize,
+    pub rows: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<usize>,
 }
 
 /// Microseconds elapsed since `started`, saturating.

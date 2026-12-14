@@ -618,7 +618,7 @@ fn hostile_identifiers_are_quoted_in_the_pushed_sql() {
             "CREATE TRIGGER t AFTER INSERT ON \"or\"\"ders\" BEGIN DELETE FROM \"or\"\"ders\"; END",
         ],
     );
-    let path = f.bindings["orders"].path.clone();
+    let path = f.bindings["orders"].path.first().clone();
     f.bindings.insert(
         "orders".into(),
         binding(&path, "sqlite", json!({"table":"or\"ders"})),

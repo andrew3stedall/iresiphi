@@ -33,16 +33,20 @@ pub fn resolve(
     if let Some(fields) = document.as_object_mut()
         && ROOTS.iter().all(|key| !fields.contains_key(*key))
     {
-        for named in bindings.values_mut().map(|binding| &mut binding.path) {
+        for named in bindings.values_mut().flat_map(|b| b.path.iter_mut()) {
             *named = real(named);
         }
-        let read: Vec<_> = bindings.values().map(|binding| &*binding.path).collect();
+        let read: Vec<_> = bindings.values().flat_map(|b| b.path.iter()).collect();
         if let Some(named) = &mut destination {
             *named = real(named);
         }
         let write = destination.iter().filter_map(|named| named.parent());
-        for (key, roots) in ROOTS.into_iter().zip([read, write.collect()]) {
-            let roots = serde_json::to_value(roots).map_err(invalid)?;
+        let roots = [
+            serde_json::to_value(read),
+            write.map(serde_json::to_value).collect(),
+        ];
+        for (key, roots) in ROOTS.into_iter().zip(roots) {
+            let roots = roots.map_err(invalid)?;
             fields.insert(key.into(), roots);
         }
     }

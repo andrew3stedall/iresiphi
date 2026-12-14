@@ -486,9 +486,9 @@ fn process_interruption_before_and_after_commit() {
         let mut f = fixture();
         let root = Path::new(&f_root).to_owned();
         for (name, binding) in f.bindings.iter_mut() {
-            let file = binding.path.file_name().unwrap().to_owned();
-            std::fs::copy(&binding.path, root.join(&file)).unwrap();
-            binding.path = root.join(file);
+            let file = binding.path.first().file_name().unwrap().to_owned();
+            std::fs::copy(&binding.path.first(), root.join(&file)).unwrap();
+            binding.path = root.join(file).into();
             let _ = name;
         }
         f.policy.allowed_read_roots = vec![root.clone()];
@@ -538,7 +538,7 @@ fn process_interruption_before_and_after_commit() {
         policy.allowed_output_roots = vec![root.clone()];
         let mut bindings = f.bindings.clone();
         for binding in bindings.values_mut() {
-            binding.path = root.join(binding.path.file_name().unwrap());
+            binding.path = root.join(binding.path.first().file_name().unwrap()).into();
         }
         let destination = root.join("bundle");
         let context = ExecutionContext::default();

@@ -1,8 +1,8 @@
 //! Read one source: find its bytes, decode its records into what the run keeps of
 //! them, and check their identities.
 use super::{
-    SourceRead,
-    bindings::{adapter_capabilities, binding_identity, check_text_settings, declared_format},
+    FileRead, SourceRead,
+    bindings::{adapter_capabilities, binding_identity, check_settings, declared_format, in_file},
     budgets::{Meters, Used, decode_weight, limit},
     collector::{Collector, Keep},
     decode::{SPLIT_BYTES, Split, read_file},
@@ -17,15 +17,17 @@ use super::{
     micros,
     ndjson::json_document,
     rows::RowSink,
-    snapshots::{DocumentKey, JsonSnapshot, SqliteSnapshot, document_key},
+    snapshots::{DocumentKey, JsonSnapshot, SqliteSnapshot, document_key, document_keys},
     sqlite,
     store::Store,
+    streams::ReadFile,
     tag_source,
     targets::Eligible,
 };
 use crate::model::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, PoisonError};
 
@@ -36,10 +38,9 @@ pub(super) struct Load {
     pub(super) spill: Option<Store>,
     pub(super) eligible: BTreeMap<String, Eligible>,
     pub(super) periods: BTreeMap<(String, String), Periods>,
-    pub(super) reference: SourceReference,
     pub(super) admission: Policy,
-    /// The bytes a streamed anchor is read again from.
-    pub(super) bytes: Arc<Vec<u8>>,
+    /// What a streamed anchor is read again from.
+    pub(super) files: Vec<ReadFile>,
     /// What a read made alone used of the aggregate budgets.
     pub(super) used: Used,
 }
@@ -57,7 +58,7 @@ pub(super) struct SourceReader<'a> {
     pub(super) cancel: &'a AtomicBool,
 }
 
-/// The bytes of one source, and what opening them took.
+/// The bytes of one file of a source, and what opening them took.
 struct Opened<'a> {
     /// The database the bytes were opened as, for a SQLite source.
     database: Option<&'a SqliteSnapshot>,
@@ -101,6 +102,64 @@ struct Scanned {
     placement: Option<serde_json::Value>,
 }
 
+/// What every file of one source is read with.
+struct Reading<'a> {
+    source: &'a Source,
+    binding: &'a Binding,
+    identity: Arc<str>,
+    admission: &'a Policy,
+    /// [`decode_weight`] of its files together.
+    weight: u64,
+    meters: Option<&'a Meters>,
+}
+
+/// What reading one file of a source found, besides the records it collected.
+struct OneRead {
+    file: FileRead,
+    /// Whether several sources read the file as one document.
+    document: bool,
+    access_us: u64,
+    parse_us: u64,
+    scanned: Option<Scanned>,
+    again: ReadFile,
+}
+
+impl Reading<'_> {
+    /// How many threads decode a file. Sources read at the same time share the workers
+    /// by how long each takes to decode; a small file takes one thread. The files of one
+    /// source are read one after another, so each has the share of all of them.
+    fn decoding_threads(&self, opened: &Opened<'_>) -> usize {
+        let large = opened.bytes().len() >= SPLIT_BYTES;
+        let Some(meters) = self.meters.filter(|_| large) else {
+            return 1;
+        };
+        let workers = crate::parallel::workers();
+        if opened
+            .document
+            .is_some_and(|doc| doc.owner == self.source.id)
+        {
+            return workers;
+        }
+        let share = self
+            .weight
+            .saturating_mul(workers as u64)
+            .div_ceil(meters.decoding.max(1));
+        (share as usize).max(2).min(workers)
+    }
+}
+
+/// The fingerprint of a source from those of its files.
+fn fingerprint_of(files: &[FileRead]) -> String {
+    match files {
+        [file] => file.fingerprint.clone(),
+        files => {
+            let mut all = Sha256::new();
+            files.iter().for_each(|file| all.update(&file.fingerprint));
+            crate::validation::hex(&all.finalize())
+        }
+    }
+}
+
 impl SourceReader<'_> {
     /// Read, check and collect `source`, counting on from `used`. `delivered`
     /// holds the records a transfer takes its keys from. With `meters`, other
@@ -120,16 +179,8 @@ impl SourceReader<'_> {
             ..
         } = *self;
         let subject = |e: Error| tag_source(e, &source.id);
-        check_text_settings(binding).map_err(subject)?;
-        let transfer = self.transfer(source, delivered)?;
-        let opened = self.open(source, binding, used, meters).map_err(subject)?;
-        let parsing = std::time::Instant::now();
-        let reference = SourceReference {
-            source: source.id.as_str().into(),
-            binding: binding_identity(binding)?.into(),
-            fingerprint: opened.fingerprint.as_str().into(),
-            location: String::new(),
-        };
+        check_settings(binding).map_err(subject)?;
+        let mut transfer = self.transfer(source, delivered)?;
         let row_limit = self.row_limit(source);
         let mut admission = policy.clone();
         admission.limits.lookup_rows = row_limit;
@@ -137,61 +188,27 @@ impl SourceReader<'_> {
             policy.limits.retained_bytes.saturating_sub(used.retained);
 
         let keep = self.keep(source);
-        let at_source = binding.adapter == Adapter::Sqlite && policy.placement != Placement::Local;
         let retained = meters.map(|m| &m.retained);
+        let at_source = self.at_source(binding);
         let mut collector = Collector::new(keep, recipe, source, &admission, at_source, retained);
-        let threads = decoding_threads(source, binding, &opened, meters);
-        let prepare = meters.filter(|_| threads > 1).map(|meters| {
-            let bytes = opened.bytes().len();
-            collector.prepare(recipe, source, policy, at_source, bytes, meters)
-        });
-        let split = Split {
-            policy,
-            threads,
-            beside: threads > 1,
-            prepare: prepare.as_ref(),
+        let reading = Reading {
+            source,
+            binding,
+            identity: binding_identity(binding)?.into(),
+            admission: &admission,
+            weight: meters.map_or(0, |_| decode_weight(binding)),
+            meters,
         };
-        // Workbook expansion is bounded across the sources read at once by
-        // reading one workbook at a time.
-        let _workbook = meters
-            .filter(|_| binding.adapter == Adapter::Xlsx)
-            .map(|m| m.workbook.lock().unwrap_or_else(PoisonError::into_inner));
-        let mut scanned = None;
-        let mut left_out = 0;
-        if let Some(database) = opened.database {
-            let scan = self.scan(
-                source,
-                binding,
-                database,
-                &reference,
-                &admission,
-                transfer,
-                collector.sink(),
-            );
-            scanned = Some(scan.map_err(subject)?);
-        } else {
-            let json = match opened.document {
-                Some(doc) => JsonRead::Shared {
-                    max_rows: row_limit,
-                    validate_all: doc.owner == source.id,
-                    cuts: &doc.cuts,
-                },
-                None => JsonRead::Independent(&admission.limits),
-            };
-            left_out = read_file(
-                source,
-                binding,
-                opened.bytes(),
-                &reference,
-                &admission,
-                json,
-                &mut used.expanded,
-                cancel,
-                split,
-                collector.sink(),
-            )
-            .map_err(subject)?;
+        let mut reads = Vec::with_capacity(binding.path.count());
+        for (number, path) in (1..).zip(binding.path.iter()) {
+            let read = self.read_one(&reading, number, path, &mut transfer, used, &mut collector);
+            let mut read = read.map_err(|e| subject(in_file(e, &binding.path, number)))?;
+            if keep != Keep::Keys {
+                read.again.bytes = Arc::default();
+            }
+            reads.push(read);
         }
+        let finishing = std::time::Instant::now();
         used.peak = used.retained.saturating_add(collector.peak());
         let (rows, spill, eligible) = collector.finish().map_err(subject)?;
 
@@ -205,28 +222,32 @@ impl SourceReader<'_> {
                 .entry((source.id.clone(), field.clone()))
                 .or_insert_with(|| Periods::from_rows(&rows, field));
         }
-        let document = opened.document.is_some();
+        let document = reads.iter().any(|read| read.document);
+        let sum = |of: fn(&OneRead) -> u64| reads.iter().map(of).sum::<u64>();
+        let (access_us, parse_us) = (sum(|read| read.access_us), sum(|read| read.parse_us));
+        let scanned = reads.iter_mut().find_map(|read| read.scanned.take());
+        let (files, again): (Vec<_>, Vec<_>) = reads
+            .into_iter()
+            .map(|read| (read.file, read.again))
+            .unzip();
         let read = SourceRead {
             adapter: binding.adapter,
             capabilities: adapter_capabilities(binding.adapter, document),
-            binding: reference.binding.to_string(),
+            binding: reading.identity.to_string(),
             formats: declared_format(source, binding).map_err(subject)?,
-            fingerprint: reference.fingerprint.to_string(),
-            bytes_read: if opened.read_by_another(source) {
-                0
-            } else {
-                opened.size
-            },
+            fingerprint: fingerprint_of(&files),
+            bytes_read: files.iter().map(|file| file.bytes_read).sum(),
             shared_read: self.shared_with(source, binding, document),
             rows: scanned.as_ref().map_or(rows.len(), |scan| scan.total_rows),
-            left_out: binding.settings.contains_key(LEAVE_OUT).then_some(left_out),
+            left_out: files.iter().map(|file| file.left_out).sum(),
+            files: if files.len() > 1 { files } else { Vec::new() },
             scanned_rows: scanned
                 .as_ref()
                 .filter(|scan| scan.placement.is_some())
                 .map(|_| rows.len()),
             placement: scanned.and_then(|scan| scan.placement),
-            access_us: opened.access_us,
-            parse_us: micros(parsing),
+            access_us,
+            parse_us: parse_us.saturating_add(micros(finishing)),
             streamed: (keep == Keep::Keys).then(|| describe_streamed(recipe, source, policy)),
             spilled: spill
                 .as_ref()
@@ -239,15 +260,114 @@ impl SourceReader<'_> {
             spill,
             eligible,
             periods,
-            reference,
+            files: again,
             admission,
-            bytes: if keep == Keep::Keys {
-                opened.file
-            } else {
-                Arc::default()
-            },
             used: Used::default(),
         })
+    }
+
+    /// Read one file of a source into `collector`, after the files before it.
+    fn read_one(
+        &self,
+        reading: &Reading<'_>,
+        number: usize,
+        path: &Path,
+        transfer: &mut Option<KeyTransfer>,
+        used: &mut Used,
+        collector: &mut Collector<'_>,
+    ) -> Result<OneRead> {
+        let Reading {
+            source,
+            binding,
+            admission,
+            meters,
+            ..
+        } = *reading;
+        let opened = self.open(source, binding, path, used, meters)?;
+        let parsing = std::time::Instant::now();
+        let reference = SourceReference {
+            source: source.id.as_str().into(),
+            binding: Arc::clone(&reading.identity),
+            fingerprint: opened.fingerprint.as_str().into(),
+            location: SourceReference::start_in_file(&binding.path, number),
+        };
+        let before = collector.count();
+        let threads = reading.decoding_threads(&opened);
+        let prepare = meters.filter(|_| threads > 1).map(|meters| {
+            let bytes = opened.bytes().len();
+            let at_source = self.at_source(binding);
+            collector.prepare(self.recipe, source, self.policy, at_source, bytes, meters)
+        });
+        let split = Split {
+            policy: self.policy,
+            threads,
+            beside: threads > 1,
+            prepare: prepare.as_ref(),
+        };
+        // Workbook expansion is bounded across the sources read at once by
+        // reading one workbook at a time.
+        let _workbook = meters
+            .filter(|_| binding.adapter == Adapter::Xlsx)
+            .map(|m| m.workbook.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut scanned = None;
+        let mut left_out = 0;
+        if let Some(database) = opened.database {
+            scanned = Some(self.scan(
+                source,
+                binding,
+                database,
+                &reference,
+                admission,
+                transfer.take(),
+                collector.sink(),
+            )?);
+        } else {
+            let json = match opened.document {
+                Some(doc) => JsonRead::Shared {
+                    max_rows: admission.limits.lookup_rows,
+                    validate_all: doc.owner == source.id,
+                    cuts: &doc.cuts,
+                },
+                None => JsonRead::Independent(&admission.limits),
+            };
+            left_out = read_file(
+                source,
+                binding,
+                opened.bytes(),
+                &reference,
+                admission,
+                json,
+                &mut used.expanded,
+                self.cancel,
+                split,
+                collector.sink(),
+            )?;
+        }
+        Ok(OneRead {
+            file: FileRead {
+                bytes_read: if opened.read_by_another(source) {
+                    0
+                } else {
+                    opened.size
+                },
+                rows: collector.count() - before,
+                left_out: binding.settings.contains_key(LEAVE_OUT).then_some(left_out),
+                fingerprint: opened.fingerprint,
+            },
+            document: opened.document.is_some(),
+            access_us: opened.access_us,
+            parse_us: micros(parsing),
+            scanned,
+            again: ReadFile {
+                bytes: opened.file,
+                reference,
+            },
+        })
+    }
+
+    /// Whether records can be queried again from the database of a SQLite source.
+    fn at_source(&self, binding: &Binding) -> bool {
+        binding.adapter == Adapter::Sqlite && self.policy.placement != Placement::Local
     }
 
     /// The keys that reduce the scan of `source`, when the plan transfers any. Too
@@ -310,20 +430,20 @@ impl SourceReader<'_> {
         }))
     }
 
-    /// Read the file `source` is bound to, or find it among those that several
+    /// Read a file `source` is bound to, or find it among those that several
     /// sources read. The time it took counts for one source only.
     fn open(
         &self,
         source: &Source,
         binding: &Binding,
+        path: &Path,
         used: &mut Used,
         meters: Option<&Meters>,
     ) -> Result<Opened<'_>> {
         let opening = std::time::Instant::now();
-        let path = binding.path.as_os_str().as_encoded_bytes();
         let time_of = |owner: &str, us: u64| if owner == source.id { us } else { 0 };
         if binding.adapter == Adapter::Sqlite
-            && let Some(database) = self.snapshots.get(path)
+            && let Some(database) = self.snapshots.get(path.as_os_str().as_encoded_bytes())
         {
             return Ok(Opened {
                 database: Some(database),
@@ -334,7 +454,7 @@ impl SourceReader<'_> {
                 access_us: time_of(&database.owner, database.access_us),
             });
         }
-        if let Some(doc) = self.json.get(&document_key(binding)) {
+        if let Some(doc) = self.json.get(&document_key(binding, path)) {
             let access_us = doc.access_us.saturating_add(micros(opening));
             return Ok(Opened {
                 database: None,
@@ -346,7 +466,7 @@ impl SourceReader<'_> {
             });
         }
         let meter = meters.map(|m| &m.input);
-        let file = read_bytes(binding, self.policy, &mut used.input, meter, self.cancel)?;
+        let file = read_bytes(path, self.policy, &mut used.input, meter, self.cancel)?;
         let fingerprint = crate::validation::hex(&Sha256::digest(&file));
         let size = file.len();
         let file = match binding.adapter {
@@ -432,9 +552,10 @@ impl SourceReader<'_> {
 
     /// The other sources of the run that read the same file as `source`.
     fn shared_with(&self, source: &Source, binding: &Binding, document: bool) -> Vec<String> {
+        let own: Vec<_> = document_keys(binding).collect();
         let same_file = |other: &Binding| {
             crate::placement::colocated(binding, other)
-                || (document && document_key(other) == document_key(binding))
+                || (document && document_keys(other).any(|key| own.contains(&key)))
         };
         let others = self.recipe.sources.iter().filter(|s| s.id != source.id);
         others
@@ -442,28 +563,6 @@ impl SourceReader<'_> {
             .map(|s| s.id.clone())
             .collect()
     }
-}
-
-/// How many threads decode `source`. Sources read at the same time share the workers
-/// by how long each takes to decode; a small file takes one thread.
-fn decoding_threads(
-    source: &Source,
-    binding: &Binding,
-    opened: &Opened<'_>,
-    meters: Option<&Meters>,
-) -> usize {
-    let bytes = opened.bytes().len();
-    let Some(meters) = meters.filter(|_| bytes >= SPLIT_BYTES) else {
-        return 1;
-    };
-    let workers = crate::parallel::workers();
-    if opened.document.is_some_and(|doc| doc.owner == source.id) {
-        return workers;
-    }
-    let share = decode_weight(binding, bytes as u64)
-        .saturating_mul(workers as u64)
-        .div_ceil(meters.decoding.max(1));
-    (share as usize).max(2).min(workers)
 }
 
 fn describe_streamed(recipe: &Recipe, source: &Source, policy: &Policy) -> serde_json::Value {

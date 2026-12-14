@@ -6,6 +6,13 @@ Pass them to ``iresiphi.run`` by source name::
 
 A relative path is taken from the current directory when it is named here.
 
+A list of paths is read as one source, in the order given, as when each month has a file::
+
+    rsp.csv(["sales-01.csv", "sales-02.csv"])
+    rsp.csv(sorted(Path("sales").glob("*.csv")))
+
+Every option then applies to every file. Each record's evidence says which file it is in.
+
 Dates are read as ``2026-12-31`` and numbers as ``-1234.50``, unless the file is said to
 write them another way. JSON, NDJSON, CSV and Excel files take two options for that.
 
@@ -34,13 +41,15 @@ from typing import Any
 from . import build as b
 
 type Path = str | os.PathLike[str]
+type Files = Path | Sequence[Path]
 type DateFormat = str | Mapping[str, str]
 type LeaveOut = Mapping[str, str | Sequence[str] | Mapping[str, str | Sequence[str]]]
 type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
 
 
-def _file(path: Path, adapter: str, **settings: Any) -> dict[str, Any]:
-    return b.binding(os.path.abspath(path), adapter,
+def _file(path: Files, adapter: str, **settings: Any) -> dict[str, Any]:
+    one = isinstance(path, (str, os.PathLike))
+    return b.binding(os.path.abspath(path) if one else [os.path.abspath(each) for each in path], adapter,
                      **{name: value for name, value in settings.items() if value is not None})
 
 
@@ -53,7 +62,7 @@ def _leave_out(rows: LeaveOut | None) -> dict[str, Any] | None:
     return None if rows is None else {column: plain(texts) for column, texts in rows.items()}
 
 
-def json(path: Path, *, date_format: DateFormat | None = None,
+def json(path: Files, *, date_format: DateFormat | None = None,
          number_format: NumberFormat | None = None) -> dict[str, Any]:
     """A JSON file. The recipe's source says where its rows are.
 
@@ -61,7 +70,7 @@ def json(path: Path, *, date_format: DateFormat | None = None,
     return _file(path, "json", date_format=date_format, number_format=number_format)
 
 
-def ndjson(path: Path, *, date_format: DateFormat | None = None,
+def ndjson(path: Files, *, date_format: DateFormat | None = None,
            number_format: NumberFormat | None = None) -> dict[str, Any]:
     """An NDJSON file: one JSON value on each line, and each line is a row.
 
@@ -69,7 +78,7 @@ def ndjson(path: Path, *, date_format: DateFormat | None = None,
     return _file(path, "ndjson", date_format=date_format, number_format=number_format)
 
 
-def csv(path: Path, *, header_row: int | None = None, encoding: str | None = None,
+def csv(path: Files, *, header_row: int | None = None, encoding: str | None = None,
         delimiter: str | None = None, quote: str | None = None,
         null_tokens: str | Sequence[str] | None = None,
         leave_out: LeaveOut | None = None, date_format: DateFormat | None = None,
@@ -88,7 +97,7 @@ def csv(path: Path, *, header_row: int | None = None, encoding: str | None = Non
                  date_format=date_format, number_format=number_format)
 
 
-def xlsx(path: Path, *, sheet: str, header_row: int = 1,
+def xlsx(path: Files, *, sheet: str, header_row: int = 1,
          decimal_quantization: Mapping[str, Mapping[str, Any]] | None = None,
          excel_dates: str | Sequence[str] | None = None, leave_out: LeaveOut | None = None,
          date_format: DateFormat | None = None,

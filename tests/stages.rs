@@ -52,7 +52,7 @@ fn fixture(outputs: &[Json]) -> Fixture {
         let path = root.path().join(format!("{id}.csv"));
         std::fs::write(&path, content).unwrap();
         let binding = Binding {
-            path,
+            path: path.into(),
             adapter: Adapter::Csv,
             settings: BTreeMap::new(),
         };
@@ -438,7 +438,7 @@ fn a_repeated_value_stays_repeated_through_every_stage() {
     assert_eq!(key["name"], "cap_again");
     assert_eq!(key["ownership"], "broadcast");
     std::fs::write(
-        &f.bindings["customers"].path,
+        &f.bindings["customers"].path.first(),
         "id,rate,budget\nC1,2,1000\nC2,3,500\n",
     )
     .unwrap();
@@ -689,7 +689,7 @@ fn a_ratio_of_totals_is_not_a_total_of_ratios() {
 fn a_zero_divisor_fails_on_the_record_that_holds_it_or_gives_null() {
     let mut f = fixture(&[]);
     std::fs::write(
-        &f.bindings["customers"].path,
+        &f.bindings["customers"].path.first(),
         "id,rate,budget\nC1,2,1000\nC2,0,1000\n",
     )
     .unwrap();

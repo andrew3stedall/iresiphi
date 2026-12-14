@@ -6,7 +6,7 @@ Runtime inputs kept strictly outside the `.iresiphi` recipe document so the same
 
 | Builder | Summary |
 | --- | --- |
-| [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](#json-ndjson-csv-xlsx-and-sqlite) | Name the file a source is read from, by its type. |
+| [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](#json-ndjson-csv-xlsx-and-sqlite) | Name the file or files a source is read from, by their type. |
 | [`binding`](#binding) | Bind one recipe source ID to a concrete local file or SQLite table with adapter settings. |
 | [`policy`](#policy) | Declare allowed read/output roots, resource budgets, placement, key transfers, and evidence policy. |
 
@@ -14,7 +14,7 @@ Runtime inputs kept strictly outside the `.iresiphi` recipe document so the same
 
 ## `json`, `ndjson`, `csv`, `xlsx` and `sqlite`
 
-Name the file a source is read from. `iresiphi` exports them at the top level.
+Name the file a source is read from, or a list of files. `iresiphi` exports them at the top level.
 
 ### Syntax
 
@@ -28,7 +28,7 @@ iresiphi.xlsx(path, *, sheet, header_row=1, decimal_quantization=None, excel_dat
 iresiphi.sqlite(path, *, table)
 ```
 
-Each returns the same dict as [`binding`](#binding) with that adapter, whose settings are described there. A relative path is taken from the current directory at the time of the call.
+Each returns the same dict as [`binding`](#binding) with that adapter, whose settings are described there. A relative path is taken from the current directory at the time of the call. All but `sqlite` take a list of paths, to [read several files as one source](#several-files-as-one-source).
 
 ### Example
 
@@ -44,6 +44,7 @@ files = {
     "invoices": rsp.csv("invoices.csv", date_format="DD/MM/YYYY",
                         number_format={"thousands": ",", "symbol": "$"},
                         header_row=4, leave_out={"Invoice": "Total"}),
+    "sales": rsp.csv(["sales-01.csv", "sales-02.csv"]),
 }
 with rsp.run(recipe, files) as result:
     ...
@@ -59,7 +60,7 @@ Bind a single declared [`source`](sources-and-schema.md#source) ID to a local fi
 
 ```python
 iresiphi.build.binding(
-    path: str | os.PathLike,
+    path: str | os.PathLike | list[str | os.PathLike],
     adapter: str,
     **settings,
 ) -> dict
@@ -67,7 +68,7 @@ iresiphi.build.binding(
 
 ### Arguments
 
-- **`path`** *(required)*: Path to the local file or SQLite database. It must be absolute, and inside `policy["allowed_read_roots"]` when the policy has roots.
+- **`path`** *(required)*: Path to the local file or SQLite database, or a list of files to [read as one source](#several-files-as-one-source). Each must be absolute, and inside `policy["allowed_read_roots"]` when the policy has roots.
 - **`adapter`** *(required)*: One of the five supported adapters in `0.1.0`: `"json"`, `"ndjson"`, `"csv"`, `"xlsx"`, or `"sqlite"`. Any other is refused with `UNSUPPORTED_ADAPTER` by the call that takes the bindings, before anything is checked or run.
 - **`**settings`** *(optional, adapter-specific)*: Explicit dialect and source settings. Unknown or misspelled settings fail immediately with `INVALID_BINDING` rather than silently falling back.
 
@@ -80,6 +81,24 @@ iresiphi.build.binding(
 | `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `number_format` | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
 | `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling), `leave_out`, `date_format`, `number_format` (both for cells that hold text) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
 | `"sqlite"` | `table` (`str`, table or view name) | *(none)* | Supports source-side eligibility filtering (`placement`) and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
+
+### Several files as one source
+
+`path` may be a list of files with the same kind of records, such as one for each month:
+
+```python
+rsp.csv(sorted(Path("sales").glob("*.csv")), date_format="DD/MM/YYYY")
+```
+
+- The records are read in the order of the list. `glob` gives files in any order, so sort them.
+- Every setting applies to every file. Each file has its own header, and its columns may be in another order or have more besides.
+- Identities and unique keys are checked over all the files together, so a record that is in two of them is refused with `DUPLICATE_IDENTITY`.
+- A file is named once. The same content under two names is not noticed, unless the identities repeat.
+- The sources of a nested JSON file take the same list.
+- `limits.file_bytes` applies to each file. The other limits count all of them.
+- A list of one file is the same as that file.
+
+Evidence, errors and the manifest name a file by its place in the list, counted from 1, and not by its path. Keep the list with the results to know which file is which. The location of a record is `file:2 record:5`, and an error says `file 2, record 5`. The manifest's `sources` entry has `files`, with the `fingerprint`, `bytes_read` and `rows` of each. The fingerprint in a record's evidence is that of its own file. The `fingerprint` of the source is the SHA-256 of theirs, written one after another.
 
 ### CSV text above the header, and other encodings
 

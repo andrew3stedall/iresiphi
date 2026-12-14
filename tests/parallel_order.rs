@@ -41,7 +41,7 @@ fn policy(root: &Path) -> Policy {
 
 fn binding(path: PathBuf, adapter: &str, settings: Json) -> Binding {
     Binding {
-        path,
+        path: path.into(),
         adapter: Adapter::named(adapter).unwrap(),
         settings: serde_json::from_value(settings).unwrap(),
     }

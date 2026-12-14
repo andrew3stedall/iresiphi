@@ -783,6 +783,10 @@ pub(super) fn decode(
                 location.reserve(array.len() + 21);
                 location.push_str(array);
                 push_place(location, index, by_line && steps.is_empty());
+            } else {
+                // The document is the record, so the file is all there is to name.
+                let file = row.reference.location.trim_end().len();
+                row.reference.location.truncate(file);
             }
             // This record's values, consumed in field order even past a failure.
             let mut filled = Ok(());

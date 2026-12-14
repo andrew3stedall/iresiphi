@@ -59,6 +59,15 @@ impl<'a> Collector<'a> {
         }
     }
 
+    /// How many records it has taken.
+    pub(super) fn count(&self) -> usize {
+        match self {
+            Self::Records(rows) => rows.rows.len(),
+            Self::Keys(keys) => keys.rows.len(),
+            Self::RecordsOrKeys(target) => target.position,
+        }
+    }
+
     /// The share of this collector's work that the threads decoding a file of `bytes`
     /// bytes do for it.
     pub(super) fn prepare<'m>(
@@ -75,7 +84,8 @@ impl<'a> Collector<'a> {
             matches!(self, Self::RecordsOrKeys(_)) && bytes > policy.limits.target_bytes / 16;
         let keys = matches!(self, Self::Keys(_));
         if let Self::RecordsOrKeys(target) = self {
-            target.encoded = spills && !at_source;
+            // Records stay encoded for the files that follow, so that they keep their order.
+            target.encoded |= spills && !at_source;
         }
         Prepare {
             keep: if keys {

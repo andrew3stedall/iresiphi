@@ -4,6 +4,10 @@
  *
  * A relative path is taken from the current directory when it is named here.
  *
+ * A list of paths is read as one source, in the order given, as when each month has a file:
+ * `csv(['sales-01.csv', 'sales-02.csv'])`. Every option then applies to every file. Each
+ * record's evidence says which file it is in.
+ *
  * Dates are read as `2026-12-31` and numbers as `-1234.50`, unless `Formats` says that the
  * file writes them another way.
  */
@@ -38,8 +42,11 @@ export interface Formats {
  */
 export type LeaveOut = {[column: string]: string | string[] | {equals?: string | string[]; starts_with?: string | string[]}};
 
-const file = (path: string, adapter: Binding['adapter'], settings: {[name: string]: unknown} = {}): Binding => ({
-  path: resolve(path), adapter,
+/** One file, or several read as one source in the order given. */
+export type Files = string | readonly string[];
+
+const file = (path: Files, adapter: Binding['adapter'], settings: {[name: string]: unknown} = {}): Binding => ({
+  path: typeof path === 'string' ? resolve(path) : path.map(each => resolve(each)), adapter,
   settings: Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined)) as {[name: string]: Data}});
 
 const written = ({dateFormat, numberFormat}: Formats) => ({date_format: dateFormat, number_format: numberFormat});
@@ -48,10 +55,10 @@ const written = ({dateFormat, numberFormat}: Formats) => ({date_format: dateForm
  * A JSON file. The recipe's source says where its rows are. `numberFormat` is for numbers
  * held as text. A JSON number is always read as it is.
  */
-export const json = (path: string, formats: Formats = {}): Binding => file(path, 'json', written(formats));
+export const json = (path: Files, formats: Formats = {}): Binding => file(path, 'json', written(formats));
 
 /** An NDJSON file: one JSON value on each line, and each line is a row. Formats apply as in `json`. */
-export const ndjson = (path: string, formats: Formats = {}): Binding => file(path, 'ndjson', written(formats));
+export const ndjson = (path: Files, formats: Formats = {}): Binding => file(path, 'ndjson', written(formats));
 
 /**
  * A CSV file, with its column names on line 1 unless `headerRow` says which. Lines above
@@ -60,7 +67,7 @@ export const ndjson = (path: string, formats: Formats = {}): Binding => file(pat
  * in a text field, where it is empty text. `nullTokens` are the cells that mean a missing
  * value in any field, instead of `\N`. Include `''` when blank text is missing too.
  */
-export const csv = (path: string, {headerRow, encoding, delimiter, quote, nullTokens, leaveOut, ...formats}: {
+export const csv = (path: Files, {headerRow, encoding, delimiter, quote, nullTokens, leaveOut, ...formats}: {
   headerRow?: number; encoding?: string; delimiter?: string; quote?: string; nullTokens?: string[]; leaveOut?: LeaveOut;
 } & Formats = {}): Binding => file(path, 'csv', {
   header_row: headerRow, encoding, delimiter, quote, null_tokens: nullTokens, leave_out: leaveOut, ...written(formats)});
@@ -72,7 +79,7 @@ export const csv = (path: string, {headerRow, encoding, delimiter, quote, nullTo
  * in `decimalQuantization`. `excelDates` lists the date fields stored as Excel dates and not
  * as text. `dateFormat` and `numberFormat` are for the cells that hold text.
  */
-export const xlsx = (path: string, {sheet, headerRow = 1, decimalQuantization, excelDates, leaveOut, ...formats}: {
+export const xlsx = (path: Files, {sheet, headerRow = 1, decimalQuantization, excelDates, leaveOut, ...formats}: {
   sheet: string; headerRow?: number; decimalQuantization?: {[field: string]: {scale: number; rounding: Rounding}}; excelDates?: string[];
   leaveOut?: LeaveOut;
 } & Formats): Binding => file(path, 'xlsx', {

@@ -687,5 +687,5 @@ fn plan_transfer(
 pub(crate) fn colocated(a: &Binding, b: &Binding) -> bool {
     a.adapter == Adapter::Sqlite
         && b.adapter == Adapter::Sqlite
-        && a.path.as_os_str().as_encoded_bytes() == b.path.as_os_str().as_encoded_bytes()
+        && a.path.first().as_os_str() == b.path.first().as_os_str()
 }

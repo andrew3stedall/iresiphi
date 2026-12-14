@@ -39,7 +39,7 @@ fn recipe(sources: Vec<Json>, relationships: Vec<Json>, outputs: Vec<Json>) -> R
 }
 fn binding(path: PathBuf, adapter: &str) -> Binding {
     Binding {
-        path,
+        path: path.into(),
         adapter: Adapter::named(adapter).unwrap(),
         settings: BTreeMap::new(),
     }
@@ -434,7 +434,7 @@ fn source_references_fingerprint_the_bytes_read_and_name_a_safe_binding_identity
     std::fs::write(&copy, bytes).unwrap();
     let mut rebound = One::new("json", bytes, Some("/lines"), json!({"id":string("/id")}));
     rebound.policy = one.policy.clone();
-    rebound.bindings.get_mut("lines").unwrap().path = copy;
+    rebound.bindings.get_mut("lines").unwrap().path = copy.into();
     let rows = rebound.read().unwrap();
     assert_eq!(&*rows[0].reference.fingerprint, digest.as_str());
     assert_ne!(&*rows[0].reference.binding, identity.as_str());
@@ -661,7 +661,7 @@ fn read_roots_refuse_escapes_before_access() {
         root.join("away/secret"),
     ] {
         let mut bindings = one.bindings.clone();
-        bindings.get_mut("lines").unwrap().path = path.clone();
+        bindings.get_mut("lines").unwrap().path = path.clone().into();
         assert_eq!(
             read_sources(&one.recipe, &bindings, &one.policy, &go())
                 .unwrap_err()
@@ -672,7 +672,7 @@ fn read_roots_refuse_escapes_before_access() {
         );
     }
     let mut bindings = one.bindings.clone();
-    bindings.get_mut("lines").unwrap().path = root.join("real/input");
+    bindings.get_mut("lines").unwrap().path = root.join("real/input").into();
     assert!(read_sources(&one.recipe, &bindings, &one.policy, &go()).is_ok());
 }
 
@@ -681,7 +681,7 @@ fn a_missing_file_is_an_access_problem_that_names_no_path() {
     let one = One::new("csv", b"id\n1\n", None, json!({"id":string("id")}));
     for missing in ["absent.csv", "absent/input.csv"] {
         let mut bindings = one.bindings.clone();
-        bindings.get_mut("lines").unwrap().path = one.dir.path().join(missing);
+        bindings.get_mut("lines").unwrap().path = one.dir.path().join(missing).into();
         let read = read_sources(&one.recipe, &bindings, &one.policy, &go()).unwrap_err();
         let run = ExecutionContext::default().run(&one.recipe, &bindings, &one.policy, &go());
         let report = validate_bound(&one.recipe, &bindings, &one.policy, "none");
@@ -715,7 +715,7 @@ fn non_regular_files_are_refused_without_blocking() {
     let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     let mut bindings = one.bindings.clone();
-    bindings.get_mut("lines").unwrap().path = fifo;
+    bindings.get_mut("lines").unwrap().path = fifo.into();
     assert_eq!(
         read_sources(&one.recipe, &bindings, &one.policy, &go())
             .unwrap_err()
@@ -1183,7 +1183,7 @@ fn sibling_projections_share_bytes_and_validate_unselected_subtrees() {
     one.policy.limits.input_bytes -= 1;
     assert_eq!(one.code(), "RESOURCE_LIMIT");
     std::fs::write(
-        &one.bindings["lines"].path,
+        &one.bindings["lines"].path.first(),
         br#"[{"lines":[],"other":[],"x":{"a":1,"a":2}}]"#,
     )
     .unwrap();

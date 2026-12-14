@@ -104,7 +104,7 @@ fn wide_anchor() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     let bindings = BTreeMap::from([(
         "lines".to_string(),
         Binding {
-            path: input,
+            path: input.into(),
             adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
@@ -157,7 +157,7 @@ fn retained_bytes_count_the_key_records_of_a_streamed_anchor() {
 fn a_streamed_anchor_is_checked_in_full_before_output() {
     let (dir, recipe, bindings, policy) = wide_anchor();
     let records = json!([{"id":"1","text":"a"},{"id":"2","text":"b"},{"id":"1","text":"c"}]);
-    std::fs::write(&bindings["lines"].path, records.to_string()).unwrap();
+    std::fs::write(&bindings["lines"].path.first(), records.to_string()).unwrap();
     let destination = dir.path().join("bundle");
     let report = ExecutionContext::default().run_bundle(
         &recipe,
@@ -185,7 +185,7 @@ fn a_streamed_anchor_is_checked_in_full_before_output() {
 #[test]
 fn a_streamed_ndjson_anchor_gives_what_the_same_json_array_gives() {
     let (dir, recipe, mut bindings, policy) = wide_anchor();
-    let array = std::fs::read_to_string(&bindings["lines"].path).unwrap();
+    let array = std::fs::read_to_string(&bindings["lines"].path.first()).unwrap();
     let lines = array[1..array.len() - 1].replace("},{", "}\n{") + "\n";
     let path = dir.path().join("lines.ndjson");
     std::fs::write(&path, &lines).unwrap();
@@ -201,7 +201,7 @@ fn a_streamed_ndjson_anchor_gives_what_the_same_json_array_gives() {
         );
         assert_eq!(report.status.as_str(), "succeeded");
         let binding = bindings.get_mut("lines").unwrap();
-        binding.path = path.clone();
+        binding.path = path.clone().into();
         binding.adapter = Adapter::Ndjson;
         let source = report.manifest["sources"]["lines"].clone();
         (

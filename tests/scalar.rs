@@ -746,7 +746,7 @@ fn json_run(
     let bindings = BTreeMap::from([(
         "lines".into(),
         Binding {
-            path: input,
+            path: input.into(),
             adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
@@ -1397,7 +1397,7 @@ fn mixed_scale_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_r
     bindings.insert(
         "lines".into(),
         Binding {
-            path: lines_path,
+            path: lines_path.into(),
             adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
@@ -1405,7 +1405,7 @@ fn mixed_scale_case_and_coalesce_execute_with_exact_totals_grouping_and_bundle_r
     bindings.insert(
         "rates".into(),
         Binding {
-            path: rates_path,
+            path: rates_path.into(),
             adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
@@ -1584,7 +1584,7 @@ fn coalesce_over_empty_detail_aggregate_sums_across_mixed_scales() {
     bindings.insert(
         "lines".into(),
         Binding {
-            path: lines_path,
+            path: lines_path.into(),
             adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
@@ -1592,7 +1592,7 @@ fn coalesce_over_empty_detail_aggregate_sums_across_mixed_scales() {
     bindings.insert(
         "detail".into(),
         Binding {
-            path: detail_path,
+            path: detail_path.into(),
             adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },

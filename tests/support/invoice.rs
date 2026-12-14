@@ -112,7 +112,7 @@ pub fn fixture(root: &Path) -> (Recipe, Bindings, Policy) {
         (
             id.into(),
             Binding {
-                path: root.join(path),
+                path: root.join(path).into(),
                 adapter: Adapter::named(adapter).unwrap(),
                 settings: if adapter == "xlsx" {
                     BTreeMap::from([

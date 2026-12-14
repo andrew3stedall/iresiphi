@@ -1,4 +1,4 @@
-import {Recipe, run, load, csv, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
+import {Recipe, run, load, csv, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
 async function example(document: string) {
   const recipe = new Recipe(document);
   const hash: string = recipe.hash;
@@ -25,6 +25,9 @@ async function files(recipe: Recipe) {
   csv('sales.csv', {dateFormat: 'DD/MM/YYYY', numberFormat: {thousands: ',', symbol: '$'}});
   csv('sales.csv', {dateFormat: {sold: 'DD/MM/YYYY'}, numberFormat: {amount: {decimal: ','}}});
   csv('sales.csv', {headerRow: 3, encoding: 'utf-16', leaveOut: {Invoice: ['Total', ''], Shop: {starts_with: 'Printed'}}});
+  csv(['january.csv', 'february.csv'], {headerRow: 3});
+  // @ts-expect-error a database is one file
+  sqlite(['a.sqlite', 'b.sqlite'], {table: 'orders'});
   // @ts-expect-error rows are not left out by how a text ends
   csv('sales.csv', {leaveOut: {Invoice: {ends_with: 'x'}}});
   // @ts-expect-error a number format has no such rule

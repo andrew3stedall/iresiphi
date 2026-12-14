@@ -121,7 +121,7 @@ fn files(dir: &std::path::Path) -> Bindings {
         bindings.insert(
             id.into(),
             Binding {
-                path,
+                path: path.into(),
                 adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
@@ -192,7 +192,7 @@ impl Fixture {
         &mut self.doc["outputs"][0]["allocations"][0]
     }
     pub fn write(&self, id: &str, content: &str) {
-        std::fs::write(&self.bindings[id].path, content).unwrap();
+        std::fs::write(&self.bindings[id].path.first(), content).unwrap();
     }
     /// The recipe as declared, without static validation, so invalid documents
     /// reach `validate` and `run`.

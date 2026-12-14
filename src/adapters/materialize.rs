@@ -1,10 +1,10 @@
 //! Read every source of a run, independent files at the same time.
 use super::{
     SourceRead,
-    budgets::{Meters, Used, decode_weight, limit},
+    bindings::in_file,
+    budgets::{Meters, Used, decode_weight, file_sizes, limit},
     check_cancel,
     collector::Keep,
-    decode::SPLIT_BYTES,
     err,
     files::open_permitted,
     loading::{Load, SourceReader},
@@ -133,21 +133,23 @@ fn check_sizes(
         let Some(binding) = bindings.get(&source.id) else {
             continue;
         };
-        let Ok(file) = open_permitted(&binding.path, &policy.allowed_read_roots) else {
-            continue;
-        };
-        let check = || {
-            let size = file.metadata().map_or(0, |file| file.len());
-            limit(
-                size <= policy.limits.file_bytes as u64,
-                "encoded file bytes",
-            )?;
-            if binding.adapter == Adapter::Xlsx {
-                check_declared_size(file, &policy.limits, cancel)?;
-            }
-            Ok(())
-        };
-        check().map_err(|e| tag_source(e, &source.id))?;
+        for (number, path) in (1..).zip(binding.path.iter()) {
+            let Ok(file) = open_permitted(path, &policy.allowed_read_roots) else {
+                continue;
+            };
+            let check = || {
+                let size = file.metadata().map_or(0, |file| file.len());
+                limit(
+                    size <= policy.limits.file_bytes as u64,
+                    "encoded file bytes",
+                )?;
+                if binding.adapter == Adapter::Xlsx {
+                    check_declared_size(file, &policy.limits, cancel)?;
+                }
+                Ok(())
+            };
+            check().map_err(|e| tag_source(in_file(e, &binding.path, number), &source.id))?;
+        }
     }
     Ok(())
 }
@@ -173,7 +175,7 @@ fn local_groups(
         for source in recipe.sources.iter().filter(|s| group.contains(&s.id)) {
             check_cancel(cancel)?;
             let binding = &bindings[&source.id];
-            let snapshot = &snapshots[binding.path.as_os_str().as_encoded_bytes()];
+            let snapshot = &snapshots[binding.path.first().as_os_str().as_encoded_bytes()];
             let found = sqlite::preflight(&snapshot.conn(), source, binding, policy, cancel)
                 .map_err(|e| tag_source(e, &source.id))?;
             let Some(reason) = found else { continue };
@@ -233,19 +235,11 @@ fn reading_order<'a>(recipe: &'a Recipe, plan: &crate::placement::Plan) -> Vec<&
     order
 }
 
-/// How many files to read at a time, and what they share: small files are read one
+/// How many sources to read at a time, and what they share: small ones are read one
 /// after another. `input` is what the run has read already.
 fn share_workers(files: &[&Binding], input: usize) -> (usize, Meters) {
-    let mut total = 0;
-    let mut decoding = 0;
-    for binding in files {
-        if let Ok(file) = std::fs::symlink_metadata(&binding.path) {
-            total += file.len();
-            if file.len() >= SPLIT_BYTES as u64 {
-                decoding += decode_weight(binding, file.len());
-            }
-        }
-    }
+    let total: u64 = files.iter().flat_map(|binding| file_sizes(binding)).sum();
+    let decoding = files.iter().map(|binding| decode_weight(binding)).sum();
     let threads = if total >= CONCURRENT_BYTES {
         crate::parallel::workers()
     } else {
@@ -290,7 +284,6 @@ impl Kept {
                 names: projected_names(source),
                 source: source.clone(),
                 binding: binding.clone(),
-                reference: load.reference.clone(),
                 admission: load.admission.clone(),
                 store,
             };
@@ -301,8 +294,7 @@ impl Kept {
                 let deferred = Deferred {
                     source: source.clone(),
                     binding: binding.clone(),
-                    bytes: load.bytes,
-                    reference: load.reference,
+                    files: load.files,
                     admission: load.admission,
                     pushed: reader.plan.pushed.get(&source.id).cloned(),
                     fallback: reader.fallbacks.get(&source.id).cloned(),

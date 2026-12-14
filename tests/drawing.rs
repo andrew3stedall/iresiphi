@@ -72,7 +72,7 @@ fn recipe(document: Json) -> Recipe {
 fn bindings(root: &Path) -> Bindings {
     let file = |id: &str, name: &str, adapter| {
         let binding = Binding {
-            path: root.join(name),
+            path: root.join(name).into(),
             adapter,
             settings: BTreeMap::new(),
         };

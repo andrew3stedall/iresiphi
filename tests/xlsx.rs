@@ -69,7 +69,7 @@ impl Case {
         let bindings = BTreeMap::from([(
             "lines".into(),
             Binding {
-                path,
+                path: path.into(),
                 adapter: Adapter::Xlsx,
                 settings: BTreeMap::from([
                     ("sheet".into(), json!("Review")),
@@ -205,7 +205,7 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
         (
             "invoice".to_string(),
             Binding {
-                path: root.path().join("invoice.json"),
+                path: root.path().join("invoice.json").into(),
                 adapter: Adapter::Json,
                 settings: BTreeMap::new(),
             },
@@ -213,7 +213,7 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
         (
             "enrichment".to_string(),
             Binding {
-                path: root.path().join("enrichment.xlsx"),
+                path: root.path().join("enrichment.xlsx").into(),
                 adapter: Adapter::Xlsx,
                 settings: BTreeMap::from([
                     ("sheet".into(), json!("Review")),
@@ -333,7 +333,7 @@ fn a_large_dense_workbook_target_reads_alike_held_and_spilled() {
         "outputs":[{"id":"review","anchor":"invoice","columns":[{"name":"id","expr":field("invoice","id",&[])},{"name":"enriched","expr":field("enrichment","amount",&["enrich"])}]}]}).to_string()).unwrap();
     let binding =
         |file: &str, adapter: &str, settings: BTreeMap<String, serde_json::Value>| Binding {
-            path: root.path().join(file),
+            path: root.path().join(file).into(),
             adapter: Adapter::named(adapter).unwrap(),
             settings,
         };
@@ -1039,7 +1039,7 @@ fn actual_decompressed_bytes_are_bounded_in_aggregate() {
     set_part(&mut parts, "xl/media/padding-1.bin", "0".repeat(600 << 10));
     set_part(&mut parts, "xl/media/padding-2.bin", "0".repeat(600 << 10));
     let mut case = Case::new(&parts);
-    let encoded = std::fs::metadata(&case.bindings["lines"].path)
+    let encoded = std::fs::metadata(&case.bindings["lines"].path.first())
         .unwrap()
         .len();
     assert!(encoded < 32 << 10, "fixture must be a compression bomb");
@@ -1159,7 +1159,7 @@ fn malformed_packages_fail_with_stable_codes() {
     let mut case = Case::new(&standard(&inline("B2", "1.00")));
     let path = dir.path().join("not-a-zip.xlsx");
     std::fs::write(&path, b"PK\x03\x04 not really a zip").unwrap();
-    case.bindings.get_mut("lines").unwrap().path = path;
+    case.bindings.get_mut("lines").unwrap().path = path.into();
     case.policy.allowed_read_roots = vec![dir.path().into()];
     assert_eq!(case.code(), "INVALID_XLSX");
     let mut parts = standard(&inline("B2", "1.00"));

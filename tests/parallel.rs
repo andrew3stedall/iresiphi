@@ -274,7 +274,7 @@ fn casting(rows: usize, bad_n: usize, bad_flag: usize) -> Generated {
         (
             id.to_owned(),
             Binding {
-                path: root.join(file),
+                path: root.join(file).into(),
                 adapter: Adapter::named(adapter).unwrap(),
                 settings: BTreeMap::new(),
             },

@@ -9,7 +9,7 @@ fn fixture(adapter: &str, contents: &[u8]) -> (tempfile::TempDir, Recipe, Bindin
     let bindings = BTreeMap::from([(
         "lines".into(),
         Binding {
-            path,
+            path: path.into(),
             adapter: Adapter::named(adapter).unwrap(),
             settings: BTreeMap::new(),
         },
@@ -69,7 +69,7 @@ fn duplicate_identity_and_path_escape_fail() {
             .code,
         "DUPLICATE_IDENTITY"
     );
-    b.get_mut("lines").unwrap().path = "/etc/passwd".into();
+    b.get_mut("lines").unwrap().path = std::path::Path::new("/etc/passwd").into();
     assert_eq!(
         read_sources(&r, &b, &p, &AtomicBool::new(false))
             .unwrap_err()
@@ -301,7 +301,7 @@ fn symlink_escape_is_rejected_even_from_inside_root() {
     let (dir, r, mut b, p) = fixture("json", b"{}");
     let link = dir.path().join("link");
     std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
-    b.get_mut("lines").unwrap().path = link;
+    b.get_mut("lines").unwrap().path = link.into();
     assert_eq!(
         read_sources(&r, &b, &p, &AtomicBool::new(false))
             .unwrap_err()
