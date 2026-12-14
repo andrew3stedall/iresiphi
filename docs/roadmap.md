@@ -1,0 +1,108 @@
+# Roadmap
+
+Proposed 14 December 2026, at commit `c3b85bb`. The aim is to cover more real files and calculations, and to run them faster. Each step has an issue, and the supervised pilot may reorder steps 3 to 5. The sizes are rough guesses: S is a day or two, M is about a week, L is several weeks.
+
+## Where the library is
+
+The 0.1.0 preview does what it set out to do. Python and TypeScript write the same recipe, one Rust core runs it, and a line that cannot be matched is kept with a reason. At this commit 577 Rust tests pass, and they reach 91.8% of the lines in `src` (not counting the Python and Node suites). No bugs are open. Nothing is published, and no result of the supervised pilot in [DESIGN.md](../DESIGN.md#alignment-gate) is recorded here.
+
+### Coverage
+
+The engine is ahead of the file readers. A two-file recipe was run against small variations of one clean CSV file:
+
+| The file has | Result |
+| --- | --- |
+| ISO dates, plain decimals, UTF-8 with or without a byte order mark | Runs |
+| `01/12/2026`, or `2026-12-01T00:00:00` | Refused |
+| `1,234.50`, `$10.50` or `(10.50)` | Refused |
+| Windows-1252 or UTF-16 text | Refused |
+| A title above the header, or a total row at the end | Refused |
+| A key with a trailing space, or in another case | Unmatched |
+| Its records split over several files | Cannot be bound as one source |
+
+Refusing is right when nothing was declared. The gap is that a recipe or a binding has no way to declare these, so someone has to clean the file first. That is the work the library is meant to remove.
+
+Expressions have no text functions and no date arithmetic. A lookup matches on fields only, so a key cannot be trimmed or put together in the recipe. Totals have no average or distinct count.
+
+### Performance
+
+Measured on the i7-8750H laptop with the fixtures of `scripts/bench/workloads.py`. Each figure is the median of 9 runs, with the builds taking turns. The laptop was hot and slowed itself down, so compare within a row, not with older records.
+
+| Workload | Now | Key index sized in advance | and jemalloc |
+| --- | ---: | ---: | ---: |
+| Invoice, 100k lines | 1.41 s | 1.23 s | 1.07 s |
+| Invoice, 400k lines | 4.38 s | 3.81 s | 2.78 s |
+| Customer by month | 1.98 s | 1.88 s | 1.64 s |
+
+- **Two small changes save 17 to 37%.** The first is one line in `src/engine/pairs.rs`. The second was tried with `LD_PRELOAD`, without a code change. Peak memory moved by -2% to +15%. Output files were not compared, so that check is still to do.
+- **More than four cores do not help.** The best 400k run took 7.6 s on one core, 5.0 s on two, 3.8 s on four and 3.9 s on twelve.
+- **Building the key index is the largest wait.** In 95 stack samples of the 400k run, the main thread was in `find_pairs` about half the time. The index is built on one thread, and again for each relationship, even when two relationships use the same records and keys.
+- **Memory is high.** The 400k run peaks at 826 MiB for 53 MiB of input.
+- **DuckDB is a fair yardstick.** It took about 4.0 s and 490 MiB to read the same 400k files and write the same review columns. It did not produce statuses, reasons, evidence or reconciliation.
+
+## 1. Take the cheap speed (S)
+
+Tracked in [#178](https://github.com/andrew3stedall/iresiphi/issues/178).
+
+- Size the key index in advance, and share one index between relationships with the same target and keys.
+- Set an allocator in the Python and Node builds and in the examples. Compare jemalloc and mimalloc, and check the wheels on glibc 2.28.
+- Give the benchmark a pause between runs, so heat does not decide a result.
+- Make `tests/drawing.rs` skip ignored files. It fails in a checkout that holds old recipes under `examples/*/runs`.
+
+**Done when** the 400k run takes at least 30% less time than `c3b85bb` in the same session, with identical output files.
+
+**Result.** The index change and mimalloc took the 400k run from 4.20 s to 2.46 s, 41% less, with identical files. The 100k run took 26% less and customer by month 16% less. These are medians of 7 runs, each started on a cool, idle machine. Peak memory moved by -5% to +8% on these three, and rose by about a third with full evidence and with small batches. Over 12 runs in one Python process, memory now stays near 150 MiB where it used to pass 400 MiB.
+
+## 2. Read files as suppliers send them (M to L)
+
+Tracked in [#179](https://github.com/andrew3stedall/iresiphi/issues/179).
+
+Every rule is declared and none is guessed. These describe a file, so they belong in the binding, as `header_row` and `decimal_quantization` already do. The recipe and its hash then stay the same when a supplier changes format. The manifest records the rules a run used.
+
+1. Date formats, including a date with a time, and number formats: thousands separators, decimal comma, currency sign, brackets for negatives.
+2. The header row of a CSV file, rows to leave out such as totals, and the text encoding. Rows left out are counted in the manifest.
+3. Several files as one source, with each record's file kept in its evidence.
+4. An `inspect` call that reports a file's columns, sheets, nested levels, likely types and whether a proposed key is unique. People and agents both need it before they can write a recipe. Returning sample values follows the data-value setting.
+
+**Done when** every row of the table above runs with a declared rule, in all three languages, and still fails clearly without one.
+
+## 3. Match and calculate on what the files hold (M)
+
+Tracked in [#180](https://github.com/andrew3stedall/iresiphi/issues/180).
+
+1. Text: trim, change case, join, take part of, replace, pad.
+2. Lookup keys that are calculated, such as a trimmed code or two joined fields. `explain` and `draw` show the calculation beside the key.
+3. Average and distinct count, then days between dates and adding days or months.
+4. Report every independent fault in a recipe at once. Say which fixes correct it and which loosen a check.
+
+**Done when** none of the example workflows needs a preparation script, and a calculated key costs less than 10% over a plain one at 400k lines.
+
+## 4. Larger runs in less memory (L)
+
+Tracked in [#181](https://github.com/andrew3stedall/iresiphi/issues/181).
+
+1. Build the key index on several threads.
+2. Hold keys and number columns in compact arrays instead of one map per record. Try it on one path first, because it touches much of the engine.
+3. Build customer-by-month keys without a map per member. That run gains little from more cores today.
+4. Review the default limits against measurements. `anchor_rows` stops at 100,000 lines, so the 500,000 sales example has to raise it.
+
+**Done when** eight cores are at least four times as fast as one, the 400k run peaks under 400 MiB, and 2 million lines run on this laptop.
+
+## 5. More sources (L)
+
+Tracked in [#182](https://github.com/andrew3stedall/iresiphi/issues/182).
+
+Parquet and Arrow tables first, which also admits Polars and pandas data. A database server comes next, and the pilot's data should choose which one. XML waits for a supplier who sends it.
+
+**Done when** the same recipe gives the same result from CSV, Parquet and a dataframe.
+
+## Throughout
+
+- Keep exact decimals, stable order and recipe hashes. Compare output files byte for byte in every performance change.
+- Add each feature to Python and TypeScript together.
+- Raise test coverage where it is thinnest: `engine.rs` 74%, `bundle.rs` 75%, `engine/pairs.rs` 75%, `engine/agreement.rs` 78%. Cover `pairs.rs` before changing it in steps 1 and 4.
+
+## Decided
+
+1. **Steps 1 and 2 do not wait for the pilot.** DESIGN.md says features that do not serve freight reconciliation wait, and so does most optimisation. These two serve the pilot directly. It runs on their result and may reorder the rest.
+2. **File formats belong in the binding, not the recipe.** A recipe and its hash then stay the same when a supplier changes format. The cost is that a wrong date format is outside the approved recipe hash, so the manifest and any review have to show it.

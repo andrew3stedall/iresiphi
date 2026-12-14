@@ -12,6 +12,10 @@
 use iresiphi::{Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, model::Value};
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
 
+/// The allocator of the Python and Node packages. A program chooses its own.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const RECIPE: &str = include_str!("customer_month.iresiphi");
 const INPUTS: [(&str, &str); 3] = [
     (

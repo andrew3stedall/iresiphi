@@ -22,6 +22,10 @@ use iresiphi::{
 };
 use std::{path::Path, sync::atomic::AtomicBool};
 
+/// The allocator of the Python and Node packages. A program chooses its own.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 type Failure = Box<dyn std::error::Error>;
 
 fn main() -> Result<(), Failure> {

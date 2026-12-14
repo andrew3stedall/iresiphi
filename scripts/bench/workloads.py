@@ -2,7 +2,7 @@
 """Time whole bundle runs of builds of `examples/workload.rs`, one run at a time.
 
     python3 scripts/bench/workloads.py prepare DIR
-    python3 scripts/bench/workloads.py run DIR LABEL=WORKLOAD_BINARY... [--runs N] [--only NAME...] [--cpus LIST]
+    python3 scripts/bench/workloads.py run DIR LABEL=WORKLOAD_BINARY... [--runs N] [--only NAME...] [--cpus LIST] [--pause SECONDS]
 
 `prepare` writes the fixtures once: the 100k invoice review at its default
 policy, the customer/month workload at its defaults, and a 400k invoice review
@@ -11,9 +11,13 @@ B, ..., base, A, ...) for each fixture, so load drifts on the machine fall on
 every build alike. `--only` also selects the extra shapes in EXTRA (full
 evidence, small batches, spilled targets, one dominant source), and `--cpus`
 pins every run to those CPUs with taskset. Each run records `run_bundle` wall time, the child's user
-and system CPU time and its peak RSS, and checks the run's status. Results go
-to DIR/results.json and a median and spread table is printed.
+and system CPU time and its peak RSS, and checks the run's status. Every build must
+write the same files, apart from the timings and memory figures in the manifest.
+`--pause` is the rest before each run, 5 seconds unless given, so that a machine
+warmed by one run does not slow the next. Results go to DIR/results.json and a
+median and spread table is printed.
 """
+import hashlib
 import json
 import os
 import resource
@@ -21,6 +25,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -62,6 +67,32 @@ def prepare(root):
         (target / "policy.json").write_text(json.dumps(policy))
 
 
+# Manifest entries that differ between two runs of one build, as in
+# tests/support/generated.rs.
+VOLATILE = {"run_id", "bundle", "cleanup", "elapsed_ms", "peak_rss", "phases_us", "timings_ms",
+            "engine_peak_reservation", "admission"}
+
+
+def stable(value):
+    if isinstance(value, dict):
+        return {k: stable(v) for k, v in value.items() if k not in VOLATILE and not k.endswith("_us")}
+    return [stable(v) for v in value] if isinstance(value, list) else value
+
+
+def digests(bundle):
+    """SHA-256 of each file of a bundle, the manifest without its volatile entries."""
+    found = {}
+    for path in sorted(p for p in bundle.rglob("*") if p.is_file()):
+        if path.name == "manifest.json":
+            text = json.dumps(stable(json.loads(path.read_text())), sort_keys=True)
+            digest = hashlib.sha256(text.encode())
+        else:
+            with path.open("rb") as file:
+                digest = hashlib.file_digest(file, "sha256")
+        found[str(path.relative_to(bundle))] = digest.hexdigest()
+    return found
+
+
 def once(binary, fixture, cpus):
     bundle = fixture / "bundle"
     shutil.rmtree(bundle, ignore_errors=True)
@@ -71,6 +102,7 @@ def once(binary, fixture, cpus):
                           str(fixture / "policy.json"), str(bundle)],
                          check=True, capture_output=True, text=True).stdout
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    files = digests(bundle)
     shutil.rmtree(bundle, ignore_errors=True)
     report = json.loads(out)
     return {
@@ -81,19 +113,26 @@ def once(binary, fixture, cpus):
         "peak_rss_mib": report["peak_rss_after_delivery_bytes"] / 2**20,
         "resolved": report["manifest"]["resolved_rows"],
         "unresolved": report["manifest"]["unresolved_rows"],
+        "files": files,
     }
 
 
-def run(root, builds, runs, only, cpus):
+def run(root, builds, runs, only, cpus, pause):
     results = {}
     chosen = {name: spec for name, spec in {**FIXTURES, **EXTRA}.items()
               if (name in only if only else name in FIXTURES)}
     for name, (_, _, status) in chosen.items():
         fixture = root / name
+        written = None
         for _ in range(runs):
             for label, binary in builds:
+                time.sleep(pause)
                 sample = once(binary, fixture, cpus)
                 assert sample["status"] == status, (name, label, sample)
+                files = sample.pop("files")
+                written = written or files
+                assert files and files == written, (
+                    name, label, [f for f in {**files, **written} if files.get(f) != written.get(f)])
                 results.setdefault(name, {}).setdefault(label, []).append(sample)
                 print(f"{name} {label} {sample['wall_ms']:.0f} ms wall, "
                       f"{sample['user_ms']:.0f} ms user, {sample['peak_rss_mib']:.0f} MiB", flush=True)
@@ -120,20 +159,22 @@ def main(argv):
     if len(argv) < 3 or argv[0] != "run":
         sys.exit(__doc__)
     root = Path(argv[1])
-    builds, runs, only, cpus, rest = [], 5, [], None, argv[2:]
+    builds, runs, only, cpus, pause, rest = [], 5, [], None, 5.0, argv[2:]
     while rest:
         arg = rest.pop(0)
         if arg == "--runs":
             runs = int(rest.pop(0))
         elif arg == "--cpus":
             cpus = rest.pop(0)
+        elif arg == "--pause":
+            pause = float(rest.pop(0))
         elif arg == "--only":
             while rest and not rest[0].startswith("--"):
                 only.append(rest.pop(0))
         else:
             label, _, binary = arg.partition("=")
             builds.append((label, os.path.abspath(binary)))
-    run(root, builds, runs, only, cpus)
+    run(root, builds, runs, only, cpus, pause)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 
 `normal` crates are linked into the built library. `build` crates run only at compile time (build scripts and procedural macros) and are not shipped in a wheel, though an sdist build downloads and runs them.
 
-256 crates in total.
+258 crates in total.
 
 ## License expressions
 
@@ -14,7 +14,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | --- | ---: |
 | `MIT OR Apache-2.0` | 111 |
 | `Apache-2.0` | 47 |
-| `MIT` | 27 |
+| `MIT` | 29 |
 | `Unicode-3.0` | 18 |
 | `Apache-2.0 OR MIT` | 16 |
 | `MIT/Apache-2.0` | 13 |
@@ -180,6 +180,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | lexical-write-integer | 1.0.6 | `MIT/Apache-2.0` | normal | both | https://github.com/Alexhuszagh/rust-lexical |
 | libc | 0.2.191 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/libc |
 | libm | 0.2.16 | `MIT` | normal | both | https://github.com/rust-lang/compiler-builtins |
+| libmimalloc-sys | 0.1.49 | `MIT` | normal | wheel only | https://github.com/purpleprotocol/mimalloc_rust/tree/master/libmimalloc-sys |
 | libsqlite3-sys | 0.40.0 | `MIT` | normal | both | https://github.com/rusqlite/rusqlite |
 | linux-raw-sys | 0.12.1 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | normal | both | https://github.com/sunfishcode/linux-raw-sys |
 | litemap | 0.8.3 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
@@ -187,6 +188,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | log | 0.4.35 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/log |
 | lz4_flex | 0.14.0 | `MIT` | normal | both | https://github.com/pseitz/lz4_flex |
 | memchr | 2.8.3 | `Unlicense OR MIT` | normal | both | https://github.com/BurntSushi/memchr |
+| mimalloc | 0.1.52 | `MIT` | normal | wheel only | https://github.com/purpleprotocol/mimalloc_rust |
 | multiversion_no_op | 1.0.0 | `Apache-2.0 OR MIT` | build | both | https://github.com/hsivonen/multiversion_no_op |
 | num-bigint | 0.4.8 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-num/num-bigint |
 | num-bigint | 0.5.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-num/num-bigint |

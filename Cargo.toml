@@ -37,7 +37,7 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
-python = ["dep:pyo3"]
+python = ["dep:pyo3", "dep:mimalloc"]
 
 [dependencies]
 ahash = { version = "=0.8.12", default-features = false }
@@ -48,6 +48,10 @@ serde_json = { version = "=1.0.154", features = ["raw_value", "arbitrary_precisi
 csv = "=1.4.0"
 crc32fast = "=1.5.5"
 calamine = "=0.38.0"
+# Runs allocate many small values on several threads, where the system allocator is slow.
+# Only what loads the library chooses an allocator: the Python module and the examples
+# here, and the Node addon. A Rust program keeps its own.
+mimalloc = { version = "=0.1.52", optional = true, default-features = false, features = ["v2", "local_dynamic_tls"] }
 pyo3 = { version = "=0.30.1", optional = true, features = ["extension-module"] }
 num-bigint = "=0.4.8"
 num-traits = "=0.2.19"
@@ -66,6 +70,7 @@ smol_str = { version = "=0.3.7", features = ["serde"] }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [dev-dependencies]
+mimalloc = { version = "=0.1.52", default-features = false, features = ["v2"] }
 tempfile = "=3.27.0"
 
 [profile.dev]

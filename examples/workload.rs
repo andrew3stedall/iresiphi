@@ -25,6 +25,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The allocator of the Python and Node packages. A program chooses its own.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// A `/proc/self/status` field in bytes, where the platform reports it.
 fn status_bytes(field: &str) -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;

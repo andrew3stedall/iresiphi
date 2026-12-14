@@ -296,7 +296,11 @@ fn every_example_is_drawn_with_each_output_reached_from_a_file() {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                folders.push(path);
+                // A `run` folder holds what someone ran, perhaps with an older version.
+                let name = path.file_name().unwrap().to_string_lossy();
+                if !name.starts_with("run") {
+                    folders.push(path);
+                }
                 continue;
             }
             if path.extension().is_none_or(|e| e != "iresiphi") {

@@ -4,7 +4,7 @@ use super::{
     agreement::{candidates_agree_for_rel, read_fields_by_relationship},
     batches::LINE_CHUNK,
     check,
-    pairs::{Pairs, Sides, find_pairs},
+    pairs::{PairFinder, Pairs, Sides},
     populations::{DERIVED_PERIOD, with_periods},
     progress::Progress,
     reading::pushed_eligibility_note,
@@ -130,9 +130,9 @@ pub(super) fn key_paths(recipe: &Recipe) -> BTreeMap<&str, Vec<Vec<&Relationship
 
 /// Match every relationship in `order`. A lookup that did not resolve is a warning
 /// and gives null values, unless it is strict: then the run fails.
-pub(super) fn match_relationships(
-    records: Records<'_>,
-    order: Vec<&Relationship>,
+pub(super) fn match_relationships<'a>(
+    records: Records<'a>,
+    order: Vec<&'a Relationship>,
     policy: &Policy,
     cancel: &RunControl<'_>,
     progress: &mut Progress,
@@ -144,7 +144,7 @@ pub(super) fn match_relationships(
         cancel,
         read_fields: read_fields_by_relationship(records.recipe),
         matches: Matches::default(),
-        pairs: 0,
+        pairs: PairFinder::new(&order),
         ambiguous: 0,
         unmatched: 0,
         agreed: 0,
@@ -192,8 +192,7 @@ struct Matcher<'a, 'd> {
     /// The fields the recipe reads through each relationship.
     read_fields: BTreeMap<String, BTreeSet<String>>,
     matches: Matches,
-    /// Pairs found by every relationship so far.
-    pairs: usize,
+    pairs: PairFinder<'a>,
     /// Lookups that found too many records, none, or several that agree.
     ambiguous: usize,
     unmatched: usize,
@@ -201,25 +200,29 @@ struct Matcher<'a, 'd> {
     diagnostics: &'d mut Vec<Error>,
 }
 
-impl Matcher<'_, '_> {
-    fn relationship(&mut self, rel: &Relationship) -> Result<()> {
+impl<'a> Matcher<'a, '_> {
+    fn relationship(&mut self, declared: &'a Relationship) -> Result<()> {
         let records = self.records;
         // A population's members are built for this relationship only.
-        let targets = records.every(&rel.to);
+        let targets = records.every(&declared.to);
         // A period-derived key joins on one more component: the member's period
         // against the calendar period of the target's date.
         let (extended, period_rows);
-        let (rel, right): (&Relationship, &[Row]) = match &rel.period {
+        let (rel, right): (&Relationship, &[Row]) = match &declared.period {
             Some(pm) => {
                 extended = Relationship {
-                    from_keys: [rel.from_keys.clone(), vec![pm.key.clone()]].concat(),
-                    to_keys: [rel.to_keys.clone(), vec![DERIVED_PERIOD.into()]].concat(),
-                    ..rel.clone()
+                    from_keys: [declared.from_keys.clone(), vec![pm.key.clone()]].concat(),
+                    to_keys: [declared.to_keys.clone(), vec![DERIVED_PERIOD.into()]].concat(),
+                    ..declared.clone()
                 };
                 period_rows = with_periods(&targets, &pm.date);
                 (&extended, &period_rows)
             }
-            None => (rel, &targets),
+            None => (declared, &targets),
+        };
+        let lasting = match targets {
+            Cow::Borrowed(rows) if declared.period.is_none() => Some(rows),
+            _ => None,
         };
         let mut left = records.every(&rel.from);
         let Bridges {
@@ -236,14 +239,15 @@ impl Matcher<'_, '_> {
             left: &left,
             right,
             bridges: by_key,
+            derived_target: records.populations.get(&rel.to).is_some(),
         };
         self.cancel.entered(RunPhase::Join);
         check(self.cancel)?;
-        let pairs = find_pairs(
+        let pairs = self.pairs.find(
             records.recipe,
+            declared,
             &sides,
-            records.populations.get(&rel.to).is_some(),
-            &mut self.pairs,
+            lasting,
             self.policy,
             self.cancel,
         )?;

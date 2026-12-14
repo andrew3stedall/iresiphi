@@ -5,6 +5,10 @@ use napi_derive::napi;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+/// For the addon's own memory. Node and other addons keep theirs.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn envelope(result: Result<Value, iresiphi::Error>) -> String {
     match result {
         Ok(value) => json!({"value": value}),

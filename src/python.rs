@@ -35,6 +35,10 @@ use std::{
     time::Duration,
 };
 
+/// For the module's own memory. Python and other extensions keep theirs.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Longest interval between signal checks while a Python caller waits on a run.
 /// A caller must see Ctrl-C take effect within 100 ms, so this stays under it.
 const SIGNAL_CHECK: Duration = Duration::from_millis(50);

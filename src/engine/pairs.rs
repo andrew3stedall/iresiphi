@@ -12,7 +12,9 @@ use super::{
 use crate::admission::RunControl;
 use crate::model::*;
 use crate::parallel;
-use std::collections::BTreeMap;
+use crate::scalar::MatchKey;
+use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 
 /// Left records below which matching them on several threads is not worth it.
@@ -25,6 +27,8 @@ pub(super) struct Sides<'a> {
     pub(super) right: &'a [Row],
     /// Keys of the left side that are read through an earlier lookup, by name.
     pub(super) bridges: BTreeMap<&'a str, Bridge<'a>>,
+    /// Whether the right side is the members of a population.
+    pub(super) derived_target: bool,
 }
 
 impl Sides<'_> {
@@ -49,35 +53,35 @@ pub(super) struct Pairs {
 
 /// The right records of each key, by position in source order.
 struct KeyIndex<'a> {
-    sides: &'a Sides<'a>,
-    by_key: std::collections::HashMap<crate::scalar::MatchKey<'a>, Candidates, ahash::RandomState>,
+    by_key: HashMap<MatchKey<'a>, Candidates, ahash::RandomState>,
     /// Most records that share one key.
     largest: usize,
 }
 
 impl<'a> KeyIndex<'a> {
-    fn build(sides: &'a Sides<'a>, cancel: &AtomicBool) -> Result<Self> {
-        let mut by_key =
-            std::collections::HashMap::<_, Candidates, _>::with_hasher(ahash::RandomState::new());
-        for (i, row) in sides.right.iter().enumerate() {
+    fn build(right: &'a [Row], keys: &[String], cancel: &AtomicBool) -> Result<Self> {
+        // Room for a key per record, so that the map never has to grow: each time it
+        // does, every key is hashed and moved again.
+        let mut by_key = HashMap::<_, Candidates, _>::with_capacity_and_hasher(
+            right.len(),
+            ahash::RandomState::new(),
+        );
+        for (i, row) in right.iter().enumerate() {
             if i % LINE_CHUNK == 0 {
                 check(cancel)?;
             }
-            if let Some(k) = crate::scalar::match_key(row, &sides.rel.to_keys)? {
+            if let Some(k) = crate::scalar::match_key(row, keys)? {
                 by_key.entry(k).or_default().push(i);
             }
         }
+        // Where many records share a key, most of that room is empty.
+        by_key.shrink_to_fit();
         let largest = by_key.values().map(|rows| rows.len()).max().unwrap_or(0);
-        Ok(Self {
-            sides,
-            by_key,
-            largest,
-        })
+        Ok(Self { by_key, largest })
     }
 
     /// The right records whose key equals that of left record `i`, if any.
-    fn equal(&self, i: usize) -> Result<Option<&Candidates>> {
-        let sides = self.sides;
+    fn equal<'b>(&'b self, sides: &'b Sides<'_>, i: usize) -> Result<Option<&'b Candidates>> {
         let keys = &sides.rel.from_keys;
         let key = if sides.bridges.is_empty() {
             crate::scalar::match_key(&sides.left[i], keys)?
@@ -89,7 +93,7 @@ impl<'a> KeyIndex<'a> {
 
     /// Memory the index holds.
     fn bytes(&self) -> usize {
-        let entry = std::mem::size_of::<(crate::scalar::MatchKey<'_>, Candidates)>() + 2;
+        let entry = std::mem::size_of::<(MatchKey<'_>, Candidates)>() + 2;
         let heap = self.by_key.iter().map(|(key, rows)| {
             let spilled = if rows.spilled() {
                 rows.capacity().saturating_mul(std::mem::size_of::<usize>())
@@ -105,86 +109,177 @@ impl<'a> KeyIndex<'a> {
     }
 }
 
-/// Match both sides of a relationship. `total` counts the pairs of the whole run,
-/// which may not exceed `limits.candidate_pairs`.
-///
-/// Every way of matching gives the same pairs. Long histories of dated records are
-/// swept in date order. Otherwise an index of the right side finds them, when it
-/// and the pairs fit in the run's memory budget. When they may not, the index only
-/// counts the pairs and DataFusion joins them.
-pub(super) fn find_pairs(
-    recipe: &Recipe,
-    sides: &Sides<'_>,
-    derived_target: bool,
-    total: &mut usize,
-    policy: &Policy,
-    cancel: &RunControl<'_>,
-) -> Result<Pairs> {
-    let Sides { rel, left, .. } = *sides;
-    let index = KeyIndex::build(sides, cancel)?;
-    let reservation =
-        datafusion::execution::memory_pool::MemoryConsumer::new("local relationship index")
-            .register(&cancel.memory_pool());
-    let remaining = policy.limits.candidate_pairs.saturating_sub(*total);
-    let long_history = index.largest >= temporal::MIN_HISTORY
-        && left.len() >= temporal::MIN_HISTORY
-        && (rel.range_keys.is_empty() || !derived_target);
-    if let Some(validity) = rel.validity.as_ref().filter(|_| long_history)
-        && temporal::reaches_long_history(
-            left.len(),
-            |i| index.equal(i).map(|bucket| bucket.map(|rows| rows.len())),
-            cancel,
-        )?
-        && reservation.try_grow(index.bytes()).is_ok()
-    {
-        let swept = temporal::sweep(
-            (rel, validity),
-            (left, sides.right),
-            |i| index.equal(i),
-            temporal::Budget {
-                remaining,
-                reservation: &reservation,
-                pair_limit_error: &|| over_pair_limit(rel, policy),
-            },
-            cancel,
-        )?;
-        if let Some(swept) = swept {
-            *total += swept.count;
-            check(cancel)?;
-            return Ok(Pairs {
-                found: swept.pairs,
-                equal_keys: swept.key_counts,
-            });
-        }
-        reservation.free();
+/// The records a relationship looks in, and the keys it finds them by.
+type Target<'a> = (&'a str, &'a [String]);
+
+/// An index, and the memory reserved for it.
+struct HeldIndex<'a> {
+    index: KeyIndex<'a>,
+    reservation: MemoryReservation,
+}
+
+impl<'a> HeldIndex<'a> {
+    /// Build the index. Nothing is reserved for it yet.
+    fn build(right: &'a [Row], keys: &[String], cancel: &RunControl<'_>) -> Result<Self> {
+        Ok(Self {
+            index: KeyIndex::build(right, keys, cancel)?,
+            reservation: MemoryConsumer::new("local relationship index")
+                .register(&cancel.memory_pool()),
+        })
     }
-    // The engine can work with smaller reservations than the most this may need.
-    let most = left.len().saturating_mul(index.largest);
-    let pair_bytes = remaining
-        .min(most)
-        .saturating_mul(4 * std::mem::size_of::<usize>());
-    let result_bytes = left
-        .len()
-        .saturating_mul(std::mem::size_of::<Candidates>())
-        .saturating_add(pair_bytes);
-    let keep = reservation
-        .try_grow(index.bytes().saturating_add(result_bytes).max(1))
-        .is_ok();
-    if keep && most <= remaining && left.len() > PARALLEL_LEFT {
-        let pairs = scan_in_parallel(sides, &index, total, cancel)?;
-        check(cancel)?;
-        return Ok(pairs);
-    }
-    let (found, equal_keys) = scan(sides, &index, keep, total, policy, cancel)?;
-    drop(index);
-    let found = match found {
-        Some(found) => {
-            check(cancel)?;
-            found
+}
+
+/// Matches the relationships of a run one after another. Those that look in the same
+/// records by the same keys share one index.
+pub(super) struct PairFinder<'a> {
+    /// Pairs of the whole run so far, which may not exceed `limits.candidate_pairs`.
+    total: usize,
+    /// How many relationships have yet to look in each target.
+    waiting: BTreeMap<Target<'a>, usize>,
+    /// Indexes that a later relationship will use. They give way to a relationship
+    /// that needs their memory, and are then built again.
+    kept: BTreeMap<Target<'a>, HeldIndex<'a>>,
+}
+
+impl<'a> PairFinder<'a> {
+    /// `order` is every relationship that [`PairFinder::find`] will be given.
+    pub(super) fn new(order: &[&'a Relationship]) -> Self {
+        let mut waiting = BTreeMap::new();
+        // A period adds a key that only its own relationship looks by.
+        for rel in order.iter().filter(|rel| rel.period.is_none()) {
+            *waiting.entry(target(rel)).or_default() += 1;
         }
-        None => EngineJoin::new(policy, cancel)?.pairs(recipe, sides, cancel)?,
-    };
-    Ok(Pairs { found, equal_keys })
+        Self {
+            total: 0,
+            waiting,
+            kept: BTreeMap::new(),
+        }
+    }
+
+    /// Match both sides of `declared`, which `sides.rel` is or extends. `lasting` is
+    /// the right side when it outlives this call; only its index can be shared.
+    ///
+    /// Every way of matching gives the same pairs. Long histories of dated records are
+    /// swept in date order. Otherwise an index of the right side finds them, when it
+    /// and the pairs fit in the run's memory budget. When they may not, the index only
+    /// counts the pairs and DataFusion joins them.
+    pub(super) fn find(
+        &mut self,
+        recipe: &Recipe,
+        declared: &'a Relationship,
+        sides: &Sides<'_>,
+        lasting: Option<&'a [Row]>,
+        policy: &Policy,
+        cancel: &RunControl<'_>,
+    ) -> Result<Pairs> {
+        let Some(right) = lasting else {
+            let index = HeldIndex::build(sides.right, &sides.rel.to_keys, cancel)?;
+            return Ok(self.through(index, recipe, sides, policy, cancel)?.0);
+        };
+        let target = target(declared);
+        let index = match self.kept.remove(&target) {
+            Some(kept) => kept,
+            None => HeldIndex::build(right, target.1, cancel)?,
+        };
+        let (pairs, index) = self.through(index, recipe, sides, policy, cancel)?;
+        let waiting = self.waiting.entry(target).or_default();
+        *waiting = waiting.saturating_sub(1);
+        if let Some(index) = index.filter(|_| *waiting > 0) {
+            self.kept.insert(target, index);
+        }
+        Ok(pairs)
+    }
+
+    /// Match through an index, and give the index back if it fits in memory.
+    fn through<'i>(
+        &mut self,
+        held: HeldIndex<'i>,
+        recipe: &Recipe,
+        sides: &Sides<'_>,
+        policy: &Policy,
+        cancel: &RunControl<'_>,
+    ) -> Result<(Pairs, Option<HeldIndex<'i>>)> {
+        let HeldIndex { index, reservation } = &held;
+        let Sides { rel, left, .. } = *sides;
+        let bytes = index.bytes();
+        let remaining = policy.limits.candidate_pairs.saturating_sub(self.total);
+        let long_history = index.largest >= temporal::MIN_HISTORY
+            && left.len() >= temporal::MIN_HISTORY
+            && (rel.range_keys.is_empty() || !sides.derived_target);
+        if let Some(validity) = rel.validity.as_ref().filter(|_| long_history)
+            && temporal::reaches_long_history(
+                left.len(),
+                |i| Ok(index.equal(sides, i)?.map(|rows| rows.len())),
+                cancel,
+            )?
+        {
+            loop {
+                if reservation.try_resize(bytes).is_ok() {
+                    let swept = temporal::sweep(
+                        (rel, validity),
+                        (left, sides.right),
+                        |i| index.equal(sides, i),
+                        temporal::Budget {
+                            remaining,
+                            reservation,
+                            pair_limit_error: &|| over_pair_limit(rel, policy),
+                        },
+                        cancel,
+                    )?;
+                    if let Some(swept) = swept {
+                        self.total += swept.count;
+                        check(cancel)?;
+                        reservation.resize(bytes);
+                        let pairs = Pairs {
+                            found: swept.pairs,
+                            equal_keys: swept.key_counts,
+                        };
+                        return Ok((pairs, Some(held)));
+                    }
+                }
+                reservation.free();
+                if self.kept.is_empty() {
+                    break;
+                }
+                self.kept.clear();
+            }
+        }
+        // The engine can work with smaller reservations than the most this may need.
+        let most = left.len().saturating_mul(index.largest);
+        let pair_bytes = remaining
+            .min(most)
+            .saturating_mul(4 * std::mem::size_of::<usize>());
+        let result_bytes = left
+            .len()
+            .saturating_mul(std::mem::size_of::<Candidates>())
+            .saturating_add(pair_bytes);
+        let needed = bytes.saturating_add(result_bytes).max(1);
+        let mut keep = reservation.try_resize(needed).is_ok();
+        if !keep {
+            self.kept.clear();
+            keep = reservation.try_resize(needed).is_ok();
+        }
+        if keep && most <= remaining && left.len() > PARALLEL_LEFT {
+            let pairs = scan_in_parallel(sides, index, &mut self.total, cancel)?;
+            check(cancel)?;
+            reservation.resize(bytes);
+            return Ok((pairs, Some(held)));
+        }
+        let (found, equal_keys) = scan(sides, index, keep, &mut self.total, policy, cancel)?;
+        if let Some(found) = found {
+            check(cancel)?;
+            reservation.resize(bytes);
+            return Ok((Pairs { found, equal_keys }, Some(held)));
+        }
+        // The join needs the memory more than a later relationship does.
+        drop(held);
+        let found = EngineJoin::new(policy, cancel)?.pairs(recipe, sides, cancel)?;
+        Ok((Pairs { found, equal_keys }, None))
+    }
+}
+
+fn target(rel: &Relationship) -> Target<'_> {
+    (&rel.to, &rel.to_keys)
 }
 
 fn over_pair_limit(rel: &Relationship, policy: &Policy) -> Error {
@@ -215,7 +310,7 @@ fn scan_in_parallel(
             chunk
                 .map(|i| {
                     let mut pairs = Candidates::new();
-                    let equal = index.equal(i)?;
+                    let equal = index.equal(sides, i)?;
                     for &candidate in equal.into_iter().flatten() {
                         if qualified(rel, &left[i], &right[candidate])? {
                             pairs.push(candidate);
@@ -261,7 +356,7 @@ fn scan(
         if l % LINE_CHUNK == 0 {
             check(cancel)?;
         }
-        let Some(equal) = index.equal(l)? else {
+        let Some(equal) = index.equal(sides, l)? else {
             continue;
         };
         equal_keys[l] = equal.len();
