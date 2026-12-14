@@ -5,7 +5,9 @@ mod bindings;
 mod budgets;
 mod collector;
 mod csv;
+mod csv_settings;
 mod decode;
+mod encodings;
 mod files;
 mod formats;
 mod identities;
@@ -13,6 +15,7 @@ mod inspect;
 mod json;
 mod json_records;
 mod key_records;
+mod leave_out;
 mod loading;
 mod materialize;
 mod ndjson;
@@ -33,9 +36,8 @@ pub use inspect::{inspect_schemas, inspect_schemas_with_cancel};
 pub use materialize::{read_sources, read_sources_observed};
 pub use values::plain_value;
 pub(crate) use {
-    bindings::adapter_capabilities,
+    bindings::{adapter_capabilities, declared_format, declared_format_in_words},
     files::unreadable,
-    formats::Formats,
     materialize::{Retention, read_for_run},
     snapshots::{document_key, nested_owners},
     streams::Streams,
@@ -70,7 +72,8 @@ pub struct SourceRead {
     #[serde(default)]
     pub capabilities: serde_json::Value,
     pub binding: String,
-    /// How the file writes the dates and numbers of each field, where its binding says so.
+    /// How the file is written, where its binding says so: the format of each date and
+    /// number field, and of a CSV file what its settings declare.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formats: Option<serde_json::Value>,
     pub fingerprint: String,
@@ -80,6 +83,9 @@ pub struct SourceRead {
     /// Records in the source. Under a pushed predicate this still counts every
     /// record of the table; `scanned_rows` counts those that were read.
     pub rows: usize,
+    /// Rows that were not read as records, when the binding declares any to leave out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<usize>,
     /// Records that crossed into the executor, when a predicate was planned
     /// for this source's scan.
     #[serde(default, skip_serializing_if = "Option::is_none")]

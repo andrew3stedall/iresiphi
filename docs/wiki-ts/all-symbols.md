@@ -32,7 +32,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`coalesce`](writing/README.md#coalesce) | Authoring | First non-null value among expressions/constants of one type. |
 | [`constant`](writing/README.md#constant) | Authoring | Lift a typed constant into an `Expr<K>`. |
 | [`count`](writing/README.md#count) | Authoring | Count `.details()` rows, `Output` rows, or non-null values of an `Expr`. |
-| [`csv`](functions/README.md#csv) | File Binding | Bind a UTF-8 CSV file with optional `delimiter`, `quote`, `nullTokens` and [`Formats`](functions/README.md#formats). |
+| [`csv`](functions/README.md#csv) | File Binding | Bind a CSV file, with options for its layout, encoding and [formats](functions/README.md#formats). |
 | [`date`](writing/README.md#field-helpers) | Authoring | Declare a calendar date `Field<'date'>`. |
 | [`decimal`](writing/README.md#field-helpers) | Authoring | Declare an exact decimal `Field<'decimal'>`. |
 | [`inMonth`](writing/README.md#inmonth) | Authoring | Relationship condition: target date falls in a population row's month. |

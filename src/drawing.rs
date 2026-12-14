@@ -2,7 +2,7 @@
 //!
 //! What the page shows is worked out here, from the recipe. The page's own script only
 //! places it, so a drawing is the same from every language.
-use crate::adapters::Formats;
+use crate::adapters::declared_format_in_words;
 use crate::model::*;
 use crate::validation::{
     check_files_have_sources, children, expand, formula, key_path, level_of, levels,
@@ -66,7 +66,7 @@ struct Leaf<'a> {
     id: String,
     file: Option<String>,
     sources: Vec<&'a Source>,
-    /// How the file writes dates and numbers, where its bindings say so.
+    /// How the file is written, where its bindings say so.
     formats: Vec<(&'static str, String)>,
     /// Every level its sources read, outermost first, with how deep each is.
     levels: BTreeMap<String, usize>,
@@ -100,12 +100,16 @@ impl<'a> Drawing<'a> {
             let source = recipe.source(&source.id).expect("expanding keeps sources");
             let bound = bindings.and_then(|b| b.get(&source.id));
             let id = bound.map_or_else(|| format!("source:{}", source.id), same_records);
-            let formats = bound.and_then(|b| Formats::from_binding(source, b).ok());
-            let formats = formats.map_or_else(Vec::new, |formats| formats.in_words());
+            let formats = bound.and_then(|b| declared_format_in_words(source, b).ok());
+            let formats = formats.unwrap_or_default();
             match leaves.iter_mut().find(|leaf| leaf.id == id) {
                 Some(leaf) => {
                     leaf.sources.push(source);
-                    leaf.formats.extend(formats);
+                    for format in formats {
+                        if !leaf.formats.contains(&format) {
+                            leaf.formats.push(format);
+                        }
+                    }
                 }
                 None => leaves.push(Leaf {
                     id,
@@ -186,7 +190,13 @@ impl<'a> Drawing<'a> {
     fn leaf_node(&self, leaf: &Leaf) -> Json {
         let rows = |s: &Source| self.source_rows(&s.id).map(|n| row_count(n));
         let each = |s: &Source| format!("One row per {}", s.identity.join(" + "));
-        let formats = leaf.formats.iter().map(|format| json!(format));
+        let left_out = |s: &Source| self.run?.manifest["sources"][&s.id]["left_out"].as_u64();
+        // Sources that read the same file leave out the same rows.
+        let left_out = leaf.sources.first().and_then(|s| left_out(s));
+        let formats = leaf.formats.iter().map(|(name, text)| match left_out {
+            Some(rows) if *name == "Left out" => json!([name, format!("{text}: {rows}")]),
+            _ => json!([name, text]),
+        });
         if let [source] = leaf.sources[..] {
             let more: Vec<_> = iter::once(json!(["Rows", each(source)]))
                 .chain(formats)

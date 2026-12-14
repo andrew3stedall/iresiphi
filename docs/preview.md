@@ -194,9 +194,9 @@ An XLSX binding must name its sheet and its 1-based header row:
 
 ## CSV input dialect and bundle escaping
 
-CSV inputs are UTF-8 with one header record and RFC 4180 quoting. A binding may set `delimiter` and `quote` (one ASCII byte each, which must differ and must not be a line ending or a backslash). It may also set `null_tokens`, a list of cell texts that mean null in any field, which defaults to `["\N"]`. An empty cell of a date, decimal, integer or boolean field is null. An empty cell of a text field is empty text, unless `null_tokens` contains `""`. A field that starts with two backslashes loses one, so `\\N` reads as the text `\N`.
+CSV inputs have one header record and RFC 4180 quoting. They are UTF-8, and the header is on line 1, unless the binding sets `encoding` or `header_row`. A binding may set `delimiter` and `quote` (one ASCII byte each, which must differ and must not be a line ending or a backslash). It may also set `null_tokens`, a list of cell texts that mean null in any field, which defaults to `["\N"]`. An empty cell of a date, decimal, integer or boolean field is null. An empty cell of a text field is empty text, unless `null_tokens` contains `""`. A field that starts with two backslashes loses one, so `\\N` reads as the text `\N`.
 
-JSON, NDJSON, CSV and XLSX bindings may set `date_format` and `number_format` when the file does not write dates as `2026-12-31` and numbers as `-1234.50`. [Dates and numbers](wiki/builders/runtime-bindings-policy.md#dates-and-numbers) lists what each accepts.
+JSON, NDJSON, CSV and XLSX bindings may set `date_format` and `number_format` when the file does not write dates as `2026-12-31` and numbers as `-1234.50`. [Dates and numbers](wiki/builders/runtime-bindings-policy.md#dates-and-numbers) lists what each accepts. CSV and XLSX bindings may set `leave_out` to skip [rows that are not records](wiki/builders/runtime-bindings-policy.md#rows-that-are-not-records), such as totals.
 
 Bundle CSV tables use UTF-8, commas, RFC 4180 quoting, LF line endings and one header row. Escaping works like this:
 

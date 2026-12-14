@@ -271,7 +271,7 @@ that the recipe does not have is an error:
 
 | Write | Reads |
 | --- | --- |
-| `rsp.csv(path)` | A CSV file with a header row. An empty cell is null, except in a text field, where it is empty text. `\N` is null in any field. `null_tokens` names other texts instead, and `""` among them makes blank text null too. |
+| `rsp.csv(path)` | A CSV file in UTF-8, with the column names on line 1. An empty cell is null, except in a text field, where it is empty text. `\N` is null in any field. `null_tokens` names other texts instead, and `""` among them makes blank text null too. |
 | `rsp.json(path)` | A JSON file. The source's `array` says where its rows are. |
 | `rsp.ndjson(path)` | An NDJSON file: one JSON value on each line, and each line is a row. The source needs no `array`. |
 | `rsp.xlsx(path, sheet="Review")` | One sheet. The column names are in row 1 unless you pass `header_row`. |
@@ -288,8 +288,21 @@ rsp.csv("orders.csv", date_format="DD/MM/YYYY",
 This reads `31/12/2026` and `($1,234.50)`. A value written any other way stops the run, so
 a file that mixes `DD/MM` and `MM/DD` is caught wherever the day is above 12. Every file
 type but SQLite takes both options, and [each field can have its
-own](wiki/builders/runtime-bindings-policy.md#dates-and-numbers). The recipe does not
-change: the run's manifest records how each file was read.
+own](wiki/builders/runtime-bindings-policy.md#dates-and-numbers).
+
+A CSV file can also have a title above its column names, another encoding, or rows that
+are not records:
+
+```python
+rsp.csv("orders.csv", header_row=4, encoding="windows-1252",
+        leave_out={"Invoice": ["Total", ""]})
+```
+
+This reads the names from line 4, and [leaves
+out](wiki/builders/runtime-bindings-policy.md#rows-that-are-not-records) the rows where the
+`Invoice` column holds `Total` or is blank. `rsp.xlsx` takes `leave_out` too. The run's
+manifest counts the rows left out and records how each file was read. The recipe does not
+change.
 
 `result.rows("review")` gives each row as a dictionary of exact values. Pass
 `destination="review"` to `run` to write every output to a new directory of that name, and

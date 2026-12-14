@@ -25,6 +25,7 @@ const CHARGE_BYTES: usize = 64 << 10;
 
 /// Decode a JSON, NDJSON, CSV or XLSX file and push its records into `rows`. `json` says what
 /// is known of a JSON document already, and `expanded` counts what workbooks expand to.
+/// Returns how many rows the binding left out.
 pub(super) fn read_file(
     source: &Source,
     binding: &Binding,
@@ -36,16 +37,18 @@ pub(super) fn read_file(
     cancel: &AtomicBool,
     split: Split<'_>,
     rows: &mut dyn RowSink,
-) -> Result<()> {
+) -> Result<usize> {
     match binding.adapter {
         Adapter::Json => read_json(
             source, binding, bytes, reference, json, cancel, split, false, rows,
-        ),
+        )
+        .map(|()| 0),
         Adapter::Ndjson => {
             let source = source_of_lines(source)?;
             read_json(
                 &source, binding, bytes, reference, json, cancel, split, true, rows,
             )
+            .map(|()| 0)
         }
         Adapter::Csv => read_csv(
             source, binding, bytes, reference, policy, cancel, split, rows,

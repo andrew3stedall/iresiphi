@@ -3,6 +3,7 @@
 use super::{
     err,
     formats::{DATE_FORMAT, NUMBER_FORMAT},
+    leave_out::{LEAVE_OUT, LeaveOut},
 };
 use crate::model::*;
 use crate::scalar::Rounding;
@@ -24,6 +25,7 @@ pub(super) struct XlsxSettings {
     pub(super) quantization: BTreeMap<String, XlsxQuantization>,
     /// Date fields whose numeric cells are declared to be Excel date serials.
     pub(super) excel_dates: BTreeSet<String>,
+    pub(super) leave_out: LeaveOut,
 }
 
 pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSettings> {
@@ -34,6 +36,7 @@ pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSe
             "header_row",
             "decimal_quantization",
             "excel_dates",
+            LEAVE_OUT,
             DATE_FORMAT,
             NUMBER_FORMAT,
         ];
@@ -76,6 +79,7 @@ pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSe
         header_row: header_row as u32 - 1,
         quantization,
         excel_dates,
+        leave_out: LeaveOut::from_binding(binding)?,
     })
 }
 

@@ -1,8 +1,8 @@
 //! Read CSV files.
 use super::{
-    bindings::setting_byte,
     budgets::limit,
     check_cancel,
+    csv_settings::CsvDialect,
     decode::{CHUNK_ROWS, Decoded, Shared, Split, decode_records},
     err,
     formats::Formats,
@@ -13,48 +13,6 @@ use crate::model::*;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
-
-/// Explicit CSV dialect: UTF-8, one header record, RFC 4180 quoting, LF or CRLF endings.
-pub(super) struct CsvDialect {
-    pub(super) delimiter: u8,
-    pub(super) quote: u8,
-    /// Cells that mean a missing value, whatever the type of their field.
-    pub(super) nulls: Vec<String>,
-}
-
-impl CsvDialect {
-    pub(super) fn from_binding(binding: &Binding) -> Result<Self> {
-        let delimiter = setting_byte(binding, "delimiter", b',')?;
-        let quote = setting_byte(binding, "quote", b'"')?;
-        let reserved = [b'\r', b'\n', b'\\'];
-        if delimiter == quote || reserved.contains(&delimiter) || reserved.contains(&quote) {
-            return Err(err(
-                "INVALID_BINDING",
-                "CSV delimiter and quote must differ and must not be a line ending or backslash",
-            ));
-        }
-        let not_strings = || err("INVALID_BINDING", "null_tokens must be an array of strings");
-        let nulls = match binding.settings.get("null_tokens") {
-            None => vec!["\\N".to_owned()],
-            Some(serde_json::Value::Array(tokens)) => tokens
-                .iter()
-                .map(|t| t.as_str().map(str::to_owned))
-                .collect::<Option<_>>()
-                .ok_or_else(not_strings)?,
-            Some(_) => return Err(not_strings()),
-        };
-        Ok(Self {
-            delimiter,
-            quote,
-            nulls,
-        })
-    }
-    /// Whether `cell` holds no value. An empty cell does not, except for text: there
-    /// it may be a value of its own, so only the binding can say that it is missing.
-    fn is_missing(&self, cell: &str, field: &Field) -> bool {
-        (cell.is_empty() && field.data_type != Type::String) || self.nulls.iter().any(|n| n == cell)
-    }
-}
 
 /// The fields of one record, unquoted.
 type CsvRecord<'a> = smallvec::SmallVec<[Cow<'a, str>; 8]>;
@@ -89,21 +47,46 @@ impl<'a> CsvRecords<'a> {
         }
     }
     pub(super) fn invalid(&self, what: &str) -> Error {
-        err("INVALID_CSV", format!("{what} at byte {}", self.pos))
+        let text = match self.dialect.converted {
+            true => " of its text as UTF-8",
+            false => "",
+        };
+        err("INVALID_CSV", format!("{what} at byte {}{text}", self.pos))
+    }
+    fn not_utf8(&self) -> Error {
+        self.invalid("invalid UTF-8").with_remediation(
+            "If the file is in another encoding, name it in its binding, such as encoding \"windows-1252\" or \"utf-16\".",
+        )
     }
     pub(super) fn push(&self, field: &mut Vec<u8>, b: u8) -> Result<()> {
         limit(field.len() < self.field_bytes, "CSV field bytes")?;
         field.push(b);
         Ok(())
     }
-    /// The header record, in which every name occurs once.
+    /// The header record, in which every name occurs once. The lines above it are text of
+    /// any kind, and are not read.
     pub(super) fn header(&mut self) -> Result<CsvRecord<'a>> {
-        let headers = self
-            .next_record()?
-            .ok_or_else(|| err("INVALID_CSV", "CSV header record is required"))?;
+        let row = self.dialect.header_row;
+        for _ in 1..row {
+            check_cancel(self.cancel)?;
+            let line = self.bytes[self.pos..].iter().position(|b| *b == b'\n');
+            self.pos = line.map_or(self.bytes.len(), |end| self.pos + end + 1);
+            if self.pos == self.bytes.len() {
+                break;
+            }
+        }
+        let headers = self.next_record()?.ok_or_else(|| match row {
+            1 => err("INVALID_CSV", "CSV header record is required"),
+            _ => err(
+                "INVALID_CSV",
+                format!(
+                    "the file ends before line {row}, where header_row says the column names are"
+                ),
+            ),
+        })?;
         let mut seen = BTreeSet::new();
         if headers.iter().any(|h| !seen.insert(h)) {
-            return Err(err("INVALID_CSV", "duplicate header"));
+            return Err(err("INVALID_CSV", "duplicate header").with_remediation(HEADER_HINT));
         }
         Ok(headers)
     }
@@ -173,11 +156,10 @@ impl<'a> CsvRecords<'a> {
                 }
             };
             let field = if quoted {
-                Cow::Owned(String::from_utf8(field).map_err(|_| self.invalid("invalid UTF-8"))?)
+                Cow::Owned(String::from_utf8(field).map_err(|_| self.not_utf8())?)
             } else {
                 Cow::Borrowed(
-                    std::str::from_utf8(&self.bytes[start..end])
-                        .map_err(|_| self.invalid("invalid UTF-8"))?,
+                    std::str::from_utf8(&self.bytes[start..end]).map_err(|_| self.not_utf8())?,
                 )
             };
             record.push(field);
@@ -188,6 +170,10 @@ impl<'a> CsvRecords<'a> {
     }
 }
 
+/// What to do when the header is not the row that was read as it.
+pub(super) const HEADER_HINT: &str = "Read the column by the name the file gives it. If the names are not on the first line, say which line they are on in the binding, such as header_row 4.";
+
+/// Push the records of a CSV file into `rows`. Returns how many rows were left out.
 pub(super) fn read_csv(
     source: &Source,
     binding: &Binding,
@@ -197,7 +183,7 @@ pub(super) fn read_csv(
     cancel: &AtomicBool,
     split: Split<'_>,
     rows: &mut dyn RowSink,
-) -> Result<()> {
+) -> Result<usize> {
     let dialect = CsvDialect::from_binding(binding)?;
     let mut reader = CsvRecords::new(bytes, &dialect, policy.limits.field_bytes, cancel);
     let headers = reader.header()?;
@@ -212,9 +198,23 @@ pub(super) fn read_csv(
                 .iter()
                 .position(|h| h == path)
                 .map(|i| (name, f, i, formats.of(name)))
-                .ok_or_else(|| err("INVALID_PROJECTION", format!("missing CSV column {path}")))
+                .ok_or_else(|| {
+                    err("INVALID_PROJECTION", format!("missing CSV column {path}"))
+                        .with_remediation(HEADER_HINT)
+                })
         })
         .collect::<Result<_>>()?;
+    let left_out = dialect
+        .leave_out
+        .locate(|name| headers.iter().position(|h| h == name))?;
+    // A blank line has no cells to tell apart, so each of them is blank.
+    let leave_out = |record: &CsvRecord<'_>| {
+        let blank_line = headers.len() > 1 && record.len() == 1 && record[0].is_empty();
+        left_out.has(|column| match blank_line {
+            true => Some(""),
+            false => record.get(column).map(|cell| cell.as_ref()),
+        })
+    };
     let shared = Shared::new(source, reference);
     let decode = |shared: &Shared, number: usize, record: CsvRecord<'_>| -> Result<Decoded> {
         check_cancel(cancel)?;
@@ -226,6 +226,9 @@ pub(super) fn read_csv(
                     record.len(),
                     headers.len()
                 ),
+            )
+            .with_remediation(
+                "Correct the row in the file. If it is not a record, such as a total, leave it out in the binding, such as leave_out {\"Invoice\": \"Total\"}.",
             ));
         }
         let mut row = shared.blank();
@@ -275,9 +278,10 @@ pub(super) fn read_csv(
             let shared = shared.copy();
             let mut read = 0;
             while let Some(record) = reader.next_record()? {
-                // The header is record 1.
-                emit(decode(&shared, first + read + 2, record)?)?;
                 read += 1;
+                if !leave_out(&record) {
+                    emit(decode(&shared, dialect.header_row + first + read, record)?)?;
+                }
             }
             if records.is_some_and(|records| records != read) {
                 return Err(reader.invalid("a part of the file did not split into its records"));
@@ -286,7 +290,8 @@ pub(super) fn read_csv(
         },
         cancel,
         rows,
-    )
+    )?;
+    Ok(left_out.found())
 }
 
 /// A run of whole records of a CSV file.
@@ -345,6 +350,9 @@ mod tests {
             delimiter: b',',
             quote: b'"',
             nulls: Vec::new(),
+            header_row: 1,
+            converted: false,
+            leave_out: Default::default(),
         };
         let cancel = AtomicBool::new(false);
         let records = |bytes: &[u8]| {

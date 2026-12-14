@@ -30,6 +30,14 @@ export interface Formats {
   numberFormat?: NumberFormat | {[field: string]: NumberFormat};
 }
 
+/**
+ * The rows of a file that are not records, such as totals, by what a column holds. A column
+ * is named as in the file. `{Invoice: 'Total'}` and `{Invoice: ['Total', '']}` take whole
+ * texts, where `''` is a blank cell, and `{Invoice: {starts_with: 'Printed on'}}` takes the
+ * start of one. The manifest counts these rows.
+ */
+export type LeaveOut = {[column: string]: string | string[] | {equals?: string | string[]; starts_with?: string | string[]}};
+
 const file = (path: string, adapter: Binding['adapter'], settings: {[name: string]: unknown} = {}): Binding => ({
   path: resolve(path), adapter,
   settings: Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined)) as {[name: string]: Data}});
@@ -46,12 +54,16 @@ export const json = (path: string, formats: Formats = {}): Binding => file(path,
 export const ndjson = (path: string, formats: Formats = {}): Binding => file(path, 'ndjson', written(formats));
 
 /**
- * A CSV file with one header row, read as UTF-8. An empty cell is a missing value, except
+ * A CSV file, with its column names on line 1 unless `headerRow` says which. Lines above
+ * them are not read. The text is UTF-8 unless `encoding` names another, such as
+ * `windows-1252` or `utf-16`. An empty cell is a missing value, except
  * in a text field, where it is empty text. `nullTokens` are the cells that mean a missing
  * value in any field, instead of `\N`. Include `''` when blank text is missing too.
  */
-export const csv = (path: string, {delimiter, quote, nullTokens, ...formats}: {delimiter?: string; quote?: string; nullTokens?: string[]} & Formats = {}): Binding =>
-  file(path, 'csv', {delimiter, quote, null_tokens: nullTokens, ...written(formats)});
+export const csv = (path: string, {headerRow, encoding, delimiter, quote, nullTokens, leaveOut, ...formats}: {
+  headerRow?: number; encoding?: string; delimiter?: string; quote?: string; nullTokens?: string[]; leaveOut?: LeaveOut;
+} & Formats = {}): Binding => file(path, 'csv', {
+  header_row: headerRow, encoding, delimiter, quote, null_tokens: nullTokens, leave_out: leaveOut, ...written(formats)});
 
 /**
  * One sheet of an Excel workbook, with its column names in `headerRow`.
@@ -60,10 +72,11 @@ export const csv = (path: string, {delimiter, quote, nullTokens, ...formats}: {d
  * in `decimalQuantization`. `excelDates` lists the date fields stored as Excel dates and not
  * as text. `dateFormat` and `numberFormat` are for the cells that hold text.
  */
-export const xlsx = (path: string, {sheet, headerRow = 1, decimalQuantization, excelDates, ...formats}: {
+export const xlsx = (path: string, {sheet, headerRow = 1, decimalQuantization, excelDates, leaveOut, ...formats}: {
   sheet: string; headerRow?: number; decimalQuantization?: {[field: string]: {scale: number; rounding: Rounding}}; excelDates?: string[];
+  leaveOut?: LeaveOut;
 } & Formats): Binding => file(path, 'xlsx', {
-  sheet, header_row: headerRow, decimal_quantization: decimalQuantization, excel_dates: excelDates, ...written(formats)});
+  sheet, header_row: headerRow, decimal_quantization: decimalQuantization, excel_dates: excelDates, leave_out: leaveOut, ...written(formats)});
 
 /** One table or view of a SQLite database. */
 export const sqlite = (path: string, {table}: {table: string}): Binding => file(path, 'sqlite', {table});

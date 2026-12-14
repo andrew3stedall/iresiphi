@@ -22,7 +22,7 @@ pub(super) enum Format<'a> {
 
 /// The declared format of each field of a source that has one.
 #[derive(Default)]
-pub(crate) struct Formats {
+pub(super) struct Formats {
     dates: BTreeMap<String, DateFormat>,
     numbers: BTreeMap<String, NumberFormat>,
 }
@@ -30,7 +30,7 @@ pub(crate) struct Formats {
 impl Formats {
     /// Each setting is one format for every field of its type, or names the fields that
     /// have one.
-    pub(crate) fn from_binding(source: &Source, binding: &Binding) -> Result<Self> {
+    pub(super) fn from_binding(source: &Source, binding: &Binding) -> Result<Self> {
         let setting = |key: &str| binding.settings.get(key);
         let fields = &source.projection.fields;
         let dates = match setting(DATE_FORMAT) {
@@ -71,9 +71,8 @@ impl Formats {
         }
     }
 
-    /// The format of every field that has one, for the manifest. None when the binding
-    /// declares none.
-    pub(crate) fn describe(&self) -> Option<Json> {
+    /// The format of every field that has one, for the manifest.
+    pub(super) fn describe(&self) -> serde_json::Map<String, Json> {
         let mut described = serde_json::Map::new();
         if !self.dates.is_empty() {
             let dates = self.dates.iter().map(|(name, f)| (name, &f.pattern));
@@ -84,11 +83,11 @@ impl Formats {
             let numbers = numbers.collect::<BTreeMap<_, _>>();
             described.insert(NUMBER_FORMAT.into(), json!(numbers));
         }
-        (!described.is_empty()).then(|| described.into())
+        described
     }
 
     /// Each format with the fields written in it, for a person to read.
-    pub(crate) fn in_words(&self) -> Vec<(&'static str, String)> {
+    pub(super) fn in_words(&self) -> Vec<(&'static str, String)> {
         let mut dates = BTreeMap::<String, Vec<&str>>::new();
         for (name, format) in &self.dates {
             dates.entry(format.pattern.clone()).or_default().push(name);

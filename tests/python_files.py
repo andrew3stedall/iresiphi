@@ -106,6 +106,23 @@ class Files(unittest.TestCase):
             "INVALID_VALUE", read, rsp.csv(text, **{**formats, "date_format": "MM/DD/YYYY"})))
         self.assertIn("stands for nothing", self.refused("INVALID_BINDING", read, rsp.csv(text, date_format="%d/%m/%Y")))
 
+    def test_a_file_that_is_not_only_records(self):
+        path = self.root / "sales.csv"
+        path.write_bytes("Sales\nid,amount\né,1.50\nTotal,1.50\n\nPrinted on Monday\n".encode("cp1252"))
+        layout = {"header_row": 2, "encoding": "windows-1252",
+                  "leave_out": {"id": {"equals": ("Total", ""), "starts_with": "Printed"}}}
+        with rsp.run(recipe, {"items": rsp.csv(path, **layout)}) as result:
+            self.assertEqual([(row["id"], row["amount"]) for row in result.rows("out")], [("é", Decimal("1.50"))])
+            read = result.manifest["sources"]["items"]
+            self.assertEqual((read["rows"], read["left_out"], read["formats"]["header_row"]), (1, 3, 2))
+        self.assertEqual(rsp.csv(path, leave_out={"id": ["a"]})["settings"], {"leave_out": {"id": ["a"]}})
+        self.assertEqual(rsp.xlsx("a.xlsx", sheet="S", leave_out={"id": "Total"})["settings"],
+                         {"sheet": "S", "header_row": 1, "leave_out": {"id": "Total"}})
+        self.assertIn("header_row", self.refused("INVALID_PROJECTION", self.amounts, rsp.csv(path)))
+        self.assertIn("encoding", self.refused("INVALID_CSV", self.amounts, rsp.csv(path, header_row=2)))
+        self.assertIn("leave_out", self.refused(
+            "INVALID_CSV", self.amounts, rsp.csv(path, header_row=2, encoding="windows-1252")))
+
     def test_an_xlsx_sheet(self):
         class Enrichment(rsp.Record, identity="id"):
             id = rsp.text()

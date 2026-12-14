@@ -1697,6 +1697,7 @@ dependencies = [
  "crc32fast",
  "csv",
  "datafusion",
+ "encoding_rs",
  "futures",
  "getrandom 0.3.4",
  "libc",

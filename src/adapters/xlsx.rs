@@ -18,7 +18,8 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Decode the rows below the header of the sheet a binding names.
+/// Decode the rows below the header of the sheet a binding names. Returns how many were
+/// left out.
 pub(super) fn read_xlsx(
     source: &Source,
     binding: &Binding,
@@ -29,7 +30,7 @@ pub(super) fn read_xlsx(
     cancel: &AtomicBool,
     split: Split<'_>,
     rows: &mut dyn RowSink,
-) -> Result<()> {
+) -> Result<usize> {
     let settings = xlsx_settings(source, binding)?;
     let name = settings.sheet.as_str();
     let preflight = xlsx_preflight(bytes, &policy.limits, expanded, cancel, Some(name))?;
@@ -58,8 +59,12 @@ pub(super) fn read_xlsx(
         return Err(err("INVALID_PROJECTION", "worksheet has no header"));
     };
     let formats = Formats::from_binding(source, binding)?;
+    let headers = headers(&cells, &settings, end_col)?;
+    let left_out = settings
+        .leave_out
+        .locate(|name| headers.get(name).map(|col| *col as usize))?;
     let sheet = Sheet {
-        columns: columns(source, &cells, &settings, &formats, end_col)?,
+        columns: columns(source, &headers, &settings, &formats)?,
         row_label: format!("{name}!"),
         settings: &settings,
         cells,
@@ -79,12 +84,16 @@ pub(super) fn read_xlsx(
             run.try_for_each(|n| {
                 check_cancel(cancel)?;
                 let row = first + n as u32;
+                if left_out.has(|column| sheet.plain_text(row, column as u32)) {
+                    return Ok(());
+                }
                 emit(sheet.record(&shared, row, sheet.encodes(row, split)))
             })
         },
         cancel,
         rows,
-    )
+    )?;
+    Ok(left_out.found())
 }
 
 /// A projected field and the sheet column it is read from.
@@ -100,22 +109,26 @@ struct Column<'a> {
     label_size: u128,
 }
 
-/// Find the column of every projected field by its name in the header row.
-fn columns<'a>(
-    source: &'a Source,
-    cells: &Cells,
-    settings: &XlsxSettings,
-    formats: &'a Formats,
-    end_col: u32,
-) -> Result<Vec<Column<'a>>> {
+/// The position of each column by its name in the header row.
+fn headers(cells: &Cells, settings: &XlsxSettings, end_col: u32) -> Result<BTreeMap<String, u32>> {
     let mut headers = BTreeMap::new();
     for col in 0..=end_col {
         if let Cell::Text(name) = cells.get(settings.header_row, col)
-            && headers.insert(name, col).is_some()
+            && headers.insert(name.to_owned(), col).is_some()
         {
             return Err(err("INVALID_XLSX", "duplicate worksheet header"));
         }
     }
+    Ok(headers)
+}
+
+/// Find the column of every projected field.
+fn columns<'a>(
+    source: &'a Source,
+    headers: &BTreeMap<String, u32>,
+    settings: &XlsxSettings,
+    formats: &'a Formats,
+) -> Result<Vec<Column<'a>>> {
     let column = |(name, field): (&'a String, &'a Field)| {
         let header = field.path.strip_prefix('/').unwrap_or(&field.path);
         let index = *headers.get(header).ok_or_else(|| {
@@ -247,11 +260,7 @@ impl Sheet<'_> {
         column: &Column<'_>,
         cell: Cell<'_>,
     ) -> Result<Option<&String>> {
-        let formula = self
-            .formulas
-            .as_ref()
-            .and_then(|formulas| formulas.get_value((row_index, column.index)))
-            .filter(|formula| !formula.is_empty());
+        let formula = self.formula_text(row_index, column.index);
         if formula.is_some() {
             if matches!(cell, Cell::Data(Data::Empty)) {
                 return Err(err(
@@ -270,6 +279,26 @@ impl Sheet<'_> {
             }
         }
         Ok(formula)
+    }
+
+    fn formula_text(&self, row_index: u32, col: u32) -> Option<&String> {
+        let formulas = self.formulas.as_ref()?;
+        let formula = formulas.get_value((row_index, col))?;
+        (!formula.is_empty()).then_some(formula)
+    }
+
+    /// The text of a cell, which is empty for one that holds nothing. None for a cell with
+    /// another kind of value, or with a formula: its stored result may be missing, and
+    /// would then pass for a blank cell.
+    fn plain_text(&self, row_index: u32, col: u32) -> Option<&str> {
+        if self.formula_text(row_index, col).is_some() {
+            return None;
+        }
+        match self.cells.get(row_index, col) {
+            Cell::Text(text) => Some(text),
+            Cell::Data(Data::Empty) => Some(""),
+            Cell::Data(_) => None,
+        }
     }
 
     fn date_system(&self) -> &'static str {

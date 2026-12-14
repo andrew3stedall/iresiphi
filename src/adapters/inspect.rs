@@ -3,7 +3,9 @@
 use super::{
     bindings::check_text_settings,
     budgets::limit,
-    csv::{CsvDialect, CsvRecords},
+    csv::{CsvRecords, HEADER_HINT},
+    csv_settings::CsvDialect,
+    encodings::to_utf8,
     err,
     files::read_bytes,
     formats::Formats,
@@ -112,7 +114,8 @@ fn inspect_schema(
     match binding.adapter {
         Adapter::Csv => {
             let dialect = CsvDialect::from_binding(binding)?;
-            inspect_csv(source, &read()?, &dialect, policy, cancel)
+            let text = to_utf8(binding, read()?, policy, cancel)?;
+            inspect_csv(source, &text, &dialect, policy, cancel)
         }
         Adapter::Xlsx => {
             let settings = xlsx_settings(source, binding)?;
@@ -163,9 +166,12 @@ fn inspect_csv(
     for field in source.projection.fields.values() {
         let path = field.path.strip_prefix('/').unwrap_or(&field.path);
         if !headers.iter().any(|h| h == path) {
-            return Err(missing("CSV column", path));
+            return Err(missing("CSV column", path).with_remediation(HEADER_HINT));
         }
     }
+    dialect
+        .leave_out
+        .locate(|name| headers.iter().position(|h| h == name))?;
     Ok(())
 }
 
@@ -216,6 +222,9 @@ fn inspect_xlsx(
             return Err(missing("XLSX column", header));
         }
     }
+    settings
+        .leave_out
+        .locate(|name| headers.contains(name).then_some(0))?;
     Ok(())
 }
 

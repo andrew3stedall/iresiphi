@@ -21,10 +21,10 @@ Name the file a source is read from. `iresiphi` exports them at the top level.
 ```python
 iresiphi.json(path, *, date_format=None, number_format=None)
 iresiphi.ndjson(path, *, date_format=None, number_format=None)
-iresiphi.csv(path, *, delimiter=None, quote=None, null_tokens=None,
-             date_format=None, number_format=None)
+iresiphi.csv(path, *, header_row=None, encoding=None, delimiter=None, quote=None,
+             null_tokens=None, leave_out=None, date_format=None, number_format=None)
 iresiphi.xlsx(path, *, sheet, header_row=1, decimal_quantization=None, excel_dates=None,
-              date_format=None, number_format=None)
+              leave_out=None, date_format=None, number_format=None)
 iresiphi.sqlite(path, *, table)
 ```
 
@@ -42,7 +42,8 @@ files = {
     "enrichment": rsp.xlsx("enrichment.xlsx", sheet="Review"),
     "orders": rsp.sqlite("sales.sqlite", table="orders"),
     "invoices": rsp.csv("invoices.csv", date_format="DD/MM/YYYY",
-                        number_format={"thousands": ",", "symbol": "$"}),
+                        number_format={"thousands": ",", "symbol": "$"},
+                        header_row=4, leave_out={"Invoice": "Total"}),
 }
 with rsp.run(recipe, files) as result:
     ...
@@ -76,9 +77,34 @@ iresiphi.build.binding(
 | --- | --- | --- | --- |
 | `"json"` | *(none)* | `date_format`, `number_format` ([below](#dates-and-numbers)) | Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`). Use `array="/..."` on [`source`](sources-and-schema.md#source) for nested arrays and `header=True` on [`field`](sources-and-schema.md#field) for header fields. |
 | `"ndjson"` | *(none)* | `date_format`, `number_format` | One JSON value on each line, and each line is a row. Give the source no `array` or `header`; `nested` starts from `""`. Blank lines may only end the file, and a value may not be split over lines (`INVALID_JSON`, with the line). Evidence locates a record as `line:2`. |
-| `"csv"` | *(none)* | `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `number_format` | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
-| `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling), `date_format`, `number_format` (both for cells that hold text) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
+| `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `number_format` | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
+| `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling), `leave_out`, `date_format`, `number_format` (both for cells that hold text) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
 | `"sqlite"` | `table` (`str`, table or view name) | *(none)* | Supports source-side eligibility filtering (`placement`) and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
+
+### CSV text above the header, and other encodings
+
+`header_row` is the line of the file that holds the column names, counted from 1 as a text editor does. Nothing above it is read, so a title may hold anything. A record's evidence counts on from there: with `header_row=4`, the first record is `record:5`.
+
+`encoding` is a name from the [WHATWG list](https://encoding.spec.whatwg.org/#names-and-labels), such as `"windows-1252"`, `"iso-8859-15"`, `"shift_jis"` or `"utf-16"`. The file is refused when it holds bytes that the encoding has no character for, or starts with the byte order mark of another one. `"utf-16"` needs that mark; without it, use `"utf-16le"` or `"utf-16be"`. Many wrong encodings still give readable text with the wrong accents, so check a few names after you declare one. The text may take up to `limits.file_bytes` once it is UTF-8.
+
+### Rows that are not records
+
+`leave_out` names the rows of a CSV file or a sheet to leave out, by what one column holds:
+
+| Write | Leaves out rows where `Invoice` |
+| --- | --- |
+| `{"Invoice": "Total"}` | is `Total` |
+| `{"Invoice": ["Total", "Subtotal"]}` | is either |
+| `{"Invoice": ""}` | is blank. A blank line is blank in every column. |
+| `{"Invoice": {"starts_with": "Printed on"}}` | starts with `Printed on` |
+| `{"Invoice": {"equals": ["Total", ""], "starts_with": "Printed on"}}` | is any of these |
+
+- The column has the name that the file gives it, which need not be a field of the recipe.
+- With more than one column, a row is left out when any of them matches.
+- A cell is compared exactly as written, capitals and spaces included. In a sheet, only a text or blank cell can match, and never one with a formula.
+- A left-out row may have fewer cells than the header, as a printed footer does. Any other such row is refused.
+
+The manifest's `sources` entry counts them as `left_out`, apart from `rows`. Check that count: a rule that matches nothing gives 0, and is not an error.
 
 ### Dates and numbers
 
@@ -117,7 +143,7 @@ rsp.csv("orders.csv", date_format={"sold": "DD/MM/YYYY", "paid": "MM/DD/YYYY"},
 
 In JSON, `number_format` is for numbers held as text, and a JSON number is read as it is. SQLite takes neither setting, because filters that run in the database compare the text stored there.
 
-The manifest's `sources` entry records the format of each field under `formats`, [`explain`](../classes/recipe.md) shows it before a run, and the evidence keeps the text the file held.
+The manifest's `sources` entry records the format of each field under `formats`, with every setting of a CSV binding and the `leave_out` of a sheet. [`explain`](../classes/recipe.md) shows the same before a run, and the evidence keeps the text the file held.
 
 ### Returns
 

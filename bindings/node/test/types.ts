@@ -24,6 +24,9 @@ async function files(recipe: Recipe) {
   xlsx('a.xlsx', {});
   csv('sales.csv', {dateFormat: 'DD/MM/YYYY', numberFormat: {thousands: ',', symbol: '$'}});
   csv('sales.csv', {dateFormat: {sold: 'DD/MM/YYYY'}, numberFormat: {amount: {decimal: ','}}});
+  csv('sales.csv', {headerRow: 3, encoding: 'utf-16', leaveOut: {Invoice: ['Total', ''], Shop: {starts_with: 'Printed'}}});
+  // @ts-expect-error rows are not left out by how a text ends
+  csv('sales.csv', {leaveOut: {Invoice: {ends_with: 'x'}}});
   // @ts-expect-error a number format has no such rule
   csv('sales.csv', {numberFormat: {thousand: ','}});
   // @ts-expect-error a file is named by its type

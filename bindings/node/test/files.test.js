@@ -72,6 +72,22 @@ test('dates and numbers written another way', async t => {
   await assert.rejects(read(rsp.csv(text, {dateFormat: '%d/%m/%Y'})), {code: 'INVALID_BINDING'});
 });
 
+test('a file that is not only records', async t => {
+  const {root} = temporary(t);
+  const text = path.join(root, 'sales.csv');
+  fs.writeFileSync(text, 'Sales\nid,amount\n\u00e9,1.50\nTotal,1.50\n\nPrinted on Monday\n', 'latin1');
+  const layout = {headerRow: 2, encoding: 'windows-1252'}, leaveOut = {id: {equals: ['Total', ''], starts_with: 'Printed'}};
+  const result = await rsp.run(recipe, {items: rsp.csv(text, {...layout, leaveOut})});
+  assert.deepEqual([...result.rows('out')].map(row => [row.id, row.amount]), [['\u00e9', '1.50']]);
+  const {rows, left_out, formats} = result.manifest.sources.items;
+  assert.deepEqual([Number(rows), Number(left_out)], [1, 3]);
+  assert.deepEqual(formats.leave_out, leaveOut);
+  assert.deepEqual(rsp.xlsx('a.xlsx', {sheet: 'S', leaveOut: {id: 'Total'}}).settings, {sheet: 'S', header_row: 1, leave_out: {id: 'Total'}});
+  await assert.rejects(amounts(recipe, rsp.csv(text)), {code: 'INVALID_PROJECTION', message: /header_row/});
+  await assert.rejects(amounts(recipe, rsp.csv(text, {headerRow: 2})), {code: 'INVALID_CSV', message: /encoding/});
+  await assert.rejects(amounts(recipe, rsp.csv(text, layout)), {code: 'INVALID_CSV', message: /leave_out/});
+});
+
 test('a relative path is taken from where it was named', () => {
   assert.equal(rsp.csv('a.csv').path, path.resolve('a.csv'));
 });
