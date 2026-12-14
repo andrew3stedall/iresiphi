@@ -15,6 +15,7 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 | [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
 | [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, numberFormat?})` | Bind one sheet of an Excel workbook. |
 | [`sqlite`](#sqlite) | `sqlite(path, {table})` | Bind one table or view of a SQLite database. |
+| [`inspect`](#inspect) | `await inspect(file, {key?, policy?}?)` | Say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`load`](#load) | `load(path)` | Open and validate a saved `.iresiphi` file into a [`Recipe`](../classes/recipe.md). |
 | [`plan`](#plan) | `plan(recipe, bindings, policy?)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening files. |
 | [`run`](#run) | `await run(recipe, bindings, settings?)` | Execute a recipe asynchronously on a napi-rs worker thread. |
@@ -135,13 +136,14 @@ rsp.xlsx(
   options: {
     sheet: string;
     headerRow?: number; // default 1 (1-based)
-    decimalQuantization?: {[field: string]: {scale: number; rounding: Rounding}};
+    decimalQuantization?: {[field: string]: {scale: number | bigint; rounding: Rounding}};
     excelDates?: string[];
     leaveOut?: LeaveOut;
   } & Formats,
 ): Binding
 ```
 
+- Without `sheet` it names the whole workbook, which only [`inspect`](#inspect) takes. `run` does not compile with it.
 - Excel stores numeric cells as binary floats; any `decimal()` field read from numeric cells must declare an entry in `decimalQuantization` (otherwise fails with `XLSX_QUANTIZATION_REQUIRED`).
 - `excelDates` lists `date()` fields stored as Excel date serials rather than as text.
 - `dateFormat` and `numberFormat` are for the cells that hold text.
@@ -153,9 +155,36 @@ rsp.xlsx(
 rsp.sqlite(path: string, options: {table: string}): Binding
 ```
 
-- Reads one table or view from a local SQLite database.
+- Reads one table from a local SQLite database. Without `table` it names the whole database, which only [`inspect`](#inspect) takes.
 - Supports source-side eligibility pushdown (`policy.placement: 'prefer_source' | 'require_source'`) and lookup key transfers (`policy.transfers: 'keys'`).
 - Multiple sources bound to the same SQLite file share one immutable read snapshot.
+
+---
+
+## Looking at a File
+
+### `inspect`
+
+```ts
+rsp.inspect(file: Binding | Unnamed, settings?: {key?: string | readonly string[]; policy?: Policy}): Promise<Contents>
+```
+
+Says what a file holds before there is a recipe for it, read on a worker thread with the rules a run uses.
+
+```ts
+const found = await rsp.inspect(rsp.csv('sales.csv'), {key: 'Invoice'});
+const [table] = found.tables;
+for (const column of table.columns) console.log(column.name, column.reads_as);
+console.log(table.key?.unique, table.notes);
+```
+
+- `reads_as` lists every type that reads all values of a column, the likeliest first, with the settings the file then needs. `{type: 'decimal', number_format: {thousands: ','}}` is read with `numberFormat: {thousands: ','}`. Several can fit, and none is chosen for you.
+- Leave out the `sheet` of a workbook or the `table` of a database to look at all of them. Each level of a nested JSON file is a table, with the `arrays` that lead to it.
+- `notes` are the rows and columns that a run would refuse or might misread, such as a total, each with the setting for it.
+- The report has no values of the file, unless `policy` sets `diagnostic_values: true`. Each column then has `samples`.
+- Counts are `bigint`, as in every report.
+
+[The Python reference](../../wiki/functions/README.md#inspect) lists every part of the report, which is the same in both languages.
 
 ---
 

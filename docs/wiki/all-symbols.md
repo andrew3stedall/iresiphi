@@ -80,6 +80,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`explain`](functions/README.md#explain) | Function | Inspect a recipe's logical plan, lineage, and optional bound execution plan. |
 | [`FORMAT_VERSION`](functions/README.md#constants) | Constant | Supported `.iresiphi` recipe format version (`"0.1"`). |
 | [`from_tagged`](functions/README.md#from_tagged) | Function | Convert a tagged exact JSON value into its exact Python scalar equivalent. |
+| [`inspect`](functions/README.md#inspect) | Function | Say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`load`](functions/README.md#load) | Function | Read and validate a `.iresiphi` JSON file from disk into a [`Recipe`](classes/recipe.md). |
 | [`MAX_BATCH_ROWS`](functions/README.md#constants) | Constant | Hard ceiling on rows copied per batch (`8192`). |
 | [`csv`, `json`, `ndjson`, `sqlite`, `xlsx`](builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) | Function | Name the file a source is read from. |

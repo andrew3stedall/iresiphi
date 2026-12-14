@@ -6,6 +6,7 @@ use super::{
     decode::{CHUNK_ROWS, Decoded, Shared, Split, decode_records},
     err,
     formats::Formats,
+    leave_out::NotRecords,
     rows::RowSink,
     values::value_from_text,
 };
@@ -16,7 +17,7 @@ use std::fmt::Write;
 use std::sync::atomic::AtomicBool;
 
 /// The fields of one record, unquoted.
-type CsvRecord<'a> = smallvec::SmallVec<[Cow<'a, str>; 8]>;
+pub(super) type CsvRecord<'a> = smallvec::SmallVec<[Cow<'a, str>; 8]>;
 
 /// Strict RFC 4180 record reader. Unlike lenient readers it rejects unterminated or
 /// stray quotes, text after a closing quote and bare carriage returns, and it never
@@ -67,6 +68,15 @@ impl<'a> CsvRecords<'a> {
     /// The header record, in which every name occurs once. The lines above it are text of
     /// any kind, and are not read.
     pub(super) fn header(&mut self) -> Result<CsvRecord<'a>> {
+        let headers = self.header_record()?;
+        let mut seen = BTreeSet::new();
+        if headers.iter().any(|h| !seen.insert(h)) {
+            return Err(err("INVALID_CSV", "duplicate header").with_remediation(HEADER_HINT));
+        }
+        Ok(headers)
+    }
+    /// The record on the header row, whatever it holds.
+    pub(super) fn header_record(&mut self) -> Result<CsvRecord<'a>> {
         let row = self.dialect.header_row;
         for _ in 1..row {
             check_cancel(self.cancel)?;
@@ -76,7 +86,7 @@ impl<'a> CsvRecords<'a> {
                 break;
             }
         }
-        let headers = self.next_record()?.ok_or_else(|| match row {
+        self.next_record()?.ok_or_else(|| match row {
             1 => err("INVALID_CSV", "CSV header record is required"),
             _ => err(
                 "INVALID_CSV",
@@ -84,12 +94,7 @@ impl<'a> CsvRecords<'a> {
                     "the file ends before line {row}, where header_row says the column names are"
                 ),
             ),
-        })?;
-        let mut seen = BTreeSet::new();
-        if headers.iter().any(|h| !seen.insert(h)) {
-            return Err(err("INVALID_CSV", "duplicate header").with_remediation(HEADER_HINT));
-        }
-        Ok(headers)
+        })
     }
     pub(super) fn next_record(&mut self) -> Result<Option<CsvRecord<'a>>> {
         if self.pos >= self.bytes.len() {
@@ -174,6 +179,25 @@ impl<'a> CsvRecords<'a> {
 /// What to do when the header is not the row that was read as it.
 pub(super) const HEADER_HINT: &str = "Read the column by the name the file gives it. If the names are not on the first line, say which line they are on in the binding, such as header_row 4.";
 
+/// The text a cell says. One that starts with two backslashes loses one, so that `\\N`
+/// reads as the text `\N` and not as null.
+pub(super) fn text_of(cell: &str) -> &str {
+    match cell.starts_with("\\\\") {
+        true => &cell[1..],
+        false => cell,
+    }
+}
+
+/// Whether a record of a file with `width` columns is one to leave out, counting it if so.
+/// A blank line has no cells to tell apart, so each of them is blank.
+pub(super) fn is_left_out(left_out: &NotRecords<'_>, record: &CsvRecord<'_>, width: usize) -> bool {
+    let blank_line = width > 1 && record.len() == 1 && record[0].is_empty();
+    left_out.has(|column| match blank_line {
+        true => Some(""),
+        false => record.get(column).map(|cell| cell.as_ref()),
+    })
+}
+
 /// Push the records of a CSV file into `rows`. Returns how many rows were left out.
 pub(super) fn read_csv(
     source: &Source,
@@ -208,14 +232,7 @@ pub(super) fn read_csv(
     let left_out = dialect
         .leave_out
         .locate(|name| headers.iter().position(|h| h == name))?;
-    // A blank line has no cells to tell apart, so each of them is blank.
-    let leave_out = |record: &CsvRecord<'_>| {
-        let blank_line = headers.len() > 1 && record.len() == 1 && record[0].is_empty();
-        left_out.has(|column| match blank_line {
-            true => Some(""),
-            false => record.get(column).map(|cell| cell.as_ref()),
-        })
-    };
+    let leave_out = |record: &CsvRecord<'_>| is_left_out(&left_out, record, headers.len());
     let shared = Shared::new(source, reference);
     let decode = |shared: &Shared, number: usize, record: CsvRecord<'_>| -> Result<Decoded> {
         check_cancel(cancel)?;
@@ -237,11 +254,12 @@ pub(super) fn read_csv(
         for (name, field, col, format) in &columns {
             let original = record[*col].as_ref();
             let missing = dialect.is_missing(original, field);
-            // A field that starts with two backslashes loses one, so that `\\N`
-            // reads as the text `\N` and not as null.
-            let escaped = original.starts_with("\\\\");
-            let text = if escaped { &original[1..] } else { original };
-            match value_from_text((!missing).then_some(text), name, field, *format) {
+            match value_from_text(
+                (!missing).then_some(text_of(original)),
+                name,
+                field,
+                *format,
+            ) {
                 Ok(value) => row.fields.insert_borrowed(name, value),
                 Err(error) => return Ok(Err(Box::new((error, row.reference)))),
             };

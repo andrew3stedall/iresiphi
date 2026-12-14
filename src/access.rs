@@ -57,6 +57,18 @@ pub fn resolve(
     })
 }
 
+/// The file that a call names by itself, and the policy to read it under, as [`resolve`]
+/// gives them for a run.
+pub fn resolve_file(file: Value, policy: Option<Value>) -> Result<(Binding, Policy), Error> {
+    let access = resolve(serde_json::json!({ "file": file }), policy, None).map_err(|mut e| {
+        // The call has no source to name.
+        e.subject = None;
+        e
+    })?;
+    let binding = access.bindings.into_values().next();
+    Ok((binding.expect("one file was named"), access.policy))
+}
+
 fn files(bindings: Value) -> Result<Bindings, Error> {
     let Value::Object(bindings) = bindings else {
         return Err(not_a_binding(

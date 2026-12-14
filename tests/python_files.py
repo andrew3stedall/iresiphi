@@ -268,6 +268,38 @@ class Files(unittest.TestCase):
             # The recipe allocates nothing, so there is no such table to point to.
             self.assertEqual((written.evidence("allocation"), written.evidence_count("allocation")), ([], 0))
 
+    def test_inspect_says_how_to_read_a_file(self):
+        path = self.write("sales.csv", "id,amount\nA1,\"$1,234.50\"\nA2,($10.00)\nTotal,\n")
+        found = rsp.inspect(rsp.csv(path), key="id")
+        self.assertEqual((found["adapter"], found["files"]), ("csv", 1))
+        table, = found["tables"]
+        self.assertEqual((table["rows"], table["key"]["unique"]), (3, True))
+        amount = table["columns"][1]["reads_as"][0]
+        self.assertEqual((table["columns"][1]["name"], amount["type"]), ("amount", "decimal"))
+        note, = table["notes"]
+        self.assertEqual((note["code"], note["places"]), ("POSSIBLE_TOTAL", ["record:4"]))
+        # What it says is what a run takes.
+        file = rsp.csv(path, number_format=amount["number_format"], leave_out={"id": "Total"})
+        self.assertEqual(self.amounts(file), [Decimal("1234.50"), Decimal("-10.00")])
+
+        self.assertNotIn("samples", table["columns"][0])
+        shown = rsp.inspect(rsp.csv(path), policy=rsp.policy(diagnostic_values=True))
+        self.assertEqual(shown["tables"][0]["columns"][0]["samples"], ["A1", "A2", "Total"])
+        self.assertIn("did you mean amount?", self.refused("UNKNOWN_COLUMN", rsp.inspect, rsp.csv(path), key=["amuont"]))
+        self.refused("SOURCE_ACCESS", rsp.inspect, rsp.csv(self.root / "none.csv"))
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        self.refused("POLICY_DENIED", rsp.inspect, rsp.csv(path), policy=rsp.policy(read_roots=str(elsewhere)))
+
+    def test_inspect_lists_the_tables_that_a_run_needs_by_name(self):
+        path = self.root / "items.sqlite"
+        with contextlib.closing(sqlite3.connect(path)) as database:
+            database.executescript("CREATE TABLE a (id TEXT, amount TEXT); CREATE TABLE b (n INTEGER); INSERT INTO a VALUES ('1', '1.50')")
+        tables = rsp.inspect(rsp.sqlite(path))["tables"]
+        self.assertEqual([table["table"] for table in tables], ["a", "b"])
+        self.assertIn("inspect it without one", self.refused("INVALID_BINDING", self.amounts, rsp.sqlite(path)))
+        self.assertEqual(self.amounts(rsp.sqlite(path, table="a")), [Decimal("1.50")])
+
     def test_save_makes_a_new_file(self):
         path = self.root / "items.iresiphi"
         recipe.save(path)

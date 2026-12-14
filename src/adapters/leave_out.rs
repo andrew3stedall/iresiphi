@@ -79,6 +79,11 @@ impl LeaveOut {
         Ok(Self { columns })
     }
 
+    /// The columns that the rules are about.
+    pub(super) fn columns(&self) -> impl Iterator<Item = &str> {
+        self.columns.iter().map(|(name, _)| name.as_str())
+    }
+
     /// These rows in a file where `position` finds a column by its name.
     pub(super) fn locate(
         &self,

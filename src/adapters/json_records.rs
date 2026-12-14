@@ -38,7 +38,7 @@ const CANCEL_EVERY: u32 = 4096;
 /// Objects with more keys than this check duplicates through a hash set.
 const LINEAR_KEYS: usize = 16;
 const CANCELLED: &str = "source read cancelled";
-const DUPLICATE: &str = "duplicate JSON key";
+pub(super) const DUPLICATE: &str = "duplicate JSON key";
 
 /// What one pointer resolved to.
 #[derive(Default)]
@@ -322,7 +322,7 @@ impl<'de> Seen<'de> {
 }
 
 /// An object key, borrowed from the input unless it held escapes.
-struct Key<'de>(Cow<'de, str>);
+pub(super) struct Key<'de>(pub(super) Cow<'de, str>);
 impl<'de> de::Deserialize<'de> for Key<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         struct V;

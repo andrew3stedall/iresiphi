@@ -97,12 +97,14 @@ def csv(path: Files, *, header_row: int | None = None, encoding: str | None = No
                  date_format=date_format, number_format=number_format)
 
 
-def xlsx(path: Files, *, sheet: str, header_row: int = 1,
+def xlsx(path: Files, *, sheet: str | None = None, header_row: int = 1,
          decimal_quantization: Mapping[str, Mapping[str, Any]] | None = None,
          excel_dates: str | Sequence[str] | None = None, leave_out: LeaveOut | None = None,
          date_format: DateFormat | None = None,
          number_format: NumberFormat | None = None) -> dict[str, Any]:
     """One sheet of an Excel workbook, with its column names in ``header_row``.
+
+    A run needs the name of the ``sheet``. ``rsp.inspect`` looks at every sheet without one.
 
     Excel stores numbers as binary, so a decimal field read from numeric cells needs an
     entry such as ``{"amount": {"scale": 2, "rounding": "half_even"}}``. ``excel_dates``
@@ -115,6 +117,8 @@ def xlsx(path: Files, *, sheet: str, header_row: int = 1,
                  date_format=date_format, number_format=number_format)
 
 
-def sqlite(path: Path, *, table: str) -> dict[str, Any]:
-    """One table or view of a SQLite database."""
+def sqlite(path: Path, *, table: str | None = None) -> dict[str, Any]:
+    """One table of a SQLite database.
+
+    A run needs the name of the ``table``. ``rsp.inspect`` looks at every table without one."""
     return _file(path, "sqlite", table=table)

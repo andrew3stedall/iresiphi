@@ -37,6 +37,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`decimal`](writing/README.md#field-helpers) | Authoring | Declare an exact decimal `Field<'decimal'>`. |
 | [`inMonth`](writing/README.md#inmonth) | Authoring | Relationship condition: target date falls in a population row's month. |
 | [`inRange`](writing/README.md#inrange) | Authoring | Relationship condition: numeric value falls inside a target band. |
+| [`inspect`](functions/README.md#inspect) | Runtime | Asynchronously say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`integer`](writing/README.md#field-helpers) | Authoring | Declare an Int64 `Field<'integer'>`. |
 | [`json`](functions/README.md#json) | File Binding | Bind a JSON file. |
 | [`load`](functions/README.md#load) | Runtime | Synchronously open and validate a saved `.iresiphi` file into a `Recipe`. |

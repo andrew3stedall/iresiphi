@@ -96,6 +96,12 @@ pins the addon dependency graph; no Cargo workspace is added. The root crate's
 lockfile, Python wheel build and sdist include list are unchanged. Local x86 CI
 builds and tests the addon on Node 22 and 24. See [CI rules](ci.md).
 
+## Look at a file first
+
+`await rsp.inspect(rsp.csv('sales.csv'), {key: 'Invoice'})` says what columns a file has,
+which types and formats read each of them, whether the key is unique, and which rows may
+be totals. `rsp.inspect(rsp.xlsx('book.xlsx'))` looks at every sheet.
+
 ## Run a recipe
 
 Name the file for each source and run. The [project README](../README.md#typescript)

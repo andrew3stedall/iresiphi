@@ -48,7 +48,11 @@ pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSe
         .settings
         .get("sheet")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| invalid("XLSX sheet must be explicitly named".into()))?
+        .ok_or_else(|| {
+            invalid("XLSX sheet must be explicitly named".into()).with_remediation(
+                "Name the sheet in the binding. To see which sheets a workbook has, inspect it without one.",
+            )
+        })?
         .to_owned();
     let header_row = binding
         .settings

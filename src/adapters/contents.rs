@@ -1,0 +1,911 @@
+//! Say what a file holds before there is a recipe for it: the tables in it, their columns,
+//! the types that read each column, and whether a proposed key is unique.
+//!
+//! The file is read as its binding says, by the readers that a run uses. Nothing is
+//! decided for the caller. Where several formats fit, or a row looks like a total, the
+//! report says so. Values are only in it where the policy allows `diagnostic_values`.
+use super::{
+    bindings::{check_settings, in_file},
+    budgets::limit,
+    check_cancel,
+    contents_table::{KeyColumn, Note, Table, TableContents, finish, rows},
+    csv::{CsvRecords, is_left_out, text_of},
+    csv_settings::CsvDialect,
+    encodings::to_utf8,
+    err,
+    files::read_bytes,
+    json::{json_preflight, json_root},
+    json_records::{DUPLICATE, Key},
+    leave_out::LeaveOut,
+    ndjson::json_document,
+    readings::{Cell, Declared, PLACES, Stored},
+    sqlite,
+    xlsx::xlsx_reader_error,
+    xlsx_package::xlsx_preflight,
+    xlsx_values::{excel_date, xlsx_observed},
+};
+use crate::model::*;
+use calamine::{Data, Reader, Xlsx};
+use serde::de::{self, MapAccess, Visitor};
+use serde_json::value::RawValue;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Cursor;
+use std::sync::atomic::AtomicBool;
+
+/// What the file of a binding holds, or several files that are read as one source.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Contents {
+    pub adapter: Adapter,
+    pub files: usize,
+    pub tables: Vec<TableContents>,
+}
+
+/// What the file that `binding` names holds. A workbook or database without a `sheet` or
+/// `table` in its settings is read whole. `key` names columns that may tell the rows of a
+/// table apart, and can be empty.
+///
+/// In a JSON file a column of a surrounding record is named by its pointer from the
+/// document with `*` for each element, as `/invoices/*/id`.
+pub fn inspect(binding: &Binding, key: &[String], policy: &Policy) -> Result<Contents> {
+    inspect_with_cancel(binding, key, policy, &AtomicBool::new(false))
+}
+
+/// [`inspect`] that stops with `CANCELLED` once `cancel` is set.
+pub fn inspect_with_cancel(
+    binding: &Binding,
+    key: &[String],
+    policy: &Policy,
+    cancel: &AtomicBool,
+) -> Result<Contents> {
+    check_settings(binding)?;
+    let mut inspection = Inspection {
+        binding,
+        key,
+        policy,
+        cancel,
+        declared: Declared::from_binding(binding)?,
+        tables: Vec::new(),
+        levels: HashMap::new(),
+        file: 0,
+        start: String::new(),
+    };
+    let (mut total, mut expanded) = (0, 0);
+    for (number, path) in (1..).zip(binding.path.iter()) {
+        inspection.file = number;
+        inspection.start = SourceReference::start_in_file(&binding.path, number);
+        read_bytes(path, policy, &mut total, None, cancel)
+            .and_then(|bytes| match binding.adapter {
+                Adapter::Csv => inspection.csv(bytes),
+                Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
+                Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
+                Adapter::Sqlite => inspection.sqlite(&bytes),
+            })
+            .map_err(|e| in_file(e, &binding.path, number))?;
+    }
+    inspection.missing_arrays();
+    let files = binding.path.count();
+    let tables = finish(inspection.tables, files)?;
+    if !key.is_empty() && tables.iter().all(|table| table.key.is_none()) {
+        return Err(no_key(key, &tables));
+    }
+    Ok(Contents {
+        adapter: binding.adapter,
+        files,
+        tables,
+    })
+}
+
+/// The error for a key that no table has.
+fn no_key(key: &[String], tables: &[TableContents]) -> Error {
+    let names = |table: &TableContents| -> Vec<String> {
+        table.columns.iter().map(|c| c.name.clone()).collect()
+    };
+    let error = match tables {
+        [table] => {
+            let known = names(table);
+            let known: Vec<_> = known.iter().map(String::as_str).collect();
+            let unknown = key.iter().find(|name| !known.contains(&name.as_str()));
+            let unknown = unknown.unwrap_or(&key[0]);
+            err(
+                "UNKNOWN_COLUMN",
+                format!(
+                    "the key names {unknown}, which is not a column of the file; {}",
+                    crate::validation::known_names(unknown, &known)
+                ),
+            )
+        }
+        _ => err(
+            "UNKNOWN_COLUMN",
+            format!(
+                "no table of the file has every column of the key {}",
+                key.join(", ")
+            ),
+        ),
+    };
+    error.with_remediation(
+        "Name the columns of a key as the report does. In nested JSON, name a column of a surrounding record from the top of the document, such as \"/invoices/*/id\".",
+    )
+}
+
+/// What has been found of the files so far.
+struct Inspection<'a> {
+    binding: &'a Binding,
+    key: &'a [String],
+    policy: &'a Policy,
+    cancel: &'a AtomicBool,
+    declared: Declared,
+    tables: Vec<Table>,
+    /// The position in `tables` of each sheet, and of each JSON level by its arrays.
+    levels: HashMap<Vec<String>, usize>,
+    /// The file being read, counted from 1, and how a place in it starts.
+    file: usize,
+    start: String,
+}
+
+impl Inspection<'_> {
+    /// The position of the table that `level` names, which `found` describes when new.
+    fn table(&mut self, level: Vec<String>, found: TableContents) -> Result<usize> {
+        if let Some(at) = self.levels.get(&level) {
+            return Ok(*at);
+        }
+        let key = self
+            .key
+            .iter()
+            .map(|name| vec![KeyColumn::Own(name.clone())]);
+        let key = key.collect();
+        self.add(level, found, key)
+    }
+
+    fn add(
+        &mut self,
+        level: Vec<String>,
+        found: TableContents,
+        key: Vec<Vec<KeyColumn>>,
+    ) -> Result<usize> {
+        /// So that a document with an array for each record cannot take all memory.
+        const TABLES: usize = 1000;
+        let at = self.tables.len();
+        limit(at < TABLES, "tables of a file")?;
+        self.levels.insert(level, at);
+        let adapter = self.binding.adapter;
+        let table = Table::new(found, adapter, self.policy, self.key, key);
+        self.tables.push(table);
+        Ok(at)
+    }
+
+    /// Add a note on this file to the table at `at`, for the first few files that need it.
+    fn note(&mut self, at: usize, mut note: Note) {
+        let notes = &mut self.tables[at].found.notes;
+        if notes.iter().filter(|other| other.code == note.code).count() < PLACES {
+            let count = self.binding.path.count();
+            if count > 1 {
+                let file = format!("file {} of {count}: ", self.file);
+                note.message.insert_str(0, &file);
+            }
+            notes.push(note);
+        }
+    }
+
+    /// Add a table's column names. A name that is blank or repeated has no column of its
+    /// own, so its place is None.
+    fn columns<'n>(
+        &mut self,
+        at: usize,
+        names: impl Iterator<Item = Option<&'n str>>,
+    ) -> Result<Vec<Option<usize>>> {
+        let mut seen = HashSet::new();
+        let (mut columns, mut repeated) = (Vec::new(), 0);
+        for name in names {
+            columns.push(match name {
+                Some(name) if seen.insert(name) => {
+                    Some(self.tables[at].column(name, self.file, &self.declared)?)
+                }
+                Some(_) => {
+                    repeated += 1;
+                    None
+                }
+                None => None,
+            });
+        }
+        if repeated > 0 {
+            self.note(at, Note {
+                code: "DUPLICATE_HEADER",
+                message: match repeated {
+                    1 => "a column name is the same as an earlier one".into(),
+                    _ => format!("{repeated} column names are the same as an earlier one"),
+                },
+                remediation: "A run needs each name once. If these are not the column names, say which line they are on in the binding, such as header_row 4."
+                    .into(),
+                places: Vec::new(),
+            });
+        }
+        Ok(columns)
+    }
+
+    fn csv(&mut self, bytes: Vec<u8>) -> Result<()> {
+        let dialect = CsvDialect::from_binding(self.binding)?;
+        let text = to_utf8(self.binding, bytes, self.policy, self.cancel)?;
+        // Without its mark, so that a place in the text is one that a reader starts from.
+        let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
+        let field_bytes = self.policy.limits.field_bytes;
+        let reader = |from: usize| {
+            let mut reader = CsvRecords::new(text, &dialect, field_bytes, self.cancel);
+            reader.pos = from;
+            reader
+        };
+        let mut records = reader(0);
+        let headers = records.header_record()?;
+        let width = headers.len();
+        let at = self.table(Vec::new(), TableContents::default())?;
+        let columns = self.columns(at, headers.iter().map(|h| Some(h.as_ref())))?;
+        let left_out = dialect
+            .leave_out
+            .locate(|name| headers.iter().position(|h| h == name))?;
+        let mut uneven = Uneven::default();
+        let mut number = dialect.header_row;
+        while let Some(record) = records.next_record()? {
+            check_cancel(self.cancel)?;
+            number += 1;
+            if is_left_out(&left_out, &record, width) {
+                continue;
+            }
+            let place = || format!("{}record:{number}", self.start);
+            *uneven.widths.entry(record.len()).or_default() += 1;
+            if record.len() != width {
+                uneven.saw(record.len() == 1 && record[0].is_empty(), &place);
+                continue;
+            }
+            let missing = |cell: &str| cell.is_empty() || dialect.nulls.iter().any(|n| n == cell);
+            let cells: Vec<_> = columns
+                .iter()
+                .zip(&record)
+                .filter_map(|(column, cell)| {
+                    let text = text_of(cell);
+                    let stored = Stored::Text;
+                    Some((
+                        (*column)?,
+                        (!missing(cell)).then_some(Cell { stored, text }),
+                    ))
+                })
+                .collect();
+            let table = &mut self.tables[at];
+            table.row(&cells, &|_, _| None, &place);
+            table.watch_for_total(&cells, &place);
+        }
+        let left_out = left_out.found();
+        let table = &mut self.tables[at];
+        if self
+            .binding
+            .settings
+            .contains_key(super::leave_out::LEAVE_OUT)
+        {
+            *table.found.left_out.get_or_insert(0) += left_out;
+        }
+        // One column of text that has another separator in it was not split.
+        let other = [";", "\t", "|", ","].into_iter().find(|other| {
+            width == 1 && other.as_bytes() != [dialect.delimiter] && headers[0].contains(*other)
+        });
+        if let Some(other) = other {
+            self.note(
+                at,
+                Note {
+                    code: "ONE_COLUMN",
+                    message: format!("the column names are read as one, and hold {other:?}"),
+                    remediation: format!(
+                        "If that separates the columns, say so in the binding: delimiter {other:?}."
+                    ),
+                    places: Vec::new(),
+                },
+            );
+        } else if let Some(line) = uneven.header_line(&headers, text, reader) {
+            self.note(at, header_may_be(line, dialect.header_row, "line"));
+        }
+        for note in uneven.notes(width, &headers[0]) {
+            self.note(at, note);
+        }
+        Ok(())
+    }
+
+    fn xlsx(&mut self, bytes: &[u8], expanded: &mut usize) -> Result<()> {
+        const KNOWN: [&str; 7] = [
+            "sheet",
+            "header_row",
+            "decimal_quantization",
+            "excel_dates",
+            "leave_out",
+            "date_format",
+            "number_format",
+        ];
+        let settings = &self.binding.settings;
+        let invalid = |message: String| err("INVALID_BINDING", message);
+        if let Some(key) = settings.keys().find(|key| !KNOWN.contains(&key.as_str())) {
+            return Err(invalid(format!("unknown XLSX binding setting {key}")));
+        }
+        let header_row = match settings.get("header_row") {
+            None => 1,
+            Some(row) => row
+                .as_u64()
+                .and_then(|row| u32::try_from(row).ok())
+                .filter(|row| *row > 0)
+                .ok_or_else(|| invalid("header_row out of range".into()))?,
+        };
+        let wanted = match settings.get("sheet") {
+            None => None,
+            Some(name) => Some(
+                name.as_str()
+                    .ok_or_else(|| invalid("XLSX sheet must be a name".into()))?,
+            ),
+        };
+        let limits = &self.policy.limits;
+        let preflight = xlsx_preflight(bytes, limits, expanded, self.cancel, None)?;
+        let mut book: Xlsx<_> =
+            calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(xlsx_reader_error)?;
+        // A chart on a sheet of its own has no cells.
+        let sheets = book.sheets_metadata().iter();
+        let sheets = sheets.filter(|sheet| sheet.typ == calamine::SheetType::WorkSheet);
+        let mut names: Vec<_> = sheets.map(|sheet| sheet.name.clone()).collect();
+        if let Some(wanted) = wanted {
+            if !names.iter().any(|name| name == wanted) {
+                let known: Vec<_> = names.iter().map(String::as_str).collect();
+                return Err(invalid(format!(
+                    "declared XLSX sheet {wanted} does not exist; {}",
+                    crate::validation::known_names(wanted, &known)
+                )));
+            }
+            names.retain(|name| name == wanted);
+        }
+        let epoch1904 = book.has_1904_epoch();
+        for name in names {
+            check_cancel(self.cancel)?;
+            let cells = book.worksheet_range(&name).map_err(xlsx_reader_error)?;
+            let formulas = match preflight.has_formulas {
+                true => Some(book.worksheet_formula(&name).map_err(xlsx_reader_error)?),
+                false => None,
+            };
+            let found = TableContents {
+                sheet: Some(name.clone()),
+                ..TableContents::default()
+            };
+            let at = self.table(vec![name.clone()], found)?;
+            self.sheet(
+                at,
+                &name,
+                header_row - 1,
+                &cells,
+                formulas.as_ref(),
+                epoch1904,
+            )?;
+            if preflight.full_calc_on_load && formulas.is_some_and(|f| !f.is_empty()) {
+                self.note(at, Note {
+                    code: "FORMULA_CACHE_UNCERTAIN",
+                    message: "the workbook asks to be recalculated when it is opened, so a run does not rely on the results of its formulas".into(),
+                    remediation: "Open the workbook in Excel, save it, and read it again.".into(),
+                    places: Vec::new(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Read one sheet, whose column names are in the row `header_row`, counted from 0.
+    fn sheet(
+        &mut self,
+        at: usize,
+        name: &str,
+        header_row: u32,
+        range: &calamine::Range<Data>,
+        formulas: Option<&calamine::Range<String>>,
+        epoch1904: bool,
+    ) -> Result<()> {
+        // A sheet with nothing in it.
+        let Some((end_row, end_col)) = range.end() else {
+            return Ok(());
+        };
+        let text = |row: u32, col: u32| match range.get_value((row, col)) {
+            Some(Data::String(text)) => Some(text.as_str()),
+            _ => None,
+        };
+        let names: Vec<_> = (0..=end_col).map(|col| text(header_row, col)).collect();
+        let columns = self.columns(at, names.iter().copied())?;
+        let leave_out = LeaveOut::from_binding(self.binding)?;
+        // With every sheet read, a rule about the columns of one is not about the others.
+        let one = self.binding.settings.contains_key("sheet");
+        let has = |column: &str| names.contains(&Some(column));
+        let left_out = match one || leave_out.columns().all(has) {
+            true => Some(
+                leave_out.locate(|column| names.iter().position(|name| *name == Some(column)))?,
+            ),
+            false => None,
+        };
+        let has_formula = |row: u32, col: u32| {
+            let formula = formulas.and_then(|formulas| formulas.get_value((row, col)));
+            formula.is_some_and(|formula| !formula.is_empty())
+        };
+        for row in header_row.saturating_add(1)..=end_row {
+            check_cancel(self.cancel)?;
+            let plain = |col: usize| match range.get_value((row, col as u32)) {
+                _ if has_formula(row, col as u32) => None,
+                Some(Data::String(text)) => Some(text.as_str()),
+                None | Some(Data::Empty) => Some(""),
+                Some(_) => None,
+            };
+            if left_out
+                .as_ref()
+                .is_some_and(|left_out| left_out.has(plain))
+            {
+                continue;
+            }
+            let texts: Vec<_> = (0..=end_col)
+                .map(|col| {
+                    let data = range.get_value((row, col)).unwrap_or(&Data::Empty);
+                    let no_result = matches!(data, Data::Empty) && has_formula(row, col);
+                    match no_result {
+                        true => Some((Stored::NoResult, Cow::Borrowed(""))),
+                        false => sheet_cell(data, epoch1904),
+                    }
+                })
+                .collect();
+            let cells: Vec<_> = columns
+                .iter()
+                .zip(&texts)
+                .filter_map(|(column, cell)| {
+                    let cell = cell.as_ref().map(|(stored, text)| Cell {
+                        stored: *stored,
+                        text,
+                    });
+                    Some(((*column)?, cell))
+                })
+                .collect();
+            let place = || format!("{}{name}!{}", self.start, row + 1);
+            let table = &mut self.tables[at];
+            table.row(&cells, &|_, _| None, &place);
+            table.watch_for_total(&cells, &place);
+        }
+        let table = &mut self.tables[at];
+        if let Some(left_out) = left_out
+            && self
+                .binding
+                .settings
+                .contains_key(super::leave_out::LEAVE_OUT)
+        {
+            *table.found.left_out.get_or_insert(0) += left_out.found();
+        }
+        // A heading is one cell above a wider table. Below it are the names.
+        let filled = |row: u32| (0..=end_col).filter_map(|col| text(row, col)).count();
+        let width = filled(header_row);
+        let wider = (header_row + 1..=end_row.min(header_row.saturating_add(HEADER_SEARCH)))
+            .find(|row| filled(*row) > 1 && filled(*row) == end_col as usize + 1);
+        if width < 2
+            && let Some(row) = wider
+        {
+            self.note(
+                at,
+                header_may_be(row as usize + 1, header_row as usize + 1, "row"),
+            );
+        }
+        Ok(())
+    }
+
+    fn sqlite(&mut self, bytes: &[u8]) -> Result<()> {
+        let conn = sqlite::open(bytes)?;
+        let wanted = self.binding.settings.get("table");
+        let names = match wanted {
+            None => sqlite::table_names(&conn)?,
+            Some(name) => vec![
+                name.as_str()
+                    .ok_or_else(|| err("INVALID_BINDING", "a SQLite table must be a name"))?
+                    .to_owned(),
+            ],
+        };
+        for name in names {
+            let columns = sqlite::column_names(&conn, &name)?;
+            let found = TableContents {
+                table: Some(name.clone()),
+                ..TableContents::default()
+            };
+            let at = self.table(vec![name.clone()], found)?;
+            let positions = self.columns(at, columns.iter().map(|name| Some(name.as_str())))?;
+            let positions: Vec<_> = positions.into_iter().flatten().collect();
+            let table = &mut self.tables[at];
+            let limits = &self.policy.limits;
+            sqlite::each_record(
+                &conn,
+                &name,
+                &columns,
+                limits,
+                self.cancel,
+                |rowid, cells| {
+                    let cells: Vec<_> = positions
+                        .iter()
+                        .zip(cells)
+                        .map(|(at, cell)| {
+                            let cell = cell.as_ref().map(|(stored, text)| Cell {
+                                stored: *stored,
+                                text,
+                            });
+                            (*at, cell)
+                        })
+                        .collect();
+                    table.row(&cells, &|_, _| None, &|| format!("rowid:{rowid}"));
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn json(&mut self, bytes: Vec<u8>) -> Result<()> {
+        let by_line = self.binding.adapter == Adapter::Ndjson;
+        let bytes = json_document(self.binding, bytes, self.cancel)?;
+        json_preflight(&bytes, &self.policy.limits, self.cancel)?;
+        let root = json_root(&bytes)?;
+        let place = self.start.clone();
+        let mut above = Vec::new();
+        if kind(root) == b'[' {
+            self.elements(Vec::new(), "", root, &place, by_line, &mut above)
+        } else {
+            self.record(&[], root, &place, &mut above)
+        }
+    }
+
+    /// Read the records of an array that is at `pointer` from an element of the last of
+    /// `arrays`.
+    fn elements<'r>(
+        &mut self,
+        arrays: Vec<String>,
+        pointer: &str,
+        array: &'r RawValue,
+        place: &str,
+        by_line: bool,
+        above: &mut Vec<Above<'r>>,
+    ) -> Result<()> {
+        let mut arrays = arrays;
+        arrays.push(pointer.to_owned());
+        // So that an array without records is in the report as well.
+        self.level(&arrays, above)?;
+        let records: Vec<&RawValue> =
+            serde_json::from_str(array.get()).map_err(|e| err("INVALID_JSON", e.to_string()))?;
+        for (index, record) in records.into_iter().enumerate() {
+            let place = match by_line {
+                true => format!("{place}line:{}", index + 1),
+                false => format!("{place}{pointer}/{index}"),
+            };
+            self.record(&arrays, record, &place, above)?;
+        }
+        Ok(())
+    }
+
+    /// The position of the table for the records of `arrays`, below the records `above`.
+    fn level(&mut self, arrays: &[String], above: &[Above<'_>]) -> Result<usize> {
+        if let Some(at) = self.levels.get(arrays) {
+            return Ok(*at);
+        }
+        // How the pointer of a column starts when it is written from the document down.
+        let start = |arrays: &[String]| -> String {
+            arrays.iter().flat_map(|array| [array, "/*"]).collect()
+        };
+        let own_start = start(arrays);
+        let key = self.key.iter().map(|name| {
+            let name = match name.is_empty() || name.starts_with('/') {
+                true => name.clone(),
+                false => format!("/{}", escaped(name)),
+            };
+            let mut places = vec![KeyColumn::Own(name.clone())];
+            if let Some(own) = name.strip_prefix(&own_start) {
+                places.push(KeyColumn::Own(own.to_owned()));
+            } else {
+                // The closest record that the pointer goes through is the one it ends in.
+                let outer = above.iter().enumerate().rev().find_map(|(at, above)| {
+                    let name = name.strip_prefix(&start(&above.arrays))?;
+                    Some(KeyColumn::Outer(at, name.to_owned()))
+                });
+                places.extend(outer);
+            }
+            places
+        });
+        let key = key.collect();
+        let found = TableContents {
+            arrays: Some(arrays.to_vec()),
+            ..TableContents::default()
+        };
+        let at = self.add(arrays.to_vec(), found, key)?;
+        self.tables[at].outer = above.iter().map(|above| above.table).collect();
+        Ok(at)
+    }
+
+    /// Read one record, and the records in the arrays it has.
+    fn record<'r>(
+        &mut self,
+        arrays: &[String],
+        value: &'r RawValue,
+        place: &str,
+        above: &mut Vec<Above<'r>>,
+    ) -> Result<()> {
+        check_cancel(self.cancel)?;
+        let at = self.level(arrays, above)?;
+        let mut leaves = Leaves::default();
+        leaves.gather(String::new(), value)?;
+        let mut cells = Vec::with_capacity(leaves.values.len());
+        for (pointer, value) in &leaves.values {
+            let column = self.tables[at].column(pointer, self.file, &self.declared)?;
+            let cell = value.as_ref().map(|(stored, text)| Cell {
+                stored: *stored,
+                text,
+            });
+            cells.push((column, cell));
+        }
+        let outer = |table: usize, name: &str| {
+            let found = above[table]
+                .values
+                .iter()
+                .find(|(pointer, _)| pointer == name)?;
+            let (stored, text) = found.1.as_ref()?;
+            Some(Cell {
+                stored: *stored,
+                text: text.as_ref(),
+            })
+        };
+        self.tables[at].row(&cells, &outer, &|| place.to_owned());
+        drop(cells);
+        if leaves.arrays.is_empty() {
+            return Ok(());
+        }
+        above.push(Above {
+            table: at,
+            arrays: arrays.to_vec(),
+            values: leaves.values,
+        });
+        for (pointer, array) in leaves.arrays {
+            self.elements(arrays.to_vec(), &pointer, array, place, false, above)?;
+            let array = [arrays, &[pointer]].concat();
+            let at = self.levels[&array];
+            self.tables[at].parents += 1;
+        }
+        above.pop();
+        Ok(())
+    }
+
+    /// Note the records without an array that others beside them have.
+    fn missing_arrays(&mut self) {
+        for at in 0..self.tables.len() {
+            let Some(outer) = self.tables[at].outer.last() else {
+                continue;
+            };
+            let outer = &self.tables[*outer];
+            let missing = outer.found.rows - self.tables[at].parents;
+            // A document that is one record has its arrays or is another kind of file.
+            if missing > 0 {
+                let pointer = self.tables[at].found.arrays.as_ref();
+                let pointer = pointer.and_then(|arrays| arrays.last()).cloned();
+                self.tables[at].note(Note {
+                    code: "MISSING_ARRAY",
+                    message: format!(
+                        "{} of the level above have no array at {}",
+                        rows(missing),
+                        pointer.unwrap_or_default()
+                    ),
+                    remediation: "A run refuses a record without the array that the recipe reads. Write an empty array in the file."
+                        .into(),
+                    places: Vec::new(),
+                });
+            }
+        }
+    }
+}
+
+/// How many lines after the header row to search for the column names.
+const HEADER_SEARCH: u32 = 30;
+
+fn header_may_be(found: usize, header_row: usize, what: &str) -> Note {
+    Note {
+        code: "HEADER_ROW",
+        message: format!(
+            "the column names are taken from {what} {header_row}, and may be on {what} {found}"
+        ),
+        remediation: format!("If they are, say so in the binding: header_row {found}."),
+        places: Vec::new(),
+    }
+}
+
+/// The records of a CSV file that do not have a cell for each column.
+#[derive(Default)]
+struct Uneven {
+    /// How many records have each number of cells.
+    widths: BTreeMap<usize, usize>,
+    blank: (usize, Vec<String>),
+    others: (usize, Vec<String>),
+}
+
+impl Uneven {
+    fn saw(&mut self, blank: bool, place: &dyn Fn() -> String) {
+        let (count, places) = match blank {
+            true => &mut self.blank,
+            false => &mut self.others,
+        };
+        *count += 1;
+        if places.len() < PLACES {
+            places.push(place());
+        }
+    }
+
+    /// The first line that could name the columns, when the header row could not: it has
+    /// as many cells as most records, each with a name of its own.
+    fn header_line<'t>(
+        &self,
+        headers: &[Cow<'_, str>],
+        text: &'t [u8],
+        reader: impl Fn(usize) -> CsvRecords<'t>,
+    ) -> Option<usize> {
+        let (usual, _) = self.widths.iter().max_by_key(|(_, count)| **count)?;
+        let names_all = |cells: &[Cow<'_, str>]| {
+            let names = cells
+                .iter()
+                .filter(|cell| cell.contains(char::is_alphabetic));
+            cells.len() == *usual && names.collect::<HashSet<_>>().len() == *usual
+        };
+        if *usual < 2 || names_all(headers) {
+            return None;
+        }
+        let ends = text.iter().enumerate().filter(|(_, b)| **b == b'\n');
+        let starts = std::iter::once(0).chain(ends.map(|(at, _)| at + 1));
+        let mut lines = (1..).zip(starts).take(HEADER_SEARCH as usize);
+        let found = lines.find(|(_, start)| {
+            let record = reader(*start).next_record();
+            record.is_ok_and(|record| record.is_some_and(|record| names_all(&record)))
+        });
+        found.map(|(line, _)| line)
+    }
+
+    fn notes(self, width: usize, first_column: &str) -> Vec<Note> {
+        let blank_rule = serde_json::json!({ first_column: "" });
+        let mut notes = Vec::new();
+        let (count, places) = self.blank;
+        if count > 0 {
+            notes.push(Note {
+                code: "BLANK_LINE",
+                message: match count {
+                    1 => "1 blank line is not counted".into(),
+                    _ => format!("{count} blank lines are not counted"),
+                },
+                remediation: format!("A run refuses a blank line. To leave them out, say so in the binding: leave_out {blank_rule}."),
+                places,
+            });
+        }
+        let (count, places) = self.others;
+        if count > 0 {
+            notes.push(Note {
+                code: "UNEVEN_ROW",
+                message: format!(
+                    "there are {width} column names, and {} with another number of cells, not counted here",
+                    rows(count)
+                ),
+                remediation: "A run refuses them. Correct the file, or say in the binding which line has the column names, with header_row, or which rows to leave out, with leave_out.".into(),
+                places,
+            });
+        }
+        notes
+    }
+}
+
+/// How a workbook cell is stored and what it says. None for an empty one. A date is given
+/// as a run reads it, or by its number when it is not a whole day.
+fn sheet_cell(data: &Data, epoch1904: bool) -> Option<(Stored, Cow<'_, str>)> {
+    let (_, observed) = match data {
+        Data::Empty => return None,
+        Data::String(text) => return Some((Stored::Text, Cow::Borrowed(text))),
+        data => xlsx_observed(data),
+    };
+    let stored = match data {
+        Data::Int(_) | Data::Float(_) => Stored::Number,
+        Data::Bool(_) => Stored::Boolean,
+        Data::DateTime(serial) if !serial.is_duration() => {
+            let date = match excel_date("", serial.as_f64(), epoch1904) {
+                Ok(Value::Date { value }) => value.to_string(),
+                _ => observed,
+            };
+            return Some((Stored::Date, date.into()));
+        }
+        Data::DateTimeIso(_) => Stored::Date,
+        Data::Error(_) => Stored::Error,
+        _ => Stored::Other,
+    };
+    Some((stored, observed.into()))
+}
+
+/// A JSON record that surrounds the one being read.
+struct Above<'r> {
+    table: usize,
+    arrays: Vec<String>,
+    values: Vec<(String, Option<(Stored, Cow<'r, str>)>)>,
+}
+
+/// The single values of one JSON record by their pointers, and its arrays.
+#[derive(Default)]
+struct Leaves<'r> {
+    values: Vec<(String, Option<(Stored, Cow<'r, str>)>)>,
+    arrays: Vec<(String, &'r RawValue)>,
+}
+
+impl<'r> Leaves<'r> {
+    fn gather(&mut self, pointer: String, value: &'r RawValue) -> Result<()> {
+        let text = value.get().trim();
+        let found = match kind(value) {
+            b'{' => {
+                let Members(members) = serde_json::from_str(text).map_err(|e| {
+                    let code = match e.to_string().contains(DUPLICATE) {
+                        true => "DUPLICATE_JSON_KEY",
+                        false => "INVALID_JSON",
+                    };
+                    err(code, e.to_string())
+                })?;
+                for (key, value) in members {
+                    self.gather(format!("{pointer}/{}", escaped(&key)), value)?;
+                }
+                return Ok(());
+            }
+            b'[' => {
+                self.arrays.push((pointer, value));
+                return Ok(());
+            }
+            b'n' => None,
+            b'"' => {
+                let Key(text) =
+                    serde_json::from_str(text).map_err(|e| err("INVALID_JSON", e.to_string()))?;
+                Some((Stored::Text, text))
+            }
+            b't' | b'f' => Some((Stored::Boolean, text.into())),
+            _ => Some((Stored::Number, text.into())),
+        };
+        self.values.push((pointer, found));
+        Ok(())
+    }
+}
+
+/// The first byte of a JSON value, which says what kind it is.
+fn kind(value: &RawValue) -> u8 {
+    value
+        .get()
+        .trim_start()
+        .as_bytes()
+        .first()
+        .copied()
+        .unwrap_or(b'n')
+}
+
+/// `key` as a token of a JSON pointer.
+fn escaped(key: &str) -> Cow<'_, str> {
+    match key.contains(['~', '/']) {
+        true => key.replace('~', "~0").replace('/', "~1").into(),
+        false => key.into(),
+    }
+}
+
+/// The members of a JSON object in the order they are written, each key once.
+struct Members<'r>(Vec<(Cow<'r, str>, &'r RawValue)>);
+
+impl<'de: 'r, 'r> de::Deserialize<'de> for Members<'r> {
+    fn deserialize<D: de::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Vec<(Cow<'de, str>, &'de RawValue)>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<M: MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
+                let mut members = Vec::new();
+                let mut seen = HashSet::new();
+                while let Some(Key(key)) = map.next_key::<Key<'de>>()? {
+                    if !seen.insert(key.clone()) {
+                        return Err(de::Error::custom(DUPLICATE));
+                    }
+                    members.push((key, map.next_value()?));
+                }
+                Ok(members)
+            }
+        }
+        d.deserialize_map(V).map(Members)
+    }
+}
