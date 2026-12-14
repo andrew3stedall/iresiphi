@@ -26,8 +26,8 @@ iresiphi.build.relationship(
     id: str,
     from_: str,
     to: str,
-    from_keys: Sequence[str],
-    to_keys: Sequence[str],
+    from_keys: Sequence[str | dict],
+    to_keys: Sequence[str | dict],
     cardinality: str,
     validity: dict | None = None,
     strict: bool = False,
@@ -41,8 +41,8 @@ iresiphi.build.relationship(
 - **`id`** *(required)*: Unique declaration ID across the recipe. Used in [`ref(..., path=[id])`](../expressions/references-and-literals.md#ref), chained dotted keys (`"<id>.<field>"`), and [`aggregate(id, ...)`](../expressions/aggregates.md#aggregate).
 - **`from_`** *(required)*: Source ID or [`population`](populations-and-allocation.md#population) ID where the relationship starts.
 - **`to`** *(required)*: Target [`source`](sources-and-schema.md#source) ID.
-- **`from_keys`** *(required)*: Sequence of key field names on `from_`. May follow an earlier to-one relationship path using dot notation (e.g., `"a_mapping.item"` or `"city_map.z_product.class"`).
-- **`to_keys`** *(required)*: Sequence of key field names on `to` matching `from_keys` position-by-position. Each paired `from_keys[i]` and `to_keys[i]` must have identical scalar types.
+- **`from_keys`** *(required)*: Sequence of key field names on `from_`. May follow an earlier to-one relationship path using dot notation (e.g., `"a_mapping.item"` or `"city_map.z_product.class"`). A key may also be an expression over the record's own fields and those of earlier to-one relationships, such as `build.trim(build.ref("lines", "code"))`.
+- **`to_keys`** *(required)*: Sequence of key field names on `to` matching `from_keys` position-by-position. Each paired `from_keys[i]` and `to_keys[i]` must have identical scalar types. A key may also be an expression over the target's own fields.
 - **`cardinality`** *(required)*: One of:
   - `"many_to_one"` — each `from_` record resolves to at most one `to` target; multiple `from_` records may share a target.
   - `"one_to_one"` — each `from_` record resolves to at most one exclusive `to` target; two `from_` records claiming the same target are ambiguous.
@@ -59,6 +59,7 @@ A relationship declaration `dict`.
 ### Usage Notes
 
 - **Null keys never match**: If any equality key component in `from_keys` or `to_keys` is null, that candidate does not match.
+- **Calculated keys**: A key written as an expression reads at least one field and no aggregate. Matching runs in the local executor, so a SQLite target is neither reduced in the source nor sent keys. `validity`, `period` and `range_keys` name fields only.
 - **Chained lookups**: `from_keys` can traverse one or more prior to-one relationships (`"mapping_rel.canonical_item"`). If an upstream bridge is ambiguous or unmatched, the downstream lookup records candidate evidence for the upstream relationship and marks the line unresolved.
 - **Agreeing duplicate candidates**: For to-one lookups, if multiple target records qualify *and agree on every field the recipe reads from that target* (including downstream keys), the lookup resolves and emits a `LOOKUP_DUPLICATE_CANDIDATES` warning with candidate evidence. If candidates disagree on any read field, the line is marked `"ambiguous"` (`LOOKUP_AMBIGUOUS`).
 - **Role-playing joins**: To join the same target twice in different roles (e.g., origin zone vs. destination zone), declare two relationships with distinct `id`s and name the desired `id` in [`ref(..., path=[...])`](../expressions/references-and-literals.md#ref).

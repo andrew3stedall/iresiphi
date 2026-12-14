@@ -69,7 +69,7 @@ Find the one `target` row that matches each row of `this`.
 row.lookup<T extends Fields>(
   target: Row<T>,
   how: {
-    on?: {[N in keyof T]?: Expr<T[N]['kind']>};
+    on?: Matching<T> | MatchingPairs<T>;
     when?: When | readonly When[];
     name?: string;
     oneToOne?: boolean;
@@ -81,7 +81,7 @@ row.lookup<T extends Fields>(
 #### Arguments
 
 - **`target`** *(required)*: Row handle returned directly by [`rsp.source()`](../writing/README.md#source) (not a `RecordType`, not an `Output`, and not an already-related handle).
-- **`how.on`** *(optional)*: Object mapping each target field name to the matching [`Expr`](expr.md) on `this` (or on an earlier `.lookup()` in the same scope). May be omitted only if `when` supplies at least one condition.
+- **`how.on`** *(optional)*: Object mapping each target field name to the matching [`Expr`](expr.md) on `this` (or on an earlier `.lookup()` in the same scope). Where the target's side is calculated too, a list of pairs, the target's key first: `[[prices.sku.trim(), line.sku.trim()]]`. May be omitted only if `when` supplies at least one condition.
 - **`how.when`** *(optional)*: One or more conditions built with [`rsp.validOn()`](../writing/README.md#validon), [`rsp.inRange()`](../writing/README.md#inrange), or [`rsp.inMonth()`](../writing/README.md#inmonth).
 - **`how.name`** *(optional)*: Explicit relationship ID; defaults to `` `${fromSourceId}_${toSourceId}` ``. Required when two different lookups reach the same target source.
 - **`how.oneToOne`** *(optional, default `false`)*: When `true`, creates a `one_to_one` relationship refusing to share a target row across multiple origin rows.
@@ -103,7 +103,7 @@ Find every `target` row that belongs to each row of `this` (`one_to_many`).
 row.details<T extends Fields>(
   target: Row<T>,
   how: {
-    on?: {[N in keyof T]?: Expr<T[N]['kind']>};
+    on?: Matching<T> | MatchingPairs<T>;
     when?: When | readonly When[];
     name?: string;
     complete?: boolean;
@@ -175,7 +175,7 @@ const review = rsp.output('review', {
 
 ## Edge Cases & Gotchas
 
-- **Calculated keys are rejected**: Keys in `on` and `when` must be declared fields (from `this` or an earlier lookup), not calculated expressions (`TypeError`).
+- **Keys that read no field, or a total**: A key in `on` is calculated from the fields of one row, so a constant or a total throws `TypeError`. `when` conditions take fields only, not calculated values.
 - **`.details()` on a looked-up row**: Throws `TypeError`; call `.details()` on the output's anchor rows (`source()` or `population()`).
 - **`complete: true` on a plain source**: Throws `TypeError`; use `rsp.coalesce(details.amount.sum(), 0)` for plain sources.
 - **Duplicate relationship names**: Two different lookups between the same two sources collide on the default ID `${from}_${to}` and throw `TypeError` when `output()` or `recipe()` collects them; pass distinct `name` options.

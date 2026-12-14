@@ -73,7 +73,7 @@ Every rule is declared and none is guessed. These describe a file, so they belon
 Tracked in [#180](https://github.com/andrew3stedall/iresiphi/issues/180).
 
 1. Text: trim, change case, join, take part of, replace, pad. Built.
-2. Lookup keys that are calculated, such as a trimmed code or two joined fields. `explain` and `draw` show the calculation beside the key.
+2. Lookup keys that are calculated, such as a trimmed code or two joined fields. `explain` and `draw` show the calculation beside the key. Built.
 3. Average and distinct count, then days between dates and adding days or months.
 4. Report every independent fault in a recipe at once. Say which fixes correct it and which loosen a check.
 

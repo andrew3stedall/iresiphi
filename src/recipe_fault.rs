@@ -6,8 +6,8 @@
 //! fails by itself and names that declaration instead. It runs only after a
 //! parse failure.
 use crate::model::{
-    Allocation, Column, Error, Expr, Feature, Field, GroupAggregate, Output, Phase, Population,
-    Recipe, Relationship, Source, Type,
+    Allocation, Column, Error, Expr, Feature, Field, GroupAggregate, Key, Output, Phase,
+    Population, Recipe, Relationship, Source, Type,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -125,7 +125,9 @@ fn recipe(value: &Json) -> Option<Fault> {
         items(value, "", "sources", source)
             .or_else(|| {
                 items(value, "", "relationships", |v, at| {
-                    fault::<Relationship>(v, at, || None)
+                    fault::<Relationship>(v, at, || {
+                        key(v, at, "from_keys").or_else(|| key(v, at, "to_keys"))
+                    })
                 })
             })
             .or_else(|| {
@@ -139,6 +141,14 @@ fn recipe(value: &Json) -> Option<Fault> {
                 })
             })
             .or_else(|| items(value, "", "outputs", output))
+    })
+}
+
+/// The fault in the list of keys `name`, of which each is a field's name or an expression.
+fn key(value: &Json, at: &str, name: &str) -> Option<Fault> {
+    items(value, at, name, |v, at| match v {
+        Json::Object(_) => expression(v, at),
+        _ => fault::<Key>(v, at, || None),
     })
 }
 

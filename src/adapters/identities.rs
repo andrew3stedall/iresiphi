@@ -27,7 +27,8 @@ pub(super) fn check_identities(
     let mut batch_bytes = 0usize;
     let measure = |row: &Row| {
         check_cancel(cancel).map_err(subject)?;
-        let key = crate::scalar::match_key(row, &source.identity).map_err(subject)?;
+        let key = crate::scalar::match_key(row, source.identity.iter().map(String::as_str))
+            .map_err(subject)?;
         let hash = key.map(|key| hashing.hash_one(key));
         Ok::<_, Error>((hash, crate::admission::row_json_size(row)))
     };

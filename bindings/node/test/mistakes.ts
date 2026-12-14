@@ -25,6 +25,12 @@ bySku.one;
 line.lookup(prices, {on: {skuu: line.sku}});
 // @ts-expect-error text matched with a decimal
 line.lookup(prices, {on: {sku: line.quantity}});
+// @ts-expect-error a calculated key of text matched with a decimal
+line.lookup(prices, {on: [[prices.sku.trim(), line.quantity]]});
+// @ts-expect-error misspelled target field in a pair
+line.lookup(prices, {on: [['skuu', line.sku.trim()]]});
+// @ts-expect-error a key without the value it must equal
+line.lookup(prices, {on: [[prices.sku]]});
 // @ts-expect-error a record is not rows
 line.lookup(Price, {on: {sku: line.sku}});
 // @ts-expect-error a range of dates

@@ -80,6 +80,7 @@ SIGNS = "31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3"
 # What test_division builds, in both languages.
 QUOTIENTS = "4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21d74"
 TEXTS = "f9cb268fc45e782af780667703a6be409693fb63a2ffc3365a1506be5bca07cb"
+KEYS = "34c73e870e08a79c73ff458245a4fdf2c52cf2ae67a63a0c5dddbaafd812e97d"
 
 lines = rsp.source("lines", Line)
 prices = rsp.source("prices", Price)
@@ -281,6 +282,28 @@ class Running(unittest.TestCase):
             [None, None, None, None, None, None, None, None, "0003", "3..", "3/0/x", None, "3:"],
             ["US", "us", "us", "us", "", "us", None, "us", "0004", "4..", "4/0/x", "4us", "4:us"]])
         self.assertEqual({row["clean"]: row["rows"] for row in out["total"]}, {"EU-10": 2, None: 1, "US": 1})
+
+    def test_calculated_keys(self):
+        # bindings/node/test/authoring.test.js makes the same recipe and expects the same hash.
+        price = lines.lookup(prices, on=[(prices.sku.trim().upper(), lines.sku.trim().upper())],
+                             when=rsp.valid_on(lines.sold, prices.start, prices.end))
+        reason = price.lookup(reasons, on=[("code", rsp.join_text([price.id.slice(0, 1), price.sku.trim().lower()], "-"))])
+        refund = lines.details(refunds, on=[(refunds.line.part("/", 0), lines.id)])
+        recipe = rsp.recipe("keys", rsp.output("out", one_row_per=lines, columns={
+            "price": price.price, "label": reason.label, "refunded": refund.amount.sum()}))
+        self.assertEqual(recipe.hash, KEYS)
+        reason_step = next(step for step in json.loads(recipe.canonical_json())["relationships"] if step["to"] == "reasons")
+        # The second lookup's key is read from the rows it starts at, and a plain field stays a name.
+        self.assertEqual(reason_step["from_keys"][0]["values"][0]["expr"],
+                         {"op": "field", "source": "prices", "field": "id", "path": []})
+        self.assertEqual(reason_step["to_keys"], ["code"])
+        out = collect(recipe, lines="id,sku,quantity,sold\n1, a,2,2026-01-10\n2,A ,3,2026-02-10\n3,Z,1,2026-02-10\n",
+                      prices="id,sku,price,start,end\np1,A\t,10.00,2026-01-01,2026-02-01\nq2,a,12.50,2026-02-01,\\N\n",
+                      reasons="code,label\np-a,first\nq-a,second\n",
+                      refunds="id,line,reason,amount\nr1,1/a,x,2.00\nr2,1/b,x,1.50\nr3,2,x,4.00\n")["out"]
+        self.assertEqual(column(out, "price"), [D("10.00"), D("12.50"), None])
+        self.assertEqual(column(out, "label"), ["first", "second", None])
+        self.assertEqual(column(out, "refunded"), [D("3.50"), D("4.00"), None])
 
     def test_lookup_in_effect_on_a_date(self):
         price = priced()
@@ -708,7 +731,19 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "lines.quantity is decimal",
                    lambda: lines.lookup(prices, on={"sku": lines.quantity}))
         self.fails(TypeError, "'A' is a constant", lambda: lines.lookup(prices, on={"sku": "A"}))
-        self.fails(TypeError, "is calculated", lambda: lines.lookup(prices, on={"sku": lines.quantity.to_text()}))
+        self.fails(TypeError, "reads none", lambda: lines.lookup(prices, on={"sku": rsp.constant("A")}))
+        self.fails(TypeError, "valid_on(): case(lines.sku == 'A', lines.sold, lines.sold) is calculated",
+                   lambda: lines.lookup(prices, on={"sku": lines.sku}, when=rsp.valid_on(
+                       rsp.case(lines.sku == "A", lines.sold, lines.sold), prices.start, prices.end)))
+        self.fails(TypeError, "on[prices.sku.trim()]: prices.sku is not a value of <Line rows of lines>",
+                   lambda: lines.lookup(prices, on=[(prices.sku.trim(), prices.sku)]))
+        self.fails(TypeError, "lines.sku.trim() is not a value of <Price rows of prices>",
+                   lambda: lines.lookup(prices, on=[(lines.sku.trim(), lines.sku)]))
+        self.fails(TypeError, "is not a value of <Price rows of lines_prices>",
+                   lambda: self.price.lookup(reasons, on={"code": lines.sku.trim()}))
+        self.fails(TypeError, "calculated from one row's fields, and refunds.amount.sum().to_text() reads more",
+                   lambda: lines.lookup(prices, on={"sku": self.refund.amount.sum().to_text()}))
+        self.fails(TypeError, "and lines.sku is not a pair", lambda: lines.lookup(prices, on=[lines.sku]))
         self.fails(TypeError, 'on takes a dictionary such as {"<field of prices>": lines.<field>}, not \'sku\'',
                    lambda: lines.lookup(prices, on="sku"))
         self.fails(TypeError, "fields are given by name, and lines.sku is not a name",

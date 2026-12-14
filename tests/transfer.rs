@@ -803,3 +803,19 @@ fn transfers_are_policy_and_never_change_the_recipe() {
     );
     assert!(!f.recipe().canonical_json().unwrap().contains("transfers"));
 }
+
+#[test]
+fn a_calculated_key_is_matched_by_the_executor() {
+    let mut base = fixture();
+    let trimmed = |source: &str, field: &str| json!([{"op":"trim","expr":{"op":"field","source":source,"field":field}}]);
+    base.doc["relationships"][0]["from_keys"] = trimmed("orders", "cust");
+    base.doc["relationships"][0]["to_keys"] = trimmed("customers", "CustNo");
+    let moved = base.under(Placement::PreferSource, Transfers::Keys);
+    let decided = decision(&moved.explain());
+    assert_eq!(decided["placement"], "local");
+    assert_eq!(
+        decided["reason"],
+        "a key is calculated, and calculations run in the local executor"
+    );
+    assert_same_results(&moved.succeeded(), &base.succeeded());
+}

@@ -416,16 +416,12 @@ impl MatchKey<'_> {
     }
 }
 
-pub(crate) fn match_key<'a>(
+pub(crate) fn match_key<'a, 'n>(
     row: &'a crate::model::Row,
-    names: &[String],
+    names: impl ExactSizeIterator<Item = &'n str> + Clone,
 ) -> Result<Option<MatchKey<'a>>, crate::model::Error> {
     use crate::model::Value;
-    match_values(
-        names
-            .iter()
-            .map(|name| row.fields.get(name).unwrap_or(&Value::Null)),
-    )
+    match_values(names.map(|name| row.fields.get(name).unwrap_or(&Value::Null)))
 }
 
 pub(crate) fn match_values<'a>(

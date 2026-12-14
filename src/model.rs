@@ -171,8 +171,8 @@ pub struct Relationship {
     pub id: String,
     pub from: String,
     pub to: String,
-    pub from_keys: Vec<String>,
-    pub to_keys: Vec<String>,
+    pub from_keys: Vec<Key>,
+    pub to_keys: Vec<Key>,
     pub cardinality: Cardinality,
     #[serde(default)]
     pub validity: Option<Validity>,
@@ -187,13 +187,56 @@ pub struct Relationship {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub range_keys: Vec<RangeKey>,
 }
-impl Relationship {
-    /// Every key read from the starting record: equality keys, the date and the values
-    /// compared with a range. Each may follow another lookup.
-    pub(crate) fn read_keys(&self) -> impl Iterator<Item = &String> {
-        let ranges = self.range_keys.iter().map(|range| &range.value);
-        let date = self.validity.iter().map(|validity| &validity.date);
-        self.from_keys.iter().chain(date).chain(ranges)
+/// One value that the records of a relationship are matched by. A document writes a
+/// field as its name, and a calculation over the record's fields as an expression.
+#[derive(Debug, Clone)]
+pub struct Key {
+    /// The field, which may follow another lookup as `relationship.field`. For a
+    /// calculation, its formula: what a message or a drawing calls it.
+    pub name: String,
+    pub calculation: Option<Expr>,
+}
+impl From<String> for Key {
+    fn from(name: String) -> Self {
+        Self {
+            name,
+            calculation: None,
+        }
+    }
+}
+impl From<&str> for Key {
+    fn from(name: &str) -> Self {
+        name.to_owned().into()
+    }
+}
+impl From<Expr> for Key {
+    fn from(calculation: Expr) -> Self {
+        Self {
+            name: crate::validation::formula(&calculation),
+            calculation: Some(calculation),
+        }
+    }
+}
+impl Serialize for Key {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> std::result::Result<S::Ok, S::Error> {
+        match &self.calculation {
+            Some(calculation) => calculation.serialize(to),
+            None => self.name.serialize(to),
+        }
+    }
+}
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error as _;
+        match serde_json::Value::deserialize(from)? {
+            serde_json::Value::String(name) => Ok(name.into()),
+            written @ serde_json::Value::Object(_) => serde_json::from_value::<Expr>(written)
+                .map(Into::into)
+                .map_err(D::Error::custom),
+            _ => Err(D::Error::custom(
+                "a key is the name of a field, or an expression",
+            )),
+        }
     }
 }
 /// Bound inclusivity for a numeric [`RangeKey`].

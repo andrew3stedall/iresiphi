@@ -1,6 +1,6 @@
 //! Find what a recipe declares by its ID: sources, fields, relationships, populations
 //! and outputs.
-use super::error;
+use super::{error, expressions::fields_read};
 use crate::model::*;
 
 pub(super) fn source<'a>(r: &'a Recipe, id: &str) -> Result<&'a Source> {
@@ -29,6 +29,40 @@ pub(crate) fn key_path<'a>(r: &Recipe, source: &str, key: &'a str) -> (Vec<&'a s
     let mut parts: Vec<_> = key.split('.').collect();
     let terminal = parts.pop().unwrap_or(key);
     (parts, terminal)
+}
+
+/// The fields that a key of `source` reads, each with the relationships it is read
+/// through. A calculation may read several.
+pub(crate) fn key_reads<'a>(
+    r: &'a Recipe,
+    source: &str,
+    key: &'a Key,
+) -> Vec<(Vec<&'a str>, &'a str)> {
+    let Some(calculation) = &key.calculation else {
+        return vec![key_path(r, source, &key.name)];
+    };
+    let mut reads = Vec::new();
+    for (_, path, field) in fields_read(calculation, r) {
+        let read = (path.iter().map(String::as_str).collect(), field);
+        if !reads.contains(&read) {
+            reads.push(read);
+        }
+    }
+    reads
+}
+
+/// Every field that the keys and range values of `rel` read from the side it starts
+/// from, in the order they are declared.
+pub(crate) fn relationship_reads<'a>(
+    r: &'a Recipe,
+    rel: &'a Relationship,
+) -> Vec<(Vec<&'a str>, &'a str)> {
+    let equal = rel.from_keys.iter();
+    let ranges = rel.range_keys.iter();
+    equal
+        .flat_map(|key| key_reads(r, &rel.from, key))
+        .chain(ranges.map(|range| key_path(r, &rel.from, &range.value)))
+        .collect()
 }
 
 /// The field a lookup key reads, which other to-one relationships may lead to.

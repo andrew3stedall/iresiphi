@@ -100,7 +100,7 @@ Record.lookup(self, target, *, on, when=(), name=None, one_to_one=False, strict=
 | Argument | Meaning |
 | --- | --- |
 | `target` | The rows to search, as `source` returned them. |
-| `on` | What each target field must equal, as `{"sku": lines.sku}`. Both sides have the same type. The value is a field, also one read through an earlier lookup, and not a calculation. |
+| `on` | What each target field must equal, as `{"sku": lines.sku}`. Both sides have the same type. The value may be read through an earlier lookup, and may be [calculated](#calculated-keys). Where the target's side is calculated too, give pairs. |
 | `when` | A further condition, or a list of them: [`valid_on`](#valid_on), [`in_range`](#in_range) or [`in_month`](#in_month). |
 | `name` | The name of the relationship, `<from>_<to>` unless given. Two lookups that reach the same target need different names. |
 | `one_to_one` | Whether a target row may match one row only. |
@@ -129,6 +129,61 @@ show(rsp.output("example", one_row_per=lines, columns={"id": lines.id, "price": 
 2 12.50 matched
 3 None unmatched
 ```
+
+### Calculated keys
+
+Two files often write one code in different ways. List pairs in `on`, the target's key
+first, and calculate either side.
+
+`raw_lines.csv` and `items.csv`:
+
+```csv raw_lines.csv
+id,item
+1,eu-104 
+2,US-104
+3,eu-105
+```
+
+```csv items.csv
+id,region,code,name
+a,EU,104 ,Crate
+b,US,104,Pallet
+```
+
+```python
+class RawLine(rsp.Record, identity="id"):
+    id = rsp.text()
+    item = rsp.text()
+
+
+class Item(rsp.Record, identity="id"):
+    id = rsp.text()
+    region = rsp.text()
+    code = rsp.text()
+    name = rsp.text()
+
+
+raw_lines = rsp.source("raw_lines", RawLine)
+items = rsp.source("items", Item)
+item = raw_lines.lookup(items, on=[
+    (rsp.join_text([items.region, items.code.trim()], "-"), raw_lines.item.trim().upper()),
+])
+show(rsp.output("example", one_row_per=raw_lines, columns={"id": raw_lines.id, "name": item.name}),
+     "raw_lines", "items")
+```
+
+```text
+1 Crate matched
+2 Pallet matched
+3 None unmatched
+```
+
+A key is calculated from the fields of one row: the target's own, and on the other side
+also those of rows it looked up. It cannot read a total. A key that comes out null matches
+nothing, and one that cannot be calculated fails the run and names the record. The row's
+`_reason`, `explain` and the drawing show the calculation, such as `upper(trim(raw_lines.item))`.
+
+`when` conditions read fields, not calculations.
 
 ---
 

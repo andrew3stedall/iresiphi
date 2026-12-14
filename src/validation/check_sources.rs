@@ -1,11 +1,12 @@
 //! Checks of sources and of the relationships between them.
 use super::{
     check_populations::{check_period_match, check_populations},
-    declarations::{field, key_field, key_path, relationship, source},
+    declarations::{field, key_field, relationship, relationship_reads, source},
     error,
+    expressions::{children, expression_type, fields_read},
 };
 use crate::model::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn check_sources(r: &Recipe) -> Result<()> {
     for s in &r.sources {
@@ -113,8 +114,21 @@ fn check_keys(r: &Recipe, rel: &Relationship) -> Result<()> {
             "keys must be nonempty and same length",
         ));
     }
+    let ranges = rel.range_keys.iter().map(|range| &range.value);
+    let date = rel.validity.iter().map(|validity| &validity.date);
+    let period = rel.period.iter().map(|period| &period.key);
+    check_key_names(rel, &rel.from_keys, ranges.chain(date).chain(period))?;
+    check_key_names(rel, &rel.to_keys, std::iter::empty())?;
     for (a, b) in rel.from_keys.iter().zip(&rel.to_keys) {
-        if key_field(r, &rel.from, a)?.data_type != field(r, &rel.to, b)?.data_type {
+        let from = match &a.calculation {
+            Some(e) => calculated_key(r, rel, &rel.from, a, e)?,
+            None => key_field(r, &rel.from, &a.name)?.data_type.clone(),
+        };
+        let to = match &b.calculation {
+            Some(e) => calculated_key(r, rel, &rel.to, b, e)?,
+            None => field(r, &rel.to, &b.name)?.data_type.clone(),
+        };
+        if from != to {
             return Err(error(
                 "TYPE_MISMATCH",
                 "relationship keys require equal types",
@@ -122,6 +136,89 @@ fn check_keys(r: &Recipe, rel: &Relationship) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The values of one side are told apart by name. A calculation can have the name of a
+/// field, when it is a feature called the same, and would then be compared in its place.
+fn check_key_names<'a>(
+    rel: &Relationship,
+    keys: &'a [Key],
+    fields: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let calculation = |key: &Key| {
+        key.calculation
+            .as_ref()
+            .map(|e| serde_json::to_string(e).expect("an expression is JSON"))
+    };
+    let mut named: BTreeMap<_, _> = fields.map(|name| (name, None)).collect();
+    for key in keys {
+        let calculation = calculation(key);
+        if *named.entry(&key.name).or_insert(calculation.clone()) != calculation {
+            return Err(error(
+                "INVALID_RELATIONSHIP",
+                format!(
+                    "relationship {} has two different keys called {}; give the feature another name",
+                    rel.id, key.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The type of a key that is calculated from the records of `source`. It reads their
+/// own fields and, on the side a relationship starts from, fields of earlier lookups.
+fn calculated_key(
+    r: &Recipe,
+    rel: &Relationship,
+    source: &str,
+    key: &Key,
+    e: &Expr,
+) -> Result<Type> {
+    let refused = |code, why: &str| {
+        Err(error(
+            code,
+            format!("relationship {} key {}: {why}", rel.id, key.name),
+        ))
+    };
+    if aggregates(e, r, &mut BTreeSet::new()) {
+        return refused(
+            "GRAIN_VIOLATION",
+            "a key is calculated for one record and cannot total others",
+        );
+    }
+    let data_type = expression_type(e, r)?;
+    let reads = fields_read(e, r);
+    if reads.is_empty() {
+        return refused("INVALID_RELATIONSHIP", "a calculated key must read a field");
+    }
+    for (read, path, _) in reads {
+        let starts = match path.first() {
+            Some(id) => &relationship(r, id)?.from,
+            None => read,
+        };
+        if starts != source || (source == rel.to && !path.is_empty()) {
+            return refused(
+                "INVALID_PATH",
+                &format!("a key of {source} reads only that record's values"),
+            );
+        }
+    }
+    data_type.map_or_else(
+        || refused("TYPE_MISMATCH", "the key has no type; it is always null"),
+        Ok,
+    )
+}
+
+/// Whether `e`, or a feature it uses, holds an aggregate.
+fn aggregates<'a>(e: &'a Expr, r: &'a Recipe, seen: &mut BTreeSet<&'a str>) -> bool {
+    match e {
+        Expr::Aggregate { .. } => true,
+        Expr::Feature { id } => {
+            seen.insert(id) && r.feature(id).is_some_and(|f| aggregates(&f.expr, r, seen))
+        }
+        _ => children(e).into_iter().any(|e| aggregates(e, r, seen)),
+    }
 }
 
 /// A value and the bounds it is matched between are all integers or all decimals.
@@ -175,9 +272,8 @@ fn check_key_cycle<'a>(
     if !active.insert(&rel.id) {
         return Err(error("CYCLIC_DEPENDENCY", &rel.id));
     }
-    let ranges = rel.range_keys.iter().map(|range| &range.value);
-    for key in rel.from_keys.iter().chain(ranges) {
-        for id in key_path(r, &rel.from, key).0 {
+    for (path, _) in relationship_reads(r, rel) {
+        for id in path {
             check_key_cycle(relationship(r, id)?, r, active, done)?;
         }
     }

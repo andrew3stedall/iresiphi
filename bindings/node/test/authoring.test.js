@@ -42,6 +42,7 @@ const some = (...names) => Object.fromEntries(names.map(name => [name, files[nam
 const SIGNS = '31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3';
 const QUOTIENTS = '4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21d74';
 const TEXTS = 'f9cb268fc45e782af780667703a6be409693fb63a2ffc3365a1506be5bca07cb';
+const KEYS = '34c73e870e08a79c73ff458245a4fdf2c52cf2ae67a63a0c5dddbaafd812e97d';
 /** Each line's price on the day it was sold. */
 const priced = () => lines.lookup(prices, {on: {sku: lines.sku}, when: rsp.validOn(lines.sold, prices.start, prices.end)});
 
@@ -120,6 +121,22 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
       [null, null, null, null, null, null, null, null, '0003', '3..', '3/0/x', null, '3:'],
       ['US', 'us', 'us', 'us', '', 'us', null, 'us', '0004', '4..', '4/0/x', '4us', '4:us'],
     ]);
+  });
+  test('calculated keys', async () => {
+    // tests/python_authoring.py makes the same recipe and expects the same hash.
+    const price = lines.lookup(prices, {on: [[prices.sku.trim().upper(), lines.sku.trim().upper()]],
+      when: rsp.validOn(lines.sold, prices.start, prices.end)});
+    const reason = price.lookup(reasons, {on: [['code', rsp.joinText([price.id.slice(0, 1), price.sku.trim().lower()], '-')]]});
+    const refund = lines.details(refunds, {on: [[refunds.line.part('/', 0), lines.id]]});
+    const recipe = rsp.recipe('keys', rsp.output('out', {oneRowPer: lines,
+      columns: {price: price.price, label: reason.label, refunded: refund.amount.sum()}}));
+    assert.equal(recipe.hash, KEYS);
+    const {out} = await collect(recipe, {lines: 'id,sku,quantity,sold\n1, a,2,2026-01-10\n2,A ,3,2026-02-10\n3,Z,1,2026-02-10\n',
+      prices: 'id,sku,price,start,end\np1,A\t,10.00,2026-01-01,2026-02-01\nq2,a,12.50,2026-02-01,\\N\n',
+      reasons: 'code,label\np-a,first\nq-a,second\n',
+      refunds: 'id,line,reason,amount\nr1,1/a,x,2.00\nr2,1/b,x,1.50\nr3,2,x,4.00\n'});
+    assert.deepEqual(out.map(row => [row.price, row.label, row.refunded]),
+      [['10.00', 'first', '3.50'], ['12.50', 'second', '4.00'], [null, null, null]]);
   });
   test('division', async () => {
     // tests/python_authoring.py makes the same recipe and expects the same hash.
@@ -441,7 +458,14 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   // Relationships.
   fails('prices.sku is text, but lines.quantity is decimal', () => lines.lookup(prices, {on: {sku: lines.quantity}}));
   fails('on.sku: rows match on fields, and A is not one', () => lines.lookup(prices, {on: {sku: 'A'}}));
-  fails('is calculated', () => lines.lookup(prices, {on: {sku: lines.quantity.toText()}}));
+  fails('reads none', () => lines.lookup(prices, {on: {sku: rsp.constant('text', 'A')}}));
+  fails('validOn(): case(lines.sku.equals("A"), lines.sold, lines.sold) is calculated', () => lines.lookup(prices, {on: {sku: lines.sku},
+    when: rsp.validOn(rsp.case(lines.sku.equals('A'), lines.sold, lines.sold), prices.start, prices.end)}));
+  fails('on.prices.sku.trim(): prices.sku is not a value of lines rows', () => lines.lookup(prices, {on: [[prices.sku.trim(), prices.sku]]}));
+  fails('lines.sku.trim() is not a value of prices rows', () => lines.lookup(prices, {on: [[lines.sku.trim(), lines.sku]]}));
+  fails('is not a value of lines_prices rows', () => price.lookup(reasons, {on: {code: lines.sku.trim()}}));
+  fails("calculated from one row's fields, and refunds.amount.sum().toText() reads more", () => lines.lookup(prices, {on: {sku: refund.amount.sum().toText()}}));
+  fails('and lines.sku is not a pair', () => lines.lookup(prices, {on: [lines.sku]}));
   fails('on must say which', () => lines.lookup(prices, {on: {}}));
   fails('must be a field of prices itself', () => lines.lookup(prices, {on: {sku: lines.sku}, when: rsp.validOn(lines.sold, price.start, price.end)}));
   fails('pass what source() returned', () => lines.lookup(price, {on: {sku: lines.sku}}));

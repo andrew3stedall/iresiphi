@@ -2,10 +2,11 @@
 //! side that match it.
 use super::{
     batches::LINE_CHUNK,
+    calculated_keys::{self, CalculatedKeys},
     check,
     engine_join::EngineJoin,
     evidence_budget,
-    lookups::{Bridge, Candidates},
+    lookups::{Candidates, DerivedKey},
     qualify::qualified,
     temporal,
 };
@@ -18,15 +19,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 
 /// Left records below which matching them on several threads is not worth it.
-const PARALLEL_LEFT: usize = 8192;
+pub(super) const PARALLEL_LEFT: usize = 8192;
 
 /// The records of both sides of one relationship.
 pub(super) struct Sides<'a> {
     pub(super) rel: &'a Relationship,
     pub(super) left: &'a [Row],
     pub(super) right: &'a [Row],
-    /// Keys of the left side that are read through an earlier lookup, by name.
-    pub(super) bridges: BTreeMap<&'a str, Bridge<'a>>,
+    /// Keys of the left side that are read through an earlier lookup or calculated, by
+    /// name.
+    pub(super) derived: BTreeMap<&'a str, DerivedKey<'a>>,
+    /// Keys of the right side that are calculated, by name.
+    pub(super) calculated: CalculatedKeys<'a>,
     /// Whether the right side is the members of a population.
     pub(super) derived_target: bool,
 }
@@ -34,12 +38,39 @@ pub(super) struct Sides<'a> {
 impl Sides<'_> {
     /// Key component `name` of left record `i`.
     pub(super) fn key_value(&self, i: usize, name: &str) -> &Value {
-        self.bridges
+        self.derived
             .get(name)
-            .map(|b| b.value(i))
+            .map(|key| key.value(i))
             .or_else(|| self.left[i].fields.get(name))
             .unwrap_or(&Value::Null)
     }
+
+    /// Key component `name` of right record `i`.
+    pub(super) fn target_value(&self, i: usize, name: &str) -> &Value {
+        target_value(self.right, &self.calculated, i, name)
+    }
+
+    /// Memory that the calculated keys of both sides hold.
+    fn calculated_bytes(&self) -> usize {
+        let left = self.derived.values().filter_map(|key| match key {
+            DerivedKey::Calculated(values) => Some(values),
+            DerivedKey::Bridged(_) => None,
+        });
+        calculated_keys::bytes(left.chain(self.calculated.values()))
+    }
+}
+
+/// Key component `name` of record `i` of `right`.
+fn target_value<'v>(
+    right: &'v [Row],
+    calculated: &'v CalculatedKeys<'_>,
+    i: usize,
+    name: &str,
+) -> &'v Value {
+    let values = calculated.get(name).map(|values| &values[i]);
+    values
+        .or_else(|| right[i].fields.get(name))
+        .unwrap_or(&Value::Null)
 }
 
 /// What matching one relationship found.
@@ -59,7 +90,12 @@ struct KeyIndex<'a> {
 }
 
 impl<'a> KeyIndex<'a> {
-    fn build(right: &'a [Row], keys: &[String], cancel: &AtomicBool) -> Result<Self> {
+    fn build(
+        right: &'a [Row],
+        calculated: &'a CalculatedKeys<'_>,
+        keys: &[Key],
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
         // Room for a key per record, so that the map never has to grow: each time it
         // does, every key is hashed and moved again.
         let mut by_key = HashMap::<_, Candidates, _>::with_capacity_and_hasher(
@@ -70,7 +106,13 @@ impl<'a> KeyIndex<'a> {
             if i % LINE_CHUNK == 0 {
                 check(cancel)?;
             }
-            if let Some(k) = crate::scalar::match_key(row, keys)? {
+            let key = if calculated.is_empty() {
+                crate::scalar::match_key(row, names(keys))?
+            } else {
+                let values = names(keys).map(|name| target_value(right, calculated, i, name));
+                crate::scalar::match_values(values)?
+            };
+            if let Some(k) = key {
                 by_key.entry(k).or_default().push(i);
             }
         }
@@ -82,11 +124,11 @@ impl<'a> KeyIndex<'a> {
 
     /// The right records whose key equals that of left record `i`, if any.
     fn equal<'b>(&'b self, sides: &'b Sides<'_>, i: usize) -> Result<Option<&'b Candidates>> {
-        let keys = &sides.rel.from_keys;
-        let key = if sides.bridges.is_empty() {
+        let keys = names(&sides.rel.from_keys);
+        let key = if sides.derived.is_empty() {
             crate::scalar::match_key(&sides.left[i], keys)?
         } else {
-            crate::scalar::match_values(keys.iter().map(|name| sides.key_value(i, name)))?
+            crate::scalar::match_values(keys.map(|name| sides.key_value(i, name)))?
         };
         Ok(key.and_then(|key| self.by_key.get(&key)))
     }
@@ -110,7 +152,10 @@ impl<'a> KeyIndex<'a> {
 }
 
 /// The records a relationship looks in, and the keys it finds them by.
-type Target<'a> = (&'a str, &'a [String]);
+type Target<'a> = (&'a str, Vec<&'a str>);
+
+/// For records of which no key is calculated.
+static NONE_CALCULATED: CalculatedKeys<'static> = BTreeMap::new();
 
 /// An index, and the memory reserved for it.
 struct HeldIndex<'a> {
@@ -120,9 +165,14 @@ struct HeldIndex<'a> {
 
 impl<'a> HeldIndex<'a> {
     /// Build the index. Nothing is reserved for it yet.
-    fn build(right: &'a [Row], keys: &[String], cancel: &RunControl<'_>) -> Result<Self> {
+    fn build(
+        right: &'a [Row],
+        calculated: &'a CalculatedKeys<'_>,
+        keys: &[Key],
+        cancel: &RunControl<'_>,
+    ) -> Result<Self> {
         Ok(Self {
-            index: KeyIndex::build(right, keys, cancel)?,
+            index: KeyIndex::build(right, calculated, keys, cancel)?,
             reservation: MemoryConsumer::new("local relationship index")
                 .register(&cancel.memory_pool()),
         })
@@ -173,16 +223,17 @@ impl<'a> PairFinder<'a> {
         cancel: &RunControl<'_>,
     ) -> Result<Pairs> {
         let Some(right) = lasting else {
-            let index = HeldIndex::build(sides.right, &sides.rel.to_keys, cancel)?;
+            let index =
+                HeldIndex::build(sides.right, &sides.calculated, &sides.rel.to_keys, cancel)?;
             return Ok(self.through(index, recipe, sides, policy, cancel)?.0);
         };
         let target = target(declared);
         let index = match self.kept.remove(&target) {
             Some(kept) => kept,
-            None => HeldIndex::build(right, target.1, cancel)?,
+            None => HeldIndex::build(right, &NONE_CALCULATED, &declared.to_keys, cancel)?,
         };
         let (pairs, index) = self.through(index, recipe, sides, policy, cancel)?;
-        let waiting = self.waiting.entry(target).or_default();
+        let waiting = self.waiting.entry(target.clone()).or_default();
         *waiting = waiting.saturating_sub(1);
         if let Some(index) = index.filter(|_| *waiting > 0) {
             self.kept.insert(target, index);
@@ -201,7 +252,7 @@ impl<'a> PairFinder<'a> {
     ) -> Result<(Pairs, Option<HeldIndex<'i>>)> {
         let HeldIndex { index, reservation } = &held;
         let Sides { rel, left, .. } = *sides;
-        let bytes = index.bytes();
+        let bytes = index.bytes().saturating_add(sides.calculated_bytes());
         let remaining = policy.limits.candidate_pairs.saturating_sub(self.total);
         let long_history = index.largest >= temporal::MIN_HISTORY
             && left.len() >= temporal::MIN_HISTORY
@@ -279,7 +330,11 @@ impl<'a> PairFinder<'a> {
 }
 
 fn target(rel: &Relationship) -> Target<'_> {
-    (&rel.to, &rel.to_keys)
+    (&rel.to, names(&rel.to_keys).collect())
+}
+
+fn names(keys: &[Key]) -> impl ExactSizeIterator<Item = &str> + Clone {
+    keys.iter().map(|key| key.name.as_str())
 }
 
 fn over_pair_limit(rel: &Relationship, policy: &Policy) -> Error {

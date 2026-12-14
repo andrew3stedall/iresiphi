@@ -6,6 +6,7 @@
 mod agreement;
 mod allocation_entries;
 mod batches;
+mod calculated_keys;
 mod checks;
 mod engine_join;
 mod expressions;

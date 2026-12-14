@@ -28,7 +28,10 @@ pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::reco
         .iter()
         .filter(|r| ids.contains(&r.to.as_str()))
     {
-        names.extend(rel.to_keys.iter().cloned());
+        for key in &rel.to_keys {
+            let reads = crate::validation::key_reads(recipe, &rel.to, key).into_iter();
+            names.extend(reads.map(|(_, field)| field.to_owned()));
+        }
         for rk in &rel.range_keys {
             names.insert(rk.lower.clone());
             names.insert(rk.upper.clone());
@@ -40,12 +43,7 @@ pub(crate) fn target_key_fields(recipe: &Recipe, source: &Source) -> crate::reco
         names.extend(rel.period.as_ref().map(|p| p.date.clone()));
     }
     for rel in &recipe.relationships {
-        for key in rel
-            .from_keys
-            .iter()
-            .chain(rel.range_keys.iter().map(|rk| &rk.value))
-        {
-            let (path, field) = crate::validation::key_path(recipe, &rel.from, key);
+        for (path, field) in crate::validation::relationship_reads(recipe, rel) {
             if let Some(&dependency) = path.last() {
                 if recipe
                     .relationships
