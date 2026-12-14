@@ -13,6 +13,7 @@ use super::{
     check_cancel,
     decode::{CHUNK_ROWS, Decoded, Shared, Split, decode_records, runs},
     err,
+    formats::{Format, Formats},
     json::{invalid_json, json_pointer_tokens},
     rows::RowSink,
     values::{misfit, value_from_text},
@@ -163,7 +164,7 @@ struct Decoder<'t, 'de> {
     by_line: bool,
     locations: Vec<(usize, String)>,
     inherited: Vec<Vec<(usize, Converted)>>,
-    fields: &'t [(&'t String, &'t Field)],
+    fields: &'t [(&'t String, &'t Field, Format<'t>)],
     max_rows: usize,
     failure: Option<Error>,
     /// Resolved values, by field position. Document-level fields keep theirs;
@@ -257,10 +258,9 @@ impl<'t, 'de> Decoder<'t, 'de> {
         for &field in &self.levels[depth].fields {
             let found = std::mem::take(&mut self.found[field]);
             if start < self.record_count {
-                let (name, spec) = self.fields[field];
                 self.inherited[field].push((
                     self.record_count,
-                    convert(found, name, spec).map_err(Box::new),
+                    convert(found, self.fields[field]).map_err(Box::new),
                 ));
             }
         }
@@ -514,7 +514,10 @@ impl Walk<'_, '_, '_> {
 }
 
 /// The typed value and original projected value of one field.
-fn convert(found: Found, name: &str, field: &Field) -> Result<(serde_json::Value, Value)> {
+fn convert(
+    found: Found,
+    (name, field, format): (&String, &Field, Format<'_>),
+) -> Result<(serde_json::Value, Value)> {
     let differs = |stored: &str, value: String| misfit(name, field, stored, value);
     let raw = match found {
         Found::Absent => serde_json::Value::Null,
@@ -526,12 +529,17 @@ fn convert(found: Found, name: &str, field: &Field) -> Result<(serde_json::Value
             return Err(err("INVALID_VALUE", format!("field {name}: {message}")));
         }
     };
+    // JSON has its own way to write a number, which a declared one does not change.
+    let mut format = format;
     let text = match &raw {
         serde_json::Value::Null => None,
         serde_json::Value::String(s) => Some(s.as_str()),
         serde_json::Value::Number(n) if matches!(field.data_type, Type::Int64 | Type::Decimal) => {
+            format = Format::Plain;
             Some(n.as_str())
         }
+        // Digits alone can be a date, such as 20261231.
+        serde_json::Value::Number(n) if matches!(format, Format::Date(_)) => Some(n.as_str()),
         serde_json::Value::Bool(b) if field.data_type == Type::Boolean => {
             Some(if *b { "true" } else { "false" })
         }
@@ -539,7 +547,7 @@ fn convert(found: Found, name: &str, field: &Field) -> Result<(serde_json::Value
         serde_json::Value::Bool(b) => return Err(differs("a JSON true or false", b.to_string())),
         _ => unreachable!("objects and arrays are composite"),
     };
-    let value = value_from_text(text, name, field)?;
+    let value = value_from_text(text, name, field, format)?;
     Ok((raw, value))
 }
 
@@ -586,6 +594,7 @@ fn push_place(location: &mut String, index: usize, by_line: bool) {
 /// unprojected values are skipped by serde_json without visiting them.
 pub(super) fn decode(
     source: &Source,
+    formats: &Formats,
     bytes: &[u8],
     reference: &SourceReference,
     cancel: &AtomicBool,
@@ -594,9 +603,14 @@ pub(super) fn decode(
     by_line: bool,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
-    let fields: Vec<(&String, &Field)> = source.projection.fields.iter().collect();
+    let fields: Vec<(&String, &Field, Format<'_>)> = source
+        .projection
+        .fields
+        .iter()
+        .map(|(name, field)| (name, field, formats.of(name)))
+        .collect();
     let array = source.projection.array.as_deref();
-    let mut paths: Vec<&str> = fields.iter().map(|(_, f)| f.path.as_str()).collect();
+    let mut paths: Vec<&str> = fields.iter().map(|(_, f, _)| f.path.as_str()).collect();
     paths.push(array.unwrap_or(""));
     // Without a record array the document is the one record.
     let per_record = |f: &Field| array.is_none() || !f.header;
@@ -614,7 +628,7 @@ pub(super) fn decode(
             .insert(&json_pointer_tokens(&step.path)?, Target::Array);
     }
     let mut inherited = vec![false; fields.len()];
-    for (i, (name, field)) in fields.iter().enumerate() {
+    for (i, (name, field, _)) in fields.iter().enumerate() {
         let tokens = json_pointer_tokens(&field.path)?;
         if per_record(field) {
             let depth = steps
@@ -717,7 +731,7 @@ pub(super) fn decode(
         let mut shared: Vec<Option<Converted>> = (0..fields.len()).map(|_| None).collect();
         for (i, found) in found.into_iter().enumerate() {
             if !per_record(fields[i].1) {
-                shared[i] = Some(convert(found, fields[i].0, fields[i].1).map_err(Box::new));
+                shared[i] = Some(convert(found, fields[i]).map_err(Box::new));
             }
         }
         Ok(Projected {
@@ -772,7 +786,7 @@ pub(super) fn decode(
             }
             // This record's values, consumed in field order even past a failure.
             let mut filled = Ok(());
-            for (i, (name, field)) in fields.iter().enumerate() {
+            for (i, &field) in fields.iter().enumerate() {
                 let common = if inherited[i] {
                     let pos = &mut positions[i];
                     if index >= parents[i][*pos].0 {
@@ -791,7 +805,7 @@ pub(super) fn decode(
                 }
                 let result = match (common, found) {
                     (Some(result), _) => result.clone().map_err(|e| *e),
-                    (None, found) => convert(found.unwrap_or_default(), name, field),
+                    (None, found) => convert(found.unwrap_or_default(), field),
                 };
                 match result {
                     Ok((raw, value)) => {
@@ -813,7 +827,7 @@ pub(super) fn decode(
     if split.prepare.is_some()
         && array == Some("")
         && !steps.is_empty()
-        && fields.iter().all(|(_, f)| !f.header)
+        && fields.iter().all(|(_, f, _)| !f.header)
         && let Some(scan) = &scan
         && !scan.cuts.is_empty()
         && scan.cuts.windows(2).all(|w| w[1].0 - w[0].0 <= 256 << 10)

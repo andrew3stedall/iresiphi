@@ -22,6 +22,10 @@ async function files(recipe: Recipe) {
   recipe.save('a.iresiphi');
   // @ts-expect-error a sheet has a name
   xlsx('a.xlsx', {});
+  csv('sales.csv', {dateFormat: 'DD/MM/YYYY', numberFormat: {thousands: ',', symbol: '$'}});
+  csv('sales.csv', {dateFormat: {sold: 'DD/MM/YYYY'}, numberFormat: {amount: {decimal: ','}}});
+  // @ts-expect-error a number format has no such rule
+  csv('sales.csv', {numberFormat: {thousand: ','}});
   // @ts-expect-error a file is named by its type
   await run(recipe, {orders: 'orders.csv'});
   // @ts-expect-error roots come together

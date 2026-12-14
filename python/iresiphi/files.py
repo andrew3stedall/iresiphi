@@ -5,6 +5,20 @@ Pass them to ``iresiphi.run`` by source name::
     rsp.run(recipe, {"lines": rsp.json("invoices.json"), "rates": rsp.csv("rates.csv")})
 
 A relative path is taken from the current directory when it is named here.
+
+Dates are read as ``2026-12-31`` and numbers as ``-1234.50``, unless the file is said to
+write them another way. JSON, NDJSON, CSV and Excel files take two options for that.
+
+``date_format`` is a pattern such as ``"DD/MM/YYYY"``, ``"D MMM YYYY"`` or
+``"YYYY-MM-DDTHH:mm:ss"``. A time is checked and left out of the date, and the date is not
+moved to another time zone.
+
+``number_format`` says what may be written around the digits: ``thousands``, ``decimal``,
+``symbol`` and ``negative``, which is ``"brackets"`` or ``"trailing_minus"``. So
+``{"thousands": ",", "symbol": "$", "negative": "brackets"}`` reads ``($1,234.50)``.
+
+Each applies to every date or number field of the file. To format fields apart, name them:
+``date_format={"sold": "DD/MM/YYYY", "paid": "MM/DD/YYYY"}``.
 """
 from __future__ import annotations
 
@@ -15,6 +29,8 @@ from typing import Any
 from . import build as b
 
 type Path = str | os.PathLike[str]
+type DateFormat = str | Mapping[str, str]
+type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
 
 
 def _file(path: Path, adapter: str, **settings: Any) -> dict[str, Any]:
@@ -22,38 +38,49 @@ def _file(path: Path, adapter: str, **settings: Any) -> dict[str, Any]:
                      **{name: value for name, value in settings.items() if value is not None})
 
 
-def json(path: Path) -> dict[str, Any]:
-    """A JSON file. The recipe's source says where its rows are."""
-    return _file(path, "json")
+def json(path: Path, *, date_format: DateFormat | None = None,
+         number_format: NumberFormat | None = None) -> dict[str, Any]:
+    """A JSON file. The recipe's source says where its rows are.
+
+    ``number_format`` is for numbers held as text. A JSON number is always read as it is."""
+    return _file(path, "json", date_format=date_format, number_format=number_format)
 
 
-def ndjson(path: Path) -> dict[str, Any]:
-    """An NDJSON file: one JSON value on each line, and each line is a row."""
-    return _file(path, "ndjson")
+def ndjson(path: Path, *, date_format: DateFormat | None = None,
+           number_format: NumberFormat | None = None) -> dict[str, Any]:
+    """An NDJSON file: one JSON value on each line, and each line is a row.
+
+    ``number_format`` is for numbers held as text. A JSON number is always read as it is."""
+    return _file(path, "ndjson", date_format=date_format, number_format=number_format)
 
 
 def csv(path: Path, *, delimiter: str | None = None, quote: str | None = None,
-        null_tokens: str | Sequence[str] | None = None) -> dict[str, Any]:
+        null_tokens: str | Sequence[str] | None = None, date_format: DateFormat | None = None,
+        number_format: NumberFormat | None = None) -> dict[str, Any]:
     r"""A CSV file with one header row, read as UTF-8.
 
     An empty cell is a missing value, except in a text field, where it is empty text.
     ``null_tokens`` are the cells that mean a missing value in any field, instead of
     ``\N``. Include ``""`` when blank text is missing too."""
     return _file(path, "csv", delimiter=delimiter, quote=quote,
-                 null_tokens=None if null_tokens is None else b._list(null_tokens))
+                 null_tokens=None if null_tokens is None else b._list(null_tokens),
+                 date_format=date_format, number_format=number_format)
 
 
 def xlsx(path: Path, *, sheet: str, header_row: int = 1,
          decimal_quantization: Mapping[str, Mapping[str, Any]] | None = None,
-         excel_dates: str | Sequence[str] | None = None) -> dict[str, Any]:
+         excel_dates: str | Sequence[str] | None = None, date_format: DateFormat | None = None,
+         number_format: NumberFormat | None = None) -> dict[str, Any]:
     """One sheet of an Excel workbook, with its column names in ``header_row``.
 
     Excel stores numbers as binary, so a decimal field read from numeric cells needs an
     entry such as ``{"amount": {"scale": 2, "rounding": "half_even"}}``. ``excel_dates``
-    lists the date fields stored as Excel dates and not as text."""
+    lists the date fields stored as Excel dates and not as text. ``date_format`` and
+    ``number_format`` are for the cells that hold text."""
     return _file(path, "xlsx", sheet=sheet, header_row=header_row,
                  decimal_quantization=None if decimal_quantization is None else dict(decimal_quantization),
-                 excel_dates=None if excel_dates is None else b._list(excel_dates))
+                 excel_dates=None if excel_dates is None else b._list(excel_dates),
+                 date_format=date_format, number_format=number_format)
 
 
 def sqlite(path: Path, *, table: str) -> dict[str, Any]:

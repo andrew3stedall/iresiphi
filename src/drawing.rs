@@ -2,6 +2,7 @@
 //!
 //! What the page shows is worked out here, from the recipe. The page's own script only
 //! places it, so a drawing is the same from every language.
+use crate::adapters::Formats;
 use crate::model::*;
 use crate::validation::{
     check_files_have_sources, children, expand, formula, key_path, level_of, levels,
@@ -9,6 +10,7 @@ use crate::validation::{
 };
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
 const PAGE: &str = include_str!("drawing.html");
 const DATA: &str = "\"drawing data\"";
@@ -64,6 +66,8 @@ struct Leaf<'a> {
     id: String,
     file: Option<String>,
     sources: Vec<&'a Source>,
+    /// How the file writes dates and numbers, where its bindings say so.
+    formats: Vec<(&'static str, String)>,
     /// Every level its sources read, outermost first, with how deep each is.
     levels: BTreeMap<String, usize>,
 }
@@ -96,12 +100,18 @@ impl<'a> Drawing<'a> {
             let source = recipe.source(&source.id).expect("expanding keeps sources");
             let bound = bindings.and_then(|b| b.get(&source.id));
             let id = bound.map_or_else(|| format!("source:{}", source.id), same_records);
+            let formats = bound.and_then(|b| Formats::from_binding(source, b).ok());
+            let formats = formats.map_or_else(Vec::new, |formats| formats.in_words());
             match leaves.iter_mut().find(|leaf| leaf.id == id) {
-                Some(leaf) => leaf.sources.push(source),
+                Some(leaf) => {
+                    leaf.sources.push(source);
+                    leaf.formats.extend(formats);
+                }
                 None => leaves.push(Leaf {
                     id,
                     file: bound.map(file_name),
                     sources: vec![source],
+                    formats,
                     levels: BTreeMap::new(),
                 }),
             }
@@ -176,12 +186,16 @@ impl<'a> Drawing<'a> {
     fn leaf_node(&self, leaf: &Leaf) -> Json {
         let rows = |s: &Source| self.source_rows(&s.id).map(|n| row_count(n));
         let each = |s: &Source| format!("One row per {}", s.identity.join(" + "));
+        let formats = leaf.formats.iter().map(|format| json!(format));
         if let [source] = leaf.sources[..] {
+            let more: Vec<_> = iter::once(json!(["Rows", each(source)]))
+                .chain(formats)
+                .collect();
             return json!({
                 "id": leaf.id, "kind": "file", "title": source.id,
                 "label": leaf.file.as_deref().unwrap_or("Source"),
                 "lines": [rows(source).unwrap_or_else(|| each(source))],
-                "more": [["Rows", each(source)]],
+                "more": more,
             });
         }
         let lines: Vec<_> = leaf
@@ -201,6 +215,7 @@ impl<'a> Drawing<'a> {
             .sources
             .iter()
             .map(|s| json!([s.id, each(s)]))
+            .chain(formats)
             .collect();
         json!({"id": leaf.id, "kind": "file", "label": "File", "title": leaf.file,
             "lines": lines, "more": more})

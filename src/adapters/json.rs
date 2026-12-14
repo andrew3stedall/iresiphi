@@ -1,5 +1,7 @@
 //! Read JSON files: check the document, find the records array and decode it.
-use super::{budgets::limit, check_cancel, decode::Split, err, json_records, rows::RowSink};
+use super::{
+    budgets::limit, check_cancel, decode::Split, err, formats::Formats, json_records, rows::RowSink,
+};
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
@@ -232,6 +234,7 @@ pub(super) enum JsonRead<'a> {
 /// NDJSON file, and a record is located by its line.
 pub(super) fn read_json(
     source: &Source,
+    binding: &Binding,
     bytes: &[u8],
     reference: &SourceReference,
     read: JsonRead<'_>,
@@ -261,7 +264,10 @@ pub(super) fn read_json(
         }),
         JsonRead::Replay => None,
     };
-    json_records::decode(source, bytes, reference, cancel, scan, split, by_line, rows)
+    let formats = Formats::from_binding(source, binding)?;
+    json_records::decode(
+        source, &formats, bytes, reference, cancel, scan, split, by_line, rows,
+    )
 }
 
 pub(super) fn json_root(bytes: &[u8]) -> Result<&serde_json::value::RawValue> {

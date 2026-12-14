@@ -8,6 +8,7 @@ use super::{
     decode::{SPLIT_BYTES, Split, read_file},
     err,
     files::read_bytes,
+    formats::Formats,
     identities::check_identities,
     json::JsonRead,
     key_records::{Periods, key_fields, period_fields},
@@ -207,6 +208,9 @@ impl SourceReader<'_> {
             adapter: binding.adapter,
             capabilities: adapter_capabilities(binding.adapter, document),
             binding: reference.binding.to_string(),
+            formats: Formats::from_binding(source, binding)
+                .map_err(subject)?
+                .describe(),
             fingerprint: reference.fingerprint.to_string(),
             bytes_read: if opened.read_by_another(source) {
                 0

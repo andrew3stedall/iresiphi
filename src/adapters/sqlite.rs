@@ -11,6 +11,7 @@
 use super::{
     budgets::limit,
     check_cancel, err,
+    formats::Format,
     rows::RowSink,
     values::{ValueFailures, misfit, value_from_text},
 };
@@ -387,13 +388,13 @@ fn convert(
     let bad = |stored: &str, value: String| misfit(field_name, field, stored, value);
     Ok(match value {
         ValueRef::Null => (
-            value_from_text(None, field_name, field),
+            value_from_text(None, field_name, field, Format::Plain),
             serde_json::Value::Null,
         ),
         ValueRef::Integer(n) => {
             let converted = match field.data_type {
                 Type::Int64 | Type::Decimal => {
-                    value_from_text(Some(&n.to_string()), field_name, field)
+                    value_from_text(Some(&n.to_string()), field_name, field, Format::Plain)
                 }
                 Type::Boolean if n == 0 || n == 1 => Ok(Value::Boolean { value: n == 1 }),
                 _ => Err(bad("an INTEGER", n.to_string())),
@@ -409,7 +410,7 @@ fn convert(
                 Ok(text) => {
                     let converted = match field.data_type {
                         Type::String | Type::Date | Type::Decimal => {
-                            value_from_text(Some(text), field_name, field)
+                            value_from_text(Some(text), field_name, field, Format::Plain)
                         }
                         _ => Err(bad("TEXT", text.into())),
                     };

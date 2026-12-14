@@ -38,10 +38,14 @@ pub(super) fn read_file(
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     match binding.adapter {
-        Adapter::Json => read_json(source, bytes, reference, json, cancel, split, false, rows),
+        Adapter::Json => read_json(
+            source, binding, bytes, reference, json, cancel, split, false, rows,
+        ),
         Adapter::Ndjson => {
             let source = source_of_lines(source)?;
-            read_json(&source, bytes, reference, json, cancel, split, true, rows)
+            read_json(
+                &source, binding, bytes, reference, json, cancel, split, true, rows,
+            )
         }
         Adapter::Csv => read_csv(
             source, binding, bytes, reference, policy, cancel, split, rows,

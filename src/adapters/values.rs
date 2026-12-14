@@ -1,9 +1,13 @@
 //! Turn the text of a field into a typed value, and say what is wrong with one that
 //! does not fit.
-use super::err;
+use super::{
+    err,
+    formats::{DATE_FORMAT, Format, NUMBER_FORMAT},
+};
 use crate::model::*;
 use crate::scalar::{ScalarError, has_exponent, plain_text};
 use smol_str::ToSmolStr;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 /// Identity components as plain JSON scalars, for opted-in diagnostic values.
@@ -141,6 +145,36 @@ pub(super) fn misfit(name: &str, field: &Field, instead: &str, found: impl Into<
     error
 }
 
+/// The error for text that is not written as `format` says.
+#[cold]
+fn written_otherwise(name: &str, field: &Field, format: Format<'_>, text: &str) -> Error {
+    let mut error = misfit(name, field, "", text);
+    let whole = field.data_type == Type::Int64;
+    let (expected, setting) = match (format, &field.data_type) {
+        (Format::Date(format), _) => (format!("a date written {}", format.pattern), DATE_FORMAT),
+        (Format::Number(format), _) => {
+            let kind = if whole { "a whole" } else { "a decimal" };
+            let sample = format.sample(whole);
+            (format!("{kind} number such as {sample}"), NUMBER_FORMAT)
+        }
+        // Without a digit it is no date or number in any format.
+        _ if !text.bytes().any(|b| b.is_ascii_digit()) => return error,
+        (_, Type::Date) => {
+            return error.with_remediation(
+                "If the file writes its dates another way, say how in its binding, such as date_format \"DD/MM/YYYY\" for CSV, JSON and XLSX files. Otherwise correct the value in the file.",
+            );
+        }
+        (_, Type::Decimal | Type::Int64) => {
+            return error.with_remediation(
+                "If the file writes its numbers another way, say how in its binding, such as number_format {\"thousands\": \",\", \"symbol\": \"$\"} for CSV, JSON and XLSX files. Otherwise correct the value in the file.",
+            );
+        }
+        _ => return error,
+    };
+    error.message = format!("field {name}: expected {expected}, as the binding's {setting} says");
+    error.with_remediation("Correct the value in the file, or the format in its binding.")
+}
+
 /// The error for text that no decimal is written as. `misfit` is the one for text that
 /// does not fit its field.
 #[cold]
@@ -166,6 +200,7 @@ pub(super) fn value_from_text(
     text: Option<&str>,
     field_name: &str,
     field: &Field,
+    format: Format<'_>,
 ) -> Result<Value> {
     let Some(text) = text else {
         return if field.nullable {
@@ -179,12 +214,12 @@ pub(super) fn value_from_text(
         };
     };
     let bad = || {
-        if !text.is_empty() {
-            return misfit(field_name, field, "", text);
+        if text.is_empty() {
+            return misfit(field_name, field, "empty text", text).with_remediation(
+                "Empty text is not a missing value here. Where the value is missing, write null in JSON, leave the cell empty in XLSX, or store NULL in SQLite. Then declare the field nullable.",
+            );
         }
-        misfit(field_name, field, "empty text", text).with_remediation(
-            "Empty text is not a missing value here. Where the value is missing, write null in JSON, leave the cell empty in XLSX, or store NULL in SQLite. Then declare the field nullable.",
-        )
+        written_otherwise(field_name, field, format, text)
     };
     Ok(match field.data_type {
         Type::String => Value::String { value: text.into() },
@@ -196,19 +231,34 @@ pub(super) fn value_from_text(
             },
         },
         Type::Int64 => {
-            if text.is_empty() || text.trim() != text {
-                return Err(bad());
-            }
-            let n = text.parse::<i64>().map_err(|_| bad())?;
+            let plain = match format {
+                Format::Number(format) => Cow::Owned(format.read(text).ok_or_else(bad)?),
+                _ => Cow::Borrowed(text),
+            };
+            let n = plain.parse::<i64>().map_err(|_| bad())?;
             Value::Int64 {
                 value: n.to_smolstr(),
             }
         }
-        Type::Decimal => match plain_text(text) {
-            Ok(value) => Value::Decimal { value },
-            Err(cause) => return Err(not_decimal(field_name, text, &cause, bad())),
-        },
+        Type::Decimal => {
+            let plain = match format {
+                Format::Number(format) => Cow::Owned(format.read(text).ok_or_else(|| {
+                    let mut error = bad();
+                    error.code = "INVALID_DECIMAL".into();
+                    error
+                })?),
+                _ => Cow::Borrowed(text),
+            };
+            match plain_text(&plain) {
+                Ok(value) => Value::Decimal { value },
+                Err(cause) => return Err(not_decimal(field_name, text, &cause, bad())),
+            }
+        }
         Type::Date => {
+            if let Format::Date(format) = format {
+                let value = format.read(text).ok_or_else(bad)?.into();
+                return Ok(Value::Date { value });
+            }
             if text.len() != 10 || text.as_bytes()[4] != b'-' || text.as_bytes()[7] != b'-' {
                 return Err(bad());
             }

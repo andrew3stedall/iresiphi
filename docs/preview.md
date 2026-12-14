@@ -185,7 +185,7 @@ An XLSX binding must name its sheet and its 1-based header row:
 - Text cells that hold decimals parse exactly as written (preserving written fractional digits, up to 38 significant digits and scale 38), with no rounding. An exponent is refused, as it is in CSV, JSON and SQLite. Use text cells for money where you can.
 - A numeric cell for a decimal field is stored as an IEEE-754 binary double in the workbook, so it needs an explicit entry in `decimal_quantization` naming both `scale` (`0..=38`) and `rounding` (`half_even`, `toward_zero`, `ceiling` or `away_from_zero`), for example `{"amount": {"scale": 2, "rounding": "half_even"}}`. Without one the run fails with `XLSX_QUANTIZATION_REQUIRED`. Iresiphi converts the stored binary number to its shortest round-trip decimal text, then quantizes that text to the configured scale with checked arithmetic. Excel may store such a cell with an exponent, which is read like any other number. This cannot recover the decimal someone originally typed. Each cell's evidence records its reference, cell type, observed representation, formula, quantization, conversion and date system.
 - An integer field accepts a numeric cell only when the value is whole and smaller than 2^53 in magnitude.
-- A date field reads ISO `YYYY-MM-DD` text. It reads date and numeric cells only when `excel_dates` lists the field. The adapter handles both the 1900 and 1904 date systems, and rejects the fictitious 1900-02-29 (serial 60), serial 0 in the 1900 system, and fractional serials.
+- A date field reads ISO `YYYY-MM-DD` text, or text written as the binding's `date_format` says. It reads date and numeric cells only when `excel_dates` lists the field. The adapter handles both the 1900 and 1904 date systems, and rejects the fictitious 1900-02-29 (serial 60), serial 0 in the 1900 system, and fractional serials.
 - Iresiphi never evaluates formulas. A formula cell must have a stored cached value, or the run fails with `FORMULA_CACHE_MISSING`. If the workbook asks for recalculation on load, the run fails with `FORMULA_CACHE_UNCERTAIN`, because the cached values may be stale. A cache that is present is still not certified as fresh.
 - An error cell fails the run with `XLSX_CELL_ERROR`.
 - Before any source is read, the run fails if a file is larger than `file_bytes`, or if a worksheet declares a range larger than `worksheet_cells`.
@@ -195,6 +195,8 @@ An XLSX binding must name its sheet and its 1-based header row:
 ## CSV input dialect and bundle escaping
 
 CSV inputs are UTF-8 with one header record and RFC 4180 quoting. A binding may set `delimiter` and `quote` (one ASCII byte each, which must differ and must not be a line ending or a backslash). It may also set `null_tokens`, a list of cell texts that mean null in any field, which defaults to `["\N"]`. An empty cell of a date, decimal, integer or boolean field is null. An empty cell of a text field is empty text, unless `null_tokens` contains `""`. A field that starts with two backslashes loses one, so `\\N` reads as the text `\N`.
+
+JSON, NDJSON, CSV and XLSX bindings may set `date_format` and `number_format` when the file does not write dates as `2026-12-31` and numbers as `-1234.50`. [Dates and numbers](wiki/builders/runtime-bindings-policy.md#dates-and-numbers) lists what each accepts.
 
 Bundle CSV tables use UTF-8, commas, RFC 4180 quoting, LF line endings and one header row. Escaping works like this:
 

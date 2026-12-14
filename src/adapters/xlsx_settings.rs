@@ -1,6 +1,9 @@
 //! The settings of a workbook binding: which sheet and header row, and how number
 //! cells become decimals and dates.
-use super::err;
+use super::{
+    err,
+    formats::{DATE_FORMAT, NUMBER_FORMAT},
+};
 use crate::model::*;
 use crate::scalar::Rounding;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +29,15 @@ pub(super) struct XlsxSettings {
 pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSettings> {
     let invalid = |message: String| err("INVALID_BINDING", message);
     for key in binding.settings.keys() {
-        if !["sheet", "header_row", "decimal_quantization", "excel_dates"].contains(&key.as_str()) {
+        let known = [
+            "sheet",
+            "header_row",
+            "decimal_quantization",
+            "excel_dates",
+            DATE_FORMAT,
+            NUMBER_FORMAT,
+        ];
+        if !known.contains(&key.as_str()) {
             return Err(invalid(format!("unknown XLSX binding setting {key}")));
         }
     }

@@ -6,6 +6,7 @@ import re
 import sqlite3
 import tempfile
 import unittest
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -74,6 +75,36 @@ class Files(unittest.TestCase):
             connection.execute("insert into stock values ('1', '1.50')")
             connection.commit()
         self.assertEqual(self.amounts(rsp.sqlite(database, table="stock")), [Decimal("1.50")])
+
+    def test_dates_and_numbers_written_another_way(self):
+        class Sale(rsp.Record, identity="id"):
+            id = rsp.text()
+            sold = rsp.date()
+            amount = rsp.decimal()
+
+        def read(file, **source):
+            sales = rsp.source("sales", Sale, **source)
+            out = rsp.output("out", one_row_per=sales, columns={"sold": sales.sold, "amount": sales.amount})
+            with rsp.run(rsp.recipe("Sales", out), {"sales": file}) as result:
+                return [tuple(row[name] for name in ("sold", "amount")) for row in result.rows("out")]
+
+        formats = {"date_format": "DD/MM/YYYY",
+                   "number_format": {"thousands": ",", "symbol": "$", "negative": "brackets"}}
+        row = '{"id":"1","sold":"31/12/2026","amount":"($1,234.50)"}'
+        expected = [(date(2026, 12, 31), Decimal("-1234.50"))]
+        text = self.write("sales.csv", 'id,sold,amount\n1,31/12/2026,"($1,234.50)"\n')
+        self.assertEqual(read(rsp.csv(text, **formats)), expected)
+        self.assertEqual(read(rsp.json(self.write("sales.json", f"[{row}]"), **formats), array=""), expected)
+        self.assertEqual(read(rsp.ndjson(self.write("sales.ndjson", row), **formats)), expected)
+        by_field = {"date_format": {"sold": "DD/MM/YYYY"}, "number_format": {"amount": formats["number_format"]}}
+        self.assertEqual(read(rsp.csv(text, **by_field)), expected)
+        self.assertEqual(rsp.xlsx("a.xlsx", sheet="S", **formats)["settings"], {"sheet": "S", "header_row": 1, **formats})
+        self.assertIn("number_format", self.refused("INVALID_DECIMAL", read, rsp.csv(text)))
+        self.assertIn("date_format", self.refused(
+            "INVALID_VALUE", read, rsp.csv(text, number_format=formats["number_format"])))
+        self.assertIn("date written MM/DD/YYYY", self.refused(
+            "INVALID_VALUE", read, rsp.csv(text, **{**formats, "date_format": "MM/DD/YYYY"})))
+        self.assertIn("stands for nothing", self.refused("INVALID_BINDING", read, rsp.csv(text, date_format="%d/%m/%Y")))
 
     def test_an_xlsx_sheet(self):
         class Enrichment(rsp.Record, identity="id"):

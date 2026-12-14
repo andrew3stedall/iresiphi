@@ -49,6 +49,29 @@ test('each file type', async t => {
     {sheet: 'S', header_row: 1, excel_dates: ['day'], decimal_quantization: {x: {scale: 2, rounding: 'half_even'}}});
 });
 
+test('dates and numbers written another way', async t => {
+  const {write} = temporary(t);
+  const Sale = rsp.record({id: rsp.text(), sold: rsp.date(), amount: rsp.decimal()}, {identity: 'id'});
+  const read = async (file, options) => {
+    const sales = rsp.source('sales', Sale, options);
+    const out = rsp.output('out', {oneRowPer: sales, columns: {sold: sales.sold, amount: sales.amount}});
+    return [...(await rsp.run(rsp.recipe('Sales', out), {sales: file})).rows('out')].map(row => [row.sold, row.amount]);
+  };
+  const numberFormat = {thousands: ',', symbol: '$', negative: 'brackets'}, formats = {dateFormat: 'DD/MM/YYYY', numberFormat};
+  const row = '{"id":"1","sold":"31/12/2026","amount":"($1,234.50)"}', expected = [['2026-12-31', '-1234.50']];
+  const text = write('sales.csv', 'id,sold,amount\n1,31/12/2026,"($1,234.50)"\n');
+  assert.deepEqual(await read(rsp.csv(text, formats)), expected);
+  assert.deepEqual(await read(rsp.json(write('sales.json', `[${row}]`), formats), {array: ''}), expected);
+  assert.deepEqual(await read(rsp.ndjson(write('sales.ndjson', row), formats)), expected);
+  assert.deepEqual(await read(rsp.csv(text, {dateFormat: {sold: 'DD/MM/YYYY'}, numberFormat: {amount: numberFormat}})), expected);
+  assert.deepEqual(rsp.xlsx('a.xlsx', {sheet: 'S', ...formats}).settings,
+    {sheet: 'S', header_row: 1, date_format: 'DD/MM/YYYY', number_format: numberFormat});
+  await assert.rejects(read(rsp.csv(text)), {code: 'INVALID_DECIMAL', message: /number_format/});
+  await assert.rejects(read(rsp.csv(text, {numberFormat})), {code: 'INVALID_VALUE', message: /date_format/});
+  await assert.rejects(read(rsp.csv(text, {...formats, dateFormat: 'MM/DD/YYYY'})), /date written MM\/DD\/YYYY/);
+  await assert.rejects(read(rsp.csv(text, {dateFormat: '%d/%m/%Y'})), {code: 'INVALID_BINDING'});
+});
+
 test('a relative path is taken from where it was named', () => {
   assert.equal(rsp.csv('a.csv').path, path.resolve('a.csv'));
 });

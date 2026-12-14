@@ -6,6 +6,7 @@ use super::{
     csv::{CsvDialect, CsvRecords},
     err,
     files::read_bytes,
+    formats::Formats,
     json::{json_preflight, json_root, raw_json_lookup},
     ndjson::{json_document, source_of_lines},
     snapshots::{document_key, nested_snapshots, sqlite_snapshots},
@@ -106,6 +107,7 @@ fn inspect_schema(
     cancel: &AtomicBool,
 ) -> Result<()> {
     check_text_settings(binding)?;
+    Formats::from_binding(source, binding)?;
     let mut read = || read_bytes(binding, policy, total, None, cancel);
     match binding.adapter {
         Adapter::Csv => {
