@@ -53,7 +53,7 @@ export type RecordData = {[key: string]: unknown};
 
 ```ts
 export interface Binding {
-  path: string;
+  path: string | readonly string[];
   adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite';
   settings?: {[key: string]: Data};
 }

@@ -293,8 +293,8 @@ fn date_and_weight_filters_share_the_qualified_candidate_budget() {
     for id in 0..32 {
         rates.push_str(&format!("expired{id},A,1.00,2025-01-01,2025-02-01,0,10\n"));
     }
-    std::fs::write(&f.bindings["rates"].path, rates).unwrap();
-    let path = &f.bindings["lines"].path;
+    std::fs::write(&f.bindings["rates"].path.first(), rates).unwrap();
+    let path = &f.bindings["lines"].path.first();
     let mut lines: Vec<serde_json::Value> =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let weights = [Some(3), Some(3), None, Some(4), Some(3), Some(2), Some(3)];
@@ -381,7 +381,7 @@ fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
     let bindings = BTreeMap::from([(
         "lines".to_owned(),
         Binding {
-            path,
+            path: path.into(),
             adapter: Adapter::Xlsx,
             settings: BTreeMap::from([
                 ("sheet".into(), json!("Review")),
@@ -469,7 +469,7 @@ fn unknown_size_input_is_counted_while_reading_and_aborts() {
     let actual = std::fs::read(&status).unwrap().len();
     assert!(actual > 256);
     let mut f = fixture();
-    f.bindings.get_mut("lines").unwrap().path = status;
+    f.bindings.get_mut("lines").unwrap().path = status.into();
     f.policy.allowed_read_roots.push(root);
     f.policy.limits.file_bytes = 256;
     let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());

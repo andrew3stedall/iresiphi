@@ -67,22 +67,31 @@ fn bound_feasibility(
         let binding = &bindings[&source.id];
         check_binding(binding, policy)?;
         if inspect {
-            check_file(&source.id, &binding.path, policy)?;
+            for path in binding.path.iter() {
+                check_file(&source.id, path, policy)?;
+            }
         }
     }
     Ok(())
 }
 
-/// The path is below an allowed root.
+/// Every path is below an allowed root.
 fn check_binding(binding: &Binding, policy: &Policy) -> Result<()> {
+    binding
+        .path
+        .iter()
+        .try_for_each(|path| check_path(path, policy))
+}
+
+fn check_path(path: &Path, policy: &Policy) -> Result<()> {
     let climbs = |part| matches!(part, std::path::Component::ParentDir);
-    if !binding.path.is_absolute() || binding.path.components().any(climbs) {
+    if !path.is_absolute() || path.components().any(climbs) {
         return Err(error(
             "POLICY_DENIED",
             "bound source path must be absolute and contain no parent traversal",
         ));
     }
-    let holds = |root: &PathBuf| root.is_absolute() && binding.path.starts_with(root);
+    let holds = |root: &PathBuf| root.is_absolute() && path.starts_with(root);
     if !policy.allowed_read_roots.iter().any(holds) {
         return Err(error("POLICY_DENIED", "source outside allowed read roots"));
     }
@@ -357,7 +366,8 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
     }
     let shared_json = crate::adapters::nested_owners(recipe, bindings);
     let capabilities = |binding: &Binding| {
-        let shared = shared_json.contains_key(&crate::adapters::document_key(binding));
+        let mut documents = crate::adapters::document_keys(binding);
+        let shared = documents.any(|document| shared_json.contains_key(&document));
         crate::adapters::adapter_capabilities(binding.adapter, shared)
     };
     let reads: Vec<_> = recipe
@@ -375,6 +385,9 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
                 "bytes": null,
                 "estimate_status": "unknown",
             });
+            if let Some(files) = binding.map(|b| b.path.count()).filter(|files| *files > 1) {
+                read["files"] = files.into();
+            }
             let formats = binding.and_then(|b| declared_format(source, b).ok()?);
             if let Some(formats) = formats {
                 read["formats"] = formats;

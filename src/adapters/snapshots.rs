@@ -1,7 +1,7 @@
 //! Files that several sources read. Each is read once, so that all of them see the
 //! same bytes.
 use super::{
-    bindings::check_text_settings,
+    bindings::{check_settings, in_file},
     budgets::limit,
     err,
     files::{open_permitted, read_bytes},
@@ -14,6 +14,7 @@ use super::{
 use crate::model::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -48,20 +49,21 @@ pub(super) fn sqlite_snapshots(
         if binding.adapter != Adapter::Sqlite {
             continue;
         }
+        let path = binding.path.first();
         let admitted = || -> Result<()> {
-            check_text_settings(binding)?;
+            check_settings(binding)?;
             // Every binding is independently admitted even when its bytes are shared.
-            let file = open_permitted(&binding.path, &policy.allowed_read_roots)?;
+            let file = open_permitted(path, &policy.allowed_read_roots)?;
             limit(
                 file.metadata().map_err(io_error)?.len() <= policy.limits.file_bytes as u64,
                 "encoded file bytes",
             )
         };
         admitted().map_err(|e| tag_source(e, &source.id))?;
-        let key = binding.path.as_os_str().as_encoded_bytes().to_vec();
+        let key = path.as_os_str().as_encoded_bytes().to_vec();
         if !snapshots.contains_key(&key) {
             let accessed = std::time::Instant::now();
-            let bytes = read_bytes(binding, policy, total, None, cancel)
+            let bytes = read_bytes(path, policy, total, None, cancel)
                 .map_err(|e| tag_source(e, &source.id))?;
             let fingerprint = crate::validation::hex(&Sha256::digest(&bytes));
             let conn = sqlite::open(&bytes).map_err(|e| tag_source(e, &source.id))?;
@@ -96,9 +98,16 @@ pub(super) struct JsonSnapshot {
 /// What tells the documents of a run apart: the file, and how it is read.
 pub(crate) type DocumentKey = (Adapter, Vec<u8>);
 
-pub(crate) fn document_key(binding: &Binding) -> DocumentKey {
-    let path = binding.path.as_os_str().as_encoded_bytes();
-    (binding.adapter, path.to_vec())
+pub(super) fn document_key(binding: &Binding, path: &Path) -> DocumentKey {
+    (
+        binding.adapter,
+        path.as_os_str().as_encoded_bytes().to_vec(),
+    )
+}
+
+/// The key of each file of `binding`.
+pub(crate) fn document_keys(binding: &Binding) -> impl Iterator<Item = DocumentKey> {
+    binding.path.iter().map(|path| document_key(binding, path))
 }
 
 pub(crate) fn nested_owners<'a>(
@@ -111,10 +120,9 @@ pub(crate) fn nested_owners<'a>(
             continue;
         };
         if binding.adapter.reads_json() {
-            groups
-                .entry(document_key(binding))
-                .or_default()
-                .push(source);
+            for document in document_keys(binding) {
+                groups.entry(document).or_default().push(source);
+            }
         }
     }
     groups
@@ -151,10 +159,14 @@ pub(super) fn nested_snapshots(
     }
     let mut snapshots = BTreeMap::new();
     for (key, owner) in nested_owners(recipe, bindings) {
-        let subject = |e| tag_source(e, &owner.id);
         let accessed = std::time::Instant::now();
         let binding = &bindings[&owner.id];
-        let file = read_bytes(binding, policy, total, None, cancel).map_err(subject)?;
+        let (number, path) = (1..)
+            .zip(binding.path.iter())
+            .find(|(_, path)| document_key(binding, path) == key)
+            .expect("the document is a file of its owner");
+        let subject = |e| tag_source(in_file(e, &binding.path, number), &owner.id);
+        let file = read_bytes(path, policy, total, None, cancel).map_err(subject)?;
         let (size, fingerprint) = (file.len(), crate::validation::hex(&Sha256::digest(&file)));
         let bytes = json_document(binding, file, cancel).map_err(subject)?;
         let cuts = json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;

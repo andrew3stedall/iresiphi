@@ -81,7 +81,7 @@ fn ledger() -> Ledger {
         bindings.insert(
             id.into(),
             Binding {
-                path,
+                path: path.into(),
                 adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
@@ -147,7 +147,7 @@ impl Ledger {
         self.output()["aggregates"] = json!(measures);
     }
     fn write(&self, id: &str, content: &str) {
-        std::fs::write(&self.bindings[id].path, content).unwrap();
+        std::fs::write(&self.bindings[id].path.first(), content).unwrap();
     }
     /// The recipe as declared, without static validation (so invalid documents
     /// reach `validate` and `run`).

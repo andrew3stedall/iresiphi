@@ -1,5 +1,5 @@
 //! Limits that the sources of a run share, also while several are read at once.
-use super::err;
+use super::{decode::SPLIT_BYTES, err};
 use crate::model::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -44,14 +44,20 @@ pub(super) struct Meters {
     pub(super) decoding: u64,
 }
 
-/// How long a file takes to decode, relative to other files, from its size: a
-/// workbook is compressed.
-pub(super) fn decode_weight(binding: &Binding, bytes: u64) -> u64 {
-    if binding.adapter == Adapter::Xlsx {
-        bytes.saturating_mul(4)
-    } else {
-        bytes
-    }
+/// The size of each file of `binding` that can be looked at.
+pub(super) fn file_sizes(binding: &Binding) -> impl Iterator<Item = u64> {
+    let metadata = binding.path.iter().map(std::fs::symlink_metadata);
+    metadata.filter_map(|file| Some(file.ok()?.len()))
+}
+
+/// How long the files of a source that are decoded on several threads take, relative to
+/// other sources, from their size: a workbook is compressed.
+pub(super) fn decode_weight(binding: &Binding) -> u64 {
+    let large = file_sizes(binding).filter(|bytes| *bytes >= SPLIT_BYTES as u64);
+    large.sum::<u64>().saturating_mul(match binding.adapter {
+        Adapter::Xlsx => 4,
+        _ => 1,
+    })
 }
 
 /// Running totals against the budgets all sources of a run share.

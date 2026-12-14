@@ -188,7 +188,7 @@ fn wide_target(held_anchor: bool) -> (tempfile::TempDir, Recipe, Bindings, Polic
             (
                 id.to_string(),
                 Binding {
-                    path: dir.path().join(format!("{id}.json")),
+                    path: dir.path().join(format!("{id}.json")).into(),
                     adapter: Adapter::Json,
                     settings: BTreeMap::new(),
                 },
@@ -287,7 +287,7 @@ fn orders_and_customers() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     bindings.insert(
         "orders".into(),
         Binding {
-            path: orders,
+            path: orders.into(),
             adapter: Adapter::Csv,
             settings: BTreeMap::new(),
         },
@@ -295,7 +295,7 @@ fn orders_and_customers() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     bindings.insert(
         "customers".into(),
         Binding {
-            path: crm,
+            path: crm.into(),
             adapter: Adapter::Sqlite,
             settings: BTreeMap::from([("table".into(), json!("customers"))]),
         },
@@ -419,7 +419,7 @@ fn ledger() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         bindings.insert(
             id.into(),
             Binding {
-                path,
+                path: path.into(),
                 adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
@@ -610,7 +610,7 @@ fn orders_with_lines() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     bindings.insert(
         "order_lines".into(),
         Binding {
-            path: crm,
+            path: crm.into(),
             adapter: Adapter::Sqlite,
             settings: BTreeMap::from([("table".into(), json!("order_lines"))]),
         },
@@ -671,7 +671,7 @@ fn wide_detail() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         bindings.insert(
             id.into(),
             Binding {
-                path,
+                path: path.into(),
                 adapter: Adapter::Json,
                 settings: BTreeMap::new(),
             },
@@ -890,7 +890,7 @@ fn weighted_customer_month() -> customer_month::Fixture {
     fixture.bindings.insert(
         "weights".into(),
         Binding {
-            path,
+            path: path.into(),
             adapter: Adapter::Csv,
             settings: BTreeMap::new(),
         },

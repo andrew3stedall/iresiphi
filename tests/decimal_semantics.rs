@@ -17,7 +17,7 @@ fn csv_bindings(root: &Path, files: &[(&str, &str)]) -> (Bindings, Policy) {
         bindings.insert(
             (*id).into(),
             Binding {
-                path,
+                path: path.into(),
                 adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
@@ -1111,7 +1111,7 @@ fn a_number_with_an_exponent_is_refused_from_every_kind_of_file() {
             }
         };
         let file = Binding {
-            path,
+            path: path.into(),
             adapter,
             settings,
         };

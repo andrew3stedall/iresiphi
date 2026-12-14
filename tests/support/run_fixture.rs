@@ -98,7 +98,7 @@ pub fn fixture() -> Fixture {
         (
             id.to_owned(),
             Binding {
-                path: root.join(file),
+                path: root.join(file).into(),
                 adapter: Adapter::named(adapter).unwrap(),
                 settings: BTreeMap::new(),
             },

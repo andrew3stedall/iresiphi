@@ -18,14 +18,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// What a later read of one streamed anchor needs: its declarations, the bytes
-/// the first read fingerprinted (a SQLite source reads its open snapshot), the
+/// One file of a source, as the first read took it.
+pub(super) struct ReadFile {
+    /// What was decoded. None of it is kept unless the source is streamed, and a SQLite
+    /// source reads its open snapshot.
+    pub(super) bytes: Arc<Vec<u8>>,
+    /// What the references of its records start from.
+    pub(super) reference: SourceReference,
+}
+
+/// What a later read of one streamed anchor needs: its declarations, its files, the
 /// admission and the placement that read used.
 pub(super) struct Deferred {
     pub(super) source: Source,
     pub(super) binding: Binding,
-    pub(super) bytes: Arc<Vec<u8>>,
-    pub(super) reference: SourceReference,
+    pub(super) files: Vec<ReadFile>,
     pub(super) admission: Policy,
     pub(super) pushed: Option<crate::placement::Pushed>,
     pub(super) fallback: Option<sqlite::Fallback>,
@@ -112,6 +119,9 @@ impl Streams {
             .targets
             .get(id)
             .ok_or_else(|| err("INVALID_SOURCE", format!("{id} is not spilled")))?;
+        let Some(&first) = positions.first() else {
+            return Ok(Vec::new());
+        };
         let changed = |what: String| {
             err(
                 "SOURCE_CHANGED",
@@ -143,12 +153,13 @@ impl Streams {
                     buffer.resize((offsets[last + 1] - start) as usize, 0);
                     read_exact_at(file, &mut buffer, start).map_err(spill_error)?;
                     for &position in &positions[i..end] {
+                        let reference = &keys[position].reference;
                         let span = (offsets[position] - start) as usize
                             ..(offsets[position + 1] - start) as usize;
                         let row = crate::spill::decode(
                             &buffer[span],
                             &target.names,
-                            &target.reference,
+                            reference,
                             projection,
                         )
                         .ok_or_else(|| changed("has an invalid record format".into()))?;
@@ -172,13 +183,13 @@ impl Streams {
                     .collect::<Result<Vec<_>>>()?;
                 let snapshot = self
                     .snapshots
-                    .get(target.binding.path.as_os_str().as_encoded_bytes())
+                    .get(target.binding.path.first().as_os_str().as_encoded_bytes())
                     .ok_or_else(|| err("SOURCE_ACCESS", "SQLite snapshot is not open"))?;
                 sqlite::fetch(
                     &target.source,
                     &target.binding,
                     &snapshot.conn(),
-                    &target.reference,
+                    &keys[first].reference,
                     &target.admission,
                     cancel,
                     &rowids,
@@ -215,63 +226,61 @@ impl Streams {
             first: 0,
             each,
         };
-        let (source, binding, reference, policy) = (
-            &deferred.source,
-            &deferred.binding,
-            &deferred.reference,
-            &deferred.admission,
-        );
+        let (source, binding, policy) = (&deferred.source, &deferred.binding, &deferred.admission);
         // A later read never charges the workbook expansion budget again.
         let mut expanded = 0;
-        // Its records are decoded in order on this thread, beside the workers
-        // building output lines.
-        let alongside = deferred.bytes.len() >= SPLIT_BYTES && crate::parallel::workers() > 1;
-        let split = Split {
-            policy,
-            threads: if alongside && binding.adapter.reads_json() {
-                2
+        let mut read_again = |file: &ReadFile| {
+            // Its records are decoded in order on this thread, beside the workers
+            // building output lines.
+            let alongside = file.bytes.len() >= SPLIT_BYTES && crate::parallel::workers() > 1;
+            let split = Split {
+                policy,
+                threads: if alongside && binding.adapter.reads_json() {
+                    2
+                } else {
+                    1
+                },
+                beside: alongside,
+                prepare: None,
+            };
+            if binding.adapter == Adapter::Sqlite {
+                let snapshot = self
+                    .snapshots
+                    .get(binding.path.first().as_os_str().as_encoded_bytes())
+                    .ok_or_else(|| err("SOURCE_ACCESS", "SQLite snapshot is not open"))?;
+                // Batches query targets in this file, and another output may
+                // read this anchor, while this read is still under way: it has
+                // a connection of its own on the same bytes, and holds no lock.
+                let own = sqlite::open(&snapshot.bytes)?;
+                sqlite::read(
+                    source,
+                    binding,
+                    &own,
+                    &file.reference,
+                    policy,
+                    cancel,
+                    deferred.pushed.as_ref(),
+                    deferred.fallback.as_ref(),
+                    &mut batches,
+                )
+                .map(|_| ())
             } else {
-                1
-            },
-            beside: alongside,
-            prepare: None,
+                read_file(
+                    source,
+                    binding,
+                    &file.bytes,
+                    &file.reference,
+                    policy,
+                    JsonRead::Replay,
+                    &mut expanded,
+                    cancel,
+                    split,
+                    &mut batches,
+                )
+                .map(|_| ())
+            }
         };
-        let read = if binding.adapter == Adapter::Sqlite {
-            let snapshot = self
-                .snapshots
-                .get(binding.path.as_os_str().as_encoded_bytes())
-                .ok_or_else(|| err("SOURCE_ACCESS", "SQLite snapshot is not open"))?;
-            // Batches query targets in this file, and another output may
-            // read this anchor, while this read is still under way: it has
-            // a connection of its own on the same bytes, and holds no lock.
-            let own = sqlite::open(&snapshot.bytes)?;
-            sqlite::read(
-                source,
-                binding,
-                &own,
-                reference,
-                policy,
-                cancel,
-                deferred.pushed.as_ref(),
-                deferred.fallback.as_ref(),
-                &mut batches,
-            )
-            .map(|_| ())
-        } else {
-            read_file(
-                source,
-                binding,
-                &deferred.bytes,
-                reference,
-                policy,
-                JsonRead::Replay,
-                &mut expanded,
-                cancel,
-                split,
-                &mut batches,
-            )
-            .map(|_| ())
-        };
+        let read = deferred.files.iter().try_for_each(&mut read_again);
         read.and_then(|()| batches.flush()).map_err(|e| {
             // Cancellation noticed by the reader is the run's cancellation.
             if e.code == "CANCELLED" {
@@ -349,7 +358,7 @@ mod tests {
         bindings.insert(
             "orders".into(),
             Binding {
-                path: root.join("orders.csv"),
+                path: root.join("orders.csv").into(),
                 adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
@@ -357,7 +366,7 @@ mod tests {
         bindings.insert(
             "customers".into(),
             Binding {
-                path: customers,
+                path: customers.into(),
                 adapter,
                 settings: if adapter == Adapter::Sqlite {
                     BTreeMap::from([("table".into(), serde_json::json!("customers"))])

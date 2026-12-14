@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 fn planning_does_not_open_sources_and_execution_observes_current_data() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, bindings, policy) = invoice::fixture(root.path());
-    let path = bindings["a"].path.clone();
+    let path = bindings["a"].path.first().clone();
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     let pipeline = Pipeline::new(recipe.clone(), bindings.clone(), policy.clone());

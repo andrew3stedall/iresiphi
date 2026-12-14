@@ -88,8 +88,23 @@ test('a file that is not only records', async t => {
   await assert.rejects(amounts(recipe, rsp.csv(text, layout)), {code: 'INVALID_CSV', message: /leave_out/});
 });
 
+test('several files are one source', async t => {
+  const {write, files} = temporary(t);
+  const first = files.items.path, second = write('more.csv', 'amount,id\n3.50,3\n'), both = rsp.csv([first, second]);
+  const result = await rsp.run(recipe, {items: both}, {policy: {evidence: 'full'}});
+  assert.deepEqual([...result.rows('out')].map(row => [row.id, row.amount]), [['1', '1.50'], ['2', null], ['3', '3.50']]);
+  assert.deepEqual(result.manifest.sources.items.files.map(file => Number(file.rows)), [2, 1]);
+  assert.equal(recipe.validate({items: both}).valid, true);
+  assert.equal(recipe.explain({items: both}).bound.reads[0].files, 2n);
+  assert.deepEqual(await amounts(recipe, rsp.csv([second])), ['3.50']);
+  await assert.rejects(amounts(recipe, rsp.csv([first, write('bad.csv', 'id,amount\n4,x\n')])), {message: /file 2, record 2, field amount/});
+  await assert.rejects(amounts(recipe, rsp.csv([first, first])), {code: 'INVALID_BINDING', message: /file 2 is file 1 again/});
+  await assert.rejects(amounts(recipe, rsp.csv([])), {code: 'INVALID_BINDING', message: /list of files is empty/});
+});
+
 test('a relative path is taken from where it was named', () => {
   assert.equal(rsp.csv('a.csv').path, path.resolve('a.csv'));
+  assert.deepEqual(rsp.json(['a.json', 'b.json']).path, [path.resolve('a.json'), path.resolve('b.json')]);
 });
 
 test('every entry point needs no policy', async t => {

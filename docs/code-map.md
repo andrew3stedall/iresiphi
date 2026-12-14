@@ -62,7 +62,7 @@ all its records, or only its keys when it is read again in batches. `placement.r
 decides which filters a SQLite database can apply itself. `adapters/materialize.rs`
 then reads the sources, independent files at the same time:
 
-- `loading.rs` reads one source, and `files.rs` opens its file.
+- `loading.rs` reads one source, file after file, and `files.rs` opens each.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
   `ndjson.rs` first turns lines into a JSON array, and `encodings.rs` turns the text of a
   CSV file into UTF-8.

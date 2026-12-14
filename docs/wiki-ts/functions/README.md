@@ -26,6 +26,21 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 
 Every file helper resolves relative `path` arguments against `process.cwd()` at the time of the call and returns a [`Binding`](../types/README.md#binding-and-bindings) object (`{path, adapter, settings}`).
 
+### `Files`
+
+```ts
+type Files = string | readonly string[];
+```
+
+Every helper but `sqlite` takes one path, or a list of files to read as one source in that order:
+
+```ts
+rsp.csv(['sales-01.csv', 'sales-02.csv'], {headerRow: 3});
+```
+
+- The options apply to every file, and the evidence of each record says which file it is in.
+- [How several files are read](../../wiki/builders/runtime-bindings-policy.md#several-files-as-one-source).
+
 ### `Formats`
 
 ```ts
@@ -75,7 +90,7 @@ rsp.csv('orders.csv', {leaveOut: {Invoice: {equals: ['Total', ''], starts_with: 
 
 ```ts
 rsp.csv(
-  path: string,
+  path: Files,
   options?: {
     headerRow?: number; // default 1
     encoding?: string; // default UTF-8
@@ -95,7 +110,7 @@ rsp.csv(
 ### `json`
 
 ```ts
-rsp.json(path: string, formats?: Formats): Binding
+rsp.json(path: Files, formats?: Formats): Binding
 ```
 
 - Reads a JSON file; the recipe's `source(..., {array, header, nested})` declares where rows live.
@@ -105,7 +120,7 @@ rsp.json(path: string, formats?: Formats): Binding
 ### `ndjson`
 
 ```ts
-rsp.ndjson(path: string, formats?: Formats): Binding
+rsp.ndjson(path: Files, formats?: Formats): Binding
 ```
 
 - One JSON value per line; each line is one row.
@@ -116,7 +131,7 @@ rsp.ndjson(path: string, formats?: Formats): Binding
 
 ```ts
 rsp.xlsx(
-  path: string,
+  path: Files,
   options: {
     sheet: string;
     headerRow?: number; // default 1 (1-based)

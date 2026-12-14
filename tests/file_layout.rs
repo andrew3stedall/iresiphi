@@ -58,7 +58,7 @@ impl One {
         let path = self.dir.path().canonicalize().unwrap().join("lines.file");
         std::fs::write(&path, contents).unwrap();
         let binding = Binding {
-            path,
+            path: path.into(),
             adapter: Adapter::named(adapter).unwrap(),
             settings: serde_json::from_value(settings).unwrap(),
         };

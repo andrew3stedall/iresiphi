@@ -357,7 +357,7 @@ fn local_placement_transfers_nothing_even_when_permitted() {
 fn explain_lists_the_transfer_without_opening_a_source() {
     let f = fixture().placed(Placement::PreferSource).keys();
     for b in f.bindings.values() {
-        std::fs::remove_file(&b.path).unwrap();
+        std::fs::remove_file(&b.path.first()).unwrap();
     }
     let bound = &f.explain()["bound"];
     assert_eq!(bound["feasible"], true, "{bound}");
@@ -464,7 +464,7 @@ fn a_target_with_another_use_is_never_reduced() {
     // Required and permitted, but impossible: refused before any source opens.
     f.policy.placement = Placement::RequireSource;
     for b in f.bindings.values() {
-        std::fs::remove_file(&b.path).unwrap();
+        std::fs::remove_file(&b.path.first()).unwrap();
     }
     let error = f.failure();
     assert_eq!(error.code, "PLACEMENT_INFEASIBLE");

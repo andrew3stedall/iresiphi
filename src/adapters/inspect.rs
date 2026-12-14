@@ -1,7 +1,7 @@
 //! Compare bound files with what a recipe declares of them, without reading their
 //! records.
 use super::{
-    bindings::check_text_settings,
+    bindings::{check_settings, in_file},
     budgets::limit,
     csv::{CsvRecords, HEADER_HINT},
     csv_settings::CsvDialect,
@@ -21,6 +21,7 @@ use crate::model::*;
 use calamine::{Reader, Xlsx};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 /// Bound validation's schema inspection (`data_checks = "none"`): open every bound
@@ -63,7 +64,7 @@ pub fn inspect_schemas_with_cancel(
             sqlite::inspect(
                 source,
                 binding,
-                &snapshots[binding.path.as_os_str().as_encoded_bytes()].conn(),
+                &snapshots[binding.path.first().as_os_str().as_encoded_bytes()].conn(),
                 if policy.placement == Placement::RequireSource {
                     plan.reductions
                         .keys()
@@ -82,35 +83,40 @@ pub fn inspect_schemas_with_cancel(
             .map_err(|e| tag_source(e, &source.id).with_check("source_schema"))?;
             continue;
         }
-        inspect_schema(
-            source,
-            binding,
-            policy,
-            &mut total,
-            &mut expanded,
-            json.get_key_value(&document_key(binding))
-                .map(|(key, doc)| &*roots.entry(key).or_insert_with(|| json_root(&doc.bytes))),
-            cancel,
-        )
-        .map_err(|e| tag_source(e, &source.id).with_check("source_schema"))?;
+        let subject = |e| tag_source(e, &source.id).with_check("source_schema");
+        check_settings(binding).map_err(subject)?;
+        for (number, path) in (1..).zip(binding.path.iter()) {
+            inspect_schema(
+                source,
+                binding,
+                path,
+                policy,
+                &mut total,
+                &mut expanded,
+                json.get_key_value(&document_key(binding, path))
+                    .map(|(key, doc)| &*roots.entry(key).or_insert_with(|| json_root(&doc.bytes))),
+                cancel,
+            )
+            .map_err(|e| subject(in_file(e, &binding.path, number)))?;
+        }
     }
     Ok(recipe.sources.len())
 }
 
-/// Compare one source that is not read through a SQLite snapshot with its file.
+/// Compare one source that is not read through a SQLite snapshot with one of its files.
 /// `shared` is the parsed root of a JSON document that several sources read.
 fn inspect_schema(
     source: &Source,
     binding: &Binding,
+    path: &Path,
     policy: &Policy,
     total: &mut usize,
     expanded: &mut usize,
     shared: Option<&Result<&serde_json::value::RawValue>>,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    check_text_settings(binding)?;
     Formats::from_binding(source, binding)?;
-    let mut read = || read_bytes(binding, policy, total, None, cancel);
+    let mut read = || read_bytes(path, policy, total, None, cancel);
     match binding.adapter {
         Adapter::Csv => {
             let dialect = CsvDialect::from_binding(binding)?;

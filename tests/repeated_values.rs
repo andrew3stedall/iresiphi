@@ -94,7 +94,7 @@ fn run(recipe: &Recipe, content: &str) -> RunReport {
         .iter()
         .map(|source| {
             let binding = Binding {
-                path: path.clone(),
+                path: path.clone().into(),
                 adapter: Adapter::Json,
                 settings: BTreeMap::new(),
             };

@@ -368,7 +368,7 @@ fn saved_recipes_carry_no_bindings_paths_or_secrets() {
     let bindings = BTreeMap::from([(
         "lines".into(),
         Binding {
-            path: input.clone(),
+            path: input.clone().into(),
             adapter: Adapter::Csv,
             // A valid setting carrying a sentinel value: settings must never be persisted.
             settings: BTreeMap::from([("null_tokens".into(), json!(["hunter2"]))]),
@@ -760,7 +760,7 @@ fn bound_fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         (
             "lines".to_string(),
             Binding {
-                path: dir.path().join("lines.json"),
+                path: dir.path().join("lines.json").into(),
                 adapter: Adapter::Json,
                 settings: BTreeMap::new(),
             },
@@ -768,7 +768,7 @@ fn bound_fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         (
             "rates".to_string(),
             Binding {
-                path: dir.path().join("rates.csv"),
+                path: dir.path().join("rates.csv").into(),
                 adapter: Adapter::Csv,
                 settings: BTreeMap::new(),
             },
@@ -934,7 +934,7 @@ fn policy_blocked_sources_are_infeasible_and_runs_refuse_before_access() {
     let (_dir, recipe, mut bindings, policy) = bound_fixture();
     let outside = tempfile::tempdir().unwrap();
     // The file does not exist: a refusal must come from policy, not from access.
-    bindings.get_mut("rates").unwrap().path = outside.path().join("rates.csv");
+    bindings.get_mut("rates").unwrap().path = outside.path().join("rates.csv").into();
     let report = validate_bound(&recipe, &bindings, &policy, "none");
     assert_eq!(first_error(&report).as_deref(), Some("POLICY_DENIED"));
     let explained = iresiphi::validation::explain_bound(&recipe, &bindings, &policy);
@@ -970,7 +970,7 @@ fn rebinding_the_unchanged_recipe_to_a_second_input_set() {
         "supplier,rate\nA,49.5\nB,45\n",
     )
     .unwrap();
-    bindings.get_mut("rates").unwrap().path = dir.path().join("rates2.csv");
+    bindings.get_mut("rates").unwrap().path = dir.path().join("rates2.csv").into();
     let reopened = Recipe::from_json(&recipe.to_json().unwrap()).unwrap();
     let second =
         ExecutionContext::default().run(&reopened, &bindings, &policy, &AtomicBool::new(false));

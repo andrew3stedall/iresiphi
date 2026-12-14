@@ -18,7 +18,7 @@ fn fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     let bindings = BTreeMap::from([(
         "lines".into(),
         Binding {
-            path: input,
+            path: input.into(),
             adapter: Adapter::Json,
             settings: BTreeMap::new(),
         },
@@ -235,7 +235,7 @@ fn bundle_runs_retain_no_results() {
 #[test]
 fn an_existing_destination_is_refused_before_any_source_is_read() {
     let (dir, recipe, mut bindings, policy) = fixture();
-    bindings.get_mut("lines").unwrap().path = dir.path().join("missing.json");
+    bindings.get_mut("lines").unwrap().path = dir.path().join("missing.json").into();
     let destination = dir.path().join("bundle");
     std::fs::create_dir(&destination).unwrap();
     let phases = Phases::default();

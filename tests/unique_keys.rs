@@ -226,7 +226,7 @@ fn explain_exposes_declared_unique_checks_and_omits_when_absent() {
 
 fn csv_binding(path: &Path) -> Binding {
     Binding {
-        path: path.to_path_buf(),
+        path: path.to_path_buf().into(),
         adapter: iresiphi::model::Adapter::Csv,
         settings: BTreeMap::new(),
     }
@@ -1104,7 +1104,7 @@ fn sqlite_placement_keeps_sources_with_unique_checks_local_so_results_match() {
     }));
 
     let sqlite_binding = |table: &str| Binding {
-        path: db_path.clone(),
+        path: db_path.clone().into(),
         adapter: iresiphi::model::Adapter::Sqlite,
         settings: BTreeMap::from([("table".into(), json!(table))]),
     };

@@ -169,7 +169,7 @@ impl Sheet<'_> {
     /// file straight from the cells, and leaves out what it says about each cell.
     fn record(&self, shared: &Shared, row_index: u32, encode: bool) -> Decoded {
         let mut row = shared.blank();
-        row.reference.location = address(&self.row_label, row_index);
+        push_address(&mut row.reference.location, &self.row_label, row_index);
         match self.fill(&mut row, row_index, encode) {
             Ok(()) => {
                 let spill = encode.then(|| self.encode(&row, row_index));
@@ -308,10 +308,15 @@ impl Sheet<'_> {
 
 /// `label` followed by the one-based number of row `row_index`.
 fn address(label: &str, row_index: u32) -> String {
-    let mut text = String::with_capacity(label.len() + 10);
-    text.push_str(label);
-    push_number(&mut text, row_index + 1);
+    let mut text = String::new();
+    push_address(&mut text, label, row_index);
     text
+}
+
+fn push_address(text: &mut String, label: &str, row_index: u32) {
+    text.reserve(label.len() + 10);
+    text.push_str(label);
+    push_number(text, row_index + 1);
 }
 
 /// The cells of the declared worksheet: calamine's range, or a dense sheet

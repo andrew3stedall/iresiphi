@@ -104,7 +104,7 @@ fn fixture(root: &std::path::Path) -> (Recipe, Bindings, Policy) {
         (
             id.into(),
             Binding {
-                path: root.join(path),
+                path: root.join(path).into(),
                 adapter: Adapter::named(adapter).unwrap(),
                 settings: if adapter == "xlsx" {
                     BTreeMap::from([
@@ -207,7 +207,7 @@ fn rebind_saved_recipe_uses_new_rates_without_editing_invoices() {
     let reopened = Recipe::from_json(&saved).unwrap();
     let replacement = root.path().join("new-rates.csv");
     std::fs::write(&replacement,"id,supplier,item,rate,start,end\nr1,A,shared,49,2026-01-01,2030-01-01\nr2,B,shared,45,2026-01-01,2030-01-01\n").unwrap();
-    bindings.get_mut("rates").unwrap().path = replacement;
+    bindings.get_mut("rates").unwrap().path = replacement.into();
     let report =
         ExecutionContext::default().run(&reopened, &bindings, &policy, &AtomicBool::new(false));
     assert_eq!(
@@ -373,7 +373,7 @@ fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() 
     bindings.insert(
         "other_components".into(),
         Binding {
-            path: root.path().join("other.csv"),
+            path: root.path().join("other.csv").into(),
             adapter: Adapter::Csv,
             settings: BTreeMap::new(),
         },

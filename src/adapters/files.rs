@@ -222,13 +222,13 @@ fn is_windows_reparse(metadata: &std::fs::Metadata) -> bool {
 }
 
 pub(super) fn read_bytes(
-    binding: &Binding,
+    path: &Path,
     policy: &Policy,
     total: &mut usize,
     meter: Option<&AtomicUsize>,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
-    let mut file = open_permitted(&binding.path, &policy.allowed_read_roots)?;
+    let mut file = open_permitted(path, &policy.allowed_read_roots)?;
     let before = file.metadata().map_err(io_error)?;
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;

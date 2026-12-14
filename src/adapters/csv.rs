@@ -12,6 +12,7 @@ use super::{
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::fmt::Write;
 use std::sync::atomic::AtomicBool;
 
 /// The fields of one record, unquoted.
@@ -232,7 +233,7 @@ pub(super) fn read_csv(
             ));
         }
         let mut row = shared.blank();
-        row.reference.location = format!("record:{number}");
+        let _ = write!(row.reference.location, "record:{number}");
         for (name, field, col, format) in &columns {
             let original = record[*col].as_ref();
             let missing = dialect.is_missing(original, field);

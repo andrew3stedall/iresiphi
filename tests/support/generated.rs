@@ -25,7 +25,7 @@ impl Generated {
         self.root().join(name)
     }
     pub fn file(&self, source: &str) -> PathBuf {
-        self.bindings[source].path.clone()
+        self.bindings[source].path.first().clone()
     }
 }
 

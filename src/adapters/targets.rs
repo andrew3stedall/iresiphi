@@ -348,7 +348,6 @@ pub(super) struct Target {
     pub(super) names: crate::record::FieldNames,
     pub(super) source: Source,
     pub(super) binding: Binding,
-    pub(super) reference: SourceReference,
     pub(super) admission: Policy,
     pub(super) store: Store,
 }

@@ -432,14 +432,86 @@ impl Adapter {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
-    pub path: PathBuf,
+    pub path: SourceFiles,
     pub adapter: Adapter,
     #[serde(default)]
     pub settings: BTreeMap<String, serde_json::Value>,
 }
 pub type Bindings = BTreeMap<String, Binding>;
+
+/// The files one source is read from, in the order their records are taken. There is
+/// always a first. A document gives one path, or a list of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "OneOrMore", into = "OneOrMore")]
+pub struct SourceFiles {
+    first: PathBuf,
+    rest: Vec<PathBuf>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, expecting = "path must be a file, or a list of files")]
+enum OneOrMore {
+    One(PathBuf),
+    More(Vec<PathBuf>),
+}
+impl SourceFiles {
+    pub fn first(&self) -> &PathBuf {
+        &self.first
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        std::iter::once(&mut self.first).chain(&mut self.rest)
+    }
+    /// How many files there are.
+    pub fn count(&self) -> usize {
+        1 + self.rest.len()
+    }
+}
+impl From<PathBuf> for SourceFiles {
+    fn from(first: PathBuf) -> Self {
+        let rest = Vec::new();
+        Self { first, rest }
+    }
+}
+impl<P: AsRef<std::path::Path> + ?Sized> From<&P> for SourceFiles {
+    fn from(first: &P) -> Self {
+        first.as_ref().to_owned().into()
+    }
+}
+impl TryFrom<Vec<PathBuf>> for SourceFiles {
+    type Error = &'static str;
+    fn try_from(files: Vec<PathBuf>) -> std::result::Result<Self, Self::Error> {
+        let mut files = files.into_iter();
+        match files.next() {
+            Some(first) => Ok(Self {
+                first,
+                rest: files.collect(),
+            }),
+            None => Err("the list of files is empty"),
+        }
+    }
+}
+impl TryFrom<OneOrMore> for SourceFiles {
+    type Error = &'static str;
+    fn try_from(files: OneOrMore) -> std::result::Result<Self, Self::Error> {
+        match files {
+            OneOrMore::One(path) => Ok(path.into()),
+            OneOrMore::More(paths) => paths.try_into(),
+        }
+    }
+}
+impl From<SourceFiles> for OneOrMore {
+    fn from(files: SourceFiles) -> Self {
+        match files.rest.is_empty() {
+            true => Self::One(files.first),
+            false => Self::More(files.iter().cloned().collect()),
+        }
+    }
+}
 /// Where one record came from. `source`, `binding` and `fingerprint` are the
-/// same for every record of a read, so records share them.
+/// same for every record of a file, so records share them. When the source has several
+/// files, `location` starts with the one the record is in, as `file:2 `.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SourceReference {
     pub source: std::sync::Arc<str>,
@@ -449,15 +521,33 @@ pub struct SourceReference {
 }
 impl SourceReference {
     /// Where the record is, as a reader says it: `record 2`, `Sheet row 2` or a
-    /// JSON pointer. Empty when the source gives no position.
+    /// JSON pointer, after `file 2, ` when the source has several. Empty when the source
+    /// gives no position.
     pub(crate) fn place(&self) -> String {
-        let at = self.location.as_str();
-        if at.starts_with('/') {
+        let (file, at) = match self.location.strip_prefix(Self::FILE) {
+            Some(rest) => rest.split_once(' ').unwrap_or((rest, "")),
+            None => ("", self.location.as_str()),
+        };
+        let at = if at.starts_with('/') {
             at.into()
         } else if let Some((sheet, row)) = at.rsplit_once('!') {
             format!("{sheet} row {row}")
         } else {
             at.replacen(':', " ", 1)
+        };
+        match file {
+            "" => at,
+            file if at.is_empty() => format!("file {file}"),
+            file => format!("file {file}, {at}"),
+        }
+    }
+    /// What a location in one of several files starts with. No sheet name has a colon.
+    const FILE: &str = "file:";
+    /// The start of every location in file `number`, counted from 1, of a source.
+    pub(crate) fn start_in_file(files: &SourceFiles, number: usize) -> String {
+        match files.count() {
+            1 => String::new(),
+            _ => format!("{}{number} ", Self::FILE),
         }
     }
 }

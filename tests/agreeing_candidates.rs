@@ -20,7 +20,7 @@ fn csv_binding(dir: &Path, name: &str, contents: &str) -> Binding {
     let path = dir.join(format!("{name}.csv"));
     fs::write(&path, contents).unwrap();
     Binding {
-        path,
+        path: path.into(),
         adapter: iresiphi::model::Adapter::Csv,
         settings: BTreeMap::new(),
     }
@@ -899,7 +899,7 @@ fn sqlite_target_with_key_transfer_and_spill_matches_local_for_agreeing_and_disa
     bindings.insert(
         "rates".into(),
         Binding {
-            path: db_path,
+            path: db_path.into(),
             adapter: iresiphi::model::Adapter::Sqlite,
             settings: BTreeMap::from([("table".into(), json!("rates"))]),
         },

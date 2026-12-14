@@ -304,6 +304,16 @@ out](wiki/builders/runtime-bindings-policy.md#rows-that-are-not-records) the row
 manifest counts the rows left out and records how each file was read. The recipe does not
 change.
 
+When the records are split over several files, such as one for each month, give a list:
+
+```python
+rsp.csv(sorted(Path("sales").glob("*.csv")))
+```
+
+The files are [read as one source](wiki/builders/runtime-bindings-policy.md#several-files-as-one-source), in the
+order given. Every option applies to each of them, and the evidence of a record says which
+file it is in. `rsp.sqlite` takes one database.
+
 `result.rows("review")` gives each row as a dictionary of exact values. Pass
 `destination="review"` to `run` to write every output to a new directory of that name, and
 `rsp.read_bundle("review")` to read it back.

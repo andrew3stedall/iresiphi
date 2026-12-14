@@ -123,6 +123,25 @@ class Files(unittest.TestCase):
         self.assertIn("leave_out", self.refused(
             "INVALID_CSV", self.amounts, rsp.csv(path, header_row=2, encoding="windows-1252")))
 
+    def test_several_files_are_one_source(self):
+        more = self.write("more.csv", "amount,id\n3.50,3\n")
+        both = rsp.csv([self.items, str(more)])
+        with rsp.run(recipe, {"items": both}, {"evidence": "full"}) as result:
+            self.assertEqual([(row["id"], row["amount"]) for row in result.rows("out")],
+                             [("1", Decimal("1.50")), ("2", None), ("3", Decimal("3.50"))])
+            self.assertEqual([file["rows"] for file in result.manifest["sources"]["items"]["files"]], [2, 1])
+        self.assertTrue(recipe.validate({"items": both})["valid"])
+        self.assertEqual(recipe.explain({"items": both})["bound"]["reads"][0]["files"], 2)
+        self.assertEqual(self.amounts(rsp.csv(sorted(self.root.glob("*.csv")))), self.amounts(both))
+        self.assertEqual(self.amounts(rsp.csv((more,))), [Decimal("3.50")])
+        self.assertEqual(rsp.json(["a.json", Path("b.json")])["path"], [os.path.abspath("a.json"), os.path.abspath("b.json")])
+        bad = self.write("bad.csv", "id,amount\n4,x\n")
+        self.assertIn("file 2, record 2, field amount", self.refused(
+            "INVALID_DECIMAL", self.amounts, rsp.csv([self.items, bad])))
+        self.assertIn("file 2 is file 1 again", self.refused(
+            "INVALID_BINDING", self.amounts, rsp.csv([self.items, self.items])))
+        self.assertIn("list of files is empty", self.refused("INVALID_BINDING", self.amounts, rsp.csv([])))
+
     def test_an_xlsx_sheet(self):
         class Enrichment(rsp.Record, identity="id"):
             id = rsp.text()

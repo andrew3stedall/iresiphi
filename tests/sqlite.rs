@@ -346,7 +346,7 @@ fn lookup_checks_cover_scanned_records_under_source_placement_and_say_so() {
 fn explain_names_each_placement_without_opening_a_source() {
     let mut f = fixture().placed(Placement::PreferSource);
     // The database does not need to exist for a bound explanation.
-    std::fs::remove_file(&f.bindings["orders"].path).unwrap();
+    std::fs::remove_file(&f.bindings["orders"].path.first()).unwrap();
     let bound = &f.explain()["bound"];
     assert_eq!(bound["feasible"], true, "{bound}");
     assert_eq!(bound["transfers"], json!([]));
@@ -402,7 +402,7 @@ fn a_decimal_comparison_is_never_pushed() {
 
     // Requiring the source refuses before any source is opened.
     let f = fixture_with(over_fifty, &[ORDERS_DDL, ORDERS]).placed(Placement::RequireSource);
-    std::fs::remove_file(&f.bindings["orders"].path).unwrap();
+    std::fs::remove_file(&f.bindings["orders"].path.first()).unwrap();
     let error = f.failure();
     assert_eq!(error.code, "PLACEMENT_INFEASIBLE");
     assert_eq!(
@@ -689,7 +689,7 @@ fn a_binding_names_one_ordinary_table_with_the_declared_columns() {
     ];
     for (statements, settings, code) in cases {
         let mut f = fixture_with(open_from_january(), &statements);
-        let path = f.bindings["orders"].path.clone();
+        let path = f.bindings["orders"].path.first().clone();
         f.bindings
             .insert("orders".into(), binding(&path, "sqlite", settings.clone()));
         assert_eq!(f.failure().code, code, "{settings}");
@@ -710,9 +710,9 @@ fn a_binding_names_one_ordinary_table_with_the_declared_columns() {
 #[test]
 fn a_file_that_is_not_a_database_is_rejected() {
     let f = fixture();
-    std::fs::write(&f.bindings["orders"].path, "order_no,cust\n1,A\n").unwrap();
+    std::fs::write(&f.bindings["orders"].path.first(), "order_no,cust\n1,A\n").unwrap();
     assert_eq!(f.failure().code, "INVALID_SQLITE");
-    std::fs::write(&f.bindings["orders"].path, "").unwrap();
+    std::fs::write(&f.bindings["orders"].path.first(), "").unwrap();
     assert_eq!(f.failure().code, "INVALID_SQLITE");
 }
 
@@ -831,11 +831,15 @@ fn utf16_fixture(eligibility: Json) -> Fixture {
 
 #[test]
 fn a_utf16_database_is_read_locally_with_the_same_result() {
-    let encoding: String =
-        rusqlite::Connection::open(utf16_fixture(field("open")).bindings["orders"].path.clone())
-            .unwrap()
-            .query_row("PRAGMA encoding", [], |r| r.get(0))
-            .unwrap();
+    let encoding: String = rusqlite::Connection::open(
+        utf16_fixture(field("open")).bindings["orders"]
+            .path
+            .first()
+            .clone(),
+    )
+    .unwrap()
+    .query_row("PRAGMA encoding", [], |r| r.get(0))
+    .unwrap();
     assert_eq!(encoding, "UTF-16le");
     // Local placement decodes UTF-16 text exactly.
     let local = utf16_fixture(open_from_january()).succeeded();
@@ -906,14 +910,14 @@ fn a_utf16_database_is_read_locally_with_the_same_result() {
 fn colocated_fixture() -> Fixture {
     let mut f = fixture();
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &[
             "INSERT INTO orders VALUES (7,'D','2025-11-02','30.00',1)",
             "CREATE TABLE customers (CustNo TEXT, SalesArea TEXT, Since TEXT)",
             "INSERT INTO customers VALUES ('A','North','2020-01-01'),('B','North',NULL),('C','South','2021-06-30'),('D','West','2022-02-02'),('E','East','2023-03-03')",
         ],
     );
-    let path = f.bindings["orders"].path.clone();
+    let path = f.bindings["orders"].path.first().clone();
     f.bindings.insert(
         "customers".into(),
         binding(&path, "sqlite", json!({"table":"customers"})),
@@ -930,7 +934,9 @@ fn shared_snapshot_acceptance_and_reversed_declarations() {
         if reverse {
             f.doc["sources"].as_array_mut().unwrap().reverse();
         }
-        let size = std::fs::metadata(&f.bindings["orders"].path).unwrap().len() as usize;
+        let size = std::fs::metadata(&f.bindings["orders"].path.first())
+            .unwrap()
+            .len() as usize;
         f.policy.limits.input_bytes = size;
         let local = f.succeeded();
         assert_eq!(local.manifest["sources"]["orders"]["rows"], 7);
@@ -962,7 +968,7 @@ fn shared_snapshot_acceptance_and_reversed_declarations() {
                 "relationship:order_customer/target"
             );
         }
-        std::fs::remove_file(&f.bindings["orders"].path).unwrap();
+        std::fs::remove_file(&f.bindings["orders"].path.first()).unwrap();
         assert_eq!(f.explain()["bound"]["feasible"], true);
         assert!(
             f.explain()
@@ -976,7 +982,7 @@ fn shared_snapshot_acceptance_and_reversed_declarations() {
 fn target_text_coverage_and_whole_group_fallback() {
     let mut f = colocated_fixture();
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &["UPDATE customers SET Since='2023-02-30' WHERE CustNo='E'"],
     );
     assert_eq!(f.failure().samples[0].location, "rowid:5");
@@ -998,7 +1004,7 @@ fn target_text_coverage_and_whole_group_fallback() {
     rel["to"] = json!("other");
     f.doc["relationships"].as_array_mut().unwrap().push(rel);
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &[
             "CREATE TABLE other AS SELECT * FROM customers",
             "UPDATE other SET SalesArea=NULL WHERE CustNo='E'",
@@ -1007,7 +1013,7 @@ fn target_text_coverage_and_whole_group_fallback() {
     f.bindings.insert(
         "other".into(),
         binding(
-            &f.bindings["orders"].path,
+            &f.bindings["orders"].path.first(),
             "sqlite",
             json!({"table":"other"}),
         ),
@@ -1036,7 +1042,7 @@ fn target_second_use_and_exact_path_spelling() {
         Json::Null
     );
     f.policy.placement = Placement::RequireSource;
-    std::fs::remove_file(&f.bindings["orders"].path).unwrap();
+    std::fs::remove_file(&f.bindings["orders"].path.first()).unwrap();
     assert_eq!(
         f.failure().subject.as_deref(),
         Some("relationship:order_customer/target")
@@ -1046,12 +1052,12 @@ fn target_second_use_and_exact_path_spelling() {
         let mut f = colocated_fixture().placed(Placement::RequireSource);
         let path = if copy {
             let p = f.dir.path().join("copy.db");
-            std::fs::copy(&f.bindings["orders"].path, &p).unwrap();
+            std::fs::copy(&f.bindings["orders"].path.first(), &p).unwrap();
             p
         } else {
             f.dir.path().join(".").join("sales.db")
         };
-        f.bindings.get_mut("customers").unwrap().path = path;
+        f.bindings.get_mut("customers").unwrap().path = path.into();
         let run = f.succeeded();
         assert_eq!(
             run.manifest["sources"]["customers"]["scanned_rows"],
@@ -1078,7 +1084,7 @@ fn reduced_keys_preserve_null_duplicates_compounds_collation_and_strictness() {
             f.doc["sources"][1]["projection"]["fields"]["CustNo"]["nullable"] = json!(true);
             f.doc["relationships"][0]["strict"] = json!(strict);
             database(
-                &f.bindings["orders"].path,
+                &f.bindings["orders"].path.first(),
                 &[
                     "DROP TABLE customers; CREATE TABLE customers(CustNo TEXT COLLATE NOCASE,SalesArea TEXT,Since NUMERIC)",
                     "INSERT INTO customers VALUES ('A','North',NULL),('A','Duplicate',NULL),('a','lower',NULL),('01','zero',NULL),('1','one',NULL),('','empty',NULL),(NULL,'null',NULL),('unused','unused',NULL)",
@@ -1087,7 +1093,7 @@ fn reduced_keys_preserve_null_duplicates_compounds_collation_and_strictness() {
             );
             if compound {
                 database(
-                    &f.bindings["orders"].path,
+                    &f.bindings["orders"].path.first(),
                     &[
                         "UPDATE customers SET Since='2026-01-05' WHERE CustNo='A'; UPDATE customers SET Since='2026-02-08' WHERE CustNo='01'",
                     ],
@@ -1123,7 +1129,7 @@ fn reduction_boolean_decimal_encoding_and_limits() {
     f.doc["sources"][1]["projection"]["fields"]["CustNo"]["data_type"] = json!({"kind":"boolean"});
     f.doc["relationships"][0]["from_keys"] = json!(["open"]);
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &[
             "DROP TABLE customers; CREATE TABLE customers(CustNo INTEGER,SalesArea TEXT,Since TEXT); INSERT INTO customers VALUES(1,'yes',NULL),(0,'no',NULL)",
         ],
@@ -1140,7 +1146,7 @@ fn reduction_boolean_decimal_encoding_and_limits() {
         f.doc["sources"][i]["projection"]["fields"][key]["data_type"] = json!({"kind":"decimal"});
     }
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &[
             "UPDATE orders SET cust='1.0'; DELETE FROM customers; INSERT INTO customers VALUES('1.00','North',NULL)",
         ],
@@ -1169,7 +1175,7 @@ fn reduction_boolean_decimal_encoding_and_limits() {
 fn reduction_encoding_utf8_coverage_and_independent_binding_admission() {
     let mut f = colocated_fixture();
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &["UPDATE customers SET SalesArea=CAST(x'80' AS TEXT) WHERE CustNo='E'"],
     );
     assert_eq!(f.failure().code, "INVALID_VALUE");
@@ -1199,7 +1205,7 @@ fn reduction_encoding_utf8_coverage_and_independent_binding_admission() {
         ],
     );
     for b in f.bindings.values_mut() {
-        b.path = path.clone();
+        b.path = path.clone().into();
     }
     f.doc["outputs"][0]
         .as_object_mut()
@@ -1224,7 +1230,7 @@ fn reduction_encoding_utf8_coverage_and_independent_binding_admission() {
 fn sibling_reductions_numeric_affinity_and_delivery_budgets() {
     let mut f = colocated_fixture();
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &[
             "CREATE TABLE other(CustNo TEXT,SalesArea TEXT,Since TEXT); INSERT INTO other SELECT * FROM customers",
         ],
@@ -1239,7 +1245,7 @@ fn sibling_reductions_numeric_affinity_and_delivery_budgets() {
     f.bindings.insert(
         "other".into(),
         binding(
-            &f.bindings["orders"].path,
+            &f.bindings["orders"].path.first(),
             "sqlite",
             json!({"table":"other"}),
         ),
@@ -1258,7 +1264,7 @@ fn sibling_reductions_numeric_affinity_and_delivery_budgets() {
     f.doc["relationships"][0]["from_keys"] = json!(["order_no"]);
     f.doc["sources"][1]["projection"]["fields"]["CustNo"]["data_type"] = json!({"kind":"int64"});
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &[
             "DROP TABLE customers; CREATE TABLE customers(CustNo NUMERIC,SalesArea TEXT,Since TEXT); INSERT INTO customers VALUES('01','one',NULL),('3','three',NULL),('9','unused',NULL)",
         ],
@@ -1277,8 +1283,10 @@ fn sibling_reductions_numeric_affinity_and_delivery_budgets() {
         Placement::RequireSource,
     ] {
         let mut f = colocated_fixture().placed(placement);
-        f.policy.limits.input_bytes =
-            std::fs::metadata(&f.bindings["orders"].path).unwrap().len() as usize - 1;
+        f.policy.limits.input_bytes = std::fs::metadata(&f.bindings["orders"].path.first())
+            .unwrap()
+            .len() as usize
+            - 1;
         assert_eq!(f.failure().code, "RESOURCE_LIMIT");
     }
     // Find the smallest successful delivery budget, then show that it admits
@@ -1287,7 +1295,7 @@ fn sibling_reductions_numeric_affinity_and_delivery_budgets() {
     for retained in [false, true] {
         let mut f = colocated_fixture().placed(Placement::RequireSource);
         database(
-            &f.bindings["orders"].path,
+            &f.bindings["orders"].path.first(),
             &[
                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100) INSERT INTO customers SELECT 'unused-' || i,'Unused',NULL FROM n",
             ],
@@ -1321,7 +1329,7 @@ fn sibling_reductions_numeric_affinity_and_delivery_budgets() {
 fn reduction_aliases_and_decimal_from_identity_are_exact() {
     let mut f = colocated_fixture();
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &["ALTER TABLE customers RENAME TO iresiphi_from"],
     );
     f.bindings
@@ -1348,7 +1356,7 @@ fn reduction_aliases_and_decimal_from_identity_are_exact() {
     assert_eq!(reduced.manifest["sources"]["customers"]["scanned_rows"], 4);
     assert_eq!(local.tables["open_orders"].len(), 4);
     database(
-        &f.bindings["orders"].path,
+        &f.bindings["orders"].path.first(),
         &["UPDATE orders SET net='60.0' WHERE order_no=7"],
     );
     let required = f.failure();
@@ -1369,7 +1377,7 @@ fn reduction_materializes_keys_and_preserves_unfiltered_lookup_coverage() {
         .unwrap()
         .remove("eligibility");
     let plan = iresiphi::placement::plan(&f.recipe(), &f.bindings, &f.policy).unwrap();
-    let conn = rusqlite::Connection::open(&f.bindings["orders"].path).unwrap();
+    let conn = rusqlite::Connection::open(&f.bindings["orders"].path.first()).unwrap();
     let sql = format!(
         "EXPLAIN QUERY PLAN SELECT rowid FROM customers AS iresiphi_target WHERE {}",
         plan.pushed["customers"].sql
