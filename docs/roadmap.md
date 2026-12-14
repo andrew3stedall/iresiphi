@@ -51,7 +51,7 @@ Tracked in [#178](https://github.com/andrew3stedall/iresiphi/issues/178).
 
 **Done when** the 400k run takes at least 30% less time than `c3b85bb` in the same session, with identical output files.
 
-**Result.** The index change and mimalloc took the 400k run from 4.20 s to 2.46 s, 41% less, with identical files. The 100k run took 26% less and customer by month 16% less. These are medians of 7 runs, each started on a cool, idle machine. Peak memory moved by -5% to +8%.
+**Result.** The index change and mimalloc took the 400k run from 4.20 s to 2.46 s, 41% less, with identical files. The 100k run took 26% less and customer by month 16% less. These are medians of 7 runs, each started on a cool, idle machine. Peak memory moved by -5% to +8% on these three, and rose by about a third with full evidence and with small batches. Over 12 runs in one Python process, memory now stays near 150 MiB where it used to pass 400 MiB.
 
 ## 2. Read files as suppliers send them (M to L)
 
