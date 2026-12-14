@@ -79,6 +79,7 @@ SIGNS = "31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3"
 
 # What test_division builds, in both languages.
 QUOTIENTS = "4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21d74"
+TEXTS = "f9cb268fc45e782af780667703a6be409693fb63a2ffc3365a1506be5bca07cb"
 
 lines = rsp.source("lines", Line)
 prices = rsp.source("prices", Price)
@@ -258,6 +259,28 @@ class Running(unittest.TestCase):
         self.assertEqual(raised.exception.code, "DIVISION_BY_ZERO")
         self.assertIn("over: a divisor is zero (lines record 2)", str(raised.exception))
         self.assertIn("on_zero", str(raised.exception))
+
+    def test_text(self):
+        # bindings/node/test/authoring.test.js makes the same recipe and expects the same hash.
+        item = rsp.source("items", Signed)
+        review = rsp.output("review", one_row_per=item, columns={
+            "clean": item.kind.trim().upper(), "lower": item.kind.lower(),
+            "first": item.kind.trim().slice(0, 2), "last": item.kind.slice(-2), "most": item.kind.slice(1, -1),
+            "region": item.kind.part("-", 0).trim(), "number": item.kind.part("-", 1),
+            "plain": item.kind.replace("-", "").replace(" ", ""),
+            "before": item.id.pad_start(4, "0"), "after": item.id.pad_end(3, "."),
+            "key": rsp.join_text([item.id, item.count.to_text(), "x"], "/"), "both": rsp.join_text([item.id, item.kind]),
+            "filled": rsp.join_text([item.id, rsp.coalesce(item.kind, "")], ":")})
+        recipe = rsp.recipe("texts", [review, rsp.output("total", one_row_per=review.clean, columns={"rows": rsp.count(review)})])
+        self.assertEqual(recipe.hash, TEXTS)
+        out = collect(recipe, items="id,kind,amount,count\n1,eu-10 ,1,2\n2,EU-10,1,-4\n3,\\N,1,0\n4,us,1,0\n")
+        rows = [[value for name, value in row.items() if not name.startswith("_")] for row in out["review"]]
+        self.assertEqual(rows, [
+            ["EU-10", "eu-10 ", "eu", "0 ", "u-10", "eu", "10 ", "eu10", "0001", "1..", "1/2/x", "1eu-10 ", "1:eu-10 "],
+            ["EU-10", "eu-10", "EU", "10", "U-1", "EU", "10", "EU10", "0002", "2..", "2/-4/x", "2EU-10", "2:EU-10"],
+            [None, None, None, None, None, None, None, None, "0003", "3..", "3/0/x", None, "3:"],
+            ["US", "us", "us", "us", "", "us", None, "us", "0004", "4..", "4/0/x", "4us", "4:us"]])
+        self.assertEqual({row["clean"]: row["rows"] for row in out["total"]}, {"EU-10": 2, None: 1, "US": 1})
 
     def test_lookup_in_effect_on_a_date(self):
         price = priced()
@@ -633,6 +656,20 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "write .is_in(['A'])", lambda: lines.sku.is_in("A"))
         self.fails(TypeError, "needs at least one value", lambda: lines.sku.is_in([]))
         self.fails(TypeError, "lines.sku is text, but 1 is integer", lambda: lines.sku.is_in(["A", 1]))
+        self.fails(TypeError, "cannot write lines.quantity.trim(): lines.quantity is decimal, not text; convert it with .to_text()",
+                   lambda: lines.quantity.trim())
+        self.fails(TypeError, "start is a whole number of characters, not '1'", lambda: lines.sku.slice("1"))
+        self.fails(TypeError, "end is a whole number of characters, not 1.5", lambda: lines.sku.slice(0, 1.5))
+        self.fails(TypeError, "index is the whole number of a part", lambda: lines.sku.part("-", None))
+        self.fails(TypeError, "separator is text written in the recipe", lambda: lines.sku.part(lines.id, 0))
+        self.fails(ValueError, "old needs at least one character", lambda: lines.sku.replace("", "x"))
+        self.fails(ValueError, "fill is one character, not '00'", lambda: lines.sku.pad_start(4, "00"))
+        self.fails(ValueError, "from 1 to 1000, not 0", lambda: lines.sku.pad_end(0, "0"))
+        self.fails(TypeError, "lines.quantity is decimal; convert it with .to_text()",
+                   lambda: rsp.join_text([lines.sku, lines.quantity]))
+        self.fails(TypeError, "takes a list of values", lambda: rsp.join_text(lines.sku, "-"))
+        self.fails(TypeError, "needs at least one value", lambda: rsp.join_text([]))
+        self.fails(TypeError, "match them with .lookup()", lambda: rsp.join_text([lines.sku, prices.sku]))
         self.fails(TypeError, "only a decimal is rounded", lambda: lines.sku.round(2))
         self.fails(TypeError, "case() needs values of one type", lambda: rsp.case(lines.sku == "A", lines.sku, 1))
 

@@ -186,6 +186,42 @@ class Expr<K extends Kind> {
   /** Whether the value is missing. */
   isNull(): Expr<'boolean'> { return change(this, 'boolean', {op: 'is_null', expr: this.declared}, 'isNull()'); }
 
+  /** The text without the spaces, tabs and line ends at either end. */
+  trim(this: Expr<K & 'text'>): Expr<'text'> { return onText(this, 'trim()', {op: 'trim'}); }
+  /** The text in capital letters. */
+  upper(this: Expr<K & 'text'>): Expr<'text'> { return onText(this, 'upper()', {op: 'upper'}); }
+  /** The text in small letters. */
+  lower(this: Expr<K & 'text'>): Expr<'text'> { return onText(this, 'lower()', {op: 'lower'}); }
+  /**
+   * The characters from `start` up to but not including `end`. Both count from 0, or back from
+   * the end of the text when negative, so `.slice(0, 3)` is the first three characters and
+   * `.slice(-4)` the last four. A character such as an emoji, which JavaScript counts as two, is one.
+   */
+  slice(this: Expr<K & 'text'>, start: number, end?: number): Expr<'text'> {
+    whole('start', start);
+    if (end !== undefined) whole('end', end);
+    return onText(this, end === undefined ? `slice(${start})` : `slice(${start}, ${end})`, {op: 'slice', start, end: end ?? null});
+  }
+  /**
+   * One of the parts between separators, such as `.part('-', 0)` for the first. Parts count from 0,
+   * or back from the last when negative. A text without that part gives null.
+   */
+  part(this: Expr<K & 'text'>, separator: string, index: number): Expr<'text'> {
+    plain('separator', separator);
+    whole('index', index);
+    return onText(this, `part(${JSON.stringify(separator)}, ${index})`, {op: 'part', separator, index});
+  }
+  /** The text with every `old` in it replaced by `by`. Neither is a pattern. */
+  replace(this: Expr<K & 'text'>, old: string, by: string): Expr<'text'> {
+    plain('old', old);
+    plain('by', by, true);
+    return onText(this, `replace(${JSON.stringify(old)}, ${JSON.stringify(by)})`, {op: 'replace', old, new: by});
+  }
+  /** The text made `length` characters long by putting `fill` before it: `.padStart(6, '0')` makes `42` into `000042`. A longer text is unchanged. */
+  padStart(this: Expr<K & 'text'>, length: number, fill: string): Expr<'text'> { return pad(this, 'padStart', length, fill, 'start'); }
+  /** The text made `length` characters long by putting `fill` after it. */
+  padEnd(this: Expr<K & 'text'>, length: number, fill: string): Expr<'text'> { return pad(this, 'padEnd', length, fill, 'end'); }
+
   toText(): Expr<'text'> { return cast(this, 'text', 'toText()'); }
   toInteger(): Expr<'integer'> { return cast(this, 'integer', 'toInteger()'); }
   toDecimal(): Expr<'decimal'> { return cast(this, 'decimal', 'toDecimal()'); }
@@ -225,6 +261,25 @@ function rounds(scale: unknown, rounding: Rounding): void {
   if (!Number.isInteger(scale) || (scale as number) < 0 || (scale as number) > 38)
     throw new TypeError(`scale is a whole number of decimal places from 0 to 38, not ${scale}`);
   if (!roundings.includes(rounding)) throw new TypeError(`there is no rounding ${rounding}; it is one of ${roundings.join(', ')}`);
+}
+function whole(name: string, value: unknown): void {
+  if (!Number.isSafeInteger(value)) throw new TypeError(`${name} is a whole number, not ${value}`);
+}
+/** Refuses anything but text written into the recipe. */
+function plain(name: string, value: unknown, empty = false): void {
+  if (typeof value !== 'string') throw new TypeError(`${name} is text written in the recipe, such as '-', not ${value}`);
+  if (!value && !empty) throw new TypeError(`${name} needs at least one character`);
+}
+function onText(of: AnyExpr, call: string, declared: Json): Expr<'text'> {
+  if (of.kind !== 'text') throw new TypeError(`cannot write ${of}.${call}: ${of} is ${of.kind}, not text; convert it with .toText()`);
+  return change(of, 'text', {...declared, expr: of.declared}, call);
+}
+function pad(of: AnyExpr, method: string, length: number, fill: string, side: 'start' | 'end'): Expr<'text'> {
+  if (!Number.isInteger(length) || length < 1 || length > 1000)
+    throw new TypeError(`length is a whole number of characters from 1 to 1000, not ${length}`);
+  plain('fill', fill);
+  if ([...fill].length !== 1) throw new TypeError(`fill is one character, not ${JSON.stringify(fill)}`);
+  return onText(of, `${method}(${length}, ${JSON.stringify(fill)})`, {op: 'pad', length, fill, side});
 }
 const isNumeric = (kind: Kind) => kind === 'decimal' || kind === 'integer';
 
@@ -378,6 +433,20 @@ export function coalesce<K extends Kind>(value: Expr<K>, ...others: Operand<K>[]
   oneKind('coalesce()', values);
   return new Expr(value.kind, {op: 'coalesce', values: values.map(v => v.declared)}, `coalesce(${values.map(v => v.text).join(', ')})`,
     sameRows(...values), values.flatMap(v => v.uses));
+}
+
+/**
+ * Text values one after another, with `separator` between them: `joinText([line.region, line.code], '-')`
+ * gives `EU-104`. It is null when any of the values is, so give one that may be missing as `coalesce(value, '')`.
+ */
+export function joinText(values: readonly Operand<'text'>[], separator = ''): Expr<'text'> {
+  if (!Array.isArray(values) || !values.length) throw new TypeError('joinText() takes a list of at least one value');
+  plain('separator', separator, true);
+  const listed = values.map(value => value instanceof Expr ? value as AnyExpr : literal('text', value));
+  for (const value of listed)
+    if (value.kind !== 'text') throw new TypeError(`joinText() joins text, and ${value} is ${value.kind}; convert it with .toText()`);
+  return new Expr('text', {op: 'join_text', values: listed.map(v => v.declared), separator},
+    `joinText([${listed.map(v => v.text).join(', ')}]${separator ? `, ${JSON.stringify(separator)}` : ''})`, sameRows(...listed), listed.flatMap(v => v.uses));
 }
 
 /** `then` where the condition `when` is true, and `otherwise` everywhere else. */

@@ -6,7 +6,7 @@ use crate::{
     scalar::Decimal,
     validation::{canonical_value, expression_type, value_type},
 };
-use smol_str::ToSmolStr;
+use smol_str::{SmolStr, StrExt, ToSmolStr};
 use std::cmp::Ordering;
 fn fail(code: &str, message: impl Into<String>) -> Error {
     Error::new(code, Phase::Execution, message)
@@ -36,6 +36,21 @@ fn truth(v: &Value) -> Result<Option<bool>> {
         Value::Boolean { value } => Ok(Some(*value)),
         _ => Err(fail("TYPE_MISMATCH", "Boolean required")),
     }
+}
+fn text(v: &Value) -> Result<&SmolStr> {
+    if let Value::String { value } = v {
+        Ok(value)
+    } else {
+        Err(fail("TYPE_MISMATCH", "text required"))
+    }
+}
+/// `change` applied to a text, or null for a null.
+fn on_text(value: Value, change: impl FnOnce(&SmolStr) -> Result<SmolStr>) -> Result<Value> {
+    if value == Value::Null {
+        return Ok(value);
+    }
+    let value = change(text(&value)?)?;
+    Ok(Value::String { value })
 }
 fn bv(b: Option<bool>) -> Value {
     b.map(|value| Value::Boolean { value })
@@ -347,6 +362,50 @@ where
                 .quantize(*scale, *rounding)
                 .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?))
         }
+        Trim { expr } => on_text(next(expr)?, |t| Ok(t.trim().into())),
+        Upper { expr } => on_text(next(expr)?, |t| Ok(t.to_uppercase_smolstr())),
+        // Not smol_str's own, which gives a Greek sigma the wrong form at the end of a word.
+        Lower { expr } => on_text(next(expr)?, |t| Ok(t.to_lowercase().into())),
+        JoinText { values, separator } => {
+            let mut parts = smallvec::SmallVec::<[SmolStr; 4]>::new();
+            let mut missing = false;
+            // Each is calculated, so that a null does not hide a later failure.
+            for e in values {
+                match next(e)? {
+                    Value::Null => missing = true,
+                    value => parts.push(text(&value)?.clone()),
+                }
+            }
+            if missing {
+                return Ok(Value::Null);
+            }
+            let value = crate::text::join(&parts, separator)?;
+            Ok(Value::String { value })
+        }
+        Slice { expr, start, end } => on_text(next(expr)?, |t| {
+            Ok(crate::text::slice(t, *start, *end).into())
+        }),
+        Part {
+            expr,
+            separator,
+            index,
+        } => {
+            let value = next(expr)?;
+            if value == Value::Null {
+                return Ok(value);
+            }
+            let part = crate::text::part(text(&value)?, separator, *index);
+            Ok(part.map_or(Value::Null, |part| Value::String { value: part.into() }))
+        }
+        Replace { expr, old, new } => on_text(next(expr)?, |t| crate::text::replace(t, old, new)),
+        Pad {
+            expr,
+            length,
+            fill,
+            side,
+        } => on_text(next(expr)?, |t| {
+            Ok(crate::text::pad(t, *length, fill, *side == PadSide::Start))
+        }),
         Aggregate { .. } => aggregate(expr),
     }
 }

@@ -71,6 +71,7 @@ in camel case, and options go in an object. These differ:
 | `a == b`, `a < b`, `a <= b`, `a > b`, `a >= b` | `a.equals(b)`, `a.lessThan(b)`, `a.atMost(b)`, `a.moreThan(b)`, `a.atLeast(b)` |
 | `a.divide(b, scale=4, on_zero="null")` | `a.divide(b, {scale: 4, onZero: 'null'})` |
 | `-a`, `abs(a)` | `a.negate()`, `a.abs()` |
+| `rsp.join_text([a, b], "-")` | `rsp.joinText([a, b], '-')` |
 | `a & b`, `a \| b`, `~a` | `a.and(b)`, `a.or(b)`, `a.not()` |
 | `Decimal("1.10")`, `date(2026, 1, 31)` | `'1.10'`, `'2026-01-31'` beside a decimal or a date |
 | `100 - value`, or a `Decimal` as a column | `rsp.constant('decimal', 100).minus(value)` |

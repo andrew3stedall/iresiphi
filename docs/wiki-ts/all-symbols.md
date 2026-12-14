@@ -39,6 +39,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`inRange`](writing/README.md#inrange) | Authoring | Relationship condition: numeric value falls inside a target band. |
 | [`inspect`](functions/README.md#inspect) | Runtime | Asynchronously say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`integer`](writing/README.md#field-helpers) | Authoring | Declare an Int64 `Field<'integer'>`. |
+| [`joinText`](writing/README.md#jointext) | Authoring | Text values one after another, with a separator between them. |
 | [`json`](functions/README.md#json) | File Binding | Bind a JSON file. |
 | [`load`](functions/README.md#load) | Runtime | Synchronously open and validate a saved `.iresiphi` file into a `Recipe`. |
 | [`month`](writing/README.md#field-helpers) | Authoring | Declare the `'YYYY-MM'` month field of a population record. |
@@ -63,7 +64,7 @@ Complete alphabetical index of every public class, handle type, function, method
 
 | Class / Handle | Methods | Properties |
 | --- | --- | --- |
-| [`Expr<K>`](classes/expr.md) | `plus`, `minus`, `times`, `divide`, `negate`, `abs`, `round`, `equals`, `lessThan`, `atMost`, `moreThan`, `atLeast`, `and`, `or`, `not`, `isIn`, `isNull`, `toText`, `toInteger`, `toDecimal`, `toDate`, `toBoolean`, `sum`, `min`, `max`, `single`, `toString` | `kind` |
+| [`Expr<K>`](classes/expr.md) | `plus`, `minus`, `times`, `divide`, `negate`, `abs`, `round`, `equals`, `lessThan`, `atMost`, `moreThan`, `atLeast`, `and`, `or`, `not`, `isIn`, `isNull`, `trim`, `upper`, `lower`, `slice`, `part`, `replace`, `padStart`, `padEnd`, `toText`, `toInteger`, `toDecimal`, `toDate`, `toBoolean`, `sum`, `min`, `max`, `single`, `toString` | `kind` |
 | [`Field<K>`](classes/field.md) | — | `kind`, `path`, `nullable`, `month` |
 | [`IresiphiError`](classes/iresiphi-error.md) | *(inherited from `Error`)* | `name`, `message`, `code`, `phase`, `record`, `report`, `report_id` |
 | [`Output<C>`](classes/output.md) | — | Declared output columns (`Column<N, K>`) |

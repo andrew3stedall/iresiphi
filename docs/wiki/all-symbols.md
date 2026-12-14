@@ -23,6 +23,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`in_month`](writing/related-rows.md#in_month) | Condition: a date falls in the month of a population row. |
 | [`in_range`](writing/related-rows.md#in_range) | Condition: a number falls in a band. |
 | [`integer`](writing/records-and-sources.md#fields) | Declare a whole-number field. |
+| [`join_text`](writing/values.md#join_text) | Text values one after another. |
 | [`month`](writing/populations-and-shares.md#month) | Declare the month of a population row. |
 | [`Output`](classes/output.md) | Declared output table class returned by [`output()`](writing/outputs.md#output). |
 | [`output`](writing/outputs.md#output) | A table of results. |
@@ -37,7 +38,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | On | Methods |
 | --- | --- |
 | Rows of a `Record` | [`lookup`](writing/related-rows.md#lookup), [`details`](writing/related-rows.md#details) |
-| A value (`Expr`) | [`round`](writing/values.md#round), [`divide`](writing/values.md#divide), [`is_null`](writing/values.md#is_null), [`is_in`](writing/values.md#is_in), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](writing/values.md#conversions), [`sum`, `min`, `max`](writing/values.md#sum-min-and-max), [`single`](writing/values.md#single) |
+| A value (`Expr`) | [`round`](writing/values.md#round), [`divide`](writing/values.md#divide), [`is_null`](writing/values.md#is_null), [`is_in`](writing/values.md#is_in), [`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad_start`, `pad_end`](writing/values.md#text), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](writing/values.md#conversions), [`sum`, `min`, `max`](writing/values.md#sum-min-and-max), [`single`](writing/values.md#single) |
 
 ---
 
@@ -117,14 +118,18 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`FORMAT_VERSION`](builders/README.md#format_version) | Constant | Builder format version string (`"0.1"`). |
 | [`int64_type`](types/README.md#int64_type) | Type | Declare a signed 64-bit integer scalar type. |
 | [`is_null`](expressions/comparison-and-logic.md#is_null) | Expression | Return `True` if an expression evaluates to null, else `False`. |
+| [`join_text`](expressions/text.md#join_text) | Expression | Text values one after another, with a separator between them. |
 | [`less`](expressions/comparison-and-logic.md#less) | Expression | Strict less-than comparison (`left < right`). |
 | [`less_equal`](expressions/comparison-and-logic.md#less_equal) | Expression | Less-than-or-equal comparison (`left <= right`). |
 | [`lit`](expressions/references-and-literals.md#lit) | Expression | Wrap an exact Python scalar as a literal expression. |
+| [`lower`](expressions/text.md#trim-upper-and-lower) | Expression | The text in small letters. |
 | [`months`](builders/populations-and-allocation.md#months) | Builder | Declare a finite calendar-month period set (`YYYY-MM`). |
 | [`multiply`](expressions/arithmetic-and-precision.md#multiply) | Expression | Exact integer or decimal multiplication (`left * right`). |
 | [`not_`](expressions/comparison-and-logic.md#not_) | Expression | Three-valued logical NOT. |
 | [`or_`](expressions/comparison-and-logic.md#or_) | Expression | Three-valued logical OR. |
 | [`output`](builders/outputs-features-recipes.md#output) | Builder | Declare an output table anchored at a source or population. |
+| [`pad`](expressions/text.md#pad) | Expression | Fill a text to a length with one character. |
+| [`part`](expressions/text.md#part) | Expression | One of the parts of a text between separators. |
 | [`period_match`](builders/relationships.md#period_match) | Builder | Match a population's period key against a target date's calendar month. |
 | [`policy`](builders/runtime-bindings-policy.md#policy) | Runtime | Declare runtime access roots, limits, placement, transfers, and evidence policy. |
 | [`population`](builders/populations-and-allocation.md#population) | Builder | Declare an explicit recipient × period output population. |
@@ -133,11 +138,15 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`recipe`](builders/outputs-features-recipes.md#recipe) | Builder | Assemble a complete portable `.iresiphi` recipe dictionary. |
 | [`ref`](expressions/references-and-literals.md#ref) | Expression | Reference a field on a source, population, or to-one relationship path. |
 | [`relationship`](builders/relationships.md#relationship) | Builder | Declare a typed, directional join between sources or populations. |
+| [`replace`](expressions/text.md#replace) | Expression | Replace every match of a text. |
+| [`slice`](expressions/text.md#slice) | Expression | Some characters of a text. |
 | [`source`](builders/sources-and-schema.md#source) | Builder | Declare a source projection, record identity, grain, and uniqueness checks. |
 | [`string_type`](types/README.md#string_type) | Type | Declare a UTF-8 string scalar type. |
 | [`subtract`](expressions/arithmetic-and-precision.md#subtract) | Expression | Exact integer or decimal subtraction (`left - right`). |
 | [`tagged`](types/README.md#tagged) | Type | Convert an exact Python scalar into its tagged transport dictionary. |
+| [`trim`](expressions/text.md#trim-upper-and-lower) | Expression | The text without white space at either end. |
 | [`unique_key`](builders/sources-and-schema.md#unique_key) | Builder | Declare a per-line business-key uniqueness check on a source. |
+| [`upper`](expressions/text.md#trim-upper-and-lower) | Expression | The text in capital letters. |
 | [`valid_on`](expressions/comparison-and-logic.md#valid_on) | Expression | Evaluate half-open date validity (`valid_from <= date < valid_to`). |
 | [`validity`](builders/relationships.md#validity) | Builder | Add effective-date window qualification to a relationship. |
 
@@ -151,7 +160,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`CancellationToken`](classes/cancellation-token.md) | [`cancel`](classes/cancellation-token.md#cancel), [`cancel_at`](classes/cancellation-token.md#cancel_at) | [`cancelled`](classes/cancellation-token.md#cancelled) |
 | [`Catalog`](classes/catalog.md) | [`close`](classes/catalog.md#close) (context manager) | [`closed`](classes/catalog.md#closed) |
 | [`ExecutionContext`](classes/execution-context.md) | [`run`](classes/execution-context.md#run) | — |
-| [`Expr`](classes/expr.md) | [`divide`](classes/expr.md#divide), [`round`](classes/expr.md#round), [`is_in`](classes/expr.md#is_in), [`is_null`](classes/expr.md#is_null), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](classes/expr.md#conversions), [`sum`, `min`, `max`](classes/expr.md#sum-min-max), [`single`](classes/expr.md#single), operators (`+ - * -x abs == != < <= > >= & \| ~`) | — |
+| [`Expr`](classes/expr.md) | [`divide`](classes/expr.md#divide), [`round`](classes/expr.md#round), [`is_in`](classes/expr.md#is_in), [`is_null`](classes/expr.md#is_null), [`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad_start`, `pad_end`](classes/expr.md#text), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](classes/expr.md#conversions), [`sum`, `min`, `max`](classes/expr.md#sum-min-max), [`single`](classes/expr.md#single), operators (`+ - * -x abs == != < <= > >= & \| ~`) | — |
 | [`Field`](classes/field.md) | [`__set_name__`, `__get__`](classes/field.md#descriptor-protocol) | [`name`, `kind`, `path`, `nullable`, `month`](classes/field.md#attributes) |
 | [`HandleClosedError`](exceptions/handle-closed-error.md) | Inherited from [`IresiphiError`](exceptions/iresiphi-error.md) | [`code`, `phase`, `subject`, `record`, `report`](exceptions/handle-closed-error.md#inherited-attributes) |
 | [`IresiphiError`](exceptions/iresiphi-error.md) | [`__str__`, `__reduce__`](exceptions/iresiphi-error.md#methods-and-formatting) | [`code`, `phase`, `message`, `context`, `severity`, `subject`, `check`, `remediation`, `record`, `report`, `report_id`](exceptions/iresiphi-error.md#attributes) |

@@ -168,6 +168,10 @@ Use `+ - *`, `-value`, `abs(value)`, comparisons, and `& | ~` with each comparis
 | `rsp.case(condition, then, otherwise)` | One of two values. |
 | `value.is_null()` | Whether the value is missing. |
 | `value.is_in(["A", "B"])` | Whether it equals one of them. |
+| `text.trim()`, `.upper()`, `.lower()` | The text without white space at its ends, in capital or in small letters. |
+| `text.slice(0, 3)`, `text.part("-", 0)` | Some of its characters, or the first part between separators. Negative positions count from the end. |
+| `text.replace(" ", "")`, `text.pad_start(6, "0")`, `.pad_end(6, " ")` | Every match replaced, or the text filled to a length. |
+| `rsp.join_text([line.region, line.code], "-")` | Text values one after another. Null when any of them is. |
 | `value.to_decimal()`, `to_integer()`, `to_text()`, `to_date()`, `to_boolean()` | Converts the type. |
 
 `/` is refused, because most quotients never end and a recipe has to say where they

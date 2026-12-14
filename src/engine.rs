@@ -368,6 +368,7 @@ fn at_record(mut e: Error, reference: &SourceReference) -> Error {
             | "INVALID_CAST"
             | "INVALID_VALUE"
             | "INVALID_INTERVAL"
+            | "TEXT_TOO_LONG"
     );
     let place = reference.place();
     if caused && e.samples.is_empty() && !place.is_empty() {

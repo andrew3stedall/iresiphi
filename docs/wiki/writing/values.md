@@ -173,6 +173,90 @@ show(id=lines.id, known=lines.sku.is_in(["A", "C"]))
 
 ---
 
+## Text
+
+Methods of a text value. Each gives text, and null for a null.
+
+```python signature
+Expr.trim(self)
+Expr.upper(self)
+Expr.lower(self)
+Expr.slice(self, start, end=None)
+Expr.part(self, separator, index)
+Expr.replace(self, old, new)
+Expr.pad_start(self, length, fill)
+Expr.pad_end(self, length, fill)
+```
+
+| Write | Gives |
+| --- | --- |
+| `.trim()` | The text without the spaces, tabs and line ends at either end, also the non-breaking spaces of web pages and workbooks. |
+| `.upper()`, `.lower()` | Capital or small letters. |
+| `.slice(0, 3)`, `.slice(-4)` | Characters from `start` up to but not including `end`, as Python's `text[0:3]`. |
+| `.part("-", 0)`, `.part("-", -1)` | The first or last part between separators, as Python's `text.split("-")[0]`. Null when there is no such part. |
+| `.replace(" ", "")` | Every `old` replaced by `new`. `old` is text, not a pattern. |
+| `.pad_start(6, "0")`, `.pad_end(6, " ")` | The text made `length` characters long, from 1 to 1000, with one character. A longer text is unchanged. |
+
+A value of another type raises `TypeError`. [Convert it](#conversions) with `.to_text()`.
+
+```csv parts.csv
+id,code
+1, eu-104
+2,EU-7-B
+3,us
+```
+
+```python
+class Part(rsp.Record, identity="id"):
+    id = rsp.text()
+    code = rsp.text()
+
+
+parts = rsp.source("parts", Part)
+clean = parts.code.trim().upper()
+output = rsp.output("example", one_row_per=parts, columns={
+    "clean": clean, "region": clean.slice(0, 2), "number": clean.part("-", 1).pad_start(4, "0")})
+with rsp.run(rsp.recipe("Example", output), {"parts": rsp.csv("parts.csv")}) as result:
+    for row in result.rows("example"):
+        print(row["clean"], row["region"], row["number"])
+```
+
+```text
+EU-104 EU 0104
+EU-7-B EU 0007
+US US None
+```
+
+---
+
+## `join_text`
+
+Text values one after another.
+
+```python signature
+rsp.join_text(values, separator="")
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `values` | A list of text values and constants, with at least one. |
+| `separator` | The text to put between them. |
+
+It is null when any value is null. Give a value that may be missing as
+[`coalesce`](#coalesce)`(value, "")`.
+
+```python
+show(key=rsp.join_text([lines.sku, lines.id], "-"), code=rsp.join_text(["code ", lines.code]))
+```
+
+```text
+A-1 code 7
+A-2 None
+B-3 code 9
+```
+
+---
+
 ## Conversions
 
 The value as another type. Text that does not hold the type fails the run.
