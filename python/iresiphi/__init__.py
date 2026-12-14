@@ -30,7 +30,7 @@ from . import build
 from . import _native
 from .authoring import (
     Expr, Field, Output, Record, allocate, boolean, case, coalesce, constant, count, date, decimal, in_month, in_range,
-    integer, month, output, population, recipe, source, status, text, valid_on,
+    integer, join_text, month, output, population, recipe, source, status, text, valid_on,
 )
 from .build import policy
 from .files import csv, json, ndjson, sqlite, xlsx
@@ -54,6 +54,7 @@ __all__ = [
     "status",
     "constant",
     "coalesce",
+    "join_text",
     "case",
     "allocate",
     "output",

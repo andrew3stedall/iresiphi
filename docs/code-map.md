@@ -95,8 +95,8 @@ the recipe gives.
 
 - `lines.rs` hands parts of the anchor's records to worker threads. `line.rs`
   calculates one line: filter, columns, status.
-- `expressions.rs` prepares the expressions of an output, and `eval.rs` with
-  `scalar.rs` calculates them.
+- `expressions.rs` prepares the expressions of an output, and `eval.rs` calculates
+  them, with `scalar.rs` for decimals and `text.rs` for text.
 - `records.rs` gives a line the records it reads, fetching them from disk if needed.
 - `line_evidence.rs` records where the line's values came from.
 - `groups.rs` reduces lines to one row per group. `summaries.rs` does it for an output

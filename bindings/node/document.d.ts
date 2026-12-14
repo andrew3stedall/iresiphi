@@ -19,6 +19,12 @@ export type Expression =
   | {op: 'case'; condition: Expression; then: Expression; otherwise: Expression}
   | {op: 'cast'; expr: Expression; data_type: DataType}
   | {op: 'quantize'; expr: Expression; scale: number | bigint; rounding: Rounding}
+  | {op: 'trim' | 'upper' | 'lower'; expr: Expression}
+  | {op: 'join_text'; values: Expression[]; separator?: string}
+  | {op: 'slice'; expr: Expression; start: number | bigint; end?: number | bigint | null}
+  | {op: 'part'; expr: Expression; separator: string; index: number | bigint}
+  | {op: 'replace'; expr: Expression; old: string; new: string}
+  | {op: 'pad'; expr: Expression; length: number | bigint; fill: string; side: 'start' | 'end'}
   | {op: 'aggregate'; relationship: string; function: AggregateFunction; field?: string | null; expr?: Expression; filter?: Expression | null};
 export type AggregateFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null';
 

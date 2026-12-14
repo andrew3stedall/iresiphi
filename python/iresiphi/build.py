@@ -158,6 +158,44 @@ def quantize(expr, scale, rounding="half_even"):
     return {"op": "quantize", "expr": expr, "scale": scale, "rounding": rounding}
 
 
+def trim(expr):
+    """The text without the white space at either end."""
+    return {"op": "trim", "expr": expr}
+
+
+def upper(expr):
+    return {"op": "upper", "expr": expr}
+
+
+def lower(expr):
+    return {"op": "lower", "expr": expr}
+
+
+def join_text(*values, separator=""):
+    """Text values one after another, with ``separator`` between them. Null when any of them is."""
+    return {"op": "join_text", "values": list(values), "separator": separator}
+
+
+def slice(expr, start, end=None):
+    """The characters from ``start`` up to but not including ``end``, as Python's ``text[start:end]``."""
+    return {"op": "slice", "expr": expr, "start": start, "end": end}
+
+
+def part(expr, separator, index):
+    """One of the parts between separators, as Python's ``text.split(separator)[index]``. Null when there is no such part."""
+    return {"op": "part", "expr": expr, "separator": separator, "index": index}
+
+
+def replace(expr, old, new):
+    """Every ``old`` in the text replaced by ``new``. ``old`` is text and not a pattern."""
+    return {"op": "replace", "expr": expr, "old": old, "new": new}
+
+
+def pad(expr, length, fill, side="start"):
+    """The text made ``length`` characters long with the character ``fill``, at its ``start`` or ``end``. A longer text is unchanged."""
+    return {"op": "pad", "expr": expr, "length": length, "fill": fill, "side": side}
+
+
 def valid_on(date, valid_from, valid_to):
     return {"op": "valid_on", "date": date, "valid_from": valid_from, "valid_to": valid_to}
 

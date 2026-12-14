@@ -52,6 +52,21 @@ Because JavaScript does not support operator overloading, all arithmetic, compar
 | `or` | `cond.or(other)` | `Expr<'boolean'>` | Three-valued Kleene logical OR. |
 | `not` | `cond.not()` | `Expr<'boolean'>` | Three-valued Kleene logical NOT. |
 
+### Text (`Expr<'text'>` only)
+
+Each gives null for a null. Positions count characters from 0, or back from the end when negative.
+
+| Method | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `trim` | `expr.trim()` | `Expr<'text'>` | Without the spaces, tabs and line ends at either end, also non-breaking spaces. |
+| `upper` | `expr.upper()` | `Expr<'text'>` | In capital letters. |
+| `lower` | `expr.lower()` | `Expr<'text'>` | In small letters. |
+| `slice` | `expr.slice(start, end?)` | `Expr<'text'>` | Characters from `start` up to but not including `end`. An emoji is one character here, and two in a JavaScript string. |
+| `part` | `expr.part(separator, index)` | `Expr<'text'>` | One of the parts between separators. Null when there is no such part. |
+| `replace` | `expr.replace(old, by)` | `Expr<'text'>` | *Every* `old` replaced by `by`, unlike JavaScript's `replace`. `old` is text, not a pattern. |
+| `padStart` | `expr.padStart(length, fill)` | `Expr<'text'>` | Filled to `length` characters (`1..1000`) with one character before the text. A longer text is unchanged. |
+| `padEnd` | `expr.padEnd(length, fill)` | `Expr<'text'>` | The same, with the character after the text. |
+
 ### Type Conversions (Any `K`)
 
 | Method | Signature | Returns | Description |
@@ -106,6 +121,7 @@ const remaining = rsp.constant('decimal', 100).minus(share);
 | --- | --- |
 | `rsp.constant(kind, value)` | Lift a constant into an `Expr<K>`. |
 | `rsp.coalesce(value, ...others)` | First non-null value among expressions/constants of type `K`. |
+| `rsp.joinText(values, separator = '')` | Text values one after another, with `separator` between them. |
 | `rsp.case(when, then, otherwise)` | Conditional expression (`then` where `when` is true, else `otherwise`). |
 | `rsp.count(what, {where?} = {})` | Count detail rows, `Output` rows, or non-null values of an `Expr`. |
 | `rsp.status(rows?)` | Row resolution status (`'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'`, `'unresolved'`). |

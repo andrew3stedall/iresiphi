@@ -41,6 +41,7 @@ const files = {
 const some = (...names) => Object.fromEntries(names.map(name => [name, files[name]]));
 const SIGNS = '31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3';
 const QUOTIENTS = '4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21d74';
+const TEXTS = 'f9cb268fc45e782af780667703a6be409693fb63a2ffc3365a1506be5bca07cb';
 /** Each line's price on the day it was sold. */
 const priced = () => lines.lookup(prices, {on: {sku: lines.sku}, when: rsp.validOn(lines.sold, prices.start, prices.end)});
 
@@ -95,6 +96,31 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
     assert.deepEqual(values(total[0]), {size: '1.50', sizes: '4.50', credit: '1.50'});
   });
 
+  test('text', async () => {
+    // tests/python_authoring.py makes the same recipe and expects the same hash.
+    const item = rsp.source('items', rsp.record({
+      id: rsp.text(), kind: rsp.text({nullable: true}), amount: rsp.decimal({nullable: true}), count: rsp.integer(),
+    }, {identity: 'id'}));
+    const review = rsp.output('review', {oneRowPer: item, columns: {
+      clean: item.kind.trim().upper(), lower: item.kind.lower(),
+      first: item.kind.trim().slice(0, 2), last: item.kind.slice(-2), most: item.kind.slice(1, -1),
+      region: item.kind.part('-', 0).trim(), number: item.kind.part('-', 1),
+      plain: item.kind.replace('-', '').replace(' ', ''),
+      before: item.id.padStart(4, '0'), after: item.id.padEnd(3, '.'),
+      key: rsp.joinText([item.id, item.count.toText(), 'x'], '/'), both: rsp.joinText([item.id, item.kind]),
+      filled: rsp.joinText([item.id, rsp.coalesce(item.kind, '')], ':'),
+    }});
+    const recipe = rsp.recipe('texts', [review, rsp.output('total', {oneRowPer: review.clean, columns: {rows: rsp.count(review)}})]);
+    assert.equal(recipe.hash, TEXTS);
+    const names = ['clean', 'lower', 'first', 'last', 'most', 'region', 'number', 'plain', 'before', 'after', 'key', 'both', 'filled'];
+    const {review: rows} = await collect(recipe, {items: 'id,kind,amount,count\n1,eu-10 ,1,2\n2,EU-10,1,-4\n3,\\N,1,0\n4,us,1,0\n'});
+    assert.deepEqual(rows.map(row => names.map(name => row[name])), [
+      ['EU-10', 'eu-10 ', 'eu', '0 ', 'u-10', 'eu', '10 ', 'eu10', '0001', '1..', '1/2/x', '1eu-10 ', '1:eu-10 '],
+      ['EU-10', 'eu-10', 'EU', '10', 'U-1', 'EU', '10', 'EU10', '0002', '2..', '2/-4/x', '2EU-10', '2:EU-10'],
+      [null, null, null, null, null, null, null, null, '0003', '3..', '3/0/x', null, '3:'],
+      ['US', 'us', 'us', 'us', '', 'us', null, 'us', '0004', '4..', '4/0/x', '4us', '4:us'],
+    ]);
+  });
   test('division', async () => {
     // tests/python_authoring.py makes the same recipe and expects the same hash.
     const item = rsp.source('items', rsp.record({
@@ -383,6 +409,15 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails("onZero is 'error' or 'null'", () => lines.quantity.divide(2, {scale: 2, onZero: 0}));
   fails('the number 0.5 is not exact', () => lines.quantity.divide(0.5, {scale: 2}));
   fails('convert the integer with .toDecimal()', () => lines.quantity.divide(lines.id.toInteger(), {scale: 2}));
+  fails('cannot write lines.quantity.trim(): lines.quantity is decimal, not text; convert it with .toText()', () => lines.quantity.trim());
+  fails('start is a whole number, not 1.5', () => lines.sku.slice(1.5));
+  fails('index is a whole number, not undefined', () => lines.sku.part('-'));
+  fails('separator is text written in the recipe', () => lines.sku.part(lines.id, 0));
+  fails('old needs at least one character', () => lines.sku.replace('', 'x'));
+  fails('fill is one character, not "00"', () => lines.sku.padStart(4, '00'));
+  fails('from 1 to 1000, not 0', () => lines.sku.padEnd(0, '0'));
+  fails('lines.quantity is decimal; convert it with .toText()', () => rsp.joinText([lines.sku, lines.quantity]));
+  fails('joinText() takes a list of at least one value', () => rsp.joinText([]));
   fails('lines.sku is text, and 1 is not text', () => rsp.case(lines.sku.equals('A'), lines.sku, 1));
   fails('not a number to sum', () => refund.reason.sum());
   // Rows.

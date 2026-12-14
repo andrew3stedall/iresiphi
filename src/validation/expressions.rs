@@ -5,7 +5,7 @@ use super::{
     ownership::check_not_repeated,
     values::value_type,
 };
-use crate::model::*;
+use crate::{model::*, text::LONGEST_PAD};
 use std::collections::BTreeSet;
 
 pub(super) fn check_scale(scale: u8) -> Result<()> {
@@ -29,6 +29,24 @@ fn compatible(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>> {
 pub(super) fn boolean(t: Option<Type>) -> Result<()> {
     if t.is_some() && t != Some(Type::Boolean) {
         return Err(error("TYPE_MISMATCH", "Boolean required"));
+    }
+    Ok(())
+}
+
+/// The type of an operation on text, which is text. Fails for any other input.
+fn text(t: Option<Type>) -> Result<Option<Type>> {
+    match t {
+        None | Some(Type::String) => Ok(Some(Type::String)),
+        _ => Err(error("TYPE_MISMATCH", "text required; cast it to string")),
+    }
+}
+
+fn not_empty(op: &str, name: &str, value: &str) -> Result<()> {
+    if value.is_empty() {
+        return Err(error(
+            "INVALID_EXPRESSION",
+            format!("{op} requires a {name} of at least one character"),
+        ));
     }
     Ok(())
 }
@@ -125,6 +143,45 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             }
             check_scale(*scale)?;
             Ok(Some(Type::Decimal))
+        }
+        Trim { expr } | Upper { expr } | Lower { expr } | Slice { expr, .. } => {
+            text(infer(expr, r, visiting)?)
+        }
+        JoinText { values, .. } => {
+            if values.is_empty() {
+                return Err(error("INVALID_EXPRESSION", "join_text requires values"));
+            }
+            for v in values {
+                text(infer(v, r, visiting)?)?;
+            }
+            Ok(Some(Type::String))
+        }
+        Part {
+            expr, separator, ..
+        } => {
+            not_empty("part", "separator", separator)?;
+            text(infer(expr, r, visiting)?)
+        }
+        Replace { expr, old, .. } => {
+            not_empty("replace", "old", old)?;
+            text(infer(expr, r, visiting)?)
+        }
+        Pad {
+            expr, length, fill, ..
+        } => {
+            if fill.chars().count() != 1 {
+                return Err(error(
+                    "INVALID_EXPRESSION",
+                    format!("pad fills with one character, not {fill:?}"),
+                ));
+            }
+            if !(1..=LONGEST_PAD).contains(length) {
+                return Err(error(
+                    "INVALID_EXPRESSION",
+                    format!("pad makes a text of 1 to {LONGEST_PAD} characters, not {length}"),
+                ));
+            }
+            text(infer(expr, r, visiting)?)
         }
         Aggregate {
             relationship: id,
@@ -345,20 +402,30 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         | LessEqual { left, right }
         | And { left, right }
         | Or { left, right } => vec![left, right],
-        Not { expr } | IsNull { expr } | Cast { expr, .. } | Quantize { expr, .. } => vec![expr],
+        Not { expr }
+        | IsNull { expr }
+        | Cast { expr, .. }
+        | Quantize { expr, .. }
+        | Trim { expr }
+        | Upper { expr }
+        | Lower { expr }
+        | Slice { expr, .. }
+        | Part { expr, .. }
+        | Replace { expr, .. }
+        | Pad { expr, .. } => vec![expr],
         ValidOn {
             date,
             valid_from,
             valid_to,
         } => vec![date, valid_from, valid_to],
-        Coalesce { values } => values.iter().collect(),
+        Coalesce { values } | JoinText { values, .. } => values.iter().collect(),
         Case {
             condition,
             then,
             otherwise,
         } => vec![condition, then, otherwise],
         Aggregate { expr, filter, .. } => expr.iter().chain(filter).map(|e| &**e).collect(),
-        _ => vec![],
+        Literal { .. } | Field { .. } | Feature { .. } => vec![],
     }
 }
 

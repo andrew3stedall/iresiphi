@@ -201,6 +201,54 @@ class Expr:
                         "negate with ~, ask for one of several values with .is_in([...]), "
                         "and put each comparison in parentheses")
 
+    # -- text ----------------------------------------------------------------
+
+    def trim(self) -> Expr:
+        """The text without the spaces, tabs and line ends at either end."""
+        return self._as_text("trim()", b.trim)
+
+    def upper(self) -> Expr:
+        """The text in capital letters."""
+        return self._as_text("upper()", b.upper)
+
+    def lower(self) -> Expr:
+        """The text in small letters."""
+        return self._as_text("lower()", b.lower)
+
+    def slice(self, start: int, end: int | None = None) -> Expr:
+        """The characters from ``start`` up to but not including ``end``, as ``text[start:end]``.
+
+        Both count from 0, or back from the end of the text when negative, so
+        ``.slice(0, 3)`` is the first three characters and ``.slice(-4)`` the last four."""
+        for name, position in (("start", start), ("end", end)):
+            if not _whole(position) and not (name == "end" and position is None):
+                raise TypeError(f"{name} is a whole number of characters, not {position!r}")
+        shown = f"slice({start})" if end is None else f"slice({start}, {end})"
+        return self._as_text(shown, b.slice, start, end)
+
+    def part(self, separator: str, index: int) -> Expr:
+        """One of the parts between separators, such as ``.part("-", 0)`` for the first.
+
+        Parts count from 0, or back from the last when negative. A text without that
+        part gives null."""
+        if not _whole(index):
+            raise TypeError(f"index is the whole number of a part, where 0 is the first, not {index!r}")
+        return self._as_text(f"part({separator!r}, {index})", b.part, _plain("separator", separator), index)
+
+    def replace(self, old: str, new: str) -> Expr:
+        """The text with every ``old`` in it replaced by ``new``. Neither is a pattern."""
+        return self._as_text(f"replace({old!r}, {new!r})", b.replace, _plain("old", old), _plain("new", new, empty=True))
+
+    def pad_start(self, length: int, fill: str) -> Expr:
+        """The text made ``length`` characters long by putting ``fill`` before it.
+
+        ``.pad_start(6, "0")`` makes ``"42"`` into ``"000042"``. A longer text is unchanged."""
+        return self._pad("pad_start", length, fill, "start")
+
+    def pad_end(self, length: int, fill: str) -> Expr:
+        """The text made ``length`` characters long by putting ``fill`` after it."""
+        return self._pad("pad_end", length, fill, "end")
+
     # -- conversions ---------------------------------------------------------
 
     def to_text(self) -> Expr: return self._cast("string")
@@ -242,6 +290,19 @@ class Expr:
 
     def _cast(self, kind: str) -> Expr:
         return self._with(kind, b.cast(self._declared, {"kind": kind}), f"{self}.to_{_KINDS.get(kind, kind)}()")
+
+    def _as_text(self, call: str, build: Callable[..., dict[str, Any]], *given: object) -> Expr:
+        if self._kind != "string":
+            raise TypeError(f"cannot write {self}.{call}: {self} is {_kind(self)}, not text; "
+                            "convert it with .to_text()")
+        return self._with("string", build(self._declared, *given), f"{self}.{call}")
+
+    def _pad(self, method: str, length: int, fill: str, side: str) -> Expr:
+        if not _whole(length) or not 1 <= length <= 1000:
+            raise ValueError(f"length is a whole number of characters from 1 to 1000, not {length!r}")
+        if len(_plain("fill", fill)) != 1:
+            raise ValueError(f"fill is one character, not {fill!r}")
+        return self._as_text(f"{method}({length}, {fill!r})", b.pad, length, fill, side)
 
     def _operand(self, other: Expr | Constant) -> Expr:
         if isinstance(other, Expr):
@@ -313,6 +374,19 @@ def constant(value: Constant) -> Expr:
     ``constant(1).divide(line.quantity, scale=4)`` is one over each line's quantity. Write a
     decimal as a ``Decimal``."""
     return _constant(value)
+
+
+def _whole(value: object) -> bool:
+    return type(value) is int
+
+
+def _plain(name: str, value: object, empty: bool = False) -> str:
+    """``value``, which has to be text written into the recipe."""
+    if not isinstance(value, str):
+        raise TypeError(f"{name} is text written in the recipe, such as \"-\", not {value!r}")
+    if not value and not empty:
+        raise ValueError(f"{name} needs at least one character")
+    return value
 
 
 def _rounds(scale: object, rounding: object) -> None:
@@ -438,6 +512,25 @@ def coalesce(value: Expr, *others: Expr | Constant) -> Expr:
     _one_kind("coalesce()", values)
     return Expr(value._kind, b.coalesce(*(v._declared for v in values)),
                 f"coalesce({', '.join(map(str, values))})", _same_rows(*values), sum((v._uses for v in values), ()))
+
+
+def join_text(values: Iterable[Expr | str], separator: str = "") -> Expr:
+    """Text values one after another, with ``separator`` between them.
+
+    ``join_text([line.region, line.code], "-")`` gives ``"EU-104"``. It is null when any of
+    the values is, so give one that may be missing as ``coalesce(value, "")``."""
+    if isinstance(values, (str, Expr)):
+        raise TypeError(f"join_text() takes a list of values, not {values!r}; write join_text([{values!r}, ...])")
+    listed = [value if isinstance(value, Expr) else _constant(value) for value in values]
+    if not listed:
+        raise TypeError("join_text() needs at least one value")
+    for value in listed:
+        if value._kind != "string":
+            raise TypeError(f"join_text() joins text, and {value} is {_kind(value)}; convert it with .to_text()")
+    between = f", {separator!r}" if _plain("separator", separator, empty=True) else ""
+    return Expr("string", b.join_text(*(v._declared for v in listed), separator=separator),
+                f"join_text([{', '.join(map(str, listed))}]{between})", _same_rows(*listed),
+                sum((v._uses for v in listed), ()))
 
 
 def case(when: Expr, then: Expr | Constant, otherwise: Expr | Constant) -> Expr:

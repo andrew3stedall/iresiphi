@@ -8,7 +8,7 @@ const review = rsp.output('review', {oneRowPer: line, columns: {sku: line.sku, q
 
 // Correct, so that an error below is the mistake and not the setup.
 line.quantity.times(price.price).times(2).times('1.1');
-review.unit.equals('kg'); review.one.plus(1);
+review.unit.equals('kg'); line.sku.trim().padStart(4, '0').equals('A'); rsp.joinText([line.sku, 'x'], '-').part('-', 0); review.one.plus(1);
 const bySku = rsp.output('by_sku', {oneRowPer: [review.sku, review.unit], columns: {quantity: review.quantity.sum()}});
 bySku.sku.equals('A'); rsp.output('by_unit', {oneRowPer: bySku.unit, columns: {quantity: bySku.quantity.max()}}).unit.equals('kg');
 const size: rsp.Expr<'text'> = rsp.case(line.quantity.moreThan(1), 'large', 'small');
@@ -37,6 +37,10 @@ line.quantity.times(line.count);
 line.sku.sum();
 // @ts-expect-error text is not rounded
 line.sku.round(2);
+// @ts-expect-error a decimal is not text
+line.quantity.trim();
+// @ts-expect-error text joined with a decimal
+rsp.joinText([line.sku, line.quantity]);
 // @ts-expect-error a division says how many decimal places it keeps
 line.quantity.divide(2);
 // @ts-expect-error text has no quotient

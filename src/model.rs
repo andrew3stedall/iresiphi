@@ -344,6 +344,52 @@ pub enum Expr {
         scale: u8,
         rounding: crate::scalar::Rounding,
     },
+    /// The text without the white space at either end.
+    Trim {
+        expr: Box<Expr>,
+    },
+    Upper {
+        expr: Box<Expr>,
+    },
+    Lower {
+        expr: Box<Expr>,
+    },
+    /// The values one after another, with the separator between them. Null when any of
+    /// them is.
+    JoinText {
+        values: Vec<Expr>,
+        #[serde(default)]
+        separator: String,
+    },
+    /// The characters from `start` up to but not including `end`. Both count from 0,
+    /// or back from the end of the text when negative.
+    Slice {
+        expr: Box<Expr>,
+        start: i64,
+        #[serde(default)]
+        end: Option<i64>,
+    },
+    /// One of the parts between separators, counted from 0, or back from the last when
+    /// negative. Null when the text has no such part.
+    Part {
+        expr: Box<Expr>,
+        separator: String,
+        index: i64,
+    },
+    /// Every `old` in the text replaced by `new`. `old` is text and not a pattern.
+    Replace {
+        expr: Box<Expr>,
+        old: String,
+        new: String,
+    },
+    /// The text made `length` characters long with the character `fill`. A longer text
+    /// is unchanged.
+    Pad {
+        expr: Box<Expr>,
+        length: u32,
+        fill: String,
+        side: PadSide,
+    },
     Aggregate {
         relationship: String,
         function: AggregateFunction,
@@ -356,6 +402,13 @@ pub enum Expr {
         #[serde(default)]
         filter: Option<Box<Expr>>,
     },
+}
+names! {
+    /// Where padding goes.
+    pub enum PadSide {
+        Start = "start",
+        End = "end",
+    }
 }
 names! {
     /// How an aggregate reduces many values to one. Format 0.1 has no others: an
@@ -925,6 +978,7 @@ pub fn default_remediation(code: &str) -> &'static str {
         "DIVISION_BY_ZERO" => {
             "Correct the zero divisor, or declare on_zero \"null\" (onZero: 'null' in TypeScript) so that dividing by zero gives null."
         }
+        "TEXT_TOO_LONG" => "Join shorter values, or replace with a shorter text.",
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => {
             "Correct the source records so every declared identity is present and unique, or declare a different identity."
         }

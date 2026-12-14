@@ -36,6 +36,12 @@ Nothing is evaluated while writing a recipe; `Expr` builds a typed expression tr
 | [`round`](#round) | `expr.round(scale, rounding="half_even")` | Round a `decimal` expression to `scale` decimal places. |
 | [`is_in`](#is_in) | `expr.is_in(values)` | Boolean check whether `expr` equals any value in `values`. |
 | [`is_null`](#is_null) | `expr.is_null()` | Boolean check whether `expr` is missing (`None`). |
+| [`trim`](#text) | `expr.trim()` | `text` without white space at either end. |
+| [`upper`, `lower`](#text) | `expr.upper()`, `expr.lower()` | `text` in capital or small letters. |
+| [`slice`](#text) | `expr.slice(start, end=None)` | Some characters of a `text`, as Python's `text[start:end]`. |
+| [`part`](#text) | `expr.part(separator, index)` | One of the parts of a `text` between separators, or `None`. |
+| [`replace`](#text) | `expr.replace(old, new)` | `text` with every `old` replaced by `new`. |
+| [`pad_start`, `pad_end`](#text) | `expr.pad_start(length, fill)`, `expr.pad_end(length, fill)` | `text` filled to `length` characters. |
 | [`to_text`](#conversions) | `expr.to_text()` | Convert to `text` (`string`). |
 | [`to_integer`](#conversions) | `expr.to_integer()` | Convert to `integer` (`int64`). |
 | [`to_decimal`](#conversions) | `expr.to_decimal()` | Convert to `decimal`. |
@@ -148,6 +154,43 @@ A `boolean` [`Expr`](expr.md) (always `True` or `False`, never `None`).
 
 ---
 
+### Text
+
+Clean, cut or fill a `text` expression.
+
+#### Syntax
+
+```python
+expr.trim() -> Expr
+expr.upper() -> Expr
+expr.lower() -> Expr
+expr.slice(start: int, end: int | None = None) -> Expr
+expr.part(separator: str, index: int) -> Expr
+expr.replace(old: str, new: str) -> Expr
+expr.pad_start(length: int, fill: str) -> Expr
+expr.pad_end(length: int, fill: str) -> Expr
+```
+
+#### Arguments
+
+- **`start`**, **`end`**: Character positions, counted from `0`, or back from the end when negative.
+- **`separator`**, **`old`**, **`new`**: Text written in the recipe, not an `Expr` and not a pattern. Only `new` may be empty.
+- **`index`**: The number of a part, from `0`, or back from the last when negative.
+- **`length`**: From `1` to `1000` characters.
+- **`fill`**: One character.
+
+#### Returns
+
+A `text` [`Expr`](expr.md). `None` gives `None`, and so does `part()` when the text has no such part.
+
+#### Usage Notes
+
+- Any other type raises `TypeError`; convert it with `.to_text()` first.
+- A replaced or joined text over 1 MiB fails the run with `TEXT_TOO_LONG`.
+- [Values](../writing/values.md#text) has a runnable example.
+
+---
+
 ### Conversions
 
 Explicitly convert `self` to another scalar type.
@@ -227,6 +270,7 @@ These top-level `iresiphi` functions also produce `Expr` values:
 | --- | --- | --- |
 | `rsp.constant(value)` | Lift a Python literal (`str`, `int`, `Decimal`, `datetime.date`, `bool`) into an `Expr` (e.g., `rsp.constant(1).divide(x, scale=4)`). | [Values](../writing/values.md#constant) |
 | `rsp.coalesce(value, *others)` | First non-null value among arguments of one type. | [Values](../writing/values.md#coalesce) |
+| `rsp.join_text(values, separator="")` | Text values one after another, with `separator` between them. | [Values](../writing/values.md#join_text) |
 | `rsp.case(when, then, otherwise)` | Conditional value (`then` where `when` is true, else `otherwise`). | [Values](../writing/values.md#case) |
 | `rsp.count(what, where=None)` | Count `.details()` rows, `Output` rows, or non-null values of an `Expr`. | [Values](../writing/values.md#count) |
 | `rsp.status(rows=None)` | Row resolution status (`"matched"`, `"unmatched"`, `"ambiguous"`, `"duplicate"`, `"unresolved"`). | [Outputs](../writing/outputs.md#status) |

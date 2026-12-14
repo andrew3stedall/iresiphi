@@ -7,7 +7,7 @@ Everything used to write a recipe is exported from `@iresiphi/node`. Follow this
 1. Declare schemas and fields → [`record`](#record), [`text` / `decimal` / `integer` / `boolean` / `date` / `month`](#field-helpers)
 2. Name inputs and populations → [`source`](#source), [`population`](#population)
 3. Relate rows → [`.lookup()`](../classes/row.md#lookup), [`.details()`](../classes/row.md#details), [`validOn`](#validon), [`inRange`](#inrange), [`inMonth`](#inmonth)
-4. Compute values and shares → [`Expr`](../classes/expr.md), [`constant`](#constant), [`coalesce`](#coalesce), [`case`](#case), [`count`](#count), [`status`](#status), [`allocate`](#allocate)
+4. Compute values and shares → [`Expr`](../classes/expr.md), [`constant`](#constant), [`coalesce`](#coalesce), [`joinText`](#jointext), [`case`](#case), [`count`](#count), [`status`](#status), [`allocate`](#allocate)
 5. Assemble tables and compile → [`output`](#output), [`recipe`](#recipe)
 
 TypeScript catches misspelled fields, bad lookup keys, and mixed types at compile time; structural errors (such as combining values from unrelated rows) throw `TypeError` on the line that holds them; Rust validates the finished document inside `recipe()` and throws [`IresiphiError`](../classes/iresiphi-error.md).
@@ -142,6 +142,14 @@ rsp.coalesce<K extends Kind>(value: Expr<K>, ...others: Operand<K>[]): Expr<K>
 ```
 
 Returns the first non-null value among `value` and `others` (all of type `K`).
+
+### `joinText`
+
+```ts
+rsp.joinText(values: readonly Operand<'text'>[], separator = ''): Expr<'text'>
+```
+
+Returns the text values one after another with `separator` between them: `rsp.joinText([line.region, line.code], '-')`. It is null when any value is null, so give one that may be missing as `rsp.coalesce(value, '')`. A value of another type needs `.toText()`.
 
 ### `case`
 

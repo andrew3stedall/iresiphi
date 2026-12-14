@@ -65,6 +65,36 @@ pub(crate) fn formula(e: &Expr) -> String {
             scale,
             rounding,
         } => format!("round({}, {})", formula(expr), places(*scale, *rounding)),
+        Trim { expr } => format!("trim({})", formula(expr)),
+        Upper { expr } => format!("upper({})", formula(expr)),
+        Lower { expr } => format!("lower({})", formula(expr)),
+        JoinText { values, separator } if separator.is_empty() => {
+            format!("join({})", list(values))
+        }
+        JoinText { values, separator } => {
+            format!("join({} with {separator:?} between)", list(values))
+        }
+        Slice { expr, start, end } => {
+            let end = end.map_or("the end".into(), |end| end.to_string());
+            format!("characters({} from {start} to {end})", formula(expr))
+        }
+        Part {
+            expr,
+            separator,
+            index,
+        } => format!("part({} by {separator:?}, {index})", formula(expr)),
+        Replace { expr, old, new } => {
+            format!("replace({}, {old:?} with {new:?})", formula(expr))
+        }
+        Pad {
+            expr,
+            length,
+            fill,
+            side,
+        } => format!(
+            "pad({}, {length} with {fill:?} at the {side})",
+            formula(expr)
+        ),
         Aggregate {
             relationship,
             function,
@@ -118,6 +148,14 @@ fn operand(e: &Expr) -> String {
         | Cast { .. }
         | Quantize { .. }
         | Divide { .. }
+        | Trim { .. }
+        | Upper { .. }
+        | Lower { .. }
+        | JoinText { .. }
+        | Slice { .. }
+        | Part { .. }
+        | Replace { .. }
+        | Pad { .. }
         | Aggregate { .. } => text,
         _ => format!("({text})"),
     }
