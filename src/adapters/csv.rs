@@ -5,6 +5,7 @@ use super::{
     check_cancel,
     decode::{CHUNK_ROWS, Decoded, Shared, Split, decode_records},
     err,
+    formats::Formats,
     rows::RowSink,
     values::value_from_text,
 };
@@ -200,6 +201,7 @@ pub(super) fn read_csv(
     let dialect = CsvDialect::from_binding(binding)?;
     let mut reader = CsvRecords::new(bytes, &dialect, policy.limits.field_bytes, cancel);
     let headers = reader.header()?;
+    let formats = Formats::from_binding(source, binding)?;
     let columns: Vec<_> = source
         .projection
         .fields
@@ -209,7 +211,7 @@ pub(super) fn read_csv(
             headers
                 .iter()
                 .position(|h| h == path)
-                .map(|i| (name, f, i))
+                .map(|i| (name, f, i, formats.of(name)))
                 .ok_or_else(|| err("INVALID_PROJECTION", format!("missing CSV column {path}")))
         })
         .collect::<Result<_>>()?;
@@ -228,14 +230,14 @@ pub(super) fn read_csv(
         }
         let mut row = shared.blank();
         row.reference.location = format!("record:{number}");
-        for (name, field, col) in &columns {
+        for (name, field, col, format) in &columns {
             let original = record[*col].as_ref();
             let missing = dialect.is_missing(original, field);
             // A field that starts with two backslashes loses one, so that `\\N`
             // reads as the text `\N` and not as null.
             let escaped = original.starts_with("\\\\");
             let text = if escaped { &original[1..] } else { original };
-            match value_from_text((!missing).then_some(text), name, field) {
+            match value_from_text((!missing).then_some(text), name, field, *format) {
                 Ok(value) => row.fields.insert_borrowed(name, value),
                 Err(error) => return Ok(Err(Box::new((error, row.reference)))),
             };

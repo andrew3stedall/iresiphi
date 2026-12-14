@@ -19,10 +19,12 @@ Name the file a source is read from. `iresiphi` exports them at the top level.
 ### Syntax
 
 ```python
-iresiphi.json(path)
-iresiphi.ndjson(path)
-iresiphi.csv(path, *, delimiter=None, quote=None, null_tokens=None)
-iresiphi.xlsx(path, *, sheet, header_row=1, decimal_quantization=None, excel_dates=None)
+iresiphi.json(path, *, date_format=None, number_format=None)
+iresiphi.ndjson(path, *, date_format=None, number_format=None)
+iresiphi.csv(path, *, delimiter=None, quote=None, null_tokens=None,
+             date_format=None, number_format=None)
+iresiphi.xlsx(path, *, sheet, header_row=1, decimal_quantization=None, excel_dates=None,
+              date_format=None, number_format=None)
 iresiphi.sqlite(path, *, table)
 ```
 
@@ -39,6 +41,8 @@ files = {
     "rates": rsp.csv("rates.csv", null_tokens=["NULL", "\\N"]),
     "enrichment": rsp.xlsx("enrichment.xlsx", sheet="Review"),
     "orders": rsp.sqlite("sales.sqlite", table="orders"),
+    "invoices": rsp.csv("invoices.csv", date_format="DD/MM/YYYY",
+                        number_format={"thousands": ",", "symbol": "$"}),
 }
 with rsp.run(recipe, files) as result:
     ...
@@ -70,11 +74,50 @@ iresiphi.build.binding(
 
 | Adapter | Required Settings | Optional Settings | Notes |
 | --- | --- | --- | --- |
-| `"json"` | *(none)* | *(none — any setting raises `INVALID_BINDING`)* | Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`). Use `array="/..."` on [`source`](sources-and-schema.md#source) for nested arrays and `header=True` on [`field`](sources-and-schema.md#field) for header fields. |
-| `"ndjson"` | *(none)* | *(none — any setting raises `INVALID_BINDING`)* | One JSON value on each line, and each line is a row. Give the source no `array` or `header`; `nested` starts from `""`. Blank lines may only end the file, and a value may not be split over lines (`INVALID_JSON`, with the line). Evidence locates a record as `line:2`. |
-| `"csv"` | *(none)* | `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`) | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
-| `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
+| `"json"` | *(none)* | `date_format`, `number_format` ([below](#dates-and-numbers)) | Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`). Use `array="/..."` on [`source`](sources-and-schema.md#source) for nested arrays and `header=True` on [`field`](sources-and-schema.md#field) for header fields. |
+| `"ndjson"` | *(none)* | `date_format`, `number_format` | One JSON value on each line, and each line is a row. Give the source no `array` or `header`; `nested` starts from `""`. Blank lines may only end the file, and a value may not be split over lines (`INVALID_JSON`, with the line). Evidence locates a record as `line:2`. |
+| `"csv"` | *(none)* | `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `number_format` | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
+| `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling), `date_format`, `number_format` (both for cells that hold text) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
 | `"sqlite"` | `table` (`str`, table or view name) | *(none)* | Supports source-side eligibility filtering (`placement`) and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
+
+### Dates and numbers
+
+A date is read as `2026-12-31` and a number as `-1234.50`. `date_format` and `number_format` say that a file writes them another way. Each value must then be written that way, or the run stops and names the record and field. Nothing is guessed from the data.
+
+`date_format` is a pattern with one year, one month and one day:
+
+| Write | For |
+| --- | --- |
+| `YYYY`, `YY` | `2026`, or `26`, which is always 2026 and never 1926 |
+| `MM`, `M`, `MMM`, `MMMM` | `02`; `2` or `02`; `Feb`; `February`. Names are English, in capitals or not. |
+| `DD`, `D` | `05`; `5` or `05` |
+| `HH`, `H` | An hour from 0 to 23, with two digits or with one or two |
+| `hh`, `h`, with `A` | An hour from 1 to 12, with `AM` or `PM` |
+| `mm`, `ss`, `S` | Minutes, seconds and the digits of a fraction of a second |
+| `Z` | `Z`, or an offset such as `+10:00` |
+| `T`, spaces and punctuation | Themselves |
+
+So `YYYY-MM-DDTHH:mm:ssZ` reads `2026-12-31T23:30:00+10:00` as 31 December 2026. The time must make sense, and is then left out. The date is the one written, whatever the offset says.
+
+`number_format` holds any of these rules:
+
+| Rule | Value | Reads |
+| --- | --- | --- |
+| `thousands` | `","`, `"."`, `" "` or `"'"` | `1,234,567`, and `1234567` too. `1,23` is refused. |
+| `decimal` | `"."`, the default, or `","` | `1234,50` |
+| `symbol` | Text without digits, signs or brackets | `$10`, `10 $` and `10`. It is ignored, so it says nothing about the currency. |
+| `negative` | `"minus"`, the default, `"brackets"` or `"trailing_minus"` | `(10)` or `10-`. A minus in front is always read. |
+
+A format applies to every date field, or to every decimal and integer field. Name the fields to give each its own, and those not named are read the usual way:
+
+```python
+rsp.csv("orders.csv", date_format={"sold": "DD/MM/YYYY", "paid": "MM/DD/YYYY"},
+        number_format={"amount": {"decimal": ",", "thousands": "."}})
+```
+
+In JSON, `number_format` is for numbers held as text, and a JSON number is read as it is. SQLite takes neither setting, because filters that run in the database compare the text stored there.
+
+The manifest's `sources` entry records the format of each field under `formats`, [`explain`](../classes/recipe.md) shows it before a run, and the evidence keeps the text the file held.
 
 ### Returns
 

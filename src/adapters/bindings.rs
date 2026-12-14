@@ -1,5 +1,9 @@
 //! What a binding says about its file: the adapter, its settings and its identity.
-use super::{err, io_error};
+use super::{
+    err,
+    formats::{DATE_FORMAT, NUMBER_FORMAT},
+    io_error,
+};
 use crate::model::*;
 use sha2::{Digest, Sha256};
 
@@ -22,8 +26,14 @@ pub(super) fn binding_identity(binding: &Binding) -> Result<String> {
 /// rather than silently falling back to a default.
 pub(super) fn check_text_settings(binding: &Binding) -> Result<()> {
     let allowed: &[&str] = match binding.adapter {
-        Adapter::Json | Adapter::Ndjson => &[],
-        Adapter::Csv => &["delimiter", "quote", "null_tokens"],
+        Adapter::Json | Adapter::Ndjson => &[DATE_FORMAT, NUMBER_FORMAT],
+        Adapter::Csv => &[
+            "delimiter",
+            "quote",
+            "null_tokens",
+            DATE_FORMAT,
+            NUMBER_FORMAT,
+        ],
         Adapter::Sqlite => &["table"],
         Adapter::Xlsx => return Ok(()),
     };

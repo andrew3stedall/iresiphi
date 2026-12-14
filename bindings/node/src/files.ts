@@ -3,39 +3,67 @@
  * name: `run(recipe, {lines: json('invoices.json'), rates: csv('rates.csv')})`.
  *
  * A relative path is taken from the current directory when it is named here.
+ *
+ * Dates are read as `2026-12-31` and numbers as `-1234.50`, unless `Formats` says that the
+ * file writes them another way.
  */
 import {resolve} from 'node:path';
 import type {Rounding} from '../document';
 import type {Binding, Data} from '../runtime';
 
+/** What a file writes around the digits of a number. `negative` is how it marks one below zero, beside a minus in front. */
+export interface NumberFormat {
+  thousands?: ',' | '.' | ' ' | "'"; decimal?: '.' | ','; symbol?: string; negative?: 'minus' | 'brackets' | 'trailing_minus';
+}
+
+/**
+ * How a file writes its dates and numbers. Each applies to every date or number field of the
+ * file, or to the fields it names: `{dateFormat: {sold: 'DD/MM/YYYY', paid: 'MM/DD/YYYY'}}`.
+ */
+export interface Formats {
+  /**
+   * A pattern such as `DD/MM/YYYY`, `D MMM YYYY` or `YYYY-MM-DDTHH:mm:ss`. A time is checked
+   * and left out of the date, and the date is not moved to another time zone.
+   */
+  dateFormat?: string | {[field: string]: string};
+  /** `{thousands: ',', symbol: '$', negative: 'brackets'}` reads `($1,234.50)`. */
+  numberFormat?: NumberFormat | {[field: string]: NumberFormat};
+}
+
 const file = (path: string, adapter: Binding['adapter'], settings: {[name: string]: unknown} = {}): Binding => ({
   path: resolve(path), adapter,
   settings: Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined)) as {[name: string]: Data}});
 
-/** A JSON file. The recipe's source says where its rows are. */
-export const json = (path: string): Binding => file(path, 'json');
+const written = ({dateFormat, numberFormat}: Formats) => ({date_format: dateFormat, number_format: numberFormat});
 
-/** An NDJSON file: one JSON value on each line, and each line is a row. */
-export const ndjson = (path: string): Binding => file(path, 'ndjson');
+/**
+ * A JSON file. The recipe's source says where its rows are. `numberFormat` is for numbers
+ * held as text. A JSON number is always read as it is.
+ */
+export const json = (path: string, formats: Formats = {}): Binding => file(path, 'json', written(formats));
+
+/** An NDJSON file: one JSON value on each line, and each line is a row. Formats apply as in `json`. */
+export const ndjson = (path: string, formats: Formats = {}): Binding => file(path, 'ndjson', written(formats));
 
 /**
  * A CSV file with one header row, read as UTF-8. An empty cell is a missing value, except
  * in a text field, where it is empty text. `nullTokens` are the cells that mean a missing
  * value in any field, instead of `\N`. Include `''` when blank text is missing too.
  */
-export const csv = (path: string, {delimiter, quote, nullTokens}: {delimiter?: string; quote?: string; nullTokens?: string[]} = {}): Binding =>
-  file(path, 'csv', {delimiter, quote, null_tokens: nullTokens});
+export const csv = (path: string, {delimiter, quote, nullTokens, ...formats}: {delimiter?: string; quote?: string; nullTokens?: string[]} & Formats = {}): Binding =>
+  file(path, 'csv', {delimiter, quote, null_tokens: nullTokens, ...written(formats)});
 
 /**
  * One sheet of an Excel workbook, with its column names in `headerRow`.
  *
  * Excel stores numbers as binary, so a decimal field read from numeric cells needs an entry
  * in `decimalQuantization`. `excelDates` lists the date fields stored as Excel dates and not
- * as text.
+ * as text. `dateFormat` and `numberFormat` are for the cells that hold text.
  */
-export const xlsx = (path: string, {sheet, headerRow = 1, decimalQuantization, excelDates}: {
+export const xlsx = (path: string, {sheet, headerRow = 1, decimalQuantization, excelDates, ...formats}: {
   sheet: string; headerRow?: number; decimalQuantization?: {[field: string]: {scale: number; rounding: Rounding}}; excelDates?: string[];
-}): Binding => file(path, 'xlsx', {sheet, header_row: headerRow, decimal_quantization: decimalQuantization, excel_dates: excelDates});
+} & Formats): Binding => file(path, 'xlsx', {
+  sheet, header_row: headerRow, decimal_quantization: decimalQuantization, excel_dates: excelDates, ...written(formats)});
 
 /** One table or view of a SQLite database. */
 export const sqlite = (path: string, {table}: {table: string}): Binding => file(path, 'sqlite', {table});

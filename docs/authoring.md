@@ -277,6 +277,20 @@ that the recipe does not have is an error:
 | `rsp.xlsx(path, sheet="Review")` | One sheet. The column names are in row 1 unless you pass `header_row`. |
 | `rsp.sqlite(path, table="orders")` | One table or view. |
 
+Dates are read as `2026-12-31` and numbers as `-1234.50`. Say so when a file writes them
+another way:
+
+```python
+rsp.csv("orders.csv", date_format="DD/MM/YYYY",
+        number_format={"thousands": ",", "symbol": "$", "negative": "brackets"})
+```
+
+This reads `31/12/2026` and `($1,234.50)`. A value written any other way stops the run, so
+a file that mixes `DD/MM` and `MM/DD` is caught wherever the day is above 12. Every file
+type but SQLite takes both options, and [each field can have its
+own](wiki/builders/runtime-bindings-policy.md#dates-and-numbers). The recipe does not
+change: the run's manifest records how each file was read.
+
 `result.rows("review")` gives each row as a dictionary of exact values. Pass
 `destination="review"` to `run` to write every output to a new directory of that name, and
 `rsp.read_bundle("review")` to read it back.

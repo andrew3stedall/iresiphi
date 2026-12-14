@@ -4,6 +4,7 @@ use super::{
     check_cancel,
     decode::{Decoded, DecodedRow, Shared, Split, decode_records, runs},
     err,
+    formats::{Format, Formats},
     rows::RowSink,
     values::value_from_text,
     xlsx_inline,
@@ -56,8 +57,9 @@ pub(super) fn read_xlsx(
     let Some((end_row, end_col)) = cells.end() else {
         return Err(err("INVALID_PROJECTION", "worksheet has no header"));
     };
+    let formats = Formats::from_binding(source, binding)?;
     let sheet = Sheet {
-        columns: columns(source, &cells, &settings, end_col)?,
+        columns: columns(source, &cells, &settings, &formats, end_col)?,
         row_label: format!("{name}!"),
         settings: &settings,
         cells,
@@ -89,6 +91,8 @@ pub(super) fn read_xlsx(
 struct Column<'a> {
     name: &'a String,
     field: &'a Field,
+    /// How its text cells are written.
+    format: Format<'a>,
     index: u32,
     /// Its cells' addresses up to the row number, and that text's size as a JSON
     /// string.
@@ -101,6 +105,7 @@ fn columns<'a>(
     source: &'a Source,
     cells: &Cells,
     settings: &XlsxSettings,
+    formats: &'a Formats,
     end_col: u32,
 ) -> Result<Vec<Column<'a>>> {
     let mut headers = BTreeMap::new();
@@ -121,6 +126,7 @@ fn columns<'a>(
         Ok(Column {
             name,
             field,
+            format: formats.of(name),
             index,
             label_size: crate::admission::string_size(&label),
             label,
@@ -189,13 +195,18 @@ impl Sheet<'_> {
     /// unless `values_only`.
     fn fill(&self, row: &mut Row, row_index: u32, values_only: bool) -> Result<()> {
         for column in &self.columns {
-            let Column { name, field, .. } = *column;
+            let Column {
+                name,
+                field,
+                format,
+                ..
+            } = *column;
             let cell = self.cells.get(row_index, column.index);
             let formula = self.formula(row_index, column, cell)?;
             let (value, conversion) = match cell {
                 Cell::Text(text) => {
                     limit(text.len() <= self.field_bytes, "XLSX field bytes")?;
-                    (value_from_text(Some(text), name, field)?, None)
+                    (value_from_text(Some(text), name, field, format)?, None)
                 }
                 Cell::Data(data) => cell_value((name, field), data, self.settings, self.epoch1904)?,
             };

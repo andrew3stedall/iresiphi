@@ -65,7 +65,8 @@ then reads the sources, independent files at the same time:
 - `loading.rs` reads one source, and `files.rs` opens its file.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
   `ndjson.rs` first turns lines into a JSON array.
-- `values.rs` turns each field into a typed value.
+- `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
+  that the binding says is written another way.
 - `collector.rs` passes each record to what keeps it: `rows.rs`, `key_records.rs` or
   `targets.rs`. `targets.rs` moves a large lookup source to disk, through `store.rs`.
 

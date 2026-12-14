@@ -2,6 +2,7 @@
 use super::{
     Check, CheckStatus, Report, error, explain::explain, known_names::known_names, validate,
 };
+use crate::adapters::Formats;
 use crate::cancel::Cancellation;
 use crate::engine::RunStatus;
 use crate::model::*;
@@ -364,7 +365,7 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
         .iter()
         .map(|source| {
             let binding = bindings.get(&source.id);
-            json!({
+            let mut read = json!({
                 "source": format!("source:{}", source.id),
                 "adapter": binding.map(|b| b.adapter),
                 "capabilities": binding.map(capabilities),
@@ -373,7 +374,12 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
                 "rows": null,
                 "bytes": null,
                 "estimate_status": "unknown",
-            })
+            });
+            let formats = binding.and_then(|b| Formats::from_binding(source, b).ok()?.describe());
+            if let Some(formats) = formats {
+                read["formats"] = formats;
+            }
+            read
         })
         .collect();
     explanation["bound"] = json!({

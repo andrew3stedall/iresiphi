@@ -10,10 +10,10 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 
 | Function | Signature | Purpose |
 | --- | --- | --- |
-| [`csv`](#csv) | `csv(path, {delimiter?, quote?, nullTokens?}?)` | Bind a UTF-8 CSV file with one header row. |
-| [`json`](#json) | `json(path)` | Bind a JSON file (array path declared on `source()`). |
-| [`ndjson`](#ndjson) | `ndjson(path)` | Bind a newline-delimited JSON file (one JSON value per line). |
-| [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?})` | Bind one sheet of an Excel workbook. |
+| [`csv`](#csv) | `csv(path, {delimiter?, quote?, nullTokens?, dateFormat?, numberFormat?}?)` | Bind a UTF-8 CSV file with one header row. |
+| [`json`](#json) | `json(path, {dateFormat?, numberFormat?}?)` | Bind a JSON file (array path declared on `source()`). |
+| [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
+| [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?, dateFormat?, numberFormat?})` | Bind one sheet of an Excel workbook. |
 | [`sqlite`](#sqlite) | `sqlite(path, {table})` | Bind one table or view of a SQLite database. |
 | [`load`](#load) | `load(path)` | Open and validate a saved `.iresiphi` file into a [`Recipe`](../classes/recipe.md). |
 | [`plan`](#plan) | `plan(recipe, bindings, policy?)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening files. |
@@ -26,6 +26,34 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 
 Every file helper resolves relative `path` arguments against `process.cwd()` at the time of the call and returns a [`Binding`](../types/README.md#binding-and-bindings) object (`{path, adapter, settings}`).
 
+### `Formats`
+
+```ts
+interface Formats {
+  dateFormat?: string | {[field: string]: string};
+  numberFormat?: NumberFormat | {[field: string]: NumberFormat};
+}
+interface NumberFormat {
+  thousands?: ',' | '.' | ' ' | "'";
+  decimal?: '.' | ',';
+  symbol?: string;
+  negative?: 'minus' | 'brackets' | 'trailing_minus';
+}
+```
+
+Dates are read as `2026-12-31` and numbers as `-1234.50`. Every helper but `sqlite` takes these options for a file that writes them another way:
+
+```ts
+rsp.csv('orders.csv', {
+  dateFormat: 'DD/MM/YYYY',
+  numberFormat: {thousands: ',', symbol: '$', negative: 'brackets'}, // ($1,234.50)
+});
+```
+
+- A value not written as declared stops the run, and the error names its record and field.
+- Each option applies to every field of its type, or to the fields it names: `{dateFormat: {sold: 'DD/MM/YYYY', paid: 'MM/DD/YYYY'}}`.
+- [Dates and numbers](../../wiki/builders/runtime-bindings-policy.md#dates-and-numbers) lists the parts of a pattern and what each rule reads.
+
 ### `csv`
 
 ```ts
@@ -35,7 +63,7 @@ rsp.csv(
     delimiter?: string;
     quote?: string;
     nullTokens?: string[];
-  },
+  } & Formats,
 ): Binding
 ```
 
@@ -46,16 +74,17 @@ rsp.csv(
 ### `json`
 
 ```ts
-rsp.json(path: string): Binding
+rsp.json(path: string, formats?: Formats): Binding
 ```
 
 - Reads a JSON file; the recipe's `source(..., {array, header, nested})` declares where rows live.
 - Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`).
+- `numberFormat` is for numbers held as text. A JSON number is read as it is.
 
 ### `ndjson`
 
 ```ts
-rsp.ndjson(path: string): Binding
+rsp.ndjson(path: string, formats?: Formats): Binding
 ```
 
 - One JSON value per line; each line is one row.
@@ -72,12 +101,13 @@ rsp.xlsx(
     headerRow?: number; // default 1 (1-based)
     decimalQuantization?: {[field: string]: {scale: number; rounding: Rounding}};
     excelDates?: string[];
-  },
+  } & Formats,
 ): Binding
 ```
 
 - Excel stores numeric cells as binary floats; any `decimal()` field read from numeric cells must declare an entry in `decimalQuantization` (otherwise fails with `XLSX_QUANTIZATION_REQUIRED`).
-- `excelDates` lists `date()` fields stored as Excel date serials rather than ISO text.
+- `excelDates` lists `date()` fields stored as Excel date serials rather than as text.
+- `dateFormat` and `numberFormat` are for the cells that hold text.
 - Formulas are never evaluated; formula cells require a stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`), and error cells fail with `XLSX_CELL_ERROR`.
 
 ### `sqlite`

@@ -7,6 +7,7 @@ mod collector;
 mod csv;
 mod decode;
 mod files;
+mod formats;
 mod identities;
 mod inspect;
 mod json;
@@ -34,6 +35,7 @@ pub use values::plain_value;
 pub(crate) use {
     bindings::adapter_capabilities,
     files::unreadable,
+    formats::Formats,
     materialize::{Retention, read_for_run},
     snapshots::{document_key, nested_owners},
     streams::Streams,
@@ -68,6 +70,9 @@ pub struct SourceRead {
     #[serde(default)]
     pub capabilities: serde_json::Value,
     pub binding: String,
+    /// How the file writes the dates and numbers of each field, where its binding says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formats: Option<serde_json::Value>,
     pub fingerprint: String,
     pub bytes_read: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

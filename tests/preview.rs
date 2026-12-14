@@ -233,7 +233,7 @@ fn type_errors_say_where_the_value_is_and_what_was_expected() {
         (
             "r1,A,1.50,01/02/2026,\\N\n",
             "record 2, field start: expected a date written YYYY-MM-DD",
-            "Correct the value",
+            "say how in its binding, such as date_format",
         ),
         (
             "r1,A,1.50,2026-01-01,\\N\nr2,B,ten,2026-01-01,\\N\nr3,C,two,2026-01-01,\\N\n",

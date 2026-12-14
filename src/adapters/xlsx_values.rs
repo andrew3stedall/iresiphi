@@ -1,6 +1,7 @@
 //! Turn one workbook cell into a typed value, and describe the cell as it was stored.
 use super::{
     err,
+    formats::Format,
     values::{misfit, value_from_text},
     xlsx_settings::{XlsxQuantization, XlsxSettings},
 };
@@ -41,7 +42,7 @@ pub(super) fn cell_value(
         }
     };
     let value = match (cell, &field.data_type) {
-        (Data::Empty, _) => value_from_text(None, name, field)?,
+        (Data::Empty, _) => value_from_text(None, name, field, Format::Plain)?,
         (Data::Error(_), _) => {
             return Err(err(
                 "XLSX_CELL_ERROR",
@@ -86,7 +87,9 @@ pub(super) fn cell_value(
             }
             date(value.as_f64())?
         }
-        (Data::DateTimeIso(value), Type::Date) => value_from_text(Some(value), name, field)?,
+        (Data::DateTimeIso(value), Type::Date) => {
+            value_from_text(Some(value), name, field, Format::Plain)?
+        }
         (Data::Int(value), Type::Date) => date(*value as f64)?,
         (Data::Float(value), Type::Date) => date(*value)?,
         _ => {
