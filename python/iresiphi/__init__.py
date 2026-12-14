@@ -8,6 +8,8 @@ package is a thin layer over opaque handles:
 * ``Recipe`` — a validated recipe, as ``recipe`` returns it. Or load one from a
   ``.iresiphi`` document or from plain data built with ``iresiphi.build``; ``to_json``/``save`` write the same
   document Rust writes, and ``hash`` is the same canonical SHA-256.
+* ``inspect`` — says what a file holds before there is a recipe for it: its tables and
+  columns, the types that read each column, and whether a key is unique.
 * ``run`` (or ``ExecutionContext.run``) — executes over the files you name with
   ``json``, ``csv``, ``xlsx`` and ``sqlite``, with the interpreter released, and
   returns a ``RunResult``. It reads those files and writes to ``destination``, and
@@ -66,6 +68,7 @@ __all__ = [
     "xlsx",
     "sqlite",
     "policy",
+    "inspect",
     "Recipe",
     "Pipeline",
     "plan",
@@ -102,6 +105,24 @@ CancellationToken = _native.CancellationToken
 read_bundle = _native.read_bundle
 cleanup_staging = _native.cleanup_staging
 from_tagged = _native.from_tagged
+
+
+def inspect(file, *, key=(), policy=None):
+    """What ``file`` holds, for writing a recipe that reads it::
+
+        found = rsp.inspect(rsp.csv("lines.csv"), key=["invoice", "line"])
+        for column in found["tables"][0]["columns"]:
+            print(column["name"], column["reads_as"])
+
+    Leave out the ``sheet`` of a workbook or the ``table`` of a database to look at all of
+    them. ``reads_as`` lists every type that reads all values of a column, the likeliest
+    first, with the options the file then needs. Several can fit, and nothing is chosen for
+    you. ``key`` is a column, or a list of them, to check for being unique. ``notes`` are
+    the rows and columns that a run would refuse or might misread.
+
+    The report has no values of the file, unless ``policy`` sets ``diagnostic_values``.
+    Each column then has ``samples``."""
+    return _native.inspect(file, build._list(key), policy)
 
 
 def load(path):

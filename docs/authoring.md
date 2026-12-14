@@ -264,6 +264,44 @@ without sales has a sum of zero instead of null.
 shares a looked-up quantity out. See [allocation](allocation.md) for what each
 option decides.
 
+## Look at a file first
+
+`rsp.inspect` says what a file holds before there is a recipe for it. For this `sales.csv`:
+
+```csv sales.csv
+Invoice,Sold,Amount
+A-1,01/02/2026,"$1,234.50"
+A-2,03/04/2026,($10.00)
+Total,,"$1,224.50"
+```
+
+```python
+found = rsp.inspect(rsp.csv("sales.csv"), key="Invoice")
+table = found["tables"][0]
+for column in table["columns"]:
+    print(column["name"], column["reads_as"])
+print("unique:", table["key"]["unique"])
+for note in table["notes"]:
+    print(note["places"], note["remediation"])
+```
+
+```text
+Invoice [{'type': 'string'}]
+Sold [{'date_format': 'DD/MM/YYYY', 'type': 'date'}, {'date_format': 'MM/DD/YYYY', 'type': 'date'}, {'type': 'string'}]
+Amount [{'number_format': {'negative': 'brackets', 'symbol': '$', 'thousands': ','}, 'type': 'decimal'}, {'type': 'string'}]
+unique: True
+['record:4'] To leave out such rows, say so in the binding: leave_out {"Invoice":"Total"}.
+```
+
+`reads_as` lists every type that reads all values of a column, the likeliest first, with
+the options the file then needs. These dates fit two formats, and the file does not say
+which is right, so ask whoever sent it.
+
+Leave out the sheet of a workbook or the table of a database to see them all. In a nested
+JSON file, each level is a table. The report has no values of the file, unless the
+policy sets `diagnostic_values`. [The reference](wiki/functions/README.md#inspect) lists
+everything in it.
+
 ## Run it
 
 `rsp.run(recipe, files)` takes the file for each source, by the source's name. A name

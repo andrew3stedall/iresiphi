@@ -200,6 +200,41 @@ pub fn execute(
         .map(AsyncTask::new)
         .map_err(|e| napi::Error::from_reason(json!({"error": e.completed()}).to_string()))
 }
+pub struct InspectTask {
+    file: iresiphi::Binding,
+    key: Vec<String>,
+    policy: iresiphi::Policy,
+}
+impl Task for InspectTask {
+    type Output = String;
+    type JsValue = JsString;
+    fn compute(&mut self) -> napi::Result<String> {
+        let contents = iresiphi::inspect(&self.file, &self.key, &self.policy);
+        Ok(envelope(contents.map(|contents| json!(contents))))
+    }
+    fn resolve(&mut self, env: Env, output: String) -> napi::Result<JsString> {
+        env.create_string(&output)
+    }
+}
+/// What a file holds, read on a worker thread.
+#[napi]
+pub fn inspect_file(
+    file: String,
+    key: Vec<String>,
+    policy: Option<String>,
+) -> napi::Result<AsyncTask<InspectTask>> {
+    let prepare = || -> Result<InspectTask, iresiphi::Error> {
+        let policy = policy
+            .map(|policy| parse(&policy, "INVALID_POLICY", Phase::Policy))
+            .transpose()?;
+        let file = parse(&file, "INVALID_BINDING", Phase::Binding)?;
+        let (file, policy) = iresiphi::access::resolve_file(file, policy)?;
+        Ok(InspectTask { file, key, policy })
+    };
+    prepare()
+        .map(AsyncTask::new)
+        .map_err(|e| napi::Error::from_reason(json!({"error": e.completed()}).to_string()))
+}
 pub struct ReadBundleTask {
     path: PathBuf,
 }

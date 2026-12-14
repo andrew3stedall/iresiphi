@@ -23,12 +23,14 @@ iresiphi.json(path, *, date_format=None, number_format=None)
 iresiphi.ndjson(path, *, date_format=None, number_format=None)
 iresiphi.csv(path, *, header_row=None, encoding=None, delimiter=None, quote=None,
              null_tokens=None, leave_out=None, date_format=None, number_format=None)
-iresiphi.xlsx(path, *, sheet, header_row=1, decimal_quantization=None, excel_dates=None,
+iresiphi.xlsx(path, *, sheet=None, header_row=1, decimal_quantization=None, excel_dates=None,
               leave_out=None, date_format=None, number_format=None)
-iresiphi.sqlite(path, *, table)
+iresiphi.sqlite(path, *, table=None)
 ```
 
 Each returns the same dict as [`binding`](#binding) with that adapter, whose settings are described there. A relative path is taken from the current directory at the time of the call. All but `sqlite` take a list of paths, to [read several files as one source](#several-files-as-one-source).
+
+A run needs the `sheet` of a workbook and the `table` of a database. Without them, [`inspect`](../functions/README.md#inspect) looks at every one.
 
 ### Example
 

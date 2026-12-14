@@ -242,6 +242,37 @@ test('a written directory reads back as the rows of a result', async t => {
   await refused(destination, 'OUTPUT_IO');
 });
 
+test('inspect says how to read a file', async t => {
+  const {root, write} = temporary(t);
+  const sales = write('sales.csv', 'id,amount\nA1,"$1,234.50"\nA2,($10.00)\nTotal,\n');
+  const found = await rsp.inspect(rsp.csv(sales), {key: 'id'});
+  const [table] = found.tables;
+  assert.deepEqual([found.adapter, found.files, table.rows, table.key.unique], ['csv', 1n, 3n, true]);
+  const [, {name, reads_as: [amount]}] = table.columns;
+  assert.deepEqual([name, amount.type], ['amount', 'decimal']);
+  assert.deepEqual(table.notes.map(note => [note.code, note.places]), [['POSSIBLE_TOTAL', ['record:4']]]);
+  // What it says is what a run takes.
+  const file = rsp.csv(sales, {numberFormat: amount.number_format, leaveOut: {id: 'Total'}});
+  assert.deepEqual(await amounts(recipe, file), ['1234.50', '-10.00']);
+
+  assert.equal(table.columns[0].samples, undefined);
+  const shown = await rsp.inspect(rsp.csv(sales), {policy: {diagnostic_values: true}});
+  assert.deepEqual(shown.tables[0].columns[0].samples, ['A1', 'A2', 'Total']);
+  await assert.rejects(rsp.inspect(rsp.csv(sales), {key: ['amuont']}), error => error.code === 'UNKNOWN_COLUMN' && /did you mean amount/.test(error.message));
+  await assert.rejects(rsp.inspect(rsp.csv(path.join(root, 'none.csv'))), {code: 'SOURCE_ACCESS'});
+  await assert.rejects(rsp.inspect({path: sales, adapter: 'text'}), {code: 'UNSUPPORTED_ADAPTER'});
+});
+
+test('inspect lists the sheets and tables that a run needs by name', async t => {
+  const {root} = temporary(t);
+  const file = path.join(root, 'a.sqlite'), database = new DatabaseSync(file);
+  database.exec("CREATE TABLE stock (id TEXT, amount TEXT); INSERT INTO stock VALUES ('1', '1.50')");
+  database.close();
+  assert.deepEqual((await rsp.inspect(rsp.sqlite(file))).tables.map(table => table.table), ['stock']);
+  assert.deepEqual((await rsp.inspect(rsp.xlsx('test/fixtures/enrichment.xlsx'))).tables.map(table => table.sheet), ['Review']);
+  await assert.rejects(amounts(recipe, rsp.sqlite(file)), /inspect it without one/);
+});
+
 describe('the README example', () => {
   const blocks = language => [...fs.readFileSync('../../README.md', 'utf8').matchAll(new RegExp(`^\`\`\`${language}\n(.*?)^\`\`\``, 'gms'))].map(match => match[1]);
   test('compiles with type checking and prints what the README says', t => {

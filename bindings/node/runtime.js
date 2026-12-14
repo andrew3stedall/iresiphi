@@ -110,11 +110,24 @@ async function run(recipe, bindings, policyOrSettings, settings) {
   try {
     let output;
     try { output = await native.execute(text, b, p, destination, token); }
-    catch (e) { try { unwrap(e.message); } catch (structured) { if (structured instanceof IresiphiError) throw structured; } throw e; }
+    catch (e) { throw refusal(e); }
     const report = json.parse(output), result = new Run(report);
     if (['failed', 'cancelled'].includes(report.status)) throw new IresiphiError(report.diagnostics.find(d => d.severity === 'error') ?? report.diagnostics[0], result);
     return result;
   } finally { signal?.removeEventListener('abort', cancel); }
+}
+/** The error that a native call was refused with, before its work started. */
+function refusal(e) {
+  try { unwrap(e.message); } catch (structured) { if (structured instanceof IresiphiError) return structured; }
+  return e;
+}
+/** What a file holds, before there is a recipe for it. */
+async function inspect(file, {key = [], policy} = {}) {
+  const names = typeof key === 'string' ? [key] : [...key];
+  const text = document(file), p = policy === undefined ? undefined : document(policy);
+  let found;
+  try { found = await native.inspectFile(text, names, p); } catch (e) { throw refusal(e); }
+  return unwrap(found);
 }
 class Pipeline {
   #recipe; #bindings; #policy;
@@ -135,4 +148,4 @@ async function readBundle(directory) {
   const tables = unwrap(await native.readBundle(path.resolve(directory)));
   return Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, rows.map(plainRow)]));
 }
-module.exports = {Recipe, Run, Pipeline, load, plan, run, readBundle, IresiphiError};
+module.exports = {Recipe, Run, Pipeline, load, plan, run, inspect, readBundle, IresiphiError};

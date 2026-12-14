@@ -12,6 +12,7 @@ use super::{
     budgets::limit,
     check_cancel, err,
     formats::Format,
+    readings::Stored,
     rows::RowSink,
     values::{ValueFailures, misfit, value_from_text},
 };
@@ -119,6 +120,9 @@ fn table<'a>(conn: &Connection, source: &'a Source, binding: &Binding) -> Result
             return Err(err(
                 "INVALID_BINDING",
                 "a sqlite binding names one table in settings.table",
+            )
+            .with_remediation(
+                "Name the table in the binding. To see which tables a database has, inspect it without one.",
             ));
         }
     };
@@ -128,11 +132,38 @@ fn table<'a>(conn: &Connection, source: &'a Source, binding: &Binding) -> Result
             "a sqlite projection reads table columns; it declares no array and no header fields",
         ));
     }
+    let present = column_names(conn, &name)?;
+    let columns = source
+        .projection
+        .fields
+        .iter()
+        .map(|(field, declared)| {
+            let column = column(declared);
+            if present.iter().any(|name| name == column) {
+                Ok((field, declared, column))
+            } else {
+                Err(err(
+                    "INVALID_PROJECTION",
+                    format!("declared SQLite column {column} is not present in the source"),
+                ))
+            }
+        })
+        .collect::<Result<_>>()?;
+    let rowid = rowid_alias(&name, &present)?;
+    Ok(Table {
+        name,
+        rowid,
+        columns,
+    })
+}
+
+/// The columns of an ordinary table, which are the only ones that are read.
+pub(super) fn column_names(conn: &Connection, name: &str) -> Result<Vec<String>> {
     let mut found = conn
         .prepare("SELECT type, wr FROM pragma_table_list WHERE schema = 'main' AND name = ?1")
         .map_err(sql_error)?;
     let kind: Option<(String, i64)> = found
-        .query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map([name], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(sql_error)?
         .next()
         .transpose()
@@ -157,41 +188,82 @@ fn table<'a>(conn: &Connection, source: &'a Source, binding: &Binding) -> Result
     let mut info = conn
         .prepare("SELECT name FROM pragma_table_xinfo(?1)")
         .map_err(sql_error)?;
-    let present: BTreeSet<String> = info
-        .query_map([&name], |r| r.get(0))
+    info.query_map([name], |r| r.get(0))
         .map_err(sql_error)?
         .collect::<rusqlite::Result<_>>()
+        .map_err(sql_error)
+}
+
+/// The ordinary tables of a database, by name.
+pub(super) fn table_names(conn: &Connection) -> Result<Vec<String>> {
+    let mut names = conn
+        .prepare("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND wr = 0 AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name")
         .map_err(sql_error)?;
-    let columns = source
-        .projection
-        .fields
-        .iter()
-        .map(|(field, declared)| {
-            let column = column(declared);
-            if present.contains(column) {
-                Ok((field, declared, column))
-            } else {
-                Err(err(
-                    "INVALID_PROJECTION",
-                    format!("declared SQLite column {column} is not present in the source"),
-                ))
-            }
-        })
-        .collect::<Result<_>>()?;
-    let rowid = ["rowid", "_rowid_", "oid"]
+    names
+        .query_map([], |r| r.get(0))
+        .map_err(sql_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(sql_error)
+}
+
+/// The name that a table with these columns gives its rowid.
+fn rowid_alias(name: &str, columns: &[String]) -> Result<&'static str> {
+    ["rowid", "_rowid_", "oid"]
         .into_iter()
-        .find(|alias| !present.iter().any(|c| c.eq_ignore_ascii_case(alias)))
+        .find(|alias| !columns.iter().any(|c| c.eq_ignore_ascii_case(alias)))
         .ok_or_else(|| {
             err(
                 "INVALID_BINDING",
                 format!("{name} hides every rowid alias behind a column"),
             )
-        })?;
-    Ok(Table {
-        name,
-        rowid,
-        columns,
-    })
+        })
+}
+
+/// A stored value before any type is asked of it.
+pub(super) type Untyped<'a> = Option<(Stored, std::borrow::Cow<'a, str>)>;
+
+/// Pass every record of a table to `each`, with its rowid and the values of `columns`.
+pub(super) fn each_record(
+    conn: &Connection,
+    name: &str,
+    columns: &[String],
+    limits: &Limits,
+    cancel: &AtomicBool,
+    mut each: impl FnMut(i64, &[Untyped<'_>]),
+) -> Result<()> {
+    let _cancellation = QueryCancellation::install(conn, cancel);
+    let rowid = rowid_alias(name, columns)?;
+    let selected: Vec<_> = columns.iter().map(|column| quoted(column)).collect();
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT {rowid}, {} FROM {} AS iresiphi_target ORDER BY {rowid}",
+            selected.join(", "),
+            quoted(name)
+        ))
+        .map_err(sql_error)?;
+    let mut records = statement.query([]).map_err(sql_error)?;
+    while let Some(record) = records.next().map_err(sql_error)? {
+        check_cancel(cancel)?;
+        let id = record.get(0).map_err(sql_error)?;
+        let values = (1..=columns.len()).map(|at| {
+            Ok(match record.get_ref(at).map_err(sql_error)? {
+                ValueRef::Null => None,
+                ValueRef::Integer(n) => Some((Stored::Number, n.to_string().into())),
+                ValueRef::Real(n) => Some((Stored::Real, n.to_string().into())),
+                ValueRef::Blob(_) => Some((Stored::Blob, "".into())),
+                ValueRef::Text(text) => {
+                    let what = "single SQLite text value bytes";
+                    limit(text.len() <= limits.field_bytes, what)?;
+                    Some(match std::str::from_utf8(text) {
+                        Ok(text) => (Stored::Text, text.into()),
+                        Err(_) => (Stored::Other, "".into()),
+                    })
+                }
+            })
+        });
+        each(id, &values.collect::<Result<Vec<_>>>()?);
+    }
+    Ok(())
 }
 
 /// Compare the table with the declared columns. With `required`, also check that the

@@ -127,7 +127,8 @@ the finished directory into place in one step.
 | `json_string.rs` | Escaping text in JSON |
 | `names.rs` | `names!`, which declares an enum with the word each value is written as |
 | `pipeline.rs` | A run that is prepared now and started later |
-| `adapters/bindings.rs`, `inspect.rs` | What a binding says, and comparing a file's columns with the recipe |
+| `adapters/bindings.rs`, `schemas.rs` | What a binding says, and comparing a file's columns with the recipe |
+| `adapters/contents.rs`, `contents_table.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each, and trying every type and format on a column |
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
 | `adapters/decode.rs` | Decoding a large file on several threads |
 | `adapters/streams.rs` | Reading a source's records again after the first read |

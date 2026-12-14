@@ -49,6 +49,47 @@ export class Run {
   evidence(kind?: 'primary' | 'candidate' | 'detail' | 'allocation'): RecordData[];
   close(): void;
 }
+/** A workbook whose sheet, or a database whose table, is not named. Only `inspect` takes one. */
+export type Unnamed = {path: string | readonly string[]; adapter: 'xlsx' | 'sqlite'; settings: {sheet?: undefined; table?: undefined; [name: string]: Data | undefined}};
+export type StoredAs = 'text' | 'number' | 'boolean' | 'date' | 'real' | 'blob' | 'error' | 'formula_without_result' | 'other';
+/** A type that reads a column, with the settings its file then needs, each as it is written for one field. */
+export interface Reading {
+  type: 'boolean' | 'date' | 'int64' | 'decimal' | 'string';
+  date_format?: string; number_format?: {thousands?: ',' | '.' | ' ' | "'"; decimal?: '.' | ','; symbol?: string; negative?: 'minus' | 'brackets' | 'trailing_minus'};
+  excel_dates?: true; decimal_quantization?: {scale: bigint; rounding: 'half_even'};
+}
+export interface ColumnContents {
+  /** A column name, or a JSON pointer from the record. */
+  name: string;
+  /** Every type that reads all values, the likeliest first. */
+  reads_as: Reading[];
+  /** A type that reads most values, when only text reads all, and where the `others` are. */
+  nearly?: Reading & {others: bigint; places: string[]};
+  /** How many values are stored each way. Not given for CSV, where all are text. */
+  stored?: {[kind in StoredAs]?: bigint};
+  blank: bigint; distinct: bigint;
+  /** A few of the values, where the policy sets `diagnostic_values`. */
+  samples?: string[];
+}
+/** Something a run would refuse, or might take for a record, and the setting for it. */
+export interface Note {code: string; message: string; remediation: string; places?: string[]}
+export interface TableContents {
+  sheet?: string; table?: string;
+  /** The arrays that lead to the records of a JSON level, from the outermost in, as `nested` takes them. */
+  arrays?: string[];
+  rows: bigint; left_out?: bigint; columns: ColumnContents[];
+  key?: {columns: string[]; unique: boolean; blank: bigint; repeated: bigint; places: string[]};
+  notes: Note[];
+}
+export interface Contents {adapter: Binding['adapter']; files: bigint; tables: TableContents[]}
+/**
+ * What a file holds, for writing a recipe that reads it: its tables and columns, the types
+ * that read each column, and whether `key` is unique. Leave out the sheet of a workbook or
+ * the table of a database to look at all of them. Several types or formats can fit a
+ * column, and none is chosen for you. The report has no values of the file, unless
+ * `policy` sets `diagnostic_values`.
+ */
+export function inspect(file: Binding | Unnamed, settings?: {key?: string | readonly string[]; policy?: Policy}): Promise<Contents>;
 /** Open a saved `.iresiphi` file. */
 export function load(path: string): Recipe;
 export interface RunSettings {

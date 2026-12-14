@@ -218,14 +218,14 @@ pub(super) struct DateFormat {
 }
 
 impl DateFormat {
-    fn from_json(declared: &Json) -> std::result::Result<Self, String> {
+    pub(super) fn from_json(declared: &Json) -> std::result::Result<Self, String> {
         declared
             .as_str()
             .ok_or_else(|| "expected a pattern such as \"DD/MM/YYYY\"".to_owned())
             .and_then(Self::new)
     }
 
-    fn new(pattern: &str) -> std::result::Result<Self, String> {
+    pub(super) fn new(pattern: &str) -> std::result::Result<Self, String> {
         let letters: Vec<char> = pattern.chars().collect();
         let mut parts = Vec::new();
         for run in letters.chunk_by(|a, b| a == b && a.is_alphabetic()) {
@@ -375,7 +375,7 @@ fn strip_offset(text: &str) -> Option<&str> {
 
 /// How a file writes a number below zero, besides a minus sign in front of it.
 #[derive(Clone, Copy, PartialEq)]
-enum Negative {
+pub(super) enum Negative {
     Minus,
     /// `(10.50)`
     Brackets,
@@ -399,16 +399,16 @@ impl Negative {
 #[derive(Clone)]
 pub(super) struct NumberFormat {
     /// What may separate each three digits before the decimal sign.
-    thousands: Option<char>,
-    decimal: char,
+    pub(super) thousands: Option<char>,
+    pub(super) decimal: char,
     /// Text that may stand before or after the number, such as `$`. It is left out of the
     /// value, and means nothing here.
-    symbol: Option<String>,
-    negative: Negative,
+    pub(super) symbol: Option<String>,
+    pub(super) negative: Negative,
 }
 
 impl NumberFormat {
-    fn from_json(declared: &Json) -> std::result::Result<Self, String> {
+    pub(super) fn from_json(declared: &Json) -> std::result::Result<Self, String> {
         let rules = declared.as_object().ok_or_else(|| {
             "expected rules such as {\"thousands\": \",\", \"symbol\": \"$\"}".to_owned()
         })?;
@@ -476,6 +476,24 @@ impl NumberFormat {
     fn describe(&self) -> Json {
         json!({"thousands": self.thousands, "decimal": self.decimal, "symbol": self.symbol,
             "negative": self.negative.name()})
+    }
+
+    /// The setting that declares this format, without the rules that go unsaid.
+    pub(super) fn setting(&self) -> Json {
+        let mut rules = serde_json::Map::new();
+        if let Some(thousands) = self.thousands {
+            rules.insert("thousands".into(), thousands.to_string().into());
+        }
+        if self.decimal != '.' {
+            rules.insert("decimal".into(), self.decimal.to_string().into());
+        }
+        if let Some(symbol) = &self.symbol {
+            rules.insert("symbol".into(), symbol.as_str().into());
+        }
+        if self.negative != Negative::Minus {
+            rules.insert("negative".into(), self.negative.name().into());
+        }
+        rules.into()
     }
 
     /// The number `text` says, written `-1234.50`. Its digits are as many as in `text`.

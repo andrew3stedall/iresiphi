@@ -10,6 +10,7 @@ Module-level entry points exported directly from `import iresiphi`.
 
 | Function | Signature | Purpose |
 | --- | --- | --- |
+| [`inspect`](#inspect) | `inspect(file, *, key=(), policy=None)` | Say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`plan`](#plan) | `plan(recipe, bindings, policy=None)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening sources. |
 | [`validate`](#validate) | `validate(recipe, bindings=None, policy=None, data_checks="none")` | Run static or bound validation checks on a recipe. |
 | [`explain`](#explain) | `explain(recipe, bindings=None, policy=None)` | Inspect a recipe's logical plan, lineage, and bound execution plan. |
@@ -29,6 +30,72 @@ Module-level entry points exported directly from `import iresiphi`.
 | `iresiphi.__version__` | `"0.1.0"` | Installed Iresiphi package version (from Rust crate version). |
 | `iresiphi.FORMAT_VERSION` | `"0.1"` | Supported `.iresiphi` recipe format version. Also exposed as [`build.FORMAT_VERSION`](../builders/README.md#format_version). |
 | `iresiphi.MAX_BATCH_ROWS` | `8192` | Hard ceiling on rows copied in a single [`RunResult.batch`](../classes/run-result.md#batch) or [`BatchIterator`](../classes/batch-iterator.md) step, regardless of `policy.limits.batch_rows`. |
+
+---
+
+## `inspect`
+
+Say what a file holds before there is a recipe for it. The file is read with the rules a run uses, so each reading it reports is one that a run accepts.
+
+### Syntax
+
+```python
+iresiphi.inspect(file: dict, *, key: str | list[str] = (), policy: dict | None = None) -> dict
+```
+
+### Arguments
+
+- **`file`** *(required)*: What [`json`, `ndjson`, `csv`, `xlsx` or `sqlite`](../builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) returns. Its options apply, such as `header_row` and `leave_out`. Without a `sheet` or `table`, every sheet or table is read. A list of files is reported as one source.
+- **`key`** *(optional)*: A column, or a list of them, to check for telling the rows apart.
+- **`policy`** *(optional)*: From [`policy`](../builders/runtime-bindings-policy.md#policy). Without roots, only `file` may be read. `diagnostic_values=True` adds `samples` to each column.
+
+### Returns
+
+A `dict` with `adapter`, the number of `files`, and `tables`. Each table is something a source can be read from:
+
+| Key | Meaning |
+| --- | --- |
+| `sheet`, `table`, `arrays` | Which sheet, database table or JSON level it is. `arrays` is the path to the records, as `array` and `nested` of [`source`](../writing/records-and-sources.md) take it: `["/lines"]` is `array="/lines"`, `["/invoices", "/lines"]` is a `nested` source, and `[]` is the document itself. |
+| `rows`, `left_out` | How many records there are, and how many rows `leave_out` removed. |
+| `columns` | See below. |
+| `key` | Whether the `key` is `unique`, how many rows are `repeated` or have a `blank` part, and the `places` of the first repeated ones. Only on a table that has every column of the key. |
+| `notes` | What a run would refuse or might misread, each with a `code`, a `message`, a `remediation` and `places`. |
+
+Each column has:
+
+| Key | Meaning |
+| --- | --- |
+| `name` | The column's name, or its JSON pointer from the record. |
+| `reads_as` | Every type that reads all values, the likeliest first. Beside `type` are the options the file then needs: `date_format`, `number_format`, `excel_dates` or `decimal_quantization`. Types are named as in a recipe document: `string` is [`text`](../writing/records-and-sources.md) and `int64` is `integer`. |
+| `nearly` | A type that reads at least four in five values, when only text reads all: how many `others` there are, and their first `places`. |
+| `stored` | How many values the file stores as text, numbers, dates and so on. Not given for CSV. |
+| `blank`, `distinct` | Rows with nothing in the column, and how many different values it has. |
+| `samples` | The first three different values, where the policy allows them. |
+
+The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY` and `FORMULA_CACHE_UNCERTAIN`.
+
+### Usage Notes
+
+- Nothing is chosen for you. Dates such as `01/02/2026` fit two formats, and `1,234` is one thousand or one and a bit. Both readings are listed.
+- A code such as `007` is only read as text, because a number would lose its zeros.
+- `unique` is true of this file. It does not say that the next file will have no repeats.
+- In nested JSON, name a key column of a surrounding record from the top of the document, with `*` for each element: `key=["/invoices/*/id", "/invoices/*/lines/*/id"]`.
+- Column, sheet and table names are reported whatever the policy says.
+- The whole file is read, under `file_bytes` and the other limits of the policy. A file that cannot be decoded raises the error that a run would.
+
+### Example
+
+```python
+import iresiphi as rsp
+
+book = rsp.inspect(rsp.xlsx("enrichment.xlsx"))
+for table in book["tables"]:
+    print(table["sheet"], table["rows"], [column["name"] for column in table["columns"]])
+```
+
+### See Also
+
+- [Dates and numbers](../builders/runtime-bindings-policy.md#dates-and-numbers) · [Rows that are not records](../builders/runtime-bindings-policy.md#rows-that-are-not-records) · [`validate`](#validate)
 
 ---
 

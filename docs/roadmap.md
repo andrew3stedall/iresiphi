@@ -66,6 +66,8 @@ Every rule is declared and none is guessed. These describe a file, so they belon
 
 **Done when** every row of the table above runs with a declared rule, in all three languages, and still fails clearly without one.
 
+**Result.** Every row of the table runs with a declared rule, in Rust, Python and TypeScript. `inspect` names the rule that a file needs, and lists each one that fits when there are several.
+
 ## 3. Match and calculate on what the files hold (M)
 
 Tracked in [#180](https://github.com/andrew3stedall/iresiphi/issues/180).

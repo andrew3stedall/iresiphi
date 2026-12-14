@@ -16,7 +16,8 @@
 //! raises `iresiphi.errors.RunInterrupted` (a `KeyboardInterrupt` subclass)
 //! carrying the run report.
 use crate::{
-    CancellationToken, Error, ExecutionContext, Policy, Recipe, RunPhase, RunReport, RunStatus,
+    Cancellation, CancellationToken, Error, ExecutionContext, Policy, Recipe, RunPhase, RunReport,
+    RunStatus,
     access::Access,
     model::{Catalog, Phase, Severity, Value},
     validation::CheckStatus,
@@ -1386,6 +1387,37 @@ fn cleanup_staging(
     Ok(json_to_py(py, &json)?.unbind())
 }
 
+/// What a file holds, before there is a recipe for it.
+#[pyfunction]
+#[pyo3(signature = (file, key=None, policy=None))]
+fn inspect(
+    py: Python<'_>,
+    file: &Bound<'_, PyAny>,
+    key: Option<Vec<String>>,
+    policy: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let (binding, policy) = parse_argument(file, "INVALID_BINDING", Phase::Binding)
+        .and_then(|file| {
+            let policy = policy
+                .map(|policy| parse_argument(policy, "INVALID_POLICY", Phase::Policy))
+                .transpose()?;
+            crate::access::resolve_file(file, policy)
+        })
+        .map_err(|e| iresiphi_error(py, &e.completed()))?;
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let (contents, signal) = wait_for_worker(py, "iresiphi-inspect", &token, move || {
+        crate::inspect_with_cancel(&binding, &key.unwrap_or_default(), &policy, cancel.flag())
+    })?;
+    if let Some(signal) = signal {
+        return Err(signal);
+    }
+    to_py(
+        py,
+        &contents.map_err(|e| iresiphi_error(py, &e.completed()))?,
+    )
+}
+
 /// Read a committed directory bundle back into exact Python rows.
 #[pyfunction]
 fn read_bundle(py: Python<'_>, path: PathBuf) -> PyResult<Py<PyAny>> {
@@ -1455,6 +1487,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyRun>()?;
     module.add_class::<PyBatches>()?;
     module.add_class::<PyRows>()?;
+    module.add_function(wrap_pyfunction!(inspect, module)?)?;
     module.add_function(wrap_pyfunction!(read_bundle, module)?)?;
     module.add_function(wrap_pyfunction!(cleanup_staging, module)?)?;
     module.add_function(wrap_pyfunction!(from_tagged, module)?)?;

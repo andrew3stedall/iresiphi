@@ -1,4 +1,4 @@
-import {Recipe, run, load, csv, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
+import {Recipe, run, inspect, load, csv, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
 async function example(document: string) {
   const recipe = new Recipe(document);
   const hash: string = recipe.hash;
@@ -20,8 +20,17 @@ async function files(recipe: Recipe) {
   await run(recipe, named, {destination: 'out', policy: {limits: {batch_rows: 10}}});
   for (const row of (await plan(load('a.iresiphi'), named).collect()).rows('review')) { const value: Scalar = row.amount; void value; }
   recipe.save('a.iresiphi');
-  // @ts-expect-error a sheet has a name
-  xlsx('a.xlsx', {});
+  // @ts-expect-error a run needs the name of the sheet
+  await run(recipe, {review: xlsx('a.xlsx', {headerRow: 2})});
+  // @ts-expect-error a run needs the name of the table
+  await run(recipe, {orders: sqlite('a.sqlite')});
+  const found = await inspect(xlsx('a.xlsx'), {key: 'id', policy: {diagnostic_values: true}});
+  for (const column of found.tables[0].columns) {
+    const [first] = column.reads_as;
+    csv('sales.csv', {dateFormat: first.date_format, numberFormat: first.number_format});
+    xlsx('a.xlsx', {sheet: found.tables[0].sheet ?? '', decimalQuantization: first.decimal_quantization && {[column.name]: first.decimal_quantization}});
+    const blank: bigint = column.blank; void blank;
+  }
   csv('sales.csv', {dateFormat: 'DD/MM/YYYY', numberFormat: {thousands: ',', symbol: '$'}});
   csv('sales.csv', {dateFormat: {sold: 'DD/MM/YYYY'}, numberFormat: {amount: {decimal: ','}}});
   csv('sales.csv', {headerRow: 3, encoding: 'utf-16', leaveOut: {Invoice: ['Total', ''], Shop: {starts_with: 'Printed'}}});

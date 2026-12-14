@@ -13,7 +13,7 @@
  */
 import {resolve} from 'node:path';
 import type {Rounding} from '../document';
-import type {Binding, Data} from '../runtime';
+import type {Binding, Data, Unnamed} from '../runtime';
 
 /** What a file writes around the digits of a number. `negative` is how it marks one below zero, beside a minus in front. */
 export interface NumberFormat {
@@ -79,11 +79,22 @@ export const csv = (path: Files, {headerRow, encoding, delimiter, quote, nullTok
  * in `decimalQuantization`. `excelDates` lists the date fields stored as Excel dates and not
  * as text. `dateFormat` and `numberFormat` are for the cells that hold text.
  */
-export const xlsx = (path: Files, {sheet, headerRow = 1, decimalQuantization, excelDates, leaveOut, ...formats}: {
-  sheet: string; headerRow?: number; decimalQuantization?: {[field: string]: {scale: number; rounding: Rounding}}; excelDates?: string[];
+export function xlsx(path: Files, options: {sheet: string} & Sheet): Binding;
+/** Every sheet of a workbook, for `inspect`. A run needs the name of one. */
+export function xlsx(path: Files, options?: {sheet?: undefined} & Sheet): Unnamed;
+export function xlsx(path: Files, {sheet, headerRow = 1, decimalQuantization, excelDates, leaveOut, ...formats}: {sheet?: string} & Sheet = {}): Binding | Unnamed {
+  return file(path, 'xlsx', {
+    sheet, header_row: headerRow, decimal_quantization: decimalQuantization, excel_dates: excelDates, leave_out: leaveOut, ...written(formats)});
+}
+type Sheet = {
+  headerRow?: number; decimalQuantization?: {[field: string]: {scale: number | bigint; rounding: Rounding}}; excelDates?: string[];
   leaveOut?: LeaveOut;
-} & Formats): Binding => file(path, 'xlsx', {
-  sheet, header_row: headerRow, decimal_quantization: decimalQuantization, excel_dates: excelDates, leave_out: leaveOut, ...written(formats)});
+} & Formats;
 
-/** One table or view of a SQLite database. */
-export const sqlite = (path: string, {table}: {table: string}): Binding => file(path, 'sqlite', {table});
+/** One table of a SQLite database. */
+export function sqlite(path: string, options: {table: string}): Binding;
+/** Every table of a database, for `inspect`. A run needs the name of one. */
+export function sqlite(path: string, options?: {table?: undefined}): Unnamed;
+export function sqlite(path: string, {table}: {table?: string} = {}): Binding | Unnamed {
+  return file(path, 'sqlite', {table});
+}

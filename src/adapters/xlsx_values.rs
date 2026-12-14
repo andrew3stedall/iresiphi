@@ -117,7 +117,7 @@ pub(super) fn xlsx_observed(cell: &Data) -> (&'static str, String) {
     }
 }
 
-fn excel_date(field_name: &str, serial: f64, epoch1904: bool) -> Result<Value> {
+pub(super) fn excel_date(field_name: &str, serial: f64, epoch1904: bool) -> Result<Value> {
     let invalid = |problem: &str| {
         let mut error = err("INVALID_DATE", format!("field {field_name}: {problem}"));
         error.found = Some(serde_json::json!({ field_name: serial.to_string() }));
