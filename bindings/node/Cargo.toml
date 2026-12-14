@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 iresiphi = { path = "../.." }
+mimalloc = { version = "=0.1.52", default-features = false, features = ["v2", "local_dynamic_tls"] }
 napi = { version = "=2.16.17", default-features = false, features = ["napi6", "async"] }
 napi-derive = "=2.16.13"
 serde = "=1.0.229"

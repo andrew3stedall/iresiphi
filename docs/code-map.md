@@ -80,9 +80,9 @@ every period.
 order that has each one's keys ready. For each it decides whether every record found
 one match, none or several.
 
-- `pairs.rs` finds the matches with an index of the keys. `engine_join.rs` finds them
-  with a DataFusion join when the matches might not fit in the memory the index may
-  use.
+- `pairs.rs` finds the matches with an index of the keys. Relationships that look in the
+  same records by the same keys share one index. `engine_join.rs` finds them with a
+  DataFusion join when the matches might not fit in the memory the index may use.
 - `qualify.rs` and `temporal.rs` apply dates and ranges.
 - `agreement.rs` accepts several matches that agree on everything the recipe reads.
 
