@@ -59,7 +59,9 @@ pub(super) fn own_field(r: &Recipe, anchor: &str, name: &str) -> Ownership {
 /// Ownership of an expression. Any additive broadcast or repeated term makes the
 /// result so (summing it would count the context once per recipient), while a
 /// product with a recipient-owned factor is owned by the recipient, such as a line
-/// quantity times a broadcast unit rate. A quotient follows its numerator: a line
+/// quantity times a broadcast unit rate. So is a date or a count of days made from one
+/// of the recipient's own, such as the days from a broadcast due date to the day a
+/// line was paid. A quotient follows its numerator: a line
 /// charge over a broadcast total is owned, a broadcast fee over a line quantity
 /// is not.
 ///
@@ -112,10 +114,13 @@ pub(super) fn combined_ownership(
             seen.remove(id);
             result
         }
-        Expr::Multiply { left, right } => combine(
+        Expr::Multiply { left: a, right: b }
+        | Expr::AddDays { expr: a, days: b }
+        | Expr::AddMonths { expr: a, months: b }
+        | Expr::DaysBetween { start: a, end: b } => combine(
             vec![
-                combined_ownership(left, r, read, seen),
-                combined_ownership(right, r, read, seen),
+                combined_ownership(a, r, read, seen),
+                combined_ownership(b, r, read, seen),
             ],
             true,
         ),

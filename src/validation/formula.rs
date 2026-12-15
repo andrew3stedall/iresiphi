@@ -95,6 +95,9 @@ pub(crate) fn formula(e: &Expr) -> String {
             "pad({}, {length} with {fill:?} at the {side})",
             formula(expr)
         ),
+        AddDays { expr, days } => format!("{} + {} days", operand(expr), operand(days)),
+        AddMonths { expr, months } => format!("{} + {} months", operand(expr), operand(months)),
+        DaysBetween { start, end } => format!("days({} to {})", operand(start), operand(end)),
         Aggregate {
             relationship,
             function,
@@ -157,6 +160,7 @@ fn operand(e: &Expr) -> String {
         | Part { .. }
         | Replace { .. }
         | Pad { .. }
+        | DaysBetween { .. }
         | Aggregate { .. } => text,
         _ => format!("({text})"),
     }

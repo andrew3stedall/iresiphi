@@ -82,6 +82,7 @@ QUOTIENTS = "4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21d74"
 TEXTS = "f9cb268fc45e782af780667703a6be409693fb63a2ffc3365a1506be5bca07cb"
 KEYS = "34c73e870e08a79c73ff458245a4fdf2c52cf2ae67a63a0c5dddbaafd812e97d"
 MEANS = "19bc60bcdcf3f034e1ec54be5928ed125527d77b46c5e06eb6c61820a477cdc6"
+DATES = "9538ba665a2dd6fb55da9d36519430655a1cd9d534941521677b95a3ca5d9879"
 
 lines = rsp.source("lines", Line)
 prices = rsp.source("prices", Price)
@@ -283,6 +284,33 @@ class Running(unittest.TestCase):
             [None, None, None, None, None, None, None, None, "0003", "3..", "3/0/x", None, "3:"],
             ["US", "us", "us", "us", "", "us", None, "us", "0004", "4..", "4/0/x", "4us", "4:us"]])
         self.assertEqual({row["clean"]: row["rows"] for row in out["total"]}, {"EU-10": 2, None: 1, "US": 1})
+
+    def test_dates(self):
+        # bindings/node/test/authoring.test.js makes the same recipe and expects the same hash.
+        price = priced()
+        review = rsp.output("review", one_row_per=lines, columns={
+            "due": lines.sold.add_days(30), "terms": lines.sold.add_days(lines.quantity.to_integer()),
+            "month": lines.sold.add_months(1), "back": lines.sold.add_months(-1),
+            "held": lines.sold.days_since(price.start), "left": price.end.days_since(lines.sold),
+            "since": lines.sold.days_since(datetime.date(2026, 1, 31))})
+        recipe = rsp.recipe("dates", [review, rsp.output("total", one_row_per=[], columns={
+            "held": review.held.average(scale=1), "due": review.due.max()})])
+        self.assertEqual(recipe.hash, DATES)
+        out = collect(recipe, prices=PRICES,
+                      lines="id,sku,quantity,sold\n1,A,2,2026-01-31\n2,A,3,2026-03-31\n3,Z,1,2024-02-29\n")
+        day = datetime.date.fromisoformat
+        self.assertEqual([[row[n] for n in ("due", "terms", "month", "back", "held", "left", "since")] for row in out["review"]], [
+            [day("2026-03-02"), day("2026-02-02"), day("2026-02-28"), day("2025-12-31"), 30, 1, 0],
+            [day("2026-04-30"), day("2026-04-03"), day("2026-04-30"), day("2026-02-28"), 58, None, 59],
+            [day("2024-03-30"), day("2024-03-01"), day("2024-03-29"), day("2024-01-29"), None, None, -702]])
+        self.assertEqual([out["total"][0][n] for n in ("held", "due")], [D("44.0"), day("2026-04-30")])
+        # The days between two looked-up dates repeat, as the dates do.
+        rates = rsp.output("rates", one_row_per=lines, columns={"length": price.end.days_since(price.start)})
+        with self.assertRaisesRegex(TypeError, "comes from a lookup"):
+            rates.length.sum()
+        with self.assertRaises(rsp.IresiphiError) as raised:
+            collect(one_output(lines, {"late": lines.sold.add_days(9999999)}), lines=LINES)
+        self.assertEqual(raised.exception.code, "DATE_OUT_OF_RANGE")
 
     def test_calculated_keys(self):
         # bindings/node/test/authoring.test.js makes the same recipe and expects the same hash.
@@ -723,6 +751,16 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "index is the whole number of a part", lambda: lines.sku.part("-", None))
         self.fails(TypeError, "separator is text written in the recipe", lambda: lines.sku.part(lines.id, 0))
         self.fails(ValueError, "old needs at least one character", lambda: lines.sku.replace("", "x"))
+        self.fails(TypeError, "cannot write lines.sku.add_days(...): lines.sku is text, not a date; convert text with .to_date()",
+                   lambda: lines.sku.add_days(1))
+        self.fails(TypeError, "cannot write lines.sku.days_since(...): lines.sku is text, not a date",
+                   lambda: lines.sku.days_since(lines.sold))
+        self.fails(TypeError, "lines.sku is text", lambda: lines.sold.days_since(lines.sku))
+        self.fails(TypeError, "days is a whole number or an integer value, not 1.5", lambda: lines.sold.add_days(1.5))
+        self.fails(TypeError, "months is a whole number or an integer value, not True", lambda: lines.sold.add_months(True))
+        self.fails(TypeError, "days is a whole number, and lines.quantity is decimal; convert it with .to_integer()",
+                   lambda: lines.sold.add_days(lines.quantity))
+        self.fails(TypeError, "use .add_days(), .add_months() or .days_since()", lambda: lines.sold - lines.sold)
         self.fails(ValueError, "fill is one character, not '00'", lambda: lines.sku.pad_start(4, "00"))
         self.fails(ValueError, "from 1 to 1000, not 0", lambda: lines.sku.pad_end(0, "0"))
         self.fails(TypeError, "lines.quantity is decimal; convert it with .to_text()",

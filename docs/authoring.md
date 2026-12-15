@@ -177,6 +177,8 @@ Use `+ - *`, `-value`, `abs(value)`, comparisons, and `& | ~` with each comparis
 | `text.slice(0, 3)`, `text.part("-", 0)` | Some of its characters, or the first part between separators. Negative positions count from the end. |
 | `text.replace(" ", "")`, `text.pad_start(6, "0")`, `.pad_end(6, " ")` | Every match replaced, or the text filled to a length. |
 | `rsp.join_text([line.region, line.code], "-")` | Text values one after another. Null when any of them is. |
+| `date.add_days(customer.terms)`, `date.add_months(1)` | The date moved later, or earlier when negative. A month too short to have the day gives its last one. |
+| `date.days_since(earlier)` | How many days one date is after another. |
 | `value.to_decimal()`, `to_integer()`, `to_text()`, `to_date()`, `to_boolean()` | Converts the type. |
 
 `/` is refused, because most quotients never end and a recipe has to say where they

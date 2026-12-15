@@ -26,6 +26,7 @@ every month, and quantities shared out over rows.
 | Calculate, compare and combine conditions | [operators](values.md#operators) | Values |
 | Round or divide | [`.round()`](values.md#round), [`.divide()`](values.md#divide) | Values |
 | Choose a value | [`case`](values.md#case), [`coalesce`](values.md#coalesce), [`.is_null()`](values.md#is_null), [`.is_in()`](values.md#is_in) | Values |
+| Move a date, or count days | [`.add_days()`, `.add_months()`, `.days_since()`](values.md#dates) | Values |
 | Clean, cut or join text | [`.trim()`, `.upper()`, `.slice()`, `.part()` and others](values.md#text), [`join_text`](values.md#join_text) | Values |
 | Convert a value or start from a constant | [`.to_decimal()` and others](values.md#conversions), [`constant`](values.md#constant) | Values |
 | Total rows | [`.sum()`, `.min()`, `.max()`](values.md#sum-min-and-max), [`.average()`](values.md#average), [`.count_distinct()`](values.md#count_distinct), [`.single()`](values.md#single), [`count`](values.md#count) | Values |

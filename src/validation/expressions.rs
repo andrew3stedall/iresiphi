@@ -41,6 +41,14 @@ fn text(t: Option<Type>) -> Result<Option<Type>> {
     }
 }
 
+/// Fail unless the type is a date, or that of a bare null.
+fn date(t: Option<Type>) -> Result<()> {
+    match t {
+        None | Some(Type::Date) => Ok(()),
+        _ => Err(error("TYPE_MISMATCH", "date required; cast it to date")),
+    }
+}
+
 fn not_empty(op: &str, name: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(error(
@@ -182,6 +190,25 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                 ));
             }
             text(infer(expr, r, visiting)?)
+        }
+        AddDays { expr, days: count }
+        | AddMonths {
+            expr,
+            months: count,
+        } => {
+            date(infer(expr, r, visiting)?)?;
+            if !matches!(infer(count, r, visiting)?, None | Some(Type::Int64)) {
+                return Err(error(
+                    "TYPE_MISMATCH",
+                    "a number of days or months must be an integer; cast it to int64",
+                ));
+            }
+            Ok(Some(Type::Date))
+        }
+        DaysBetween { start, end } => {
+            date(infer(start, r, visiting)?)?;
+            date(infer(end, r, visiting)?)?;
+            Ok(Some(Type::Int64))
         }
         Aggregate {
             relationship: id,
@@ -413,6 +440,12 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         | Part { expr, .. }
         | Replace { expr, .. }
         | Pad { expr, .. } => vec![expr],
+        AddDays { expr, days: count }
+        | AddMonths {
+            expr,
+            months: count,
+        } => vec![expr, count],
+        DaysBetween { start, end } => vec![start, end],
         ValidOn {
             date,
             valid_from,

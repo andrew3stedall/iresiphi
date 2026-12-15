@@ -74,7 +74,7 @@ Tracked in [#180](https://github.com/andrew3stedall/iresiphi/issues/180).
 
 1. Text: trim, change case, join, take part of, replace, pad. Built.
 2. Lookup keys that are calculated, such as a trimmed code or two joined fields. `explain` and `draw` show the calculation beside the key. Built.
-3. Average and distinct count. Built: an average is a sum divided by a count, so the recipe format did not change. Days between dates and adding days or months are next.
+3. Average and distinct count, then days between dates and adding days or months. Built. An average is a sum divided by a count, and the recipe holds it that way.
 4. Report every independent fault in a recipe at once. Say which fixes correct it and which loosen a check.
 
 **Done when** none of the example workflows needs a preparation script, and a calculated key costs less than 10% over a plain one at 400k lines.

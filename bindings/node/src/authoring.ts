@@ -229,6 +229,20 @@ class Expr<K extends Kind> {
   /** The text made `length` characters long by putting `fill` after it. */
   padEnd(this: Expr<K & 'text'>, length: number, fill: string): Expr<'text'> { return pad(this, 'padEnd', length, fill, 'end'); }
 
+  /** The date `days` later, or earlier when negative. `days` can be a value of each row, such as a customer's payment terms. */
+  addDays(this: Expr<K & 'date'>, days: Operand<'integer'>): Expr<'date'> { return moved(this, 'addDays', 'add_days', 'days', days); }
+  /**
+   * The same day of the month `months` later, or earlier when negative. A month too short to have
+   * that day gives its last day, so a month after 31 January is 28 or 29 February.
+   */
+  addMonths(this: Expr<K & 'date'>, months: Operand<'integer'>): Expr<'date'> { return moved(this, 'addMonths', 'add_months', 'months', months); }
+  /** How many days this date is after `earlier`. Negative when it is before. */
+  daysSince(this: Expr<K & 'date'>, earlier: Operand<K & 'date'>): Expr<'integer'> {
+    if (this.kind !== 'date') throw new TypeError(`cannot write ${this}.daysSince(): ${this} is ${this.kind as Kind}, not a date`);
+    const days = pair(this, 'daysSince', 'days_between', earlier, 'integer');
+    return new Expr('integer', {op: 'days_between', start: days.declared.right, end: days.declared.left}, days.text, days.scope, days.uses);
+  }
+
   toText(): Expr<'text'> { return cast(this, 'text', 'toText()'); }
   toInteger(): Expr<'integer'> { return cast(this, 'integer', 'toInteger()'); }
   toDecimal(): Expr<'decimal'> { return cast(this, 'decimal', 'toDecimal()'); }
@@ -301,6 +315,13 @@ function onText(of: AnyExpr, call: string, declared: Json): Expr<'text'> {
   if (of.kind !== 'text') throw new TypeError(`cannot write ${of}.${call}: ${of} is ${of.kind}, not text; convert it with .toText()`);
   return change(of, 'text', {...declared, expr: of.declared}, call);
 }
+function moved(of: AnyExpr, method: string, op: string, name: string, count: unknown): Expr<'date'> {
+  if (of.kind !== 'date') throw new TypeError(`cannot write ${of}.${method}(): ${of} is ${of.kind}, not a date; convert text with .toDate()`);
+  if (!(count instanceof Expr) && typeof count !== 'bigint') whole(name, count);
+  const by: AnyExpr = count instanceof Expr ? count : literal('integer', count as number | bigint);
+  if (by.kind !== 'integer') throw new TypeError(`${name} is a whole number, and ${by} is ${by.kind}; convert it with .toInteger()`);
+  return new Expr('date', {op, expr: of.declared, [name]: by.declared}, `${of.text}.${method}(${by.text})`, sameRows(of, by), [...of.uses, ...by.uses]);
+}
 function pad(of: AnyExpr, method: string, length: number, fill: string, side: 'start' | 'end'): Expr<'text'> {
   if (!Number.isInteger(length) || length < 1 || length > 1000)
     throw new TypeError(`length is a whole number of characters from 1 to 1000, not ${length}`);
@@ -368,7 +389,8 @@ function numeric(value: AnyExpr, method: string): Numeric {
   return value.kind as Numeric;
 }
 function number(left: AnyExpr, method: string, op: string, other: unknown): AnyExpr {
-  if (!isNumeric(left.kind)) throw new TypeError(`cannot write ${left}.${method}(): ${left} is ${left.kind}, not a number`);
+  if (!isNumeric(left.kind)) throw new TypeError(`cannot write ${left}.${method}(): ${left} is ${left.kind}, not a number${
+    left.kind === 'date' ? '; use .addDays(), .addMonths() or .daysSince()' : ''}`);
   return pair(left, method, op, other, left.kind as Kind);
 }
 function condition(value: unknown, where: string): Condition {
@@ -422,10 +444,13 @@ function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | und
   return new Expr(fn.startsWith('count') ? 'integer' : value!.kind, declared, text, scope.parent, uses);
 }
 
+/** What belongs to the row as soon as one of its parts does. */
+const ownedByOne = ['multiply', 'add_days', 'add_months', 'days_between'];
+
 /**
  * Whether each row has a value of its own, "row", or repeats one from a "lookup". The
  * engine applies the same rule: a looked-up rate is repeated, but a quantity times that
- * rate, or divided by it, belongs to the row. `lines` is the output whose columns `declared` reads, if any.
+ * rate, or divided by it, belongs to the row. So do the days between a row's date and a looked-up one. `lines` is the output whose columns `declared` reads, if any.
  */
 function owner(declared: Json, lines: Finished | undefined): 'row' | 'lookup' | undefined {
   if (declared.op === 'field') {
@@ -439,7 +464,7 @@ function owner(declared: Json, lines: Finished | undefined): 'row' | 'lookup' | 
   if (declared.op === 'divide') return owner(declared.left, lines) ?? owner(declared.right, lines);
   const parts = Object.entries(declared).filter(([key]) => key !== 'condition').flatMap(([, part]) => list(part));
   const owners = new Set(parts.filter(part => part?.op).map(part => owner(part, lines)));
-  if (owners.has('lookup') && !(declared.op === 'multiply' && owners.has('row'))) return 'lookup';
+  if (owners.has('lookup') && !(ownedByOne.includes(declared.op) && owners.has('row'))) return 'lookup';
   return owners.has('row') ? 'row' : undefined;
 }
 

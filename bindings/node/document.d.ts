@@ -25,6 +25,9 @@ export type Expression =
   | {op: 'part'; expr: Expression; separator: string; index: number | bigint}
   | {op: 'replace'; expr: Expression; old: string; new: string}
   | {op: 'pad'; expr: Expression; length: number | bigint; fill: string; side: 'start' | 'end'}
+  | {op: 'add_days'; expr: Expression; days: Expression}
+  | {op: 'add_months'; expr: Expression; months: Expression}
+  | {op: 'days_between'; start: Expression; end: Expression}
   | {op: 'aggregate'; relationship: string; function: AggregateFunction; field?: string | null; expr?: Expression; filter?: Expression | null};
 export type AggregateFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null' | 'count_distinct';
 

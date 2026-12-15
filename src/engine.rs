@@ -370,6 +370,7 @@ fn at_record(mut e: Error, reference: &SourceReference) -> Error {
             | "INVALID_VALUE"
             | "INVALID_INTERVAL"
             | "TEXT_TOO_LONG"
+            | "DATE_OUT_OF_RANGE"
     );
     let place = reference.place();
     if caused && e.samples.is_empty() && !place.is_empty() {

@@ -42,6 +42,8 @@ Nothing is evaluated while writing a recipe; `Expr` builds a typed expression tr
 | [`part`](#text) | `expr.part(separator, index)` | One of the parts of a `text` between separators, or `None`. |
 | [`replace`](#text) | `expr.replace(old, new)` | `text` with every `old` replaced by `new`. |
 | [`pad_start`, `pad_end`](#text) | `expr.pad_start(length, fill)`, `expr.pad_end(length, fill)` | `text` filled to `length` characters. |
+| [`add_days`, `add_months`](#dates) | `expr.add_days(days)`, `expr.add_months(months)` | A `date` moved later, or earlier when negative. |
+| [`days_since`](#dates) | `expr.days_since(earlier)` | How many days a `date` is after another, as an `integer`. |
 | [`to_text`](#conversions) | `expr.to_text()` | Convert to `text` (`string`). |
 | [`to_integer`](#conversions) | `expr.to_integer()` | Convert to `integer` (`int64`). |
 | [`to_decimal`](#conversions) | `expr.to_decimal()` | Convert to `decimal`. |
@@ -190,6 +192,36 @@ A `text` [`Expr`](expr.md). `None` gives `None`, and so does `part()` when the t
 - Any other type raises `TypeError`; convert it with `.to_text()` first.
 - A replaced or joined text over 1 MiB fails the run with `TEXT_TOO_LONG`.
 - [Values](../writing/values.md#text) has a runnable example.
+
+---
+
+### Dates
+
+Move a `date`, or count the days between two.
+
+#### Syntax
+
+```python
+expr.add_days(days: Expr | int) -> Expr
+expr.add_months(months: Expr | int) -> Expr
+expr.days_since(earlier: Expr | datetime.date) -> Expr
+```
+
+#### Arguments
+
+- **`days`**, **`months`**: A whole number, or an `integer` [`Expr`](expr.md) such as payment terms. Negative for an earlier date.
+- **`earlier`**: The date to count from.
+
+#### Returns
+
+`add_days()` and `add_months()` give a `date`, and `days_since()` an `integer` that is negative when `self` is before `earlier`. `None` gives `None`.
+
+#### Usage Notes
+
+- `add_months()` keeps the day of the month. A month too short to have it gives its last day: a month after 31 January is 28 or 29 February.
+- In a summary, the days between a row's own date and a looked-up one can be added up. Days between two looked-up dates repeat, so `.sum()` raises `TypeError`.
+- A date outside the years 1 to 9999 fails the run with `DATE_OUT_OF_RANGE`.
+- [Values](../writing/values.md#dates) has a runnable example.
 
 ---
 

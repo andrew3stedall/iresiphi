@@ -433,6 +433,22 @@ pub enum Expr {
         fill: String,
         side: PadSide,
     },
+    /// The date `days` later, or earlier when `days` is negative.
+    AddDays {
+        expr: Box<Expr>,
+        days: Box<Expr>,
+    },
+    /// The same day of the month `months` later, or earlier when `months` is negative.
+    /// A month too short to have that day gives its last day.
+    AddMonths {
+        expr: Box<Expr>,
+        months: Box<Expr>,
+    },
+    /// How many days `end` is after `start`. Negative when it is before.
+    DaysBetween {
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
     Aggregate {
         relationship: String,
         function: AggregateFunction,
@@ -1025,6 +1041,7 @@ pub fn default_remediation(code: &str) -> &'static str {
         "DIVISION_BY_ZERO" => {
             "Correct the zero divisor, or declare on_zero \"null\" (onZero: 'null' in TypeScript) so that dividing by zero gives null."
         }
+        "DATE_OUT_OF_RANGE" => "Correct the date, or the number of days or months added to it.",
         "TEXT_TOO_LONG" => "Join shorter values, or replace with a shorter text.",
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => {
             "Correct the source records so every declared identity is present and unique, or declare a different identity."
