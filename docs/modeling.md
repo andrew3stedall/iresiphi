@@ -66,7 +66,7 @@ zero. Rate differences use the invoice date and the state of the sale's store.
 
 ### How relationships resolve
 
-In a relationship, `from_keys[i]` is compared with `to_keys[i]` for each key pair. The projected types must match. A null equality key component yields no match. When supplied, date and numeric-range predicates further restrict those candidates. Date validity uses `start <= date < end`, with a null end meaning open-ended. A from-key such as `a_mapping.item` follows a named to-one relationship before reading the key value. Give distinct roles distinct paths, such as `shipping_region` and `billing_region` to the same region table.
+In a relationship, `from_keys[i]` is compared with `to_keys[i]` for each key pair. The types must match. A key is the name of a field, or an expression over the record's fields such as a trimmed code, which is calculated before the keys are compared. A null equality key component yields no match. When supplied, date and numeric-range predicates further restrict those candidates. Date validity uses `start <= date < end`, with a null end meaning open-ended. A from-key such as `a_mapping.item` follows a named to-one relationship before reading the key value. Give distinct roles distinct paths, such as `shipping_region` and `billing_region` to the same region table.
 
 | Cardinality | What it means |
 | --- | --- |

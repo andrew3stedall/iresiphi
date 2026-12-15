@@ -121,6 +121,7 @@ export interface Diagnostic extends RecordData {
 | `AnyRows` | Base interface of any [`Row`](../classes/row.md) handle |
 | `RowOf<R>` | Extracts `Row<F>` from `RecordType<F>` for function annotations |
 | `Matching<T>` | `{[N in keyof T]?: Expr<T[N]['kind']>}` — `on` map for `.lookup()` / `.details()` |
+| `MatchingPairs<T>` | `readonly (readonly [target, value])[]` — `on` as pairs, where the target's side is a field name or an `Expr`, which may be calculated |
 | `When` | Opaque condition handle returned by `validOn()`, `inRange()`, `inMonth()` |
 | `Where` | `{where?: Expr<'boolean'>}` — filter option for `.sum()`, `.min()`, `.max()`, `count()` |
 | `Division` | `{scale: number; rounding?: Rounding; onZero?: 'error' | 'null'}` |

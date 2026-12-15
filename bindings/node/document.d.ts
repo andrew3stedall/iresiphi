@@ -39,7 +39,9 @@ export interface SourceDeclaration {
 }
 export type RangeBounds = 'half_open' | 'inclusive' | 'upper_inclusive' | 'exclusive';
 export interface RelationshipDeclaration {
-  id: string; from: string; to: string; from_keys: string[]; to_keys: string[];
+  id: string; from: string; to: string;
+  /** Each key is the name of a field, or an expression over one record's fields. */
+  from_keys: (string | Expression)[]; to_keys: (string | Expression)[];
   cardinality: 'one_to_one' | 'many_to_one' | 'one_to_many';
   validity?: {date: string; valid_from: string; valid_to: string} | null;
   strict?: boolean;

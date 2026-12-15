@@ -450,7 +450,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
         };
         if r.to_keys
             .iter()
-            .any(|k| !to.projection.fields.contains_key(k))
+            .any(|k| k.calculation.is_none() && !to.projection.fields.contains_key(&k.name))
         {
             return Err(Error::new(
                 "INVALID_RELATIONSHIP",
@@ -485,7 +485,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                 .map(|f| {
                     format!(
                         "+iresiphi_from.{} COLLATE BINARY",
-                        quoted(column(&from.projection.fields[f]))
+                        quoted(column(&from.projection.fields[&f.name]))
                     )
                 })
                 .collect::<Vec<_>>()
@@ -496,7 +496,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                 .map(|t| {
                     format!(
                         "+iresiphi_target.{} COLLATE BINARY",
-                        quoted(column(&to.projection.fields[t]))
+                        quoted(column(&to.projection.fields[&t.name]))
                     )
                 })
                 .collect::<Vec<_>>()
@@ -551,7 +551,14 @@ fn reduction_reason(
     } else if r
         .from_keys
         .iter()
-        .any(|k| !from.projection.fields.contains_key(k))
+        .chain(&r.to_keys)
+        .any(|k| k.calculation.is_some())
+    {
+        Some("a key is calculated, and calculations run in the local executor".into())
+    } else if r
+        .from_keys
+        .iter()
+        .any(|k| !from.projection.fields.contains_key(&k.name))
     {
         Some("every from key must be a field of the from source itself".into())
     } else if recipe.outputs.iter().any(|o| o.anchor == r.to)
@@ -571,8 +578,8 @@ fn reduction_reason(
         Some("the target source has another use that needs every record".into())
     } else if !to.unique.is_empty() {
         Some("the target source declares uniqueness checks that need every record".into())
-    } else if r.from_keys.iter().any(|k| decimal(from, k))
-        || r.to_keys.iter().any(|k| decimal(to, k))
+    } else if r.from_keys.iter().any(|k| decimal(from, &k.name))
+        || r.to_keys.iter().any(|k| decimal(to, &k.name))
     {
         Some("decimal keys cannot be reduced with exact executor equality".into())
     } else if to.identity.iter().any(|k| decimal(to, k)) {
@@ -597,7 +604,7 @@ fn plan_transfer(
     };
     if r.to_keys
         .iter()
-        .any(|k| !to.projection.fields.contains_key(k))
+        .any(|k| k.calculation.is_none() && !to.projection.fields.contains_key(&k.name))
     {
         return Err(Error::new(
             "INVALID_RELATIONSHIP",
@@ -667,14 +674,14 @@ fn plan_transfer(
             stage,
             id,
             from: r.from.clone(),
-            from_keys: r.from_keys.clone(),
+            from_keys: r.from_keys.iter().map(|k| k.name.clone()).collect(),
             target_keys: r
                 .to_keys
                 .iter()
                 .map(|t| {
                     format!(
                         "+iresiphi_target.{} COLLATE BINARY",
-                        quoted(column(&to.projection.fields[t]))
+                        quoted(column(&to.projection.fields[&t.name]))
                     )
                 })
                 .collect(),

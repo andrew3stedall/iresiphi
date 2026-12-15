@@ -5,8 +5,8 @@
 use crate::adapters::declared_format_in_words;
 use crate::model::*;
 use crate::validation::{
-    check_files_have_sources, children, expand, formula, key_path, level_of, levels,
-    measure_formula, validate,
+    check_files_have_sources, children, expand, formula, key_path, key_reads, level_of, levels,
+    measure_formula, relationship_reads, validate,
 };
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -470,8 +470,7 @@ impl<'a> Drawing<'a> {
             "more": more,
         }));
         graph.link(&self.rows_of(&rel.to), &id, false);
-        for key in rel.read_keys() {
-            let (via, _) = key_path(self.recipe, &rel.from, key);
+        for (via, _) in relationship_reads(self.recipe, rel) {
             if let Some(last) = self.add_path(graph, &via) {
                 graph.link(&last, &id, false);
             }
@@ -512,10 +511,21 @@ impl<'a> Drawing<'a> {
             note,
             text,
         };
-        let equal = rel.from_keys.iter().zip(&rel.to_keys);
-        let mut pairs: Vec<_> = equal
-            .map(|(from, to)| pair(from, to, String::new(), format!("{from} = {to}")))
-            .collect();
+        let mut pairs = vec![];
+        for (from, to) in rel.from_keys.iter().zip(&rel.to_keys) {
+            let mut text = format!("{} = {}", from.name, to.name);
+            // A calculated key compares every field it is made from.
+            for read in self.reads(&rel.from, from) {
+                for found in self.reads(&rel.to, to) {
+                    let note = match (&from.calculation, &to.calculation) {
+                        (None, None) => String::new(),
+                        (_, None) => format!("= {}", from.name),
+                        (_, Some(_)) => format!("{} = {}", to.name, from.name),
+                    };
+                    pairs.push(pair(&read, &found, note, std::mem::take(&mut text)));
+                }
+            }
+        }
         if let Some(v) = &rel.validity {
             let text = format!("{} ≤ {} < {}", v.valid_from, v.date, v.valid_to);
             pairs.push(pair(&v.date, &v.valid_from, format!("≤ {}", v.date), text));
@@ -548,6 +558,16 @@ impl<'a> Drawing<'a> {
             pairs.push(pair(&p.key, &p.date, format!("in {}", p.key), text));
         }
         pairs
+    }
+
+    /// The fields that `key` reads, as the recipe names a field that is a key.
+    fn reads(&self, source: &str, key: &Key) -> Vec<String> {
+        if key.calculation.is_none() {
+            return vec![key.name.clone()];
+        }
+        let reads = key_reads(self.recipe, source, key).into_iter();
+        let names = reads.map(|(via, field)| via.into_iter().chain([field]).collect::<Vec<_>>());
+        names.map(|names| names.join(".")).collect()
     }
 
     fn place(&self, source: &str, field: &str) -> Place {
@@ -663,11 +683,15 @@ impl<'a> Drawing<'a> {
             None => source.to_owned(),
         };
         let keys = rel.from_keys.iter().zip(&rel.to_keys);
-        let keys = keys.map(|(from, to)| match from == to {
-            true => from.clone(),
-            false => format!("{from} = {to}"),
+        let keys = keys.map(|(from, to)| match from.name == to.name {
+            true => from.name.clone(),
+            false => format!("{} = {}", from.name, to.name),
         });
-        let others = self.pairs(rel).into_iter().skip(rel.from_keys.len());
+        let equal =
+            rel.from_keys.iter().zip(&rel.to_keys).map(|(from, to)| {
+                self.reads(&rel.from, from).len() * self.reads(&rel.to, to).len()
+            });
+        let others = self.pairs(rel).into_iter().skip(equal.sum());
         let others = others.map(|pair| pair.text).filter(|text| !text.is_empty());
         let pairs: Vec<_> = keys.chain(others).collect();
         let verb = match rel.cardinality {

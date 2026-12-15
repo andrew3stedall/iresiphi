@@ -126,6 +126,9 @@ Read its fields, or look up from it again. `on` maps each target field to the
 value it must equal. If nothing matches, or several different rows do, its values
 are null and `_status` says why.
 
+Either side of a match may be calculated. List pairs then, the target's key first:
+`on=[(items.code.trim(), line.item.trim().upper())]`.
+
 `rows.details(target, on=...)` is every `target` row that belongs to each row.
 There are many, so total them:
 

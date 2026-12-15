@@ -30,25 +30,31 @@ pub(super) fn with_populations<'r>(recipe: &'r Recipe, id: &'r str) -> Vec<&'r s
 /// identity checks, detail parents and period sets read nothing else of an
 /// anchor record.
 pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::FieldNames {
-    let mut names: BTreeSet<&String> = source.identity.iter().collect();
-    names.extend(source.unique.iter().flat_map(|u| u.keys.iter()));
+    let mut names: BTreeSet<&str> = source.identity.iter().map(String::as_str).collect();
+    names.extend(
+        source
+            .unique
+            .iter()
+            .flat_map(|u| &u.keys)
+            .map(String::as_str),
+    );
     let ids = with_populations(recipe, &source.id);
     for rel in recipe
         .relationships
         .iter()
         .filter(|r| ids.contains(&r.from.as_str()))
     {
-        names.extend(rel.from_keys.iter());
-        names.extend(rel.range_keys.iter().map(|rk| &rk.value));
-        names.extend(rel.validity.as_ref().map(|v| &v.date));
-        names.extend(rel.period.as_ref().map(|p| &p.key));
+        let reads = crate::validation::relationship_reads(recipe, rel).into_iter();
+        names.extend(reads.filter(|(path, _)| path.is_empty()).map(|(_, f)| f));
+        names.extend(rel.validity.as_ref().map(|v| v.date.as_str()));
+        names.extend(rel.period.as_ref().map(|p| p.key.as_str()));
     }
-    names.extend(period_fields(recipe, &source.id));
+    names.extend(period_fields(recipe, &source.id).map(String::as_str));
     std::sync::Arc::new(
         names
             .into_iter()
             .filter(|name| source.projection.fields.contains_key(*name))
-            .cloned()
+            .map(str::to_owned)
             .collect(),
     )
 }

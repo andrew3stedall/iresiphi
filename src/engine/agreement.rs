@@ -16,12 +16,7 @@ fn rel_direct_inputs(
     let Some(rel) = recipe.relationship(rel_id) else {
         return;
     };
-    for key_name in rel
-        .from_keys
-        .iter()
-        .chain(rel.range_keys.iter().map(|rk| &rk.value))
-    {
-        let (path, field) = crate::validation::key_path(recipe, &rel.from, key_name);
+    for (path, field) in crate::validation::relationship_reads(recipe, rel) {
         if path.is_empty() {
             out.insert(field.to_owned());
         } else if visited.insert(path[0].to_owned()) {
@@ -117,12 +112,7 @@ pub(super) fn read_fields_by_relationship(recipe: &Recipe) -> BTreeMap<String, B
         }
     }
     for rel in &recipe.relationships {
-        for key_name in rel
-            .from_keys
-            .iter()
-            .chain(rel.range_keys.iter().map(|rk| &rk.value))
-        {
-            let (path, field) = crate::validation::key_path(recipe, &rel.from, key_name);
+        for (path, field) in crate::validation::relationship_reads(recipe, rel) {
             if !path.is_empty() {
                 record_path_reads(recipe, &path, field, &mut read_fields);
             }

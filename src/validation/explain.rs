@@ -1,6 +1,8 @@
 //! Describe a recipe's steps as nodes that name what they depend on. It reads no file.
 use super::{
-    declarations::{activity, completeness_rule, key_path, population_output},
+    declarations::{
+        activity, completeness_rule, key_path, key_reads, population_output, relationship_reads,
+    },
     expand::expand,
     expressions::check_expression_depth,
     formula::{formula, measure_formula},
@@ -107,25 +109,36 @@ fn source_node(s: &Source) -> Json {
 fn relationship_node(r: &Recipe, rel: &Relationship) -> Json {
     let mut depends_on =
         BTreeSet::from([format!("source:{}", rel.from), format!("source:{}", rel.to)]);
-    let mut follow = |key| {
-        let (via, terminal) = key_path(r, &rel.from, key);
+    for (via, _) in relationship_reads(r, rel) {
         depends_on.extend(via.iter().map(|id| format!("relationship:{id}")));
-        (via, terminal)
-    };
+    }
     let keys: Vec<_> = rel
         .from_keys
         .iter()
         .zip(&rel.to_keys)
         .map(|(from, to)| {
-            let (via, terminal) = follow(from);
-            json!({"from":from,"to":to,"via":via,"field":terminal})
+            if from.calculation.is_none() && to.calculation.is_none() {
+                let (via, terminal) = key_path(r, &rel.from, &from.name);
+                return json!({"from":from.name,"to":to.name,"via":via,"field":terminal});
+            }
+            let reads = |source: &str, key| {
+                let reads = key_reads(r, source, key).into_iter();
+                let reads = reads.map(|(via, field)| json!({"via":via,"field":field}));
+                reads.collect::<Vec<_>>()
+            };
+            json!({
+                "from": from.name,
+                "to": to.name,
+                "from_reads": reads(&rel.from, from),
+                "to_reads": reads(&rel.to, to),
+            })
         })
         .collect();
     let range_keys: Vec<_> = rel
         .range_keys
         .iter()
         .map(|range| {
-            let (via, terminal) = follow(&range.value);
+            let (via, terminal) = key_path(r, &rel.from, &range.value);
             json!({
                 "value": range.value,
                 "via": via,

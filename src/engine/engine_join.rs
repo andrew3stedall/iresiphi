@@ -1,6 +1,6 @@
 //! Find the matching records of a relationship with a DataFusion join, when the
 //! matches might not fit in the memory an index may use.
-use super::{check, engine_error, key, lookups::Candidates, pairs::Sides, qualify::qualified};
+use super::{check, engine_error, lookups::Candidates, pairs::Sides, qualify::qualified};
 use crate::admission::{PARTITIONS, RunControl, WORKER_THREAD, engine_batch_rows};
 use crate::model::*;
 use datafusion::arrow::array::{Decimal128Array, Int64Array, StringArray, UInt64Array};
@@ -75,7 +75,9 @@ impl EngineJoin {
                 sides.left,
                 |i, _| {
                     crate::scalar::canonical_key(
-                        rel.from_keys.iter().map(|name| sides.key_value(i, name)),
+                        rel.from_keys
+                            .iter()
+                            .map(|key| sides.key_value(i, &key.name)),
                     )
                 },
                 [rel.validity.as_ref().map(|v| v.date.as_str()), None, None],
@@ -88,7 +90,13 @@ impl EngineJoin {
             .read_batch(batch(
                 "r_",
                 sides.right,
-                |_, row| key(row, &rel.to_keys),
+                |i, _| {
+                    crate::scalar::canonical_key(
+                        rel.to_keys
+                            .iter()
+                            .map(|key| sides.target_value(i, &key.name)),
+                    )
+                },
                 [
                     None,
                     rel.validity.as_ref().map(|v| v.valid_from.as_str()),

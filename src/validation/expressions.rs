@@ -429,6 +429,30 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
     }
 }
 
+/// Every field that `e` reads, in the order it names them, as its source, the
+/// relationships it is read through and its name. Features are followed.
+pub(super) fn fields_read<'a>(e: &'a Expr, r: &'a Recipe) -> Vec<(&'a str, &'a [String], &'a str)> {
+    let mut reads = Vec::new();
+    let mut followed = BTreeSet::new();
+    let mut pending = vec![e];
+    while let Some(e) = pending.pop() {
+        match e {
+            Expr::Field {
+                source,
+                field,
+                path,
+            } => reads.push((source.as_str(), path.as_slice(), field.as_str())),
+            Expr::Feature { id } => {
+                if followed.insert(id) {
+                    pending.extend(r.feature(id).map(|f| &f.expr));
+                }
+            }
+            _ => pending.extend(children(e).into_iter().rev()),
+        }
+    }
+    reads
+}
+
 /// Conservative bound for recursive typing on an ordinary 2 MiB host thread.
 /// Check iteratively before expansion (which clones expressions) or validation.
 pub(crate) const EXPRESSION_DEPTH: usize = 18;

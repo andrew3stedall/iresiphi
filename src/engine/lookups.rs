@@ -3,6 +3,7 @@
 use super::{
     agreement::{candidates_agree_for_rel, read_fields_by_relationship},
     batches::LINE_CHUNK,
+    calculated_keys::{calculate, searched_keys},
     check,
     pairs::{PairFinder, Pairs, Sides},
     populations::{DERIVED_PERIOD, with_periods},
@@ -15,6 +16,7 @@ use super::{
 use crate::admission::RunControl;
 use crate::cancel::RunPhase;
 use crate::model::*;
+use crate::validation::{key_path, key_reads, relationship_reads};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,6 +30,22 @@ pub(super) struct Bridge<'a> {
     pub(super) targets: Cow<'a, [Row]>,
     pub(super) field: &'a str,
     pub(super) positions: Vec<usize>,
+}
+
+/// A key of the starting side that is no field of its records.
+pub(super) enum DerivedKey<'a> {
+    Bridged(Bridge<'a>),
+    /// A value for each record.
+    Calculated(Vec<Value>),
+}
+
+impl DerivedKey<'_> {
+    pub(super) fn value(&self, i: usize) -> &Value {
+        match self {
+            Self::Bridged(bridge) => bridge.value(i),
+            Self::Calculated(values) => &values[i],
+        }
+    }
 }
 
 impl Bridge<'_> {
@@ -86,8 +104,9 @@ pub(super) fn matching_order(recipe: &Recipe) -> Result<Vec<&Relationship>> {
     while !pending.is_empty() {
         let before = pending.len();
         pending.retain(|rel| {
-            let ready = key_names(rel)
-                .flat_map(|k| crate::validation::key_path(recipe, &rel.from, k).0)
+            let ready = relationship_reads(recipe, rel)
+                .into_iter()
+                .flat_map(|(path, _)| path)
                 .all(|id| ordered.iter().any(|r| r.id == id));
             if ready {
                 ordered.push(rel);
@@ -108,15 +127,16 @@ pub(super) fn matching_order(recipe: &Recipe) -> Result<Vec<&Relationship>> {
 /// The fields of the left side that `rel` matches on, dates apart.
 fn key_names(rel: &Relationship) -> impl Iterator<Item = &String> {
     let ranges = rel.range_keys.iter().map(|key| &key.value);
-    rel.from_keys.iter().chain(ranges)
+    rel.from_keys.iter().map(|key| &key.name).chain(ranges)
 }
 
 /// For each relationship, the lookups that each of its keys is read through. A key of
 /// the record itself is read through none and is left out.
 pub(super) fn key_paths(recipe: &Recipe) -> BTreeMap<&str, Vec<Vec<&Relationship>>> {
     let paths = |rel: &Relationship| {
-        key_names(rel)
-            .map(|key| crate::validation::key_path(recipe, &rel.from, key).0)
+        relationship_reads(recipe, rel)
+            .into_iter()
+            .map(|(path, _)| path)
             .filter(|path| !path.is_empty())
             .map(|path| path.iter().map(|id| relationship(recipe, id)).collect())
             .collect()
@@ -211,8 +231,12 @@ impl<'a> Matcher<'a, '_> {
         let (rel, right): (&Relationship, &[Row]) = match &declared.period {
             Some(pm) => {
                 extended = Relationship {
-                    from_keys: [declared.from_keys.clone(), vec![pm.key.clone()]].concat(),
-                    to_keys: [declared.to_keys.clone(), vec![DERIVED_PERIOD.into()]].concat(),
+                    from_keys: [declared.from_keys.clone(), vec![pm.key.clone().into()]].concat(),
+                    to_keys: [
+                        declared.to_keys.clone(),
+                        vec![DERIVED_PERIOD.to_owned().into()],
+                    ]
+                    .concat(),
                     ..declared.clone()
                 };
                 period_rows = with_periods(&targets, &pm.date);
@@ -220,25 +244,27 @@ impl<'a> Matcher<'a, '_> {
             }
             None => (declared, &targets),
         };
+        let calculated = searched_keys(records.recipe, rel, right, self.cancel)?;
         let lasting = match targets {
-            Cow::Borrowed(rows) if declared.period.is_none() => Some(rows),
+            Cow::Borrowed(rows) if declared.period.is_none() && calculated.is_empty() => Some(rows),
             _ => None,
         };
         let mut left = records.every(&rel.from);
-        let Bridges {
+        let DerivedKeys {
             mut by_key,
             mut blocked,
-        } = read_bridges(records, &self.matches, rel, left.len(), self.cancel)?;
-        // Range evaluation also needs dotted fields in the row itself.
+        } = derive_keys(records, &self.matches, rel, &left, self.cancel)?;
+        // Range evaluation also needs these keys in the row itself.
         if !by_key.is_empty() && !rel.range_keys.is_empty() {
-            left = Cow::Owned(with_bridged_fields(rel, &left, &by_key));
+            left = Cow::Owned(with_derived_fields(rel, &left, &by_key));
             by_key.clear();
         }
         let sides = Sides {
             rel,
             left: &left,
             right,
-            bridges: by_key,
+            derived: by_key,
+            calculated,
             derived_target: records.populations.get(&rel.to).is_some(),
         };
         self.cancel.entered(RunPhase::Join);
@@ -386,88 +412,154 @@ impl<'a> Matcher<'a, '_> {
     }
 }
 
-/// The keys of a relationship that are read through earlier lookups.
-struct Bridges<'a> {
-    by_key: BTreeMap<&'a str, Bridge<'a>>,
+/// The keys of a relationship that are read through earlier lookups or calculated.
+struct DerivedKeys<'a> {
+    by_key: BTreeMap<&'a str, DerivedKey<'a>>,
     /// For each left record, the earlier lookup that did not resolve, as the
     /// outcome of this one. Empty when they all did.
     blocked: Vec<Option<Outcome>>,
 }
 
-/// Follow the dotted keys of `rel` from each of its `count` left records.
-fn read_bridges<'a>(
+/// Follow the keys of `rel` that are read through earlier lookups from each of its
+/// `left` records, and calculate those that are calculated.
+fn derive_keys<'a>(
     records: Records<'a>,
     matches: &Matches,
     rel: &'a Relationship,
-    count: usize,
+    left: &[Row],
     cancel: &AtomicBool,
-) -> Result<Bridges<'a>> {
+) -> Result<DerivedKeys<'a>> {
+    let recipe = records.recipe;
     let mut by_key = BTreeMap::new();
-    let mut blocked: Vec<Option<Outcome>> = Vec::new();
+    let mut blocked = Vec::new();
     // In the order they are declared, so the first that did not resolve is named.
-    for name in key_names(rel).map(String::as_str) {
-        let (path, field) = crate::validation::key_path(records.recipe, &rel.from, name);
-        if path.is_empty() || by_key.contains_key(name) {
+    for key in &rel.from_keys {
+        if by_key.contains_key(key.name.as_str()) {
             continue;
         }
-        let lookups: Vec<_> = path
-            .iter()
-            .map(|&id| (&matches.outcomes[id], &matches.candidates[id], id))
-            .collect();
-        let mut positions = Vec::with_capacity(count);
-        for i in 0..count {
-            if i % LINE_CHUNK == 0 {
-                check(cancel)?;
+        // The fields this key reads through other lookups, each from every record.
+        let mut bridges = Vec::new();
+        for (path, field) in key_reads(recipe, &rel.from, key) {
+            if !path.is_empty() {
+                let bridge = follow(
+                    records,
+                    matches,
+                    rel,
+                    (&path, field),
+                    &mut blocked,
+                    left,
+                    cancel,
+                )?;
+                bridges.push((path, field, bridge));
             }
-            let mut position = i;
-            for &(outcomes, candidates, dependency) in &lookups {
-                let outcome = &outcomes[position];
-                if outcome.status != RowStatus::Matched {
-                    blocked.resize(count, None);
-                    blocked[i].get_or_insert_with(|| Outcome {
-                        status: outcome.status,
-                        reason: Some(format!(
-                            "{} {}: requires {dependency} ({})",
-                            rel.id,
-                            outcome.status,
-                            outcome.reason.as_deref().unwrap_or(outcome.status.as_str())
-                        )),
-                        inherited: true,
-                        agreed_duplicates: false,
-                    });
-                    position = usize::MAX;
-                    break;
-                }
-                position = candidates[position][0];
-            }
-            positions.push(position);
         }
-        let last = path.last().expect("non-empty path");
-        let reached = relationship(records.recipe, last);
-        by_key.insert(
-            name,
-            Bridge {
-                targets: records.every(&reached.to),
-                field,
-                positions,
+        let derived = match &key.calculation {
+            Some(calculation) => {
+                let read = |i: usize, name: &str, path: &[String]| {
+                    let value = if path.is_empty() {
+                        left[i].fields.get(name)
+                    } else {
+                        bridges
+                            .iter()
+                            .find(|(by, field, _)| *field == name && by.iter().eq(path))
+                            .map(|(_, _, bridge)| bridge.value(i))
+                    };
+                    value.cloned().unwrap_or(Value::Null)
+                };
+                let values = calculate(recipe, rel, calculation, left, read, cancel)?;
+                DerivedKey::Calculated(values)
+            }
+            None => match bridges.pop() {
+                Some((_, _, bridge)) => DerivedKey::Bridged(bridge),
+                None => continue,
             },
-        );
+        };
+        by_key.insert(key.name.as_str(), derived);
     }
-    Ok(Bridges { by_key, blocked })
+    for range in &rel.range_keys {
+        let name = range.value.as_str();
+        let (path, field) = key_path(recipe, &rel.from, name);
+        if !path.is_empty() && !by_key.contains_key(name) {
+            let bridge = follow(
+                records,
+                matches,
+                rel,
+                (&path, field),
+                &mut blocked,
+                left,
+                cancel,
+            )?;
+            by_key.insert(name, DerivedKey::Bridged(bridge));
+        }
+    }
+    Ok(DerivedKeys { by_key, blocked })
 }
 
-/// The left records with only the fields `rel` reads, the bridged ones included.
-fn with_bridged_fields(
+/// Follow `path` from each of the `left` records of `rel` to the record whose `field`
+/// is read. Where an earlier lookup did not resolve, `blocked` says so.
+fn follow<'a>(
+    records: Records<'a>,
+    matches: &Matches,
+    rel: &Relationship,
+    (path, field): (&[&str], &'a str),
+    blocked: &mut Vec<Option<Outcome>>,
+    left: &[Row],
+    cancel: &AtomicBool,
+) -> Result<Bridge<'a>> {
+    let count = left.len();
+    let lookups: Vec<_> = path
+        .iter()
+        .map(|&id| (&matches.outcomes[id], &matches.candidates[id], id))
+        .collect();
+    let mut positions = Vec::with_capacity(count);
+    for i in 0..count {
+        if i % LINE_CHUNK == 0 {
+            check(cancel)?;
+        }
+        let mut position = i;
+        for &(outcomes, candidates, dependency) in &lookups {
+            let outcome = &outcomes[position];
+            if outcome.status != RowStatus::Matched {
+                blocked.resize(count, None);
+                blocked[i].get_or_insert_with(|| Outcome {
+                    status: outcome.status,
+                    reason: Some(format!(
+                        "{} {}: requires {dependency} ({})",
+                        rel.id,
+                        outcome.status,
+                        outcome.reason.as_deref().unwrap_or(outcome.status.as_str())
+                    )),
+                    inherited: true,
+                    agreed_duplicates: false,
+                });
+                position = usize::MAX;
+                break;
+            }
+            position = candidates[position][0];
+        }
+        positions.push(position);
+    }
+    let last = path.last().expect("non-empty path");
+    let reached = relationship(records.recipe, last);
+    Ok(Bridge {
+        targets: records.every(&reached.to),
+        field,
+        positions,
+    })
+}
+
+/// The left records with only the keys and the date of `rel`, the derived ones included.
+fn with_derived_fields(
     rel: &Relationship,
     left: &[Row],
-    bridges: &BTreeMap<&str, Bridge<'_>>,
+    derived: &BTreeMap<&str, DerivedKey<'_>>,
 ) -> Vec<Row> {
     let mut names: BTreeSet<String> = key_names(rel).cloned().collect();
     names.extend(rel.validity.as_ref().map(|v| v.date.clone()));
     let names: crate::record::FieldNames = Arc::new(names.into_iter().collect());
     let value = |i: usize, row: &Row, name: &String| {
-        let bridged = bridges.get(name.as_str()).map(|b| b.value(i));
-        let value = bridged.or_else(|| row.fields.get(name));
+        let derived = derived.get(name.as_str()).map(|key| key.value(i));
+        let value = derived.or_else(|| row.fields.get(name));
         value.cloned().unwrap_or(Value::Null)
     };
     left.iter()
@@ -584,6 +676,7 @@ fn why_unmatched(sides: &Sides<'_>, l: usize, equal: usize) -> String {
     if let Some(name) = rel
         .from_keys
         .iter()
+        .map(|key| &key.name)
         .find(|name| matches!(sides.key_value(l, name), Value::Null))
     {
         return format!("null key component {name}");
@@ -660,12 +753,7 @@ fn collect_upstream_agreed(
     position: usize,
     reasons: &mut Vec<Outcome>,
 ) {
-    for key in rel
-        .from_keys
-        .iter()
-        .chain(rel.range_keys.iter().map(|rk| &rk.value))
-    {
-        let (path, _) = crate::validation::key_path(recipe, &rel.from, key);
+    for (path, _) in relationship_reads(recipe, rel) {
         let mut source_row = position;
         for id in path {
             let outcome = &matches.outcomes[id][source_row];

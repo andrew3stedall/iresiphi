@@ -567,9 +567,16 @@ export function record<F extends Fields>(fields: F & Reserved, {identity, grain 
 export interface AnyRows {readonly [inner]: Place}
 /** The values each field of T must equal. */
 export type Matching<T extends Fields> = {[N in keyof T]?: Expr<T[N]['kind']>};
+/**
+ * Pairs of a target's key and the value it must equal, where the target's side may be
+ * calculated too: `[[prices.code.trim(), line.code.trim()]]`. A key may be a field's name.
+ */
+export type MatchingPairs<T extends Fields> = readonly (
+  {[K in Kind]: readonly [target: Expr<K>, value: Expr<K>]}[Kind]
+  | {[N in keyof T]: readonly [target: N, value: Expr<T[N]['kind']>]}[keyof T])[];
 interface Match<T extends Fields> {
-  /** Maps each target field to the value it must equal. */
-  on?: Matching<T>;
+  /** Maps each target field to the value it must equal, or lists pairs where the target's side is calculated too. */
+  on?: Matching<T> | MatchingPairs<T>;
   /** More conditions, such as `validOn`. */
   when?: When | readonly When[];
   /** What to call the relationship. It is `<from>_<to>` unless you name it, as two lookups of one target need. */
@@ -625,36 +632,58 @@ function placeOf(rows: AnyRows, what: string): Place {
 }
 const isSourceRows = ({path, scope}: Place) => !path.length && !scope.through;
 
+function pairOf(pair: unknown): [unknown, unknown] {
+  if (!Array.isArray(pair) || pair.length !== 2)
+    throw new TypeError(`on as a list holds pairs, such as [[prices.code.trim(), line.code.trim()]], and ${pair} is not a pair`);
+  return [pair[0], pair[1]];
+}
+/** `value` as a key of the rows at `place`: `field` or `lookup.field`, or how it is calculated. */
+function keyOf(place: Place, value: AnyExpr, what: string): string | Json {
+  if (!(value instanceof Expr)) throw new TypeError(`${what}: rows match on fields, and ${value} is not one`);
+  const here = place.path.map(step => step.id), rows = `${place.path.at(-1)?.id ?? place.scope.name} rows`;
+  /** `declared` with its lookups followed from these rows. */
+  const read = (declared: any): any => {
+    if (Array.isArray(declared)) return declared.map(read);
+    if (typeof declared !== 'object' || declared === null) return declared;
+    if (['aggregate', 'total', 'allocate', 'status'].includes(declared.op))
+      throw new TypeError(`${what}: a key is calculated from one row's fields, and ${value} reads more than those`);
+    if (declared.op === 'field') {
+      if (here.some((step, i) => declared.path[i] !== step)) throw new TypeError(`${what}: ${value} is not a value of ${rows}`);
+      return {...declared, path: declared.path.slice(here.length)};
+    }
+    return Object.fromEntries(Object.entries(declared).map(([key, part]) => [key, read(part)]));
+  };
+  const declared = read(value.declared);
+  if (!value.scope) throw new TypeError(`${what}: rows match on fields, and ${value} reads none`);
+  if (!sameScope(value.scope, place.scope)) throw new TypeError(`${what}: ${value} is not a value of ${rows}`);
+  return declared.op === 'field' ? [...declared.path, declared.field].join('.') : declared;
+}
+
 function relate(ours: Place, target: AnyRows, {on = {}, when = [], name, strict, complete = false}:
   Match<any> & {strict?: boolean; complete?: boolean}, cardinality: string): Relationship {
   const theirs = placeOf(target, cardinality === 'one_to_many' ? 'details()' : 'lookup()'), {id, record: type} = theirs.source;
   if (!isSourceRows(theirs)) throw new TypeError(`${theirs.path.at(-1)?.id ?? id} are already related rows; pass what source() returned`);
-  knownFields(Object.keys(on), type, id);
-  const conditions = list<When>(when), matches = Object.entries(on) as [string, AnyExpr][];
+  const conditions = list<When>(when);
+  const matches = (Array.isArray(on) ? on.map(pairOf) : Object.entries(on)) as [string | AnyExpr, AnyExpr][];
   if (!matches.length && !conditions.length) throw new TypeError(`on must say which ${id} fields match`);
-  const uses: Relationship[] = [];
-  /** `value` as the format names a key of these rows: `field` or `lookup.field`. */
-  const key = (value: AnyExpr, what: string): string => {
-    if (!(value instanceof Expr)) throw new TypeError(`${what}: rows match on fields, and ${value} is not one`);
-    const {declared: {op, path, field}} = value, here = ours.path.map(step => step.id);
-    if (op !== 'field') throw new TypeError(`${what}: rows match on fields, and ${value} is calculated`);
-    if (!sameScope(value.scope, ours.scope) || here.some((step, i) => path[i] !== step))
-      throw new TypeError(`${what}: ${value} is not a value of ${ours.path.at(-1)?.id ?? ours.scope.name} rows`);
+  const uses: Relationship[] = [], keys: (string | Json)[] = [], searched: (string | Json)[] = [];
+  for (const [given, value] of matches) {
+    if (!(given instanceof Expr)) knownFields([given], type, id);
+    const what = `on.${given}`, field = given instanceof Expr ? given : (target as Json)[given] as AnyExpr;
+    searched.push(keyOf(theirs, field, what));
+    keys.push(keyOf(ours, value, what));
+    if (value.kind !== field.kind) throw new TypeError(`${field} is ${field.kind}, but ${value} is ${value.kind}`);
     uses.push(...value.uses);
-    return [...path.slice(here.length), field].join('.');
-  };
-  const keys = matches.map(([field, value]) => {
-    const found = key(value, `on.${field}`), {kind} = type.fields[field] as Field;
-    if (value.kind !== kind) throw new TypeError(`${id}.${field} is ${kind}, but ${value} is ${value.kind}`);
-    return found;
-  });
+  }
   const declared = stated({id: name ?? `${ours.source.id}_${id}`, from: ours.source.id, to: id,
-    from_keys: keys, to_keys: Object.keys(on), cardinality, strict});
+    from_keys: keys, to_keys: searched, cardinality, strict});
   // Two range conditions may be all that matches, and the format still wants both key lists.
-  declared.from_keys = keys; declared.to_keys = Object.keys(on);
+  declared.from_keys = keys; declared.to_keys = searched;
   for (const condition of conditions) {
     const {name: what, key: slot, build, mine, theirs: searched} = condition[inner];
-    const own = key(mine, what);
+    const own = keyOf(ours, mine, what);
+    if (typeof own !== 'string') throw new TypeError(`${what}: ${mine} is calculated, and this condition reads a field`);
+    uses.push(...mine.uses);
     for (const value of searched)
       if (!(value instanceof Expr) || !sameScope(value.scope, theirs.scope) || value.declared.op !== 'field' || value.declared.path.length)
         throw new TypeError(`${what}: ${value} must be a field of ${id} itself, the rows being searched`);

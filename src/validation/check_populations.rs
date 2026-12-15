@@ -303,7 +303,7 @@ fn check_allocation(r: &Recipe, out: &Output, a: &Allocation) -> Result<()> {
     if a.partition.is_empty()
         || set(&a.partition).len() != a.partition.len()
         || set(&a.partition) != set(&coarse.grain)
-        || set(&a.partition) != set(&via.to_keys)
+        || set(&a.partition) != via.to_keys.iter().map(|key| key.name.clone()).collect()
     {
         return Err(invalid_allocation(format!(
             "allocation {} partition {:?} must be the grain {:?} of {} and the target keys of {}",

@@ -25,6 +25,9 @@ from .errors import IresiphiError
 type Constant = str | int | Decimal | datetime.date | bool
 """A value written into the recipe. Floats are refused because they are not exact."""
 
+type On = Mapping[str, Expr] | Sequence[tuple[str | Expr, Expr]]
+"""What rows match on: each target field and its value, or pairs of a target's key and its value."""
+
 _NUMBERS = ("decimal", "int64")
 _ROUNDINGS = ("half_even", "toward_zero", "ceiling", "away_from_zero")
 # How this module's vocabulary names each type of the recipe format.
@@ -685,12 +688,13 @@ class Record:
     def __repr__(self) -> str:
         return f"<{type(self).__name__} rows of {self._path[-1].id if self._path else self._scope.name}>"
 
-    def lookup[R: Record](self, target: R, *, on: Mapping[str, Expr], when: When | Sequence[When] = (),
+    def lookup[R: Record](self, target: R, *, on: On, when: When | Sequence[When] = (),
                           name: str | None = None, one_to_one: bool = False, strict: bool = False) -> R:
         """The one ``target`` row that matches this row.
 
-        ``on`` maps each target field to the value it must equal, and ``when`` adds
-        conditions such as ``valid_on``. When no row matches, or several disagree, the
+        ``on`` maps each target field to the value it must equal. Where the target's side is
+        calculated too, give pairs: ``on=[(prices.code.trim(), line.code.trim())]``.
+        ``when`` adds conditions such as ``valid_on``. When no row matches, or several disagree, the
         values read from it are null and the row's status says why; ``strict`` fails the
         run instead. ``one_to_one`` also refuses to share a target row.
 
@@ -699,7 +703,7 @@ class Record:
         step = self._relate(target, on, when, "one_to_one" if one_to_one else "many_to_one", name, strict=strict)
         return _rows(type(target), step.target, (*self._path, step), self._scope)
 
-    def details[R: Record](self, target: R, *, on: Mapping[str, Expr], when: When | Sequence[When] = (),
+    def details[R: Record](self, target: R, *, on: On, when: When | Sequence[When] = (),
                            name: str | None = None, complete: bool = False) -> R:
         """Every ``target`` row that belongs to this row.
 
@@ -714,28 +718,36 @@ class Record:
         step = self._relate(target, on, when, "one_to_many", name, complete=complete)
         return _rows(type(target), step.target, (), _Scope(step.target.id, step.target, step, self._scope))
 
-    def _relate(self, target: Record, on: Mapping[str, Expr], when: When | Sequence[When], cardinality: str,
+    def _relate(self, target: Record, on: On, when: When | Sequence[When], cardinality: str,
                 name: str | None, strict: bool = False, complete: bool = False) -> _Relationship:
         _are_rows(target, "details()" if cardinality == "one_to_many" else "lookup()")
         ours, theirs = self._source, target._source
-        _mapping(on, "on", f'{{"<field of {theirs.id}>": {ours.id}.<field>}}')
+        if not isinstance(on, (list, tuple)):
+            _mapping(on, "on", f'{{"<field of {theirs.id}>": {ours.id}.<field>}}')
+            _known_fields(on, type(target), theirs.id)
         if target._path or target._scope.through is not None:
             raise TypeError(f"{target!r} are already related rows; pass what source() returned")
-        _known_fields(on, type(target), theirs.id)
         conditions = [when] if isinstance(when, When) else list(when)
         if not on and not conditions:
             raise TypeError(f"on must say which {theirs.id} fields match")
-        keys = []
-        for field, value in on.items():
-            keys.append(self._key(value, f"on[{field!r}]"))
-            if value._kind != target._fields[field].kind:
-                raise TypeError(f"{theirs.id}.{field} is {_kind(getattr(target, field))}, "
-                                f"but {value} is {_kind(value)}")
-        uses = sum((value._uses for value in on.values()), ())
-        declared = b.relationship(name or f"{ours.id}_{theirs.id}", ours.id, theirs.id, keys, list(on), cardinality,
+        mine, searched, uses = [], [], ()
+        for field, value in on.items() if isinstance(on, Mapping) else map(_key_pair, on):
+            if not isinstance(field, Expr):
+                _known_fields([field], type(target), theirs.id)
+                what, field = f"on[{field!r}]", getattr(target, field)
+            else:
+                what = f"on[{field}]"
+            searched.append(target._key(field, what))
+            mine.append(self._key(value, what))
+            if value._kind != field._kind:
+                raise TypeError(f"{field} is {_kind(field)}, but {value} is {_kind(value)}")
+            uses += value._uses
+        declared = b.relationship(name or f"{ours.id}_{theirs.id}", ours.id, theirs.id, mine, searched, cardinality,
                                   strict=strict)
         for condition in conditions:
             mine = self._key(condition.mine, condition.name)
+            if not isinstance(mine, str):
+                raise TypeError(f"{condition.name}: {condition.mine} is calculated, and this condition reads a field")
             uses += condition.mine._uses
             for value in condition.theirs:
                 if (not isinstance(value, Expr) or value._scope != target._scope
@@ -753,16 +765,39 @@ class Record:
         uses = tuple(step for step in uses if step not in self._path)
         return _Relationship(declared, ours, theirs, uses, complete)
 
-    def _key(self, value: Expr, what: str) -> str:
-        """``value`` as the format names a key of these rows: ``field`` or ``lookup.field``."""
+    def _key(self, value: Expr, what: str) -> str | dict[str, Any]:
+        """``value`` as a key of these rows: ``field`` or ``lookup.field``, or how it is calculated."""
         if not isinstance(value, Expr):
             raise TypeError(f"{what}: rows match on fields, and {value!r} is a constant")
-        if value._declared["op"] != "field":
-            raise TypeError(f"{what}: rows match on fields, and {value} is calculated")
-        path, here = value._declared["path"], [step.id for step in self._path]
-        if value._scope != self._scope or path[:len(here)] != here:
+        here = [step.id for step in self._path]
+
+        def read(declared: Any) -> Any:
+            """``declared`` with its lookups followed from these rows."""
+            if isinstance(declared, list):
+                return [read(part) for part in declared]
+            if not isinstance(declared, dict):
+                return declared
+            if declared.get("op") in ("aggregate", "total", "allocate", "status"):
+                raise TypeError(f"{what}: a key is calculated from one row's fields, and {value} reads more than those")
+            if declared.get("op") == "field":
+                if declared["path"][:len(here)] != here:
+                    raise TypeError(f"{what}: {value} is not a value of {self!r}")
+                return {**declared, "path": declared["path"][len(here):]}
+            return {key: read(part) for key, part in declared.items()}
+
+        declared = read(value._declared)
+        if value._scope is None:
+            raise TypeError(f"{what}: rows match on fields, and {value} reads none")
+        if value._scope != self._scope:
             raise TypeError(f"{what}: {value} is not a value of {self!r}")
-        return ".".join([*path[len(here):], value._declared["field"]])
+        return ".".join([*declared["path"], declared["field"]]) if declared["op"] == "field" else declared
+
+
+def _key_pair(pair: object) -> tuple[Any, Any]:
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        raise TypeError("on as a list holds pairs, such as [(prices.code.trim(), line.code.trim())], "
+                        f"and {pair!r} is not a pair")
+    return pair[0], pair[1]
 
 
 def _are_rows[R](rows: R, what: str) -> R:

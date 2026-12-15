@@ -90,7 +90,7 @@ Find the one `target` row that matches each row of `self`.
 rows.lookup(
     target: R,
     *,
-    on: Mapping[str, Expr],
+    on: Mapping[str, Expr] | Sequence[tuple[str | Expr, Expr]],
     when: When | Sequence[When] = (),
     name: str | None = None,
     one_to_one: bool = False,
@@ -101,7 +101,7 @@ rows.lookup(
 #### Arguments
 
 - **`target`** *(required)*: Row handle returned by [`rsp.source()`](../writing/records-and-sources.md#source) (not a `Record` class, not an [`Output`](output.md), and not an already-related handle from `.lookup()` or `.details()`).
-- **`on`** *(keyword-only, required)*: Dictionary mapping each **target field name** (`str`) to the [`Expr`](expr.md) on `self` (or on a row reached by an earlier `.lookup()` from `self`) that it must equal. May be `{}` only when `when` supplies at least one condition.
+- **`on`** *(keyword-only, required)*: Dictionary mapping each **target field name** (`str`) to the [`Expr`](expr.md) on `self` (or on a row reached by an earlier `.lookup()` from `self`) that it must equal. Where the target's side is [calculated](../writing/related-rows.md#calculated-keys) too, a list of pairs of the target's key and the value. May be `{}` only when `when` supplies at least one condition.
 - **`when`** *(keyword-only, optional, default `()`)*: One condition or a sequence of conditions built with [`valid_on()`](../writing/related-rows.md#valid_on), [`in_range()`](../writing/related-rows.md#in_range), or [`in_month()`](../writing/related-rows.md#in_month).
 - **`name`** *(keyword-only, optional, default `None`)*: Explicit relationship ID. Defaults to `f"{self_source_id}_{target_source_id}"`. Required when two different lookups connect the same pair of sources (for example, `name="bill_region"` and `name="ship_region"`).
 - **`one_to_one`** *(keyword-only, optional, default `False`)*: When `False`, creates a `many_to_one` relationship. When `True`, creates a `one_to_one` relationship that refuses to share one target row across multiple origin rows.
@@ -163,7 +163,7 @@ Find every `target` row that belongs to each row of `self` (`one_to_many`).
 rows.details(
     target: R,
     *,
-    on: Mapping[str, Expr],
+    on: Mapping[str, Expr] | Sequence[tuple[str | Expr, Expr]],
     when: When | Sequence[When] = (),
     name: str | None = None,
     complete: bool = False,
@@ -173,7 +173,7 @@ rows.details(
 #### Arguments
 
 - **`target`** *(required)*: Row handle returned by [`rsp.source()`](../writing/records-and-sources.md#source).
-- **`on`** *(keyword-only, required)*: Dictionary mapping each target field name (`str`) to the matching field [`Expr`](expr.md) on `self`.
+- **`on`** *(keyword-only, required)*: Dictionary mapping each target field name (`str`) to the matching [`Expr`](expr.md) on `self`, or a list of pairs as for [`lookup`](#lookup).
 - **`when`** *(keyword-only, optional, default `()`)*: Optional [`valid_on()`](../writing/related-rows.md#valid_on), [`in_range()`](../writing/related-rows.md#in_range), or [`in_month()`](../writing/related-rows.md#in_month) conditions.
 - **`name`** *(keyword-only, optional, default `None`)*: Explicit relationship ID; defaults to `f"{self_source_id}_{target_source_id}"`.
 - **`complete`** *(keyword-only, optional, default `False`)*: Valid **only** when `self` is a [`population()`](../writing/populations-and-shares.md#population). Declares that the target dataset is complete for the population, so a population row with zero matching detail rows gets a sum of `0` instead of `None`.
@@ -219,7 +219,7 @@ summary = rsp.output("invoice_payments", one_row_per=invoices, columns={
 - **Missing `identity` on a source**: Defining `class Foo(rsp.Record): ...` without `identity=` is allowed for abstract base classes, but passing it to [`source()`](../writing/records-and-sources.md#source) raises `TypeError`.
 - **Unknown field in `identity` or `grain`**: Raises `TypeError` immediately at class definition time, with a typo suggestion.
 - **Reserved field names**: A `Record` cannot declare fields named `lookup`, `details`, or anything starting with `_` (raises `TypeError` in [`Field.__set_name__`](field.md#descriptor-protocol)). Rename the Python attribute and pass `path="lookup"` (or the original column/pointer name) instead.
-- **Calculated keys in `on` or `when`**: Relationships match on declared fields only. Passing a calculated expression (like `orders.sku + "x"`) or a constant (like `"A"`) in `on` or `when` raises `TypeError`.
+- **Keys that read no field, or a total**: A key in `on` is calculated from the fields of one row. A constant (like `"A"`) or a total raises `TypeError`. `when` conditions take fields only, so a calculated value there raises `TypeError` too.
 - **Type mismatch in `on`**: The expression's type must exactly match the target field's declared type (`text` vs `integer` raises `TypeError`).
 - **`.details()` on a looked-up row**: Not permitted (`TypeError`); call `.details()` on the output's anchor rows (from `source()` or `population()`).
 - **`complete=True` on a plain source**: Raises `TypeError`. Use `complete=True` only on a [`population()`](../writing/populations-and-shares.md#population); for a plain source, wrap the sum in `rsp.coalesce(details.amount.sum(), 0)`.
