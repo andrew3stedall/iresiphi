@@ -137,6 +137,8 @@ refund = lines.details(refunds, on={"line": lines.id})
 refund.amount.sum()
 refund.amount.sum(where=refund.reason == "damaged")
 (refund.quantity * refund.unit_price).sum()
+refund.amount.average(scale=2)
+refund.reason.count_distinct()
 rsp.count(refund)
 ```
 

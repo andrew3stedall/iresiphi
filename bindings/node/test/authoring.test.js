@@ -43,6 +43,7 @@ const SIGNS = '31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3'
 const QUOTIENTS = '4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21d74';
 const TEXTS = 'f9cb268fc45e782af780667703a6be409693fb63a2ffc3365a1506be5bca07cb';
 const KEYS = '34c73e870e08a79c73ff458245a4fdf2c52cf2ae67a63a0c5dddbaafd812e97d';
+const MEANS = '19bc60bcdcf3f034e1ec54be5928ed125527d77b46c5e06eb6c61820a477cdc6';
 /** Each line's price on the day it was sold. */
 const priced = () => lines.lookup(prices, {on: {sku: lines.sku}, when: rsp.validOn(lines.sold, prices.start, prices.end)});
 
@@ -137,6 +138,34 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
       refunds: 'id,line,reason,amount\nr1,1/a,x,2.00\nr2,1/b,x,1.50\nr3,2,x,4.00\n'});
     assert.deepEqual(out.map(row => [row.price, row.label, row.refunded]),
       [['10.00', 'first', '3.50'], ['12.50', 'second', '4.00'], [null, null, null]]);
+  });
+  test('averages and distinct counts', async () => {
+    // tests/python_authoring.py makes the same recipe and expects the same hash.
+    const refund = lines.details(refunds, {on: {line: lines.id}});
+    const review = rsp.output('review', {oneRowPer: lines, columns: {
+      sku: lines.sku, quantity: lines.quantity, refund: refund.amount.average({scale: 2}),
+      reasons: refund.reason.countDistinct(),
+      large: refund.amount.average({scale: 1, where: refund.amount.moreThan('1.75')}),
+    }});
+    const bySku = rsp.output('by_sku', {oneRowPer: [review.sku], columns: {
+      refund: review.refund.average({scale: 3}), quantity: review.quantity.average({scale: 1}),
+      reasons: review.reasons.countDistinct(), each: review.reasons.average({scale: 2}),
+    }});
+    const recipe = rsp.recipe('means', [review, bySku]);
+    assert.equal(recipe.hash, MEANS);
+    const out = await collect(recipe, {lines: files.lines, refunds: files.refunds});
+    assert.deepEqual(out.review.map(row => [row.refund, row.reasons, row.large]),
+      [['1.75', 2n, '2.0'], ['4.00', 1n, '4.0'], [null, 0n, null], [null, 0n, null]]);
+    assert.deepEqual(out.by_sku.map(row => [row.sku, row.refund, row.quantity, row.reasons, row.each]),
+      [['A', '2.875', '2.5', 2n, '1.50'], ['B', null, '1.0', 1n, '0.00'], ['Z', null, '5.0', 1n, '0.00']]);
+    assert.equal(String(review.refund.average({scale: 3})), 'review.refund.average({scale: 3})');
+    assert.equal(String(refund.reason.countDistinct()), 'refunds.reason.countDistinct()');
+    assert.throws(() => refund.reason.average({scale: 2}), /refunds.reason is text, not a number to average/);
+    assert.throws(() => lines.sku.countDistinct(), /nothing to total/);
+    // Counting the values a lookup repeats adds nothing up, so it is allowed.
+    const rates = rsp.output('rates', {oneRowPer: lines, columns: {rate: priced().price}});
+    rates.rate.countDistinct();
+    assert.throws(() => rates.rate.average({scale: 2}), /comes from a lookup/);
   });
   test('division', async () => {
     // tests/python_authoring.py makes the same recipe and expects the same hash.

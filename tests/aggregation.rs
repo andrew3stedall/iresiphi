@@ -257,6 +257,74 @@ fn grouped_counts_sums_and_extremes_execute_at_declared_keys() {
 }
 
 #[test]
+fn a_distinct_count_counts_each_value_once_and_never_null() {
+    let mut l = ledger();
+    // 30 and 30.0 are one value; a null is not a value.
+    l.write(
+        "components",
+        "id,line,amount\nk1,L1,1\nk2,L1,2\nk3,L1,\\N\nk4,L2,4\nk5,L3,30.0\nk6,L3,30\nk7,L3,50\n",
+    );
+    l.add_column(
+        "amounts",
+        detail("line_components", "count_distinct", Some("amount")),
+    );
+    l.add_column(
+        "adjustments",
+        detail("line_adjustments", "count_distinct", Some("amount")),
+    );
+    assert_eq!(static_code(&l.recipe()), "valid");
+    let report = l.succeeded();
+    let table = &report.tables["review"];
+    let counts = |id: &str| {
+        let line = row(table, &[("id", id)]);
+        (
+            text(&line["amounts"]).to_owned(),
+            text(&line["adjustments"]).to_owned(),
+            text(&line["_status"]).to_owned(),
+        )
+    };
+    // A skipped null leaves a count complete: it says what it counted.
+    assert_eq!(counts("L1"), ("2".into(), "0".into(), "matched".into()));
+    assert_eq!(counts("L2"), ("1".into(), "1".into(), "matched".into()));
+    assert_eq!(counts("L3"), ("2".into(), "0".into(), "matched".into()));
+    assert_eq!(counts("L4"), ("0".into(), "0".into(), "matched".into()));
+
+    let mut l = ledger();
+    l.group(
+        &["currency"],
+        vec![
+            measure("customers", "count_distinct", field("lines", "customer")),
+            measure("amounts", "count_distinct", field("lines", "billed")),
+            // A looked-up value is context, and counting its values adds nothing up.
+            measure(
+                "budgets",
+                "count_distinct",
+                via("customers", "budget", &["customer"]),
+            ),
+        ],
+    );
+    assert_eq!(static_code(&l.recipe()), "valid");
+    let report = l.succeeded();
+    let table = &report.tables["review"];
+    let aud = row(table, &[("currency", "AUD")]);
+    assert_eq!(
+        [&aud["customers"], &aud["amounts"], &aud["budgets"]].map(text),
+        ["2", "2", "2"]
+    );
+    assert_eq!(aud["customers"], Value::Int64 { value: "2".into() });
+    let usd = row(table, &[("currency", "USD")]);
+    assert_eq!(
+        [&usd["customers"], &usd["amounts"], &usd["budgets"]].map(text),
+        ["1", "1", "1"]
+    );
+    let explained = explain(&l.recipe()).to_string();
+    assert!(
+        explained.contains("count distinct(lines.customer)"),
+        "{explained}"
+    );
+}
+
+#[test]
 fn equal_billed_lines_with_unequal_component_counts_neither_fan_out_nor_deduplicate() {
     let mut l = ledger();
     l.add_column(
@@ -1205,7 +1273,6 @@ fn deferred_aggregations_and_allocation_do_not_load() {
         "avg",
         "mean",
         "distinct_count",
-        "count_distinct",
         "window_sum",
         "running_sum",
         "last",

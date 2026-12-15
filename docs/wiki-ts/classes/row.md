@@ -121,7 +121,7 @@ row.details<T extends Fields>(
 
 #### Returns
 
-A `Row<T>` in a child detail scope. Total its fields with `.sum()`, `.min()`, `.max()`, or `rsp.count()`, or emit one output row per detail record via `rsp.output('...', {oneRowPer: details, ...})`.
+A `Row<T>` in a child detail scope. Total its fields with `.sum()`, `.min()`, `.max()`, `.average()`, `.countDistinct()`, or `rsp.count()`, or emit one output row per detail record via `rsp.output('...', {oneRowPer: details, ...})`.
 
 ---
 

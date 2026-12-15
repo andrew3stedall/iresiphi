@@ -440,7 +440,12 @@ fn an_unknown_aggregate_function_is_refused_when_the_recipe_loads() {
         assert_eq!(
             error.message,
             format!(
-                "aggregate function {function} at {at} is not supported in format 0.1; use one of count_records, count_non_null, sum, min, max"
+                "aggregate function {function} at {at} is not supported in format 0.1; use one of count_records, count_non_null, count_distinct, sum, min, max{}",
+                if function == "average" {
+                    "; write an average as a sum divided by count_non_null, with the scale it keeps"
+                } else {
+                    ""
+                }
             )
         );
     };
@@ -466,14 +471,21 @@ fn an_unknown_aggregate_function_is_refused_when_the_recipe_loads() {
 
 #[test]
 fn every_aggregate_function_is_saved_as_the_word_it_was_written_as() {
-    for function in ["count_records", "count_non_null", "sum", "min", "max"] {
+    for function in [
+        "count_records",
+        "count_non_null",
+        "count_distinct",
+        "sum",
+        "min",
+        "max",
+    ] {
         let mut doc = document();
         doc["outputs"][0]["aggregates"] = json!([{"name":"agg","function":function,"expr":{"op":"field","source":"lines","field":"quantity"}}]);
         doc["outputs"][0]["group_by"] = json!(["id"]);
         let saved: Json = serde_json::from_str(&load(&doc).unwrap().to_json().unwrap()).unwrap();
         assert_eq!(saved["outputs"][0]["aggregates"][0]["function"], function);
     }
-    assert_eq!(AggregateFunction::ALL.len(), 5);
+    assert_eq!(AggregateFunction::ALL.len(), 6);
 }
 
 #[test]

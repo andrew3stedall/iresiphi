@@ -58,7 +58,7 @@ impl<'de> de::Visitor<'de> for UniqueKeys {
 
 /// Operation names deliberately deferred by the preview. They fail with an
 /// explicit diagnostic instead of a generic unknown-variant parse error.
-const DEFERRED_OPERATIONS: [&str; 20] = [
+const DEFERRED_OPERATIONS: [&str; 18] = [
     "window",
     "rank",
     "row_number",
@@ -72,8 +72,6 @@ const DEFERRED_OPERATIONS: [&str; 20] = [
     "average",
     "avg",
     "mean",
-    "distinct_count",
-    "count_distinct",
     "allocate",
     "allocation",
     "fx",
@@ -105,6 +103,19 @@ fn aggregate_function<'a>(
     }
 }
 
+/// Names an agent may write for an average, which a recipe states as a division
+/// so that it says how many decimal places it keeps.
+const AVERAGES: [&str; 3] = ["average", "avg", "mean"];
+
+/// How to write an average, for a refusal of one.
+fn average_hint(name: &str) -> &'static str {
+    if AVERAGES.contains(&name) {
+        "; write an average as a sum divided by count_non_null, with the scale it keeps"
+    } else {
+        ""
+    }
+}
+
 /// Name the first operation, aggregate function or type in the document that format
 /// 0.1 does not have, and where it is.
 fn refuse_unsupported(value: &Json, pointer: &str) -> Result<()> {
@@ -114,7 +125,10 @@ fn refuse_unsupported(value: &Json, pointer: &str) -> Result<()> {
                 if DEFERRED_OPERATIONS.contains(&op) {
                     return Err(error(
                         "UNSUPPORTED_OPERATION",
-                        format!("operation {op} at {pointer} is deferred in format 0.1"),
+                        format!(
+                            "operation {op} at {pointer} is deferred in format 0.1{}",
+                            average_hint(op)
+                        ),
                     ));
                 }
             }
@@ -125,8 +139,9 @@ fn refuse_unsupported(value: &Json, pointer: &str) -> Result<()> {
                 return Err(error(
                     "UNSUPPORTED_OPERATION",
                     format!(
-                        "aggregate function {function} at {pointer} is not supported in format 0.1; use one of {}",
-                        known.join(", ")
+                        "aggregate function {function} at {pointer} is not supported in format 0.1; use one of {}{}",
+                        known.join(", "),
+                        average_hint(function)
                     ),
                 ));
             }

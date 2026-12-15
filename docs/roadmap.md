@@ -74,7 +74,7 @@ Tracked in [#180](https://github.com/andrew3stedall/iresiphi/issues/180).
 
 1. Text: trim, change case, join, take part of, replace, pad. Built.
 2. Lookup keys that are calculated, such as a trimmed code or two joined fields. `explain` and `draw` show the calculation beside the key. Built.
-3. Average and distinct count, then days between dates and adding days or months.
+3. Average and distinct count. Built: an average is a sum divided by a count, so the recipe format did not change. Days between dates and adding days or months are next.
 4. Report every independent fault in a recipe at once. Say which fixes correct it and which loosen a check.
 
 **Done when** none of the example workflows needs a preparation script, and a calculated key costs less than 10% over a plain one at 400k lines.
@@ -97,6 +97,15 @@ Tracked in [#182](https://github.com/andrew3stedall/iresiphi/issues/182).
 Parquet and Arrow tables first, which also admits Polars and pandas data. A database server comes next, and the pilot's data should choose which one. XML waits for a supplier who sends it.
 
 **Done when** the same recipe gives the same result from CSV, Parquet and a dataframe.
+
+## Deferred
+
+These parts of the original specification ([#1](https://github.com/andrew3stedall/iresiphi/issues/1), now closed) have no issue and no date. Each waits for a pilot or a user who needs it.
+
+- Snowflake as a source or an executor.
+- Spark dataframes.
+- Staging data on a remote system: every transfer so far stays in the process.
+- Publishing the Python and Node packages.
 
 ## Throughout
 

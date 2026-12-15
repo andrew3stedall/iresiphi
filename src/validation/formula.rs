@@ -125,6 +125,7 @@ fn reduced(function: AggregateFunction, input: &str, filter: Option<&Expr>) -> S
     let name = match function {
         AggregateFunction::CountRecords => "count",
         AggregateFunction::CountNonNull => "count not null",
+        AggregateFunction::CountDistinct => "count distinct",
         AggregateFunction::Sum => "sum",
         AggregateFunction::Min => "min",
         AggregateFunction::Max => "max",

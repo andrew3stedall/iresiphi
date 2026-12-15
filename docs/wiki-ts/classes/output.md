@@ -37,7 +37,7 @@ Every table automatically appends `_status` and `_reason` columns after the decl
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `out.<column>` | `Column<N, K>` (an [`Expr<K>`](expr.md) tagged with its column name) | Read a declared column of `out` for grouping (`oneRowPer`) or aggregating (`.sum()`, `.min()`, `.max()`, `.single()`, `rsp.count()`) in a downstream summary. |
+| `out.<column>` | `Column<N, K>` (an [`Expr<K>`](expr.md) tagged with its column name) | Read a declared column of `out` for grouping (`oneRowPer`) or aggregating (`.sum()`, `.min()`, `.max()`, `.average()`, `.countDistinct()`, `.single()`, `rsp.count()`) in a downstream summary. |
 
 Accessing a nonexistent column at runtime throws a `TypeError` (via guarded `Proxy`) with a close-match typo suggestion.
 
@@ -94,7 +94,7 @@ const recipe = rsp.recipe('Customer billing', [review, byCustomer, grandTotal]);
   - When both are included, `rsp.recipe()` automatically orders dependent summaries after the outputs they read.
 - **Duplicate key column name**: Columns named in `oneRowPer` are automatically emitted first in a summary; repeating any of those names inside `columns` throws `TypeError`.
 - **`eligible` and `include` on summaries**: Passing `eligible` or `include` to a summary throws `TypeError`; put them on the upstream `Output`.
-- **Summary with no totals**: Every summary must contain at least one aggregate (`.sum()`, `.min()`, `.max()`, `.single()`, or `rsp.count()`), otherwise `output()` throws `TypeError`.
+- **Summary with no totals**: Every summary must contain at least one aggregate (`.sum()`, `.min()`, `.max()`, `.average()`, `.countDistinct()`, `.single()`, or `rsp.count()`), otherwise `output()` throws `TypeError`.
 - **Reading row status**: Do not read `out._status`; use `rsp.status(out)` inside `where` when summarizing `out`, or `rsp.status()` inside an output's own `filter` or summary columns.
 - **`allocate()` columns**: An `rsp.allocate(...)` expression must stand alone as a column value; only the output's `filter` may reference that same allocation expression.
 - **Standalone constants in `columns`**: A plain JS `string`, `boolean`, safe integer `number`, or `bigint` is accepted directly in `columns`; for a decimal or date constant, wrap it with `rsp.constant('decimal', '0.00')` or `rsp.constant('date', '2026-01-01')`.

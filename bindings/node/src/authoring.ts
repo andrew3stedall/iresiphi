@@ -107,6 +107,13 @@ type AnyExpr = Expr<any>;
 /** Picks the rows that count toward one total. */
 export interface Where {where?: Expr<'boolean'>}
 
+/** How an average gives an exact decimal, and which rows it reads. */
+export interface Average extends Where {
+  /** How many decimal places to keep, from 0 to 38. */
+  scale: number;
+  rounding?: Rounding;
+}
+
 /** How a division gives an exact decimal. */
 export interface Division {
   /** How many decimal places to keep, from 0 to 38. */
@@ -237,6 +244,26 @@ class Expr<K extends Kind> {
   min(options: Where = {}): Expr<K> { return total('min', this, this.scope, options) as Expr<K>; }
   /** The largest value over detail rows, or over the rows of a group. */
   max(options: Where = {}): Expr<K> { return total('max', this, this.scope, options) as Expr<K>; }
+  /**
+   * How many different values there are over detail rows, or over the rows of a group. A null
+   * is not counted. Decimals that differ only in trailing zeros, such as 10.5 and 10.50, are one value.
+   */
+  countDistinct(options: Where = {}): Expr<'integer'> {
+    return total('count_distinct', this, this.scope, options) as Expr<'integer'>;
+  }
+  /**
+   * The mean over detail rows, or over the rows of a group, with `scale` decimal places. It is the
+   * sum divided by the count of values that are not null, and the recipe holds it that way. Rows
+   * without a value are left out, and with none it is null.
+   */
+  average(this: Expr<K & Numeric>, options: Average): Expr<'decimal'> {
+    if (!isNumeric(this.kind)) throw new TypeError(`${this} is ${this.kind as Kind}, not a number to average`);
+    const {scale, rounding, where} = options ?? {};
+    const counted = count(this as AnyExpr, {where});
+    const sum = (this as Expr<Numeric>).sum({where}) as Expr<Numeric>;
+    const mean = sum.divide(this.kind === 'decimal' ? counted.toDecimal() : counted, {scale, rounding, onZero: 'null'});
+    return new Expr('decimal', mean.declared, `${this}.average({scale: ${scale}})`, mean.scope, mean.uses);
+  }
   /**
    * The one value every row of a group shares. The run fails if they differ.
    * Use it for a value read through a lookup, which is context and not added up.
@@ -370,18 +397,19 @@ function sameRows(...values: AnyExpr[]): Scope | undefined {
   return first?.scope;
 }
 
-type TotalFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null';
+type TotalFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null' | 'count_distinct';
 function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | undefined, {where}: Where, context = false): AnyExpr {
   if (!scope?.parent)
     throw new TypeError(`${value} has one value per row, so there is nothing to total; total details() rows, or a column of another output`);
   const counts = fn === 'count_records' || fn === 'count_non_null';
-  const text = counts ? `count(${value ?? scope.name})` : `${value}.${context ? 'single' : fn}()`;
+  const method = context ? 'single' : fn === 'count_distinct' ? 'countDistinct' : fn;
+  const text = counts ? `count(${value ?? scope.name})` : `${value}.${method}()`;
   if (where !== undefined && condition(where, 'where').scope && !sameScope(where.scope, scope))
     throw new TypeError(`where reads ${where}, which is not a value of each ${scope.name} row`);
   const uses = [...(value?.uses ?? []), ...(where?.uses ?? [])], reads = value?.declared;
   let declared: Json;
   if (!scope.through) {
-    if (value && !counts && !context && owner(value.declared, scope.of as Finished) === 'lookup')
+    if (value && !fn.startsWith('count') && !context && owner(value.declared, scope.of as Finished) === 'lookup')
       throw new TypeError(`${value} comes from a lookup, so rows repeat it; read the one value they share with .single(), or total it in an output of the rows it comes from`);
     declared = {op: 'total', function: fn, value: reads, where: where?.declared, context};
   } else {
@@ -391,7 +419,7 @@ function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | und
       ...(reads?.op === 'field' ? {field: reads.field} : {expr: reads})});
     uses.push(scope.through);
   }
-  return new Expr(counts ? 'integer' : value!.kind, declared, text, scope.parent, uses);
+  return new Expr(fn.startsWith('count') ? 'integer' : value!.kind, declared, text, scope.parent, uses);
 }
 
 /**
@@ -923,7 +951,7 @@ function rowOutput(id: string, {source: anchor, path, scope}: Place, columns: Ma
 
 /** A readable name for a total that is not a column, such as "sum(billed)". */
 function totalName({function: fn, value, where, context}: Json): string {
-  const name = context ? 'single' : fn.startsWith('count') ? 'count' : fn;
+  const name = context ? 'single' : fn === 'count_records' || fn === 'count_non_null' ? 'count' : fn;
   return `${name}(${value ? value.op === 'field' ? value.field : 'value' : ''}${where ? ' where' : ''})`;
 }
 

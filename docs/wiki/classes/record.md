@@ -182,7 +182,7 @@ rows.details(
 
 A row handle of `type(target)` in a child detail scope. Because there may be zero, one, or many detail rows per parent row:
 
-- To use detail values in an output of `self`, aggregate them with [`.sum()`](expr.md#sum-min-max), [`.min()`](expr.md#sum-min-max), [`.max()`](expr.md#sum-min-max), or [`rsp.count()`](../writing/values.md#count).
+- To use detail values in an output of `self`, aggregate them with [`.sum()`](expr.md#sum-min-max), [`.min()`](expr.md#sum-min-max), [`.max()`](expr.md#sum-min-max), [`.average()`](expr.md#average), [`.count_distinct()`](expr.md#count_distinct), or [`rsp.count()`](../writing/values.md#count).
 - To emit one output row per detail row, pass the detail handle to [`rsp.output(..., one_row_per=details)`](../writing/outputs.md#output).
 
 #### Example

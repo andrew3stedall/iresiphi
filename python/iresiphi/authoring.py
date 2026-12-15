@@ -278,6 +278,26 @@ class Expr:
         """The largest value over detail rows, or over the rows of a group."""
         return _total("max", self, self._scope, where)
 
+    def count_distinct(self, where: Expr | None = None) -> Expr:
+        """How many different values there are over detail rows, or over the rows of a group.
+
+        A null is not counted. Decimals that differ only in trailing zeros, such as
+        ``10.5`` and ``10.50``, are one value."""
+        return _total("count_distinct", self, self._scope, where)
+
+    def average(self, scale: int, rounding: str = "half_even", where: Expr | None = None) -> Expr:
+        """The mean over detail rows, or over the rows of a group, with ``scale`` decimal places.
+
+        It is the sum divided by the count of values that are not null, and the recipe
+        holds it that way. Rows without a value are left out, and with none it is null."""
+        if self._kind not in _NUMBERS:
+            raise TypeError(f"{self} is {_kind(self)}, not a number to average")
+        counted = count(self, where)
+        if self._kind == "decimal":
+            counted = counted.to_decimal()
+        mean = self.sum(where).divide(counted, scale, rounding, on_zero="null")
+        return Expr(mean._kind, mean._declared, f"{self}.average(scale={scale})", mean._scope, mean._uses)
+
     def single(self) -> Expr:
         """The one value every row of a group shares. The run fails if they differ.
 
@@ -427,13 +447,16 @@ def _same_rows(*values: Expr) -> _Scope | None:
     return first._scope if first is not None else None
 
 
+_COUNTS = ("count_records", "count_non_null")
+
+
 def _total(function: str, value: Expr | None, scope: _Scope | None, where: Expr | None,
            context: bool = False) -> Expr:
     text = f"{value}.{function}()"
     if scope is None or scope.parent is None:
         raise TypeError(f"{value} has one value per row, so there is nothing to total; "
                         "total .details() rows, or a column of another output")
-    if function.startswith("count"):
+    if function in _COUNTS:
         text = f"count({scope.name if value is None else value})"
     uses = value._uses if value is not None else ()
     if where is not None:
@@ -445,7 +468,7 @@ def _total(function: str, value: Expr | None, scope: _Scope | None, where: Expr 
     reads = value._declared if value is not None else None
     condition = where._declared if where is not None else None
     if scope.through is None:
-        if value is not None and function != "count_non_null" and not context and _repeats(value):
+        if value is not None and not function.startswith("count") and not context and _repeats(value):
             raise TypeError(f"{value} comes from a lookup, so rows repeat it; read the one value they share with "
                             ".single(), or total it in an output of the rows it comes from")
         declared = {"op": "total", "function": function, "value": reads, "where": condition, "context": context}
@@ -1089,7 +1112,7 @@ def _replace(declared: Any, change: Callable[[dict[str, Any]], dict[str, Any] | 
 def _total_name(total: dict[str, Any]) -> str:
     """A readable name for a total that is not a column, such as ``sum(billed)``."""
     value, function = total["value"], "single" if total["context"] else total["function"]
-    if function.startswith("count"):
+    if function in _COUNTS:
         function = "count"
     what = "" if value is None else value["field"] if value["op"] == "field" else "value"
     return f"{function}({what}{' where' if total['where'] else ''})"

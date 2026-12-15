@@ -123,7 +123,8 @@ export interface Diagnostic extends RecordData {
 | `Matching<T>` | `{[N in keyof T]?: Expr<T[N]['kind']>}` — `on` map for `.lookup()` / `.details()` |
 | `MatchingPairs<T>` | `readonly (readonly [target, value])[]` — `on` as pairs, where the target's side is a field name or an `Expr`, which may be calculated |
 | `When` | Opaque condition handle returned by `validOn()`, `inRange()`, `inMonth()` |
-| `Where` | `{where?: Expr<'boolean'>}` — filter option for `.sum()`, `.min()`, `.max()`, `count()` |
+| `Where` | `{where?: Expr<'boolean'>}` — filter option for `.sum()`, `.min()`, `.max()`, `.countDistinct()`, `count()` |
+| `Average` | `{scale: number; rounding?: Rounding; where?: Expr<'boolean'>}` — options for `.average()` |
 | `Division` | `{scale: number; rounding?: Rounding; onZero?: 'error' | 'null'}` |
 | `Columns` | `{[name: string]: Expr<any> \| string \| boolean \| number \| bigint}` |
 | `Column<N, K>` | `Expr<K>` tagged with its output column name `N` |
@@ -143,7 +144,7 @@ Use these types when inspecting a saved `.iresiphi` JSON file or constructing a 
 | `TaggedValue` | `{kind: 'null'} \| {kind: 'boolean'; value: boolean} \| {kind: 'int64' \| 'string' \| 'decimal' \| 'date'; value: string}` |
 | `Rounding` | `'half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero'` |
 | `RangeBounds` | `'half_open' \| 'inclusive' \| 'upper_inclusive' \| 'exclusive'` |
-| `AggregateFunction` | `'sum' \| 'min' \| 'max' \| 'count_records' \| 'count_non_null'` |
+| `AggregateFunction` | `'sum' \| 'min' \| 'max' \| 'count_records' \| 'count_non_null' \| 'count_distinct'` |
 | `Expression` | Discriminated union of all `.iresiphi` expression AST nodes (`literal`, `field`, `feature`, `add`, `subtract`, `multiply`, `divide`, `equal`, `less`, `less_equal`, `and`, `or`, `not`, `is_null`, `valid_on`, `coalesce`, `case`, `cast`, `quantize`, `aggregate`). |
 | `SourceDeclaration` | Source ID, `identity`, `grain`, `projection` (`array`, `each`, `fields`), and optional `unique` checks. |
 | `RelationshipDeclaration` | Relationship ID, `from`, `to`, `from_keys`, `to_keys`, `cardinality`, `validity`, `strict`, `period`, `range_keys`. |

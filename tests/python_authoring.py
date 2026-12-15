@@ -81,6 +81,7 @@ SIGNS = "31fe0abd41c927ee011d7ba7e215ef2e2934ec93f0eecc3cc575c5cfa19dc2b3"
 QUOTIENTS = "4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21d74"
 TEXTS = "f9cb268fc45e782af780667703a6be409693fb63a2ffc3365a1506be5bca07cb"
 KEYS = "34c73e870e08a79c73ff458245a4fdf2c52cf2ae67a63a0c5dddbaafd812e97d"
+MEANS = "19bc60bcdcf3f034e1ec54be5928ed125527d77b46c5e06eb6c61820a477cdc6"
 
 lines = rsp.source("lines", Line)
 prices = rsp.source("prices", Price)
@@ -304,6 +305,42 @@ class Running(unittest.TestCase):
         self.assertEqual(column(out, "price"), [D("10.00"), D("12.50"), None])
         self.assertEqual(column(out, "label"), ["first", "second", None])
         self.assertEqual(column(out, "refunded"), [D("3.50"), D("4.00"), None])
+
+    def test_averages_and_distinct_counts(self):
+        # bindings/node/test/authoring.test.js makes the same recipe and expects the same hash.
+        refund = lines.details(refunds, on={"line": lines.id})
+        review = rsp.output("review", one_row_per=lines, columns={
+            "sku": lines.sku, "quantity": lines.quantity, "refund": refund.amount.average(scale=2),
+            "reasons": refund.reason.count_distinct(),
+            "large": refund.amount.average(scale=1, where=refund.amount > D("1.75"))})
+        by_sku = rsp.output("by_sku", one_row_per=[review.sku], columns={
+            "refund": review.refund.average(scale=3), "quantity": review.quantity.average(scale=1),
+            "reasons": review.reasons.count_distinct(), "each": review.reasons.average(scale=2)})
+        recipe = rsp.recipe("means", [review, by_sku])
+        self.assertEqual(recipe.hash, MEANS)
+        out = collect(recipe, lines=LINES, refunds=REFUNDS)
+        self.assertEqual([[row[n] for n in ("refund", "reasons", "large")] for row in out["review"]],
+                         [[D("1.75"), 2, D("2.0")], [D("4.00"), 1, D("4.0")], [None, 0, None], [None, 0, None]])
+        self.assertEqual([[row[n] for n in ("sku", "refund", "quantity", "reasons", "each")] for row in out["by_sku"]],
+                         [["A", D("2.875"), D("2.5"), 2, D("1.50")], ["B", None, D("1.0"), 1, D("0.00")],
+                          ["Z", None, D("5.0"), 1, D("0.00")]])
+        # An average is a sum over a count, so a reviewer reads it as one.
+        measures = json.loads(recipe.canonical_json())["outputs"][0]
+        self.assertEqual(sorted((m["name"], m["function"]) for m in measures["aggregates"]), [
+            ("count(quantity)", "count_non_null"), ("count(reasons)", "count_non_null"), ("count(refund)", "count_non_null"),
+            ("reasons", "count_distinct"), ("sum(quantity)", "sum"), ("sum(reasons)", "sum"), ("sum(refund)", "sum")])
+        self.assertEqual(str(review.refund.average(scale=3)), "review.refund.average(scale=3)")
+        self.assertEqual(str(refund.reason.count_distinct()), "refunds.reason.count_distinct()")
+        with self.assertRaisesRegex(TypeError, "refunds.reason is text, not a number to average"):
+            refund.reason.average(scale=2)
+        with self.assertRaisesRegex(TypeError, "nothing to total"):
+            lines.sku.count_distinct()
+        # Counting the values a lookup repeats adds nothing up, so it is allowed.
+        price = priced()
+        rates = rsp.output("rates", one_row_per=lines, columns={"rate": price.price})
+        rates.rate.count_distinct()
+        with self.assertRaisesRegex(TypeError, "comes from a lookup"):
+            rates.rate.average(scale=2)
 
     def test_lookup_in_effect_on_a_date(self):
         price = priced()

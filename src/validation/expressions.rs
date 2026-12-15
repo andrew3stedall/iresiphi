@@ -323,7 +323,7 @@ pub(super) fn reduced_type(
 ) -> Result<Option<Type>> {
     match function {
         AggregateFunction::CountRecords => Ok(Some(Type::Int64)),
-        AggregateFunction::CountNonNull => {
+        AggregateFunction::CountNonNull | AggregateFunction::CountDistinct => {
             input()?;
             Ok(Some(Type::Int64))
         }

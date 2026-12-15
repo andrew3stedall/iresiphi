@@ -16,7 +16,7 @@ Every expression in Iresiphi is a portable, statically typed AST dictionary buil
 | **Arithmetic, Rounding & Casting** | [`add`](arithmetic-and-precision.md#add), [`subtract`](arithmetic-and-precision.md#subtract), [`multiply`](arithmetic-and-precision.md#multiply), [`divide`](arithmetic-and-precision.md#divide), [`quantize`](arithmetic-and-precision.md#quantize), [`cast`](arithmetic-and-precision.md#cast) | [Arithmetic & Precision](arithmetic-and-precision.md) |
 | **Comparison, Logic, Nulls & Dates** | [`equal`](comparison-and-logic.md#equal), [`less`](comparison-and-logic.md#less), [`less_equal`](comparison-and-logic.md#less_equal), [`and_`](comparison-and-logic.md#and_), [`or_`](comparison-and-logic.md#or_), [`not_`](comparison-and-logic.md#not_), [`is_null`](comparison-and-logic.md#is_null), [`coalesce`](comparison-and-logic.md#coalesce), [`case`](comparison-and-logic.md#case), [`valid_on`](comparison-and-logic.md#valid_on) | [Comparison & Logic](comparison-and-logic.md) |
 | **Text** | [`trim`, `upper`, `lower`](text.md#trim-upper-and-lower), [`slice`](text.md#slice), [`part`](text.md#part), [`replace`](text.md#replace), [`pad`](text.md#pad), [`join_text`](text.md#join_text) | [Text](text.md) |
-| **Aggregates** | [`aggregate`](aggregates.md#aggregate) (`count_records`, `count_non_null`, `sum`, `min`, `max`), grouped [`GroupAggregate`](aggregates.md#grouped-output-aggregates-groupaggregate) | [Aggregates](aggregates.md) |
+| **Aggregates** | [`aggregate`](aggregates.md#aggregate) (`count_records`, `count_non_null`, `count_distinct`, `sum`, `min`, `max`), grouped [`GroupAggregate`](aggregates.md#grouped-output-aggregates-groupaggregate) | [Aggregates](aggregates.md) |
 
 ---
 
