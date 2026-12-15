@@ -44,6 +44,21 @@ fn text(v: &Value) -> Result<&SmolStr> {
         Err(fail("TYPE_MISMATCH", "text required"))
     }
 }
+fn date(v: &Value) -> Result<&SmolStr> {
+    if let Value::Date { value } = v {
+        Ok(value)
+    } else {
+        Err(fail("TYPE_MISMATCH", "date required"))
+    }
+}
+/// `date` moved by `count` days or months, or null when either is.
+fn moved(from: Value, count: Value, by: fn(&str, i64) -> Result<SmolStr>) -> Result<Value> {
+    if from == Value::Null || count == Value::Null {
+        return Ok(Value::Null);
+    }
+    let value = by(date(&from)?, integer(&count)?)?;
+    Ok(Value::Date { value })
+}
 /// `change` applied to a text, or null for a null.
 fn on_text(value: Value, change: impl FnOnce(&SmolStr) -> Result<SmolStr>) -> Result<Value> {
     if value == Value::Null {
@@ -406,6 +421,19 @@ where
         } => on_text(next(expr)?, |t| {
             Ok(crate::text::pad(t, *length, fill, *side == PadSide::Start))
         }),
+        AddDays { expr, days } => moved(next(expr)?, next(days)?, crate::dates::add_days),
+        AddMonths { expr, months } => moved(next(expr)?, next(months)?, crate::dates::add_months),
+        DaysBetween { start, end } => {
+            let start = next(start)?;
+            let end = next(end)?;
+            if start == Value::Null || end == Value::Null {
+                return Ok(Value::Null);
+            }
+            let days = crate::dates::days_between(date(&start)?, date(&end)?)?;
+            Ok(Value::Int64 {
+                value: days.to_smolstr(),
+            })
+        }
         Aggregate { .. } => aggregate(expr),
     }
 }

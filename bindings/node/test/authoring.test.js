@@ -44,6 +44,7 @@ const QUOTIENTS = '4b16fb4622b98021a16b7033a332d7747dbf1d5192d43f6a64d1df4413a21
 const TEXTS = 'f9cb268fc45e782af780667703a6be409693fb63a2ffc3365a1506be5bca07cb';
 const KEYS = '34c73e870e08a79c73ff458245a4fdf2c52cf2ae67a63a0c5dddbaafd812e97d';
 const MEANS = '19bc60bcdcf3f034e1ec54be5928ed125527d77b46c5e06eb6c61820a477cdc6';
+const DATES = '9538ba665a2dd6fb55da9d36519430655a1cd9d534941521677b95a3ca5d9879';
 /** Each line's price on the day it was sold. */
 const priced = () => lines.lookup(prices, {on: {sku: lines.sku}, when: rsp.validOn(lines.sold, prices.start, prices.end)});
 
@@ -122,6 +123,28 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
       [null, null, null, null, null, null, null, null, '0003', '3..', '3/0/x', null, '3:'],
       ['US', 'us', 'us', 'us', '', 'us', null, 'us', '0004', '4..', '4/0/x', '4us', '4:us'],
     ]);
+  });
+  test('dates', async () => {
+    // tests/python_authoring.py makes the same recipe and expects the same hash.
+    const price = priced();
+    const review = rsp.output('review', {oneRowPer: lines, columns: {
+      due: lines.sold.addDays(30), terms: lines.sold.addDays(lines.quantity.toInteger()),
+      month: lines.sold.addMonths(1), back: lines.sold.addMonths(-1n),
+      held: lines.sold.daysSince(price.start), left: price.end.daysSince(lines.sold), since: lines.sold.daysSince('2026-01-31'),
+    }});
+    const recipe = rsp.recipe('dates', [review, rsp.output('total', {oneRowPer: [], columns: {
+      held: review.held.average({scale: 1}), due: review.due.max()}})]);
+    assert.equal(recipe.hash, DATES);
+    const out = await collect(recipe, {prices: files.prices,
+      lines: 'id,sku,quantity,sold\n1,A,2,2026-01-31\n2,A,3,2026-03-31\n3,Z,1,2024-02-29\n'});
+    assert.deepEqual(out.review.map(row => [row.due, row.terms, row.month, row.back, row.held, row.left, row.since]), [
+      ['2026-03-02', '2026-02-02', '2026-02-28', '2025-12-31', 30n, 1n, 0n],
+      ['2026-04-30', '2026-04-03', '2026-04-30', '2026-02-28', 58n, null, 59n],
+      ['2024-03-30', '2024-03-01', '2024-03-29', '2024-01-29', null, null, -702n]]);
+    assert.deepEqual(values(out.total[0]), {held: '44.0', due: '2026-04-30'});
+    assert.equal(String(price.end.daysSince(lines.sold)), 'lines_prices.end.daysSince(lines.sold)');
+    const rates = rsp.output('rates', {oneRowPer: lines, columns: {length: price.end.daysSince(price.start)}});
+    assert.throws(() => rates.length.sum(), /comes from a lookup/);
   });
   test('calculated keys', async () => {
     // tests/python_authoring.py makes the same recipe and expects the same hash.
@@ -460,6 +483,12 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('index is a whole number, not undefined', () => lines.sku.part('-'));
   fails('separator is text written in the recipe', () => lines.sku.part(lines.id, 0));
   fails('old needs at least one character', () => lines.sku.replace('', 'x'));
+  fails('cannot write lines.sku.addDays(): lines.sku is text, not a date; convert text with .toDate()', () => lines.sku.addDays(1));
+  fails('cannot write lines.sku.daysSince(): lines.sku is text, not a date', () => lines.sku.daysSince(lines.sold));
+  fails('lines.sku is text', () => lines.sold.daysSince(lines.sku));
+  fails('days is a whole number, not 1.5', () => lines.sold.addDays(1.5));
+  fails('days is a whole number, and lines.quantity is decimal; convert it with .toInteger()', () => lines.sold.addDays(lines.quantity));
+  fails('use .addDays(), .addMonths() or .daysSince()', () => lines.sold.minus(lines.sold));
   fails('fill is one character, not "00"', () => lines.sku.padStart(4, '00'));
   fails('from 1 to 1000, not 0', () => lines.sku.padEnd(0, '0'));
   fails('lines.quantity is decimal; convert it with .toText()', () => rsp.joinText([lines.sku, lines.quantity]));

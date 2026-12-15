@@ -252,6 +252,28 @@ class Expr:
         """The text made ``length`` characters long by putting ``fill`` after it."""
         return self._pad("pad_end", length, fill, "end")
 
+    # -- dates ---------------------------------------------------------------
+
+    def add_days(self, days: Expr | int) -> Expr:
+        """The date ``days`` later, or earlier when negative.
+
+        ``days`` can be a value of each row, such as a customer's payment terms."""
+        return self._moved("add_days", b.add_days, "days", days)
+
+    def add_months(self, months: Expr | int) -> Expr:
+        """The same day of the month ``months`` later, or earlier when negative.
+
+        A month too short to have that day gives its last day, so a month after
+        31 January is 28 or 29 February."""
+        return self._moved("add_months", b.add_months, "months", months)
+
+    def days_since(self, earlier: Expr | datetime.date) -> Expr:
+        """How many days this date is after ``earlier``, as an integer. Negative when it is before."""
+        if self._kind != "date":
+            raise TypeError(f"cannot write {self}.days_since(...): {self} is {_kind(self)}, not a date")
+        start = self._operand(earlier)
+        return self._beside(lambda end, start: b.days_between(start, end), f"{self}.days_since({start})", start, "int64")
+
     # -- conversions ---------------------------------------------------------
 
     def to_text(self) -> Expr: return self._cast("string")
@@ -320,6 +342,18 @@ class Expr:
                             "convert it with .to_text()")
         return self._with("string", build(self._declared, *given), f"{self}.{call}")
 
+    def _moved(self, method: str, build: Callable[[Any, Any], dict[str, Any]], name: str, count: Expr | int) -> Expr:
+        if self._kind != "date":
+            raise TypeError(f"cannot write {self}.{method}(...): {self} is {_kind(self)}, not a date; "
+                            "convert text with .to_date()")
+        if not isinstance(count, Expr) and not _whole(count):
+            raise TypeError(f"{name} is a whole number or an integer value, not {count!r}")
+        by = count if isinstance(count, Expr) else _constant(count)
+        if by._kind != "int64":
+            raise TypeError(f"{name} is a whole number, and {by} is {_kind(by)}; convert it with .to_integer()")
+        return Expr("date", build(self._declared, by._declared), f"{self}.{method}({by})", _same_rows(self, by),
+                    self._uses + by._uses)
+
     def _pad(self, method: str, length: int, fill: str, side: str) -> Expr:
         if not _whole(length) or not 1 <= length <= 1000:
             raise ValueError(f"length is a whole number of characters from 1 to 1000, not {length!r}")
@@ -359,7 +393,8 @@ class Expr:
 
     def _number(self, build: Callable[[Any, Any], dict[str, Any]], sign: str, other: Expr | int | Decimal) -> Expr:
         if self._kind not in _NUMBERS:
-            raise TypeError(f"cannot write {self} {sign} ...: {self} is {_kind(self)}, not a number")
+            hint = "; use .add_days(), .add_months() or .days_since()" if self._kind == "date" else ""
+            raise TypeError(f"cannot write {self} {sign} ...: {self} is {_kind(self)}, not a number{hint}")
         return self._pair(build, sign, other, self._kind)
 
     def _compare(self, build: Callable[[Any, Any], dict[str, Any]], sign: str, other: Expr | Constant) -> Expr:
@@ -485,6 +520,10 @@ def _total(function: str, value: Expr | None, scope: _Scope | None, where: Expr 
     return Expr(kind, declared, text, scope.parent, uses)
 
 
+# What belongs to the row as soon as one of its parts does.
+_OWNED_BY_ONE = ("multiply", "add_days", "add_months", "days_between")
+
+
 def _repeats(value: Expr) -> bool:
     """Whether a value of a finished output's rows is only read through lookups."""
     assert value._scope is not None and isinstance(value._scope.of, Output)
@@ -496,7 +535,7 @@ def _owner(declared: dict[str, Any], lines: Output | None) -> str | None:
 
     ``lines`` is the output whose columns ``declared`` reads, if any. The engine applies the
     same rule: a looked-up rate is repeated, but a quantity times that rate, or divided by it,
-    belongs to the row."""
+    belongs to the row. So do the days between a row's date and a looked-up one."""
     op = declared["op"]
     if op == "field":
         if lines is not None and declared["source"] == lines._id:
@@ -515,7 +554,7 @@ def _owner(declared: dict[str, Any], lines: Output | None) -> str | None:
     parts = [p for part in parts for p in (part if isinstance(part, list) else [part])
              if isinstance(p, dict) and "op" in p]
     owners = {_owner(part, lines) for part in parts}
-    if "lookup" in owners and not (op == "multiply" and "row" in owners):
+    if "lookup" in owners and not (op in _OWNED_BY_ONE and "row" in owners):
         return "lookup"
     return "row" if "row" in owners else None
 

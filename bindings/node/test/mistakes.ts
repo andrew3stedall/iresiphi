@@ -105,3 +105,9 @@ line.sku.average({scale: 2});
 line.quantity.average();
 // @ts-expect-error a distinct count takes rows to count, not a number of places
 line.sku.countDistinct({scale: 2});
+// @ts-expect-error text is not a date
+line.sku.addDays(1);
+// @ts-expect-error a decimal is not a number of days
+line.sold.addDays(line.quantity);
+// @ts-expect-error days are counted between dates
+line.sold.daysSince(line.sku);

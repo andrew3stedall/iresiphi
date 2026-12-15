@@ -67,6 +67,16 @@ Each gives null for a null. Positions count characters from 0, or back from the 
 | `padStart` | `expr.padStart(length, fill)` | `Expr<'text'>` | Filled to `length` characters (`1..1000`) with one character before the text. A longer text is unchanged. |
 | `padEnd` | `expr.padEnd(length, fill)` | `Expr<'text'>` | The same, with the character after the text. |
 
+### Dates (`Expr<'date'>` only)
+
+Each gives null when either of its values is null.
+
+| Method | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `addDays` | `expr.addDays(days)` | `Expr<'date'>` | The date `days` later, or earlier when negative. `days` is a whole number or an `Expr<'integer'>`, such as payment terms. |
+| `addMonths` | `expr.addMonths(months)` | `Expr<'date'>` | The same day of the month, `months` later or earlier. A month too short to have that day gives its last day, so a month after 31 January is 28 or 29 February. |
+| `daysSince` | `expr.daysSince(earlier)` | `Expr<'integer'>` | How many days this date is after `earlier`, which is an `Expr<'date'>` or text such as `'2026-01-31'`. Negative when it is before. |
+
 ### Type Conversions (Any `K`)
 
 | Method | Signature | Returns | Description |

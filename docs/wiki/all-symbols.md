@@ -38,7 +38,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | On | Methods |
 | --- | --- |
 | Rows of a `Record` | [`lookup`](writing/related-rows.md#lookup), [`details`](writing/related-rows.md#details) |
-| A value (`Expr`) | [`round`](writing/values.md#round), [`divide`](writing/values.md#divide), [`is_null`](writing/values.md#is_null), [`is_in`](writing/values.md#is_in), [`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad_start`, `pad_end`](writing/values.md#text), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](writing/values.md#conversions), [`sum`, `min`, `max`](writing/values.md#sum-min-and-max), [`single`](writing/values.md#single) |
+| A value (`Expr`) | [`round`](writing/values.md#round), [`divide`](writing/values.md#divide), [`is_null`](writing/values.md#is_null), [`is_in`](writing/values.md#is_in), [`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad_start`, `pad_end`](writing/values.md#text), [`add_days`, `add_months`, `days_since`](writing/values.md#dates), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](writing/values.md#conversions), [`sum`, `min`, `max`](writing/values.md#sum-min-and-max), [`average`](writing/values.md#average), [`count_distinct`](writing/values.md#count_distinct), [`single`](writing/values.md#single) |
 
 ---
 
@@ -99,6 +99,8 @@ Complete alphabetical index of every public class, method, property, top-level f
 | Symbol | Category | Summary |
 | --- | --- | --- |
 | [`add`](expressions/arithmetic-and-precision.md#add) | Expression | Exact integer or decimal addition (`left + right`). |
+| [`add_days`](expressions/dates.md#add_days) | Expression | The date a number of days later or earlier. |
+| [`add_months`](expressions/dates.md#add_months) | Expression | The same day of the month, a number of months later or earlier. |
 | [`aggregate`](expressions/aggregates.md#aggregate) | Expression | Summarize a `one_to_many` relationship at parent grain. |
 | [`allocation`](builders/populations-and-allocation.md#allocation) | Builder | Allocate a coarse quantity onto population members with exact conservation. |
 | [`and_`](expressions/comparison-and-logic.md#and_) | Expression | Three-valued logical AND. |
@@ -109,6 +111,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`coalesce`](expressions/comparison-and-logic.md#coalesce) | Expression | Return the first non-null expression value. |
 | [`column`](builders/outputs-features-recipes.md#column) | Builder | Declare a named output column expression. |
 | [`date_type`](types/README.md#date_type) | Type | Declare a calendar date (`YYYY-MM-DD`) scalar type. |
+| [`days_between`](expressions/dates.md#days_between) | Expression | How many days one date is after another. |
 | [`decimal_type`](types/README.md#decimal_type) | Type | Declare an exact base-10 decimal scalar type (up to 38 digits). |
 | [`divide`](expressions/arithmetic-and-precision.md#divide) | Expression | The exact quotient (`left / right`) as a decimal, rounded once to a declared scale. |
 | [`equal`](expressions/comparison-and-logic.md#equal) | Expression | Exact equality comparison (`left == right`). |
@@ -160,7 +163,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`CancellationToken`](classes/cancellation-token.md) | [`cancel`](classes/cancellation-token.md#cancel), [`cancel_at`](classes/cancellation-token.md#cancel_at) | [`cancelled`](classes/cancellation-token.md#cancelled) |
 | [`Catalog`](classes/catalog.md) | [`close`](classes/catalog.md#close) (context manager) | [`closed`](classes/catalog.md#closed) |
 | [`ExecutionContext`](classes/execution-context.md) | [`run`](classes/execution-context.md#run) | — |
-| [`Expr`](classes/expr.md) | [`divide`](classes/expr.md#divide), [`round`](classes/expr.md#round), [`is_in`](classes/expr.md#is_in), [`is_null`](classes/expr.md#is_null), [`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad_start`, `pad_end`](classes/expr.md#text), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](classes/expr.md#conversions), [`sum`, `min`, `max`](classes/expr.md#sum-min-max), [`single`](classes/expr.md#single), operators (`+ - * -x abs == != < <= > >= & \| ~`) | — |
+| [`Expr`](classes/expr.md) | [`divide`](classes/expr.md#divide), [`round`](classes/expr.md#round), [`is_in`](classes/expr.md#is_in), [`is_null`](classes/expr.md#is_null), [`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad_start`, `pad_end`](classes/expr.md#text), [`add_days`, `add_months`, `days_since`](classes/expr.md#dates), [`to_text`, `to_integer`, `to_decimal`, `to_date`, `to_boolean`](classes/expr.md#conversions), [`sum`, `min`, `max`](classes/expr.md#sum-min-max), [`average`](classes/expr.md#average), [`count_distinct`](classes/expr.md#count_distinct), [`single`](classes/expr.md#single), operators (`+ - * -x abs == != < <= > >= & \| ~`) | — |
 | [`Field`](classes/field.md) | [`__set_name__`, `__get__`](classes/field.md#descriptor-protocol) | [`name`, `kind`, `path`, `nullable`, `month`](classes/field.md#attributes) |
 | [`HandleClosedError`](exceptions/handle-closed-error.md) | Inherited from [`IresiphiError`](exceptions/iresiphi-error.md) | [`code`, `phase`, `subject`, `record`, `report`](exceptions/handle-closed-error.md#inherited-attributes) |
 | [`IresiphiError`](exceptions/iresiphi-error.md) | [`__str__`, `__reduce__`](exceptions/iresiphi-error.md#methods-and-formatting) | [`code`, `phase`, `message`, `context`, `severity`, `subject`, `check`, `remediation`, `record`, `report`, `report_id`](exceptions/iresiphi-error.md#attributes) |

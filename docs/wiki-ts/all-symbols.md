@@ -64,7 +64,7 @@ Complete alphabetical index of every public class, handle type, function, method
 
 | Class / Handle | Methods | Properties |
 | --- | --- | --- |
-| [`Expr<K>`](classes/expr.md) | `plus`, `minus`, `times`, `divide`, `negate`, `abs`, `round`, `equals`, `lessThan`, `atMost`, `moreThan`, `atLeast`, `and`, `or`, `not`, `isIn`, `isNull`, `trim`, `upper`, `lower`, `slice`, `part`, `replace`, `padStart`, `padEnd`, `toText`, `toInteger`, `toDecimal`, `toDate`, `toBoolean`, `sum`, `min`, `max`, `single`, `toString` | `kind` |
+| [`Expr<K>`](classes/expr.md) | `plus`, `minus`, `times`, `divide`, `negate`, `abs`, `round`, `equals`, `lessThan`, `atMost`, `moreThan`, `atLeast`, `and`, `or`, `not`, `isIn`, `isNull`, `trim`, `upper`, `lower`, `slice`, `part`, `replace`, `padStart`, `padEnd`, `addDays`, `addMonths`, `daysSince`, `toText`, `toInteger`, `toDecimal`, `toDate`, `toBoolean`, `sum`, `min`, `max`, `average`, `countDistinct`, `single`, `toString` | `kind` |
 | [`Field<K>`](classes/field.md) | — | `kind`, `path`, `nullable`, `month` |
 | [`IresiphiError`](classes/iresiphi-error.md) | *(inherited from `Error`)* | `name`, `message`, `code`, `phase`, `record`, `report`, `report_id` |
 | [`Output<C>`](classes/output.md) | — | Declared output columns (`Column<N, K>`) |

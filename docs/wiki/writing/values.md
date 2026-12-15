@@ -257,6 +257,60 @@ B-3 code 9
 
 ---
 
+## Dates
+
+Methods of a date value. Each gives null when either of its values is null.
+
+```python signature
+Expr.add_days(self, days)
+Expr.add_months(self, months)
+Expr.days_since(self, earlier)
+```
+
+| Write | Gives |
+| --- | --- |
+| `.add_days(30)`, `.add_days(-1)` | The date that many days later, or earlier when negative. |
+| `.add_months(1)`, `.add_months(-1)` | The same day of the month, that many months later or earlier. A month too short to have that day gives its last day. |
+| `.days_since(other)` | How many days this date is after `other`, as an integer. Negative when it is before. |
+
+The number of days or months is a whole number, or an integer value such as a customer's
+payment terms. Convert a decimal with [`.to_integer()`](#conversions).
+
+```csv bills.csv
+id,issued,terms,paid
+1,2026-01-31,30,2026-03-05
+2,2026-02-10,14,2026-02-20
+3,2026-03-31,30,
+```
+
+```python
+class Bill(rsp.Record, identity="id"):
+    id = rsp.text()
+    issued = rsp.date()
+    terms = rsp.integer()
+    paid = rsp.date(nullable=True)
+
+
+bills = rsp.source("bills", Bill)
+due = bills.issued.add_days(bills.terms)
+output = rsp.output("example", one_row_per=bills, columns={
+    "due": due, "late": bills.paid.days_since(due), "next": bills.issued.add_months(1)})
+with rsp.run(rsp.recipe("Example", output), {"bills": rsp.csv("bills.csv")}) as result:
+    for row in result.rows("example"):
+        print(row["due"], row["late"], row["next"])
+```
+
+```text
+2026-03-02 3 2026-02-28
+2026-02-24 -4 2026-03-10
+2026-04-30 None 2026-04-30
+```
+
+Add two months in one step: `.add_months(1).add_months(1)` turns 31 January into 28 March,
+because the first step ends in February. A date outside the years 1 to 9999 fails the run.
+
+---
+
 ## Conversions
 
 The value as another type. Text that does not hold the type fails the run.

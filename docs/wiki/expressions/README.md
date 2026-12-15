@@ -16,6 +16,7 @@ Every expression in Iresiphi is a portable, statically typed AST dictionary buil
 | **Arithmetic, Rounding & Casting** | [`add`](arithmetic-and-precision.md#add), [`subtract`](arithmetic-and-precision.md#subtract), [`multiply`](arithmetic-and-precision.md#multiply), [`divide`](arithmetic-and-precision.md#divide), [`quantize`](arithmetic-and-precision.md#quantize), [`cast`](arithmetic-and-precision.md#cast) | [Arithmetic & Precision](arithmetic-and-precision.md) |
 | **Comparison, Logic, Nulls & Dates** | [`equal`](comparison-and-logic.md#equal), [`less`](comparison-and-logic.md#less), [`less_equal`](comparison-and-logic.md#less_equal), [`and_`](comparison-and-logic.md#and_), [`or_`](comparison-and-logic.md#or_), [`not_`](comparison-and-logic.md#not_), [`is_null`](comparison-and-logic.md#is_null), [`coalesce`](comparison-and-logic.md#coalesce), [`case`](comparison-and-logic.md#case), [`valid_on`](comparison-and-logic.md#valid_on) | [Comparison & Logic](comparison-and-logic.md) |
 | **Text** | [`trim`, `upper`, `lower`](text.md#trim-upper-and-lower), [`slice`](text.md#slice), [`part`](text.md#part), [`replace`](text.md#replace), [`pad`](text.md#pad), [`join_text`](text.md#join_text) | [Text](text.md) |
+| **Dates** | [`add_days`](dates.md#add_days), [`add_months`](dates.md#add_months), [`days_between`](dates.md#days_between) | [Dates](dates.md) |
 | **Aggregates** | [`aggregate`](aggregates.md#aggregate) (`count_records`, `count_non_null`, `count_distinct`, `sum`, `min`, `max`), grouped [`GroupAggregate`](aggregates.md#grouped-output-aggregates-groupaggregate) | [Aggregates](aggregates.md) |
 
 ---
@@ -23,7 +24,7 @@ Every expression in Iresiphi is a portable, statically typed AST dictionary buil
 ## General Expression Rules
 
 - **Static type checking**: Rust infers and validates every branch of an expression (including unselected [`case`](comparison-and-logic.md#case) branches) before execution. Type mismatches fail with `TYPE_MISMATCH`.
-- **Null propagation**: Arithmetic (`add`, `subtract`, `multiply`, `divide`), comparisons (`equal`, `less`, `less_equal`), `cast`, `quantize` and the [text operations](text.md) return null when any operand is null. Use [`is_null`](comparison-and-logic.md#is_null) and [`coalesce`](comparison-and-logic.md#coalesce) to handle nulls explicitly.
+- **Null propagation**: Arithmetic (`add`, `subtract`, `multiply`, `divide`), comparisons (`equal`, `less`, `less_equal`), `cast`, `quantize`, the [text operations](text.md) and the [date operations](dates.md) return null when any operand is null. Use [`is_null`](comparison-and-logic.md#is_null) and [`coalesce`](comparison-and-logic.md#coalesce) to handle nulls explicitly.
 - **No implicit coercions**: `int64` and `decimal` do not mix implicitly in arithmetic or comparisons; wrap with [`cast`](arithmetic-and-precision.md#cast) explicitly.
 - **Expression depth limit**: Expressions deeper than 256 nested nodes fail with `RESOURCE_LIMIT`.
 - **Division**: [`divide`](arithmetic-and-precision.md#divide) declares how many decimal places it keeps. Dividing by zero fails the run unless the expression declares `on_zero="null"`.

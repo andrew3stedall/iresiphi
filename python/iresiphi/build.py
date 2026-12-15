@@ -196,6 +196,21 @@ def pad(expr, length, fill, side="start"):
     return {"op": "pad", "expr": expr, "length": length, "fill": fill, "side": side}
 
 
+def add_days(expr, days):
+    """The date ``days`` later, or earlier when negative. ``days`` is an integer expression."""
+    return {"op": "add_days", "expr": expr, "days": days}
+
+
+def add_months(expr, months):
+    """The same day ``months`` later, or earlier when negative. A month too short to have that day gives its last day."""
+    return {"op": "add_months", "expr": expr, "months": months}
+
+
+def days_between(start, end):
+    """How many days the date ``end`` is after the date ``start``. Negative when it is before."""
+    return {"op": "days_between", "start": start, "end": end}
+
+
 def valid_on(date, valid_from, valid_to):
     return {"op": "valid_on", "date": date, "valid_from": valid_from, "valid_to": valid_to}
 
