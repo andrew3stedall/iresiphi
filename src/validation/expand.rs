@@ -36,7 +36,7 @@ fn output_rows(r: &Recipe, out: &Output) -> Source {
             if let Some(c) = out.computed.iter().find(|c| c.name == name) {
                 let read = |_: &str, name: &str, _: &[String]| in_group(name);
                 let owner = combined_ownership(&c.expr, r, &read, &mut BTreeSet::new());
-                return Ok((computed_type(c, r, out)?, owner));
+                return Ok((computed_type(&c.expr, &c.name, r, out)?, owner));
             }
             if let Some(a) = out.aggregates.iter().find(|a| a.name == name) {
                 return Ok((aggregate_type(a, r, out)?, in_group(name)));

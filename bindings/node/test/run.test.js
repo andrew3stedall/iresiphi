@@ -33,6 +33,23 @@ test('shared two-supplier golden: rows, schema, totals, reconciliation, diagnost
   assert.equal(owned.length, 2);
   assert.throws(() => result.status, {code: 'HANDLE_CLOSED'});
 });
+test('one error lists every independent mistake in a recipe', () => {
+  const faulty = JSON.parse(golden.canonical_json);
+  const {id, anchor, columns} = faulty.outputs[0];
+  columns.push({name: 'extra', expr: {op: 'field', source: anchor, field: 'nope'}}, {name: 'place', expr: {op: 'rank'}});
+  assert.throws(() => new api.Recipe(JSON.stringify(faulty)), error => {
+    assert.equal(error.code, 'UNSUPPORTED_OPERATION');
+    assert.deepEqual(error.others.map(other => [other.code, other.subject]), [['MISSING_REFERENCE', `output:${id}/column:extra`]]);
+    const [, ...lines] = error.message.split('\n');
+    assert.deepEqual(lines, [
+      `How to fix: ${error.record.remediation}`,
+      '1 more fault:',
+      `- MISSING_REFERENCE output:${id}/column:extra: field ${anchor}.nope`,
+      `  How to fix: ${error.others[0].remediation}`,
+    ]);
+    return true;
+  });
+});
 test('structured core errors preserve failed reports', async () => {
   assert.throws(() => new api.Recipe('{}'), e => e instanceof api.IresiphiError && !!e.code && !!e.phase && !!e.record.remediation);
   const missing = {...bindings}; delete missing.rates;

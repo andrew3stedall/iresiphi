@@ -862,7 +862,7 @@ pub struct Error {
     #[serde(default)]
     pub severity: Severity,
     /// Stable declaration ID the problem belongs to, such as `source:rates`,
-    /// `relationship:a_rate`, `output:a_review` or `expression:<output>.<column>`.
+    /// `relationship:a_rate`, `output:a_review` or `output:a_review/column:charge`.
     #[serde(default)]
     pub subject: Option<String>,
     /// ID of the check that established the problem, such as `data.identity`.
@@ -882,9 +882,17 @@ pub struct Error {
     /// True when more affected records exist than `samples` lists.
     #[serde(default)]
     pub samples_truncated: bool,
-    /// What a user can do about it.
+    /// How to correct it.
     #[serde(default)]
     pub remediation: Option<String>,
+    /// Another way to make the problem go away, which corrects nothing: the recipe or
+    /// the policy then accepts what it refused.
+    #[serde(default)]
+    pub loosens: Option<String>,
+    /// Further faults that do not follow from this one. Only the first of the faults
+    /// found together has any, and they have none of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Error>,
     /// Offending values, present only when the policy opted in to diagnostic values.
     #[serde(default)]
     pub values: Option<Vec<serde_json::Value>>,
@@ -911,6 +919,8 @@ impl Error {
             samples: Vec::new(),
             samples_truncated: false,
             remediation: None,
+            loosens: None,
+            others: Vec::new(),
             values: None,
             found: None,
         }
@@ -951,6 +961,21 @@ impl Error {
         self.remediation = Some(remediation.into());
         self
     }
+    pub fn with_loosening(mut self, loosens: impl Into<String>) -> Self {
+        self.loosens = Some(loosens.into());
+        self
+    }
+    /// One error for all of `faults`: the first, which holds the others.
+    pub(crate) fn first_of(faults: impl IntoIterator<Item = Error>) -> Option<Error> {
+        let mut faults = faults.into_iter();
+        let mut first = faults.next()?;
+        for mut fault in faults {
+            let nested = std::mem::take(&mut fault.others);
+            first.others.push(fault);
+            first.others.extend(nested);
+        }
+        Some(first)
+    }
     /// Attach values only when `enabled` (the policy's explicit opt-in).
     pub fn with_values(mut self, enabled: bool, values: Vec<serde_json::Value>) -> Self {
         if enabled {
@@ -966,6 +991,9 @@ impl Error {
         }
         if self.remediation.is_none() {
             self.remediation = Some(default_remediation(&self.code).into());
+        }
+        if self.loosens.is_none() {
+            self.loosens = default_loosening(&self.code).map(str::to_owned);
         }
         if self.samples.len() > Self::SAMPLE_CAP {
             self.samples.truncate(Self::SAMPLE_CAP);
@@ -1038,13 +1066,11 @@ pub fn default_remediation(code: &str) -> &'static str {
         "PRECISION_OVERFLOW" | "ARITHMETIC_OVERFLOW" => {
             "Values exceeded the 38-digit exact decimal limit; quantize intermediate results explicitly or narrow inputs."
         }
-        "DIVISION_BY_ZERO" => {
-            "Correct the zero divisor, or declare on_zero \"null\" (onZero: 'null' in TypeScript) so that dividing by zero gives null."
-        }
+        "DIVISION_BY_ZERO" => "Correct the zero divisor.",
         "DATE_OUT_OF_RANGE" => "Correct the date, or the number of days or months added to it.",
         "TEXT_TOO_LONG" => "Join shorter values, or replace with a shorter text.",
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => {
-            "Correct the source records so every declared identity is present and unique, or declare a different identity."
+            "Correct the source records so every declared identity is present and unique."
         }
         "DUPLICATE_BUSINESS_KEY" => {
             "Inspect the duplicate evidence to find the clashing lines sharing the same business key; remove or correct duplicate lines and run again."
@@ -1055,9 +1081,7 @@ pub fn default_remediation(code: &str) -> &'static str {
         "INVALID_INTERVAL" => {
             "Correct the validity interval so valid_from is before valid_to, or leave valid_to null for an open upper bound."
         }
-        "CARDINALITY_VIOLATION" => {
-            "Remove the duplicate or overlapping candidates, or drop `strict` to quarantine affected lines as ambiguous."
-        }
+        "CARDINALITY_VIOLATION" => "Remove the duplicate or overlapping candidates.",
         "LOOKUP_AMBIGUOUS" => {
             "Inspect the candidate evidence and remove duplicate or overlapping lookup records; affected lines keep null dependent values."
         }
@@ -1077,7 +1101,7 @@ pub fn default_remediation(code: &str) -> &'static str {
         "INVALID_PROJECTION" | "INVALID_BINDING" => {
             "Align the declared projection and binding settings with the source's actual headers, sheets and paths."
         }
-        "POLICY_DENIED" => "Move the file under an allowed root or extend the policy explicitly.",
+        "POLICY_DENIED" => "Move the file under an allowed root.",
         "UNDECLARED_CAPABILITY" => {
             "List the capability the declaration needs in required_capabilities."
         }
@@ -1090,21 +1114,17 @@ pub fn default_remediation(code: &str) -> &'static str {
         "INVALID_ALLOCATION" => {
             "Declare the quantity, its source grain as the partition, a many_to_one relationship from the population to that source, the weight, scale and residual policy."
         }
-        "ALLOCATION_NULL_WEIGHT" => {
-            "Supply the missing weights, or declare null_weight \"zero\" to treat them as weight 0."
-        }
+        "ALLOCATION_NULL_WEIGHT" => "Supply the missing weights.",
         "ALLOCATION_NEGATIVE_WEIGHT" => {
             "Correct the weights; allocation weights are never negative."
         }
         "ALLOCATION_ZERO_WEIGHT" | "ALLOCATION_NO_RECIPIENTS" => {
-            "Supply recipients with positive weight, or declare unallocated \"report\" to report the whole quantity as residual."
+            "Supply recipients with positive weight."
         }
         "ALLOCATION_MISSING_QUANTITY" => {
             "Add the missing quantity records; affected recipients keep a null allocation and are unresolved."
         }
-        "RESOURCE_LIMIT" => {
-            "Raise the named policy limit explicitly or reduce the selected population; results are never truncated."
-        }
+        "RESOURCE_LIMIT" => "Reduce the selected population; results are never truncated.",
         "SPILL_NO_SPACE" => {
             "Free space in the named directory, point policy.spill_directory at a directory under an allowed output root with room, or raise limits.target_bytes so the target is held in memory."
         }
@@ -1117,6 +1137,26 @@ pub fn default_remediation(code: &str) -> &'static str {
         }
         _ => "Correct the declaration or source data identified by this diagnostic and run again.",
     }
+}
+/// How a recipe or policy can accept what a stable code refuses. Someone who reviews a
+/// change that does this is asked to accept a weaker check, not a correction.
+fn default_loosening(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "DIVISION_BY_ZERO" => {
+            "Declare on_zero \"null\" (onZero: 'null' in TypeScript) so that dividing by zero gives null."
+        }
+        "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => "Declare a different identity.",
+        "CARDINALITY_VIOLATION" => "Drop `strict` to quarantine affected lines as ambiguous.",
+        "ALLOCATION_NULL_WEIGHT" => {
+            "Declare null_weight \"zero\" to treat missing weights as weight 0."
+        }
+        "ALLOCATION_ZERO_WEIGHT" | "ALLOCATION_NO_RECIPIENTS" => {
+            "Declare unallocated \"report\" to report the whole quantity as residual."
+        }
+        "RESOURCE_LIMIT" => "Raise the named policy limit explicitly.",
+        "POLICY_DENIED" => "Extend the policy explicitly to allow the file.",
+        _ => return None,
+    })
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

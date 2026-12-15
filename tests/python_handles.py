@@ -1,6 +1,7 @@
 """Handle ownership, bounded batches, close semantics and error records."""
 import datetime
 import os
+import pickle
 import tempfile
 import threading
 import unittest
@@ -20,7 +21,7 @@ except ImportError:
 RECORD_FIELDS = {
     "code", "phase", "message", "context", "severity", "subject", "check",
     "affected_outputs", "affected_count", "count_status", "samples",
-    "samples_truncated", "remediation", "values", "report_id",
+    "samples_truncated", "remediation", "loosens", "values", "report_id",
 }
 
 
@@ -329,6 +330,26 @@ class Handles(unittest.TestCase):
         self.assertTrue(text.startswith("SOURCE_ACCESS [source] source:lines: the bound file does not exist"), text)
         self.assertNotIn(str(self.root), text)
 
+    def test_one_error_lists_every_independent_mistake(self):
+        columns = [(f"c{n}", b.ref("lines", f"f{n}")) for n in range(25)]
+        with self.assertRaises(iresiphi.IresiphiError) as raised:
+            iresiphi.Recipe(lines_recipe(columns))
+        error = raised.exception
+        self.assertEqual(error.message, "field lines.f0")
+        self.assertEqual([other["message"] for other in error.others],
+                         [f"field lines.f{n}" for n in range(1, 25)])
+        self.assertIsNone(error.loosens)
+        lines = str(error).split("\n")
+        self.assertEqual(lines[1:4], [
+            f"How to fix: {error.remediation}",
+            "24 more faults:",
+            "- MISSING_REFERENCE output:lines_out/column:c1: field lines.f1",
+        ])
+        # The advice is the same for all, so it is given once.
+        self.assertEqual(lines[-1], "and 4 more in error.others")
+        self.assertEqual(len(lines), 24)
+        self.assertEqual(pickle.loads(pickle.dumps(error)).others, error.others)
+
     def test_errors_carry_the_full_diagnostic_record(self):
         with self.assertRaises(iresiphi.IresiphiError) as raised:
             iresiphi.Recipe.from_json('{"format_version":"0.1","format_version":"0.1"}')
@@ -351,7 +372,9 @@ class Handles(unittest.TestCase):
         self.assertEqual(error.report.diagnostics[0]["code"], "POLICY_DENIED")
         self.assertIsNotNone(error.remediation)
         self.assertEqual(str(error), f"POLICY_DENIED [{error.phase}] source:lines: {error.message}\n"
-                                     f"How to fix: {error.remediation}")
+                                     f"How to fix: {error.remediation}\n"
+                                     f"Or loosen the check: {error.loosens}")
+        self.assertEqual(error.others, [])
         with self.assertRaises(iresiphi.IresiphiError) as raised:
             iresiphi.run(iresiphi.Recipe(lines_recipe()), {"lines": {"path": "x"}}, self.policy())
         self.assertEqual(raised.exception.code, "INVALID_BINDING")

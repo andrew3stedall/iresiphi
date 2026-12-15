@@ -26,11 +26,7 @@ pub struct Counts<'a> {
 /// the same file are drawn as that file. With `run`, each step shows its row counts. No
 /// file is opened, and only the names of the bound files are shown, not their folders.
 pub fn draw(recipe: &Recipe, bindings: Option<&Bindings>, run: Option<Counts>) -> Result<String> {
-    if let Some(error) = validate(recipe)
-        .checks
-        .into_iter()
-        .find_map(|c| c.diagnostic)
-    {
+    if let Some(error) = validate(recipe).error() {
         return Err(error);
     }
     if let Some(bindings) = bindings {

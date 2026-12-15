@@ -1,6 +1,9 @@
 //! Read a recipe document and write it out again.
-use super::{error, static_checks};
-use crate::model::*;
+use super::{check_document::format_version, error, static_checks, static_report};
+use crate::{
+    model::*,
+    recipe_fault::{not_json, readable, refused_word},
+};
 use serde::{Deserialize, de};
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
@@ -116,27 +119,29 @@ fn average_hint(name: &str) -> &'static str {
     }
 }
 
-/// Name the first operation, aggregate function or type in the document that format
-/// 0.1 does not have, and where it is.
-fn refuse_unsupported(value: &Json, pointer: &str) -> Result<()> {
+/// Name each operation, aggregate function and type in the document that format 0.1
+/// does not have, and where it is. Each is replaced by [`refused_word`], so that what
+/// holds it is not refused again.
+fn refuse_unsupported(value: &mut Json, pointer: &str, refused: &mut Vec<Error>) {
     match value {
         Json::Object(map) => {
-            if let Some(op) = map.get("op").and_then(Json::as_str) {
-                if DEFERRED_OPERATIONS.contains(&op) {
-                    return Err(error(
-                        "UNSUPPORTED_OPERATION",
-                        format!(
-                            "operation {op} at {pointer} is deferred in format 0.1{}",
-                            average_hint(op)
-                        ),
-                    ));
-                }
+            let op = map.get("op").and_then(Json::as_str);
+            let mut word = None;
+            if let Some(op) = op.filter(|op| DEFERRED_OPERATIONS.contains(op)) {
+                refused.push(error(
+                    "UNSUPPORTED_OPERATION",
+                    format!(
+                        "operation {op} at {pointer} is deferred in format 0.1{}",
+                        average_hint(op)
+                    ),
+                ));
+                word = Some("op");
             }
             if let Some(function) = aggregate_function(map, pointer)
                 && AggregateFunction::named(function).is_none()
             {
                 let known: Vec<_> = AggregateFunction::ALL.iter().map(|f| f.as_str()).collect();
-                return Err(error(
+                refused.push(error(
                     "UNSUPPORTED_OPERATION",
                     format!(
                         "aggregate function {function} at {pointer} is not supported in format 0.1; use one of {}{}",
@@ -144,30 +149,34 @@ fn refuse_unsupported(value: &Json, pointer: &str) -> Result<()> {
                         average_hint(function)
                     ),
                 ));
+                word = Some(if op.is_some() { "op" } else { "function" });
             }
-            if let Some(kind) = map.get("kind").and_then(Json::as_str) {
-                if DEFERRED_TYPES.contains(&kind) {
-                    return Err(error(
-                        "UNSUPPORTED_TYPE",
-                        format!("type {kind} at {pointer} is deferred in format 0.1"),
-                    ));
+            let kind = map.get("kind").and_then(Json::as_str);
+            if let Some(kind) = kind.filter(|kind| DEFERRED_TYPES.contains(kind)) {
+                refused.push(error(
+                    "UNSUPPORTED_TYPE",
+                    format!("type {kind} at {pointer} is deferred in format 0.1"),
+                ));
+                word = Some("kind");
+            }
+            for (key, child) in map.iter_mut() {
+                // A bundled definition is a copy of a declaration, which is refused itself.
+                let copied = ["annotations", "bundled_definitions"].contains(&key.as_str());
+                if !(pointer.is_empty() && copied) {
+                    refuse_unsupported(child, &format!("{pointer}/{key}"), refused);
                 }
             }
-            for (key, child) in map {
-                if pointer.is_empty() && key == "annotations" {
-                    continue;
-                }
-                refuse_unsupported(child, &format!("{pointer}/{key}"))?;
+            if let Some(word) = word {
+                map.insert(word.into(), refused_word());
             }
         }
         Json::Array(values) => {
-            for (i, child) in values.iter().enumerate() {
-                refuse_unsupported(child, &format!("{pointer}/{i}"))?;
+            for (i, child) in values.iter_mut().enumerate() {
+                refuse_unsupported(child, &format!("{pointer}/{i}"), refused);
             }
         }
         _ => {}
     }
-    Ok(())
 }
 
 /// Saved documents must not carry machine-specific absolute paths.
@@ -183,17 +192,22 @@ fn machine_path(text: &str) -> bool {
             && matches!(b[2], b'\\' | b'/'))
 }
 
-pub(super) fn no_machine_paths(value: &Json, place: &str) -> Result<()> {
+/// A fault for each place in `value` that holds one.
+pub(super) fn machine_paths(value: &Json, place: &str) -> Vec<Error> {
     match value {
-        Json::String(text) if machine_path(text) => Err(error(
+        Json::String(text) if machine_path(text) => vec![error(
             "ABSOLUTE_PATH",
             format!("{place} contains an absolute machine path; bind paths at run time"),
-        )),
+        )],
         Json::Object(map) => map
             .iter()
-            .try_for_each(|(k, v)| no_machine_paths(v, &format!("{place}/{k}"))),
-        Json::Array(values) => values.iter().try_for_each(|v| no_machine_paths(v, place)),
-        _ => Ok(()),
+            .flat_map(|(k, v)| machine_paths(v, &format!("{place}/{k}")))
+            .collect(),
+        Json::Array(values) => values
+            .iter()
+            .flat_map(|v| machine_paths(v, place))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -206,16 +220,46 @@ impl Recipe {
             if message.contains(DUPLICATE_KEY) {
                 error("DUPLICATE_KEY", message)
             } else {
-                crate::recipe_fault::not_json(&e)
+                not_json(&e)
             }
         })?;
-        let value: Json =
+        let mut document: Json =
             serde_json::from_str(text).map_err(|e| error("INVALID_RECIPE", e.to_string()))?;
-        refuse_unsupported(&value, "")?;
-        let r: Self = serde_json::from_str(text)
-            .map_err(|e| crate::recipe_fault::not_a_recipe(&value, &e))?;
-        static_checks(&r)?;
-        Ok(r)
+        // Another version can give every other word another meaning.
+        if let Some(version) = document["format_version"].as_str() {
+            format_version(version)?;
+        }
+        let mut faults = Vec::new();
+        refuse_unsupported(&mut document, "", &mut faults);
+        let parsed: serde_json::Result<Self> = serde_json::from_str(text);
+        let cause = match parsed {
+            Ok(r) if faults.is_empty() => {
+                static_checks(&r)?;
+                return Ok(r);
+            }
+            parsed => parsed.err(),
+        };
+        let mut readable = readable(document);
+        // Builders emit one line, where a position says nothing. It helps in a document
+        // someone edits by hand. Serde gives that of the first fault only.
+        if let (Some(cause), [fault], true) = (&cause, &mut readable.faults[..], faults.is_empty())
+            && cause.line() > 1
+        {
+            let (line, column) = (cause.line(), cause.column());
+            fault.message += &format!(" (line {line} column {column})");
+        }
+        faults.append(&mut readable.faults);
+        if let Some((rest, broken)) = readable.rest {
+            faults.extend(static_report(&rest, broken).error());
+        }
+        let unread = || {
+            error(
+                "INVALID_RECIPE",
+                cause.map_or(String::new(), |e| e.to_string()),
+            )
+        };
+        let faults = faults.into_iter().map(Error::completed);
+        Err(Error::first_of(faults).unwrap_or_else(unread))
     }
 
     pub fn to_json(&self) -> Result<String> {

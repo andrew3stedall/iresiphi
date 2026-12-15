@@ -129,13 +129,15 @@ pub(super) fn group_scope(e: &Expr, r: &Recipe, out: &Output, purpose: Purpose) 
 }
 
 /// The same scope for a computed column, which reads no other computed column.
+/// `e` is its expression or a part of it.
 pub(super) fn computed_scope(
-    c: &Column,
+    e: &Expr,
+    column: &str,
     r: &Recipe,
     out: &Output,
     purpose: Purpose,
 ) -> Result<Expr> {
-    group_values(&c.expr, r, out, purpose, Some(&c.name))
+    group_values(e, r, out, purpose, Some(column))
 }
 
 /// `computed` names the computed column that `e` belongs to, if it is one.
@@ -182,7 +184,7 @@ fn group_values(
                     ),
                 ));
             }
-            let value = computed_scope(c, r, out, purpose)?;
+            let value = computed_scope(&c.expr, &c.name, r, out, purpose)?;
             return purpose.value(value, |e| expression_type(e, r));
         }
         Err(error(
@@ -218,7 +220,12 @@ pub(super) fn aggregate_type(a: &GroupAggregate, r: &Recipe, out: &Output) -> Re
     reduced_type(a.function, || Ok(input))
 }
 
-/// Result type of a computed column.
-pub(super) fn computed_type(c: &Column, r: &Recipe, out: &Output) -> Result<Option<Type>> {
-    expression_type(&computed_scope(c, r, out, Purpose::Typing)?, r)
+/// Result type of a computed column, or of `e`, a part of its expression.
+pub(super) fn computed_type(
+    e: &Expr,
+    column: &str,
+    r: &Recipe,
+    out: &Output,
+) -> Result<Option<Type>> {
+    expression_type(&computed_scope(e, column, r, out, Purpose::Typing)?, r)
 }

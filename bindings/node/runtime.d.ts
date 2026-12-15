@@ -11,9 +11,18 @@ export type Policy = PolicyOptions & (
   | {allowed_read_roots: string[]; allowed_output_roots: string[]}
   | {allowed_read_roots?: undefined; allowed_output_roots?: undefined});
 export interface PolicyOptions {limits?: {[key: string]: number | bigint}; diagnostic_values?: boolean; placement?: 'local' | 'prefer_source' | 'require_source'; transfers?: 'none' | 'keys'; evidence?: 'problems' | 'full'; spill_directory?: string}
-export interface Diagnostic extends RecordData {code: string; phase: string; message: string; severity: string; remediation: string | null}
-/** `message` says what went wrong, where, and how to fix it. `record` has each part by itself. */
+export interface Diagnostic extends RecordData {
+  code: string; phase: string; message: string; severity: string;
+  /** How to correct the problem. */
+  remediation: string | null;
+  /** How to accept the problem instead, if there is a way. It corrects nothing, so whoever reviews the recipe or policy should see it. */
+  loosens: string | null;
+  /** Further faults found in the same recipe. None of them follows from another one listed. */
+  others?: Diagnostic[];
+}
+/** `message` says what went wrong, where, and how to fix it, for every fault found. `record` has each part by itself. */
 export class IresiphiError extends Error {
+  readonly others: readonly Diagnostic[];
   readonly code: string; readonly phase: string; readonly record: Diagnostic;
   readonly report?: Run; readonly report_id: string | null;
 }

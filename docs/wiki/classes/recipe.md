@@ -264,7 +264,7 @@ recipe.validate(
 
 #### Returns
 
-A structured validation report `dict` with keys including `valid` (`bool`), `checks` (`list[dict]`), and any diagnostic details.
+A structured validation report `dict` with keys including `valid` (`bool`), `checks` (`list[dict]`), and any diagnostic details. Each check that failed has a `diagnostic`: its first fault, with the rest of that check's faults in `others`. A static check that had to leave something out has the status `not-run` and a `coverage` that says so.
 
 #### Usage Notes
 

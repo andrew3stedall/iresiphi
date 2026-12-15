@@ -1,49 +1,56 @@
 //! Checks of sources and of the relationships between them.
 use super::{
     check_populations::{check_period_match, check_populations},
-    declarations::{field, key_field, relationship, relationship_reads, source},
+    declarations::{field, key_field, relationship, relationship_reads, rows_subject, source},
     error,
     expressions::{children, expression_type, fields_read},
+    faults::{Faults, Place, cycles},
 };
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn check_sources(r: &Recipe) -> Result<()> {
+pub(super) fn check_sources(r: &Recipe, faults: &mut Faults) {
     for s in &r.sources {
-        // The rows of an output, whose columns are checked with it.
-        if r.output(&s.id).is_some() {
+        // The rows of an output or of a population, which are checked with it. A name
+        // that two sources share finds the fields of only one.
+        if r.output(&s.id).is_some() || r.population(&s.id).is_some() || faults.relies_on(&s.id) {
             continue;
         }
-        if !s.projection.each.is_empty() {
-            s.projection.check_json_projection()?;
+        let subject = format!("source:{}", s.id);
+        let mut inherited = s.projection.each.iter().flat_map(|step| &step.inherit);
+        if !s.projection.each.is_empty()
+            && !inherited.any(|name| faults.relies_on_field(&s.id, name))
+        {
+            faults.check(&subject, s.projection.check_json_projection());
         }
-        check_identity(r, s)?;
+        check_identity(r, s, &subject, faults);
         for u in &s.unique {
-            check_unique_key(r, s, u)?;
+            check_unique_key(r, s, u, &subject, faults);
         }
     }
-    check_populations(r)
+    check_populations(r, faults);
 }
 
-fn check_identity(r: &Recipe, s: &Source) -> Result<()> {
+fn check_identity(r: &Recipe, s: &Source, subject: &str, faults: &mut Faults) {
     if s.identity.is_empty() || s.grain.is_empty() {
-        return Err(error(
-            "INVALID_IDENTITY",
-            "identity and grain must be explicit",
-        ));
+        let why = "identity and grain must be explicit";
+        faults.fail(subject, error("INVALID_IDENTITY", why));
     }
     for key in s.identity.iter().chain(&s.grain) {
-        field(r, &s.id, key)?;
-    }
-    for key in &s.identity {
-        if field(r, &s.id, key)?.nullable {
-            return Err(error("INVALID_IDENTITY", "identity cannot be nullable"));
+        if !faults.relies_on_field(&s.id, key) {
+            faults.check(subject, field(r, &s.id, key));
         }
     }
-    Ok(())
+    let nullable = |key: &String| field(r, &s.id, key).is_ok_and(|field| field.nullable);
+    if s.identity.iter().any(nullable) {
+        faults.fail(
+            subject,
+            error("INVALID_IDENTITY", "identity cannot be nullable"),
+        );
+    }
 }
 
-fn check_unique_key(r: &Recipe, s: &Source, u: &UniqueKey) -> Result<()> {
+fn check_unique_key(r: &Recipe, s: &Source, u: &UniqueKey, subject: &str, faults: &mut Faults) {
     let invalid = |why: String| {
         error(
             "INVALID_UNIQUE_KEY",
@@ -51,91 +58,151 @@ fn check_unique_key(r: &Recipe, s: &Source, u: &UniqueKey) -> Result<()> {
         )
     };
     if u.keys.is_empty() {
-        return Err(invalid("requires at least one key field".into()));
+        faults.fail(subject, invalid("requires at least one key field".into()));
     }
     let mut seen = BTreeSet::new();
     for key in &u.keys {
         if !seen.insert(key.as_str()) {
-            return Err(invalid(format!("repeats key field {key:?}")));
+            faults.fail(subject, invalid(format!("repeats key field {key:?}")));
+        } else if !faults.relies_on_field(&s.id, key) {
+            faults.check(subject, field(r, &s.id, key));
         }
-        field(r, &s.id, key)?;
     }
-    Ok(())
 }
 
-pub(super) fn check_relationships(r: &Recipe) -> Result<()> {
+pub(super) fn check_relationships(r: &Recipe, faults: &mut Faults) {
     for rel in &r.relationships {
-        check_ends(r, rel)?;
-        check_period_match(r, rel)?;
-        check_keys(r, rel)?;
+        let subject = &format!("relationship:{}", rel.id);
+        if !check_ends(r, rel, subject, faults) {
+            faults.breaks(&rel.id);
+            continue;
+        }
+        check_period_match(r, rel, subject, faults);
+        check_keys(r, rel, subject, faults);
         for range in &rel.range_keys {
-            check_range(r, rel, range)?;
+            check_range(r, rel, range, subject, faults);
         }
         if let Some(validity) = &rel.validity {
-            check_validity(r, rel, validity)?;
+            check_validity(r, rel, validity, subject, faults);
         }
     }
-    let mut done = BTreeSet::new();
-    for rel in &r.relationships {
-        check_key_cycle(rel, r, &mut BTreeSet::new(), &mut done)?;
+    // A key read through other relationships must not need this one again.
+    let reads = |id| {
+        let read = r.relationship(id).map(|rel| relationship_reads(r, rel));
+        let paths = read.into_iter().flatten().flat_map(|(path, _)| path);
+        paths.collect()
+    };
+    for id in cycles(r.relationships.iter().map(|rel| rel.id.as_str()), &reads) {
+        let subject = format!("relationship:{id}");
+        faults.fail(&subject, error("CYCLIC_DEPENDENCY", id));
     }
-    let mut done = BTreeSet::new();
-    for s in &r.sources {
-        check_source_cycle(&s.id, r, &mut BTreeSet::new(), &mut done)?;
+    // Relationships never lead from a source back to itself.
+    let leads = |id| {
+        let from = r.relationships.iter().filter(|rel| rel.from == id);
+        from.map(|rel| rel.to.as_str()).collect()
+    };
+    for id in cycles(r.sources.iter().map(|s| s.id.as_str()), &leads) {
+        faults.fail(&rows_subject(r, id), error("CYCLIC_DEPENDENCY", id));
     }
-    Ok(())
 }
 
-/// A relationship joins two declared sources.
-fn check_ends(r: &Recipe, rel: &Relationship) -> Result<()> {
+/// A relationship joins two declared sources. True when it does.
+fn check_ends(r: &Recipe, rel: &Relationship, subject: &str, faults: &mut Faults) -> bool {
+    let mut sound = true;
     for end in [&rel.from, &rel.to] {
+        if faults.relies_on(end) {
+            continue;
+        }
         if r.output(end).is_some() {
-            return Err(error(
-                "INVALID_RELATIONSHIP",
-                format!(
-                    "relationship {} joins output {end}, but relationships join sources; a later output reads {end} by anchoring at it",
-                    rel.id
-                ),
-            ));
+            let message = format!(
+                "relationship {} joins output {end}, but relationships join sources; a later output reads {end} by anchoring at it",
+                rel.id
+            );
+            faults.fail(subject, error("INVALID_RELATIONSHIP", message));
+            sound = false;
+        } else {
+            sound &= faults.check(subject, source(r, end));
         }
     }
-    source(r, &rel.from)?;
-    source(r, &rel.to)?;
-    Ok(())
+    sound
 }
 
 /// The key fields of both ends pair up and have equal types.
-fn check_keys(r: &Recipe, rel: &Relationship) -> Result<()> {
+fn check_keys(r: &Recipe, rel: &Relationship, subject: &str, faults: &mut Faults) {
     if (rel.from_keys.is_empty() && rel.range_keys.is_empty())
         || rel.from_keys.len() != rel.to_keys.len()
     {
-        return Err(error(
-            "INVALID_RELATIONSHIP",
-            "keys must be nonempty and same length",
-        ));
+        let why = "keys must be nonempty and same length";
+        faults.fail(subject, error("INVALID_RELATIONSHIP", why));
+        return;
     }
     let ranges = rel.range_keys.iter().map(|range| &range.value);
     let date = rel.validity.iter().map(|validity| &validity.date);
     let period = rel.period.iter().map(|period| &period.key);
-    check_key_names(rel, &rel.from_keys, ranges.chain(date).chain(period))?;
-    check_key_names(rel, &rel.to_keys, std::iter::empty())?;
+    let names = check_key_names(rel, &rel.from_keys, ranges.chain(date).chain(period));
+    faults.check(subject, names);
+    let names = check_key_names(rel, &rel.to_keys, std::iter::empty());
+    faults.check(subject, names);
     for (a, b) in rel.from_keys.iter().zip(&rel.to_keys) {
-        let from = match &a.calculation {
-            Some(e) => calculated_key(r, rel, &rel.from, a, e)?,
-            None => key_field(r, &rel.from, &a.name)?.data_type.clone(),
-        };
-        let to = match &b.calculation {
-            Some(e) => calculated_key(r, rel, &rel.to, b, e)?,
-            None => field(r, &rel.to, &b.name)?.data_type.clone(),
-        };
-        if from != to {
-            return Err(error(
-                "TYPE_MISMATCH",
-                "relationship keys require equal types",
-            ));
+        let from = key_type(r, rel, &rel.from, a, subject, faults);
+        let to = key_type(r, rel, &rel.to, b, subject, faults);
+        if let (Some(from), Some(to)) = (from, to)
+            && from != to
+        {
+            let why = "relationship keys require equal types";
+            faults.fail(subject, error("TYPE_MISMATCH", why));
         }
     }
-    Ok(())
+}
+
+/// The type of a key of `end`, which is one of the two sources. None when it has a
+/// fault or relies on one.
+fn key_type(
+    r: &Recipe,
+    rel: &Relationship,
+    end: &str,
+    key: &Key,
+    subject: &str,
+    faults: &mut Faults,
+) -> Option<Type> {
+    if let Some(e) = &key.calculation {
+        let typed = |e: &Expr| expression_type(e, r).map(drop);
+        if !faults.expression(subject, e, Place::Alone, &typed) {
+            return None;
+        }
+        return faults.value(subject, calculated_key(r, rel, end, key, e));
+    }
+    if end == rel.from {
+        return lookup_field(r, end, &key.name, subject, faults).map(|f| f.data_type.clone());
+    }
+    own_field(r, end, &key.name, subject, faults).map(|f| f.data_type.clone())
+}
+
+/// A field that a lookup reads from where it starts, which may follow other lookups.
+fn lookup_field<'a>(
+    r: &'a Recipe,
+    source: &str,
+    name: &str,
+    subject: &str,
+    faults: &mut Faults,
+) -> Option<&'a Field> {
+    if faults.relies_on_key(source, name) {
+        return None;
+    }
+    faults.value(subject, key_field(r, source, name))
+}
+
+fn own_field<'a>(
+    r: &'a Recipe,
+    source: &str,
+    name: &str,
+    subject: &str,
+    faults: &mut Faults,
+) -> Option<&'a Field> {
+    if faults.relies_on_field(source, name) {
+        return None;
+    }
+    faults.value(subject, field(r, source, name))
 }
 
 /// The values of one side are told apart by name. A calculation can have the name of a
@@ -222,83 +289,47 @@ fn aggregates<'a>(e: &'a Expr, r: &'a Recipe, seen: &mut BTreeSet<&'a str>) -> b
 }
 
 /// A value and the bounds it is matched between are all integers or all decimals.
-fn check_range(r: &Recipe, rel: &Relationship, range: &RangeKey) -> Result<()> {
-    let value = key_field(r, &rel.from, &range.value)?;
-    let lower = field(r, &rel.to, &range.lower)?;
-    let upper = field(r, &rel.to, &range.upper)?;
+fn check_range(
+    r: &Recipe,
+    rel: &Relationship,
+    range: &RangeKey,
+    subject: &str,
+    faults: &mut Faults,
+) {
+    let value = lookup_field(r, &rel.from, &range.value, subject, faults);
+    let lower = own_field(r, &rel.to, &range.lower, subject, faults);
+    let upper = own_field(r, &rel.to, &range.upper, subject, faults);
+    let (Some(value), Some(lower), Some(upper)) = (value, lower, upper) else {
+        return;
+    };
     if !matches!(
         (&value.data_type, &lower.data_type, &upper.data_type),
         (Type::Int64, Type::Int64, Type::Int64) | (Type::Decimal, Type::Decimal, Type::Decimal)
     ) {
-        return Err(error(
-            "TYPE_MISMATCH",
-            "range keys require matching numeric types (Int64 or Decimal)",
-        ));
+        let why = "range keys require matching numeric types (Int64 or Decimal)";
+        faults.fail(subject, error("TYPE_MISMATCH", why));
     }
-    Ok(())
 }
 
 /// The fields that say when a record is valid are dates, and only the end may be open.
-fn check_validity(r: &Recipe, rel: &Relationship, v: &Validity) -> Result<()> {
-    for (s, k) in [
-        (&rel.from, &v.date),
-        (&rel.to, &v.valid_from),
-        (&rel.to, &v.valid_to),
-    ] {
-        if field(r, s, k)?.data_type != Type::Date {
-            return Err(error("TYPE_MISMATCH", "validity fields require Date"));
-        }
+fn check_validity(
+    r: &Recipe,
+    rel: &Relationship,
+    v: &Validity,
+    subject: &str,
+    faults: &mut Faults,
+) {
+    let date = own_field(r, &rel.from, &v.date, subject, faults);
+    let from = own_field(r, &rel.to, &v.valid_from, subject, faults);
+    let to = own_field(r, &rel.to, &v.valid_to, subject, faults);
+    let mut read = [date, from, to].into_iter().flatten();
+    if read.any(|field| field.data_type != Type::Date) {
+        let why = "validity fields require Date";
+        faults.fail(subject, error("TYPE_MISMATCH", why));
     }
-    if field(r, &rel.from, &v.date)?.nullable || field(r, &rel.to, &v.valid_from)?.nullable {
-        return Err(error(
-            "INVALID_RELATIONSHIP",
-            "invoice date and valid_from are required",
-        ));
+    let mut required = [date, from].into_iter().flatten();
+    if required.any(|field| field.nullable) {
+        let why = "invoice date and valid_from are required";
+        faults.fail(subject, error("INVALID_RELATIONSHIP", why));
     }
-    Ok(())
-}
-
-/// A key read through other relationships must not need this one again. `active` holds
-/// the relationships being followed, and `done` those already known to end.
-fn check_key_cycle<'a>(
-    rel: &'a Relationship,
-    r: &'a Recipe,
-    active: &mut BTreeSet<&'a str>,
-    done: &mut BTreeSet<&'a str>,
-) -> Result<()> {
-    if done.contains(rel.id.as_str()) {
-        return Ok(());
-    }
-    if !active.insert(&rel.id) {
-        return Err(error("CYCLIC_DEPENDENCY", &rel.id));
-    }
-    for (path, _) in relationship_reads(r, rel) {
-        for id in path {
-            check_key_cycle(relationship(r, id)?, r, active, done)?;
-        }
-    }
-    active.remove(rel.id.as_str());
-    done.insert(&rel.id);
-    Ok(())
-}
-
-/// Relationships never lead from a source back to itself.
-fn check_source_cycle<'a>(
-    id: &'a str,
-    r: &'a Recipe,
-    active: &mut BTreeSet<&'a str>,
-    done: &mut BTreeSet<&'a str>,
-) -> Result<()> {
-    if done.contains(id) {
-        return Ok(());
-    }
-    if !active.insert(id) {
-        return Err(error("CYCLIC_DEPENDENCY", id));
-    }
-    for rel in r.relationships.iter().filter(|x| x.from == id) {
-        check_source_cycle(&rel.to, r, active, done)?;
-    }
-    active.remove(id);
-    done.insert(id);
-    Ok(())
 }

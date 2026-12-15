@@ -1,6 +1,6 @@
 //! Copy a catalog's declarations into a recipe, each with a hash that shows a later
 //! change.
-use super::{error, identity::content_hash, loading::no_machine_paths};
+use super::{error, faults::Faults, identity::content_hash, loading::machine_paths};
 use crate::model::*;
 use serde_json::{Value as Json, json};
 
@@ -16,19 +16,25 @@ fn declaration(r: &Recipe, id: &str) -> Option<Json> {
 }
 
 /// Every bundled definition still matches its hash and the declaration it is of.
-pub(super) fn check_bundles(r: &Recipe) -> Result<()> {
+pub(super) fn check_bundles(r: &Recipe, faults: &mut Faults) {
+    // What was replaced in the recipe no longer matches its bundled copy.
+    if r.bundled_definitions.is_empty() || faults.relies_on_document() {
+        return;
+    }
     for (id, definition) in &r.bundled_definitions {
+        let place = format!("bundled_definitions/{id}");
         if definition.content_hash != content_hash(&definition.content) {
-            return Err(error("CONTENT_HASH_MISMATCH", id));
-        }
-        if declaration(r, id).as_ref() != Some(&definition.content) {
-            return Err(error("BUNDLED_DEFINITION_MISMATCH", id));
+            faults.fail(&place, error("CONTENT_HASH_MISMATCH", id));
+        } else if !faults.relies_on(id) && declaration(r, id).as_ref() != Some(&definition.content)
+        {
+            faults.fail(&place, error("BUNDLED_DEFINITION_MISMATCH", id));
         }
         if let Some(provenance) = &definition.provenance {
-            no_machine_paths(&json!(provenance), &format!("bundled_definitions/{id}"))?;
+            for fault in machine_paths(&json!(provenance), &place) {
+                faults.fail(&place, fault);
+            }
         }
     }
-    Ok(())
 }
 
 impl Recipe {
@@ -104,7 +110,11 @@ impl Recipe {
                 .map(|r| format!(" revision {r}"))
                 .unwrap_or_default()
         );
-        no_machine_paths(&json!(provenance), "catalog provenance")?;
+        if let Some(fault) =
+            Error::first_of(machine_paths(&json!(provenance), "catalog provenance"))
+        {
+            return Err(fault);
+        }
         match item {
             Item::Source(x) => self.sources.push(x),
             Item::Relationship(x) => self.relationships.push(x),

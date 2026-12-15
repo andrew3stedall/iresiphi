@@ -8,6 +8,18 @@ pub(super) fn source<'a>(r: &'a Recipe, id: &str) -> Result<&'a Source> {
         .ok_or_else(|| error("MISSING_REFERENCE", format!("source {id}")))
 }
 
+/// How an error names what has the rows of `id`: a source, a population or an output.
+pub(super) fn rows_subject(r: &Recipe, id: &str) -> String {
+    let kind = if r.output(id).is_some() {
+        "output"
+    } else if r.population(id).is_some() {
+        "population"
+    } else {
+        "source"
+    };
+    format!("{kind}:{id}")
+}
+
 pub(super) fn field<'a>(r: &'a Recipe, s: &str, f: &str) -> Result<&'a Field> {
     source(r, s)?
         .projection
@@ -85,6 +97,11 @@ pub(crate) fn key_field<'a>(r: &'a Recipe, source_id: &str, key: &str) -> Result
 /// True when `out` anchors at an explicit population.
 pub(crate) fn population_output(r: &Recipe, out: &Output) -> bool {
     r.population(&out.anchor).is_some()
+}
+
+/// How an error names a part of an output, such as `output:review/column:charge`.
+pub(super) fn part_of(out: &Output, kind: &str, name: &str) -> String {
+    format!("output:{}/{kind}:{name}", out.id)
 }
 
 /// The columns of an output's rows that a later output may read, in result order.

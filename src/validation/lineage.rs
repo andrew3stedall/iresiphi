@@ -1,5 +1,6 @@
 //! Trace what an expression reads, and how each value reached its grain.
 use super::{
+    declarations::part_of,
     expressions::{children, expression_type},
     formula::formula,
     ownership::own_field,
@@ -198,5 +199,5 @@ fn output_column_node(out: &Output, name: &str) -> String {
     } else {
         "column"
     };
-    format!("output:{}/{kind}:{name}", out.id)
+    part_of(out, kind, name)
 }

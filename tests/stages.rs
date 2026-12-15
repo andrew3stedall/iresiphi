@@ -704,7 +704,12 @@ fn a_zero_divisor_fails_on_the_record_that_holds_it_or_gives_null() {
     assert_eq!(error.message, "units: a divisor is zero (lines record 4)");
     assert_eq!(error.samples.len(), 1);
     assert_eq!(error.samples[0].location, "record:4");
-    assert!(error.remediation.as_deref().unwrap().contains("on_zero"));
+    assert_eq!(
+        error.remediation.as_deref(),
+        Some("Correct the zero divisor.")
+    );
+    // This accepts the division, and corrects nothing.
+    assert!(error.loosens.as_deref().unwrap().contains("on_zero"));
 
     let columns = f.output("review")["columns"].as_array_mut().unwrap();
     columns.last_mut().unwrap()["expr"]["on_zero"] = json!("null");

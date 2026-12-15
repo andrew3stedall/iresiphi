@@ -40,7 +40,9 @@ iresiphi.IresiphiError(
 | `severity` | `str \| None` | `"error"` or `"warning"`. |
 | `subject` | `str \| None` | Declaration identifier affected (e.g., `"source:rates"`, `"relationship:a_rate"`, `"output:review"`, `"population:customer_month"`). |
 | `check` | `str \| None` | Check identifier that produced the diagnostic (e.g., `"data.types"`, `"data.identity"`, `"budget"`). |
-| `remediation` | `str \| None` | Suggested action to resolve the problem. |
+| `remediation` | `str \| None` | How to correct the problem. |
+| `loosens` | `str \| None` | How to accept the problem instead, if there is a way, such as raising a limit. It corrects nothing, so whoever reviews the recipe or policy should see it. |
+| `others` | `list[dict]` | Records of the further faults in the same recipe. See [Several mistakes at once](README.md#several-mistakes-at-once). |
 | `record` | `dict[str, Any]` | Complete diagnostic dictionary, including `affected_outputs`, `affected_count`, `count_status` (`"exact"` or `"unknown"`), `samples` (up to 20 source locations), `samples_truncated`, `values` (only when `policy.diagnostic_values=True`), and `report_id`. |
 | `report` | [`RunResult`](../classes/run-result.md) `\| None` | Owning [`RunResult`](../classes/run-result.md) handle for run failures, holding the full `manifest` and `diagnostics`. `None` for pre-run errors (e.g., static validation or portability errors). |
 | `report_id` | `str \| None` | Run ID of `report`, if any. |
@@ -51,7 +53,7 @@ iresiphi.IresiphiError(
 
 | Method | Behavior |
 | --- | --- |
-| `__str__()` | Formats as `"{code} [{phase}] {subject}: {message}"` (omitting `subject` if absent). If `record["values"]` is non-empty (only with `diagnostic_values=True`), appends `"\nFound: <up to 3 JSON values>"`. If `remediation` is set, appends `"\nHow to fix: {remediation}"`. |
+| `__str__()` | Formats as `"{code} [{phase}] {subject}: {message}"` (omitting `subject` if absent). If `record["values"]` is non-empty (only with `diagnostic_values=True`), appends `"\nFound: <up to 3 JSON values>"`. Then come `How to fix: {remediation}` and `Or loosen the check: {loosens}` where they are set, and up to 20 of the `others`. |
 | `__reduce__()` | Supports `pickle`: preserves `(self.record, None, self.report_id)` and drops the non-picklable Rust `report` handle. |
 
 ---

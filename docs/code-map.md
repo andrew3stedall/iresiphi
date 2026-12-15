@@ -38,12 +38,13 @@ directory instead of keeping them. The steps between are the same.
 
 **1. Take the inputs.** `python.rs` or the Node `lib.rs` parses the document into the
 types in `model.rs`, where `Recipe::source` and its neighbours find a declaration by its
-ID. `recipe_fault.rs` finds the declaration to name when it does not
-parse. `access.rs` works out which files the run may read and write.
+ID. When it does not parse, `recipe_fault.rs` names each declaration at fault and
+repairs a copy, so that the rest can still be checked. `access.rs` works out which files the run may read and write.
 
 **2. Check the recipe.** `validation/loading.rs` refuses a document with a repeated key
 or an operation the format does not have. `validation.rs` then runs its `STAGES` in
-order without opening a file:
+order without opening a file. `faults.rs` gathers every fault they find and leaves out
+what only follows from another:
 
 - `expand.rs` first adds each population as a source, and each output that another
   output reads, so later steps treat them like any other source.

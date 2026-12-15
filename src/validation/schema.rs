@@ -122,10 +122,11 @@ fn group_columns(r: &Recipe, out: &Output, anchor_grain: &[String]) -> Vec<Json>
         }));
     }
     for c in &out.computed {
-        let value = computed_scope(c, r, out, Purpose::Lineage).unwrap_or_else(|_| c.expr.clone());
+        let value = computed_scope(&c.expr, &c.name, r, out, Purpose::Lineage)
+            .unwrap_or_else(|_| c.expr.clone());
         columns.push(json!({
             "name": c.name,
-            "type": computed_type(c, r, out).ok().flatten(),
+            "type": computed_type(&c.expr, &c.name, r, out).ok().flatten(),
             "role": "computed",
             "ownership": "aggregated",
             "grain": grain,

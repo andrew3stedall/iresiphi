@@ -133,7 +133,9 @@ fn malformed_declarations_are_named_where_they_stand() {
         let pretty = serde_json::to_string_pretty(&doc).unwrap();
         let error = Recipe::from_json(&pretty).unwrap_err();
         assert!(error.message.starts_with(message), "{}", error.message);
-        assert!(error.message.contains(" (line "), "{}", error.message);
+        // It is that of the first one to read, so there must be no other.
+        let alone = error.others.iter().all(|e| e.code != "INVALID_RECIPE");
+        assert_eq!(error.message.contains(" (line "), alone, "{error:?}");
     }
     let error = Recipe::from_json("customer_summary").unwrap_err();
     assert_eq!(error.code, "INVALID_RECIPE");
