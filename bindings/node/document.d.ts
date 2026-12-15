@@ -26,7 +26,7 @@ export type Expression =
   | {op: 'replace'; expr: Expression; old: string; new: string}
   | {op: 'pad'; expr: Expression; length: number | bigint; fill: string; side: 'start' | 'end'}
   | {op: 'aggregate'; relationship: string; function: AggregateFunction; field?: string | null; expr?: Expression; filter?: Expression | null};
-export type AggregateFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null';
+export type AggregateFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null' | 'count_distinct';
 
 export interface SourceDeclaration {
   id: string; identity: string[]; grain: string[];

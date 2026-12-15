@@ -94,7 +94,7 @@ recipe = rsp.recipe("Customer billing", [review, by_customer, grand_total])
 - **Duplicate column name with `one_row_per`**: Key columns passed in `one_row_per` are automatically included at the start of a summary table. Repeating one of those names in `columns={...}` raises `ValueError`.
 - **Passing an `Output` to `.lookup()` or `.details()`**: Not supported (`TypeError`). Relationships join `source()` or `population()` handles; summaries aggregate an `Output` via `one_row_per`.
 - **`eligible` and `include` on summaries**: A summary takes its rows from an earlier `Output`, so passing `eligible=` or `include=` to a summary raises `TypeError`; put them on the upstream `Output`.
-- **Summary with no totals**: Every summary must contain at least one aggregate (`.sum()`, `.min()`, `.max()`, `.single()`, or `rsp.count()`), otherwise `output()` raises `TypeError`.
+- **Summary with no totals**: Every summary must contain at least one aggregate (`.sum()`, `.min()`, `.max()`, `.average()`, `.count_distinct()`, `.single()`, or `rsp.count()`), otherwise `output()` raises `TypeError`.
 - **`allocate()` columns**: An [`rsp.allocate()`](../writing/populations-and-shares.md#allocate) expression must stand alone as a column value; only the output's `filter=` may reference that same allocation expression.
 
 ---
@@ -102,6 +102,6 @@ recipe = rsp.recipe("Customer billing", [review, by_customer, grand_total])
 ## See Also
 
 - [`Recipe`](recipe.md) — compiled recipe produced by `rsp.recipe()`
-- [`Expr`](expr.md) — column expressions, totals (`.sum()`, `.min()`, `.max()`, `.single()`), and `rsp.status()`
+- [`Expr`](expr.md) — column expressions, totals (`.sum()`, `.min()`, `.max()`, `.average()`, `.count_distinct()`, `.single()`), and `rsp.status()`
 - [Outputs](../writing/outputs.md) — runnable examples of `output()`, `status()`, and `recipe()`
 - [Outputs, Features & Recipes (`iresiphi.build`)](../builders/outputs-features-recipes.md) — low-level dictionary builders

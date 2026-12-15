@@ -12,15 +12,18 @@ Iresiphi makes grain changes explicit through two aggregation mechanisms:
 
 ## Supported Aggregate Functions
 
-Both mechanisms support the exact same five aggregate functions:
+Both mechanisms support the exact same six aggregate functions:
 
 | Function | `field` / `expr` Required? | Input Types | Return Type | Empty Set Result |
 | --- | --- | --- | --- | --- |
 | `"count_records"` | Optional (`None` in `aggregate`) | Any | `int64` | `0` |
 | `"count_non_null"` | Required | Any | `int64` | `0` |
+| `"count_distinct"` | Required | Any | `int64` | `0` |
 | `"sum"` | Required | `int64` or `decimal` | Same as input | `None` (or `0` when listed in `output(..., complete=[...])`) |
 | `"min"` | Required | Any comparable scalar type | Same as input | `None` |
 | `"max"` | Required | Any comparable scalar type | Same as input | `None` |
+
+`count_distinct` counts each different value once and never counts null. Decimals that differ only in trailing zeros, such as `10.5` and `10.50`, are one value. There is no average function: an average is a `sum` divided by a `count_non_null` of the same input with [`divide`](arithmetic-and-precision.md#divide), which states the decimal places it keeps. `Expr.average(scale)` in the authoring API writes it that way.
 
 ---
 
@@ -43,8 +46,8 @@ iresiphi.build.aggregate(
 ### Arguments
 
 - **`relationship`** *(required)*: ID of a `one_to_many` [`relationship`](../builders/relationships.md#relationship) starting from the output's anchor.
-- **`function`** *(required)*: One of `"count_records"`, `"count_non_null"`, `"sum"`, `"min"`, or `"max"`.
-- **`field`** *(optional, default `None`)*: Name of the target source field to aggregate. `"count_non_null"`, `"sum"`, `"min"`, and `"max"` need `field` or `expr`, and not both; omit both for `"count_records"`.
+- **`function`** *(required)*: One of `"count_records"`, `"count_non_null"`, `"count_distinct"`, `"sum"`, `"min"`, or `"max"`.
+- **`field`** *(optional, default `None`)*: Name of the target source field to aggregate. `"count_non_null"`, `"count_distinct"`, `"sum"`, `"min"`, and `"max"` need `field` or `expr`, and not both; omit both for `"count_records"`.
 - **`filter`** *(optional, default `None`)*: Optional Boolean predicate evaluated on each target detail record before aggregation. Only detail records where `filter` is `True` contribute to the aggregate.
 - **`expr`** *(optional, default `None`)*: A calculation for each detail record, aggregated in place of a `field`, such as `b.multiply(b.ref("items", "quantity"), b.ref("items", "unit_price"))`. Like `filter`, it reads the detail record's own fields, directly or through a named feature, and no relationship path or other aggregate.
 
@@ -55,7 +58,7 @@ iresiphi.build.aggregate(
 ### Usage Notes
 
 - **Prevents fan-out**: Combining two independent `one_to_many` collections (such as payments and shipments for an order) via two `aggregate(...)` columns summarizes each collection independently at order grain instead of forming a Cartesian product.
-- **Empty groups & completeness**: By default, an anchor record with zero matching detail records gets `0` for `count_records`/`count_non_null` and `None` for `sum`, `min`, `max`. On a population-anchored output, listing the relationship ID in [`output(..., complete=[...])`](../builders/outputs-features-recipes.md#output) makes `sum` return `0` when no records exist (while keeping `None` if records exist with all-null values).
+- **Empty groups & completeness**: By default, an anchor record with zero matching detail records gets `0` for `count_records`/`count_non_null`/`count_distinct` and `None` for `sum`, `min`, `max`. On a population-anchored output, listing the relationship ID in [`output(..., complete=[...])`](../builders/outputs-features-recipes.md#output) makes `sum` return `0` when no records exist (while keeping `None` if records exist with all-null values).
 - **Detail parent integrity**: If a detail record matches multiple parents under the same `one_to_many` relationship, execution fails with `DETAIL_MULTIPLE_PARENTS`.
 
 ### Example
@@ -105,7 +108,7 @@ When a source-anchored [`output`](../builders/outputs-features-recipes.md#output
 ```python
 {
     "name": str,            # required: output measure column name
-    "function": str,        # required: "count_records" | "count_non_null" | "sum" | "min" | "max"
+    "function": str,        # required: "count_records" | "count_non_null" | "count_distinct" | "sum" | "min" | "max"
     "expr": dict,           # required: expression at anchor (line) grain
     "filter": dict,         # optional: line-level predicate for this measure only
     "context": bool,        # optional (default False): constant-check reduction for broadcast min/max

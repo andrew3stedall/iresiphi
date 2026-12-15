@@ -99,3 +99,9 @@ line.sku.abs();
 line.sku.isIn([1]);
 // @ts-expect-error a list, not one value
 line.sku.isIn('A');
+// @ts-expect-error text has no average
+line.sku.average({scale: 2});
+// @ts-expect-error an average says how many decimal places it keeps
+line.quantity.average();
+// @ts-expect-error a distinct count takes rows to count, not a number of places
+line.sku.countDistinct({scale: 2});

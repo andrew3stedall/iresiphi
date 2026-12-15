@@ -50,6 +50,8 @@ Nothing is evaluated while writing a recipe; `Expr` builds a typed expression tr
 | [`sum`](#sum-min-max) | `expr.sum(where=None)` | Sum over `.details()` rows or over rows of an earlier [`Output`](output.md). |
 | [`min`](#sum-min-max) | `expr.min(where=None)` | Minimum over `.details()` rows or over rows of an earlier [`Output`](output.md). |
 | [`max`](#sum-min-max) | `expr.max(where=None)` | Maximum over `.details()` rows or over rows of an earlier [`Output`](output.md). |
+| [`average`](#average) | `expr.average(scale, rounding="half_even", where=None)` | Mean over `.details()` rows or over rows of an earlier [`Output`](output.md), as a decimal with `scale` places. |
+| [`count_distinct`](#count_distinct) | `expr.count_distinct(where=None)` | How many different non-null values there are over `.details()` rows or over rows of an earlier [`Output`](output.md). |
 | [`single`](#single) | `expr.single()` | Read the single value shared by all rows in a summary group (fails if they differ). |
 
 ---
@@ -238,6 +240,55 @@ An [`Expr`](expr.md) in the parent (or summary group) scope.
 - Calling `.sum()`, `.min()`, or `.max()` on a value that already has one value per row (not from `.details()` or an earlier `Output`) raises `TypeError`.
 - On `.details()` rows, `expr` and `where` may only read fields of the detail source itself (not lookups or nested totals).
 - When summarizing an earlier `Output`, summing a column that came purely from a lookup (repeated across rows) raises `TypeError` to prevent double-counting; use [`.single()`](#single) or multiply by a row-owned quantity first.
+
+---
+
+### `average`
+
+The mean over `.details()` rows or over the rows of a group, as a decimal with `scale` decimal places.
+
+#### Syntax
+
+```python
+expr.average(scale: int, rounding: str = "half_even", where: Expr | None = None) -> Expr
+```
+
+#### Arguments
+
+- **`scale`** *(required)*: How many decimal places to keep, from 0 to 38.
+- **`rounding`** *(optional, default `"half_even"`)*: How the exact quotient is rounded once, as in [`divide`](#divide).
+- **`where`** *(optional, default `None`)*: Boolean `Expr` picking which rows count toward this average only.
+
+#### Returns
+
+A `decimal` [`Expr`](expr.md) in the parent (or summary group) scope.
+
+#### Usage Notes
+
+- The recipe holds it as `self.sum(where).divide(rsp.count(self, where), scale, rounding, on_zero="null")`, with the count converted to a decimal when `self` is one. There is no average function in the recipe format.
+- Rows without a value are left out of the sum and the count. With no values the average is `None`.
+- It requires a numeric expression, and a value that came from a lookup raises `TypeError` in a summary, as `.sum()` does.
+
+---
+
+### `count_distinct`
+
+How many different values there are over `.details()` rows or over the rows of a group.
+
+#### Syntax
+
+```python
+expr.count_distinct(where: Expr | None = None) -> Expr
+```
+
+#### Returns
+
+An `integer` [`Expr`](expr.md). No rows give `0`.
+
+#### Usage Notes
+
+- A null is not counted. Decimals that differ only in trailing zeros, such as `10.5` and `10.50`, are one value.
+- It works on any type, and on a value that came from a lookup.
 
 ---
 

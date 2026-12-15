@@ -455,11 +455,15 @@ names! {
 }
 names! {
     /// How an aggregate reduces many values to one. Format 0.1 has no others: an
-    /// average, a distinct count or an allocation is refused when the recipe loads.
+    /// average is a sum divided by a count, and an allocation is refused when the
+    /// recipe loads.
     pub enum AggregateFunction {
         /// Every record, also one whose value is null.
         CountRecords = "count_records",
         CountNonNull = "count_non_null",
+        /// How many different values there are, not counting null. Decimals that
+        /// differ only in trailing zeros, such as 10.5 and 10.50, are one value.
+        CountDistinct = "count_distinct",
         Sum = "sum",
         Min = "min",
         Max = "max",
@@ -471,7 +475,7 @@ impl AggregateFunction {
     pub(crate) fn reads_value(self) -> bool {
         match self {
             Self::Sum | Self::Min | Self::Max => true,
-            Self::CountRecords | Self::CountNonNull => false,
+            Self::CountRecords | Self::CountNonNull | Self::CountDistinct => false,
         }
     }
 }

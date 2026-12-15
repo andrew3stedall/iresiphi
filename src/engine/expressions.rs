@@ -10,7 +10,7 @@ use crate::model::*;
 use smol_str::ToSmolStr;
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Bind an output's own column references to this line's values, then resolve
 /// per-line detail aggregates and features.
@@ -59,6 +59,15 @@ pub(super) fn reduce<'a>(
     match function {
         AggregateFunction::CountRecords => Ok(count(records)),
         AggregateFunction::CountNonNull => Ok(count(values.count())),
+        AggregateFunction::CountDistinct => {
+            let mut seen = HashSet::new();
+            for value in values {
+                if let Some(key) = crate::scalar::match_values(std::iter::once(value))? {
+                    seen.insert(key);
+                }
+            }
+            Ok(count(seen.len()))
+        }
         AggregateFunction::Sum => sum(values),
         AggregateFunction::Min | AggregateFunction::Max => {
             let wanted = if function == AggregateFunction::Min {

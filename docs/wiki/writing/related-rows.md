@@ -201,8 +201,9 @@ Record.details(self, target, *, on, when=(), name=None, complete=False)
 | `complete` | For the rows of a [population](populations-and-shares.md#population): declares that the data leaves nothing out, so that a month without rows has a sum of zero and not null. |
 
 Returns the detail rows. Total their values with
-[`.sum()`, `.min()` or `.max()`](values.md#sum-min-and-max), or count them with
-[`count`](values.md#count). A total reads the target's own fields, not ones it looks up.
+[`.sum()`, `.min()` or `.max()`](values.md#sum-min-and-max) or
+[`.average()`](values.md#average), or count them with [`count`](values.md#count) or
+[`.count_distinct()`](values.md#count_distinct). A total reads the target's own fields, not ones it looks up.
 
 To list the rows instead, pass them to `output` as `one_row_per`. Each row can then also
 read the row it belongs to.

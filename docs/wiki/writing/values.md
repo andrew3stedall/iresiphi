@@ -403,6 +403,49 @@ B 2.25 2.25 2.25
 In a summary, a value that came from a lookup raises `TypeError`, because several rows
 repeat it. Read it with `.single()`, or total it in an output of the rows it comes from.
 
+### `.average()`
+
+The mean of the values, with `scale` decimal places. It is always a decimal.
+
+```python signature
+Expr.average(self, scale, rounding="half_even", where=None)
+```
+
+```python
+total(mean=paid.paid.average(scale=2), large=paid.paid.average(scale=1, where=paid.paid > 5))
+```
+
+```text
+A 7.00 10.0
+B 2.25 None
+```
+
+The recipe holds an average as the sum divided by the count of values, rounded once as
+[`.divide()`](#divide) rounds. A reviewer reads it that way, and a summary of it gets one
+hidden total for each part. A row without a value is left out of both, and with no values
+the average is null.
+
+### `.count_distinct()`
+
+How many different values there are. A null is not counted, and decimals that differ only
+in trailing zeros, such as `10.5` and `10.50`, are one value.
+
+```python signature
+Expr.count_distinct(self, where=None)
+```
+
+```python
+total(codes=paid.code.count_distinct(), ids=paid.id.count_distinct())
+```
+
+```text
+A 1 2
+B 1 1
+```
+
+A value that came from a lookup may be counted this way, because counting what rows repeat
+adds nothing up twice.
+
 ### `.single()`
 
 The one value that every row of a group shares. The run fails if they differ.
