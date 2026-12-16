@@ -43,11 +43,24 @@ pub(super) fn check_identities(
         } else {
             1
         },
-        |chunk: std::ops::Range<usize>| (chunk.start, chunk.map(measure).collect::<Vec<_>>()),
+        |chunk: std::ops::Range<usize>| {
+            // An error is many times the size of a measure, so one is kept beside them.
+            let (first, mut ended) = (chunk.start, Ok(()));
+            let mut measured = Vec::with_capacity(chunk.len());
+            for i in chunk {
+                match measure(i) {
+                    Ok(one) => measured.push(one),
+                    Err(error) => {
+                        ended = Err(error);
+                        break;
+                    }
+                }
+            }
+            (first, measured, ended)
+        },
         |submit| runs(rows.len()).try_for_each(submit),
-        |(first, measured)| {
-            for (i, measured) in (first..).zip(measured) {
-                let (hash, size) = measured?;
+        |(first, measured, ended)| {
+            for (i, (hash, size)) in (first..).zip(measured) {
                 match hash {
                     None => nulls.push(i),
                     Some(hash) => repeated |= !seen.insert(hash),
@@ -67,7 +80,7 @@ pub(super) fn check_identities(
                     )?;
                 }
             }
-            Ok(())
+            ended
         },
     )?;
     let fail = |code, affected: &[usize], what| {
