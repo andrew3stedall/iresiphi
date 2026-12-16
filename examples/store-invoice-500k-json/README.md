@@ -1,35 +1,39 @@
 # Nested JSON invoice fixture
 
 This fixture carries the same 500,000 sales lines, 500 invoices, and 100
-products as the CSV baseline. The five recipe bindings all use JSON.
+products as the CSV baseline, as JSON.
 
 In `invoices.json`, each invoice has a `header` with the declared invoice
 total and a `products` array. Each product has a `store_totals` array.
 Each store group records its subtotal and contains a `sales` array with the
-individual lines. The other original inputs are `products.json`,
-`store_states.json`, and `rate_card.json`.
+individual lines. The other inputs are `products.json`, `store_states.json`,
+and `rate_card.json`.
 
-The recipe reads invoice headers directly from the nested document with
-pointers such as `/header/invoice_total`. The JSON adapter projects one
-repeating array per source. The preparation script expands the nested sales
-arrays into `sales_projection.json`, carrying invoice, product, and store keys
-onto each line. The rate lookup and invoice rollup use that projection.
-The recipe checks invoice totals and line charges. Store subtotals are
-present in the source data.
+The [nested invoice recipe](../nested_invoices.iresiphi) reads these files as
+they are. Three of its sources are bound to `invoices.json`: one takes a record
+per invoice, one per store group, and one per sales line. Each sales line
+inherits its invoice, product, and store keys from the levels above it. The
+recipe checks line charges against the rate card, and invoice totals and store
+subtotals against their lines.
 
-`invoices.json`, `sales_projection.json`, and the bindings and policy files are
-not checked in. In a new clone, generate `examples/store-invoice-500k` first,
-then create them with the `--from-csv` option described below.
+`invoices.json` and the bindings and policy files are not checked in. In a new
+clone, generate `examples/store-invoice-500k` first, then generate this fixture
+from it. Run from the repository root:
 
-Run from the repository root:
+```sh
+python3 scripts/generate_nested_store_invoice_fixture.py \
+  examples/store-invoice-500k examples/store-invoice-500k-json
+```
+
+Then run the recipe. To run it on another file of the same shape, change only
+the bindings.
 
 ```sh
 fixture="$PWD/examples/store-invoice-500k-json"
-python3 scripts/prepare_nested_store_invoice_fixture.py "$fixture"
 cargo run --release --example run -- \
-  "$fixture/recipe.iresiphi" "$fixture/bindings.json" "$fixture/policy.json" \
-  "$fixture/run"
+  examples/nested_invoices.iresiphi "$fixture/bindings.json" \
+  "$fixture/policy.json" "$fixture/run"
 ```
 
-To recreate the nested inputs from the original fixture, pass
-`--from-csv examples/store-invoice-500k` to the preparation script.
+[Timings and totals](../../docs/measurements/nested-invoices.md) for this
+fixture are recorded separately.

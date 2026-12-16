@@ -79,6 +79,8 @@ Tracked in [#180](https://github.com/andrew3stedall/iresiphi/issues/180).
 
 **Done when** none of the example workflows needs a preparation script, and a calculated key costs less than 10% over a plain one at 400k lines.
 
+**Result.** Every example workflow reads its input files as they are; the remaining scripts only generate test data. At 400k lines, the two calculated keys measured cost 5% and 3% over a plain one.
+
 ## 4. Larger runs in less memory (L)
 
 Tracked in [#181](https://github.com/andrew3stedall/iresiphi/issues/181).
