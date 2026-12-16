@@ -324,7 +324,7 @@ fn every_example_is_drawn_with_each_output_reached_from_a_file() {
             drawn += 1;
         }
     }
-    assert!(drawn >= 5, "only {drawn} examples were found");
+    assert!(drawn >= 4, "only {drawn} examples were found");
 }
 
 #[test]

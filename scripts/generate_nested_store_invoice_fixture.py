@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Build nested JSON from the existing fixture, or prepare a JSON recipe run."""
+"""Generate the nested JSON invoice fixture from a CSV store invoice fixture.
+
+    python scripts/generate_nested_store_invoice_fixture.py \\
+        examples/store-invoice-500k examples/store-invoice-500k-json
+
+Writes the input files, and the bindings and policy for running
+examples/nested_invoices.iresiphi on them.
+"""
 import argparse
 import csv
 from collections import defaultdict
@@ -61,57 +68,28 @@ def build(source, root):
                 for store_id, store in product.pop("stores").items()
             ]
     write_array(root / "invoices.json", invoices.values())
-    write_json(root / "recipe-template.json", read_json(source / "recipe.iresiphi"))
-    write_json(root / "policy-template.json", read_json(source / "policy.json"))
 
-
-def prepare(root):
-    # The adapter can project one array per source. Expand the repeating
-    # products, store groups and sales here, preserving the parent keys.
-    invoices = read_json(root / "invoices.json")
-
-    def lines():
-        for invoice in invoices:
-            header = invoice["header"]
-            for product in invoice["products"]:
-                for store in product["store_totals"]:
-                    for sale in store["sales"]:
-                        yield {
-                            **sale,
-                            "invoice_id": header["invoice_id"],
-                            "invoice_date": header["invoice_date"],
-                            "product_id": product["product_id"],
-                            "store_id": store["store_id"],
-                        }
-
-    write_array(root / "sales_projection.json", lines())
-    recipe = read_json(root / "recipe-template.json")
-    for source in recipe["sources"]:
-        source["projection"]["array"] = ""
-        prefix = "/header/" if source["id"] == "invoices" else "/"
-        for field in source["projection"]["fields"].values():
-            field["path"] = prefix + field["path"]
-    write_json(root / "recipe.iresiphi", recipe)
-
-    files = {"sales_lines": "sales_projection", **{
+    # The recipe reads invoices, store groups and sales lines from one file.
+    files = {"sales_lines": "invoices", "store_groups": "invoices", **{
         name: name for name in ("invoices", "products", "store_states", "rate_card")
     }}
     write_json(root / "bindings.json", {
         name: {"path": str(root / f"{filename}.json"), "adapter": "json", "settings": {}}
         for name, filename in files.items()
     })
-    policy = read_json(root / "policy-template.json")
+    policy = read_json(source / "policy.json")
     policy["allowed_read_roots"] = policy["allowed_output_roots"] = [str(root)]
-    policy["limits"]["file_bytes"] = max(64 * 1024**2, *((root / f"{name}.json").stat().st_size for name in files.values()))
+    if "candidate_pairs" in policy["limits"]:
+        # Checking store subtotals matches every sales line once more than
+        # the CSV recipe does.
+        policy["limits"]["candidate_pairs"] += policy["limits"]["anchor_rows"]
     write_json(root / "policy.json", policy)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("--from-csv", type=Path, help="Create the nested fixture from an existing CSV fixture")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("source", type=Path, help="The CSV fixture to read")
+    parser.add_argument("directory", type=Path, help="Where to write the JSON fixture")
     args = parser.parse_args()
-    root = args.directory.resolve()
-    if args.from_csv:
-        build(args.from_csv, root)
-    prepare(root)
+    build(args.source.resolve(), args.directory.resolve())
