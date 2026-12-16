@@ -90,7 +90,11 @@ Tracked in [#181](https://github.com/andrew3stedall/iresiphi/issues/181).
 3. Build customer-by-month keys without a map per member. That run gains little from more cores today.
 4. Review the default limits against measurements. `anchor_rows` stops at 100,000 lines, so the 500,000 sales example has to raise it.
 
-**Done when** eight cores are at least four times as fast as one, the 400k run peaks under 400 MiB, and 2 million lines run on this laptop.
+**Done when** a run uses as many threads as still make it faster, the 400k run peaks under 400 MiB, and 2 million lines run on this laptop.
+
+**Threads.** A stage uses up to six. Over five workloads on the six-core laptop, six took about 15% less time than four. Eight took about 5% more than six and more CPU time, though customer by month alone took 10% less. These are medians of 9 runs, with the counts taking turns.
+
+**Allocator.** mimalloc keeps freed memory for a moment. Returning it at once took the 400k run on all cores from 443 to 363 MiB, but made runs on one core 7 to 55% slower, so it keeps its default.
 
 ## 5. More sources (L)
 
