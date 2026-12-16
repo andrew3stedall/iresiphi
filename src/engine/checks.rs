@@ -3,6 +3,7 @@ use super::{
     check, key, key_values, lookups::Matches, progress::Progress, qualify::range_interval_valid,
     records::Records,
 };
+use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,16 +44,17 @@ pub(super) fn check_every_interval(
 /// Every validity interval and range interval of a lookup target must be
 /// non-empty and non-inverted (or have a null open bound), whether or not any
 /// line selects it.
-fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<()> {
+fn check_intervals(rel: &Relationship, rows: &HeldRows, policy: &Policy) -> Result<()> {
     if let Some(v) = &rel.validity {
         let bad: Vec<usize> = rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| match row.fields.get(&v.valid_from) {
-                Some(Value::Date { value: start }) => !matches!(
-                    row.fields.get(&v.valid_to),
-                    Some(Value::Null) | None
-                ) && !matches!(row.fields.get(&v.valid_to), Some(Value::Date { value: end }) if end > start),
+            .filter(|(_, row)| match row.value(&v.valid_from) {
+                ValueRef::Date(start) => match row.value(&v.valid_to) {
+                    ValueRef::Null => false,
+                    ValueRef::Date(end) => end <= start,
+                    _ => true,
+                },
                 _ => true,
             })
             .map(|(i, _)| i)
@@ -61,7 +63,7 @@ fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<
             let values = bad
                 .iter()
                 .take(Error::SAMPLE_CAP)
-                .map(|&i| key_values(&rows[i], &[v.valid_from.clone(), v.valid_to.clone()]))
+                .map(|&i| key_values(rows.at(i), &[v.valid_from.clone(), v.valid_to.clone()]))
                 .collect();
             return Err(Error::new(
                 "INVALID_INTERVAL",
@@ -74,7 +76,7 @@ fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<
             )
             .with_subject(format!("source:{}", rel.to))
             .with_check("data.rate_validity")
-            .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
+            .with_affected(bad.len(), bad.iter().map(|&i| rows.at(i).reference()))
             .with_values(policy.diagnostic_values, values));
         }
     }
@@ -89,7 +91,7 @@ fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<
             let values = bad
                 .iter()
                 .take(Error::SAMPLE_CAP)
-                .map(|&i| key_values(&rows[i], &[rk.lower.clone(), rk.upper.clone()]))
+                .map(|&i| key_values(rows.at(i), &[rk.lower.clone(), rk.upper.clone()]))
                 .collect();
             let rule = match rk.bounds {
                 RangeBounds::Inclusive => format!("{} <= {}", rk.lower, rk.upper),
@@ -108,7 +110,7 @@ fn check_intervals(rel: &Relationship, rows: &[Row], policy: &Policy) -> Result<
             )
             .with_subject(format!("source:{}", rel.to))
             .with_check("data.rate_validity")
-            .with_affected(bad.len(), bad.iter().map(|&i| &rows[i].reference))
+            .with_affected(bad.len(), bad.iter().map(|&i| rows.at(i).reference()))
             .with_values(policy.diagnostic_values, values));
         }
     }
@@ -132,7 +134,7 @@ pub(super) type Uniqueness = BTreeMap<String, Vec<Vec<DuplicateClash>>>;
 /// not clash.
 pub(super) fn check_uniqueness(
     declared: &Recipe,
-    sources: &BTreeMap<String, Vec<Row>>,
+    sources: &BTreeMap<String, HeldRows>,
     policy: &Policy,
     cancel: &AtomicBool,
     progress: &mut Progress,
@@ -184,7 +186,7 @@ pub(super) fn check_uniqueness(
                 let sample_values: Vec<serde_json::Value> = affected
                     .iter()
                     .take(Error::SAMPLE_CAP)
-                    .map(|&i| key_values(&rows[i], &u.keys))
+                    .map(|&i| key_values(rows.at(i), &u.keys))
                     .collect();
                 diagnostics.push(
                     Error::new(
@@ -201,7 +203,7 @@ pub(super) fn check_uniqueness(
                     .warning()
                     .with_subject(format!("source:{}/unique:{}", source.id, u.id))
                     .with_check("source.uniqueness")
-                    .with_affected(affected.len(), affected.iter().map(|&i| &rows[i].reference))
+                    .with_affected(affected.len(), affected.iter().map(|&i| rows.at(i).reference()))
                     .with_values(policy.diagnostic_values, sample_values),
                 );
             }
@@ -278,7 +280,7 @@ pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Err
                 .iter()
                 .enumerate()
                 .filter(|(_, attached)| !**attached)
-                .map(|(i, _)| &details[i].reference)
+                .map(|(i, _)| i)
                 .collect();
             if orphans.is_empty() {
                 return None;
@@ -310,13 +312,18 @@ pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Err
                     ),
                 )
             };
+            let samples: Vec<_> = orphans
+                .iter()
+                .take(Error::SAMPLE_CAP)
+                .map(|&i| details.at(i).reference())
+                .collect();
             let mut diagnostic = Error::new(code, phase, message)
                 .warning()
                 .with_subject(format!("source:{detail}"))
                 .with_check(check)
-                .with_affected(orphans.len(), orphans.iter().copied());
+                .with_affected(orphans.len(), &samples);
             diagnostic.context = Some(
-                serde_json::json!({"severity":"warning","source":detail,"count":orphans.len(),"samples":orphans.iter().take(Error::SAMPLE_CAP).collect::<Vec<_>>(),"truncated":orphans.len() > Error::SAMPLE_CAP})
+                serde_json::json!({"severity":"warning","source":detail,"count":orphans.len(),"samples":samples,"truncated":orphans.len() > Error::SAMPLE_CAP})
                     .to_string(),
             );
             Some(diagnostic)
@@ -342,19 +349,19 @@ pub(super) fn report_details(recipe: &Recipe, progress: &mut Progress) {
 /// they must be present and unique, whatever the source's declared identity.
 pub(super) fn check_partitions(
     recipe: &Recipe,
-    sources: &BTreeMap<String, Vec<Row>>,
+    sources: &BTreeMap<String, HeldRows>,
 ) -> Result<()> {
     for output in &recipe.outputs {
         for a in &output.allocations {
             let rows = &sources[&a.quantity.source];
             let mut seen = std::collections::HashSet::new();
             let (mut nulls, mut repeated) = (vec![], vec![]);
-            for row in rows {
+            for row in rows.iter() {
                 match key(row, &a.partition)? {
-                    None => nulls.push(&row.reference),
+                    None => nulls.push(row.reference()),
                     Some(k) => {
                         if !seen.insert(k) {
-                            repeated.push(&row.reference);
+                            repeated.push(row.reference());
                         }
                     }
                 }

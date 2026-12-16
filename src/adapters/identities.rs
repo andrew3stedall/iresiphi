@@ -1,7 +1,12 @@
 //! Check that every record of a source has an identity of its own.
 use super::{
-    budgets::limit, check_cancel, decode::CHUNK_ROWS, err, tag_source, values::identity_values,
+    budgets::limit,
+    check_cancel,
+    decode::{CHUNK_ROWS, runs},
+    err, tag_source,
+    values::identity_values,
 };
+use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
@@ -11,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 /// `parallel` spreads the measuring over threads.
 pub(super) fn check_identities(
     source: &Source,
-    rows: &[Row],
+    rows: &HeldRows,
     policy: &Policy,
     mut retained: Option<&mut usize>,
     parallel: bool,
@@ -25,12 +30,12 @@ pub(super) fn check_identities(
     let mut repeated = false;
     let mut nulls = Vec::new();
     let mut batch_bytes = 0usize;
-    let measure = |row: &Row| {
+    let identity = rows.fields(source.identity.iter().map(String::as_str));
+    let measure = |i: usize| {
         check_cancel(cancel).map_err(subject)?;
-        let key = crate::scalar::match_key(row, source.identity.iter().map(String::as_str))
-            .map_err(subject)?;
-        let hash = key.map(|key| hashing.hash_one(key));
-        Ok::<_, Error>((hash, crate::admission::row_json_size(row)))
+        let row = rows.at(i);
+        let hash = crate::scalar::key_hash(&hashing, &row.values(&identity)).map_err(subject)?;
+        Ok::<_, Error>((hash, row.json_size()))
     };
     crate::parallel::ordered(
         if parallel && rows.len() > CHUNK_ROWS {
@@ -38,11 +43,8 @@ pub(super) fn check_identities(
         } else {
             1
         },
-        |(first, chunk): (usize, &[Row])| (first, chunk.iter().map(measure).collect::<Vec<_>>()),
-        |submit| {
-            let mut chunks = rows.chunks(CHUNK_ROWS).enumerate();
-            chunks.try_for_each(|(n, chunk)| submit((n * CHUNK_ROWS, chunk)))
-        },
+        |chunk: std::ops::Range<usize>| (chunk.start, chunk.map(measure).collect::<Vec<_>>()),
+        |submit| runs(rows.len()).try_for_each(submit),
         |(first, measured)| {
             for (i, measured) in (first..).zip(measured) {
                 let (hash, size) = measured?;
@@ -70,7 +72,7 @@ pub(super) fn check_identities(
     )?;
     let fail = |code, affected: &[usize], what| {
         let values = affected.iter().take(Error::SAMPLE_CAP);
-        let values = values.map(|&i| identity_values(&rows[i], &source.identity));
+        let values = values.map(|&i| identity_values(rows.at(i), &source.identity));
         Err(err(
             code,
             format!(
@@ -81,7 +83,10 @@ pub(super) fn check_identities(
         )
         .with_subject(format!("source:{}", source.id))
         .with_check("data.identity")
-        .with_affected(affected.len(), affected.iter().map(|&i| &rows[i].reference))
+        .with_affected(
+            affected.len(),
+            affected.iter().map(|&i| rows.at(i).reference()),
+        )
         .with_values(policy.diagnostic_values, values.collect()))
     };
     // Which records share an identity is only worked out when some may.
@@ -100,11 +105,11 @@ pub(super) fn check_identities(
 }
 
 /// Positions of the records that share their identity with another.
-fn duplicates(source: &Source, rows: &[Row]) -> Result<Vec<usize>> {
+fn duplicates(source: &Source, rows: &HeldRows) -> Result<Vec<usize>> {
     let mut identities: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         let identity = source.identity.iter();
-        let values = identity.map(|id| row.fields.get(id).unwrap_or(&Value::Null));
+        let values = identity.map(|id| row.value(id));
         if let Some(key) = crate::scalar::canonical_key(values)? {
             identities.entry(key).or_default().push(i);
         }

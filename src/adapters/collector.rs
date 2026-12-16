@@ -5,6 +5,7 @@ use super::{
     rows::{Prepare, RowCollector, RowSink},
     targets::{Collected, TargetCollector, target_key_fields},
 };
+use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -63,7 +64,7 @@ impl<'a> Collector<'a> {
     pub(super) fn count(&self) -> usize {
         match self {
             Self::Records(rows) => rows.rows.len(),
-            Self::Keys(keys) => keys.rows.len(),
+            Self::Keys(keys) => keys.keys.table.len(),
             Self::RecordsOrKeys(target) => target.position,
         }
     }
@@ -119,8 +120,8 @@ impl<'a> Collector<'a> {
 
     pub(super) fn finish(self) -> Result<Collected> {
         match self {
-            Self::Records(rows) => Ok((rows.rows, None, BTreeMap::new())),
-            Self::Keys(keys) => Ok((keys.rows, None, BTreeMap::new())),
+            Self::Records(rows) => Ok((HeldRows::Whole(rows.rows), None, BTreeMap::new())),
+            Self::Keys(keys) => Ok((HeldRows::Keys(keys.keys.table), None, BTreeMap::new())),
             Self::RecordsOrKeys(target) => target.finish(),
         }
     }

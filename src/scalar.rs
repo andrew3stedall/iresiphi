@@ -1,9 +1,14 @@
 //! Exact Decimal128 values with per-value scale (up to 38 significant digits).
 //! Intermediate coefficients never use binary floats.
+use crate::model::{Value, ValueRef};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 use smol_str::{SmolStr, SmolStrBuilder};
-use std::{cmp::Ordering, fmt};
+use std::{
+    cmp::Ordering,
+    fmt,
+    hash::{BuildHasher, Hash, Hasher},
+};
 
 /// Maximum significant decimal digits (and maximum fractional scale) supported
 /// by the Decimal128 exact representation.
@@ -394,59 +399,32 @@ impl From<i64> for Decimal {
 /// Every component is checked before a null discards the key, so an
 /// unparseable decimal is never hidden by a null in the same key.
 pub(crate) fn canonical_key<'a>(
-    values: impl IntoIterator<Item = &'a crate::model::Value>,
+    values: impl IntoIterator<Item = impl Into<ValueRef<'a>>>,
 ) -> Result<Option<String>, crate::model::Error> {
     let (key, has_null) = key_text(values)?;
     Ok((!has_null).then_some(key))
 }
 
-/// A key for matching validated rows. Common short tuples can borrow their
-/// values directly. Decimal tuples still use the normalized representation.
+/// What makes a value that is not null different from others when they are counted.
+/// Decimals count by their canonical text, and any other value by itself.
 #[derive(PartialEq, Eq, Hash)]
-pub(crate) enum MatchKey<'a> {
-    Inline([Option<&'a crate::model::Value>; 3]),
-    Canonical(String),
-}
-impl MatchKey<'_> {
-    pub(crate) fn allocated_bytes(&self) -> usize {
-        match self {
-            Self::Inline(_) => 0,
-            Self::Canonical(text) => text.capacity(),
-        }
-    }
+pub(crate) enum DistinctKey<'a> {
+    Value(&'a Value),
+    Decimal(String),
 }
 
-pub(crate) fn match_key<'a, 'n>(
-    row: &'a crate::model::Row,
-    names: impl ExactSizeIterator<Item = &'n str> + Clone,
-) -> Result<Option<MatchKey<'a>>, crate::model::Error> {
-    use crate::model::Value;
-    match_values(names.map(|name| row.fields.get(name).unwrap_or(&Value::Null)))
-}
-
-pub(crate) fn match_values<'a>(
-    values: impl ExactSizeIterator<Item = &'a crate::model::Value> + Clone,
-) -> Result<Option<MatchKey<'a>>, crate::model::Error> {
-    use crate::model::Value;
-    let canonical = || canonical_key(values.clone()).map(|key| key.map(MatchKey::Canonical));
-    if values.len() > 3 {
-        return canonical();
-    }
-    let mut parts = [None; 3];
-    let mut null = false;
-    for (part, value) in parts.iter_mut().zip(values.clone()) {
-        match value {
-            Value::Decimal { .. } => return canonical(),
-            Value::Null => null = true,
-            _ => *part = Some(value),
-        }
-    }
-    Ok((!null).then_some(MatchKey::Inline(parts)))
+pub(crate) fn distinct_key(value: &Value) -> Result<DistinctKey<'_>, crate::model::Error> {
+    let Value::Decimal { value: text } = value else {
+        return Ok(DistinctKey::Value(value));
+    };
+    let mut canonical = String::new();
+    push_decimal_key_text(&mut canonical, text).map_err(invalid_component)?;
+    Ok(DistinctKey::Decimal(canonical))
 }
 
 /// Key text in which nulls are ordinary components, as in group keys.
 pub(crate) fn key_with_nulls<'a>(
-    values: impl IntoIterator<Item = &'a crate::model::Value>,
+    values: impl IntoIterator<Item = &'a Value>,
 ) -> Result<String, crate::model::Error> {
     Ok(key_text(values)?.0)
 }
@@ -459,9 +437,8 @@ pub(crate) fn key_with_nulls<'a>(
 /// broken invariant: it fails as `INTERNAL_ERROR` instead of keying on its raw
 /// text. The message never contains the value.
 fn key_text<'a>(
-    values: impl IntoIterator<Item = &'a crate::model::Value>,
+    values: impl IntoIterator<Item = impl Into<ValueRef<'a>>>,
 ) -> Result<(String, bool), crate::model::Error> {
-    use crate::model::Value;
     // `serde_json::to_string` starts at the same capacity.
     let mut key = String::with_capacity(128);
     let mut has_null = false;
@@ -470,34 +447,90 @@ fn key_text<'a>(
         if i > 0 {
             key.push(',');
         }
-        match value {
-            Value::Null => {
+        match value.into() {
+            ValueRef::Null => {
                 has_null = true;
                 key.push_str(r#"{"kind":"null"}"#);
             }
-            Value::Boolean { value } => {
+            ValueRef::Boolean(value) => {
                 key.push_str(r#"{"kind":"boolean","value":"#);
-                key.push_str(if *value { "true" } else { "false" });
+                key.push_str(if value { "true" } else { "false" });
                 key.push('}');
             }
-            Value::Int64 { value } => push_text(&mut key, r#"{"kind":"int64","value":""#, value),
-            Value::String { value } => push_text(&mut key, r#"{"kind":"string","value":""#, value),
-            Value::Date { value } => push_text(&mut key, r#"{"kind":"date","value":""#, value),
-            Value::Decimal { value } => {
+            ValueRef::Int64(value) => push_text(&mut key, r#"{"kind":"int64","value":""#, value),
+            ValueRef::String(value) => push_text(&mut key, r#"{"kind":"string","value":""#, value),
+            ValueRef::Date(value) => push_text(&mut key, r#"{"kind":"date","value":""#, value),
+            ValueRef::Decimal(value) => {
                 key.push_str(r#"{"kind":"decimal","value":""#);
-                push_decimal_key_text(&mut key, value).map_err(|cause| {
-                    crate::model::Error::new(
-                        "INTERNAL_ERROR",
-                        crate::model::Phase::Execution,
-                        format!("invalid decimal key component: {cause}"),
-                    )
-                })?;
+                push_decimal_key_text(&mut key, value).map_err(invalid_component)?;
                 key.push_str(r#""}"#);
             }
         }
     }
     key.push(']');
     Ok((key, has_null))
+}
+
+fn invalid_component(cause: ScalarError) -> crate::model::Error {
+    crate::model::Error::new(
+        "INTERNAL_ERROR",
+        crate::model::Phase::Execution,
+        format!("invalid decimal key component: {cause}"),
+    )
+}
+
+/// A hash that two keys share when [`canonical_key`] gives the same text for both,
+/// without writing that text. `None` when a component is null.
+pub(crate) fn key_hash(
+    hashing: &ahash::RandomState,
+    values: &[ValueRef<'_>],
+) -> Result<Option<u64>, crate::model::Error> {
+    let mut hasher = hashing.build_hasher();
+    let mut has_null = false;
+    for &value in values {
+        std::mem::discriminant(&value).hash(&mut hasher);
+        match value {
+            ValueRef::Null => has_null = true,
+            ValueRef::Boolean(value) => value.hash(&mut hasher),
+            ValueRef::Int64(text) | ValueRef::String(text) | ValueRef::Date(text) => {
+                text.hash(&mut hasher);
+            }
+            ValueRef::Decimal(text) => {
+                let mut canonical = String::new();
+                push_decimal_key_text(&mut canonical, text).map_err(invalid_component)?;
+                canonical.hash(&mut hasher);
+            }
+        }
+    }
+    Ok((!has_null).then(|| hasher.finish()))
+}
+
+/// Whether [`canonical_key`] gives the same text for both keys, neither with a null.
+pub(crate) fn same_key(
+    a: &[ValueRef<'_>],
+    b: &[ValueRef<'_>],
+) -> Result<bool, crate::model::Error> {
+    for (a, b) in a.iter().zip(b) {
+        if !same_key_value(*a, *b)? {
+            return Ok(false);
+        }
+    }
+    Ok(a.len() == b.len())
+}
+
+fn same_key_value(a: ValueRef<'_>, b: ValueRef<'_>) -> Result<bool, crate::model::Error> {
+    let (ValueRef::Decimal(a_text), ValueRef::Decimal(b_text)) = (a, b) else {
+        return Ok(a == b);
+    };
+    if a_text == b_text {
+        return Ok(true);
+    }
+    let canonical = |text| {
+        let mut canonical = String::new();
+        push_decimal_key_text(&mut canonical, text).map_err(invalid_component)?;
+        Ok(canonical)
+    };
+    Ok(canonical(a_text)? == canonical(b_text)?)
 }
 
 /// Append a JSON object whose prefix includes the string value's opening quote.
@@ -750,7 +783,10 @@ mod canonical_key_tests {
             }
         }
         assert_eq!(super::key_with_nulls([]).unwrap(), "[]");
-        assert_eq!(canonical_key([]).unwrap(), Some("[]".into()));
+        assert_eq!(
+            canonical_key(std::iter::empty::<&Value>()).unwrap(),
+            Some("[]".into())
+        );
     }
 
     #[test]

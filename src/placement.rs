@@ -67,25 +67,26 @@ pub const TRANSFER_PARAMETERS: usize = 32_766;
 
 impl Transfer {
     /// Distinct keys of `rows` with no null component, in key order.
-    pub(crate) fn keys(&self, rows: &[Row]) -> Result<std::collections::BTreeSet<Vec<SqlValue>>> {
+    pub(crate) fn keys(
+        &self,
+        rows: &crate::held::HeldRows,
+    ) -> Result<std::collections::BTreeSet<Vec<SqlValue>>> {
         let mut keys = std::collections::BTreeSet::new();
-        'rows: for row in rows {
+        'rows: for row in rows.iter() {
             let mut key = Vec::with_capacity(self.from_keys.len());
             for field in &self.from_keys {
-                key.push(match row.fields.get(field) {
-                    Some(Value::Int64 { value }) => {
-                        SqlValue::Integer(value.parse().map_err(|_| {
-                            Error::new(
-                                "INVALID_VALUE",
-                                Phase::Source,
-                                "an int64 key is out of range",
-                            )
-                        })?)
-                    }
-                    Some(Value::String { value } | Value::Date { value }) => {
+                key.push(match row.value(field) {
+                    ValueRef::Int64(value) => SqlValue::Integer(value.parse().map_err(|_| {
+                        Error::new(
+                            "INVALID_VALUE",
+                            Phase::Source,
+                            "an int64 key is out of range",
+                        )
+                    })?),
+                    ValueRef::String(value) | ValueRef::Date(value) => {
                         SqlValue::Text(value.to_string())
                     }
-                    Some(Value::Boolean { value }) => SqlValue::Integer((*value).into()),
+                    ValueRef::Boolean(value) => SqlValue::Integer(value.into()),
                     // Null keys match nothing. Decimal keys are never planned.
                     _ => continue 'rows,
                 });

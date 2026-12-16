@@ -5,6 +5,7 @@ use super::{
     err,
     rows::{Ready, RowSink},
 };
+use crate::held::{HeldRows, KeyTable};
 use crate::model::*;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
@@ -59,30 +60,42 @@ pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::Fie
     )
 }
 
-/// The fields of `row` named in `keep`, and its reference.
-pub(super) fn key_record(row: &Row, keep: &crate::record::FieldNames) -> Row {
-    let mut kept = Row {
-        fields: crate::record::FieldMap::with_names(keep.clone()),
-        raw: crate::record::FieldMap::empty(keep.clone()),
-        reference: row.reference.clone(),
-    };
-    for name in keep.iter() {
-        if let Some(value) = row.fields.get(name) {
-            kept.fields.insert_borrowed(name, value.clone());
-        }
-    }
-    kept
+/// The key record a worker made of a record it decoded.
+pub(super) struct Kept<'a> {
+    /// What [`crate::spill::encode_key`] gives for it.
+    pub(super) encoded: &'a [u8],
+    /// Its serialized size, which `limits.retained_bytes` counts.
+    pub(super) size: usize,
+    /// The reference of a record of the same file.
+    pub(super) file: &'a SourceReference,
 }
 
-/// [`key_record`] of a record that is no longer needed, moving its values.
-pub(super) fn take_key_record(row: Row, keep: &crate::record::FieldNames) -> Row {
-    let Row {
-        fields, reference, ..
-    } = row;
-    Row {
-        fields: fields.retain_names(keep),
-        raw: crate::record::FieldMap::empty(keep.clone()),
-        reference,
+/// Collects the key records of a source.
+pub(super) struct KeyRows {
+    pub(super) table: KeyTable,
+    buffer: Vec<u8>,
+}
+
+impl KeyRows {
+    pub(super) fn new(keep: crate::record::FieldNames) -> Self {
+        Self {
+            table: KeyTable::new(keep),
+            buffer: Vec::new(),
+        }
+    }
+
+    /// Add the key record of `row`, unless a worker made it already, and give its
+    /// serialized size.
+    pub(super) fn push(&mut self, row: Option<&Row>, kept: Option<Kept<'_>>) -> Result<usize> {
+        if let Some(kept) = kept {
+            self.table.push(kept.encoded, kept.file)?;
+            return Ok(kept.size);
+        }
+        let row = row.ok_or_else(|| err("INTERNAL_ERROR", "a decoded record was not kept"))?;
+        self.buffer.clear();
+        let size = crate::spill::encode_key(&mut self.buffer, row, self.table.names());
+        self.table.push(&self.buffer, &row.reference)?;
+        Ok(size)
     }
 }
 
@@ -107,19 +120,19 @@ pub(crate) struct Periods {
 }
 
 impl Periods {
-    pub(super) fn from_rows(rows: &[Row], field: &str) -> Self {
+    pub(super) fn from_rows(rows: &HeldRows, field: &str) -> Self {
         let mut periods = Self::default();
-        for row in rows {
-            match row.fields.get(field) {
-                Some(Value::String { value }) if crate::validation::calendar_month(value) => {
-                    if !periods.distinct.contains(value.as_str()) {
+        for row in rows.iter() {
+            match row.value(field) {
+                ValueRef::String(value) if crate::validation::calendar_month(value) => {
+                    if !periods.distinct.contains(value) {
                         periods.distinct.insert(value.to_string());
                     }
                 }
                 _ => {
                     periods.invalid += 1;
                     if periods.samples.len() < Error::SAMPLE_CAP {
-                        periods.samples.push(row.reference.clone());
+                        periods.samples.push(row.reference());
                     }
                 }
             }
@@ -133,8 +146,7 @@ impl Periods {
 pub(super) struct KeyCollector<'a> {
     pub(super) meter: Option<&'a AtomicUsize>,
     pub(super) policy: &'a Policy,
-    pub(super) keep: crate::record::FieldNames,
-    pub(super) rows: Vec<Row>,
+    pub(super) keys: KeyRows,
     pub(super) bytes: usize,
     pub(super) batch_bytes: usize,
 }
@@ -144,8 +156,7 @@ impl<'a> KeyCollector<'a> {
         Self {
             meter: None,
             policy,
-            keep: key_fields(recipe, source),
-            rows: Vec::new(),
+            keys: KeyRows::new(key_fields(recipe, source)),
             bytes: 0,
             batch_bytes: 0,
         }
@@ -163,14 +174,14 @@ impl RowSink for KeyCollector<'_> {
         let lost = || err("INTERNAL_ERROR", "a decoded record was not kept");
         let row = ready.row;
         limit(
-            self.rows.len() < self.policy.limits.lookup_rows,
+            self.keys.table.len() < self.policy.limits.lookup_rows,
             "source row count",
         )?;
         let size = match ready.size {
             Some(size) => size,
             None => crate::admission::row_json_size(row.as_ref().ok_or_else(lost)?),
         };
-        if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
+        if self.keys.table.len() % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
         }
         self.batch_bytes = self.batch_bytes.saturating_add(size);
@@ -178,14 +189,7 @@ impl RowSink for KeyCollector<'_> {
             self.batch_bytes <= self.policy.limits.batch_bytes,
             "decoded batch bytes",
         )?;
-        let (kept, size) = match ready.kept {
-            Some(kept) => kept,
-            None => {
-                let kept = key_record(row.as_ref().ok_or_else(lost)?, &self.keep);
-                let size = crate::admission::row_json_size(&kept);
-                (kept, size)
-            }
-        };
+        let size = self.keys.push(row.as_ref(), ready.kept)?;
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
@@ -196,8 +200,6 @@ impl RowSink for KeyCollector<'_> {
             size,
             self.policy.limits.retained_bytes,
             "retained source materialization bytes",
-        )?;
-        self.rows.push(kept);
-        Ok(())
+        )
     }
 }

@@ -24,6 +24,7 @@ use super::{
     tag_source,
     targets::Eligible,
 };
+use crate::held::HeldRows;
 use crate::model::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -33,7 +34,7 @@ use std::sync::{Arc, PoisonError};
 
 /// One source's read: what the run keeps of it.
 pub(super) struct Load {
-    pub(super) rows: Vec<Row>,
+    pub(super) rows: HeldRows,
     pub(super) read: SourceRead,
     pub(super) spill: Option<Store>,
     pub(super) eligible: BTreeMap<String, Eligible>,
@@ -168,7 +169,7 @@ impl SourceReader<'_> {
         &self,
         source: &Source,
         binding: &Binding,
-        delivered: Option<&BTreeMap<String, Vec<Row>>>,
+        delivered: Option<&BTreeMap<String, HeldRows>>,
         used: &mut Used,
         meters: Option<&Meters>,
     ) -> Result<Load> {
@@ -376,7 +377,7 @@ impl SourceReader<'_> {
     fn transfer(
         &self,
         source: &Source,
-        delivered: Option<&BTreeMap<String, Vec<Row>>>,
+        delivered: Option<&BTreeMap<String, HeldRows>>,
     ) -> Result<Option<KeyTransfer>> {
         let Some(transfer) = self.plan.transfers.get(&source.id) else {
             return Ok(None);

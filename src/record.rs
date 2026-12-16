@@ -73,22 +73,6 @@ impl<V> FieldMap<V> {
             values: Vec::new(),
         }
     }
-    /// The values of `keep`, a sorted list of names, that this record holds,
-    /// moved into a record sharing `keep`. The other values are dropped.
-    pub(crate) fn retain_names(self, keep: &FieldNames) -> Self {
-        let mut kept = Self::with_names(keep.clone());
-        let mut values = self.names.iter().zip(self.values).peekable();
-        for name in keep.iter() {
-            while values
-                .next_if(|(held, _)| held.as_str() < name.as_str())
-                .is_some()
-            {}
-            if let Some((_, value)) = values.next_if(|(held, _)| *held == name) {
-                kept.insert_borrowed(name, value);
-            }
-        }
-        kept
-    }
     /// Fill a declared field without allocating its name for every record.
     pub(crate) fn insert_borrowed(&mut self, name: &str, value: V) -> Option<V> {
         if self

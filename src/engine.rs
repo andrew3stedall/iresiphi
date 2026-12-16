@@ -11,6 +11,7 @@ mod checks;
 mod engine_join;
 mod expressions;
 mod groups;
+mod key_index;
 mod line;
 mod line_evidence;
 mod lines;
@@ -31,6 +32,7 @@ mod totals;
 
 use crate::admission::{RunControl, busy, run_id};
 use crate::cancel::{Cancellation, RunPhase};
+use crate::held::{Held, HeldRows};
 use crate::model::*;
 use crate::names::names;
 use crate::results::{Record, Retained, Rows};
@@ -338,11 +340,8 @@ fn engine_error(e: impl std::fmt::Display + 'static) -> Error {
     };
     Error::new(code, Phase::Execution, e.to_string())
 }
-fn key(row: &Row, keys: &[String]) -> Result<Option<String>> {
-    crate::scalar::canonical_key(
-        keys.iter()
-            .map(|k| row.fields.get(k).unwrap_or(&Value::Null)),
-    )
+fn key(row: Held<'_>, keys: &[String]) -> Result<Option<String>> {
+    crate::scalar::canonical_key(keys.iter().map(|k| row.value(k)))
 }
 fn tag_expr(mut e: Error, subject: String, label: &str) -> Error {
     if e.subject.is_none() {
@@ -401,14 +400,12 @@ pub(crate) fn evidence_budget(message: impl Into<String>) -> Error {
 }
 
 /// Key components of a lookup as plain JSON, for opted-in diagnostic values.
-fn key_values(row: &Row, keys: &[String]) -> serde_json::Value {
+fn key_values(row: Held<'_>, keys: &[String]) -> serde_json::Value {
     serde_json::Value::Object(
         keys.iter()
             .map(|k| {
-                (
-                    k.clone(),
-                    crate::adapters::plain_value(row.fields.get(k).unwrap_or(&Value::Null)),
-                )
+                let value = row.value(k).to_value();
+                (k.clone(), crate::adapters::plain_value(&value))
             })
             .collect(),
     )
@@ -435,7 +432,7 @@ fn execute(
     let reading = Instant::now();
     let (sources, streams) = read_sources(declared, recipe, bindings, policy, cancel, progress)?;
     let validating = Instant::now();
-    let rows_read = sources.values().map(Vec::len).sum::<usize>() + streams.period_records();
+    let rows_read = sources.values().map(HeldRows::len).sum::<usize>() + streams.period_records();
     report_reading(rows_read, progress);
     let sources_read = declared.sources.iter();
     let nodes = sources_read.map(|source| format!("source:{}", source.id));

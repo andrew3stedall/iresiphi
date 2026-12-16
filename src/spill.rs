@@ -1,7 +1,8 @@
-//! Private, positional format for a temporary target file. The source's
-//! projection and constant provenance are shared by every row in the file.
+//! Private, positional format for a temporary target file, and for the key records a
+//! run holds in memory. The source's projection and constant provenance are shared by
+//! every row of either.
 use crate::{
-    model::{Row, SourceReference, Value},
+    model::{Row, SourceReference, ValueRef},
     record::{FieldMap, FieldNames},
 };
 use serde_json::Value as Json;
@@ -42,15 +43,15 @@ fn put_text(to: &mut Vec<u8>, text: &str) {
     to.extend_from_slice(text.as_bytes());
 }
 
-fn put_value(to: &mut Vec<u8>, value: &Value) {
+fn put_value(to: &mut Vec<u8>, value: ValueRef<'_>) {
     let (tag, text) = match value {
-        Value::Null => (0, None),
-        Value::Boolean { value: false } => (1, None),
-        Value::Boolean { value: true } => (2, None),
-        Value::String { value } => (3, Some(value)),
-        Value::Int64 { value } => (4, Some(value)),
-        Value::Decimal { value } => (5, Some(value)),
-        Value::Date { value } => (6, Some(value)),
+        ValueRef::Null => (0, None),
+        ValueRef::Boolean(false) => (1, None),
+        ValueRef::Boolean(true) => (2, None),
+        ValueRef::String(text) => (3, Some(text)),
+        ValueRef::Int64(text) => (4, Some(text)),
+        ValueRef::Decimal(text) => (5, Some(text)),
+        ValueRef::Date(text) => (6, Some(text)),
     };
     to.push(tag);
     if let Some(text) = text {
@@ -164,7 +165,7 @@ pub(crate) fn decimal_digits(mut n: u32, buffer: &mut [u8; 10]) -> &str {
 fn encode_fields(to: &mut Vec<u8>, row: &Row) {
     put_text(to, &row.reference.location);
     for value in row.fields.values() {
-        put_value(to, value);
+        put_value(to, value.into());
     }
 }
 
@@ -259,20 +260,15 @@ impl<'a> Reader<'a> {
         Some(())
     }
 
-    fn value(&mut self) -> Option<Value> {
-        let tag = self.tag()?;
-        match tag {
-            0 => return Some(Value::Null),
-            1 => return Some(Value::Boolean { value: false }),
-            2 => return Some(Value::Boolean { value: true }),
-            _ => {}
-        }
-        let value = self.text()?.into();
-        Some(match tag {
-            3 => Value::String { value },
-            4 => Value::Int64 { value },
-            5 => Value::Decimal { value },
-            6 => Value::Date { value },
+    fn value(&mut self) -> Option<ValueRef<'a>> {
+        Some(match self.tag()? {
+            0 => ValueRef::Null,
+            1 => ValueRef::Boolean(false),
+            2 => ValueRef::Boolean(true),
+            3 => ValueRef::String(self.text()?),
+            4 => ValueRef::Int64(self.text()?),
+            5 => ValueRef::Decimal(self.text()?),
+            6 => ValueRef::Date(self.text()?),
             _ => return None,
         })
     }
@@ -330,6 +326,68 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Append the fields of `row` named in `keep`, which is in name order, and its
+/// location. The bytes stay in memory, so they carry no checksum. Returns the size of
+/// the record in the JSON transport.
+pub(crate) fn encode_key(to: &mut Vec<u8>, row: &Row, keep: &FieldNames) -> usize {
+    let mut fields = row.fields.iter();
+    let kept = keep.iter().map(|name| {
+        let value = fields.find(|(held, _)| *held == name);
+        let (_, value) = value.expect("a record holds every projected field");
+        let value = ValueRef::from(value);
+        put_value(to, value);
+        (name, value)
+    });
+    let location = &row.reference.location;
+    let size = crate::admission::key_json_size(kept, &row.reference, location);
+    put_text(to, location);
+    size
+}
+
+const KEY_RECORD: &str = "a key record reads as it was written";
+
+/// The values at `positions`, which ascend, of a record [`encode_key`] wrote.
+pub(crate) fn key_values_at(
+    bytes: &[u8],
+    positions: impl IntoIterator<Item = usize>,
+) -> impl Iterator<Item = ValueRef<'_>> {
+    let mut reader = Reader(bytes);
+    let mut last = None;
+    let mut next = 0;
+    positions.into_iter().map(move |position| {
+        if let Some((at, value)) = last
+            && at == position
+        {
+            return value;
+        }
+        for _ in next..position {
+            reader.skip_value().expect(KEY_RECORD);
+        }
+        let value = reader.value().expect(KEY_RECORD);
+        next = position + 1;
+        last = Some((position, value));
+        value
+    })
+}
+
+/// The `fields` values of a record [`encode_key`] wrote.
+pub(crate) fn key_values(
+    bytes: &[u8],
+    fields: usize,
+) -> impl ExactSizeIterator<Item = ValueRef<'_>> {
+    let mut reader = Reader(bytes);
+    (0..fields).map(move |_| reader.value().expect(KEY_RECORD))
+}
+
+/// The location of a record of `fields` values that [`encode_key`] wrote.
+pub(crate) fn key_location(bytes: &[u8], fields: usize) -> &str {
+    let mut reader = Reader(bytes);
+    for _ in 0..fields {
+        reader.skip_value().expect(KEY_RECORD);
+    }
+    reader.text().expect(KEY_RECORD)
+}
+
 pub(crate) fn decode(
     bytes: &[u8],
     names: &FieldNames,
@@ -347,7 +405,7 @@ pub(crate) fn decode(
         let mut fields = Vec::with_capacity(projection.names.len());
         for &selected in &projection.selected {
             if selected {
-                fields.push(reader.value()?);
+                fields.push(reader.value()?.to_value());
             } else {
                 reader.skip_value()?;
             }
@@ -360,7 +418,7 @@ pub(crate) fn decode(
         )
     } else {
         let fields = (0..names.len())
-            .map(|_| reader.value())
+            .map(|_| reader.value().map(ValueRef::to_value))
             .collect::<Option<_>>()?;
         let raw = (0..names.len())
             .map(|_| reader.json(0))
@@ -386,6 +444,7 @@ pub(crate) fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Value;
     use std::sync::Arc;
 
     #[test]

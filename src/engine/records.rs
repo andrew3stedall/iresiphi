@@ -4,6 +4,7 @@ use super::{
     lookups::Matches,
     populations::{Members, Populations},
 };
+use crate::held::HeldRows;
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 #[derive(Clone, Copy)]
 pub(super) struct Records<'a> {
     pub(super) recipe: &'a Recipe,
-    pub(super) sources: &'a BTreeMap<String, Vec<Row>>,
+    pub(super) sources: &'a BTreeMap<String, HeldRows>,
     pub(super) streams: &'a crate::adapters::Streams,
     pub(super) populations: &'a Populations,
 }
@@ -26,7 +27,7 @@ impl<'a> Records<'a> {
     }
 
     /// Every record of `id`, as checks over all of them read it.
-    pub(super) fn every(&self, id: &str) -> Cow<'a, [Row]> {
+    pub(super) fn every(&self, id: &str) -> Cow<'a, HeldRows> {
         self.populations.every(self.sources, id)
     }
 
@@ -241,7 +242,6 @@ pub(super) fn fetch_batch(
         fetched.insert(source.to_owned(), rows);
     }
     for (found, positions) in members {
-        let held = &sources[&found.recipients];
         let spilled = fetched.get(&found.recipients);
         let built: BTreeMap<usize, Row> = positions
             .into_iter()
@@ -249,7 +249,7 @@ pub(super) fn fetch_batch(
                 let at = found.recipient(n);
                 let recipient = match spilled {
                     Some(rows) => rows.get(at),
-                    None => &held[at],
+                    None => &sources[&found.recipients].whole()[at],
                 };
                 let member = if projection.is_some() {
                     found.key(n, recipient)
@@ -269,7 +269,7 @@ pub(super) fn fetch_batch(
 /// records of spilled sources that batch reads.
 #[derive(Clone, Copy)]
 pub(super) struct View<'a> {
-    pub(super) held: &'a BTreeMap<String, Vec<Row>>,
+    pub(super) held: &'a BTreeMap<String, HeldRows>,
     /// Streamed anchor, position of the batch's first record, its records.
     pub(super) batch: Option<(&'a str, usize, &'a [Row])>,
     pub(super) fetched: &'a Fetched,
@@ -282,7 +282,7 @@ impl<'a> View<'a> {
             Some((anchor, first, rows)) if anchor == source => &rows[index - first],
             _ => match self.fetched.get(source) {
                 Some(rows) => rows.get(index),
-                None => &held[source][index],
+                None => &held[source].whole()[index],
             },
         }
     }

@@ -7,7 +7,8 @@ use super::{
     lookups::Candidates,
     qualify::{date_key, qualified, ranges_qualified},
 };
-use crate::model::{Error, Relationship, Result, Row, Validity, Value};
+use crate::held::HeldRows;
+use crate::model::{Error, Relationship, Result, Validity, ValueRef};
 use datafusion::execution::memory_pool::MemoryReservation;
 use std::sync::atomic::AtomicBool;
 
@@ -84,8 +85,8 @@ impl Swept {
 /// can release it and try the existing join.
 pub(super) fn sweep<'a>(
     (rel, validity): (&Relationship, &Validity),
-    (left, right): (&[Row], &[Row]),
-    lookup: impl Fn(usize) -> Result<Option<&'a Candidates>>,
+    (left, right): (&HeldRows, &HeldRows),
+    lookup: impl Fn(usize) -> Result<Option<&'a [u32]>>,
     budget: Budget<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Swept>> {
@@ -114,15 +115,15 @@ pub(super) fn sweep<'a>(
         if bucket.len() >= MIN_HISTORY {
             // Each target belongs to one bucket, so its first position names it.
             probes.push(Probe {
-                bucket: bucket[0],
+                bucket: bucket[0] as usize,
                 date: date_key(row, &validity.date)?,
                 row: i,
             });
             largest_probed = largest_probed.max(bucket.len());
         } else {
             let mut hits = smallvec::SmallVec::<[usize; MIN_HISTORY]>::new();
-            for &position in bucket {
-                if qualified(rel, row, &right[position])? {
+            for position in bucket.iter().map(|&position| position as usize) {
+                if qualified(rel, row, right.at(position))? {
                     hits.push(position);
                 }
             }
@@ -161,13 +162,13 @@ pub(super) fn sweep<'a>(
             if slot % LINE_CHUNK == 0 {
                 check(cancel)?;
             }
-            let target = &right[position];
+            let target = right.at(position as usize);
             let start = date_key(target, &validity.valid_from)?;
             if start > last_date {
                 continue;
             }
-            let end = match target.fields.get(&validity.valid_to) {
-                Some(Value::Null) => None,
+            let end = match target.value(&validity.valid_to) {
+                ValueRef::Null => None,
                 _ => Some(date_key(target, &validity.valid_to)?),
             };
             if end.is_some_and(|end| end <= first_date) {
@@ -217,7 +218,7 @@ pub(super) fn sweep<'a>(
             // date handles equal boundaries before any candidate is emitted.
             if next != before {
                 ordered.clear();
-                ordered.extend(active.iter().map(|&slot| bucket[slot]));
+                ordered.extend(active.iter().map(|&slot| bucket[slot] as usize));
                 ordered.sort_unstable();
             }
             let candidates = if has_ranges {
@@ -226,7 +227,7 @@ pub(super) fn sweep<'a>(
                     if i % LINE_CHUNK == 0 {
                         check(cancel)?;
                     }
-                    if ranges_qualified(rel, &left[probe.row], &right[position])? {
+                    if ranges_qualified(rel, left.at(probe.row), right.at(position))? {
                         filtered.push(position);
                     }
                 }

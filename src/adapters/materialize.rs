@@ -16,6 +16,7 @@ use super::{
     values::projected_names,
     xlsx_package::check_declared_size,
 };
+use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -37,7 +38,7 @@ pub(crate) struct Retention {
 /// What reading the sources of a run produced so far.
 #[derive(Default)]
 pub(super) struct Kept {
-    pub(super) rows: BTreeMap<String, Vec<Row>>,
+    pub(super) rows: BTreeMap<String, HeldRows>,
     reads: BTreeMap<String, SourceRead>,
     streams: Streams,
 }
@@ -304,7 +305,7 @@ impl Kept {
             }
             Keep::Periods => {
                 self.streams.period_records += rows.len();
-                rows = Vec::new();
+                rows = HeldRows::Whole(Vec::new());
             }
             Keep::Records | Keep::RecordsOrKeys => {}
         }
@@ -333,7 +334,8 @@ pub fn read_sources_observed(
     cancel: &AtomicBool,
 ) -> Result<(BTreeMap<String, Vec<Row>>, BTreeMap<String, SourceRead>)> {
     let (rows, reads, _) = read_for_run(recipe, bindings, policy, cancel, &Retention::default())?;
-    Ok((rows, reads))
+    let whole = rows.into_iter().map(|(id, rows)| (id, rows.into_whole()));
+    Ok((whole.collect(), reads))
 }
 
 /// Read the sources of a run: the records it holds of each, or their key records when
@@ -346,7 +348,7 @@ pub(crate) fn read_for_run(
     cancel: &AtomicBool,
     retention: &Retention,
 ) -> Result<(
-    BTreeMap<String, Vec<Row>>,
+    BTreeMap<String, HeldRows>,
     BTreeMap<String, SourceRead>,
     Streams,
 )> {

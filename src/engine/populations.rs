@@ -2,6 +2,7 @@
 //! their recipient and period whenever they are read, and never stored.
 use super::{check, lookups::Matches, progress::Progress, records::Records};
 use crate::admission::RunControl;
+use crate::held::HeldRows;
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -87,7 +88,7 @@ impl Populations {
         self.0.is_empty()
     }
     /// The number of records of `id`, or of members when it is a population.
-    pub(super) fn count(&self, sources: &BTreeMap<String, Vec<Row>>, id: &str) -> usize {
+    pub(super) fn count(&self, sources: &BTreeMap<String, HeldRows>, id: &str) -> usize {
         match self.get(id) {
             Some(members) => members.len(),
             None => sources[id].len(),
@@ -98,34 +99,38 @@ impl Populations {
     /// fields and references and kept by no one.
     pub(super) fn every<'s>(
         &self,
-        sources: &'s BTreeMap<String, Vec<Row>>,
+        sources: &'s BTreeMap<String, HeldRows>,
         id: &str,
-    ) -> Cow<'s, [Row]> {
+    ) -> Cow<'s, HeldRows> {
         match self.get(id) {
-            None => Cow::Borrowed(sources[id].as_slice()),
+            None => Cow::Borrowed(&sources[id]),
             Some(members) => {
                 let recipients = &sources[&members.recipients];
-                Cow::Owned(
-                    (0..members.len())
-                        .map(|n| members.key(n, &recipients[members.recipient(n)]))
-                        .collect(),
-                )
+                let periods = members.periods.len();
+                let mut rows = Vec::with_capacity(members.len());
+                for (i, &position) in members.eligible.iter().enumerate() {
+                    let recipient = recipients.at(position).row();
+                    let own = i * periods..(i + 1) * periods;
+                    rows.extend(own.map(|n| members.key(n, &recipient)));
+                }
+                Cow::Owned(HeldRows::Whole(rows))
             }
         }
     }
     /// Record `index` of `id`, as [`Populations::every`] gives it.
     pub(super) fn record<'s>(
         &self,
-        sources: &'s BTreeMap<String, Vec<Row>>,
+        sources: &'s BTreeMap<String, HeldRows>,
         id: &str,
         index: usize,
     ) -> Cow<'s, Row> {
         match self.get(id) {
-            None => Cow::Borrowed(&sources[id][index]),
-            Some(members) => Cow::Owned(members.key(
-                index,
-                &sources[&members.recipients][members.recipient(index)],
-            )),
+            None => sources[id].at(index).row(),
+            Some(members) => {
+                let recipients = &sources[&members.recipients];
+                let recipient = recipients.at(members.recipient(index)).row();
+                Cow::Owned(members.key(index, &recipient))
+            }
         }
     }
 }
@@ -159,21 +164,14 @@ pub(crate) fn recipient_eligible(recipe: &Recipe, p: &Population, row: &Row) -> 
 /// collide with a projected field: projection names never contain U+001F.
 pub(super) const DERIVED_PERIOD: &str = "\u{1f}period";
 
-/// Target records with their calendar month (`YYYY-MM`) added under
-/// [`DERIVED_PERIOD`]. Dates are business-local: the month is read from the date
+/// The calendar month (`YYYY-MM`) of each target record, which a relationship reads
+/// under [`DERIVED_PERIOD`]. Dates are business-local: the month is read from the date
 /// as recorded, with no time zone conversion. A null date has no period.
-pub(super) fn with_periods(rows: &[Row], date: &str) -> Vec<Row> {
+pub(super) fn derived_periods(rows: &HeldRows, date: &str) -> Vec<Value> {
     rows.iter()
-        .map(|row| {
-            let mut row = row.clone();
-            let period = match row.fields.get(date) {
-                Some(Value::Date { value }) => Value::String {
-                    value: value[..7].into(),
-                },
-                _ => Value::Null,
-            };
-            row.fields.insert(DERIVED_PERIOD.into(), period);
-            row
+        .map(|row| match row.value(date) {
+            ValueRef::Date(date) => ValueRef::String(&date[..7]).to_value(),
+            _ => Value::Null,
         })
         .collect()
 }
@@ -192,7 +190,7 @@ pub(super) struct Materialized {
 /// any is read, and each batch then derives the ones it reads.
 pub(super) fn materialize_populations(
     recipe: &Recipe,
-    sources: &BTreeMap<String, Vec<Row>>,
+    sources: &BTreeMap<String, HeldRows>,
     streams: &crate::adapters::Streams,
     policy: &Policy,
     cancel: &RunControl<'_>,
@@ -263,21 +261,18 @@ pub(super) fn materialize_populations(
 /// on to retain allocation entries or the rows of an output.
 fn retained_bytes(
     recipe: &Recipe,
-    sources: &BTreeMap<String, Vec<Row>>,
+    sources: &BTreeMap<String, HeldRows>,
     cancel: &AtomicBool,
 ) -> Result<usize> {
     let reads_rows = |o: &Output| recipe.output(&o.anchor).is_some();
     let retains = |o: &Output| !o.allocations.is_empty() || reads_rows(o);
     let mut retained = 0usize;
     if recipe.outputs.iter().any(retains) {
-        for (index, row) in sources.values().flatten().enumerate() {
+        for (index, row) in sources.values().flat_map(HeldRows::iter).enumerate() {
             if index % 1024 == 0 {
                 check(cancel)?;
             }
-            retained = retained.saturating_add(
-                crate::admission::serialized_size(row)
-                    .map_err(|e| Error::new("SOURCE_ACCESS", Phase::Execution, e.to_string()))?,
-            );
+            retained = retained.saturating_add(row.json_size());
         }
     }
     Ok(retained)
@@ -287,7 +282,7 @@ fn retained_bytes(
 fn eligible_recipients(
     recipe: &Recipe,
     p: &Population,
-    recipients: &[Row],
+    recipients: &HeldRows,
     streams: &crate::adapters::Streams,
 ) -> Result<Vec<usize>> {
     // A source that may spill holds key records only, so its first read evaluated
@@ -296,7 +291,7 @@ fn eligible_recipients(
         return found.clone();
     }
     let mut eligible = vec![];
-    for (position, row) in recipients.iter().enumerate() {
+    for (position, row) in recipients.whole().iter().enumerate() {
         if recipient_eligible(recipe, p, row)? {
             eligible.push(position);
         }
@@ -380,11 +375,11 @@ pub(super) fn population_activity(
         for &child in matches.candidates[&rel.id].iter().flatten() {
             attached[child] = true;
         }
-        let unmatched: Vec<&SourceReference> = attached
+        let unmatched: Vec<usize> = attached
             .iter()
             .enumerate()
             .filter(|(_, a)| !**a)
-            .map(|(i, _)| &details[i].reference)
+            .map(|(i, _)| i)
             .collect();
         let empty = matches.candidates[&rel.id]
             .iter()
@@ -400,7 +395,7 @@ pub(super) fn population_activity(
                 "records": details.len(),
                 "matched_records": details.len() - unmatched.len(),
                 "unmatched_records": unmatched.len(),
-                "unmatched_samples": unmatched.iter().take(Error::SAMPLE_CAP).collect::<Vec<_>>(),
+                "unmatched_samples": unmatched.iter().take(Error::SAMPLE_CAP).map(|&i| details.at(i).reference()).collect::<Vec<_>>(),
                 "unmatched_samples_truncated": unmatched.len() > Error::SAMPLE_CAP,
                 "empty_members": empty,
                 "empty_member_rule": rule,
