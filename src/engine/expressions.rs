@@ -62,9 +62,7 @@ pub(super) fn reduce<'a>(
         AggregateFunction::CountDistinct => {
             let mut seen = HashSet::new();
             for value in values {
-                if let Some(key) = crate::scalar::match_values(std::iter::once(value))? {
-                    seen.insert(key);
-                }
+                seen.insert(crate::scalar::distinct_key(value)?);
             }
             Ok(count(seen.len()))
         }

@@ -2,6 +2,7 @@
 //! matches might not fit in the memory an index may use.
 use super::{check, engine_error, lookups::Candidates, pairs::Sides, qualify::qualified};
 use crate::admission::{PARTITIONS, RunControl, WORKER_THREAD, engine_batch_rows};
+use crate::held::HeldRows;
 use crate::model::*;
 use datafusion::arrow::array::{Decimal128Array, Int64Array, StringArray, UInt64Array};
 use datafusion::arrow::datatypes::{DataType, Field as ArrowField, Schema};
@@ -73,7 +74,7 @@ impl EngineJoin {
             .read_batch(batch(
                 "l_",
                 sides.left,
-                |i, _| {
+                |i| {
                     crate::scalar::canonical_key(
                         rel.from_keys
                             .iter()
@@ -90,7 +91,7 @@ impl EngineJoin {
             .read_batch(batch(
                 "r_",
                 sides.right,
-                |i, _| {
+                |i| {
                     crate::scalar::canonical_key(
                         rel.to_keys
                             .iter()
@@ -179,7 +180,7 @@ async fn collect_pairs(
         for n in 0..batch.num_rows() {
             let (l, r) = (left.value(n) as usize, right.value(n) as usize);
             let matches = !recheck
-                || qualified(sides.rel, &sides.left[l], &sides.right[r])
+                || qualified(sides.rel, sides.left.at(l), sides.right.at(r))
                     .map_err(|e| DataFusionError::Execution(e.message))?;
             if matches {
                 found[l].push(r);
@@ -238,8 +239,8 @@ enum RangeArrowSpec {
 fn range_arrow_specs(
     recipe: &Recipe,
     rel: &Relationship,
-    left: &[Row],
-    right: &[Row],
+    left: &HeldRows,
+    right: &HeldRows,
 ) -> Result<Vec<RangeArrowSpec>> {
     let target = recipe.source(&rel.to).ok_or_else(|| {
         Error::new(
@@ -258,8 +259,8 @@ fn range_arrow_specs(
             (Type::Decimal, Type::Decimal, Type::Decimal) => {
                 let mut max_scale = 0u8;
                 let mut max_int_digits = 0u8;
-                let mut inspect = |v: Option<&Value>| -> Result<()> {
-                    if let Some(Value::Decimal { value }) = v {
+                let mut inspect = |v: ValueRef<'_>| -> Result<()> {
+                    if let ValueRef::Decimal(value) = v {
                         let d = crate::scalar::Decimal::parse(value)
                             .map_err(|e| Error::new("INVALID_VALUE", Phase::Data, e.to_string()))?;
                         max_scale = max_scale.max(d.scale);
@@ -267,12 +268,12 @@ fn range_arrow_specs(
                     }
                     Ok(())
                 };
-                for row in left {
-                    inspect(row.fields.get(&rk.value))?;
+                for row in left.iter() {
+                    inspect(row.value(&rk.value))?;
                 }
-                for row in right {
-                    inspect(row.fields.get(&rk.lower))?;
-                    inspect(row.fields.get(&rk.upper))?;
+                for row in right.iter() {
+                    inspect(row.value(&rk.lower))?;
+                    inspect(row.value(&rk.upper))?;
                 }
                 if max_int_digits.saturating_add(max_scale) <= crate::scalar::MAX_PRECISION {
                     RangeArrowSpec::Decimal128 {
@@ -296,10 +297,10 @@ fn range_arrow_specs(
     Ok(specs)
 }
 
-fn int64_opt(v: Option<&Value>) -> Result<Option<i64>> {
+fn int64_opt(v: ValueRef<'_>) -> Result<Option<i64>> {
     match v {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Int64 { value }) => value
+        ValueRef::Null => Ok(None),
+        ValueRef::Int64(value) => value
             .parse::<i64>()
             .map(Some)
             .map_err(|_| Error::new("INVALID_VALUE", Phase::Data, "invalid Int64 range key")),
@@ -311,10 +312,10 @@ fn int64_opt(v: Option<&Value>) -> Result<Option<i64>> {
     }
 }
 
-fn decimal128_rescaled(v: Option<&Value>, target_scale: u8) -> Result<Option<i128>> {
+fn decimal128_rescaled(v: ValueRef<'_>, target_scale: u8) -> Result<Option<i128>> {
     match v {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Decimal { value }) => {
+        ValueRef::Null => Ok(None),
+        ValueRef::Decimal(value) => {
             let d = crate::scalar::Decimal::parse(value)
                 .map_err(|e| Error::new("INVALID_VALUE", Phase::Data, e.to_string()))?;
             let factor = 10i128.pow(u32::from(target_scale - d.scale));
@@ -338,7 +339,7 @@ fn decimal128_rescaled(v: Option<&Value>, target_scale: u8) -> Result<Option<i12
 fn push_range_column(
     fields: &mut Vec<ArrowField>,
     arrays: &mut Vec<Arc<dyn datafusion::arrow::array::Array>>,
-    rows: &[Row],
+    rows: &HeldRows,
     col_name: String,
     field_name: &str,
     spec: RangeArrowSpec,
@@ -348,7 +349,7 @@ fn push_range_column(
             fields.push(ArrowField::new(col_name, DataType::Int64, true));
             let vals: Vec<Option<i64>> = rows
                 .iter()
-                .map(|r| int64_opt(r.fields.get(field_name)))
+                .map(|r| int64_opt(r.value(field_name)))
                 .collect::<Result<_>>()?;
             arrays.push(Arc::new(Int64Array::from(vals)));
         }
@@ -360,7 +361,7 @@ fn push_range_column(
             ));
             let vals: Vec<Option<i128>> = rows
                 .iter()
-                .map(|r| decimal128_rescaled(r.fields.get(field_name), scale))
+                .map(|r| decimal128_rescaled(r.value(field_name), scale))
                 .collect::<Result<_>>()?;
             let arr = Decimal128Array::from(vals)
                 .with_precision_and_scale(precision, scale as i8)
@@ -374,8 +375,8 @@ fn push_range_column(
 
 fn batch(
     prefix: &str,
-    rows: &[Row],
-    key_for: impl Fn(usize, &Row) -> Result<Option<String>>,
+    rows: &HeldRows,
+    key_for: impl Fn(usize) -> Result<Option<String>>,
     dates: [Option<&str>; 3],
     ranges: &[(usize, &RangeKey, RangeArrowSpec)],
     is_left: bool,
@@ -390,10 +391,7 @@ fn batch(
     ];
     let mut arrays: Vec<Arc<dyn datafusion::arrow::array::Array>> = vec![
         Arc::new(StringArray::from(
-            rows.iter()
-                .enumerate()
-                .map(|(i, r)| key_for(i, r))
-                .collect::<Result<Vec<_>>>()?,
+            (0..rows.len()).map(key_for).collect::<Result<Vec<_>>>()?,
         )),
         Arc::new(UInt64Array::from_iter_values(0..rows.len() as u64)),
     ];
@@ -401,8 +399,8 @@ fn batch(
         arrays.push(Arc::new(StringArray::from(
             rows.iter()
                 .map(|r| {
-                    field.and_then(|f| match r.fields.get(f) {
-                        Some(Value::Date { value }) => Some(value.as_str()),
+                    field.and_then(|f| match r.value(f) {
+                        ValueRef::Date(value) => Some(value),
                         _ => None,
                     })
                 })

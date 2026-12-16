@@ -1,6 +1,7 @@
 //! Which sources a run holds in memory, streams or may spill, and reading them.
 use super::progress::Progress;
 use crate::admission::RunControl;
+use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -18,7 +19,7 @@ pub(super) fn read_sources(
     policy: &Policy,
     cancel: &RunControl<'_>,
     progress: &mut Progress,
-) -> Result<(BTreeMap<String, Vec<Row>>, crate::adapters::Streams)> {
+) -> Result<(BTreeMap<String, HeldRows>, crate::adapters::Streams)> {
     let started = Instant::now();
     let retention = crate::adapters::Retention {
         streamed: streamed_anchors(declared),

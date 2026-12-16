@@ -15,6 +15,7 @@ use super::{
     summaries::FinishedRow,
     tag_expr,
 };
+use crate::held::Held;
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -387,7 +388,7 @@ impl<'p> Line<'p, '_> {
             let identity = records
                 .recipe
                 .source(&rel.from)
-                .map(|s| key_values(&row, &s.identity))
+                .map(|s| key_values(Held::Whole(&row), &s.identity))
                 .unwrap_or_default();
             let named = serde_json::json!({
                 "relationship": rel.id,

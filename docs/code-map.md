@@ -74,6 +74,9 @@ then reads the sources, independent files at the same time:
 - `collector.rs` passes each record to what keeps it: `rows.rs`, `key_records.rs` or
   `targets.rs`. `targets.rs` moves a large lookup source to disk, through `store.rs`.
 
+The result is a `HeldRows` for each source, from `src/held.rs`: whole records, or only
+their keys, which are packed one after another in shared buffers.
+
 **4. Check the data.** `adapters/identities.rs` has already refused a source in which
 two records share an identity. `engine/checks.rs` checks declared unique keys and
 validity dates.
@@ -85,8 +88,8 @@ every period.
 order that has each one's keys ready. For each it decides whether every record found
 one match, none or several.
 
-- `pairs.rs` finds the matches with an index of the keys. Relationships that look in the
-  same records by the same keys share one index. `engine_join.rs` finds them with a
+- `pairs.rs` finds the matches with an index of the keys, which `key_index.rs` builds.
+  Relationships that look in the same records by the same keys share one index. `engine_join.rs` finds them with a
   DataFusion join when the matches might not fit in the memory the index may use.
 - `calculated_keys.rs` calculates the keys that a recipe writes as expressions, before
   the records are compared.
@@ -125,8 +128,9 @@ the finished directory into place in one step.
 | `validation/formula.rs`, `levels.rs` | Writing an expression for a person to read, and the level of a nested file each field is read from |
 | `validation/declarations.rs`, `values.rs`, `known_names.rs` | Finding a declaration by its ID, checking one value, and suggesting a name |
 | `cancel.rs` | Stopping a run when its caller asks |
-| `record.rs` | How one record is held in memory |
-| `spill.rs` | The format of a record moved to disk |
+| `record.rs` | How one whole record is held in memory |
+| `held.rs` | The records a run holds of one source: whole, or only their keys |
+| `spill.rs` | The format of a record moved to disk, and of a key record in memory |
 | `json_string.rs` | Escaping text in JSON |
 | `names.rs` | `names!`, which declares an enum with the word each value is written as |
 | `pipeline.rs` | A run that is prepared now and started later |

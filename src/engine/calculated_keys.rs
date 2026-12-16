@@ -1,6 +1,7 @@
 //! Calculate the keys of a relationship that are not fields of its records, one value
 //! for each record of a side.
 use super::{at_record, batches::LINE_CHUNK, check, pairs::PARALLEL_LEFT};
+use crate::held::HeldRows;
 use crate::model::*;
 use crate::parallel;
 use std::sync::atomic::AtomicBool;
@@ -11,7 +12,7 @@ pub(super) fn calculate(
     recipe: &Recipe,
     rel: &Relationship,
     calculation: &Expr,
-    rows: &[Row],
+    rows: &HeldRows,
     read: impl Fn(usize, &str, &[String]) -> Value + Sync,
     cancel: &AtomicBool,
 ) -> Result<Vec<Value>> {
@@ -20,7 +21,7 @@ pub(super) fn calculate(
             Ok(read(i, name, path))
         })
         .map_err(|e| {
-            at_record(e, &rows[i].reference).with_subject(format!("relationship:{}", rel.id))
+            at_record(e, &rows.at(i).reference()).with_subject(format!("relationship:{}", rel.id))
         })
     };
     let threads = if rows.len() > PARALLEL_LEFT {
@@ -52,7 +53,7 @@ pub(super) fn calculate(
 pub(super) fn searched_keys<'r>(
     recipe: &Recipe,
     rel: &'r Relationship,
-    right: &[Row],
+    right: &HeldRows,
     cancel: &AtomicBool,
 ) -> Result<CalculatedKeys<'r>> {
     let mut keys = CalculatedKeys::new();
@@ -63,9 +64,7 @@ pub(super) fn searched_keys<'r>(
         if keys.contains_key(key.name.as_str()) {
             continue;
         }
-        let read = |i: usize, name: &str, _: &[String]| {
-            right[i].fields.get(name).cloned().unwrap_or(Value::Null)
-        };
+        let read = |i: usize, name: &str, _: &[String]| right.at(i).value(name).to_value();
         let values = calculate(recipe, rel, calculation, right, read, cancel)?;
         keys.insert(key.name.as_str(), values);
     }

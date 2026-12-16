@@ -11,15 +11,10 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 /// Identity components as plain JSON scalars, for opted-in diagnostic values.
-pub(super) fn identity_values(row: &Row, keys: &[String]) -> serde_json::Value {
+pub(super) fn identity_values(row: crate::held::Held<'_>, keys: &[String]) -> serde_json::Value {
     serde_json::Value::Object(
         keys.iter()
-            .map(|k| {
-                (
-                    k.clone(),
-                    plain_value(row.fields.get(k).unwrap_or(&Value::Null)),
-                )
-            })
+            .map(|k| (k.clone(), plain_value(&row.value(k).to_value())))
             .collect(),
     )
 }

@@ -1,5 +1,6 @@
 //! Lookups that found several records which agree on every field the recipe reads.
 use super::{check, lookups::Candidates, records::Records};
+use crate::held::{Held, HeldRows};
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
@@ -129,15 +130,15 @@ fn values_agree(a: &Value, b: &Value) -> Result<bool> {
     }
 }
 
-fn rows_agree_on_fields(rows: &[&Row], fields: &BTreeSet<String>) -> Result<bool> {
+fn rows_agree_on_fields(rows: &[Held<'_>], fields: &BTreeSet<String>) -> Result<bool> {
     let Some((first, rest)) = rows.split_first() else {
         return Ok(true);
     };
     for field in fields {
-        let expected = first.fields.get(field).unwrap_or(&Value::Null);
+        let expected = first.value(field).to_value();
         for other in rest {
-            let actual = other.fields.get(field).unwrap_or(&Value::Null);
-            if !values_agree(expected, actual)? {
+            let actual = other.value(field).to_value();
+            if !values_agree(&expected, &actual)? {
                 return Ok(false);
             }
         }
@@ -158,7 +159,7 @@ pub(super) fn candidates_agree_for_rel(
         ..
     }: Records<'_>,
     rel: &Relationship,
-    right: &[Row],
+    right: &HeldRows,
     found: &[Candidates],
     shared: &[bool],
     read_fields: &BTreeSet<String>,
@@ -188,7 +189,7 @@ pub(super) fn candidates_agree_for_rel(
     };
     if !spilled_target {
         for l in multi {
-            let candidates: Vec<&Row> = found[l].iter().map(|&c| &right[c]).collect();
+            let candidates: Vec<_> = found[l].iter().map(|&c| right.at(c)).collect();
             agreed[l] = rows_agree_on_fields(&candidates, read_fields)?;
         }
         return Ok(agreed);
@@ -224,7 +225,8 @@ pub(super) fn candidates_agree_for_rel(
                 let by_pos: BTreeMap<usize, Row> =
                     positions.into_iter().zip(fetched_rows).collect();
                 for &l in chunk {
-                    let candidates: Vec<&Row> = found[l].iter().map(|c| &by_pos[c]).collect();
+                    let candidates: Vec<_> =
+                        found[l].iter().map(|c| Held::Whole(&by_pos[c])).collect();
                     agreed[l] = rows_agree_on_fields(&candidates, read_fields)?;
                 }
             }
@@ -257,7 +259,7 @@ pub(super) fn candidates_agree_for_rel(
                         .iter()
                         .map(|&c| members.key(c, &recipients_by_pos[&members.recipient(c)]))
                         .collect();
-                    let refs: Vec<&Row> = built.iter().collect();
+                    let refs: Vec<_> = built.iter().map(Held::Whole).collect();
                     agreed[l] = rows_agree_on_fields(&refs, read_fields)?;
                 }
             }

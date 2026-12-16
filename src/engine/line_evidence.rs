@@ -10,6 +10,7 @@ use super::{
     status::RowStatus,
 };
 use crate::evidence;
+use crate::held::Held;
 use crate::model::*;
 use crate::results::Record;
 use std::collections::{BTreeMap, BTreeSet};
@@ -189,7 +190,7 @@ impl<'p> Line<'p, '_> {
                 duplicates: self.duplicates(record.clashes),
                 excluded: record.excluded.then_some(true),
                 group,
-                member: member.map(|identity| key_values(row, identity)),
+                member: member.map(|identity| key_values(Held::Whole(row), identity)),
                 original: &row.raw,
                 output: &plan.output.id,
                 parent: plan.output.detail.then(|| record.parent.map(Into::into)),
@@ -214,10 +215,10 @@ impl<'p> Line<'p, '_> {
         let rows = &records.sources[id];
         let own = self.checked_record();
         let other = |&index: &usize| {
-            let sibling = &rows[index];
+            let sibling = rows.at(index);
             let identity = source.map(|s| key_values(sibling, &s.identity));
             serde_json::json!({
-                "reference": sibling.reference,
+                "reference": sibling.reference(),
                 "identity": identity.unwrap_or(serde_json::Value::Null),
             })
         };

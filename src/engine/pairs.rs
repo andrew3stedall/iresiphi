@@ -6,16 +6,17 @@ use super::{
     check,
     engine_join::EngineJoin,
     evidence_budget,
+    key_index::KeyIndex,
     lookups::{Candidates, DerivedKey},
     qualify::qualified,
     temporal,
 };
 use crate::admission::RunControl;
+use crate::held::{Fields, HeldRows, Values};
 use crate::model::*;
 use crate::parallel;
-use crate::scalar::MatchKey;
 use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
 /// Left records below which matching them on several threads is not worth it.
@@ -24,8 +25,11 @@ pub(super) const PARALLEL_LEFT: usize = 8192;
 /// The records of both sides of one relationship.
 pub(super) struct Sides<'a> {
     pub(super) rel: &'a Relationship,
-    pub(super) left: &'a [Row],
-    pub(super) right: &'a [Row],
+    pub(super) left: &'a HeldRows,
+    pub(super) right: &'a HeldRows,
+    /// The keys of each side that its records hold.
+    left_fields: Fields<'a>,
+    right_fields: Fields<'a>,
     /// Keys of the left side that are read through an earlier lookup or calculated, by
     /// name.
     pub(super) derived: BTreeMap<&'a str, DerivedKey<'a>>,
@@ -35,19 +39,66 @@ pub(super) struct Sides<'a> {
     pub(super) derived_target: bool,
 }
 
-impl Sides<'_> {
+impl<'a> Sides<'a> {
+    pub(super) fn new(
+        rel: &'a Relationship,
+        (left, right): (&'a HeldRows, &'a HeldRows),
+        derived: BTreeMap<&'a str, DerivedKey<'a>>,
+        calculated: CalculatedKeys<'a>,
+        derived_target: bool,
+    ) -> Self {
+        Self {
+            rel,
+            left,
+            right,
+            left_fields: left.fields(names(&rel.from_keys)),
+            right_fields: right.fields(names(&rel.to_keys)),
+            derived,
+            calculated,
+            derived_target,
+        }
+    }
+
     /// Key component `name` of left record `i`.
-    pub(super) fn key_value(&self, i: usize, name: &str) -> &Value {
-        self.derived
-            .get(name)
-            .map(|key| key.value(i))
-            .or_else(|| self.left[i].fields.get(name))
-            .unwrap_or(&Value::Null)
+    pub(super) fn key_value(&self, i: usize, name: &str) -> ValueRef<'_> {
+        match self.derived.get(name) {
+            Some(key) => key.value(i),
+            None => self.left.at(i).value(name),
+        }
     }
 
     /// Key component `name` of right record `i`.
-    pub(super) fn target_value(&self, i: usize, name: &str) -> &Value {
-        target_value(self.right, &self.calculated, i, name)
+    pub(super) fn target_value(&self, i: usize, name: &str) -> ValueRef<'_> {
+        match self.calculated.get(name) {
+            Some(values) => (&values[i]).into(),
+            None => self.right.at(i).value(name),
+        }
+    }
+
+    /// The key of left record `i`.
+    pub(super) fn left_key(&self, i: usize) -> Values<'_> {
+        let mut key = self.left.at(i).values(&self.left_fields);
+        if !self.derived.is_empty() {
+            for (value, name) in key.iter_mut().zip(names(&self.rel.from_keys)) {
+                if let Some(derived) = self.derived.get(name) {
+                    *value = derived.value(i);
+                }
+            }
+        }
+        key
+    }
+
+    /// The key of right record `i`.
+    pub(super) fn right_key(&self, i: usize) -> Values<'_> {
+        let mut key = self.right.at(i).values(&self.right_fields);
+        if !self.calculated.is_empty() {
+            for (value, name) in key.iter_mut().zip(names(&self.rel.to_keys)) {
+                if let Some(calculated) = self.calculated.get(name) {
+                    *value = (&calculated[i]).into();
+                }
+            }
+        }
+        key
     }
 
     /// Memory that the calculated keys of both sides hold.
@@ -60,19 +111,6 @@ impl Sides<'_> {
     }
 }
 
-/// Key component `name` of record `i` of `right`.
-fn target_value<'v>(
-    right: &'v [Row],
-    calculated: &'v CalculatedKeys<'_>,
-    i: usize,
-    name: &str,
-) -> &'v Value {
-    let values = calculated.get(name).map(|values| &values[i]);
-    values
-        .or_else(|| right[i].fields.get(name))
-        .unwrap_or(&Value::Null)
-}
-
 /// What matching one relationship found.
 pub(super) struct Pairs {
     /// For each left record, the positions of the right records that match it.
@@ -82,97 +120,20 @@ pub(super) struct Pairs {
     pub(super) equal_keys: Vec<usize>,
 }
 
-/// The right records of each key, by position in source order.
-struct KeyIndex<'a> {
-    by_key: HashMap<MatchKey<'a>, Candidates, ahash::RandomState>,
-    /// Most records that share one key.
-    largest: usize,
-}
-
-impl<'a> KeyIndex<'a> {
-    fn build(
-        right: &'a [Row],
-        calculated: &'a CalculatedKeys<'_>,
-        keys: &[Key],
-        cancel: &AtomicBool,
-    ) -> Result<Self> {
-        // Room for a key per record, so that the map never has to grow: each time it
-        // does, every key is hashed and moved again.
-        let mut by_key = HashMap::<_, Candidates, _>::with_capacity_and_hasher(
-            right.len(),
-            ahash::RandomState::new(),
-        );
-        for (i, row) in right.iter().enumerate() {
-            if i % LINE_CHUNK == 0 {
-                check(cancel)?;
-            }
-            let key = if calculated.is_empty() {
-                crate::scalar::match_key(row, names(keys))?
-            } else {
-                let values = names(keys).map(|name| target_value(right, calculated, i, name));
-                crate::scalar::match_values(values)?
-            };
-            if let Some(k) = key {
-                by_key.entry(k).or_default().push(i);
-            }
-        }
-        // Where many records share a key, most of that room is empty.
-        by_key.shrink_to_fit();
-        let largest = by_key.values().map(|rows| rows.len()).max().unwrap_or(0);
-        Ok(Self { by_key, largest })
-    }
-
-    /// The right records whose key equals that of left record `i`, if any.
-    fn equal<'b>(&'b self, sides: &'b Sides<'_>, i: usize) -> Result<Option<&'b Candidates>> {
-        let keys = names(&sides.rel.from_keys);
-        let key = if sides.derived.is_empty() {
-            crate::scalar::match_key(&sides.left[i], keys)?
-        } else {
-            crate::scalar::match_values(keys.map(|name| sides.key_value(i, name)))?
-        };
-        Ok(key.and_then(|key| self.by_key.get(&key)))
-    }
-
-    /// Memory the index holds.
-    fn bytes(&self) -> usize {
-        let entry = std::mem::size_of::<(MatchKey<'_>, Candidates)>() + 2;
-        let heap = self.by_key.iter().map(|(key, rows)| {
-            let spilled = if rows.spilled() {
-                rows.capacity().saturating_mul(std::mem::size_of::<usize>())
-            } else {
-                0
-            };
-            key.allocated_bytes().saturating_add(spilled)
-        });
-        self.by_key
-            .capacity()
-            .saturating_mul(entry)
-            .saturating_add(heap.sum::<usize>())
-    }
-}
-
 /// The records a relationship looks in, and the keys it finds them by.
 type Target<'a> = (&'a str, Vec<&'a str>);
 
-/// For records of which no key is calculated.
-static NONE_CALCULATED: CalculatedKeys<'static> = BTreeMap::new();
-
 /// An index, and the memory reserved for it.
-struct HeldIndex<'a> {
-    index: KeyIndex<'a>,
+struct HeldIndex {
+    index: KeyIndex,
     reservation: MemoryReservation,
 }
 
-impl<'a> HeldIndex<'a> {
+impl HeldIndex {
     /// Build the index. Nothing is reserved for it yet.
-    fn build(
-        right: &'a [Row],
-        calculated: &'a CalculatedKeys<'_>,
-        keys: &[Key],
-        cancel: &RunControl<'_>,
-    ) -> Result<Self> {
+    fn build(sides: &Sides<'_>, cancel: &RunControl<'_>) -> Result<Self> {
         Ok(Self {
-            index: KeyIndex::build(right, calculated, keys, cancel)?,
+            index: KeyIndex::build(sides, cancel)?,
             reservation: MemoryConsumer::new("local relationship index")
                 .register(&cancel.memory_pool()),
         })
@@ -188,7 +149,7 @@ pub(super) struct PairFinder<'a> {
     waiting: BTreeMap<Target<'a>, usize>,
     /// Indexes that a later relationship will use. They give way to a relationship
     /// that needs their memory, and are then built again.
-    kept: BTreeMap<Target<'a>, HeldIndex<'a>>,
+    kept: BTreeMap<Target<'a>, HeldIndex>,
 }
 
 impl<'a> PairFinder<'a> {
@@ -206,8 +167,9 @@ impl<'a> PairFinder<'a> {
         }
     }
 
-    /// Match both sides of `declared`, which `sides.rel` is or extends. `lasting` is
-    /// the right side when it outlives this call; only its index can be shared.
+    /// Match both sides of `declared`, which `sides.rel` is or extends. Only with
+    /// `lasting`, when a later relationship finds the same right side with the same keys,
+    /// can the index be shared.
     ///
     /// Every way of matching gives the same pairs. Long histories of dated records are
     /// swept in date order. Otherwise an index of the right side finds them, when it
@@ -218,19 +180,18 @@ impl<'a> PairFinder<'a> {
         recipe: &Recipe,
         declared: &'a Relationship,
         sides: &Sides<'_>,
-        lasting: Option<&'a [Row]>,
+        lasting: bool,
         policy: &Policy,
         cancel: &RunControl<'_>,
     ) -> Result<Pairs> {
-        let Some(right) = lasting else {
-            let index =
-                HeldIndex::build(sides.right, &sides.calculated, &sides.rel.to_keys, cancel)?;
+        if !lasting {
+            let index = HeldIndex::build(sides, cancel)?;
             return Ok(self.through(index, recipe, sides, policy, cancel)?.0);
-        };
+        }
         let target = target(declared);
         let index = match self.kept.remove(&target) {
             Some(kept) => kept,
-            None => HeldIndex::build(right, &NONE_CALCULATED, &declared.to_keys, cancel)?,
+            None => HeldIndex::build(sides, cancel)?,
         };
         let (pairs, index) = self.through(index, recipe, sides, policy, cancel)?;
         let waiting = self.waiting.entry(target.clone()).or_default();
@@ -242,14 +203,14 @@ impl<'a> PairFinder<'a> {
     }
 
     /// Match through an index, and give the index back if it fits in memory.
-    fn through<'i>(
+    fn through(
         &mut self,
-        held: HeldIndex<'i>,
+        held: HeldIndex,
         recipe: &Recipe,
         sides: &Sides<'_>,
         policy: &Policy,
         cancel: &RunControl<'_>,
-    ) -> Result<(Pairs, Option<HeldIndex<'i>>)> {
+    ) -> Result<(Pairs, Option<HeldIndex>)> {
         let HeldIndex { index, reservation } = &held;
         let Sides { rel, left, .. } = *sides;
         let bytes = index.bytes().saturating_add(sides.calculated_bytes());
@@ -349,7 +310,7 @@ fn over_pair_limit(rel: &Relationship, policy: &Policy) -> Error {
 /// pairs cannot exceed the limit.
 fn scan_in_parallel(
     sides: &Sides<'_>,
-    index: &KeyIndex<'_>,
+    index: &KeyIndex,
     total: &mut usize,
     cancel: &AtomicBool,
 ) -> Result<Pairs> {
@@ -367,7 +328,8 @@ fn scan_in_parallel(
                     let mut pairs = Candidates::new();
                     let equal = index.equal(sides, i)?;
                     for &candidate in equal.into_iter().flatten() {
-                        if qualified(rel, &left[i], &right[candidate])? {
+                        let candidate = candidate as usize;
+                        if qualified(rel, left.at(i), right.at(candidate))? {
                             pairs.push(candidate);
                         }
                     }
@@ -396,7 +358,7 @@ fn scan_in_parallel(
 /// the pairs are only counted.
 fn scan(
     sides: &Sides<'_>,
-    index: &KeyIndex<'_>,
+    index: &KeyIndex,
     keep: bool,
     total: &mut usize,
     policy: &Policy,
@@ -415,8 +377,8 @@ fn scan(
             continue;
         };
         equal_keys[l] = equal.len();
-        for &candidate in equal {
-            if !qualified(rel, row, &right[candidate])? {
+        for candidate in equal.iter().map(|&candidate| candidate as usize) {
+            if !qualified(rel, row, right.at(candidate))? {
                 continue;
             }
             *total += 1;

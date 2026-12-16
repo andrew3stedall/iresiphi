@@ -13,6 +13,7 @@ use super::{
     tag_source,
     targets::{Eligible, Target},
 };
+use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -110,7 +111,7 @@ impl Streams {
     pub(crate) fn fetch(
         &self,
         id: &str,
-        keys: &[Row],
+        keys: &HeldRows,
         positions: &[usize],
         projection: Option<&crate::spill::Projection>,
         cancel: &AtomicBool,
@@ -134,6 +135,8 @@ impl Streams {
                 // Reads at an offset: workers share the file.
                 let mut rows = Vec::with_capacity(positions.len());
                 let mut buffer = Vec::new();
+                let mut file_of = keys.at(first).file();
+                let mut shared = file_of.own_file();
                 let mut i = 0;
                 // A batch often reaches alternating records. Reading through
                 // small gaps saves a separate file read for each record.
@@ -153,16 +156,16 @@ impl Streams {
                     buffer.resize((offsets[last + 1] - start) as usize, 0);
                     read_exact_at(file, &mut buffer, start).map_err(spill_error)?;
                     for &position in &positions[i..end] {
-                        let reference = &keys[position].reference;
+                        let record_file = keys.at(position).file();
+                        if !std::ptr::eq(record_file, file_of) {
+                            file_of = record_file;
+                            shared = file_of.own_file();
+                        }
                         let span = (offsets[position] - start) as usize
                             ..(offsets[position + 1] - start) as usize;
-                        let row = crate::spill::decode(
-                            &buffer[span],
-                            &target.names,
-                            reference,
-                            projection,
-                        )
-                        .ok_or_else(|| changed("has an invalid record format".into()))?;
+                        let row =
+                            crate::spill::decode(&buffer[span], &target.names, &shared, projection)
+                                .ok_or_else(|| changed("has an invalid record format".into()))?;
                         rows.push(row);
                     }
                     i = end;
@@ -173,9 +176,8 @@ impl Streams {
                 let rowids = positions
                     .iter()
                     .map(|&p| {
-                        keys[p]
-                            .reference
-                            .location
+                        keys.at(p)
+                            .location()
                             .strip_prefix("rowid:")
                             .and_then(|n| n.parse::<i64>().ok())
                             .ok_or_else(|| changed("has no rowid".into()))
@@ -189,7 +191,7 @@ impl Streams {
                     &target.source,
                     &target.binding,
                     &snapshot.conn(),
-                    &keys[first].reference,
+                    keys.at(first).file(),
                     &target.admission,
                     cancel,
                     &rowids,
@@ -198,10 +200,11 @@ impl Streams {
             }
         };
         for (row, &p) in rows.iter().zip(positions) {
-            if row.reference.location != keys[p].reference.location {
+            let expected = keys.at(p).location();
+            if row.reference.location != expected {
                 return Err(changed(format!(
-                    "is at {}, not {}",
-                    row.reference.location, keys[p].reference.location
+                    "is at {}, not {expected}",
+                    row.reference.location
                 )));
             }
         }
@@ -320,7 +323,7 @@ mod tests {
     fn spilled_customers(
         adapter: Adapter,
         placement: Placement,
-    ) -> (tempfile::TempDir, Vec<Row>, Streams) {
+    ) -> (tempfile::TempDir, HeldRows, Streams) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("orders.csv"), ORDERS).unwrap();
@@ -427,10 +430,7 @@ mod tests {
             .fetch("customers", &keys, &[0, 2], None, &AtomicBool::new(false))
             .unwrap();
         let locations: Vec<_> = rows.iter().map(|r| r.reference.location.clone()).collect();
-        assert_eq!(
-            locations,
-            [&keys[0], &keys[2]].map(|k| k.reference.location.clone())
-        );
+        assert_eq!(locations, [0, 2].map(|k| keys.at(k).location()));
     }
 
     #[test]

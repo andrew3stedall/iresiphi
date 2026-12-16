@@ -3,6 +3,7 @@
 use super::{
     budgets::{charge, limit},
     err,
+    key_records::Kept,
 };
 use crate::model::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -33,8 +34,7 @@ pub(crate) struct Ready<'a> {
     pub(super) row: Option<Row>,
     /// Serialized size of the record.
     pub(super) size: Option<usize>,
-    /// Its key record, and that record's serialized size.
-    pub(super) kept: Option<(Row, usize)>,
+    pub(super) kept: Option<Kept<'a>>,
     /// Its serialized form, as a spill file holds it.
     pub(super) text: Option<&'a [u8]>,
 }

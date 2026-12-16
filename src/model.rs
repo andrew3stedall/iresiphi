@@ -59,6 +59,40 @@ pub enum Value {
     Decimal { value: SmolStr },
     Date { value: SmolStr },
 }
+/// A [`Value`] read where its text stands, so that reading it takes no memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueRef<'a> {
+    Null,
+    Boolean(bool),
+    Int64(&'a str),
+    String(&'a str),
+    Decimal(&'a str),
+    Date(&'a str),
+}
+impl ValueRef<'_> {
+    pub(crate) fn to_value(self) -> Value {
+        match self {
+            Self::Null => Value::Null,
+            Self::Boolean(value) => Value::Boolean { value },
+            Self::Int64(text) => Value::Int64 { value: text.into() },
+            Self::String(text) => Value::String { value: text.into() },
+            Self::Decimal(text) => Value::Decimal { value: text.into() },
+            Self::Date(text) => Value::Date { value: text.into() },
+        }
+    }
+}
+impl<'a> From<&'a Value> for ValueRef<'a> {
+    fn from(value: &'a Value) -> Self {
+        match value {
+            Value::Null => Self::Null,
+            Value::Boolean { value } => Self::Boolean(*value),
+            Value::Int64 { value } => Self::Int64(value),
+            Value::String { value } => Self::String(value),
+            Value::Decimal { value } => Self::Decimal(value),
+            Value::Date { value } => Self::Date(value),
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
@@ -657,6 +691,16 @@ impl SourceReference {
             file => format!("file {file}, {at}"),
         }
     }
+    /// The same file with texts of its own. Threads that each make references from one
+    /// of these do not contend for one set of reference counts.
+    pub(crate) fn own_file(&self) -> Self {
+        Self {
+            source: (*self.source).into(),
+            binding: (*self.binding).into(),
+            fingerprint: (*self.fingerprint).into(),
+            location: self.location.clone(),
+        }
+    }
     /// What a location in one of several files starts with. No sheet name has a colon.
     const FILE: &str = "file:";
     /// The start of every location in file `number`, counted from 1, of a source.
@@ -942,17 +986,17 @@ impl Error {
         self
     }
     /// Record an exact affected count and its first [`Error::SAMPLE_CAP`] references.
-    pub fn with_affected<'a>(
+    pub fn with_affected<R: std::borrow::Borrow<SourceReference>>(
         mut self,
         count: usize,
-        references: impl IntoIterator<Item = &'a SourceReference>,
+        references: impl IntoIterator<Item = R>,
     ) -> Self {
         self.affected_count = Some(count as u64);
         self.count_status = CountStatus::Exact;
         self.samples = references
             .into_iter()
             .take(Self::SAMPLE_CAP)
-            .cloned()
+            .map(|reference| reference.borrow().clone())
             .collect();
         self.samples_truncated = count > self.samples.len();
         self

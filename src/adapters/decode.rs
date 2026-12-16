@@ -5,7 +5,7 @@ use super::{
     csv::read_csv,
     err,
     json::{JsonRead, read_json},
-    key_records::{key_record, take_key_record},
+    key_records::Kept,
     ndjson::source_of_lines,
     rows::{Prepare, Ready, RowSink},
     values::{ValueFailures, blank_row, projected_names},
@@ -90,15 +90,9 @@ impl Shared {
         }
     }
     pub(super) fn copy(&self) -> Self {
-        let reference = &self.reference;
         Self {
             names: std::sync::Arc::new(self.names.to_vec()),
-            reference: SourceReference {
-                source: (*reference.source).into(),
-                binding: (*reference.binding).into(),
-                fingerprint: (*reference.fingerprint).into(),
-                location: reference.location.clone(),
-            },
+            reference: self.reference.own_file(),
         }
     }
     pub(super) fn blank(&self) -> Row {
@@ -126,9 +120,11 @@ pub(super) enum Item {
     Record {
         row: Option<Row>,
         size: usize,
-        kept: Option<(Row, usize)>,
-        /// End of its serialized form in the chunk's text.
-        end: usize,
+        /// Serialized size of its key record.
+        kept: usize,
+        /// End of its serialized form in the chunk's text, and of its key record in
+        /// the chunk's keys.
+        ends: (usize, usize),
     },
     Failed(Box<(Error, SourceReference)>),
 }
@@ -137,6 +133,9 @@ pub(super) enum Item {
 pub(super) struct Chunk<'a> {
     pub(super) items: Vec<Item>,
     pub(super) text: Vec<u8>,
+    /// The key records, when the collector keeps them, and the reference of one.
+    pub(super) keys: Vec<u8>,
+    pub(super) file: Option<SourceReference>,
     /// Bytes charged to `held` for these records, given back when the chunk is
     /// collected or dropped unread after an earlier chunk failed.
     pub(super) charged: usize,
@@ -159,11 +158,9 @@ fn decode_chunk<'a, J>(
 ) -> Chunk<'a> {
     let prepare = split.prepare;
     let mut items = Vec::with_capacity(CHUNK_ROWS);
-    let mut text = Vec::new();
+    let (mut text, mut keys, mut file) = (Vec::new(), Vec::new(), None);
     let (mut charged, mut uncharged) = (0usize, 0usize);
-    let keep = prepare
-        .and_then(|p| p.keep.as_ref())
-        .map(|keep| std::sync::Arc::new(keep.to_vec()));
+    let keep = prepare.and_then(|p| p.keep.as_ref());
     // A record is dropped here once its collector has no use for it.
     let drop_rows =
         keep.is_some() && prepare.is_some_and(|p| !p.takes_rows.load(Ordering::Relaxed));
@@ -179,8 +176,8 @@ fn decode_chunk<'a, J>(
             items.push(Item::Record {
                 row: Some(row),
                 size: 0,
-                kept: None,
-                end: 0,
+                kept: 0,
+                ends: (0, 0),
             });
             return Ok(());
         };
@@ -204,23 +201,16 @@ fn decode_chunk<'a, J>(
                 "retained source materialization bytes",
             )?;
         }
-        let (row, kept) = match &keep {
-            Some(keep) if drop_rows => (None, Some(take_key_record(row, keep))),
-            Some(keep) => {
-                let kept = key_record(&row, keep);
-                (Some(row), Some(kept))
-            }
-            None => (Some(row), None),
-        };
-        let kept = kept.map(|kept| {
-            let size = crate::admission::row_json_size(&kept);
-            (kept, size)
-        });
+        let mut kept = 0;
+        if let Some(keep) = keep {
+            kept = crate::spill::encode_key(&mut keys, &row, keep);
+            file.get_or_insert_with(|| row.reference.clone());
+        }
         items.push(Item::Record {
-            row,
+            row: (!drop_rows).then_some(row),
             size,
             kept,
-            end: text.len(),
+            ends: (text.len(), keys.len()),
         });
         Ok(())
     });
@@ -242,6 +232,8 @@ fn decode_chunk<'a, J>(
     Chunk {
         items,
         text,
+        keys,
+        file,
         charged,
         held: prepare.map(|p| p.held),
         ended,
@@ -285,7 +277,7 @@ pub(super) fn decode_records<J: Send>(
             if let Some(held) = chunk.held {
                 held.fetch_sub(std::mem::take(&mut chunk.charged), Ordering::Relaxed);
             }
-            let mut start = 0;
+            let mut start = (0, 0);
             for item in std::mem::take(&mut chunk.items) {
                 match item {
                     Item::Record { row: Some(row), .. } if split.prepare.is_none() => {
@@ -295,16 +287,22 @@ pub(super) fn decode_records<J: Send>(
                         row,
                         size,
                         kept,
-                        end,
+                        ends,
                     } => {
                         let prepare = split.prepare;
                         sink.push_ready(Ready {
                             row,
                             size: prepare.map(|_| size),
-                            kept,
-                            text: prepare.filter(|p| p.text).map(|_| &chunk.text[start..end]),
+                            kept: chunk.file.as_ref().map(|file| Kept {
+                                encoded: &chunk.keys[start.1..ends.1],
+                                size: kept,
+                                file,
+                            }),
+                            text: prepare
+                                .filter(|p| p.text)
+                                .map(|_| &chunk.text[start.0..ends.0]),
                         })?;
-                        start = end;
+                        start = ends;
                     }
                     Item::Failed(failed) => failures.record(failed.0, &failed.1)?,
                 }

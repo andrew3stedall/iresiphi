@@ -2,12 +2,14 @@
 //! with only its keys in memory once it is larger than `limits.target_bytes`.
 use super::{
     budgets::{charge, limit},
+    decode::CHUNK_ROWS,
     err,
-    key_records::{key_fields, key_record, with_populations},
+    key_records::{KeyRows, key_fields, with_populations},
     rows::{Ready, RowSink},
     store::{SPILL_BUFFER_BYTES, Store, spill_directory, spill_file, spill_write_error},
     values::projected_names,
 };
+use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -78,10 +80,11 @@ pub(super) struct TargetCollector<'a> {
     pub(super) populations: Vec<(&'a Population, Eligible)>,
     /// Position of the next record.
     pub(super) position: usize,
-    pub(super) keep: crate::record::FieldNames,
     pub(super) at_source: bool,
-    /// Held records, or key records once spilling.
+    /// The records held until spilling begins.
     pub(super) rows: Vec<Row>,
+    /// The key records of the spilled records, and of those in `held`.
+    pub(super) keys: KeyRows,
     pub(super) spilling: bool,
     pub(super) file: Option<std::io::BufWriter<File>>,
     /// Start of each written record, and the end of the last.
@@ -99,9 +102,10 @@ pub(super) struct TargetCollector<'a> {
     pub(super) encoded: bool,
     /// Spill encodings of the held records, one after another.
     pub(super) held: Vec<u8>,
-    /// End of each held record in `held`, and its key record and that
-    /// record's size.
-    pub(super) held_ends: Vec<(usize, Row, usize)>,
+    /// End of each held record in `held`.
+    pub(super) held_ends: Vec<usize>,
+    /// Serialized size of the key records of the held records.
+    pub(super) held_keys_bytes: usize,
     /// Field names of the held encodings, to decode them.
     pub(super) names: crate::record::FieldNames,
 }
@@ -123,9 +127,9 @@ impl<'a> TargetCollector<'a> {
                 .map(|p| (p, Ok(Vec::new())))
                 .collect(),
             position: 0,
-            keep: target_key_fields(recipe, source),
             at_source,
             rows: Vec::new(),
+            keys: KeyRows::new(target_key_fields(recipe, source)),
             spilling: false,
             file: None,
             offsets: vec![0],
@@ -138,6 +142,7 @@ impl<'a> TargetCollector<'a> {
             encoded: false,
             held: Vec::new(),
             held_ends: Vec::new(),
+            held_keys_bytes: 0,
             names: projected_names(source),
         }
     }
@@ -164,43 +169,26 @@ impl<'a> TargetCollector<'a> {
         }
         let held = std::mem::take(&mut self.held);
         let mut start = 0;
-        for (end, kept, size) in std::mem::take(&mut self.held_ends) {
-            self.spill(Ready {
-                row: None,
-                size: None,
-                kept: Some((kept, size)),
-                text: Some(&held[start..end]),
-            })?;
+        for end in std::mem::take(&mut self.held_ends) {
+            self.write(&held[start..end])?;
             start = end;
         }
+        self.count_keys(self.held_keys_bytes)
+    }
+    /// Write the next record to the spill file.
+    fn write(&mut self, text: &[u8]) -> Result<()> {
+        use std::io::Write;
+        let Some(file) = &mut self.file else {
+            return Ok(());
+        };
+        file.write_all(text)
+            .map_err(|e| spill_write_error(&e, &spill_directory(self.policy)))?;
+        let end = self.offsets[self.offsets.len() - 1] + text.len() as u64;
+        self.offsets.push(end);
         Ok(())
     }
-    pub(super) fn spill(&mut self, ready: Ready<'_>) -> Result<()> {
-        let lost = || err("INTERNAL_ERROR", "a decoded record was not kept");
-        let row = ready.row;
-        if let Some(file) = &mut self.file {
-            use std::io::Write;
-            let text = match ready.text {
-                Some(text) => text,
-                None => {
-                    self.buffer.clear();
-                    crate::spill::encode(&mut self.buffer, row.as_ref().ok_or_else(lost)?);
-                    &self.buffer
-                }
-            };
-            file.write_all(text)
-                .map_err(|e| spill_write_error(&e, &spill_directory(self.policy)))?;
-            let end = self.offsets[self.offsets.len() - 1] + text.len() as u64;
-            self.offsets.push(end);
-        }
-        let (kept, size) = match ready.kept {
-            Some(kept) => kept,
-            None => {
-                let kept = key_record(row.as_ref().ok_or_else(lost)?, &self.keep);
-                let size = crate::admission::row_json_size(&kept);
-                (kept, size)
-            }
-        };
+    /// Count key records of `size` serialized bytes against the limit.
+    fn count_keys(&mut self, size: usize) -> Result<()> {
         self.bytes = self.bytes.saturating_add(size);
         limit(
             self.bytes <= self.policy.limits.retained_bytes,
@@ -211,9 +199,25 @@ impl<'a> TargetCollector<'a> {
             size,
             self.policy.limits.retained_bytes,
             "retained source materialization bytes",
-        )?;
-        self.rows.push(kept);
-        Ok(())
+        )
+    }
+    fn spill(&mut self, ready: Ready<'_>) -> Result<()> {
+        match ready.text {
+            Some(text) => self.write(text)?,
+            None if self.file.is_some() => {
+                let row = ready.row.as_ref();
+                let row =
+                    row.ok_or_else(|| err("INTERNAL_ERROR", "a decoded record was not kept"))?;
+                let mut buffer = std::mem::take(&mut self.buffer);
+                buffer.clear();
+                crate::spill::encode(&mut buffer, row);
+                self.write(&buffer)?;
+                self.buffer = buffer;
+            }
+            None => {}
+        }
+        let size = self.keys.push(ready.row.as_ref(), ready.kept)?;
+        self.count_keys(size)
     }
     /// The held records, or the key records and the spill store, and the
     /// eligible recipients of each population.
@@ -225,18 +229,22 @@ impl<'a> TargetCollector<'a> {
             .collect();
         if !self.spilling {
             let mut start = 0;
-            for (end, kept, _) in std::mem::take(&mut self.held_ends) {
-                let row = crate::spill::decode(
-                    &self.held[start..end],
-                    &self.names,
-                    &kept.reference,
-                    None,
-                )
-                .ok_or_else(|| err("INTERNAL_ERROR", "a held record did not decode"))?;
+            let keys = HeldRows::Keys(self.keys.table);
+            let mut shared: Option<(&SourceReference, SourceReference)> = None;
+            for (i, (kept, end)) in keys.iter().zip(self.held_ends).enumerate() {
+                let file = kept.file();
+                let (_, shared) = match shared.take() {
+                    Some(same) if i % CHUNK_ROWS != 0 && std::ptr::eq(same.0, file) => {
+                        shared.insert(same)
+                    }
+                    _ => shared.insert((file, file.own_file())),
+                };
+                let row = crate::spill::decode(&self.held[start..end], &self.names, shared, None)
+                    .ok_or_else(|| err("INTERNAL_ERROR", "a held record did not decode"))?;
                 self.rows.push(row);
                 start = end;
             }
-            return Ok((self.rows, None, eligible));
+            return Ok((HeldRows::Whole(self.rows), None, eligible));
         }
         let store = match self.file {
             Some(writer) => Store::File {
@@ -247,13 +255,13 @@ impl<'a> TargetCollector<'a> {
             },
             None => Store::Snapshot,
         };
-        Ok((self.rows, Some(store), eligible))
+        Ok((HeldRows::Keys(self.keys.table), Some(store), eligible))
     }
 }
 
 /// What a [`TargetCollector`] leaves: held or key records, the spill store, and
 /// the eligible recipients of each population by id.
-pub(super) type Collected = (Vec<Row>, Option<Store>, BTreeMap<String, Eligible>);
+pub(super) type Collected = (HeldRows, Option<Store>, BTreeMap<String, Eligible>);
 
 /// Positions of the recipient records a population's filter keeps, in read
 /// order, or the error its first failing evaluation raised.
@@ -271,7 +279,7 @@ impl RowSink for TargetCollector<'_> {
     fn push_ready(&mut self, ready: Ready<'_>) -> Result<()> {
         let lost = || err("INTERNAL_ERROR", "a decoded record was not kept");
         limit(
-            self.rows.len() + self.held_ends.len() < self.policy.limits.lookup_rows,
+            self.position < self.policy.limits.lookup_rows,
             "source row count",
         )?;
         let position = self.position;
@@ -290,7 +298,7 @@ impl RowSink for TargetCollector<'_> {
             Some(size) => size,
             None => crate::admission::row_json_size(ready.row.as_ref().ok_or_else(lost)?),
         };
-        if self.rows.len() % self.policy.limits.batch_rows.max(1) == 0 {
+        if position % self.policy.limits.batch_rows.max(1) == 0 {
             self.batch_bytes = 0;
         }
         self.batch_bytes = self.batch_bytes.saturating_add(size);
@@ -321,22 +329,12 @@ impl RowSink for TargetCollector<'_> {
             return Ok(());
         }
         // Held in the spill encoding, in order with the records before it.
-        let kept = match (ready.text, ready.kept, ready.row) {
-            (Some(text), Some(kept), _) => {
-                self.held.extend_from_slice(text);
-                kept
-            }
-            (_, kept, row) => {
-                let row = row.ok_or_else(lost)?;
-                crate::spill::encode(&mut self.held, &row);
-                kept.unwrap_or_else(|| {
-                    let kept = key_record(&row, &self.keep);
-                    let size = crate::admission::row_json_size(&kept);
-                    (kept, size)
-                })
-            }
-        };
-        self.held_ends.push((self.held.len(), kept.0, kept.1));
+        match ready.text {
+            Some(text) => self.held.extend_from_slice(text),
+            None => crate::spill::encode(&mut self.held, ready.row.as_ref().ok_or_else(lost)?),
+        }
+        self.held_ends.push(self.held.len());
+        self.held_keys_bytes += self.keys.push(ready.row.as_ref(), ready.kept)?;
         Ok(())
     }
 }

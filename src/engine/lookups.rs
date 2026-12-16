@@ -6,7 +6,7 @@ use super::{
     calculated_keys::{calculate, searched_keys},
     check,
     pairs::{PairFinder, Pairs, Sides},
-    populations::{DERIVED_PERIOD, with_periods},
+    populations::{DERIVED_PERIOD, derived_periods},
     progress::Progress,
     reading::pushed_eligibility_note,
     records::{Records, View},
@@ -15,6 +15,7 @@ use super::{
 };
 use crate::admission::RunControl;
 use crate::cancel::RunPhase;
+use crate::held::HeldRows;
 use crate::model::*;
 use crate::validation::{key_path, key_reads, relationship_reads};
 use std::borrow::Cow;
@@ -27,10 +28,13 @@ pub(super) type Candidates = smallvec::SmallVec<[usize; 2]>;
 /// A dotted key borrows the terminal field from the upstream match. Only
 /// the target positions vary per anchor, even for a multi-hop path.
 pub(super) struct Bridge<'a> {
-    pub(super) targets: Cow<'a, [Row]>,
+    pub(super) targets: Cow<'a, HeldRows>,
     pub(super) field: &'a str,
+    /// [`UNRESOLVED`] where a lookup on the way did not resolve.
     pub(super) positions: Vec<usize>,
 }
+
+const UNRESOLVED: usize = usize::MAX;
 
 /// A key of the starting side that is no field of its records.
 pub(super) enum DerivedKey<'a> {
@@ -40,20 +44,20 @@ pub(super) enum DerivedKey<'a> {
 }
 
 impl DerivedKey<'_> {
-    pub(super) fn value(&self, i: usize) -> &Value {
+    pub(super) fn value(&self, i: usize) -> ValueRef<'_> {
         match self {
             Self::Bridged(bridge) => bridge.value(i),
-            Self::Calculated(values) => &values[i],
+            Self::Calculated(values) => (&values[i]).into(),
         }
     }
 }
 
 impl Bridge<'_> {
-    pub(super) fn value(&self, i: usize) -> &Value {
-        self.targets
-            .get(self.positions[i])
-            .and_then(|row| row.fields.get(self.field))
-            .unwrap_or(&Value::Null)
+    pub(super) fn value(&self, i: usize) -> ValueRef<'_> {
+        match self.positions[i] {
+            UNRESOLVED => ValueRef::Null,
+            position => self.targets.at(position).value(self.field),
+        }
     }
 }
 
@@ -227,8 +231,8 @@ impl<'a> Matcher<'a, '_> {
         let targets = records.every(&declared.to);
         // A period-derived key joins on one more component: the member's period
         // against the calendar period of the target's date.
-        let (extended, period_rows);
-        let (rel, right): (&Relationship, &[Row]) = match &declared.period {
+        let extended;
+        let rel: &Relationship = match &declared.period {
             Some(pm) => {
                 extended = Relationship {
                     from_keys: [declared.from_keys.clone(), vec![pm.key.clone().into()]].concat(),
@@ -239,16 +243,16 @@ impl<'a> Matcher<'a, '_> {
                     .concat(),
                     ..declared.clone()
                 };
-                period_rows = with_periods(&targets, &pm.date);
-                (&extended, &period_rows)
+                &extended
             }
-            None => (declared, &targets),
+            None => declared,
         };
-        let calculated = searched_keys(records.recipe, rel, right, self.cancel)?;
-        let lasting = match targets {
-            Cow::Borrowed(rows) if declared.period.is_none() && calculated.is_empty() => Some(rows),
-            _ => None,
-        };
+        let right: &HeldRows = &targets;
+        let mut calculated = searched_keys(records.recipe, rel, right, self.cancel)?;
+        if let Some(period) = &declared.period {
+            calculated.insert(DERIVED_PERIOD, derived_periods(right, &period.date));
+        }
+        let lasting = matches!(targets, Cow::Borrowed(_)) && calculated.is_empty();
         let mut left = records.every(&rel.from);
         let DerivedKeys {
             mut by_key,
@@ -256,17 +260,16 @@ impl<'a> Matcher<'a, '_> {
         } = derive_keys(records, &self.matches, rel, &left, self.cancel)?;
         // Range evaluation also needs these keys in the row itself.
         if !by_key.is_empty() && !rel.range_keys.is_empty() {
-            left = Cow::Owned(with_derived_fields(rel, &left, &by_key));
+            left = Cow::Owned(HeldRows::Whole(with_derived_fields(rel, &left, &by_key)));
             by_key.clear();
         }
-        let sides = Sides {
+        let sides = Sides::new(
             rel,
-            left: &left,
-            right,
-            derived: by_key,
+            (&left, right),
+            by_key,
             calculated,
-            derived_target: records.populations.get(&rel.to).is_some(),
-        };
+            records.populations.get(&rel.to).is_some(),
+        );
         self.cancel.entered(RunPhase::Join);
         check(self.cancel)?;
         let pairs = self.pairs.find(
@@ -394,7 +397,7 @@ impl<'a> Matcher<'a, '_> {
             let pairs = key_names(sides.rel).map(|name| {
                 (
                     name.clone(),
-                    crate::adapters::plain_value(sides.key_value(l, name)),
+                    crate::adapters::plain_value(&sides.key_value(l, name).to_value()),
                 )
             });
             serde_json::Value::Object(pairs.collect())
@@ -403,7 +406,7 @@ impl<'a> Matcher<'a, '_> {
             .with_subject(format!("relationship:{}", sides.rel.id))
             .with_affected(
                 affected.len(),
-                affected.iter().map(|&l| &sides.left[l].reference),
+                affected.iter().map(|&l| sides.left.at(l).reference()),
             )
             .with_values(
                 self.policy.diagnostic_values,
@@ -426,7 +429,7 @@ fn derive_keys<'a>(
     records: Records<'a>,
     matches: &Matches,
     rel: &'a Relationship,
-    left: &[Row],
+    left: &HeldRows,
     cancel: &AtomicBool,
 ) -> Result<DerivedKeys<'a>> {
     let recipe = records.recipe;
@@ -457,14 +460,14 @@ fn derive_keys<'a>(
             Some(calculation) => {
                 let read = |i: usize, name: &str, path: &[String]| {
                     let value = if path.is_empty() {
-                        left[i].fields.get(name)
+                        Some(left.at(i).value(name))
                     } else {
                         bridges
                             .iter()
                             .find(|(by, field, _)| *field == name && by.iter().eq(path))
                             .map(|(_, _, bridge)| bridge.value(i))
                     };
-                    value.cloned().unwrap_or(Value::Null)
+                    value.map_or(Value::Null, ValueRef::to_value)
                 };
                 let values = calculate(recipe, rel, calculation, left, read, cancel)?;
                 DerivedKey::Calculated(values)
@@ -503,7 +506,7 @@ fn follow<'a>(
     rel: &Relationship,
     (path, field): (&[&str], &'a str),
     blocked: &mut Vec<Option<Outcome>>,
-    left: &[Row],
+    left: &HeldRows,
     cancel: &AtomicBool,
 ) -> Result<Bridge<'a>> {
     let count = left.len();
@@ -532,7 +535,7 @@ fn follow<'a>(
                     inherited: true,
                     agreed_duplicates: false,
                 });
-                position = usize::MAX;
+                position = UNRESOLVED;
                 break;
             }
             position = candidates[position][0];
@@ -551,26 +554,25 @@ fn follow<'a>(
 /// The left records with only the keys and the date of `rel`, the derived ones included.
 fn with_derived_fields(
     rel: &Relationship,
-    left: &[Row],
+    left: &HeldRows,
     derived: &BTreeMap<&str, DerivedKey<'_>>,
 ) -> Vec<Row> {
     let mut names: BTreeSet<String> = key_names(rel).cloned().collect();
     names.extend(rel.validity.as_ref().map(|v| v.date.clone()));
     let names: crate::record::FieldNames = Arc::new(names.into_iter().collect());
-    let value = |i: usize, row: &Row, name: &String| {
+    let value = |i: usize, name: &String| {
         let derived = derived.get(name.as_str()).map(|key| key.value(i));
-        let value = derived.or_else(|| row.fields.get(name));
-        value.cloned().unwrap_or(Value::Null)
+        derived.unwrap_or_else(|| left.at(i).value(name)).to_value()
     };
     left.iter()
         .enumerate()
         .map(|(i, row)| Row {
             fields: crate::record::FieldMap::from_values(
                 names.clone(),
-                names.iter().map(|name| value(i, row, name)).collect(),
+                names.iter().map(|name| value(i, name)).collect(),
             ),
             raw: crate::record::FieldMap::new(),
-            reference: row.reference.clone(),
+            reference: row.reference(),
         })
         .collect()
 }
@@ -677,16 +679,13 @@ fn why_unmatched(sides: &Sides<'_>, l: usize, equal: usize) -> String {
         .from_keys
         .iter()
         .map(|key| &key.name)
-        .find(|name| matches!(sides.key_value(l, name), Value::Null))
+        .find(|name| sides.key_value(l, name) == ValueRef::Null)
     {
         return format!("null key component {name}");
     }
-    if let Some(key) = rel.range_keys.iter().find(|key| {
-        matches!(
-            sides.left[l].fields.get(&key.value),
-            None | Some(Value::Null)
-        )
-    }) {
+    let left = sides.left.at(l);
+    let null_range = |key: &&RangeKey| left.value(&key.value) == ValueRef::Null;
+    if let Some(key) = rel.range_keys.iter().find(null_range) {
         return format!("null range key {}", key.value);
     }
     let ranges = rel

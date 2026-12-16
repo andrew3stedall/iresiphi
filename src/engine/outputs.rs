@@ -252,7 +252,7 @@ impl<'a, 'r> Written<'a, 'r> {
                 &mut self.finished.retained,
                 cancel,
             )?;
-            let quantities = &records.sources[&declared.quantity.source];
+            let quantities = records.sources[&declared.quantity.source].whole();
             let mut outcome =
                 crate::allocation::allocate(output, declared, quantities, &members, cancel)?;
             outcome.summary["entries"] = members.len().into();

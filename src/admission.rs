@@ -237,29 +237,25 @@ fn escape_extra(block: &[u8]) -> usize {
 
 pub(crate) fn typed_map_size<'a>(
     len: usize,
-    entries: impl Iterator<Item = (&'a String, &'a Value)>,
+    entries: impl Iterator<Item = (&'a String, impl Into<ValueRef<'a>>)>,
 ) -> u128 {
     container_size(
         len,
         entries.map(|(name, value)| {
-            let value = match value {
-                Value::Null => br#"{"kind":"null"}"#.len() as u128,
-                Value::Boolean { value: true } => {
-                    br#"{"kind":"boolean","value":true}"#.len() as u128
-                }
-                Value::Boolean { value: false } => {
-                    br#"{"kind":"boolean","value":false}"#.len() as u128
-                }
-                Value::Int64 { value } => {
+            let value = match value.into() {
+                ValueRef::Null => br#"{"kind":"null"}"#.len() as u128,
+                ValueRef::Boolean(true) => br#"{"kind":"boolean","value":true}"#.len() as u128,
+                ValueRef::Boolean(false) => br#"{"kind":"boolean","value":false}"#.len() as u128,
+                ValueRef::Int64(value) => {
                     br#"{"kind":"int64","value":}"#.len() as u128 + string_size(value)
                 }
-                Value::String { value } => {
+                ValueRef::String(value) => {
                     br#"{"kind":"string","value":}"#.len() as u128 + string_size(value)
                 }
-                Value::Decimal { value } => {
+                ValueRef::Decimal(value) => {
                     br#"{"kind":"decimal","value":}"#.len() as u128 + string_size(value)
                 }
-                Value::Date { value } => {
+                ValueRef::Date(value) => {
                     br#"{"kind":"date","value":}"#.len() as u128 + string_size(value)
                 }
             };
@@ -282,7 +278,26 @@ pub(crate) fn row_json_size(row: &Row) -> usize {
 /// Size of a row whose originals have already been measured.
 pub(crate) fn row_json_size_with_originals(row: &Row, raw: u128) -> usize {
     let fields = typed_map_size(row.fields.len(), row.fields.iter());
-    let reference = &row.reference;
+    json_size_of(fields, raw, &row.reference, &row.reference.location)
+}
+
+/// Size of a key record, which has no original values, from its fields. `file` gives
+/// the rest of its reference.
+pub(crate) fn key_json_size<'a>(
+    fields: impl ExactSizeIterator<Item = (&'a String, ValueRef<'a>)>,
+    file: &SourceReference,
+    location: &str,
+) -> usize {
+    let originals = container_size(0, std::iter::empty());
+    json_size_of(
+        typed_map_size(fields.len(), fields),
+        originals,
+        file,
+        location,
+    )
+}
+
+fn json_size_of(fields: u128, raw: u128, reference: &SourceReference, location: &str) -> usize {
     let size =
         br#"{"fields":,"reference":{"source":,"binding":,"fingerprint":,"location":},"raw":}"#.len()
             as u128
@@ -291,7 +306,7 @@ pub(crate) fn row_json_size_with_originals(row: &Row, raw: u128) -> usize {
             + string_size(&reference.source)
             + string_size(&reference.binding)
             + string_size(&reference.fingerprint)
-            + string_size(&reference.location);
+            + string_size(location);
     usize::try_from(size).unwrap_or(usize::MAX)
 }
 
