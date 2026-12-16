@@ -5,6 +5,7 @@ use super::{
     batches::LINE_CHUNK,
     calculated_keys::{calculate, searched_keys},
     check,
+    matched::{MatchLists, Outcomes},
     pairs::{PairFinder, Pairs, Sides},
     populations::{DERIVED_PERIOD, derived_periods},
     progress::Progress,
@@ -22,8 +23,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-
-pub(super) type Candidates = smallvec::SmallVec<[usize; 2]>;
 
 /// A dotted key borrows the terminal field from the upstream match. Only
 /// the target positions vary per anchor, even for a multi-hop path.
@@ -66,9 +65,9 @@ impl Bridge<'_> {
 pub(super) struct Matches {
     /// For each record the relationship starts from, the positions of the records
     /// that match it.
-    pub(super) candidates: BTreeMap<String, Vec<Candidates>>,
+    pub(super) candidates: BTreeMap<String, MatchLists>,
     /// How each of those lookups resolved.
-    pub(super) outcomes: BTreeMap<String, Vec<Outcome>>,
+    pub(super) outcomes: BTreeMap<String, Outcomes>,
     /// Detail records claimed by more than one parent.
     pub(super) shared_detail: BTreeMap<String, BTreeSet<usize>>,
     /// Whether any lookup resolved through several agreeing records.
@@ -77,7 +76,7 @@ pub(super) struct Matches {
 
 /// Status of one anchor's to-one lookup, decided after counting every qualified
 /// candidate. Only `matched` selects a value.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Outcome {
     pub(super) status: RowStatus,
     pub(super) reason: Option<String>,
@@ -272,7 +271,7 @@ impl<'a> Matcher<'a, '_> {
         );
         self.cancel.entered(RunPhase::Join);
         check(self.cancel)?;
-        let pairs = self.pairs.find(
+        let mut pairs = self.pairs.find(
             records.recipe,
             declared,
             &sides,
@@ -294,7 +293,7 @@ impl<'a> Matcher<'a, '_> {
             self.policy,
             self.cancel,
         )?;
-        let outcomes: Vec<Outcome> = (0..sides.left.len())
+        let outcomes: Outcomes = (0..sides.left.len())
             .map(|l| {
                 let blocked = blocked.get_mut(l).and_then(Option::take);
                 outcome(&sides, &pairs, l, claims.shared[l], agreed[l], blocked)
@@ -308,6 +307,7 @@ impl<'a> Matcher<'a, '_> {
                 .shared_detail
                 .insert(rel.id.clone(), claims.shared_targets());
         }
+        pairs.found.shrink();
         self.matches.candidates.insert(rel.id.clone(), pairs.found);
         self.matches.outcomes.insert(rel.id.clone(), outcomes);
         Ok(())
@@ -328,7 +328,7 @@ impl<'a> Matcher<'a, '_> {
     }
 
     /// Warn once for each way the lookups of one relationship went wrong.
-    fn warn_about_lookups(&mut self, sides: &Sides<'_>, outcomes: &[Outcome]) {
+    fn warn_about_lookups(&mut self, sides: &Sides<'_>, outcomes: &Outcomes) {
         let Relationship { id, from, .. } = sides.rel;
         let which = |wanted: &dyn Fn(&Outcome) -> bool| -> Vec<usize> {
             (0..outcomes.len())
@@ -538,7 +538,7 @@ fn follow<'a>(
                 position = UNRESOLVED;
                 break;
             }
-            position = candidates[position][0];
+            position = candidates[position][0] as usize;
         }
         positions.push(position);
     }
@@ -590,19 +590,19 @@ struct Claims {
 }
 
 impl Claims {
-    fn count(sides: &Sides<'_>, found: &[Candidates]) -> Self {
+    fn count(sides: &Sides<'_>, found: &MatchLists) -> Self {
         let cardinality = &sides.rel.cardinality;
         let exclusive = *cardinality != Cardinality::ManyToOne;
         let mut uses = Vec::new();
         if exclusive {
             uses.resize(sides.right.len(), 0usize);
-            for &r in found.iter().flatten() {
+            for r in found.positions() {
                 uses[r] += 1;
             }
         }
         let shared: Vec<bool> = found
             .iter()
-            .map(|f| exclusive && f.iter().any(|&r| uses[r] > 1))
+            .map(|f| exclusive && f.iter().any(|&r| uses[r as usize] > 1))
             .collect();
         let to_one = *cardinality != Cardinality::OneToMany;
         let violating = (0..found.len())
@@ -673,7 +673,7 @@ fn outcome(
 }
 
 /// Why left record `l` matched nothing, when `equal` records have its key.
-fn why_unmatched(sides: &Sides<'_>, l: usize, equal: usize) -> String {
+fn why_unmatched(sides: &Sides<'_>, l: usize, equal: u32) -> String {
     let rel = sides.rel;
     if let Some(name) = rel
         .from_keys
@@ -719,27 +719,25 @@ fn why_unmatched(sides: &Sides<'_>, l: usize, equal: usize) -> String {
     }
 }
 
-/// Parent lines of each detail record: every one-to-many relationship into the
-/// detail source that matched it.
+/// Parent lines of each detail record, for every one-to-many relationship into the
+/// detail source.
 pub(super) fn detail_parents<'a>(
     records: Records<'a>,
     matches: &Matches,
     detail: &str,
-) -> Vec<Vec<(&'a Relationship, usize)>> {
-    let mut parents = vec![vec![]; records.sources[detail].len()];
-    for rel in records
-        .recipe
-        .relationships
-        .iter()
+) -> Vec<(&'a Relationship, MatchLists)> {
+    let details = records.sources[detail].len();
+    let relationships = records.recipe.relationships.iter();
+    relationships
         .filter(|r| r.to == detail && r.cardinality == Cardinality::OneToMany)
-    {
-        for (parent, found) in matches.candidates[&rel.id].iter().enumerate() {
-            for &child in found {
-                parents[child].push((rel, parent));
-            }
-        }
-    }
-    parents
+        .map(|rel| {
+            let found = matches.candidates[&rel.id].iter().enumerate();
+            let pairs = found.flat_map(|(parent, children)| {
+                children.iter().map(move |&child| (child, parent as u32))
+            });
+            (rel, MatchLists::from_pairs(details, pairs.collect()))
+        })
+        .collect()
 }
 
 /// Collect any agreeing-duplicate outcomes on upstream dotted-key hops of `rel`
@@ -766,7 +764,7 @@ fn collect_upstream_agreed(
             if let Some(hop) = recipe.relationship(id) {
                 collect_upstream_agreed(recipe, matches, hop, source_row, reasons);
             }
-            source_row = matches.candidates[id][source_row][0];
+            source_row = matches.candidates[id][source_row][0] as usize;
         }
     }
 }
@@ -807,7 +805,7 @@ pub(super) fn resolve_path(
         if matches.has_agreements {
             collect_upstream_agreed(recipe, matches, rel, position, reasons);
         }
-        position = matches.candidates[&rel.id][position][0];
+        position = matches.candidates[&rel.id][position][0] as usize;
         current = &rel.to;
     }
     if current != source {

@@ -372,7 +372,7 @@ pub(super) fn population_activity(
     for rel in crate::validation::activity(recipe, output) {
         let details = records.every(&rel.to);
         let mut attached = vec![false; details.len()];
-        for &child in matches.candidates[&rel.id].iter().flatten() {
+        for child in matches.candidates[&rel.id].positions() {
             attached[child] = true;
         }
         let unmatched: Vec<usize> = attached
