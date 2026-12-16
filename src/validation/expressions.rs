@@ -1,6 +1,6 @@
 //! Give the type of an expression, or say why it has none.
 use super::{
-    declarations::{field, relationship},
+    declarations::{field, part_of, relationship},
     error,
     ownership::check_not_repeated,
     values::value_type,
@@ -516,24 +516,40 @@ pub(super) fn expression_depth(e: &Expr, r: &Recipe) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check_expression_depth(r: &Recipe) -> Result<()> {
-    let mut roots: Vec<&Expr> = r.features.iter().map(|f| &f.expr).collect();
-    roots.extend(r.populations.iter().filter_map(|p| p.filter.as_ref()));
+/// A fault for each expression of `r` that is too deep to check.
+pub(super) fn too_deep(r: &Recipe) -> Vec<Error> {
+    let mut roots: Vec<(String, &Expr)> = Vec::new();
+    for f in &r.features {
+        roots.push((format!("feature:{}", f.id), &f.expr));
+    }
+    for p in &r.populations {
+        let filter = p.filter.iter();
+        roots.extend(filter.map(|e| (format!("population:{}", p.id), e)));
+    }
     for o in &r.outputs {
-        roots.extend(o.columns.iter().map(|c| &c.expr));
-        roots.extend(o.eligibility.iter().chain(o.filter.iter()));
+        let part = |kind: &str, name: &str| part_of(o, kind, name);
+        for c in &o.columns {
+            roots.push((part("column", &c.name), &c.expr));
+        }
+        let eligibility = o.eligibility.iter();
+        roots.extend(eligibility.map(|e| (format!("output:{}/eligibility", o.id), e)));
+        let filter = o.filter.iter();
+        roots.extend(filter.map(|e| (format!("output:{}/filter", o.id), e)));
         for a in &o.aggregates {
-            roots.push(&a.expr);
-            roots.extend(a.filter.iter());
+            let read = std::iter::once(&a.expr).chain(&a.filter);
+            roots.extend(read.map(|e| (part("aggregate", &a.name), e)));
         }
-        roots.extend(o.computed.iter().map(|c| &c.expr));
+        for c in &o.computed {
+            roots.push((part("computed", &c.name), &c.expr));
+        }
         for a in &o.allocations {
-            roots.push(&a.weight);
-            roots.extend(a.recipient_filter.iter());
+            let read = std::iter::once(&a.weight).chain(&a.recipient_filter);
+            roots.extend(read.map(|e| (part("allocation", &a.name), e)));
         }
     }
-    for root in roots {
-        expression_depth(root, r)?;
-    }
-    Ok(())
+    let deep = |(subject, root): (String, &Expr)| {
+        let fault = expression_depth(root, r).err()?;
+        Some(fault.with_subject(subject))
+    };
+    roots.into_iter().filter_map(deep).collect()
 }

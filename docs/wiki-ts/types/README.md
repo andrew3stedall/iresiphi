@@ -105,6 +105,8 @@ export interface Diagnostic extends RecordData {
   message: string;
   severity: string;
   remediation: string | null;
+  loosens: string | null;
+  others?: Diagnostic[];
 }
 ```
 

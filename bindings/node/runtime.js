@@ -5,16 +5,39 @@ const path = require('node:path');
 const lossless = require('lossless-json');
 const json = {stringify: lossless.stringify, parse: text => lossless.parse(text, undefined, token => /^-?\d+$/.test(token) ? BigInt(token) : token)};
 const copy = value => json.parse(json.stringify(value));
+/** How many further faults the text of an error lists. A recipe can have hundreds. */
+const SHOWN = 20;
+const place = record => record.subject ? ` ${record.subject}` : '';
+/** How to correct a fault, and apart from that how to accept it. */
+const advice = record => [
+  ...record.remediation ? [`How to fix: ${record.remediation}`] : [],
+  ...record.loosens ? [`Or loosen the check: ${record.loosens}`] : [],
+];
+/** The lines that list `others`, with advice where it has not been given yet. */
+function further(record, others) {
+  if (!others.length) return [];
+  const lines = [`${others.length} more fault${others.length === 1 ? '' : 's'}:`];
+  const given = new Set(advice(record));
+  for (const other of others.slice(0, SHOWN)) {
+    lines.push(`- ${other.code}${place(other)}: ${other.message}`);
+    for (const line of advice(other).filter(line => !given.has(line))) {
+      lines.push(`  ${line}`);
+      given.add(line);
+    }
+  }
+  if (others.length > SHOWN) lines.push(`and ${others.length - SHOWN} more in error.others`);
+  return lines;
+}
 /** Says what went wrong as `str(error)` does in Python. The bare message is `record.message`. */
 class IresiphiError extends Error {
   constructor(record, report) {
-    const where = record.subject ? ` ${record.subject}` : '';
-    const fix = record.remediation ? `\nHow to fix: ${record.remediation}` : '';
+    const others = record.others ?? [];
     // Only a policy with diagnostic_values puts values in the record.
     const values = (record.values ?? []).slice(0, 3).map(value => json.stringify(value)).join(', ');
     const found = values ? `\nFound: ${values}${record.values.length > 3 ? ', ...' : ''}` : '';
-    super(`${record.code} [${record.phase}]${where}: ${record.message}${found}${fix}`);
-    this.record = {...record, report_id: report?.runId ?? null};
+    const what = `${record.code} [${record.phase}]${place(record)}: ${record.message}${found}`;
+    super([what, ...advice(record), ...further(record, others)].join('\n'));
+    this.record = {...record, others, report_id: report?.runId ?? null};
     const {message, ...fields} = this.record;
     // Not enumerable, so that printing the error does not repeat what its message says.
     for (const [name, value] of Object.entries({...fields, record: this.record, report}))
@@ -24,7 +47,7 @@ class IresiphiError extends Error {
 IresiphiError.prototype.name = 'IresiphiError';
 function failure(code, message) {
   return new IresiphiError({code, phase: 'node', message, severity: 'error', subject: null,
-    context: null, affected_outputs: [], affected_count: null, count_status: 'unknown', samples: [], samples_truncated: false, values: null, check: 'node', remediation: 'Supply an open handle and valid arguments.'});
+    context: null, affected_outputs: [], affected_count: null, count_status: 'unknown', samples: [], samples_truncated: false, values: null, check: 'node', remediation: 'Supply an open handle and valid arguments.', loosens: null});
 }
 function document(value) {
   if (typeof value === 'string') return value;

@@ -2,9 +2,10 @@
 //! grain of what they add up.
 use super::{
     check_populations::{check_allocation_types, check_population_output},
-    declarations::{relationship, source},
+    declarations::{part_of, relationship, source},
     error,
-    expressions::{boolean, children, expression_type},
+    expressions::{children, expression_type},
+    faults::{Faults, Place, cycles},
     output_scope::{
         Purpose, STATUS_COLUMNS, aggregate_type, computed_type, group_scope, line_scope,
         rewrite_output_refs,
@@ -56,138 +57,202 @@ fn paths_from(e: &Expr, r: &Recipe, anchor: &str, seen: &mut BTreeSet<String>) -
     Ok(())
 }
 
-pub(super) fn check_expressions(r: &Recipe) -> Result<()> {
+pub(super) fn check_expressions(r: &Recipe, faults: &mut Faults) {
+    let type_of = |e: &Expr| expression_type(e, r);
+    let typed = |e: &Expr| type_of(e).map(drop);
+    let used = |id| match r.feature(id) {
+        Some(f) => features_used(&f.expr),
+        None => Vec::new(),
+    };
+    for id in cycles(r.features.iter().map(|f| f.id.as_str()), &used) {
+        faults.fail(&format!("feature:{id}"), error("CYCLIC_DEPENDENCY", id));
+    }
     for f in &r.features {
-        expression_type(&f.expr, r)?;
+        let subject = format!("feature:{}", f.id);
+        faults.expression(&subject, &f.expr, Place::Alone, &typed);
     }
     for out in &r.outputs {
         for c in &out.columns {
-            expression_type(&c.expr, r)?;
+            let subject = part_of(out, "column", &c.name);
+            if !faults.expression(&subject, &c.expr, Place::Alone, &typed) {
+                faults.breaks_column(out, &c.name);
+            }
         }
-        check_allocation_types(r, out)?;
+        check_allocation_types(r, out, faults);
         if let Some(p) = &out.eligibility {
-            boolean(expression_type(p, r)?)?;
+            let subject = format!("output:{}/eligibility", out.id);
+            faults.predicate(&subject, p, Place::Alone, &type_of);
         }
         for aggregate in &out.aggregates {
-            check_measure_type(r, out, aggregate)?;
+            check_measure_type(r, out, aggregate, faults);
         }
         if !out.computed.is_empty() && out.aggregates.is_empty() {
-            return Err(error(
-                "INVALID_GROUPING",
-                format!(
-                    "output {} computes columns from measures, but declares none; declare at least one aggregate",
-                    out.id
-                ),
-            ));
-        }
-        for c in &out.computed {
-            computed_type(c, r, out)?;
+            let message = format!(
+                "output {} computes columns from measures, but declares none; declare at least one aggregate",
+                out.id
+            );
+            let subject = format!("output:{}", out.id);
+            faults.fail(&subject, error("INVALID_GROUPING", message));
+        } else {
+            for c in &out.computed {
+                let subject = part_of(out, "computed", &c.name);
+                let typed = |e: &Expr| computed_type(e, &c.name, r, out).map(drop);
+                if !faults.expression(&subject, &c.expr, Place::Group(out), &typed) {
+                    faults.breaks_group(out, &c.name);
+                }
+            }
         }
         // The final predicate runs after grouping on grouped outputs, otherwise on
         // each line; either way it may read the output's own columns.
         if let Some(p) = &out.filter {
-            let scoped = if out.aggregates.is_empty() {
-                line_scope(p, out, Purpose::Typing)?
+            let subject = format!("output:{}/filter", out.id);
+            if out.aggregates.is_empty() {
+                faults.predicate(&subject, p, Place::Line(out), &|e| line_type(e, r, out));
             } else {
-                group_scope(p, r, out, Purpose::Typing)?
-            };
-            boolean(expression_type(&scoped, r)?)?;
+                faults.predicate(&subject, p, Place::Group(out), &|e| {
+                    expression_type(&group_scope(e, r, out, Purpose::Typing)?, r)
+                });
+            }
         }
     }
-    Ok(())
+}
+
+/// The features that `e` names itself.
+fn features_used(e: &Expr) -> Vec<&str> {
+    match e {
+        Expr::Feature { id } => vec![id],
+        _ => children(e).into_iter().flat_map(features_used).collect(),
+    }
+}
+
+/// The type of an expression that runs for each line of `out`.
+fn line_type(e: &Expr, r: &Recipe, out: &Output) -> Result<Option<Type>> {
+    expression_type(&line_scope(e, out, Purpose::Typing)?, r)
 }
 
 /// A measure reduces a type that its function accepts.
-fn check_measure_type(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Result<()> {
+fn check_measure_type(r: &Recipe, out: &Output, aggregate: &GroupAggregate, faults: &mut Faults) {
+    let subject = &part_of(out, "aggregate", &aggregate.name);
     let extremum = matches!(
         aggregate.function,
         AggregateFunction::Min | AggregateFunction::Max
     );
-    if aggregate.context && !extremum {
-        return Err(error(
-            "UNSUPPORTED_OPERATION",
-            format!(
-                "context reduction {} must be min or max; a broadcast value is never added up",
-                aggregate.name
-            ),
-        ));
+    if aggregate.context && !extremum && !faults.relies_on_group(out, &aggregate.name) {
+        let message = format!(
+            "context reduction {} must be min or max; a broadcast value is never added up",
+            aggregate.name
+        );
+        faults.fail(subject, error("UNSUPPORTED_OPERATION", message));
     }
-    aggregate_type(aggregate, r, out)?;
+    let type_of = |e: &Expr| line_type(e, r, out);
+    let typed = |e: &Expr| type_of(e).map(drop);
+    let sound = faults.expression(subject, &aggregate.expr, Place::Line(out), &typed)
+        && faults.check(subject, aggregate_type(aggregate, r, out));
+    if !sound {
+        faults.breaks_group(out, &aggregate.name);
+    }
     if let Some(p) = &aggregate.filter {
-        let scoped = line_scope(p, out, Purpose::Typing)?;
-        boolean(expression_type(&scoped, r)?)?;
+        faults.predicate(subject, p, Place::Line(out), &type_of);
     }
-    Ok(())
 }
 
-pub(super) fn check_outputs(r: &Recipe) -> Result<()> {
+pub(super) fn check_outputs(r: &Recipe, faults: &mut Faults) {
     for out in &r.outputs {
-        source(r, &out.anchor)?;
-        check_population_output(r, out)?;
-        if r.output(&out.anchor).is_some() {
-            check_summary_of_output(out)?;
+        let subject = &format!("output:{}", out.id);
+        // Where a path starts and what a line owns depend on the anchor.
+        if faults.relies_on(&out.anchor) || !faults.check(subject, source(r, &out.anchor)) {
+            faults.breaks(&out.id);
+            continue;
         }
+        check_population_output(r, out, faults);
+        if r.output(&out.anchor).is_some() {
+            check_summary_of_output(out, subject, faults);
+        }
+        let reached = |e: &Expr| check_output_paths(e, r, &out.anchor);
         for c in &out.columns {
-            check_output_paths(&c.expr, r, &out.anchor)?;
+            let subject = part_of(out, "column", &c.name);
+            if !faults.expression(&subject, &c.expr, Place::Alone, &reached) {
+                faults.breaks_column(out, &c.name);
+            }
         }
         if let Some(p) = &out.eligibility {
-            check_output_paths(p, r, &out.anchor)?;
+            let subject = format!("output:{}/eligibility", out.id);
+            faults.expression(&subject, p, Place::Alone, &reached);
         }
+        let reached = |e: &Expr| reached(&line_scope(e, out, Purpose::Typing)?);
         if let (Some(p), true) = (&out.filter, out.aggregates.is_empty()) {
-            check_output_paths(&line_scope(p, out, Purpose::Typing)?, r, &out.anchor)?;
+            let subject = format!("output:{}/filter", out.id);
+            faults.expression(&subject, p, Place::Line(out), &reached);
         }
-        check_grouping(r, out)?;
+        check_grouping(r, out, subject, faults);
         for aggregate in &out.aggregates {
-            check_measure(r, out, aggregate)?;
+            check_measure(r, out, aggregate, &reached, faults);
         }
     }
-    Ok(())
 }
 
 /// What a row of the output stands for: a detail record, a line or a group.
-fn check_grouping(r: &Recipe, out: &Output) -> Result<()> {
+fn check_grouping(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) {
     let names_parent =
         |rel: &Relationship| rel.to == out.anchor && rel.cardinality == Cardinality::OneToMany;
-    if out.detail && !r.relationships.iter().any(names_parent) {
-        return Err(error(
-            "INVALID_DETAIL",
-            format!(
-                "detail output {} needs a one_to_many relationship to its anchor {} that names the parent",
-                out.id, out.anchor
-            ),
-        ));
+    // A relationship that could not be read may be the one.
+    if out.detail && !r.relationships.iter().any(names_parent) && !faults.relies_on_document() {
+        let message = format!(
+            "detail output {} needs a one_to_many relationship to its anchor {} that names the parent",
+            out.id, out.anchor
+        );
+        faults.fail(subject, error("INVALID_DETAIL", message));
     }
     for g in &out.group_by {
         if !out.columns.iter().any(|c| c.name == *g) {
-            return Err(error("MISSING_REFERENCE", format!("group column {g}")));
+            faults.fail(
+                subject,
+                error("MISSING_REFERENCE", format!("group column {g}")),
+            );
         }
     }
     if out.detail && !out.aggregates.is_empty() {
-        return Err(error(
-            "INVALID_GROUPING",
-            format!(
-                "detail output {} keeps one row per detail record; aggregate it in a separate output anchored at {}",
-                out.id, out.anchor
-            ),
-        ));
+        let message = format!(
+            "detail output {} keeps one row per detail record; aggregate it in a separate output anchored at {}",
+            out.id, out.anchor
+        );
+        faults.fail(subject, error("INVALID_GROUPING", message));
     }
-    if !out.group_by.is_empty() && out.aggregates.is_empty() {
-        return Err(error(
-            "INVALID_GROUPING",
-            format!(
-                "output {} declares group_by without measures; declare at least one aggregate",
-                out.id
-            ),
-        ));
+    let reported = !out.computed.is_empty() || r.output(&out.anchor).is_some();
+    if !out.group_by.is_empty() && out.aggregates.is_empty() && !reported {
+        let message = format!(
+            "output {} declares group_by without measures; declare at least one aggregate",
+            out.id
+        );
+        faults.fail(subject, error("INVALID_GROUPING", message));
     }
-    Ok(())
 }
 
-/// What a measure reads is the anchor's to reduce. A value repeated from a coarser
-/// record would be counted once for each line.
-fn check_measure(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Result<()> {
-    // A measure's value is part of its line's status, so it cannot read it.
-    rewrite_output_refs(&aggregate.expr, &out.id, &mut |name| {
+/// What a measure reads is the anchor's to reduce. `reached` checks the paths of an
+/// expression that runs for each line.
+fn check_measure(
+    r: &Recipe,
+    out: &Output,
+    aggregate: &GroupAggregate,
+    reached: &dyn Fn(&Expr) -> Result<()>,
+    faults: &mut Faults,
+) {
+    let subject = &part_of(out, "aggregate", &aggregate.name);
+    let sound = faults.expression(subject, &aggregate.expr, Place::Line(out), &|e| {
+        reads_no_status(e, out, aggregate)?;
+        reached(e)
+    });
+    if let Some(p) = &aggregate.filter {
+        faults.expression(subject, p, Place::Line(out), reached);
+    }
+    if sound && !faults.relies_on_group(out, &aggregate.name) {
+        faults.check(subject, check_reduction(r, out, aggregate));
+    }
+}
+
+/// A measure's value is part of its line's status, so it cannot read it.
+fn reads_no_status(e: &Expr, out: &Output, aggregate: &GroupAggregate) -> Result<()> {
+    let read = |name: &str| {
         if STATUS_COLUMNS.contains(&name) {
             Err(error(
                 "MISSING_REFERENCE",
@@ -199,12 +264,13 @@ fn check_measure(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Result
         } else {
             Ok(Expr::Literal { value: Value::Null })
         }
-    })?;
+    };
+    rewrite_output_refs(e, &out.id, &mut { read }).map(drop)
+}
+
+/// A value repeated from a coarser record would be counted once for each line.
+fn check_reduction(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Result<()> {
     let expr = line_scope(&aggregate.expr, out, Purpose::Typing)?;
-    check_output_paths(&expr, r, &out.anchor)?;
-    if let Some(p) = &aggregate.filter {
-        check_output_paths(&line_scope(p, out, Purpose::Typing)?, r, &out.anchor)?;
-    }
     if aggregate.function == AggregateFunction::Sum {
         check_not_repeated(
             &format!("measure {}", aggregate.name),
@@ -237,24 +303,20 @@ fn check_measure(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Result
 
 /// An output of another output's rows groups them. Everything else about a row was
 /// decided by the output that made it.
-fn check_summary_of_output(out: &Output) -> Result<()> {
-    if out.aggregates.is_empty() {
-        return Err(error(
-            "INVALID_GROUPING",
-            format!(
-                "output {} reads the rows of output {}, so it must summarise them; declare aggregates",
-                out.id, out.anchor
-            ),
-        ));
+fn check_summary_of_output(out: &Output, subject: &str, faults: &mut Faults) {
+    // Computed columns without measures are reported with their types.
+    if out.aggregates.is_empty() && out.computed.is_empty() {
+        let message = format!(
+            "output {} reads the rows of output {}, so it must summarise them; declare aggregates",
+            out.id, out.anchor
+        );
+        faults.fail(subject, error("INVALID_GROUPING", message));
     }
     if out.eligibility.is_some() {
-        return Err(error(
-            "INVALID_GROUPING",
-            format!(
-                "output {} reads the rows of output {}, which are already selected; filter {} or give an aggregate a filter",
-                out.id, out.anchor, out.anchor
-            ),
-        ));
+        let message = format!(
+            "output {} reads the rows of output {}, which are already selected; filter {} or give an aggregate a filter",
+            out.id, out.anchor, out.anchor
+        );
+        faults.fail(subject, error("INVALID_GROUPING", message));
     }
-    Ok(())
 }

@@ -2,7 +2,7 @@
 //!
 //! [`validate`] runs the checks listed in `STAGES`, in order, and opens no file. The
 //! checks are in `check_document`, `check_sources`, `check_populations` and
-//! `check_outputs`. [`validate_bound`] adds whether the bound files can be read, and
+//! `check_outputs`, and `faults` gathers what they find. [`validate_bound`] adds whether the bound files can be read, and
 //! on request a full check of their data.
 //!
 //! [`explain()`] describes the recipe's steps, and [`output_schema`] says where every
@@ -17,6 +17,7 @@ mod declarations;
 mod expand;
 mod explain;
 mod expressions;
+mod faults;
 mod formula;
 mod identity;
 mod known_names;
@@ -43,6 +44,7 @@ pub(crate) use {
     },
     expand::expand,
     expressions::{EXPRESSION_DEPTH, children, typed_null},
+    faults::Broken,
     formula::{formula, measure_formula},
     known_names::known_names,
     levels::{level_of, levels},
@@ -52,6 +54,7 @@ pub(crate) use {
 
 use crate::model::*;
 use crate::names::names;
+use faults::Faults;
 use serde::Serialize;
 
 names! {
@@ -60,7 +63,8 @@ names! {
         Passed = "passed",
         Failed = "failed",
         Cancelled = "cancelled",
-        /// Something before it failed, or the call did not ask for it.
+        /// It left out what relies on a declaration that has a fault, or the call did
+        /// not ask for it.
         NotRun = "not-run",
     }
 }
@@ -76,13 +80,19 @@ pub struct Report {
     pub valid: bool,
     pub checks: Vec<Check>,
 }
+impl Report {
+    /// Every fault that the checks found, as one error.
+    pub fn error(&self) -> Option<Error> {
+        Error::first_of(self.checks.iter().filter_map(|c| c.diagnostic.clone()))
+    }
+}
 fn error(code: &str, message: impl Into<String>) -> Error {
     Error::new(code, Phase::Validation, message)
 }
 
 /// The ID of a check, what it covers, and the check itself.
-type Stage = (&'static str, &'static str, fn(&Recipe) -> Result<()>);
-/// The checks in the order they run. The first to fail is the last to run.
+type Stage = (&'static str, &'static str, fn(&Recipe, &mut Faults));
+/// The checks in the order they run.
 const STAGES: [Stage; 8] = [
     (
         "format",
@@ -125,65 +135,41 @@ const STAGES: [Stage; 8] = [
         check_outputs::check_outputs,
     ),
 ];
-/// Run the stages and report each one, with those after a failure as not run.
-fn static_report(r: &Recipe) -> Vec<Check> {
-    if let Err(e) = expressions::check_expression_depth(r) {
-        return vec![Check {
+/// Run the stages and report each one. `broken` is what could not be read from the
+/// document that `r` comes from.
+fn static_report(r: &Recipe, broken: Broken) -> Report {
+    let deep = expressions::too_deep(r);
+    let checks = if deep.is_empty() {
+        Faults::of(&expand(r), broken).into_checks()
+    } else {
+        let deep = deep.into_iter();
+        vec![Check {
             id: "expressions".into(),
             status: CheckStatus::Failed,
             coverage: "iterative expression depth preflight; no source data read".into(),
-            diagnostic: Some(e.with_check("expressions").completed()),
-        }];
+            diagnostic: Error::first_of(deep.map(|e| e.with_check("expressions").completed())),
+        }]
+    };
+    Report {
+        valid: checks.iter().all(|c| c.status != CheckStatus::Failed),
+        checks,
     }
-    let r = &expand(r);
-    let mut failed = false;
-    STAGES
-        .iter()
-        .map(|(id, coverage, stage)| {
-            if failed {
-                return Check {
-                    id: (*id).into(),
-                    status: CheckStatus::NotRun,
-                    coverage: "none; an earlier static check failed".into(),
-                    diagnostic: None,
-                };
-            }
-            let result = stage(r);
-            failed = result.is_err();
-            Check {
-                id: (*id).into(),
-                status: if failed {
-                    CheckStatus::Failed
-                } else {
-                    CheckStatus::Passed
-                },
-                coverage: (*coverage).into(),
-                diagnostic: result.err().map(|e| e.with_check(*id).completed()),
-            }
-        })
-        .collect()
 }
-/// Run the stages and give the first failure.
+/// Run the stages and fail with every fault they find.
 fn static_checks(r: &Recipe) -> Result<()> {
-    expressions::check_expression_depth(r)?;
-    let r = &expand(r);
-    for (_, _, stage) in STAGES {
-        stage(r)?;
-    }
-    Ok(())
+    static_report(r, Broken::default())
+        .error()
+        .map_or(Ok(()), Err)
 }
 /// `validate(recipe)`: version, reference, type, path, grain and capability
 /// validation without opening sources. It never implies data correctness.
 pub fn validate(r: &Recipe) -> Report {
-    let mut checks = static_report(r);
-    checks.push(Check {
+    let mut report = static_report(r, Broken::default());
+    report.checks.push(Check {
         id: "data".into(),
         status: CheckStatus::NotRun,
         coverage: "none; static validation reads no source data".into(),
         diagnostic: None,
     });
-    Report {
-        valid: checks.iter().all(|c| c.status != CheckStatus::Failed),
-        checks,
-    }
+    report
 }

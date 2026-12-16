@@ -1,26 +1,41 @@
 //! Checks of the document as a whole: its version, the capabilities it names and its
 //! IDs.
-use super::{error, loading::no_machine_paths};
+use super::{
+    declarations::rows_subject,
+    error,
+    faults::{Faults, cycles},
+    loading::machine_paths,
+};
 use crate::model::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-pub(super) fn check_format(r: &Recipe) -> Result<()> {
-    if r.format_version != "0.1" {
+/// The version of the document format that this build reads.
+pub(super) const FORMAT_VERSION: &str = "0.1";
+
+pub(super) fn format_version(version: &str) -> Result<()> {
+    if version != FORMAT_VERSION {
         return Err(error(
             "UNSUPPORTED_VERSION",
             format!(
-                "format_version {:?} is not accepted; this build reads exactly \"0.1\"",
-                r.format_version
+                "format_version {version:?} is not accepted; this build reads exactly {FORMAT_VERSION:?}"
             ),
         ));
     }
-    no_machine_paths(
-        &serde_json::to_value(&r.annotations).expect("annotations serialize"),
-        "annotations",
-    )
+    Ok(())
 }
 
-pub(super) fn check_capabilities(r: &Recipe) -> Result<()> {
+pub(super) fn check_format(r: &Recipe, faults: &mut Faults) {
+    if !faults.check("format_version", format_version(&r.format_version)) {
+        return;
+    }
+    let annotations = serde_json::to_value(&r.annotations).expect("annotations serialize");
+    for fault in machine_paths(&annotations, "annotations") {
+        faults.fail("annotations", fault);
+    }
+}
+
+pub(super) fn check_capabilities(r: &Recipe, faults: &mut Faults) {
+    const SUBJECT: &str = "required_capabilities";
     const SUPPORTED: [&str; 15] = [
         "sqlite",
         "population",
@@ -40,7 +55,7 @@ pub(super) fn check_capabilities(r: &Recipe) -> Result<()> {
     ];
     for cap in &r.required_capabilities {
         if !SUPPORTED.contains(&cap.as_str()) {
-            return Err(error("UNSUPPORTED_CAPABILITY", cap));
+            faults.fail(SUBJECT, error("UNSUPPORTED_CAPABILITY", cap));
         }
     }
     // Populations, completeness and allocation name the capability they need,
@@ -48,18 +63,19 @@ pub(super) fn check_capabilities(r: &Recipe) -> Result<()> {
     // read.
     let declared = |cap: &str| r.required_capabilities.iter().any(|c| c == cap);
     if !r.populations.is_empty() && !declared("population") {
-        return Err(error(
+        let fault = error(
             "UNDECLARED_CAPABILITY",
             "the recipe declares populations; add \"population\" to required_capabilities",
-        ));
+        );
+        faults.fail(SUBJECT, fault);
     }
     if r.outputs.iter().any(|o| !o.allocations.is_empty()) && !declared("allocation") {
-        return Err(error(
+        let fault = error(
             "UNDECLARED_CAPABILITY",
             "the recipe declares allocations; add \"allocation\" to required_capabilities",
-        ));
+        );
+        faults.fail(SUBJECT, fault);
     }
-    Ok(())
 }
 
 /// Names that a result directory uses for its own files.
@@ -71,125 +87,154 @@ const RESERVED_OUTPUTS: [&str; 5] = [
     "_allocation_evidence",
 ];
 
-pub(super) fn check_identifiers(r: &Recipe) -> Result<()> {
-    check_declaration_ids(r)?;
+pub(super) fn check_identifiers(r: &Recipe, faults: &mut Faults) {
+    check_declaration_ids(r, faults);
     for s in &r.sources {
         let mut unique_ids = BTreeSet::new();
         for u in &s.unique {
             if u.id.is_empty() || !unique_ids.insert(u.id.as_str()) {
-                return Err(error(
-                    "DUPLICATE_ID",
-                    format!("source {} unique check {:?}", s.id, u.id),
-                ));
+                let message = format!("source {} unique check {:?}", s.id, u.id);
+                faults.fail(&format!("source:{}", s.id), error("DUPLICATE_ID", message));
             }
         }
     }
     for out in &r.outputs {
-        check_output_names(out)?;
+        check_output_names(out, faults);
     }
-    check_output_order(r)
+    check_output_order(r, faults);
 }
 
 /// No two declarations share an ID.
-fn check_declaration_ids(r: &Recipe) -> Result<()> {
+fn check_declaration_ids(r: &Recipe, faults: &mut Faults) {
     // An output that another one reads is among the sources already.
     let read: BTreeSet<&String> = r.outputs.iter().map(|o| &o.anchor).collect();
     let outputs = r.outputs.iter().map(|o| &o.id);
+    let rows = r.sources.iter().map(|s| &s.id);
     let mut ids = BTreeSet::new();
-    for id in r
-        .sources
-        .iter()
-        .map(|s| &s.id)
-        .chain(r.relationships.iter().map(|x| &x.id))
-        .chain(r.features.iter().map(|f| &f.id))
-        .chain(outputs.filter(|id| !read.contains(id)))
+    for (id, subject) in rows
+        .map(|id| (id, rows_subject(r, id)))
+        .chain(
+            r.relationships
+                .iter()
+                .map(|x| (&x.id, format!("relationship:{}", x.id))),
+        )
+        .chain(
+            r.features
+                .iter()
+                .map(|f| (&f.id, format!("feature:{}", f.id))),
+        )
+        .chain(
+            outputs
+                .filter(|id| !read.contains(id))
+                .map(|id| (id, format!("output:{id}"))),
+        )
     {
         if id.is_empty() || !ids.insert(id) {
-            return Err(error("DUPLICATE_ID", format!("declaration ID {id:?}")));
+            let message = format!("declaration ID {id:?}");
+            faults.fail(&subject, error("DUPLICATE_ID", message));
+            faults.breaks(id);
         }
     }
-    Ok(())
 }
 
 /// An output and its columns have names that a result can use.
-fn check_output_names(out: &Output) -> Result<()> {
+fn check_output_names(out: &Output, faults: &mut Faults) {
+    let subject = format!("output:{}", out.id);
     if RESERVED_OUTPUTS.contains(&out.id.as_str()) {
-        return Err(error(
-            "DUPLICATE_ID",
-            format!("output {} is reserved for bundle metadata", out.id),
-        ));
+        let message = format!("output {} is reserved for bundle metadata", out.id);
+        faults.fail(&subject, error("DUPLICATE_ID", message));
     }
     let columns = out.columns.iter().map(|c| &c.name);
     let allocations = out.allocations.iter().map(|a| &a.name);
-    unique_names(out, columns.chain(allocations))?;
+    for name in repeated_names(out, columns.chain(allocations), &subject, faults) {
+        faults.breaks_column(out, name);
+    }
     // A group row holds its keys, measures and computed columns. Those may share
     // the name of another line column: they are never read at the same grain.
     let measures = out.aggregates.iter().map(|a| &a.name);
     let computed = out.computed.iter().map(|c| &c.name);
-    unique_names(out, out.group_by.iter().chain(measures).chain(computed))
+    let names = out.group_by.iter().chain(measures).chain(computed);
+    for name in repeated_names(out, names, &subject, faults) {
+        faults.breaks_group(out, name);
+    }
+}
+
+/// Report the names that no column can have. Gives those used more than once.
+fn repeated_names<'a>(
+    out: &Output,
+    names: impl Iterator<Item = &'a String>,
+    subject: &str,
+    faults: &mut Faults,
+) -> Vec<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut repeated = Vec::new();
+    for name in names {
+        let first = seen.insert(name);
+        if !first {
+            repeated.push(name.as_str());
+        }
+        if name.is_empty() || !first || ["_status", "_reason", "_parent"].contains(&name.as_str()) {
+            let message = format!("output {} column {name:?}", out.id);
+            faults.fail(subject, error("DUPLICATE_ID", message));
+        }
+    }
+    repeated
 }
 
 /// An output that summarises another one is declared after it.
-fn check_output_order(r: &Recipe) -> Result<()> {
-    let positions: BTreeMap<&str, usize> = r
-        .outputs
-        .iter()
-        .enumerate()
-        .map(|(position, out)| (out.id.as_str(), position))
-        .collect();
-    for (position, out) in r.outputs.iter().enumerate() {
-        let Some(&read) = positions.get(out.anchor.as_str()) else {
+fn check_output_order(r: &Recipe, faults: &mut Faults) {
+    let anchor = |id: &str| r.output(id).map(|out| out.anchor.as_str());
+    let anchored = |id| {
+        let read = anchor(id).filter(|anchor| r.output(anchor).is_some());
+        read.into_iter().collect()
+    };
+    let mut in_cycle = BTreeSet::new();
+    let mut found = Vec::new();
+    for id in cycles(r.outputs.iter().map(|out| out.id.as_str()), &anchored) {
+        // Each output reads one anchor, so following them returns here through every
+        // output of the cycle.
+        let mut cycle = vec![id];
+        let mut next = anchor(id);
+        while let Some(read) = next.filter(|read| *read != id) {
+            cycle.push(read);
+            next = anchor(read);
+        }
+        in_cycle.extend(cycle.iter().copied());
+        // Two declarations that share an ID may only look like a cycle.
+        if cycle.iter().any(|id| faults.relies_on(id)) {
             continue;
-        };
-        if read < position {
-            continue;
         }
-        // Each output reads one anchor, so following them either ends at a source
-        // or returns to this output through every output of the cycle.
-        let mut cycle = vec![out.id.as_str()];
-        let mut next = read;
-        while next != position && cycle.len() <= r.outputs.len() {
-            cycle.push(&r.outputs[next].id);
-            match positions.get(r.outputs[next].anchor.as_str()) {
-                Some(&anchor) => next = anchor,
-                None => break,
-            }
-        }
-        return Err(if next == position {
-            cycle.push(&out.id);
-            error(
-                "DEPENDENCY_CYCLE",
-                format!(
-                    "outputs summarise each other in a cycle: {}",
-                    cycle.join(" reads ")
-                ),
-            )
-        } else {
-            error(
-                "FORWARD_REFERENCE",
-                format!(
-                    "output {} reads output {}, which is declared after it; declare {} first",
-                    out.id, out.anchor, out.anchor
-                ),
-            )
-        }
-        .with_subject(format!("output:{}", out.id)));
+        cycle.push(id);
+        let message = format!(
+            "outputs summarise each other in a cycle: {}",
+            cycle.join(" reads ")
+        );
+        found.push((format!("output:{id}"), error("DEPENDENCY_CYCLE", message)));
     }
-    Ok(())
-}
-
-fn unique_names<'a>(out: &Output, names: impl Iterator<Item = &'a String>) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    for name in names {
-        if name.is_empty()
-            || !seen.insert(name)
-            || ["_status", "_reason", "_parent"].contains(&name.as_str())
+    let mut declared = BTreeSet::new();
+    for out in &r.outputs {
+        declared.insert(out.id.as_str());
+        let read = out.anchor.as_str();
+        if r.output(read).is_none()
+            || declared.contains(read)
+            || in_cycle.contains(out.id.as_str())
+            || faults.relies_on(read)
         {
-            return Err(error(
-                "DUPLICATE_ID",
-                format!("output {} column {name:?}", out.id),
-            ));
+            continue;
         }
+        let message = format!(
+            "output {} reads output {read}, which is declared after it; declare {read} first",
+            out.id
+        );
+        faults.fail(
+            &format!("output:{}", out.id),
+            error("FORWARD_REFERENCE", message),
+        );
+        // Its columns have no types yet where a later output reads them.
+        faults.breaks(&out.id);
     }
-    Ok(())
+    for (subject, fault) in found {
+        faults.fail(&subject, fault);
+    }
+    in_cycle.into_iter().for_each(|id| faults.breaks(id));
 }

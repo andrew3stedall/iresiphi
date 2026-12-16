@@ -4,7 +4,7 @@ use super::{
         activity, completeness_rule, key_path, key_reads, population_output, relationship_reads,
     },
     expand::expand,
-    expressions::check_expression_depth,
+    expressions::too_deep,
     formula::{formula, measure_formula},
     levels::{level_of, levels},
     lineage::{anchor_node, expression_node},
@@ -27,8 +27,9 @@ fn sorted<'a, T>(items: &'a [T], id: impl Fn(&T) -> &str) -> Vec<&'a T> {
 /// Logical explanation with stable declaration IDs. It never opens sources,
 /// runs data checks or claims a cost optimum.
 pub fn explain(declared: &Recipe) -> Json {
-    if let Err(e) = check_expression_depth(declared) {
-        return json!({"valid": false, "diagnostic": e.completed()});
+    let deep = too_deep(declared).into_iter().map(Error::completed);
+    if let Some(e) = Error::first_of(deep) {
+        return json!({"valid": false, "diagnostic": e});
     }
     let r = &expand(declared);
     let mut nodes = vec![];
@@ -317,10 +318,11 @@ fn computed_node(r: &Recipe, out: &Output, c: &Column) -> Json {
     let mut node = expression_node(
         format!("output:{}/computed:{}", out.id, c.name),
         "computed_column",
-        &computed_scope(c, r, out, Purpose::Lineage).unwrap_or_else(|_| c.expr.clone()),
+        &computed_scope(&c.expr, &c.name, r, out, Purpose::Lineage)
+            .unwrap_or_else(|_| c.expr.clone()),
         r,
     );
-    node["type"] = json!(computed_type(c, r, out).ok().flatten());
+    node["type"] = json!(computed_type(&c.expr, &c.name, r, out).ok().flatten());
     node["formula"] = json!(formula(&c.expr));
     node["applies"] = json!("after_grouping");
     node["grain"] = json!(out.group_by);

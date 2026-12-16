@@ -52,14 +52,16 @@ iresiphi.IresiphiError(
 | `severity` | `str \| None` | `"error"` or `"warning"`. |
 | `subject` | `str \| None` | Declaration identifier affected (e.g., `"source:rates"`, `"relationship:a_rate"`, `"output:review"`, `"population:customer_month"`). |
 | `check` | `str \| None` | Check identifier that produced the diagnostic (e.g., `"data.types"`, `"data.identity"`, `"budget"`). |
-| `remediation` | `str \| None` | Suggested user action to resolve the problem. |
+| `remediation` | `str \| None` | How to correct the problem. |
+| `loosens` | `str \| None` | How to accept the problem instead, if there is a way, such as raising a limit. It corrects nothing, so whoever reviews the recipe or policy should see it. |
+| `others` | `list[dict]` | Records of the further faults in the same recipe. See [Several mistakes at once](#several-mistakes-at-once). |
 | `record` | `dict` | Full Rust diagnostic record, including `affected_outputs`, `affected_count`, `count_status` (`"exact"` or `"unknown"`), `samples` (up to 20 source references), `samples_truncated`, `values` (only if `policy.diagnostic_values=True`), and `report_id`. |
 | `report` | [`RunResult`](../classes/run-result.md) `\| None` | Owning [`RunResult`](../classes/run-result.md) handle for failed/cancelled runs. Retains `manifest` and `diagnostics`; close it when finished. |
 | `report_id` | `str \| None` | Run ID of the owning report, if any. |
 
 ### Usage Notes
 
-- `str(err)` formats as `"{code} [{phase}] {subject}: {message}"`, followed by a `How to fix: {remediation}` line. The subject and the fix are left out when the record has none.
+- `str(err)` formats as `"{code} [{phase}] {subject}: {message}"`, followed by a `How to fix: {remediation}` line. A problem that can also be accepted has an `Or loosen the check: {loosens}` line. Each part is left out when the record has none.
 - A bound file that does not exist or cannot be opened is `SOURCE_ACCESS`. `POLICY_DENIED` means the policy refused the path: it is outside the allowed roots or goes through a symlink. Messages name the source and never print its path.
 - `IresiphiError` supports pickling (`__reduce__`); note that the live `report` handle is dropped (`None`) when pickled, while `record` and `report_id` are preserved.
 - Always close `err.report` when catching run failures if `err.report is not None`.
@@ -80,6 +82,43 @@ except iresiphi.IresiphiError as err:
 # phase: portability
 # remediation: Use int, decimal.Decimal, datetime.date, str, bool or None.
 ```
+
+### Several mistakes at once
+
+A recipe is checked as a whole, so one error lists every mistake found in it. The first is the error itself, and `err.others` has the records of the rest.
+
+```python
+import iresiphi
+from iresiphi import build as b
+
+fields = {"id": b.field("id", b.string_type()), "qty": b.field("qty", b.int64_type())}
+doc = b.recipe(
+    "demo",
+    [b.source("lines", fields, ["id"])],
+    [
+        b.output("review", "lines", [
+            b.column("id", b.ref("lines", "idd")),
+            b.column("twice", b.add(b.ref("lines", "qty"), b.lit("2"))),
+        ]),
+    ],
+)
+try:
+    iresiphi.Recipe(doc)
+except iresiphi.IresiphiError as err:
+    print(err)
+```
+
+```text
+MISSING_REFERENCE [validation] output:review/column:id: field lines.idd
+How to fix: Declare the referenced source, field, feature or relationship.
+1 more fault:
+- TYPE_MISMATCH output:review/column:twice: arithmetic requires same numeric domains
+  How to fix: Declare matching types or add an explicit cast.
+```
+
+- What relies on a declaration with a fault is not checked. The errors that would follow from that fault are therefore not listed, and correcting it can bring up a mistake that it hid.
+- A name that is not declared is listed once, with the other places that use it.
+- Mistakes that Python finds while your code builds the recipe, such as a misspelled field of a `Record`, stop on their own line and come one at a time.
 
 ---
 

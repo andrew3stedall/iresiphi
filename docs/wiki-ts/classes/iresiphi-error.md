@@ -16,10 +16,11 @@ Programmatic callers and agents should inspect **`error.code`**, **`error.phase`
 | Property | Type | Description |
 | --- | --- | --- |
 | `name` | `string` | Always `'IresiphiError'`. |
-| `message` | `string` | Formatted human summary: `` `${code} [${phase}] ${subject}: ${record.message}` ``, plus optional `\nFound: ...` (up to 3 values when `policy.diagnostic_values: true`) and `\nHow to fix: ${remediation}`. |
+| `message` | `string` | Formatted human summary: `` `${code} [${phase}] ${subject}: ${record.message}` ``, plus optional `\nFound: ...` (up to 3 values when `policy.diagnostic_values: true`), `\nHow to fix: ${remediation}`, `\nOr loosen the check: ${loosens}` and up to 20 of the `others`. |
 | `code` | `readonly string` | Stable machine-readable error code (e.g. `'MISSING_BINDING'`, `'POLICY_DENIED'`, `'HANDLE_CLOSED'`, `'CANCELLED'`, `'OUTPUT_WRITTEN'`, `'RESOURCE_LIMIT'`). |
 | `phase` | `readonly string` | Lifecycle phase where the error arose (`'validation'`, `'binding'`, `'policy'`, `'execution'`, `'node'`, `'cancellation'`, etc.). |
-| `record` | `readonly Diagnostic` | Complete Rust diagnostic record (`code`, `phase`, `message`, `severity`, `subject`, `context`, `check`, `remediation`, `affected_outputs`, `affected_count`, `count_status`, `samples`, `samples_truncated`, `values`, `report_id`). |
+| `others` | `readonly Diagnostic[]` | Records of the further faults in the same recipe. See [Several mistakes at once](#several-mistakes-at-once). |
+| `record` | `readonly Diagnostic` | Complete Rust diagnostic record (`code`, `phase`, `message`, `severity`, `subject`, `context`, `check`, `remediation`, `loosens`, `others`, `affected_outputs`, `affected_count`, `count_status`, `samples`, `samples_truncated`, `values`, `report_id`). |
 | `report` | `readonly Run \| undefined` | Owning [`Run`](run.md) handle for failed or cancelled runs, carrying `manifest` and `diagnostics`. `undefined` for pre-run errors. **Always close `error.report?.close()`.** |
 | `report_id` | `readonly string \| null` | `report.runId` when `report` is present, otherwise `null`. |
 
@@ -55,6 +56,16 @@ try {
   }
 }
 ```
+
+---
+
+## Several mistakes at once
+
+A recipe is checked as a whole, so one error lists every mistake found in it. The first is the error itself, and `error.others` has the records of the rest.
+
+- What relies on a declaration with a fault is not checked. The errors that would follow from that fault are therefore not listed, and correcting it can bring up a mistake that it hid.
+- A name that is not declared is listed once, with the other places that use it.
+- `remediation` says how to correct a fault. `loosens` says how to accept it instead, where there is a way, such as raising a limit. That corrects nothing, so whoever reviews the recipe or policy should see it.
 
 ---
 

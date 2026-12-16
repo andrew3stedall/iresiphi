@@ -420,8 +420,9 @@ impl SourceReader<'_> {
             )
             .with_subject(transfer.stage.clone())
             .with_remediation(
-                "Raise limits.transfer_keys, or use placement prefer_source or local, or transfers none; the policy is not overridden.",
-            ));
+                "Use placement prefer_source or local, or transfers none; the policy is not overridden.",
+            )
+            .with_loosening("Raise limits.transfer_keys explicitly."));
         }
         Ok(Some(KeyTransfer {
             pushed: transfer.pushed(Default::default()),

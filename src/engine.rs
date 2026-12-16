@@ -254,19 +254,15 @@ impl ExecutionContext {
         let report = crate::validation::validate(recipe);
         progress.time("static_validation", validating);
         if !report.valid {
-            // Fail with the failing check's own diagnostic (for example
-            // UNSUPPORTED_OPERATION), keeping the full static report as context.
-            let mut error = report
-                .checks
-                .iter()
-                .find_map(|c| c.diagnostic.clone())
-                .unwrap_or_else(|| {
-                    Error::new(
-                        "INVALID_RECIPE",
-                        Phase::Validation,
-                        "static validation failed",
-                    )
-                });
+            // Fail with the faults themselves (for example UNSUPPORTED_OPERATION),
+            // keeping the full static report as context.
+            let mut error = report.error().unwrap_or_else(|| {
+                Error::new(
+                    "INVALID_RECIPE",
+                    Phase::Validation,
+                    "static validation failed",
+                )
+            });
             error.context = Some(serde_json::to_string(&report).unwrap_or_default());
             return finish_failed(id, error, started, recipe, policy, &progress);
         }
@@ -400,9 +396,8 @@ struct Execution {
 pub(crate) fn evidence_budget(message: impl Into<String>) -> Error {
     Error::new("RESOURCE_LIMIT", Phase::Evidence, message)
         .with_check("budget.evidence")
-        .with_remediation(
-            "Raise limits.candidate_pairs or limits.output_bytes explicitly, or narrow the selected population; evidence is never truncated.",
-        )
+        .with_remediation("Narrow the selected population; evidence is never truncated.")
+        .with_loosening("Raise limits.candidate_pairs or limits.output_bytes explicitly.")
 }
 
 /// Key components of a lookup as plain JSON, for opted-in diagnostic values.

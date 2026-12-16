@@ -243,12 +243,12 @@ fn type_errors_say_where_the_value_is_and_what_was_expected() {
         (
             "r1,A,1.50,,2026-02-01\n",
             "record 2, field start: the value is missing, and the field is not nullable",
-            "declare the field nullable",
+            "Supply the value in the file",
         ),
         (
             "r1,A,\\N,2026-01-01,\\N\n",
             "record 2, field rate: the value is missing, and the field is not nullable",
-            "declare the field nullable",
+            "Supply the value in the file",
         ),
         (
             "r1,A,ten,2026-01-01,\\N\nr2,B,\\N,2026-01-01,\\N\n",
@@ -261,6 +261,10 @@ fn type_errors_say_where_the_value_is_and_what_was_expected() {
         assert!(
             d.remediation.as_ref().unwrap().contains(remediation),
             "{d:?}"
+        );
+        assert_eq!(
+            d.loosens.as_deref(),
+            (d.code == "NULL_REQUIRED").then_some("Declare the field nullable.")
         );
         assert!(d.values.is_none(), "values stay out unless opted in");
     }
