@@ -634,7 +634,7 @@
         "limit": {
           "counted": "before any member is read",
           "name": "anchor_rows",
-          "value": 100000
+          "value": 1000000
         },
         "members": 6,
         "period_field": "month",
@@ -1271,7 +1271,7 @@
           "limit": {
             "counted": "before any member is read",
             "name": "anchor_rows",
-            "value": 100000
+            "value": 1000000
           },
           "members": 6,
           "period_field": "month",
@@ -1922,7 +1922,7 @@
           "limit": {
             "counted": "before any member is read",
             "name": "anchor_rows",
-            "value": 100000
+            "value": 1000000
           },
           "members": 6,
           "period_field": "month",
@@ -2572,7 +2572,7 @@
           "limit": {
             "counted": "before any member is read",
             "name": "anchor_rows",
-            "value": 100000
+            "value": 1000000
           },
           "members": 6,
           "period_field": "month",

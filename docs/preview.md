@@ -131,23 +131,23 @@ full record. Allocation quantities are still held whole. See slice 7,
 
 ## Resource profile
 
-The policy sets allowed read and output roots and these limits. The values below are the defaults. They are admission limits, not measured capacity, and any of them can be raised in the policy. The run manifest records the limits each run used.
+The policy sets allowed read and output roots and these limits. The values below are the defaults. They are admission limits, not measured capacity, and any of them can be raised in the policy. An invoice review of 1 million lines with three lookups and a detail table runs within them and peaks at about 600 MiB on a six-core laptop. The run manifest records the limits each run used.
 
 | Limit (`policy.limits`) | Default | What it bounds |
 | --- | --- | --- |
 | `engine_bytes` | 256 MiB | Memory for the lookup joins; no spill |
-| `file_bytes` | 64 MiB | One input file, counted while reading |
+| `file_bytes` | 256 MiB | One input file, counted while reading |
 | `input_bytes` | 256 MiB | All encoded input of a run |
 | `xlsx_bytes` | 256 MiB | Actual decompressed bytes of all XLSX parts |
-| `worksheet_cells` | 1,000,000 | Decoded cells per worksheet |
+| `worksheet_cells` | 10,000,000 | Decoded cells per worksheet |
 | `field_bytes` | 1 MiB | One field or token |
 | `json_depth` | 64 | JSON nesting |
-| `anchor_rows` | 100,000 | Invoice lines per anchor source |
-| `component_rows` | 1,000,000 | Rows of a one-to-many detail source |
-| `lookup_rows` | 100,000 | Rows of each other source |
-| `candidate_pairs` | 1,000,000 | Qualified lookup candidates, and candidate plus detail evidence records |
-| `output_bytes` | 256 MiB | Serialized results and evidence, and bundle bytes |
-| `retained_bytes` | 256 MiB | Retained source materialization and memory results (a streamed anchor or spilled source counts its key records; a bundle run retains no results), and the rows of an output that a later output still has to read |
+| `anchor_rows` | 1,000,000 | Rows per anchor source, and members per population |
+| `component_rows` | 10,000,000 | Rows of a one-to-many detail source |
+| `lookup_rows` | 1,000,000 | Rows of each other source |
+| `candidate_pairs` | 10,000,000 | Qualified lookup candidates, and candidate plus detail evidence records |
+| `output_bytes` | 512 MiB | Serialized results and evidence, and bundle bytes |
+| `retained_bytes` | 256 MiB | Retained source materialization and memory results (a streamed anchor or spilled source counts the memory its key records take; a bundle run retains no results), and the rows of an output that a later output still has to read |
 | `batch_rows` | 8,192 | Rows per batch |
 | `batch_bytes` | 16 MiB | Decoded bytes per batch; one larger record is rejected |
 | `target_bytes` | 16 MiB | Serialized records of one lookup target or one-to-many detail held in memory; a larger one keeps its key records and reads the rest from a temporary file in `policy.spill_directory` or its SQLite snapshot |
@@ -157,7 +157,7 @@ The policy sets allowed read and output roots and these limits. The values below
 
 A run that exceeds a limit fails with `RESOURCE_LIMIT` and publishes nothing. Each execution context runs one run at a time, and another attempt gets `RUN_BUSY`. Engine joins use two partitions. Independent sources are read, large files decoded and output lines built on worker threads, up to six for each of those jobs (fewer on smaller machines); the bundle, limits and diagnostics are the same as on one thread.
 
-These limits do not cap process memory. DataFusion does not track every allocation, the adapters hold each held source's rows and each streamed source's encoded bytes in memory, and a spilled source writes its records to a temporary file, and Python owns any values it copies out. The manifest reports the tracked engine reservation peak (`engine_peak_reservation`) separately from the process's peak resident set (`peak_rss`, read from `/proc/self/status`). That peak covers the whole process lifetime, not one run. If you need a hard memory ceiling, run Iresiphi in an OS-isolated process with its own limits. [The 100,000-line measurement](measurements/workload-100k.md) shows what one complete run used on one machine. That measurement recorded evidence for every line (now `evidence: full`), which at that size produces 757 MB and needs `output_bytes` and `retained_bytes` raised to 1 GiB. Under the default evidence level the same workload runs within the default limits.
+These limits do not cap process memory. A recipe whose lines all match the same million records reaches about 2.8 GB within the defaults. DataFusion does not track every allocation, the adapters hold each held source's rows and each streamed source's encoded bytes in memory, and a spilled source writes its records to a temporary file, and Python owns any values it copies out. The manifest reports the tracked engine reservation peak (`engine_peak_reservation`) separately from the process's peak resident set (`peak_rss`, read from `/proc/self/status`). That peak covers the whole process lifetime, not one run. If you need a hard memory ceiling, run Iresiphi in an OS-isolated process with its own limits. [The 100,000-line measurement](measurements/workload-100k.md) shows what one complete run used on one machine. That measurement recorded evidence for every line (now `evidence: full`), which at that size produces 757 MB and needs `output_bytes` raised to 1 GiB, and `retained_bytes` as well for a run without a bundle. Under the default evidence level the same workload runs within the default limits.
 
 ## Explicit populations and allocation
 

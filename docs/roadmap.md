@@ -88,7 +88,7 @@ Tracked in [#181](https://github.com/andrew3stedall/iresiphi/issues/181).
 1. Build the key index on several threads.
 2. Hold keys and number columns in compact arrays instead of one map per record. Try it on one path first, because it touches much of the engine.
 3. Build customer-by-month keys without a map per member. That run gains little from more cores today.
-4. Review the default limits against measurements. `anchor_rows` stops at 100,000 lines, so the 500,000 sales example has to raise it.
+4. Review the default limits against measurements. `anchor_rows` stopped at 100,000 lines, so the 500,000 sales example had to raise it.
 
 **Done when** a run uses as many threads as still make it faster, the 400k run peaks under 400 MiB, and 2 million lines run on this laptop.
 
@@ -97,6 +97,8 @@ Tracked in [#181](https://github.com/andrew3stedall/iresiphi/issues/181).
 **Allocator.** mimalloc keeps freed memory for a moment. Returning it at once took the 400k run on all cores from 443 to 363 MiB, but made runs on one core 7 to 55% slower, so it keeps its default.
 
 **Memory.** The 400k run peaks at about 330 MiB on all cores and 280 MiB on one, against 850 and 760 MiB before this work. The last step reads a JSON file in batches of records instead of holding all its values at once, and keeps errors out of the buffers that the identity check fills. Records still wait for the end of a JSON file when a field around them is missing or comes after them.
+
+**Limits.** An invoice review of 1 million lines now runs within the defaults, where one of 400,000 lines had to raise five of them. The limits on rows, cells and pairs went up tenfold, `file_bytes` to 256 MiB and `output_bytes` to 512 MiB. The limits that bound memory stayed, and `retained_bytes` now counts the memory a key record takes instead of its size as JSON. A lookup on a key that many records share used to take 1.9 GB before it failed at 1,000 records on each side; it now takes about 400 MiB. The most memory found within the new defaults is 2.8 GB, when every line matches the same million records. A population of 960,000 members takes 2.1 GB, which item 3 would lower.
 
 ## 5. More sources (L)
 

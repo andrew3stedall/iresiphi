@@ -203,7 +203,7 @@ if __name__ == "__main__":
     parser.add_argument("--byte-limit", type=int, default=None, help="set the policy's output_bytes and retained_bytes limits (the 100,000-line workload uses 1073741824)")
     parser.add_argument("--evidence", choices=["problems", "full"], default=None, help="set the policy's evidence level (the default records only lines that did not resolve; full at 100,000 lines needs --byte-limit 1073741824)")
     parser.add_argument("--workload", choices=["invoice", "customer-month"], default="invoice", help="which workload to write (default: the two-supplier invoice review)")
-    parser.add_argument("--customers", type=int, default=8000, help="customer-month only: customers; 8,000 customers make 96,000 members, under the default limits.anchor_rows")
+    parser.add_argument("--customers", type=int, default=8000, help="customer-month only: customers; 8,000 customers make 96,000 members, and limits.anchor_rows bounds them")
     parser.add_argument("--transactions", type=int, default=350000, help="customer-month only: transactions")
     args = parser.parse_args()
     if args.workload == "customer-month":
