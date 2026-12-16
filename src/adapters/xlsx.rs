@@ -78,7 +78,7 @@ pub(super) fn read_xlsx(
     let count = (end_row as usize + 1).saturating_sub(settings.header_row as usize + 1);
     decode_records(
         split,
-        runs(count),
+        |submit| runs(count).try_for_each(submit),
         |mut run, emit| {
             let shared = shared.copy();
             run.try_for_each(|n| {

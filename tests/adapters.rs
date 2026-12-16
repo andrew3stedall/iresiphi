@@ -417,3 +417,64 @@ fn xlsx_error_cells_fail() {
         "XLSX_CELL_ERROR"
     );
 }
+/// `lines` of `count` records, large enough for a file to be read on several threads.
+fn many_lines(count: usize, record: impl Fn(usize) -> String) -> String {
+    let lines: Vec<_> = (0..count).map(record).collect();
+    format!("\"lines\":[{}]", lines.join(","))
+}
+fn padded(n: usize, amount: &str) -> String {
+    let pad = "x".repeat(100);
+    format!(r#"{{"id":"{n}","amount":"{amount}","pad":"{pad}"}}"#)
+}
+#[test]
+fn a_field_around_the_records_is_read_wherever_it_stands() {
+    let lines = many_lines(3000, |n| padded(n, "1.00"));
+    for (document, path, supplier) in [
+        (format!(r#"{{"supplier":"A",{lines}}}"#), "/supplier", "A"),
+        (format!(r#"{{{lines},"supplier":"A"}}"#), "/supplier", "A"),
+        // Found only once 1,700 records have been read.
+        (format!("{{{lines}}}"), "/lines/1700/id", "1700"),
+    ] {
+        let (_dir, mut r, b, p) = fixture("json", document.as_bytes());
+        let projection = &mut r.sources[0].projection;
+        projection.fields.get_mut("supplier").unwrap().path = path.into();
+        let rows = read_sources(&r, &b, &p, &AtomicBool::new(false)).unwrap();
+        let rows = &rows["lines"];
+        assert_eq!(rows.len(), 3000);
+        for (n, row) in rows.iter().enumerate() {
+            let text = |value: &str| Value::String {
+                value: value.into(),
+            };
+            assert_eq!(row.fields["id"], text(&n.to_string()));
+            assert_eq!(row.fields["supplier"], text(supplier), "{path}");
+            assert_eq!(row.reference.location, format!("/lines/{n}"));
+        }
+    }
+}
+#[test]
+fn an_error_after_the_records_outranks_a_refused_record() {
+    let bad = many_lines(3000, |n| padded(n, if n == 3 { "bad" } else { "1.00" }));
+    let good = many_lines(3000, |n| padded(n, "1.00"));
+    for (rest, code) in [
+        (r#","unused":{"x":1,"x":2}}"#, "DUPLICATE_JSON_KEY"),
+        (",}", "INVALID_JSON"),
+    ] {
+        for (lines, rows) in [(&bad, 1_000_000), (&good, 600)] {
+            let document = format!(r#"{{"supplier":"A",{lines}{rest}"#);
+            let (_dir, r, b, mut p) = fixture("json", document.as_bytes());
+            p.limits.lookup_rows = rows;
+            let error = read_sources(&r, &b, &p, &AtomicBool::new(false)).unwrap_err();
+            assert_eq!(error.code, code);
+        }
+    }
+    for (lines, rows, code) in [
+        (&bad, 1_000_000, "INVALID_DECIMAL"),
+        (&good, 600, "RESOURCE_LIMIT"),
+    ] {
+        let document = format!(r#"{{"supplier":"A",{lines}}}"#);
+        let (_dir, r, b, mut p) = fixture("json", document.as_bytes());
+        p.limits.lookup_rows = rows;
+        let error = read_sources(&r, &b, &p, &AtomicBool::new(false)).unwrap_err();
+        assert_eq!(error.code, code);
+    }
+}

@@ -96,6 +96,8 @@ Tracked in [#181](https://github.com/andrew3stedall/iresiphi/issues/181).
 
 **Allocator.** mimalloc keeps freed memory for a moment. Returning it at once took the 400k run on all cores from 443 to 363 MiB, but made runs on one core 7 to 55% slower, so it keeps its default.
 
+**Memory.** The 400k run peaks at about 330 MiB on all cores and 280 MiB on one, against 850 and 760 MiB before this work. The last step reads a JSON file in batches of records instead of holding all its values at once, and keeps errors out of the buffers that the identity check fills. Records still wait for the end of a JSON file when a field around them is missing or comes after them.
+
 ## 5. More sources (L)
 
 Tracked in [#182](https://github.com/andrew3stedall/iresiphi/issues/182).

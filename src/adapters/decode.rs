@@ -240,21 +240,21 @@ fn decode_chunk<'a, J>(
     }
 }
 
-/// Decode the records of `jobs`, consecutive parts of one source, on up to
-/// `split.threads` threads and hand them to `sink` in source order. Whatever a
-/// job decoded reaches the sink before the error that ended it, so a source
-/// fails as it does when one thread decodes it.
+/// Decode the records of the jobs `produce` submits, consecutive parts of one
+/// source, on up to `split.threads` threads and hand them to `sink` in source
+/// order. Whatever a job decoded reaches the sink before the error that ended it,
+/// so a source fails as it does when one thread decodes it. `produce` runs on the
+/// caller's thread and waits while enough jobs are under way.
 pub(super) fn decode_records<J: Send>(
     split: Split<'_>,
-    jobs: impl Iterator<Item = J>,
+    produce: impl FnOnce(&mut dyn FnMut(J) -> Result<()>) -> Result<()>,
     decode: impl Fn(J, &mut dyn FnMut(Decoded) -> Result<()>) -> Result<()> + Sync,
     cancel: &AtomicBool,
     sink: &mut dyn RowSink,
 ) -> Result<()> {
     let mut failures = ValueFailures::default();
-    let mut jobs = jobs;
     if split.threads < 2 {
-        jobs.try_for_each(|job| {
+        produce(&mut |job| {
             decode(job, &mut |record| match record {
                 Ok(record) => sink.push(record.row),
                 Err(failed) => failures.record(failed.0, &failed.1),
@@ -270,7 +270,7 @@ pub(super) fn decode_records<J: Send>(
     crate::parallel::ordered(
         split.threads,
         |job| decode_chunk(split, job, &decode),
-        |submit| jobs.try_for_each(submit),
+        produce,
         |mut chunk: Chunk| {
             check_cancel(cancel)?;
             // The collector counts what it keeps of these records.
@@ -366,7 +366,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let read = decode_records(
             split,
-            0..64usize,
+            |submit| (0..64usize).try_for_each(submit),
             |job, push| {
                 for _ in 0..CHUNK_ROWS {
                     push(Ok(blank_row(&names, &reference).into()))?;

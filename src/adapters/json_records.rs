@@ -6,9 +6,14 @@
 //! projected values. No document tree is built: unprojected values are checked
 //! and dropped, and object keys are compared borrowed where the input allows.
 //!
+//! Records are handed over in batches while the document is still being read, so
+//! that a large file's values are never all held at once. An error in the rest of
+//! the document still outranks any error about a record: a read in order goes on
+//! checking after a record was refused.
+//!
 //! Speculative reads can parse disjoint ranges of a root array in parallel.
-//! A failed speculation is retried on the original document, which checks
-//! structural errors before delivering rows and preserves diagnostic order.
+//! A failed speculation is retried in order on the original document, which
+//! preserves diagnostic order.
 use super::{
     check_cancel,
     decode::{CHUNK_ROWS, Decoded, Shared, Split, decode_records, runs},
@@ -25,7 +30,10 @@ use std::{
     borrow::Cow,
     collections::HashSet,
     fmt,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// serde_json's name for the one-entry map that carries a number's exact text
@@ -145,6 +153,17 @@ enum ArrayFound {
     Records,
 }
 
+/// Consecutive records whose values are all known, ready to become rows. Ends of
+/// ranges count from the first record of the batch.
+struct Batch {
+    /// Records of the document before these.
+    first: usize,
+    count: usize,
+    locations: Vec<(usize, String)>,
+    parents: Vec<Vec<(usize, Converted)>>,
+    shared: Arc<Vec<Option<Converted>>>,
+}
+
 struct Decoder<'t, 'de> {
     cancel: &'t AtomicBool,
     /// The document bytes, to tell keys read from them from serde_json's own.
@@ -167,11 +186,23 @@ struct Decoder<'t, 'de> {
     fields: &'t [(&'t String, &'t Field, Format<'t>)],
     max_rows: usize,
     failure: Option<Error>,
-    /// Resolved values, by field position. Document-level fields keep theirs;
-    /// record fields are moved into `records` as each record ends.
+    /// Resolved values, by field position. Document-level fields keep theirs until
+    /// the first batch; record fields are moved into `records` as each record ends.
     found: Vec<Found>,
+    /// Positions of the fields read once from around the records.
+    document_fields: &'t [usize],
+    /// The document-level fields, once a batch needed them.
+    shared: Option<Arc<Vec<Option<Converted>>>>,
+    /// Takes each batch with the values of its own records.
+    deliver: &'t mut dyn FnMut(Batch, Vec<Found>) -> Result<()>,
+    /// Whether the rest of the document is still checked once a record is refused.
+    check_rest: bool,
+    refused: Option<Error>,
+    /// Records in the batches before this one.
+    delivered: usize,
     /// Positions of the fields resolved per record.
     record_fields: &'t [usize],
+    /// The values of the records since the last batch, and how many records those are.
     records: Vec<Found>,
     record_count: usize,
     array: ArrayFound,
@@ -281,6 +312,57 @@ impl<'t, 'de> Decoder<'t, 'de> {
             self.records.push(std::mem::take(&mut self.found[i]));
         }
         self.record_count += 1;
+    }
+    /// An element of the outermost record array is complete: hand its records over
+    /// once there are enough. A document-level field not found yet may follow the
+    /// records, which then wait for it.
+    fn end_element<E: de::Error>(&mut self) -> std::result::Result<(), E> {
+        let waits = |decoder: &Self| {
+            let mut fields = decoder.document_fields.iter();
+            decoder.shared.is_none() && fields.any(|&i| matches!(decoder.found[i], Found::Absent))
+        };
+        if self.record_count < CHUNK_ROWS || waits(self) {
+            return Ok(());
+        }
+        self.hand_over().map_err(|error| {
+            self.failure = Some(error);
+            E::custom("a record was refused")
+        })
+    }
+    /// Deliver the records read since the last batch.
+    fn hand_over(&mut self) -> Result<()> {
+        let count = std::mem::take(&mut self.record_count);
+        if count == 0 {
+            return Ok(());
+        }
+        let shared = self.shared.get_or_insert_with(|| {
+            let mut shared: Vec<_> = self.fields.iter().map(|_| None).collect();
+            for &i in self.document_fields {
+                let found = std::mem::take(&mut self.found[i]);
+                shared[i] = Some(convert(found, self.fields[i]).map_err(Box::new));
+            }
+            Arc::new(shared)
+        });
+        let batch = Batch {
+            first: self.delivered,
+            count,
+            locations: std::mem::take(&mut self.locations),
+            parents: self.inherited.iter_mut().map(std::mem::take).collect(),
+            shared: Arc::clone(shared),
+        };
+        self.delivered += count;
+        let next = Vec::with_capacity(CHUNK_ROWS * self.record_fields.len());
+        let records = std::mem::replace(&mut self.records, next);
+        if self.refused.is_some() {
+            return Ok(());
+        }
+        match (self.deliver)(batch, records) {
+            Err(error) if self.check_rest => {
+                self.refused = Some(error);
+                Ok(())
+            }
+            delivered => delivered,
+        }
     }
     /// True for the key serde_json synthesizes for a number, never for a key
     /// read from the document.
@@ -489,11 +571,14 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
                 if parent {
                     decoder.finish_parent(depth, start, prefix_len, more)?;
                 } else if more {
-                    if depth > 0 && decoder.record_count >= decoder.max_rows {
+                    if depth > 0 && decoder.delivered + decoder.record_count >= decoder.max_rows {
                         decoder.failure = Some(err("RESOURCE_LIMIT", "source row count"));
                         return Err(de::Error::custom("too many records"));
                     }
                     decoder.end_record();
+                }
+                if depth == 0 && more {
+                    decoder.end_element()?;
                 }
             }
             if !more {
@@ -567,14 +652,6 @@ pub(super) struct Scan<'a> {
     pub skip_unselected: bool,
 }
 
-struct Projected {
-    records: Vec<Found>,
-    count: usize,
-    locations: Vec<(usize, String)>,
-    parents: Vec<Vec<(usize, Converted)>>,
-    shared: Vec<Option<Converted>>,
-}
-
 /// Add the place of element `index` of an array: the next step of a JSON pointer, or the
 /// number of a line.
 fn push_place(location: &mut String, index: usize, by_line: bool) {
@@ -646,8 +723,17 @@ pub(super) fn decode(
         root.insert(&json_pointer_tokens(array)?, Target::Array);
     }
     let record_fields = &levels[steps.len()].fields;
+    let document_fields: Vec<usize> = (0..fields.len())
+        .filter(|&i| !per_record(fields[i].1))
+        .collect();
+    // Bytes read before hold no error, and a speculative read that fails is repeated.
+    let check_rest = scan.is_some() && split.prepare.is_none();
     check_cancel(cancel)?;
-    let parse = |bytes: &[u8], outer_start: usize, max_rows: usize| -> Result<Projected> {
+    let parse = |bytes: &[u8],
+                 outer_start: usize,
+                 max_rows: usize,
+                 deliver: &mut dyn FnMut(Batch, Vec<Found>) -> Result<()>|
+     -> Result<()> {
         let mut decoder = Decoder {
             cancel,
             input: bytes.as_ptr_range(),
@@ -667,6 +753,12 @@ pub(super) fn decode(
             outer_start,
             failure: None,
             found: (0..fields.len()).map(|_| Found::Absent).collect(),
+            document_fields: &document_fields,
+            shared: None,
+            deliver,
+            check_rest,
+            refused: None,
+            delivered: 0,
             record_fields,
             records: Vec::new(),
             record_count: 0,
@@ -719,40 +811,21 @@ pub(super) fn decode(
                 ));
             }
         }
-        let Decoder {
-            found,
-            records,
-            record_count,
-            locations,
-            inherited: parents,
-            ..
-        } = decoder;
-        // Document-level fields resolve once and are shared by every record.
-        let mut shared: Vec<Option<Converted>> = (0..fields.len()).map(|_| None).collect();
-        for (i, found) in found.into_iter().enumerate() {
-            if !per_record(fields[i].1) {
-                shared[i] = Some(convert(found, fields[i]).map_err(Box::new));
-            }
-        }
-        Ok(Projected {
-            records,
-            count: record_count,
-            locations,
-            parents,
-            shared,
-        })
+        decoder.hand_over()?;
+        decoder.refused.map_or(Ok(()), Err)
     };
     let template = Shared::new(source, reference);
-    let build = |data: &Projected,
+    let build = |batch: &Batch,
                  run: std::ops::Range<usize>,
                  own: Vec<Found>,
                  emit: &mut dyn FnMut(Decoded) -> Result<()>| {
-        let Projected {
+        let Batch {
+            first,
             locations,
             parents,
             shared,
             ..
-        } = data;
+        } = batch;
         let template = template.copy();
         let mut own = own.into_iter();
         let mut group = locations.partition_point(|(end, _)| *end <= run.start);
@@ -768,7 +841,7 @@ pub(super) fn decode(
             if let Some(array) = array {
                 let location = &mut row.reference.location;
                 let (array, index) = if steps.is_empty() {
-                    (array, index)
+                    (array, first + index)
                 } else {
                     if index >= locations[group].0 {
                         group += 1;
@@ -838,10 +911,9 @@ pub(super) fn decode(
         && scan.cuts[0].0 <= 256 << 10
         && bytes.len() - scan.cuts.last().unwrap().0 <= 256 << 10
     {
-        let jobs = 0..=scan.cuts.len();
         return decode_records(
             split,
-            jobs,
+            |submit| (0..=scan.cuts.len()).try_for_each(submit),
             |part, emit| {
                 let (start, index) = if part == 0 {
                     (0, 0)
@@ -857,25 +929,30 @@ pub(super) fn decode(
                     *slice.last_mut().unwrap() = b']';
                 }
                 // Very dense fragments fall back to ordinary row-sized jobs.
-                let mut data = parse(&slice, index, scan.max_rows.min(4 * CHUNK_ROWS))?;
-                let own = std::mem::take(&mut data.records);
-                build(&data, 0..data.count, own, emit)
+                let max_rows = scan.max_rows.min(4 * CHUNK_ROWS);
+                parse(&slice, index, max_rows, &mut |batch, own| {
+                    build(&batch, 0..batch.count, own, emit)
+                })
             },
             cancel,
             rows,
         );
     }
-    let mut data = parse(bytes, 0, scan.as_ref().map_or(usize::MAX, |s| s.max_rows))?;
+    let max_rows = scan.as_ref().map_or(usize::MAX, |s| s.max_rows);
     let width = record_fields.len();
-    let mut values = std::mem::take(&mut data.records).into_iter();
-    let jobs = runs(data.count).map(|run| {
-        let own = values.by_ref().take(run.len() * width).collect();
-        (run, own)
-    });
     decode_records(
         split,
-        jobs,
-        |(run, own), emit| build(&data, run, own, emit),
+        |submit| {
+            parse(bytes, 0, max_rows, &mut |batch, own| {
+                let batch = Arc::new(batch);
+                let mut own = own.into_iter();
+                runs(batch.count).try_for_each(|run| {
+                    let own = own.by_ref().take(run.len() * width).collect();
+                    submit((Arc::clone(&batch), run, own))
+                })
+            })
+        },
+        |(batch, run, own), emit| build(&batch, run, own, emit),
         cancel,
         rows,
     )
