@@ -292,7 +292,7 @@ pub(super) fn read_csv(
     };
     decode_records(
         split,
-        jobs.into_iter(),
+        |submit| jobs.into_iter().try_for_each(submit),
         |(mut reader, first, records): (CsvRecords<'_>, usize, Option<usize>), emit| {
             let shared = shared.copy();
             let mut read = 0;
