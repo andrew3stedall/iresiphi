@@ -15,8 +15,9 @@ use std::{
     },
 };
 
-/// Most worker threads one stage of a run starts.
-const MAX_WORKERS: usize = 8;
+/// Most worker threads one stage of a run starts. With more, the workloads of
+/// `scripts/bench/workloads.py` take more CPU time and on average end no sooner.
+const MAX_WORKERS: usize = 6;
 /// Jobs handed out and not yet taken back, per worker.
 pub(crate) const QUEUED_PER_WORKER: usize = 2;
 /// Worker stacks match a main thread's: expressions and JSON are walked
