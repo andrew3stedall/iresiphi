@@ -7,7 +7,7 @@
 //!
 //! Outside the engine a run reads independent sources at the same time and builds
 //! output lines and allocation entries on up to `workers` threads: the CPUs the
-//! process may use, at most eight (`workers` in the manifest; 1 means the run stays
+//! process may use, at most six (`workers` in the manifest; 1 means the run stays
 //! on its thread). Each large file being read, and each streamed anchor being
 //! decoded, may have one more thread feeding it. At most two chunks of lines per
 //! worker wait to be written, each at most 512 lines of one batch. Sources read at
@@ -278,26 +278,7 @@ pub(crate) fn row_json_size(row: &Row) -> usize {
 /// Size of a row whose originals have already been measured.
 pub(crate) fn row_json_size_with_originals(row: &Row, raw: u128) -> usize {
     let fields = typed_map_size(row.fields.len(), row.fields.iter());
-    json_size_of(fields, raw, &row.reference, &row.reference.location)
-}
-
-/// Size of a key record, which has no original values, from its fields. `file` gives
-/// the rest of its reference.
-pub(crate) fn key_json_size<'a>(
-    fields: impl ExactSizeIterator<Item = (&'a String, ValueRef<'a>)>,
-    file: &SourceReference,
-    location: &str,
-) -> usize {
-    let originals = container_size(0, std::iter::empty());
-    json_size_of(
-        typed_map_size(fields.len(), fields),
-        originals,
-        file,
-        location,
-    )
-}
-
-fn json_size_of(fields: u128, raw: u128, reference: &SourceReference, location: &str) -> usize {
+    let reference = &row.reference;
     let size =
         br#"{"fields":,"reference":{"source":,"binding":,"fingerprint":,"location":},"raw":}"#.len()
             as u128
@@ -306,7 +287,7 @@ fn json_size_of(fields: u128, raw: u128, reference: &SourceReference, location: 
             + string_size(&reference.source)
             + string_size(&reference.binding)
             + string_size(&reference.fingerprint)
-            + string_size(location);
+            + string_size(&reference.location);
     usize::try_from(size).unwrap_or(usize::MAX)
 }
 

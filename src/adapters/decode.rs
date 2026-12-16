@@ -120,8 +120,6 @@ pub(super) enum Item {
     Record {
         row: Option<Row>,
         size: usize,
-        /// Serialized size of its key record.
-        kept: usize,
         /// End of its serialized form in the chunk's text, and of its key record in
         /// the chunk's keys.
         ends: (usize, usize),
@@ -176,7 +174,6 @@ fn decode_chunk<'a, J>(
             items.push(Item::Record {
                 row: Some(row),
                 size: 0,
-                kept: 0,
                 ends: (0, 0),
             });
             return Ok(());
@@ -201,15 +198,13 @@ fn decode_chunk<'a, J>(
                 "retained source materialization bytes",
             )?;
         }
-        let mut kept = 0;
         if let Some(keep) = keep {
-            kept = crate::spill::encode_key(&mut keys, &row, keep);
+            crate::spill::encode_key(&mut keys, &row, keep);
             file.get_or_insert_with(|| row.reference.clone());
         }
         items.push(Item::Record {
             row: (!drop_rows).then_some(row),
             size,
-            kept,
             ends: (text.len(), keys.len()),
         });
         Ok(())
@@ -283,19 +278,13 @@ pub(super) fn decode_records<J: Send>(
                     Item::Record { row: Some(row), .. } if split.prepare.is_none() => {
                         sink.push(row)?
                     }
-                    Item::Record {
-                        row,
-                        size,
-                        kept,
-                        ends,
-                    } => {
+                    Item::Record { row, size, ends } => {
                         let prepare = split.prepare;
                         sink.push_ready(Ready {
                             row,
                             size: prepare.map(|_| size),
                             kept: chunk.file.as_ref().map(|file| Kept {
                                 encoded: &chunk.keys[start.1..ends.1],
-                                size: kept,
                                 file,
                             }),
                             text: prepare

@@ -35,7 +35,7 @@ pub(super) fn check_identities(
         check_cancel(cancel).map_err(subject)?;
         let row = rows.at(i);
         let hash = crate::scalar::key_hash(&hashing, &row.values(&identity)).map_err(subject)?;
-        Ok::<_, Error>((hash, row.json_size()))
+        Ok::<_, Error>((hash, row.retained_size()))
     };
     crate::parallel::ordered(
         if parallel && rows.len() > CHUNK_ROWS {

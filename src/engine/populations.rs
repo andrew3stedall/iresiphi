@@ -257,8 +257,8 @@ pub(super) fn materialize_populations(
     })
 }
 
-/// Serialized bytes of the source records held, measured only for a recipe that goes
-/// on to retain allocation entries or the rows of an output.
+/// What the source records held count toward `limits.retained_bytes`, measured only
+/// for a recipe that goes on to retain allocation entries or the rows of an output.
 fn retained_bytes(
     recipe: &Recipe,
     sources: &BTreeMap<String, HeldRows>,
@@ -272,7 +272,7 @@ fn retained_bytes(
             if index % 1024 == 0 {
                 check(cancel)?;
             }
-            retained = retained.saturating_add(row.json_size());
+            retained = retained.saturating_add(row.retained_size());
         }
     }
     Ok(retained)
