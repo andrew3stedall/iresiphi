@@ -291,6 +291,7 @@ fn inspect(
         }
         inspected
     });
+    let total: usize = inspected.iter().flatten().map(|part| part.2.len()).sum();
     let mut next = 1u32;
     let mut cells = Vec::new();
     for part in inspected {
@@ -301,6 +302,7 @@ fn inspect(
         next = last.checked_add(1)?;
         if cells.is_empty() {
             cells = part_cells;
+            cells.reserve_exact(total.saturating_sub(cells.len()));
         } else {
             cells.extend_from_slice(&part_cells);
         }
