@@ -3,6 +3,7 @@ use super::{
     at_record,
     batches::{Failure, LINE_CHUNK, Part},
     checks::Uniqueness,
+    evidence_budget,
     expressions::OutputExpression,
     groups::Member,
     lookups::{Matches, Outcome, detail_parents},
@@ -11,6 +12,7 @@ use super::{
     status::RowStatus,
     summaries::FinishedRow,
     totals::{Numeric, ScopeTotals},
+    unwritten::{Recorded, Unwritten},
 };
 use crate::admission::QUEUED_BATCHES;
 use crate::model::*;
@@ -60,6 +62,9 @@ pub(super) struct Allocated<'a> {
     pub(super) outcome: crate::allocation::Outcome,
     pub(super) weight_reasons: Vec<Vec<Outcome>>,
 }
+
+/// Records that the lines of one job reach through a relationship, on average.
+const JOB_RECORDS: usize = 8192;
 
 /// How to calculate the lines of one output, decided once for all of them.
 pub(super) struct LinePlan<'a> {
@@ -169,8 +174,9 @@ impl<'a> LinePlan<'a> {
         self.kept_names.is_some()
     }
 
-    /// How many lines a worker takes at a time, out of a batch of `batch` lines.
-    pub(super) fn chunk(&self, batch: usize) -> usize {
+    /// How many lines a worker takes at a time, out of a batch of `batch` lines, and
+    /// how many workers there are.
+    pub(super) fn jobs(&self, batch: usize) -> (usize, usize) {
         // Full evidence chunks produce more bytes per line than ordinary
         // output. Smaller jobs keep the queued buffers and the work at the
         // end of each batch smaller.
@@ -179,17 +185,22 @@ impl<'a> LinePlan<'a> {
         } else {
             LINE_CHUNK
         });
-        // A handful of parents can reach hundreds of thousands of details.
-        // Bound the average detail work per job as well as the parent count.
-        let parents = self.inputs.records.count(&self.output.anchor).max(1);
-        self.relationships
-            .iter()
-            .filter(|r| r.cardinality == Cardinality::OneToMany)
-            .fold(chunk, |limit, rel| {
-                let found = &self.inputs.matches.candidates[&rel.id];
-                let children = found.positions().count();
-                limit.min((8192 / children.div_ceil(parents).max(1)).max(1))
-            })
+        // A handful of lines can reach hundreds of thousands of records. Bound the
+        // average number a job reaches as well as its lines, and work on one job at a
+        // time when a single line already reaches many times that.
+        let lines = self.inputs.records.count(&self.output.anchor);
+        let reached = self.relationships.iter().map(|rel| {
+            let found = self.inputs.matches.candidates[&rel.id].total();
+            found.div_ceil(lines.max(1))
+        });
+        let most = reached.max().unwrap_or(0).max(1);
+        let size = chunk.min((JOB_RECORDS / most).max(1));
+        let threads = if lines > size && most < 8 * JOB_RECORDS {
+            parallel::workers()
+        } else {
+            1
+        };
+        (size, threads)
     }
 
     /// The records that calculating `lines` reads and the run does not hold.
@@ -213,8 +224,8 @@ impl<'a> LinePlan<'a> {
 
     /// Calculate one chunk of lines. Lines share nothing: what one produces goes to
     /// its chunk, and chunks are applied in order.
-    pub(super) fn calculate(&self, job: LineJob) -> Lines {
-        let mut out = Lines::new(self.columns.clone(), job.part.clone());
+    pub(super) fn calculate<'u>(&self, job: LineJob, unwritten: &'u Unwritten) -> Lines<'u> {
+        let mut out = Lines::new(self.columns.clone(), job.part.clone(), unwritten);
         let fetched = match self.fetch(job.part.lines.clone()) {
             Ok(fetched) => fetched,
             Err(error) => {
@@ -377,7 +388,7 @@ impl<'scope> Decoder<'scope> {
 }
 
 /// What a chunk of anchor lines produced, applied to the run in line order.
-pub(super) struct Lines {
+pub(super) struct Lines<'u> {
     /// Rows and evidence records in the order the lines made them.
     pub(super) items: Vec<Encoded>,
     pub(super) encoder: Encoder,
@@ -403,11 +414,13 @@ pub(super) struct Lines {
     pub(super) excluded_unresolved: usize,
     pub(super) excluded_recorded: usize,
     pub(super) recording: std::time::Duration,
+    recorded: Recorded<'u>,
 }
 
-impl Lines {
-    pub(super) fn new(columns: Option<Arc<[String]>>, part: Part) -> Self {
+impl<'u> Lines<'u> {
+    fn new(columns: Option<Arc<[String]>>, part: Part, unwritten: &'u Unwritten) -> Self {
         Self {
+            recorded: Recorded::new(unwritten, part.lines.start),
             items: Vec::new(),
             encoder: Encoder::new(columns),
             failure: None,
@@ -434,7 +447,12 @@ impl Lines {
     }
     pub(super) fn record(&mut self, kind: Record, record: impl Serialize) -> Result<()> {
         let item = self.encoder.record(kind, &record)?;
+        let exceeds = self.recorded.add(item.bytes());
         self.items.push(item);
+        if exceeds {
+            // Writing what is recorded up to here fails first, with the exact size.
+            return Err(evidence_budget("evidence exceeds limits.output_bytes"));
+        }
         Ok(())
     }
 }
