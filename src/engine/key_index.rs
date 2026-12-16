@@ -35,13 +35,6 @@ impl KeyIndex {
     /// out, because nothing matches it.
     pub(super) fn build(sides: &Sides<'_>, cancel: &AtomicBool) -> Result<Self> {
         let records = sides.right.len();
-        if u32::try_from(records).is_err() {
-            return Err(Error::new(
-                "RESOURCE_LIMIT",
-                Phase::Lookup,
-                format!("{} has more records than a lookup can index", sides.rel.to),
-            ));
-        }
         let hashing = ahash::RandomState::new();
         let mut slots = vec![EMPTY; (records + records / 2 + 1).next_power_of_two()];
         // The first record of each key, and how many have it.

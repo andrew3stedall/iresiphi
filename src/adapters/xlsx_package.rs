@@ -116,7 +116,8 @@ pub(super) fn xlsx_preflight(
             .name()
             .map_err(|e| err("INVALID_XLSX", e.to_string()))?
             .into_owned();
-        let mut data = expand(&mut entry, limits, expanded, cancel)?;
+        let size = entry.size();
+        let mut data = expand(&mut entry, size, limits, expanded, cancel)?;
         if inline && name == xlsx_inline::SHEET_PART {
             data = match xlsx_inline::InlineSheet::inspect(data, limits, cancel) {
                 Ok(sheet) => {
@@ -171,14 +172,19 @@ pub(super) fn check_declared_size(
     Ok(())
 }
 
-/// The expanded bytes of one part, counted in `expanded`.
+/// The expanded bytes of one part that says it has `size`, counted in `expanded`.
 fn expand(
     entry: &mut impl Read,
+    size: u64,
     limits: &Limits,
     expanded: &mut usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
     let mut data = Vec::new();
+    // Grown as it is read, the buffer would end up to twice the size of the part. The
+    // size is what the workbook says, so it may be wrong and reserving it may fail.
+    let allowed = limits.xlsx_bytes.saturating_sub(*expanded);
+    let _ = data.try_reserve_exact(allowed.min(usize::try_from(size).unwrap_or(usize::MAX)));
     let mut chunk = [0u8; 65536];
     loop {
         check_cancel(cancel)?;

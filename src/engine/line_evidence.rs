@@ -5,7 +5,7 @@ use super::{
     key_values,
     line::{Line, Settled},
     lines::{Inputs, Lines},
-    lookups::{Candidates, Outcome},
+    lookups::Outcome,
     relationship,
     status::RowStatus,
 };
@@ -91,13 +91,13 @@ impl<'p> Line<'p, '_> {
                     if matches.outcomes[&hop.id][from].status != RowStatus::Matched {
                         break;
                     }
-                    from = matches.candidates[&hop.id][from][0];
+                    from = matches.candidates[&hop.id][from][0] as usize;
                 }
             }
             let found = &matches.candidates[&rel.id][position];
             let outcome = &matches.outcomes[&rel.id][position];
             for &candidate in found {
-                let target = self.view.row(&rel.to, candidate);
+                let target = self.view.row(&rel.to, candidate as usize);
                 if rel.cardinality == Cardinality::OneToMany {
                     let detail = evidence::Detail {
                         detail: (&target.reference).into(),
@@ -130,15 +130,16 @@ impl<'p> Line<'p, '_> {
     fn lookup(
         &self,
         rel: &'p Relationship,
-        found: &'p Candidates,
+        found: &'p [u32],
         outcome: &'p Outcome,
     ) -> evidence::Lookup<'p> {
         let view = self.view;
         let to_one = rel.cardinality != Cardinality::OneToMany;
+        let target = |&position: &u32| view.row(&rel.to, position as usize);
         let references = || {
             found
                 .iter()
-                .map(|i| (&view.row(&rel.to, *i).reference).into())
+                .map(|i| (&target(i).reference).into())
                 .collect()
         };
         evidence::Lookup {
@@ -149,12 +150,12 @@ impl<'p> Line<'p, '_> {
                 vec![]
             },
             candidate_count: found.len(),
-            candidates: found.iter().map(|i| view.row(&rel.to, *i).into()).collect(),
+            candidates: found.iter().map(|i| target(i).into()).collect(),
             cardinality: &rel.cardinality,
             reason: outcome.reason.as_deref(),
             relationship: &rel.id,
             selected: (to_one && outcome.status == RowStatus::Matched)
-                .then(|| (&view.row(&rel.to, found[0]).reference).into()),
+                .then(|| (&target(&found[0]).reference).into()),
             status: outcome.status,
         }
     }

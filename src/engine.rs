@@ -16,6 +16,7 @@ mod line;
 mod line_evidence;
 mod lines;
 mod lookups;
+mod matched;
 mod outputs;
 mod pairs;
 mod populations;

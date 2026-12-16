@@ -249,7 +249,8 @@ pub(super) fn read_bytes(
         before.len() <= policy.limits.file_bytes as u64,
         "encoded file bytes",
     )?;
-    let mut bytes = Vec::new();
+    // Grown as it is read, the buffer would end up to twice the size of the file.
+    let mut bytes = Vec::with_capacity(before.len() as usize);
     let mut chunk = [0u8; 65536];
     loop {
         check_cancel(cancel)?;

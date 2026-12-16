@@ -91,6 +91,7 @@ one match, none or several.
 - `pairs.rs` finds the matches with an index of the keys, which `key_index.rs` builds.
   Relationships that look in the same records by the same keys share one index. `engine_join.rs` finds them with a
   DataFusion join when the matches might not fit in the memory the index may use.
+- `matched.rs` holds what the lookups found, in a few bytes for each record.
 - `calculated_keys.rs` calculates the keys that a recipe writes as expressions, before
   the records are compared.
 - `qualify.rs` and `temporal.rs` apply dates and ranges.

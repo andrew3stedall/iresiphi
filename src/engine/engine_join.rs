@@ -1,6 +1,6 @@
 //! Find the matching records of a relationship with a DataFusion join, when the
 //! matches might not fit in the memory an index may use.
-use super::{check, engine_error, lookups::Candidates, pairs::Sides, qualify::qualified};
+use super::{check, engine_error, matched::MatchLists, pairs::Sides, qualify::qualified};
 use crate::admission::{PARTITIONS, RunControl, WORKER_THREAD, engine_batch_rows};
 use crate::held::HeldRows;
 use crate::model::*;
@@ -59,7 +59,7 @@ impl EngineJoin {
         recipe: &Recipe,
         sides: &Sides<'_>,
         cancel: &AtomicBool,
-    ) -> Result<Vec<Candidates>> {
+    ) -> Result<MatchLists> {
         let rel = sides.rel;
         let specs = range_arrow_specs(recipe, rel, sides.left, sides.right)?;
         let ranges: Vec<(usize, &RangeKey, RangeArrowSpec)> = rel
@@ -112,7 +112,7 @@ impl EngineJoin {
         let recheck = ranges
             .iter()
             .any(|(_, _, spec)| *spec == RangeArrowSpec::ExactBigInt);
-        let mut found = vec![Candidates::new(); sides.left.len()];
+        let mut found = Vec::new();
         self.runtime
             .block_on(async {
                 let work = async {
@@ -146,10 +146,7 @@ impl EngineJoin {
                     engine_error(e)
                 }
             })?;
-        for candidates in &mut found {
-            candidates.sort_unstable();
-        }
-        Ok(found)
+        Ok(MatchLists::from_pairs(sides.left.len(), found))
     }
 }
 
@@ -160,7 +157,7 @@ async fn collect_pairs(
     joined: DataFrame,
     sides: &Sides<'_>,
     recheck: bool,
-    found: &mut [Candidates],
+    found: &mut Vec<(u32, u32)>,
     cancel: &AtomicBool,
 ) -> std::result::Result<(), DataFusionError> {
     let mut stream = joined.execute_stream().await?;
@@ -183,7 +180,7 @@ async fn collect_pairs(
                 || qualified(sides.rel, sides.left.at(l), sides.right.at(r))
                     .map_err(|e| DataFusionError::Execution(e.message))?;
             if matches {
-                found[l].push(r);
+                found.push((l as u32, r as u32));
             }
         }
     }

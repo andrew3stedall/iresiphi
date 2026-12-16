@@ -309,8 +309,8 @@ impl<'a> DetailAggregate<'a> {
             });
         }
         let mut values = smallvec::SmallVec::<[Cow<'_, Value>; 4]>::new();
-        for candidate in candidates {
-            let row = sources.row(&rel.to, *candidate);
+        for candidate in candidates.iter().map(|&position| position as usize) {
+            let row = sources.row(&rel.to, candidate);
             let read = |e: &Expr| {
                 crate::eval::eval_validated(e, recipe, &mut |source, f, path| {
                     if source != rel.to || !path.is_empty() {
@@ -329,7 +329,7 @@ impl<'a> DetailAggregate<'a> {
                     continue;
                 }
             }
-            if shared.is_some_and(|children| children.contains(candidate)) {
+            if shared.is_some_and(|children| children.contains(&candidate)) {
                 let mut error = Error::new(
                     "DETAIL_MULTIPLE_PARENTS",
                     Phase::Aggregate,

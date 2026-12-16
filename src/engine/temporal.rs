@@ -4,7 +4,7 @@
 
 use super::{
     LINE_CHUNK, check,
-    lookups::Candidates,
+    matched::MatchLists,
     qualify::{date_key, qualified, ranges_qualified},
 };
 use crate::held::HeldRows;
@@ -52,29 +52,34 @@ pub(super) struct Budget<'a> {
 
 /// What the sweep found, for each left row.
 pub(super) struct Swept {
-    pub pairs: Vec<Candidates>,
-    pub key_counts: Vec<usize>,
+    pub pairs: MatchLists,
+    pub key_counts: Vec<u32>,
     pub count: usize,
 }
 
-impl Swept {
-    /// Reserve space before giving a row a heap-backed candidate list.
-    fn set(&mut self, row: usize, candidates: &[usize], budget: &Budget<'_>) -> Result<bool> {
-        if candidates.len() > budget.remaining - self.count {
+/// The pairs of a left row and a right row found so far, in no order.
+#[derive(Default)]
+struct Sweeping(Vec<(u32, u32)>);
+
+impl Sweeping {
+    /// Add the matches of a left row. Every pair is reserved twice: here, and in the
+    /// lists that are made of them. False when the memory is refused.
+    fn add(&mut self, row: usize, candidates: &[u32], budget: &Budget<'_>) -> Result<bool> {
+        let Self(pairs) = self;
+        if candidates.len() > budget.remaining - pairs.len() {
             return Err((budget.pair_limit_error)());
         }
-        if candidates.len() > self.pairs[row].inline_size()
-            && budget
-                .reservation
-                .try_grow(std::mem::size_of_val(candidates))
-                .is_err()
-        {
-            return Ok(false);
+        let needed = pairs.len() + candidates.len();
+        if needed > pairs.capacity() {
+            let capacity = needed.max(2 * pairs.capacity());
+            let more = capacity - pairs.capacity();
+            let bytes = more * (size_of::<(u32, u32)>() + size_of::<u32>());
+            if budget.reservation.try_grow(bytes).is_err() {
+                return Ok(false);
+            }
+            pairs.reserve_exact(capacity - pairs.len());
         }
-        let mut positions = Candidates::with_capacity(candidates.len());
-        positions.extend_from_slice(candidates);
-        self.pairs[row] = positions;
-        self.count += candidates.len();
+        pairs.extend(candidates.iter().map(|&position| (row as u32, position)));
         Ok(true)
     }
 }
@@ -90,7 +95,7 @@ pub(super) fn sweep<'a>(
     budget: Budget<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Swept>> {
-    let row_bytes = size_of::<Probe>() + size_of::<Candidates>() + size_of::<usize>();
+    let row_bytes = size_of::<Probe>() + MatchLists::RECORD_BYTES + size_of::<u32>();
     if budget
         .reservation
         .try_grow(left.len().saturating_mul(row_bytes))
@@ -99,11 +104,8 @@ pub(super) fn sweep<'a>(
         return Ok(None);
     }
 
-    let mut found = Swept {
-        pairs: vec![Candidates::new(); left.len()],
-        key_counts: vec![0; left.len()],
-        count: 0,
-    };
+    let mut found = Sweeping::default();
+    let mut key_counts = vec![0; left.len()];
     let mut probes = Vec::with_capacity(left.len());
     let mut largest_probed = 0;
     for (i, row) in left.iter().enumerate() {
@@ -111,7 +113,7 @@ pub(super) fn sweep<'a>(
             check(cancel)?;
         }
         let Some(bucket) = lookup(i)? else { continue };
-        found.key_counts[i] = bucket.len();
+        key_counts[i] = bucket.len() as u32;
         if bucket.len() >= MIN_HISTORY {
             // Each target belongs to one bucket, so its first position names it.
             probes.push(Probe {
@@ -121,13 +123,13 @@ pub(super) fn sweep<'a>(
             });
             largest_probed = largest_probed.max(bucket.len());
         } else {
-            let mut hits = smallvec::SmallVec::<[usize; MIN_HISTORY]>::new();
-            for position in bucket.iter().map(|&position| position as usize) {
-                if qualified(rel, row, right.at(position))? {
+            let mut hits = smallvec::SmallVec::<[u32; MIN_HISTORY]>::new();
+            for &position in bucket {
+                if qualified(rel, row, right.at(position as usize))? {
                     hits.push(position);
                 }
             }
-            if !found.set(i, &hits, &budget)? {
+            if !found.add(i, &hits, &budget)? {
                 return Ok(None);
             }
         }
@@ -218,7 +220,7 @@ pub(super) fn sweep<'a>(
             // date handles equal boundaries before any candidate is emitted.
             if next != before {
                 ordered.clear();
-                ordered.extend(active.iter().map(|&slot| bucket[slot] as usize));
+                ordered.extend(active.iter().map(|&slot| bucket[slot]));
                 ordered.sort_unstable();
             }
             let candidates = if has_ranges {
@@ -227,7 +229,7 @@ pub(super) fn sweep<'a>(
                     if i % LINE_CHUNK == 0 {
                         check(cancel)?;
                     }
-                    if ranges_qualified(rel, left.at(probe.row), right.at(position))? {
+                    if ranges_qualified(rel, left.at(probe.row), right.at(position as usize))? {
                         filtered.push(position);
                     }
                 }
@@ -235,10 +237,15 @@ pub(super) fn sweep<'a>(
             } else {
                 &ordered
             };
-            if !found.set(probe.row, candidates, &budget)? {
+            if !found.add(probe.row, candidates, &budget)? {
                 return Ok(None);
             }
         }
     }
-    Ok(Some(found))
+    let Sweeping(pairs) = found;
+    Ok(Some(Swept {
+        count: pairs.len(),
+        pairs: MatchLists::from_pairs(left.len(), pairs),
+        key_counts,
+    }))
 }

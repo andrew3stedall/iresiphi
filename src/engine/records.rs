@@ -184,7 +184,7 @@ pub(super) fn fetch_batch(
             let reached = wanted.entry(rel.to.as_str()).or_default();
             let new: Vec<usize> = positions
                 .iter()
-                .flat_map(|&p| found[p].iter().copied())
+                .flat_map(|&p| found[p].iter().map(|&t| t as usize))
                 .filter(|&t| reached.insert(t))
                 .collect();
             if !new.is_empty() {

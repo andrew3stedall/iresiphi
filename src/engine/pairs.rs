@@ -7,7 +7,8 @@ use super::{
     engine_join::EngineJoin,
     evidence_budget,
     key_index::KeyIndex,
-    lookups::{Candidates, DerivedKey},
+    lookups::DerivedKey,
+    matched::MatchLists,
     qualify::qualified,
     temporal,
 };
@@ -114,10 +115,10 @@ impl<'a> Sides<'a> {
 /// What matching one relationship found.
 pub(super) struct Pairs {
     /// For each left record, the positions of the right records that match it.
-    pub(super) found: Vec<Candidates>,
+    pub(super) found: MatchLists,
     /// For each left record, how many right records have an equal key. The other
     /// conditions of the relationship then decide which of them match.
-    pub(super) equal_keys: Vec<usize>,
+    pub(super) equal_keys: Vec<u32>,
 }
 
 /// The records a relationship looks in, and the keys it finds them by.
@@ -184,6 +185,16 @@ impl<'a> PairFinder<'a> {
         policy: &Policy,
         cancel: &RunControl<'_>,
     ) -> Result<Pairs> {
+        // The index and the matches hold positions as 32-bit numbers.
+        for (source, side) in [(&sides.rel.to, sides.right), (&sides.rel.from, sides.left)] {
+            if u32::try_from(side.len()).is_err() {
+                return Err(Error::new(
+                    "RESOURCE_LIMIT",
+                    Phase::Lookup,
+                    format!("{source} has more records than a lookup can match"),
+                ));
+            }
+        }
         if !lasting {
             let index = HeldIndex::build(sides, cancel)?;
             return Ok(self.through(index, recipe, sides, policy, cancel)?.0);
@@ -260,10 +271,11 @@ impl<'a> PairFinder<'a> {
         let most = left.len().saturating_mul(index.largest);
         let pair_bytes = remaining
             .min(most)
-            .saturating_mul(4 * std::mem::size_of::<usize>());
+            // A list that grows is held twice while it moves to twice the space.
+            .saturating_mul(3 * size_of::<u32>());
         let result_bytes = left
             .len()
-            .saturating_mul(std::mem::size_of::<Candidates>())
+            .saturating_mul(MatchLists::RECORD_BYTES + size_of::<u32>())
             .saturating_add(pair_bytes);
         let needed = bytes.saturating_add(result_bytes).max(1);
         let mut keep = reservation.try_resize(needed).is_ok();
@@ -317,25 +329,27 @@ fn scan_in_parallel(
     let Sides {
         rel, left, right, ..
     } = *sides;
-    let mut found = Vec::with_capacity(left.len());
+    let mut found = MatchLists::with_capacity(left.len());
     let mut equal_keys = Vec::with_capacity(left.len());
     parallel::ordered(
         parallel::workers(),
         |chunk: std::ops::Range<usize>| {
             check(cancel)?;
-            chunk
-                .map(|i| {
-                    let mut pairs = Candidates::new();
-                    let equal = index.equal(sides, i)?;
-                    for &candidate in equal.into_iter().flatten() {
-                        let candidate = candidate as usize;
-                        if qualified(rel, left.at(i), right.at(candidate))? {
-                            pairs.push(candidate);
-                        }
+            let mut lists = MatchLists::with_capacity(chunk.len());
+            let mut equal_keys = Vec::with_capacity(chunk.len());
+            let mut list = Vec::new();
+            for i in chunk {
+                list.clear();
+                let equal = index.equal(sides, i)?.unwrap_or_default();
+                for &candidate in equal {
+                    if qualified(rel, left.at(i), right.at(candidate as usize))? {
+                        list.push(candidate);
                     }
-                    Ok((pairs, equal.map_or(0, |rows| rows.len())))
-                })
-                .collect::<Result<Vec<_>>>()
+                }
+                lists.push(&list);
+                equal_keys.push(equal.len() as u32);
+            }
+            Ok((lists, equal_keys))
         },
         |submit| {
             (0..left.len())
@@ -343,11 +357,12 @@ fn scan_in_parallel(
                 .try_for_each(|i| submit(i..(i + LINE_CHUNK).min(left.len())))
         },
         |chunk| {
-            for (pairs, equal) in chunk? {
-                *total += pairs.len();
-                found.push(pairs);
-                equal_keys.push(equal);
+            let (lists, equal): (MatchLists, Vec<u32>) = chunk?;
+            for list in lists.iter() {
+                *total += list.len();
+                found.push(list);
             }
+            equal_keys.extend(equal);
             Ok(())
         },
     )?;
@@ -363,31 +378,34 @@ fn scan(
     total: &mut usize,
     policy: &Policy,
     cancel: &AtomicBool,
-) -> Result<(Option<Vec<Candidates>>, Vec<usize>)> {
+) -> Result<(Option<MatchLists>, Vec<u32>)> {
     let Sides {
         rel, left, right, ..
     } = *sides;
-    let mut found = keep.then(|| vec![Candidates::new(); left.len()]);
-    let mut equal_keys = vec![0usize; left.len()];
+    let mut found = keep.then(|| MatchLists::with_capacity(left.len()));
+    let mut equal_keys = Vec::with_capacity(left.len());
+    let mut list = Vec::new();
     for (l, row) in left.iter().enumerate() {
         if l % LINE_CHUNK == 0 {
             check(cancel)?;
         }
-        let Some(equal) = index.equal(sides, l)? else {
-            continue;
-        };
-        equal_keys[l] = equal.len();
-        for candidate in equal.iter().map(|&candidate| candidate as usize) {
-            if !qualified(rel, row, right.at(candidate))? {
+        let equal = index.equal(sides, l)?.unwrap_or_default();
+        equal_keys.push(equal.len() as u32);
+        list.clear();
+        for &candidate in equal {
+            if !qualified(rel, row, right.at(candidate as usize))? {
                 continue;
             }
             *total += 1;
             if *total > policy.limits.candidate_pairs {
                 return Err(over_pair_limit(rel, policy));
             }
-            if let Some(found) = &mut found {
-                found[l].push(candidate);
+            if keep {
+                list.push(candidate);
             }
+        }
+        if let Some(found) = &mut found {
+            found.push(&list);
         }
     }
     Ok((found, equal_keys))

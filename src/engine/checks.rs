@@ -268,7 +268,7 @@ pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Err
         let seen = attached
             .entry(rel.to.as_str())
             .or_insert_with(|| vec![false; records.count(&rel.to)]);
-        for &child in matches.candidates[&rel.id].iter().flatten() {
+        for child in matches.candidates[&rel.id].positions() {
             seen[child] = true;
         }
     }

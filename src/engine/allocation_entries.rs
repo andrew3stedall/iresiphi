@@ -212,7 +212,7 @@ fn allocation_member(
     let outcome = &matches.outcomes[&a.via][index];
     let partition = (outcome.status == RowStatus::Matched
         && matches.candidates[&a.via][index].len() == 1)
-        .then(|| matches.candidates[&a.via][index][0]);
+        .then(|| matches.candidates[&a.via][index][0] as usize);
     let member = crate::allocation::Member {
         reference: row.reference.clone(),
         identity: identity

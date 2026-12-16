@@ -6,6 +6,7 @@ use super::{
     expressions::OutputExpression,
     groups::Member,
     lookups::{Matches, Outcome, detail_parents},
+    matched::MatchLists,
     records::{CalculationReads, Fetched, Records, View, fetch_batch, spill_projections},
     status::RowStatus,
     summaries::FinishedRow,
@@ -66,8 +67,9 @@ pub(super) struct LinePlan<'a> {
     pub(super) output: &'a Output,
     /// The relationships that start from the output's anchor.
     pub(super) relationships: Vec<&'a Relationship>,
-    /// For each record of a detail output, the lines it belongs to.
-    pub(super) parents: Option<Vec<Vec<(&'a Relationship, usize)>>>,
+    /// For each record of a detail output, the lines it belongs to through each
+    /// relationship.
+    pub(super) parents: Option<Vec<(&'a Relationship, MatchLists)>>,
     pub(super) allocations: Vec<Allocated<'a>>,
     /// Features by name.
     pub(super) features: BTreeMap<&'a str, &'a Expr>,
@@ -185,7 +187,7 @@ impl<'a> LinePlan<'a> {
             .filter(|r| r.cardinality == Cardinality::OneToMany)
             .fold(chunk, |limit, rel| {
                 let found = &self.inputs.matches.candidates[&rel.id];
-                let children: usize = found.iter().map(|rows| rows.len()).sum();
+                let children = found.positions().count();
                 limit.min((8192 / children.div_ceil(parents).max(1)).max(1))
             })
     }

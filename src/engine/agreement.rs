@@ -1,5 +1,5 @@
 //! Lookups that found several records which agree on every field the recipe reads.
-use super::{check, lookups::Candidates, records::Records};
+use super::{check, matched::MatchLists, records::Records};
 use crate::held::{Held, HeldRows};
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,7 +160,7 @@ pub(super) fn candidates_agree_for_rel(
     }: Records<'_>,
     rel: &Relationship,
     right: &HeldRows,
-    found: &[Candidates],
+    found: &MatchLists,
     shared: &[bool],
     read_fields: &BTreeSet<String>,
     policy: &Policy,
@@ -189,7 +189,7 @@ pub(super) fn candidates_agree_for_rel(
     };
     if !spilled_target {
         for l in multi {
-            let candidates: Vec<_> = found[l].iter().map(|&c| right.at(c)).collect();
+            let candidates: Vec<_> = found[l].iter().map(|&c| right.at(c as usize)).collect();
             agreed[l] = rows_agree_on_fields(&candidates, read_fields)?;
         }
         return Ok(agreed);
@@ -203,7 +203,7 @@ pub(super) fn candidates_agree_for_rel(
             None => {
                 let positions: Vec<usize> = chunk
                     .iter()
-                    .flat_map(|&l| found[l].iter().copied())
+                    .flat_map(|&l| found[l].iter().map(|&c| c as usize))
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .collect();
@@ -225,15 +225,15 @@ pub(super) fn candidates_agree_for_rel(
                 let by_pos: BTreeMap<usize, Row> =
                     positions.into_iter().zip(fetched_rows).collect();
                 for &l in chunk {
-                    let candidates: Vec<_> =
-                        found[l].iter().map(|c| Held::Whole(&by_pos[c])).collect();
+                    let candidates = found[l].iter().map(|&c| &by_pos[&(c as usize)]);
+                    let candidates: Vec<_> = candidates.map(Held::Whole).collect();
                     agreed[l] = rows_agree_on_fields(&candidates, read_fields)?;
                 }
             }
             Some(members) => {
                 let recipient_positions: Vec<usize> = chunk
                     .iter()
-                    .flat_map(|&l| found[l].iter().map(|&c| members.recipient(c)))
+                    .flat_map(|&l| found[l].iter().map(|&c| members.recipient(c as usize)))
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .collect();
@@ -257,7 +257,8 @@ pub(super) fn candidates_agree_for_rel(
                 for &l in chunk {
                     let built: Vec<Row> = found[l]
                         .iter()
-                        .map(|&c| members.key(c, &recipients_by_pos[&members.recipient(c)]))
+                        .map(|&c| c as usize)
+                        .map(|c| members.key(c, &recipients_by_pos[&members.recipient(c)]))
                         .collect();
                     let refs: Vec<_> = built.iter().map(Held::Whole).collect();
                     agreed[l] = rows_agree_on_fields(&refs, read_fields)?;
