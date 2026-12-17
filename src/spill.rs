@@ -327,21 +327,15 @@ impl<'a> Reader<'a> {
 }
 
 /// Append the fields of `row` named in `keep`, which is in name order, and its
-/// location. The bytes stay in memory, so they carry no checksum. Returns the size of
-/// the record in the JSON transport.
-pub(crate) fn encode_key(to: &mut Vec<u8>, row: &Row, keep: &FieldNames) -> usize {
+/// location. The bytes stay in memory, so they carry no checksum.
+pub(crate) fn encode_key(to: &mut Vec<u8>, row: &Row, keep: &FieldNames) {
     let mut fields = row.fields.iter();
-    let kept = keep.iter().map(|name| {
+    for name in keep.iter() {
         let value = fields.find(|(held, _)| *held == name);
         let (_, value) = value.expect("a record holds every projected field");
-        let value = ValueRef::from(value);
-        put_value(to, value);
-        (name, value)
-    });
-    let location = &row.reference.location;
-    let size = crate::admission::key_json_size(kept, &row.reference, location);
-    put_text(to, location);
-    size
+        put_value(to, ValueRef::from(value));
+    }
+    put_text(to, &row.reference.location);
 }
 
 const KEY_RECORD: &str = "a key record reads as it was written";

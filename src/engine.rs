@@ -30,6 +30,7 @@ mod status;
 mod summaries;
 mod temporal;
 mod totals;
+mod unwritten;
 
 use crate::admission::{RunControl, busy, run_id};
 use crate::cancel::{Cancellation, RunPhase};

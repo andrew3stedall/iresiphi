@@ -104,7 +104,7 @@ pub(super) struct TargetCollector<'a> {
     pub(super) held: Vec<u8>,
     /// End of each held record in `held`.
     pub(super) held_ends: Vec<usize>,
-    /// Serialized size of the key records of the held records.
+    /// What the key records of the held records count once spilling begins.
     pub(super) held_keys_bytes: usize,
     /// Field names of the held encodings, to decode them.
     pub(super) names: crate::record::FieldNames,
@@ -187,7 +187,7 @@ impl<'a> TargetCollector<'a> {
         self.offsets.push(end);
         Ok(())
     }
-    /// Count key records of `size` serialized bytes against the limit.
+    /// Count key records of `size` bytes against the limit.
     fn count_keys(&mut self, size: usize) -> Result<()> {
         self.bytes = self.bytes.saturating_add(size);
         limit(

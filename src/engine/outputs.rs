@@ -14,6 +14,7 @@ use super::{
     status::RowStatus,
     summaries::{self, Finished},
     totals::ReviewTotals,
+    unwritten::Unwritten,
 };
 use crate::model::*;
 use crate::parallel;
@@ -286,29 +287,31 @@ impl<'a, 'r> Written<'a, 'r> {
     {
         let anchor = plan.output.anchor.as_str();
         let count = self.inputs.records.count(anchor);
-        let size = plan.chunk(self.inputs.policy.limits.batch_rows.max(1));
-        let (threads, decoder) = if count > size {
-            (parallel::workers(), decoders.take(position, anchor, size))
-        } else {
-            (1, None)
-        };
+        let (size, threads) = plan.jobs(self.inputs.policy.limits.batch_rows.max(1));
+        let decoder = (count > size)
+            .then(|| decoders.take(position, anchor, size))
+            .flatten();
         if !plan.output.detail {
             let lines = self.resolved.entry(anchor);
             lines.or_insert_with(|| vec![None; count]);
         }
         let mut tally = Tally::default();
         let mut errors = BatchErrors::default();
+        let (limit, written) = self.results.budget();
+        let unwritten = Unwritten::new(limit, written);
         parallel::ordered(
             threads,
-            |job| plan.calculate(job),
+            |job| plan.calculate(job, &unwritten),
             |submit| submit_lines(plan.inputs, anchor, size, decoder, submit),
             |mut made| {
                 check(plan.inputs.cancel)?;
                 let (part, failure) = (made.part.clone(), made.failure.take());
                 let read = |batch| plan.fetch(batch);
-                errors.apply(&part, failure, read, |failure| {
+                let applied = errors.apply(&part, failure, read, |failure| {
                     self.apply(plan.output, &mut tally, made, failure)
-                })
+                });
+                unwritten.wrote(part.lines.start, self.results.budget().1);
+                applied
             },
         )?;
         // Workers record at the same time: count their share of the wall time.
@@ -322,7 +325,7 @@ impl<'a, 'r> Written<'a, 'r> {
         &mut self,
         output: &'a Output,
         tally: &mut Tally,
-        made: Lines,
+        made: Lines<'_>,
         failure: Option<Error>,
     ) -> Result<()> {
         let cancel = self.inputs.cancel;

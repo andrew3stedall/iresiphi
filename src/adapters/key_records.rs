@@ -5,7 +5,7 @@ use super::{
     err,
     rows::{Ready, RowSink},
 };
-use crate::held::{HeldRows, KeyTable};
+use crate::held::{HeldRows, KeyTable, key_size};
 use crate::model::*;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
@@ -64,8 +64,6 @@ pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::Fie
 pub(super) struct Kept<'a> {
     /// What [`crate::spill::encode_key`] gives for it.
     pub(super) encoded: &'a [u8],
-    /// Its serialized size, which `limits.retained_bytes` counts.
-    pub(super) size: usize,
     /// The reference of a record of the same file.
     pub(super) file: &'a SourceReference,
 }
@@ -84,18 +82,18 @@ impl KeyRows {
         }
     }
 
-    /// Add the key record of `row`, unless a worker made it already, and give its
-    /// serialized size.
+    /// Add the key record of `row`, unless a worker made it already, and give what it
+    /// counts toward `limits.retained_bytes`.
     pub(super) fn push(&mut self, row: Option<&Row>, kept: Option<Kept<'_>>) -> Result<usize> {
         if let Some(kept) = kept {
             self.table.push(kept.encoded, kept.file)?;
-            return Ok(kept.size);
+            return Ok(key_size(kept.encoded));
         }
         let row = row.ok_or_else(|| err("INTERNAL_ERROR", "a decoded record was not kept"))?;
         self.buffer.clear();
-        let size = crate::spill::encode_key(&mut self.buffer, row, self.table.names());
+        crate::spill::encode_key(&mut self.buffer, row, self.table.names());
         self.table.push(&self.buffer, &row.reference)?;
-        Ok(size)
+        Ok(key_size(&self.buffer))
     }
 }
 

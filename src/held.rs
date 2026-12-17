@@ -142,13 +142,12 @@ impl<'a> Held<'a> {
         }
     }
 
-    /// What [`crate::admission::row_json_size`] gives for [`Held::row`].
-    pub(crate) fn json_size(self) -> usize {
+    /// What it counts toward `limits.retained_bytes`: a whole record its size in the
+    /// JSON transport, a key record the memory it takes.
+    pub(crate) fn retained_size(self) -> usize {
         match self {
             Self::Whole(row) => crate::admission::row_json_size(row),
-            Self::Keys(record) => {
-                crate::admission::key_json_size(record.fields(), self.file(), record.location())
-            }
+            Self::Keys(record) => key_size(record.bytes),
         }
     }
 }
@@ -169,6 +168,12 @@ struct Block {
     bytes: Vec<u8>,
     /// Where each record ends.
     ends: Vec<u32>,
+}
+
+/// The memory a [`KeyTable`] takes for a record in the form
+/// [`crate::spill::encode_key`] gives, with where it ends.
+pub(crate) fn key_size(encoded: &[u8]) -> usize {
+    encoded.len() + size_of::<u32>()
 }
 
 impl KeyTable {
@@ -298,7 +303,6 @@ impl<'a> KeyRecord<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     fn row(number: usize, file: usize) -> Row {
@@ -344,18 +348,18 @@ mod tests {
             .map(|number| row(number, 1 + number / 1500))
             .collect();
         let mut keys = KeyTable::new(keep.clone());
-        let mut encoded = Vec::new();
+        let (mut encoded, mut sizes) = (Vec::new(), 0);
         for (i, row) in rows.iter().enumerate() {
             assert_eq!(keys.len(), i);
             encoded.clear();
-            let size = crate::spill::encode_key(&mut encoded, row, &keep);
-            let kept: BTreeMap<_, _> = keep.iter().map(|name| (name, &row.fields[name])).collect();
-            let written =
-                serde_json::json!({"fields": kept, "raw": {}, "reference": row.reference});
-            assert_eq!(size, written.to_string().len());
+            crate::spill::encode_key(&mut encoded, row, &keep);
+            sizes += key_size(&encoded);
             keys.push(&encoded, &row.reference).unwrap();
         }
         assert_eq!(keys.files.len(), 2);
+        let blocks = keys.blocks.iter();
+        let taken = blocks.map(|b| b.bytes.len() + size_of_val(b.ends.as_slice()));
+        assert_eq!(sizes, taken.sum::<usize>());
         let held = HeldRows::Keys(keys);
         assert_eq!(held.len(), rows.len());
         for (record, row) in held.iter().zip(&rows) {
@@ -377,8 +381,6 @@ mod tests {
             let kept = record.row();
             assert!(kept.raw.is_empty());
             assert!(kept.fields.keys().eq(keep.iter()));
-            let written = serde_json::to_vec(kept.as_ref()).unwrap();
-            assert_eq!(record.json_size(), written.len());
         }
     }
 }

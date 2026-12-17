@@ -235,17 +235,17 @@ iresiphi.build.policy(
 | Key | Default | Description |
 | --- | --- | --- |
 | `engine_bytes` | `268_435_456` (256 MiB) | Overall engine memory budget. |
-| `file_bytes` | `67_108_864` (64 MiB) | Maximum encoded size of a single input file. |
+| `file_bytes` | `268_435_456` (256 MiB) | Maximum encoded size of a single input file. |
 | `input_bytes` | `268_435_456` (256 MiB) | Aggregate input bytes across all bindings in a run. |
 | `xlsx_bytes` | `268_435_456` (256 MiB) | Maximum decompressed bytes across XLSX archive parts. |
-| `worksheet_cells` | `1_000_000` | Maximum cell count / declared range cells per XLSX worksheet. |
+| `worksheet_cells` | `10_000_000` | Maximum cell count / declared range cells per XLSX worksheet. |
 | `field_bytes` | `1_048_576` (1 MiB) | Maximum byte length of a single decoded field value. |
 | `json_depth` | `64` | Maximum nesting depth in JSON inputs. |
-| `anchor_rows` | `100_000` | Maximum anchor rows (or population members) per output. |
-| `component_rows` | `1_000_000` | Maximum one-to-many detail / component rows. |
-| `lookup_rows` | `100_000` | Maximum rows per lookup target source. |
-| `candidate_pairs` | `1_000_000` | Maximum lookup candidate pairs evaluated. |
-| `output_bytes` | `268_435_456` (256 MiB) | Maximum serialized output bytes written. |
+| `anchor_rows` | `1_000_000` | Maximum anchor rows (or population members) per output. |
+| `component_rows` | `10_000_000` | Maximum one-to-many detail / component rows. |
+| `lookup_rows` | `1_000_000` | Maximum rows per lookup target source. |
+| `candidate_pairs` | `10_000_000` | Maximum lookup candidate pairs evaluated. |
+| `output_bytes` | `536_870_912` (512 MiB) | Maximum serialized output bytes written. |
 | `retained_bytes` | `268_435_456` (256 MiB) | Maximum memory retained by an in-memory `RunResult`, and by source records with the rows of outputs that later outputs read. |
 | `batch_rows` | `8_192` | Per-batch row limit for [`RunResult.batch`](../classes/run-result.md#batch) (clamped to `1..=MAX_BATCH_ROWS`). |
 | `batch_bytes` | `16_777_216` (16 MiB) | Per-batch decoded byte budget for Python batch copies. |
@@ -273,7 +273,7 @@ out_dir = Path("/data/outputs")
 policy = b.policy(
     read_roots=[data_dir],
     output_roots=[out_dir],
-    limits={"anchor_rows": 500_000, "batch_rows": 1000},
+    limits={"anchor_rows": 2_000_000, "batch_rows": 1000},
     diagnostic_values=False,
     placement="prefer_source",
     transfers="keys",

@@ -143,6 +143,7 @@ the finished directory into place in one step.
 | `adapters/xlsx_*.rs` | Checking a workbook, its settings, its cells, and a fast reader for plain sheets |
 | `engine/batches.rs` | Cutting the records of an output into parts |
 | `engine/totals.rs` | Totals of every numeric column |
+| `engine/unwritten.rs` | Stopping workers once evidence is certain to exceed its limit |
 
 ## Rules that hold everywhere
 

@@ -746,21 +746,24 @@ pub struct Limits {
     /// it needs them.
     pub target_bytes: usize,
 }
+/// Byte limits keep what a run holds in memory small. The limits on rows, cells and
+/// pairs only stop a run that is far larger than its author meant, so they are set where
+/// a million-line recipe with several lookups fits.
 impl Default for Limits {
     fn default() -> Self {
         Self {
             engine_bytes: 256 << 20,
-            file_bytes: 64 << 20,
+            file_bytes: 256 << 20,
             input_bytes: 256 << 20,
             xlsx_bytes: 256 << 20,
-            worksheet_cells: 1_000_000,
+            worksheet_cells: 10_000_000,
             field_bytes: 1 << 20,
             json_depth: 64,
-            anchor_rows: 100_000,
-            component_rows: 1_000_000,
-            lookup_rows: 100_000,
-            candidate_pairs: 1_000_000,
-            output_bytes: 256 << 20,
+            anchor_rows: 1_000_000,
+            component_rows: 10_000_000,
+            lookup_rows: 1_000_000,
+            candidate_pairs: 10_000_000,
+            output_bytes: 512 << 20,
             retained_bytes: 256 << 20,
             batch_rows: 8192,
             batch_bytes: 16 << 20,

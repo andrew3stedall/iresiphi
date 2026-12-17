@@ -211,6 +211,18 @@ pub(crate) enum Encoded {
     },
 }
 
+impl Encoded {
+    /// Its serialized size, which counts toward `limits.output_bytes`.
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Self::Row { bytes, .. }
+            | Self::RowText { bytes, .. }
+            | Self::Record { bytes, .. }
+            | Self::EvidenceRow { bytes, .. } => *bytes,
+        }
+    }
+}
+
 /// Serializes the rows and records of one chunk of lines away from the
 /// destination, so a worker does all of a line's work but the writing. For a
 /// bundle, output columns share one buffer and each evidence table has its own.
@@ -481,6 +493,10 @@ impl<'r> Results<'r> {
             )));
         }
         Ok(())
+    }
+    /// The limit on the serialized bytes of every item, and those so far.
+    pub(crate) fn budget(&self) -> (usize, usize) {
+        (self.limit, self.items)
     }
     pub(crate) fn count(&self, kind: Record) -> usize {
         self.records[kind.index()].count

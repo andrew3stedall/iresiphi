@@ -17,13 +17,13 @@ fn go() -> AtomicBool {
 }
 
 #[test]
-fn default_profile_matches_the_decision_and_is_recorded_in_every_manifest() {
+fn default_profile_is_recorded_in_every_manifest() {
     let limits = Limits::default();
     let expected = json!({
-        "engine_bytes": 256 * MIB, "file_bytes": 64 * MIB, "input_bytes": 256 * MIB,
-        "xlsx_bytes": 256 * MIB, "worksheet_cells": 1_000_000, "field_bytes": MIB,
-        "json_depth": 64, "anchor_rows": 100_000, "component_rows": 1_000_000,
-        "lookup_rows": 100_000, "candidate_pairs": 1_000_000, "output_bytes": 256 * MIB,
+        "engine_bytes": 256 * MIB, "file_bytes": 256 * MIB, "input_bytes": 256 * MIB,
+        "xlsx_bytes": 256 * MIB, "worksheet_cells": 10_000_000, "field_bytes": MIB,
+        "json_depth": 64, "anchor_rows": 1_000_000, "component_rows": 10_000_000,
+        "lookup_rows": 1_000_000, "candidate_pairs": 10_000_000, "output_bytes": 512 * MIB,
         "retained_bytes": 256 * MIB, "batch_rows": 8192, "batch_bytes": 16 * MIB,
         "transfer_keys": 10_000, "target_bytes": 16 * MIB
     });

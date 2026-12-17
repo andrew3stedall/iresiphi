@@ -97,6 +97,14 @@ impl MatchLists {
         (0..self.len()).map(|record| &self[record])
     }
 
+    /// How many matches the records have between them.
+    pub(super) fn total(&self) -> usize {
+        match self {
+            Self::Single(singles) => singles.iter().filter(|&&found| found != NOTHING).count(),
+            Self::Many { positions, .. } => positions.len(),
+        }
+    }
+
     /// The matches of every record, one after another.
     pub(super) fn positions(&self) -> impl Iterator<Item = usize> {
         self.iter().flatten().map(|&position| position as usize)
