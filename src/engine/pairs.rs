@@ -410,3 +410,375 @@ fn scan(
     }
     Ok((found, equal_keys))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::lookups::Bridge;
+    use crate::held::HeldRows;
+
+    fn test_policy(engine_bytes: usize, candidate_pairs: usize) -> Policy {
+        let mut policy: Policy = serde_json::from_value(serde_json::json!({
+            "allowed_read_roots": [],
+            "allowed_output_roots": [],
+        }))
+        .unwrap();
+        policy.limits.engine_bytes = engine_bytes;
+        policy.limits.candidate_pairs = candidate_pairs;
+        policy
+    }
+
+    fn test_rows(source: &str, count: usize, keys: &[(&str, &str)]) -> HeldRows {
+        let rows = (0..count)
+            .map(|i| {
+                let fields = keys
+                    .iter()
+                    .map(|&(name, pattern)| {
+                        let val = if pattern == "null_every_7" && i % 7 == 0 {
+                            Value::Null
+                        } else if pattern == "hot" {
+                            Value::String {
+                                value: "same".into(),
+                            }
+                        } else if pattern == "dec" {
+                            Value::Decimal {
+                                value: ["1.5", "1.50", "2.0"][i % 3].into(),
+                            }
+                        } else {
+                            Value::String {
+                                value: format!("{pattern}_{}", i % 19).into(),
+                            }
+                        };
+                        (name.to_string(), val)
+                    })
+                    .collect();
+                Row {
+                    fields,
+                    raw: Default::default(),
+                    reference: SourceReference {
+                        source: source.into(),
+                        binding: "b".into(),
+                        fingerprint: "f".into(),
+                        location: format!("record:{i}"),
+                    },
+                }
+            })
+            .collect();
+        HeldRows::Whole(rows)
+    }
+
+    fn test_recipe(relationships: serde_json::Value) -> Recipe {
+        let source = |id: &str| {
+            serde_json::json!({
+                "id": id,
+                "identity": ["id"],
+                "grain": ["id"],
+                "projection": {
+                    "fields": {
+                        "id": { "path": "id", "data_type": { "kind": "string" } },
+                        "k": { "path": "k", "data_type": { "kind": "string" }, "nullable": true }
+                    }
+                }
+            })
+        };
+        Recipe::from_json(
+            &serde_json::json!({
+                "format_version": "0.1",
+                "name": "pairs-test",
+                "sources": [source("a"), source("b"), source("c")],
+                "relationships": relationships,
+                "outputs": []
+            })
+            .to_string(),
+        )
+        .unwrap()
+    }
+
+    fn rel_json(id: &str, from: &str, to: &str, period: bool) -> serde_json::Value {
+        let mut obj = serde_json::json!({
+            "id": id,
+            "from": from,
+            "to": to,
+            "from_keys": ["k"],
+            "to_keys": ["k"],
+            "cardinality": "many_to_one"
+        });
+        if period {
+            obj["period"] = serde_json::json!({
+                "key": "month",
+                "date": "dt",
+                "calendar": "month"
+            });
+        }
+        obj
+    }
+
+    fn match_vecs(lists: &MatchLists) -> Vec<Vec<u32>> {
+        lists.iter().map(|s| s.to_vec()).collect()
+    }
+
+    #[test]
+    fn shares_indexes_across_lasting_relationships_and_skips_period_ones() {
+        let recipe = test_recipe(serde_json::json!([
+            rel_json("r1", "a", "b", false),
+            rel_json("r2", "c", "b", false),
+        ]));
+        let r3: Relationship = serde_json::from_value(rel_json("r3", "a", "b", true)).unwrap();
+        let refs = [&recipe.relationships[0], &recipe.relationships[1], &r3];
+        let mut finder = PairFinder::new(&refs);
+        assert_eq!(finder.waiting.get(&("b", vec!["k"])), Some(&2));
+
+        let left_a = HeldView::Owned(test_rows("a", 12, &[("k", "k")]));
+        let left_c = HeldView::Owned(test_rows("c", 10, &[("k", "k")]));
+        let right_b = HeldView::Owned(test_rows("b", 15, &[("k", "k")]));
+        let policy = test_policy(Limits::default().engine_bytes, 100_000);
+        let cancel = AtomicBool::new(false);
+        let control = RunControl::new(&cancel, &policy);
+
+        let sides1 = Sides::new(
+            refs[0],
+            (&left_a, &right_b),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        );
+        let p1 = finder
+            .find(&recipe, refs[0], &sides1, true, &policy, &control)
+            .unwrap();
+        assert_eq!(finder.kept.len(), 1);
+        assert_eq!(finder.waiting[&("b", vec!["k"])], 1);
+
+        let sides2 = Sides::new(
+            refs[1],
+            (&left_c, &right_b),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        );
+        let _p2 = finder
+            .find(&recipe, refs[1], &sides2, true, &policy, &control)
+            .unwrap();
+        assert!(finder.kept.is_empty());
+        assert_eq!(finder.waiting[&("b", vec!["k"])], 0);
+
+        let sides3 = Sides::new(
+            refs[2],
+            (&left_a, &right_b),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        );
+        let p3 = finder
+            .find(&recipe, refs[2], &sides3, false, &policy, &control)
+            .unwrap();
+        assert!(finder.kept.is_empty());
+        assert_eq!(match_vecs(&p1.found).len(), 12);
+        assert_eq!(match_vecs(&p3.found).len(), 12);
+    }
+
+    #[test]
+    fn evicts_kept_index_and_falls_back_to_engine_join_under_tight_engine_bytes() {
+        let recipe = test_recipe(serde_json::json!([
+            rel_json("cached", "a", "c", false),
+            rel_json("cached2", "a", "c", false),
+            rel_json("dense", "a", "b", false)
+        ]));
+        let refs: Vec<&Relationship> = recipe.relationships.iter().collect();
+
+        // Build a kept index on "c" first, then force eviction and EngineJoin fallback on "dense".
+        let left_a = HeldView::Owned(test_rows("a", 300, &[("k", "hot")]));
+        let right_b = HeldView::Owned(test_rows("b", 200, &[("k", "hot")]));
+        let right_c = HeldView::Owned(test_rows("c", 500, &[("k", "k")]));
+
+        let big_policy = test_policy(Limits::default().engine_bytes, 1_000_000);
+        let cancel = AtomicBool::new(false);
+        let big_control = RunControl::new(&cancel, &big_policy);
+        let mut big_finder = PairFinder::new(&refs);
+        let sides_dense = Sides::new(
+            &refs[2],
+            (&left_a, &right_b),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        );
+        let expected = big_finder
+            .find(
+                &recipe,
+                refs[2],
+                &sides_dense,
+                false,
+                &big_policy,
+                &big_control,
+            )
+            .unwrap();
+
+        // Tight budget: enough for DataFusion join on 300x200 rows, too small for keeping
+        // 300*200*12 = 720 KiB of pair reservation in PairFinder::through.
+        let tight_policy = test_policy(512 * 1024, 1_000_000);
+        let tight_control = RunControl::new(&cancel, &tight_policy);
+        let mut tight_finder = PairFinder::new(&refs);
+        let sides_cached = Sides::new(
+            &refs[0],
+            (&left_a, &right_c),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        );
+        tight_finder
+            .find(
+                &recipe,
+                refs[0],
+                &sides_cached,
+                true,
+                &tight_policy,
+                &tight_control,
+            )
+            .unwrap();
+        assert_eq!(tight_finder.kept.len(), 1);
+
+        let actual = tight_finder
+            .find(
+                &recipe,
+                refs[2],
+                &sides_dense,
+                false,
+                &tight_policy,
+                &tight_control,
+            )
+            .unwrap();
+        assert!(tight_finder.kept.is_empty());
+        assert_eq!(match_vecs(&actual.found), match_vecs(&expected.found));
+        assert_eq!(actual.equal_keys, expected.equal_keys);
+    }
+
+    #[test]
+    fn scan_in_parallel_matches_single_threaded_scan() {
+        let recipe = test_recipe(serde_json::json!([rel_json("r", "a", "b", false)]));
+        let rel = &recipe.relationships[0];
+        let left = HeldView::Owned(test_rows(
+            "a",
+            PARALLEL_LEFT + 123,
+            &[("k", "null_every_7")],
+        ));
+        let right = HeldView::Owned(test_rows("b", 150, &[("k", "dec")]));
+        let sides = Sides::new(
+            rel,
+            (&left, &right),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        );
+        let cancel = AtomicBool::new(false);
+        let index = KeyIndex::build(&sides, &cancel).unwrap();
+        let policy = test_policy(Limits::default().engine_bytes, 1_000_000);
+
+        let mut total_parallel = 0;
+        let par = scan_in_parallel(&sides, &index, &mut total_parallel, &cancel).unwrap();
+
+        let mut total_serial = 0;
+        let (ser_found, ser_equal) =
+            scan(&sides, &index, true, &mut total_serial, &policy, &cancel).unwrap();
+
+        assert_eq!(total_parallel, total_serial);
+        assert_eq!(match_vecs(&par.found), match_vecs(&ser_found.unwrap()));
+        assert_eq!(par.equal_keys, ser_equal);
+    }
+
+    #[test]
+    fn exceeding_candidate_pairs_stops_with_resource_limit() {
+        let recipe = test_recipe(serde_json::json!([rel_json("r", "a", "b", false)]));
+        let rel = &recipe.relationships[0];
+        let left = HeldView::Owned(test_rows("a", 10, &[("k", "hot")]));
+        let right = HeldView::Owned(test_rows("b", 5, &[("k", "hot")]));
+        let sides = Sides::new(
+            rel,
+            (&left, &right),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        );
+        let cancel = AtomicBool::new(false);
+        let policy = test_policy(Limits::default().engine_bytes, 3);
+        let control = RunControl::new(&cancel, &policy);
+        let mut finder = PairFinder::new(&[rel]);
+
+        let err = finder
+            .find(&recipe, rel, &sides, false, &policy, &control)
+            .err()
+            .expect("exceeding candidate_pairs must fail");
+        assert_eq!(err.code, "RESOURCE_LIMIT");
+        assert_eq!(err.subject.as_deref(), Some("relationship:r"));
+    }
+
+    #[test]
+    fn sides_reads_derived_and_calculated_keys_and_measures_their_bytes() {
+        let rel: Relationship = serde_json::from_value(serde_json::json!({
+            "id": "r",
+            "from": "a",
+            "to": "b",
+            "from_keys": ["plain", "bridged", "calc_l"],
+            "to_keys": ["plain_r", "calc_r"],
+            "cardinality": "many_to_one"
+        }))
+        .unwrap();
+        let left = HeldView::Owned(test_rows("a", 3, &[("plain", "p")]));
+        let right = HeldView::Owned(test_rows("b", 2, &[("plain_r", "r")]));
+        let bridge_targets = HeldView::Owned(test_rows("t", 2, &[("upstream", "dec")]));
+        let mut derived = BTreeMap::new();
+        derived.insert(
+            "bridged",
+            DerivedKey::Bridged(Bridge {
+                targets: bridge_targets,
+                field: "upstream",
+                positions: vec![1, usize::MAX, 0],
+            }),
+        );
+        let left_calc = vec![
+            Value::String {
+                value: "left_0".into(),
+            },
+            Value::String {
+                value: "longer heap string on the left side".into(),
+            },
+            Value::Null,
+        ];
+        derived.insert("calc_l", DerivedKey::Calculated(left_calc));
+
+        let mut calculated = CalculatedKeys::new();
+        calculated.insert(
+            "calc_r",
+            vec![
+                Value::Int64 { value: "10".into() },
+                Value::Decimal {
+                    value: "123456789012345678901234567890.50".into(),
+                },
+            ],
+        );
+
+        let sides = Sides::new(&rel, (&left, &right), derived, calculated, false);
+        assert_eq!(sides.key_value(0, "bridged"), ValueRef::Decimal("1.50"));
+        assert_eq!(sides.key_value(1, "bridged"), ValueRef::Null);
+        assert_eq!(sides.key_value(2, "plain"), ValueRef::String("p_2"));
+        assert_eq!(sides.target_value(0, "calc_r"), ValueRef::Int64("10"));
+        assert_eq!(sides.target_value(1, "plain_r"), ValueRef::String("r_1"));
+
+        let lk = sides.left_key(0);
+        assert_eq!(
+            lk.as_slice(),
+            [
+                ValueRef::String("p_0"),
+                ValueRef::Decimal("1.50"),
+                ValueRef::String("left_0"),
+            ]
+        );
+        let rk = sides.right_key(1);
+        assert_eq!(
+            rk.as_slice(),
+            [
+                ValueRef::String("r_1"),
+                ValueRef::Decimal("123456789012345678901234567890.50"),
+            ]
+        );
+        assert!(sides.calculated_bytes() > 5 * size_of::<Value>());
+    }
+}
