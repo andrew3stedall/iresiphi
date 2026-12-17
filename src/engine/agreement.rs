@@ -1,6 +1,6 @@
 //! Lookups that found several records which agree on every field the recipe reads.
 use super::{check, matched::MatchLists, records::Records};
-use crate::held::{Held, HeldRows};
+use crate::held::{Held, HeldView};
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
@@ -159,7 +159,7 @@ pub(super) fn candidates_agree_for_rel(
         ..
     }: Records<'_>,
     rel: &Relationship,
-    right: &HeldRows,
+    right: &HeldView<'_>,
     found: &MatchLists,
     shared: &[bool],
     read_fields: &BTreeSet<String>,

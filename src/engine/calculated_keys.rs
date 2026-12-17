@@ -1,7 +1,7 @@
 //! Calculate the keys of a relationship that are not fields of its records, one value
 //! for each record of a side.
 use super::{at_record, batches::LINE_CHUNK, check, pairs::PARALLEL_LEFT};
-use crate::held::HeldRows;
+use crate::held::HeldView;
 use crate::model::*;
 use crate::parallel;
 use std::sync::atomic::AtomicBool;
@@ -12,7 +12,7 @@ pub(super) fn calculate(
     recipe: &Recipe,
     rel: &Relationship,
     calculation: &Expr,
-    rows: &HeldRows,
+    rows: &HeldView<'_>,
     read: impl Fn(usize, &str, &[String]) -> Value + Sync,
     cancel: &AtomicBool,
 ) -> Result<Vec<Value>> {
@@ -53,7 +53,7 @@ pub(super) fn calculate(
 pub(super) fn searched_keys<'r>(
     recipe: &Recipe,
     rel: &'r Relationship,
-    right: &HeldRows,
+    right: &HeldView<'_>,
     cancel: &AtomicBool,
 ) -> Result<CalculatedKeys<'r>> {
     let mut keys = CalculatedKeys::new();

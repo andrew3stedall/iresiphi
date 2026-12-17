@@ -151,7 +151,7 @@ fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::held::{HeldRows, KeyTable};
+    use crate::held::{HeldRows, HeldView, KeyTable};
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -223,8 +223,9 @@ mod tests {
             HeldRows::Whole(left.clone()),
             HeldRows::Whole(right.clone()),
         );
-        for (a, b) in [&whole, &(packed(&left), packed(&right))].map(|(a, b)| (a, b)) {
-            let sides = Sides::new(&rel, (a, b), BTreeMap::new(), BTreeMap::new(), false);
+        for (a, b) in [&whole, &(packed(&left), packed(&right))] {
+            let (a, b) = (HeldView::Borrowed(a), HeldView::Borrowed(b));
+            let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
             let index = KeyIndex::build(&sides, &cancel).unwrap();
             let largest = expected.values().map(Vec::len).max().unwrap();
             assert_eq!(index.largest, largest);

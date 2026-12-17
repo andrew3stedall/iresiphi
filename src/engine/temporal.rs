@@ -7,7 +7,7 @@ use super::{
     matched::MatchLists,
     qualify::{date_key, qualified, ranges_qualified},
 };
-use crate::held::HeldRows;
+use crate::held::HeldView;
 use crate::model::{Error, Relationship, Result, Validity, ValueRef};
 use datafusion::execution::memory_pool::MemoryReservation;
 use std::sync::atomic::AtomicBool;
@@ -90,7 +90,7 @@ impl Sweeping {
 /// can release it and try the existing join.
 pub(super) fn sweep<'a>(
     (rel, validity): (&Relationship, &Validity),
-    (left, right): (&HeldRows, &HeldRows),
+    (left, right): (&HeldView<'_>, &HeldView<'_>),
     lookup: impl Fn(usize) -> Result<Option<&'a [u32]>>,
     budget: Budget<'_>,
     cancel: &AtomicBool,

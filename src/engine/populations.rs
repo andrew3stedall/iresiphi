@@ -2,7 +2,7 @@
 //! their recipient and period whenever they are read, and never stored.
 use super::{check, lookups::Matches, progress::Progress, records::Records};
 use crate::admission::RunControl;
-use crate::held::HeldRows;
+use crate::held::{HeldRows, MemberRows, HeldView};
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -94,27 +94,23 @@ impl Populations {
             None => sources[id].len(),
         }
     }
-    /// Every record of `id` as checks over all of them read it: held or key
-    /// records, or a population's members, built for the occasion with their
-    /// fields and references and kept by no one.
+    /// Every record of `id` as lookups and checks over all of them read it: a
+    /// source's held rows, or a population's members derived on demand without a
+    /// map per member.
     pub(super) fn every<'s>(
-        &self,
+        &'s self,
         sources: &'s BTreeMap<String, HeldRows>,
         id: &str,
-    ) -> Cow<'s, HeldRows> {
+    ) -> HeldView<'s> {
         match self.get(id) {
-            None => Cow::Borrowed(&sources[id]),
-            Some(members) => {
-                let recipients = &sources[&members.recipients];
-                let periods = members.periods.len();
-                let mut rows = Vec::with_capacity(members.len());
-                for (i, &position) in members.eligible.iter().enumerate() {
-                    let recipient = recipients.at(position).row();
-                    let own = i * periods..(i + 1) * periods;
-                    rows.extend(own.map(|n| members.key(n, &recipient)));
-                }
-                Cow::Owned(HeldRows::Whole(rows))
-            }
+            None => HeldView::Borrowed(&sources[id]),
+            Some(members) => HeldView::Members(MemberRows {
+                id: &members.id,
+                recipients: &sources[&members.recipients],
+                eligible: &members.eligible,
+                periods: &members.periods,
+                field: &members.field,
+            }),
         }
     }
     /// Record `index` of `id`, as [`Populations::every`] gives it.
@@ -167,7 +163,7 @@ pub(super) const DERIVED_PERIOD: &str = "\u{1f}period";
 /// The calendar month (`YYYY-MM`) of each target record, which a relationship reads
 /// under [`DERIVED_PERIOD`]. Dates are business-local: the month is read from the date
 /// as recorded, with no time zone conversion. A null date has no period.
-pub(super) fn derived_periods(rows: &HeldRows, date: &str) -> Vec<Value> {
+pub(super) fn derived_periods(rows: &HeldView<'_>, date: &str) -> Vec<Value> {
     rows.iter()
         .map(|row| match row.value(date) {
             ValueRef::Date(date) => ValueRef::String(&date[..7]).to_value(),

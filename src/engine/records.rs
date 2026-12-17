@@ -4,7 +4,7 @@ use super::{
     lookups::Matches,
     populations::{Members, Populations},
 };
-use crate::held::HeldRows;
+use crate::held::{HeldRows, HeldView};
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +27,7 @@ impl<'a> Records<'a> {
     }
 
     /// Every record of `id`, as checks over all of them read it.
-    pub(super) fn every(&self, id: &str) -> Cow<'a, HeldRows> {
+    pub(super) fn every(&self, id: &str) -> HeldView<'a> {
         self.populations.every(self.sources, id)
     }
 

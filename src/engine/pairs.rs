@@ -13,7 +13,7 @@ use super::{
     temporal,
 };
 use crate::admission::RunControl;
-use crate::held::{Fields, HeldRows, Values};
+use crate::held::{Fields, HeldView, Values};
 use crate::model::*;
 use crate::parallel;
 use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
@@ -26,8 +26,8 @@ pub(super) const PARALLEL_LEFT: usize = 8192;
 /// The records of both sides of one relationship.
 pub(super) struct Sides<'a> {
     pub(super) rel: &'a Relationship,
-    pub(super) left: &'a HeldRows,
-    pub(super) right: &'a HeldRows,
+    pub(super) left: &'a HeldView<'a>,
+    pub(super) right: &'a HeldView<'a>,
     /// The keys of each side that its records hold.
     left_fields: Fields<'a>,
     right_fields: Fields<'a>,
@@ -43,7 +43,7 @@ pub(super) struct Sides<'a> {
 impl<'a> Sides<'a> {
     pub(super) fn new(
         rel: &'a Relationship,
-        (left, right): (&'a HeldRows, &'a HeldRows),
+        (left, right): (&'a HeldView<'a>, &'a HeldView<'a>),
         derived: BTreeMap<&'a str, DerivedKey<'a>>,
         calculated: CalculatedKeys<'a>,
         derived_target: bool,
