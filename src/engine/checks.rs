@@ -3,7 +3,7 @@ use super::{
     check, key, key_values, lookups::Matches, progress::Progress, qualify::range_interval_valid,
     records::Records,
 };
-use crate::held::HeldRows;
+use crate::held::{HeldRows, HeldView};
 use crate::model::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ pub(super) fn check_every_interval(
 /// Every validity interval and range interval of a lookup target must be
 /// non-empty and non-inverted (or have a null open bound), whether or not any
 /// line selects it.
-fn check_intervals(rel: &Relationship, rows: &HeldRows, policy: &Policy) -> Result<()> {
+fn check_intervals(rel: &Relationship, rows: &HeldView<'_>, policy: &Policy) -> Result<()> {
     if let Some(v) = &rel.validity {
         let bad: Vec<usize> = rows
             .iter()

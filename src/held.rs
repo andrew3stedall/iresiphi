@@ -7,6 +7,7 @@
 use crate::model::*;
 use crate::record::{FieldMap, FieldNames};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Key records that share one buffer. Filling buffers of this size never moves the
 /// records before them, so that a table needs no room to grow in.
@@ -49,7 +50,11 @@ impl HeldRows {
             }
             stored.sort_unstable();
         }
-        Fields { names, stored }
+        Fields {
+            names,
+            stored,
+            period_slots: Vec::new(),
+        }
     }
 
     /// The records of a source that is held whole.
@@ -68,12 +73,88 @@ impl HeldRows {
     }
 }
 
+/// Every record that a lookup or check reads: a source's held rows, rows made for
+/// one relationship, or a population's members derived from their recipients.
+pub(crate) enum HeldView<'a> {
+    Borrowed(&'a HeldRows),
+    Owned(HeldRows),
+    Members(MemberRows<'a>),
+}
+
+/// Every member of a population, derived on demand from its eligible recipients
+/// and periods without allocating a map per member.
+#[derive(Clone, Copy)]
+pub(crate) struct MemberRows<'a> {
+    pub(crate) id: &'a Arc<str>,
+    pub(crate) recipients: &'a HeldRows,
+    pub(crate) eligible: &'a [usize],
+    pub(crate) periods: &'a [String],
+    pub(crate) field: &'a str,
+}
+
+impl HeldView<'_> {
+    pub(crate) fn is_borrowed(&self) -> bool {
+        matches!(self, Self::Borrowed(_))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Borrowed(rows) => rows.len(),
+            Self::Owned(rows) => rows.len(),
+            Self::Members(members) => members.eligible.len() * members.periods.len(),
+        }
+    }
+
+    pub(crate) fn at(&self, index: usize) -> Held<'_> {
+        match self {
+            Self::Borrowed(rows) => rows.at(index),
+            Self::Owned(rows) => rows.at(index),
+            Self::Members(members) => Held::Member(MemberRecord {
+                rows: *members,
+                index,
+            }),
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = Held<'_>> {
+        (0..self.len()).map(|index| self.at(index))
+    }
+
+    /// The fields `names`, to read together from many records.
+    pub(crate) fn fields<'n>(&self, names: impl IntoIterator<Item = &'n str>) -> Fields<'n> {
+        match self {
+            Self::Borrowed(rows) => rows.fields(names),
+            Self::Owned(rows) => rows.fields(names),
+            Self::Members(members) => {
+                let names: Vec<&str> = names.into_iter().collect();
+                let mut stored = Vec::new();
+                let mut period_slots = Vec::new();
+                for (nth, name) in names.iter().enumerate() {
+                    if *name == members.field {
+                        period_slots.push(nth);
+                    } else if let HeldRows::Keys(keys) = members.recipients {
+                        stored.extend(keys.position(name).map(|position| (position, nth)));
+                    }
+                }
+                stored.sort_unstable();
+                Fields {
+                    names,
+                    stored,
+                    period_slots,
+                }
+            }
+        }
+    }
+}
+
 /// Fields that are read together, in the order they were asked for.
 pub(crate) struct Fields<'n> {
     names: Vec<&'n str>,
     /// For key records, where each field is stored and which one it is. A key record is
     /// read from its start, so they are in stored order.
     stored: Vec<(usize, usize)>,
+    /// Positions in `names` that read a population member's period field.
+    period_slots: Vec<usize>,
 }
 
 /// The values of some fields of one record.
@@ -84,6 +165,7 @@ pub(crate) type Values<'a> = smallvec::SmallVec<[ValueRef<'a>; 4]>;
 pub(crate) enum Held<'a> {
     Whole(&'a Row),
     Keys(KeyRecord<'a>),
+    Member(MemberRecord<'a>),
 }
 
 impl<'a> Held<'a> {
@@ -92,6 +174,13 @@ impl<'a> Held<'a> {
         match self {
             Self::Whole(row) => row.fields.get(name).map_or(ValueRef::Null, ValueRef::from),
             Self::Keys(record) => record.value(name),
+            Self::Member(member) => {
+                if name == member.rows.field {
+                    ValueRef::String(member.period())
+                } else {
+                    member.recipient().value(name)
+                }
+            }
         }
     }
 
@@ -109,6 +198,34 @@ impl<'a> Held<'a> {
                 }
                 values
             }
+            Self::Member(member) => match member.recipient() {
+                Held::Whole(row) => fields
+                    .names
+                    .iter()
+                    .map(|name| {
+                        if *name == member.rows.field {
+                            ValueRef::String(member.period())
+                        } else {
+                            row.fields.get(*name).map_or(ValueRef::Null, ValueRef::from)
+                        }
+                    })
+                    .collect(),
+                Held::Keys(record) => {
+                    let mut values = smallvec::smallvec![ValueRef::Null; fields.names.len()];
+                    let wanted = fields.stored.iter().map(|(position, _)| *position);
+                    let read = crate::spill::key_values_at(record.bytes, wanted);
+                    for (value, (_, nth)) in read.zip(&fields.stored) {
+                        values[*nth] = value;
+                    }
+                    for &nth in &fields.period_slots {
+                        values[nth] = ValueRef::String(member.period());
+                    }
+                    values
+                }
+                Held::Member(_) => {
+                    unreachable!("population recipients are sources, not populations")
+                }
+            },
         }
     }
 
@@ -116,6 +233,7 @@ impl<'a> Held<'a> {
         match self {
             Self::Whole(row) => row.reference.clone(),
             Self::Keys(record) => record.reference(),
+            Self::Member(member) => member.reference(),
         }
     }
 
@@ -124,6 +242,7 @@ impl<'a> Held<'a> {
         match self {
             Self::Whole(row) => &row.reference,
             Self::Keys(record) => record.table.file_of(record.index),
+            Self::Member(_) => unreachable!("population members are derived, not stored in a file"),
         }
     }
 
@@ -131,6 +250,7 @@ impl<'a> Held<'a> {
         match self {
             Self::Whole(row) => &row.reference.location,
             Self::Keys(record) => record.location(),
+            Self::Member(_) => unreachable!("population members are derived, not stored in a file"),
         }
     }
 
@@ -139,6 +259,7 @@ impl<'a> Held<'a> {
         match self {
             Self::Whole(row) => Cow::Borrowed(row),
             Self::Keys(record) => Cow::Owned(record.to_row()),
+            Self::Member(member) => Cow::Owned(member.to_row()),
         }
     }
 
@@ -148,6 +269,61 @@ impl<'a> Held<'a> {
         match self {
             Self::Whole(row) => crate::admission::row_json_size(row),
             Self::Keys(record) => key_size(record.bytes),
+            Self::Member(_) => unreachable!("population members are derived, not stored in a file"),
+        }
+    }
+}
+
+/// One member of a population, derived on demand from its recipient and period.
+#[derive(Clone, Copy)]
+pub(crate) struct MemberRecord<'a> {
+    rows: MemberRows<'a>,
+    index: usize,
+}
+
+impl<'a> MemberRecord<'a> {
+    fn recipient(self) -> Held<'a> {
+        let periods = self.rows.periods.len();
+        self.rows
+            .recipients
+            .at(self.rows.eligible[self.index / periods])
+    }
+
+    fn period(self) -> &'a str {
+        &self.rows.periods[self.index % self.rows.periods.len()]
+    }
+
+    fn reference(self) -> SourceReference {
+        let recipient = self.recipient();
+        let file = recipient.file();
+        SourceReference {
+            source: self.rows.id.clone(),
+            binding: file.binding.clone(),
+            fingerprint: file.fingerprint.clone(),
+            location: format!(
+                "{} {}={}",
+                recipient.location(),
+                self.rows.field,
+                self.period()
+            ),
+        }
+    }
+
+    fn to_row(self) -> Row {
+        let mut fields = match self.recipient().row() {
+            Cow::Borrowed(row) => row.fields.clone(),
+            Cow::Owned(row) => row.fields,
+        };
+        fields.insert(
+            self.rows.field.to_owned(),
+            Value::String {
+                value: self.period().into(),
+            },
+        );
+        Row {
+            fields,
+            reference: self.reference(),
+            raw: FieldMap::new(),
         }
     }
 }
@@ -382,5 +558,86 @@ mod tests {
             assert!(kept.raw.is_empty());
             assert!(kept.fields.keys().eq(keep.iter()));
         }
+    }
+
+    #[test]
+    fn member_view_derives_fields_and_references_for_whole_and_key_recipients() {
+        let names: FieldNames = Arc::new(["id", "note"].map(String::from).into());
+        let whole_rows = vec![row(10, 1), row(11, 2), row(12, 2)];
+        let whole = HeldRows::Whole(whole_rows.clone());
+        let mut keys = KeyTable::new(names.clone());
+        let mut encoded = Vec::new();
+        for r in &whole_rows {
+            encoded.clear();
+            crate::spill::encode_key(&mut encoded, r, &names);
+            keys.push(&encoded, &r.reference).unwrap();
+        }
+        let keyed = HeldRows::Keys(keys);
+
+        let pop_id: Arc<str> = Arc::from("cust_month");
+        let eligible = [0usize, 2];
+        let periods = [
+            "2026-01".to_string(),
+            "2026-02".to_string(),
+            "2026-03".to_string(),
+        ];
+
+        for recipients in [&whole, &keyed] {
+            let view = HeldView::Members(MemberRows {
+                id: &pop_id,
+                recipients,
+                eligible: &eligible,
+                periods: &periods,
+                field: "month",
+            });
+            assert_eq!(view.len(), 6);
+            let asked = ["month", "id", "missing", "note", "month"];
+            let fields = view.fields(asked);
+            for (index, member) in view.iter().enumerate() {
+                let rec = &whole_rows[eligible[index / 3]];
+                let period = &periods[index % 3];
+                assert_eq!(member.value("id").to_value(), rec.fields["id"]);
+                assert_eq!(member.value("note").to_value(), rec.fields["note"]);
+                assert_eq!(member.value("month"), ValueRef::String(period));
+                assert_eq!(member.value("missing"), ValueRef::Null);
+                let values = member.values(&fields);
+                assert!(
+                    values
+                        .iter()
+                        .copied()
+                        .eq(asked.map(|name| member.value(name)))
+                );
+                let reference = member.reference();
+                assert_eq!(reference.source, pop_id);
+                assert_eq!(reference.binding, rec.reference.binding);
+                assert_eq!(reference.fingerprint, rec.reference.fingerprint);
+                assert_eq!(
+                    reference.location,
+                    format!("{} month={period}", rec.reference.location)
+                );
+                let row = member.row();
+                assert_eq!(row.fields["id"], rec.fields["id"]);
+                assert_eq!(
+                    row.fields["month"],
+                    Value::String {
+                        value: period.into()
+                    }
+                );
+                assert_eq!(row.reference, reference);
+            }
+        }
+        // Period shadows a recipient field of the same name.
+        let same_field = HeldView::Members(MemberRows {
+            id: &pop_id,
+            recipients: &whole,
+            eligible: &[1],
+            periods: &periods,
+            field: "note",
+        });
+        assert_eq!(same_field.at(0).value("note"), ValueRef::String("2026-01"));
+        assert_eq!(
+            same_field.at(0).values(&same_field.fields(["note", "id"]))[0],
+            ValueRef::String("2026-01")
+        );
     }
 }

@@ -2,7 +2,7 @@
 //! matches might not fit in the memory an index may use.
 use super::{check, engine_error, matched::MatchLists, pairs::Sides, qualify::qualified};
 use crate::admission::{PARTITIONS, RunControl, WORKER_THREAD, engine_batch_rows};
-use crate::held::HeldRows;
+use crate::held::HeldView;
 use crate::model::*;
 use datafusion::arrow::array::{Decimal128Array, Int64Array, StringArray, UInt64Array};
 use datafusion::arrow::datatypes::{DataType, Field as ArrowField, Schema};
@@ -236,8 +236,8 @@ enum RangeArrowSpec {
 fn range_arrow_specs(
     recipe: &Recipe,
     rel: &Relationship,
-    left: &HeldRows,
-    right: &HeldRows,
+    left: &HeldView<'_>,
+    right: &HeldView<'_>,
 ) -> Result<Vec<RangeArrowSpec>> {
     let target = recipe.source(&rel.to).ok_or_else(|| {
         Error::new(
@@ -336,7 +336,7 @@ fn decimal128_rescaled(v: ValueRef<'_>, target_scale: u8) -> Result<Option<i128>
 fn push_range_column(
     fields: &mut Vec<ArrowField>,
     arrays: &mut Vec<Arc<dyn datafusion::arrow::array::Array>>,
-    rows: &HeldRows,
+    rows: &HeldView<'_>,
     col_name: String,
     field_name: &str,
     spec: RangeArrowSpec,
@@ -372,7 +372,7 @@ fn push_range_column(
 
 fn batch(
     prefix: &str,
-    rows: &HeldRows,
+    rows: &HeldView<'_>,
     key_for: impl Fn(usize) -> Result<Option<String>>,
     dates: [Option<&str>; 3],
     ranges: &[(usize, &RangeKey, RangeArrowSpec)],

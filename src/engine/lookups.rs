@@ -16,10 +16,9 @@ use super::{
 };
 use crate::admission::RunControl;
 use crate::cancel::RunPhase;
-use crate::held::HeldRows;
+use crate::held::{HeldRows, HeldView};
 use crate::model::*;
 use crate::validation::{key_path, key_reads, relationship_reads};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -27,7 +26,7 @@ use std::sync::atomic::AtomicBool;
 /// A dotted key borrows the terminal field from the upstream match. Only
 /// the target positions vary per anchor, even for a multi-hop path.
 pub(super) struct Bridge<'a> {
-    pub(super) targets: Cow<'a, HeldRows>,
+    pub(super) targets: HeldView<'a>,
     pub(super) field: &'a str,
     /// [`UNRESOLVED`] where a lookup on the way did not resolve.
     pub(super) positions: Vec<usize>,
@@ -246,12 +245,12 @@ impl<'a> Matcher<'a, '_> {
             }
             None => declared,
         };
-        let right: &HeldRows = &targets;
+        let right: &HeldView<'_> = &targets;
         let mut calculated = searched_keys(records.recipe, rel, right, self.cancel)?;
         if let Some(period) = &declared.period {
             calculated.insert(DERIVED_PERIOD, derived_periods(right, &period.date));
         }
-        let lasting = matches!(targets, Cow::Borrowed(_)) && calculated.is_empty();
+        let lasting = targets.is_borrowed() && calculated.is_empty();
         let mut left = records.every(&rel.from);
         let DerivedKeys {
             mut by_key,
@@ -259,7 +258,7 @@ impl<'a> Matcher<'a, '_> {
         } = derive_keys(records, &self.matches, rel, &left, self.cancel)?;
         // Range evaluation also needs these keys in the row itself.
         if !by_key.is_empty() && !rel.range_keys.is_empty() {
-            left = Cow::Owned(HeldRows::Whole(with_derived_fields(rel, &left, &by_key)));
+            left = HeldView::Owned(HeldRows::Whole(with_derived_fields(rel, &left, &by_key)));
             by_key.clear();
         }
         let sides = Sides::new(
@@ -429,7 +428,7 @@ fn derive_keys<'a>(
     records: Records<'a>,
     matches: &Matches,
     rel: &'a Relationship,
-    left: &HeldRows,
+    left: &HeldView<'_>,
     cancel: &AtomicBool,
 ) -> Result<DerivedKeys<'a>> {
     let recipe = records.recipe;
@@ -506,7 +505,7 @@ fn follow<'a>(
     rel: &Relationship,
     (path, field): (&[&str], &'a str),
     blocked: &mut Vec<Option<Outcome>>,
-    left: &HeldRows,
+    left: &HeldView<'_>,
     cancel: &AtomicBool,
 ) -> Result<Bridge<'a>> {
     let count = left.len();
@@ -554,7 +553,7 @@ fn follow<'a>(
 /// The left records with only the keys and the date of `rel`, the derived ones included.
 fn with_derived_fields(
     rel: &Relationship,
-    left: &HeldRows,
+    left: &HeldView<'_>,
     derived: &BTreeMap<&str, DerivedKey<'_>>,
 ) -> Vec<Row> {
     let mut names: BTreeSet<String> = key_names(rel).cloned().collect();
