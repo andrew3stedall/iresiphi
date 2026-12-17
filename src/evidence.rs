@@ -89,7 +89,7 @@ pub(crate) struct Primary<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) aggregate_inputs: Option<BTreeMap<&'a str, bool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) allocations: Option<BTreeMap<&'a str, &'a Json>>,
+    pub(crate) allocations: Option<BTreeMap<&'a str, Json>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) duplicates: Vec<Json>,
     /// The output's final filter left this line out.

@@ -178,8 +178,10 @@ impl<'p> Line<'p, '_> {
             plan.allocations
                 .iter()
                 .map(|allocated| {
-                    let assignment = &allocated.outcome.members[self.index];
-                    (allocated.declared.name.as_str(), &assignment.evidence)
+                    (
+                        allocated.declared.name.as_str(),
+                        allocated.outcome.evidence(self.index),
+                    )
                 })
                 .collect()
         });

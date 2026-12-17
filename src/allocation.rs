@@ -198,12 +198,21 @@ pub(crate) struct Member {
     pub via: Option<String>,
 }
 
-/// What one member receives.
+/// What one member receives. Evidence is built on demand so unrecorded members
+/// do not hold JSON objects or compute exact shares.
 pub(crate) struct Assignment {
     pub value: Value,
     /// Reason the row is unresolved (a recipient whose partition has no quantity).
     pub unresolved: Option<String>,
-    pub evidence: Json,
+    status: MemberStatus,
+    recipient: bool,
+    partition: Option<u32>,
+    weight: Value,
+}
+
+struct PartitionInfo {
+    partition: Json,
+    allocated: Option<(BigInt, BigInt)>,
 }
 
 pub(crate) struct Outcome {
@@ -211,6 +220,46 @@ pub(crate) struct Outcome {
     pub partitions: Vec<Json>,
     pub summary: Json,
     pub warnings: Vec<Error>,
+    partition_info: Vec<PartitionInfo>,
+    scale: u8,
+    weight_scale: u8,
+}
+
+impl Outcome {
+    /// Allocation evidence for member `index`, matching the partition record
+    /// and computing its exact share only when evidence is recorded.
+    pub(crate) fn evidence(&self, index: usize) -> Json {
+        let m = &self.members[index];
+        let info = m.partition.map(|p| &self.partition_info[p as usize]);
+        let share = (m.status == MemberStatus::Allocated).then(|| {
+            let (units, weight_sum) = info
+                .and_then(|p| p.allocated.as_ref())
+                .expect("allocated member has partition totals");
+            let weight = match &m.weight {
+                Value::Null => BigInt::zero(),
+                other => {
+                    let (w, w_scale) = coefficient(other).expect("validated numeric weight");
+                    w * ten(u32::from(self.weight_scale - w_scale))
+                }
+            };
+            exact_share(units, &weight, weight_sum, self.scale)
+        });
+        let (share_text, share_status) = match &share {
+            Some((text, status)) => (json!(text), json!(status)),
+            None => (Json::Null, Json::Null),
+        };
+        json!({
+            "status": m.status,
+            "recipient": m.recipient,
+            "partition": info.map(|p| &p.partition),
+            "weight": if m.recipient { crate::adapters::plain_value(&m.weight) } else { Json::Null },
+            "weight_rule": if m.recipient && m.weight == Value::Null { "declared_zero" } else { "declared" },
+            "exact_share": share_text,
+            "exact_share_terminates": share.as_ref().map(|(text, _)| text.is_some()),
+            "exact_share_status": share_status,
+            "assigned": crate::adapters::plain_value(&m.value),
+        })
+    }
 }
 
 fn compare_identity(a: &[Value], b: &[Value]) -> std::cmp::Ordering {
@@ -326,7 +375,6 @@ pub(crate) fn allocate(
         }
     }
     let mut assigned: Vec<Option<BigInt>> = vec![None; members.len()];
-    let mut shares: Vec<Option<(Option<String>, ShareStatus)>> = vec![None; members.len()];
     let mut member_status: Vec<MemberStatus> = members
         .iter()
         .map(|m| {
@@ -338,6 +386,7 @@ pub(crate) fn allocate(
         })
         .collect();
     let mut partitions = vec![];
+    let mut partition_info = Vec::with_capacity(quantities.len());
     let (mut zero_weight, mut no_recipients) = (vec![], vec![]);
     let (mut source_total, mut assigned_total, mut residual_total) =
         (BigInt::zero(), BigInt::zero(), BigInt::zero());
@@ -348,10 +397,11 @@ pub(crate) fn allocate(
             .iter()
             .filter_map(|&i| weights[i].as_ref().map(scaled))
             .sum();
+        let partition_json = plain(row, &allocation.partition);
         let mut record = json!({
             "output": output.id,
             "allocation": allocation.name,
-            "partition": plain(row, &allocation.partition),
+            "partition": partition_json.clone(),
             "quantity_reference": row.reference,
             "recipient_count": recipients.len(),
             "weight_sum": render(&weight_sum, weight_scale),
@@ -371,6 +421,10 @@ pub(crate) fn allocate(
             record["status"] = json!("no_quantity");
             record["conserved"] = Json::Null;
             partitions.push(record);
+            partition_info.push(PartitionInfo {
+                partition: partition_json,
+                allocated: None,
+            });
             continue;
         };
         let units = if scale >= q_scale {
@@ -412,6 +466,10 @@ pub(crate) fn allocate(
             });
             record["conserved"] = json!(true);
             partitions.push(record);
+            partition_info.push(PartitionInfo {
+                partition: partition_json,
+                allocated: None,
+            });
             continue;
         }
         let partition_weights: Vec<BigInt> = recipients
@@ -471,12 +529,6 @@ pub(crate) fn allocate(
                 .with_affected(1, [&members[i].reference]));
             }
             assigned[i] = Some(result.assigned[k].clone());
-            shares[i] = Some(exact_share(
-                &units,
-                &partition_weights[k],
-                &weight_sum,
-                scale,
-            ));
         }
         assigned_total += &sum;
         residual_total += &result.residual;
@@ -485,6 +537,10 @@ pub(crate) fn allocate(
         record["status"] = json!("allocated");
         record["conserved"] = json!(true);
         partitions.push(record);
+        partition_info.push(PartitionInfo {
+            partition: partition_json,
+            allocated: Some((units, weight_sum)),
+        });
     }
     for (code, references, what) in [
         (
@@ -564,25 +620,19 @@ pub(crate) fn allocate(
                         .unwrap_or_else(|| format!("{} is null", allocation.quantity.field))
                 )
             });
-            let (share, share_status) = match &shares[i] {
-                Some((text, status)) => (json!(text), json!(status)),
-                None => (Json::Null, Json::Null),
-            };
-            let evidence = json!({
-                "status": status,
-                "recipient": m.recipient,
-                "partition": m.partition.map(|p| plain(&quantities[p], &allocation.partition)),
-                "weight": if m.recipient { crate::adapters::plain_value(&m.weight) } else { Json::Null },
-                "weight_rule": if m.recipient && m.weight == Value::Null { "declared_zero" } else { "declared" },
-                "exact_share": share,
-                "exact_share_terminates": shares[i].as_ref().map(|(text, _)| text.is_some()),
-                "exact_share_status": share_status,
-                "assigned": crate::adapters::plain_value(&value),
-            });
             Ok(Assignment {
                 value,
                 unresolved,
-                evidence,
+                status,
+                recipient: m.recipient,
+                partition: m
+                    .partition
+                    .map(|p| u32::try_from(p).expect("partition index fits in u32")),
+                weight: if m.recipient {
+                    m.weight.clone()
+                } else {
+                    Value::Null
+                },
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -636,6 +686,9 @@ pub(crate) fn allocate(
         partitions,
         summary,
         warnings,
+        partition_info,
+        scale,
+        weight_scale,
     })
 }
 
@@ -678,5 +731,120 @@ mod tests {
         .unwrap();
         assert!(result.residual.is_zero());
         assert_eq!(result.assigned.iter().sum::<BigInt>(), units);
+    }
+
+    #[test]
+    fn outcome_evidence_is_built_on_demand_for_every_member_status() {
+        let output: Output = serde_json::from_value(json!({
+            "id": "out",
+            "anchor": "pop",
+            "columns": []
+        }))
+        .unwrap();
+        let allocation: Allocation = serde_json::from_value(json!({
+            "name": "alloc",
+            "quantity": { "source": "targets", "field": "Goal" },
+            "partition": ["Territory"],
+            "via": "via_target",
+            "weight": { "op": "field", "source": "pop", "field": "Share" },
+            "scale": 2,
+            "residual": "largest_remainder",
+            "null_weight": "zero"
+        }))
+        .unwrap();
+        let target = |territory: &str, goal: Option<&str>| Row {
+            fields: [
+                (
+                    "Territory".to_string(),
+                    Value::String {
+                        value: territory.into(),
+                    },
+                ),
+                (
+                    "Goal".to_string(),
+                    goal.map_or(Value::Null, |g| Value::Decimal { value: g.into() }),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            raw: Default::default(),
+            reference: SourceReference {
+                source: "targets".into(),
+                binding: "b".into(),
+                fingerprint: "f".into(),
+                location: territory.into(),
+            },
+        };
+        let member = |id: &str, recipient: bool, weight: Value, partition: Option<usize>| Member {
+            reference: SourceReference {
+                source: "pop".into(),
+                binding: "b".into(),
+                fingerprint: "f".into(),
+                location: id.into(),
+            },
+            identity: vec![Value::String { value: id.into() }],
+            recipient,
+            weight,
+            partition,
+            via: partition.is_none().then(|| "via_target unmatched".into()),
+        };
+        let quantities = vec![target("East", Some("100")), target("West", None)];
+        let members = vec![
+            member("m1", true, Value::Int64 { value: "1".into() }, Some(0)),
+            member("m2", true, Value::Decimal { value: "2.0".into() }, Some(0)),
+            member("m3", true, Value::Null, Some(0)),
+            member("m4", false, Value::Int64 { value: "9".into() }, Some(0)),
+            member("m5", true, Value::Int64 { value: "1".into() }, Some(1)),
+            member("m6", true, Value::Int64 { value: "1".into() }, None),
+        ];
+        let outcome = allocate(
+            &output,
+            &allocation,
+            &quantities,
+            &members,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+        let e0 = outcome.evidence(0);
+        assert_eq!(e0["status"], "allocated");
+        assert_eq!(e0["recipient"], true);
+        assert_eq!(e0["partition"], json!({ "Territory": "East" }));
+        assert_eq!(e0["weight"], "1");
+        assert_eq!(e0["weight_rule"], "declared");
+        assert_eq!(e0["exact_share"], Json::Null);
+        assert_eq!(e0["exact_share_terminates"], false);
+        assert_eq!(e0["exact_share_status"], "non_terminating");
+        assert_eq!(e0["assigned"], "33.33");
+
+        let e2 = outcome.evidence(2);
+        assert_eq!(e2["status"], "allocated");
+        assert_eq!(e2["weight"], Json::Null);
+        assert_eq!(e2["weight_rule"], "declared_zero");
+        assert_eq!(e2["exact_share"], "0");
+        assert_eq!(e2["exact_share_terminates"], true);
+        assert_eq!(e2["exact_share_status"], "terminates");
+        assert_eq!(e2["assigned"], "0.00");
+
+        let e3 = outcome.evidence(3);
+        assert_eq!(e3["status"], "not_recipient");
+        assert_eq!(e3["recipient"], false);
+        assert_eq!(e3["partition"], json!({ "Territory": "East" }));
+        assert_eq!(e3["weight"], Json::Null);
+        assert_eq!(e3["weight_rule"], "declared");
+        assert_eq!(e3["exact_share"], Json::Null);
+        assert_eq!(e3["exact_share_terminates"], Json::Null);
+        assert_eq!(e3["exact_share_status"], Json::Null);
+        assert_eq!(e3["assigned"], Json::Null);
+
+        let e4 = outcome.evidence(4);
+        assert_eq!(e4["status"], "missing_quantity");
+        assert_eq!(e4["partition"], json!({ "Territory": "West" }));
+        assert_eq!(e4["exact_share"], Json::Null);
+
+        let e5 = outcome.evidence(5);
+        assert_eq!(e5["status"], "missing_quantity");
+        assert_eq!(e5["partition"], Json::Null);
+        assert_eq!(e5["assigned"], Json::Null);
     }
 }
