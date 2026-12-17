@@ -2,7 +2,7 @@
 //! their recipient and period whenever they are read, and never stored.
 use super::{check, lookups::Matches, progress::Progress, records::Records};
 use crate::admission::RunControl;
-use crate::held::{HeldRows, MemberRows, HeldView};
+use crate::held::{HeldRows, HeldView, MemberRows};
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::BTreeMap;

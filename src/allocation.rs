@@ -791,7 +791,14 @@ mod tests {
         let quantities = vec![target("East", Some("100")), target("West", None)];
         let members = vec![
             member("m1", true, Value::Int64 { value: "1".into() }, Some(0)),
-            member("m2", true, Value::Decimal { value: "2.0".into() }, Some(0)),
+            member(
+                "m2",
+                true,
+                Value::Decimal {
+                    value: "2.0".into(),
+                },
+                Some(0),
+            ),
             member("m3", true, Value::Null, Some(0)),
             member("m4", false, Value::Int64 { value: "9".into() }, Some(0)),
             member("m5", true, Value::Int64 { value: "1".into() }, Some(1)),

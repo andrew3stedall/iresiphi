@@ -300,7 +300,12 @@ impl<'a> MemberRecord<'a> {
             source: self.rows.id.clone(),
             binding: file.binding.clone(),
             fingerprint: file.fingerprint.clone(),
-            location: format!("{} {}={}", recipient.location(), self.rows.field, self.period()),
+            location: format!(
+                "{} {}={}",
+                recipient.location(),
+                self.rows.field,
+                self.period()
+            ),
         }
     }
 
@@ -571,7 +576,11 @@ mod tests {
 
         let pop_id: Arc<str> = Arc::from("cust_month");
         let eligible = [0usize, 2];
-        let periods = ["2026-01".to_string(), "2026-02".to_string(), "2026-03".to_string()];
+        let periods = [
+            "2026-01".to_string(),
+            "2026-02".to_string(),
+            "2026-03".to_string(),
+        ];
 
         for recipients in [&whole, &keyed] {
             let view = HeldView::Members(MemberRows {
@@ -602,10 +611,18 @@ mod tests {
                 assert_eq!(reference.source, pop_id);
                 assert_eq!(reference.binding, rec.reference.binding);
                 assert_eq!(reference.fingerprint, rec.reference.fingerprint);
-                assert_eq!(reference.location, format!("{} month={period}", rec.reference.location));
+                assert_eq!(
+                    reference.location,
+                    format!("{} month={period}", rec.reference.location)
+                );
                 let row = member.row();
                 assert_eq!(row.fields["id"], rec.fields["id"]);
-                assert_eq!(row.fields["month"], Value::String { value: period.into() });
+                assert_eq!(
+                    row.fields["month"],
+                    Value::String {
+                        value: period.into()
+                    }
+                );
                 assert_eq!(row.reference, reference);
             }
         }
