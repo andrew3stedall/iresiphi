@@ -35,7 +35,10 @@ in the file. ``{"Invoice": {"starts_with": "Printed on"}}`` takes the start of a
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from pathlib import Path as LocalPath
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import build as b
@@ -122,3 +125,40 @@ def sqlite(path: Path, *, table: str | None = None) -> dict[str, Any]:
 
     A run needs the name of the ``table``. ``rsp.inspect`` looks at every table without one."""
     return _file(path, "sqlite", table=table)
+
+
+def parquet(path: Files, *, date_format: DateFormat | None = None,
+            number_format: NumberFormat | None = None) -> dict[str, Any]:
+    """Read a local Parquet file. Formats apply to fields stored as text."""
+    return _file(path, "parquet", date_format=date_format, number_format=number_format)
+
+
+def arrow(path: Files, *, date_format: DateFormat | None = None,
+          number_format: NumberFormat | None = None) -> dict[str, Any]:
+    """Read a local Arrow IPC file or stream. Formats apply to fields stored as text."""
+    return _file(path, "arrow", date_format=date_format, number_format=number_format)
+
+
+@contextmanager
+def arrow_table(table: Any, *, directory: Path | None = None,
+                date_format: DateFormat | None = None,
+                number_format: NumberFormat | None = None) -> Iterator[dict[str, Any]]:
+    """Bind a PyArrow table or a pandas or Polars DataFrame for the lifetime of the context.
+
+    Requires PyArrow. A temporary IPC snapshot is written under `directory`, which
+    must be in an allowed read root when the run supplies an explicit policy.
+    """
+    import pyarrow as pa
+
+    if not isinstance(table, pa.Table):
+        if hasattr(table, "to_arrow"):
+            table = table.to_arrow()
+        elif hasattr(table, "__arrow_c_stream__"):
+            table = pa.table(table)
+        else:
+            table = pa.Table.from_pandas(table, preserve_index=False)
+    with TemporaryDirectory(dir=directory) as folder:
+        path = LocalPath(folder) / "table.arrow"
+        with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
+            writer.write_table(table, max_chunksize=512)
+        yield arrow(path, date_format=date_format, number_format=number_format)

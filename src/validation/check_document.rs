@@ -36,13 +36,15 @@ pub(super) fn check_format(r: &Recipe, faults: &mut Faults) {
 
 pub(super) fn check_capabilities(r: &Recipe, faults: &mut Faults) {
     const SUBJECT: &str = "required_capabilities";
-    const SUPPORTED: [&str; 15] = [
+    const SUPPORTED: [&str; 17] = [
         "sqlite",
         "population",
         "allocation",
         "local",
         "json",
         "ndjson",
+        "parquet",
+        "arrow",
         "csv",
         "xlsx",
         "exact_decimal",

@@ -56,6 +56,10 @@ pub(super) fn read_file(
         Adapter::Xlsx => read_xlsx(
             source, binding, bytes, reference, policy, expanded, cancel, split, rows,
         ),
+        Adapter::Arrow | Adapter::Parquet => {
+            super::columnar::read(source, binding, bytes, reference, policy, cancel, rows)?;
+            Ok(0)
+        }
         Adapter::Sqlite => Err(err(
             "UNSUPPORTED_CAPABILITY",
             "a SQLite table is read through its database, not decoded from bytes",

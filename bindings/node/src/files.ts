@@ -60,6 +60,12 @@ export const json = (path: Files, formats: Formats = {}): Binding => file(path, 
 /** An NDJSON file: one JSON value on each line, and each line is a row. Formats apply as in `json`. */
 export const ndjson = (path: Files, formats: Formats = {}): Binding => file(path, 'ndjson', written(formats));
 
+/** A local Parquet file. */
+export const parquet = (path: Files, formats: Formats = {}): Binding => file(path, 'parquet', written(formats));
+
+/** A local Arrow IPC file or stream. */
+export const arrow = (path: Files, formats: Formats = {}): Binding => file(path, 'arrow', written(formats));
+
 /**
  * A CSV file, with its column names on line 1 unless `headerRow` says which. Lines above
  * them are not read. The text is UTF-8 unless `encoding` names another, such as

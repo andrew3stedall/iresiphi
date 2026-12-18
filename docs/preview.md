@@ -78,7 +78,7 @@ Node.js 22/24 source bindings: [build and use the Node package](node.md).
 | --- | --- | --- |
 | Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 and 3.13; source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; abi3, free-threaded CPython, PyPy |
 | Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Windows x86_64 Rust/Python source build is implemented and cross-checked; native Windows runtime verification is pending. Node addon: Linux glibc x86_64, subject to CI evidence | macOS and ARM; Windows Node addon |
-| Inputs | Local UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays); local NDJSON, a row on each line; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)) | Dataframes, SQL text, database servers, Snowflake, Spark, XML, arbitrary text, Parquet, remote stores, network reads |
+| Inputs | Local UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays); local NDJSON, a row on each line; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)); local Parquet and Arrow IPC; Python tables and dataframes via `arrow_table` | SQL text, database servers, Snowflake, Spark, XML, arbitrary text, remote stores, network reads |
 | Execution | One local executor; an index of the keys finds lookup candidate pairs, or a DataFusion 55.2.0 join when they might not fit in `engine_bytes`; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy, and the keys of held records can be sent to a SQLite lookup target when the policy permits a transfer ([sqlite.md](sqlite.md)); a source, lookup target or detail over its memory budget keeps its key records and reads the rest from a temporary file | Other pushdown, remote staging, other transfers, spilling the lookup join itself |
 | Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date | Floating point, timestamps and time zones |
 | Expressions | Literals, field and path references, casts, add, subtract, multiply (exact: add/subtract/sum keep the max input scale; multiply keeps the full product scale), `divide(left, right, scale, rounding, on_zero)` (the exact quotient rounded once), value comparisons, AND/OR/NOT, is-null, coalesce and case (combining any decimal branches without widening; strict across kinds), `quantize(expr, scale, rounding)` (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`), rate validity, text operations (`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad`, `join_text`), date operations (`add_days`, `add_months`, `days_between`) | Working days, parts of a date, regex, user-defined functions, Python callbacks |
@@ -217,6 +217,29 @@ A bundle run writes its tables while it runs: each output and evidence row goes 
 By default a run records evidence for lines that did not resolve (those whose `_status` is not `matched`) and for resolved lines whose lookup had multiple agreeing duplicate candidates. Each such line gets its primary record in `_evidence`, every lookup candidate in `_candidate_evidence` and every component in `_detail_evidence`. Cleanly resolved lines are counted in the manifest, and their output rows carry `_status`, but no evidence is written for them. When every line resolves with a single candidate per lookup, the three tables are empty.
 
 Set `"evidence": "full"` in the policy to record evidence for every selected line, for example to audit a result. Output rows, counts, totals and diagnostics are the same under both levels; the manifest's `evidence.level` records which one ran. Full evidence is large: at 100,000 lines it is about 757 MB, which needs `output_bytes` and `retained_bytes` raised explicitly. [Slice 6](spec/slice-6.md) is the contract.
+
+## Parquet and Arrow sources
+
+Use the same flat column projection as for CSV. Bind the source with
+`rsp.parquet(path)` or `rsp.arrow(path)` in Python, or `parquet(path)` or
+`arrow(path)` in TypeScript. Arrow accepts IPC files and streams. Column names
+are matched by name, and files and rows are read in their supplied order.
+
+For a PyArrow table or a pandas or Polars dataframe in Python, install PyArrow
+and keep the binding context open while reading the source.
+
+```python
+with rsp.arrow_table(frame) as source:
+    with rsp.run(recipe, {"items": source}) as result:
+        rows = list(result.rows("out"))
+```
+
+The context creates and removes a temporary Arrow IPC snapshot. Pass
+`directory=...` inside an allowed read root when using an explicit read policy.
+The recipe can read text, integers, exact decimals, booleans, dates stored as
+Arrow Date32, and nulls in nullable fields. Supply monetary amounts as exact
+decimals or text. Nested values, timestamps and floating-point columns cannot
+be projected.
 
 ## Snapshot limitations
 

@@ -1,9 +1,11 @@
 //! Read the files a recipe's sources are bound to, and keep where every record came
-//! from. `files` opens a file, `json`, `ndjson`, `csv`, `xlsx` and `sqlite` decode it, and
+//! from. `files` opens a file, `json`, `ndjson`, `csv`, `xlsx`, `sqlite` and `columnar` decode it, and
 //! `rows`, `key_records` and `targets` hold what the run keeps of it.
 mod bindings;
 mod budgets;
 mod collector;
+mod columnar;
+mod columnar_ipc;
 mod contents;
 mod contents_table;
 mod csv;

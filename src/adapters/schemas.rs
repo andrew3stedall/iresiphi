@@ -145,6 +145,9 @@ fn inspect_schema(
             json_preflight(&bytes, &policy.limits, cancel)?;
             inspect_json(source, json_root(&bytes)?)
         }
+        Adapter::Arrow | Adapter::Parquet => {
+            super::columnar::inspect_schema(source, binding, &read()?, &policy.limits, cancel)
+        }
         Adapter::Sqlite => Err(err(
             "UNSUPPORTED_CAPABILITY",
             "a SQLite table is compared through its database",

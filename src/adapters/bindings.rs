@@ -64,7 +64,9 @@ pub(super) fn in_file(mut e: Error, files: &SourceFiles, number: usize) -> Error
 pub(super) fn check_settings(binding: &Binding) -> Result<()> {
     check_files(binding)?;
     let allowed: &[&str] = match binding.adapter {
-        Adapter::Json | Adapter::Ndjson => &[DATE_FORMAT, NUMBER_FORMAT],
+        Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => {
+            &[DATE_FORMAT, NUMBER_FORMAT]
+        }
         Adapter::Csv => CSV_SETTINGS,
         Adapter::Sqlite => &["table"],
         Adapter::Xlsx => return Ok(()),
@@ -145,7 +147,12 @@ fn files_in_words(files: &SourceFiles) -> String {
 /// never opens its binding or implies that it supports executor pushdown.
 pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json::Value {
     match adapter {
-        Adapter::Json | Adapter::Ndjson | Adapter::Csv | Adapter::Xlsx => serde_json::json!({
+        Adapter::Json
+        | Adapter::Ndjson
+        | Adapter::Csv
+        | Adapter::Xlsx
+        | Adapter::Parquet
+        | Adapter::Arrow => serde_json::json!({
             "location": "local", "typed_read": true,
             "pushdown": false, "streaming": false,
             "materialization": "bounded", "snapshot": if shared && adapter.reads_json() {"bytes_read"} else {"none"},

@@ -6,20 +6,20 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 
 `normal` crates are linked into the built library. `build` crates run only at compile time (build scripts and procedural macros) and are not shipped in a wheel, though an sdist build downloads and runs them.
 
-258 crates in total.
+265 crates in total.
 
 ## License expressions
 
 | License expression | Crates |
 | --- | ---: |
-| `MIT OR Apache-2.0` | 111 |
-| `Apache-2.0` | 47 |
+| `MIT OR Apache-2.0` | 112 |
+| `Apache-2.0` | 48 |
 | `MIT` | 29 |
 | `Unicode-3.0` | 18 |
 | `Apache-2.0 OR MIT` | 16 |
 | `MIT/Apache-2.0` | 13 |
+| `BSD-3-Clause` | 6 |
 | `Unlicense/MIT` | 4 |
-| `BSD-3-Clause` | 3 |
 | `Unlicense OR MIT` | 3 |
 | `Zlib` | 3 |
 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 2 |
@@ -29,6 +29,8 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | `Apache-2.0 AND MIT` | 1 |
 | `Apache-2.0 OR BSL-1.0` | 1 |
 | `Apache-2.0 WITH LLVM-exception` | 1 |
+| `BSD-3-Clause AND MIT` | 1 |
+| `BSD-3-Clause/MIT` | 1 |
 | `CC0-1.0` | 1 |
 | `CC0-1.0 OR MIT-0 OR Apache-2.0` | 1 |
 
@@ -38,6 +40,8 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | --- | --- | --- | --- | --- | --- |
 | ahash | 0.8.12 | `MIT OR Apache-2.0` | normal | both | https://github.com/tkaitchuck/ahash |
 | aho-corasick | 1.1.5 | `Unlicense OR MIT` | normal | both | https://github.com/BurntSushi/aho-corasick |
+| alloc-no-stdlib | 2.0.4 | `BSD-3-Clause` | normal | both | https://github.com/dropbox/rust-alloc-no-stdlib |
+| alloc-stdlib | 0.2.4 | `BSD-3-Clause` | normal | both | https://github.com/dropbox/rust-alloc-no-stdlib |
 | allocator-api2 | 0.2.21 | `MIT OR Apache-2.0` | normal | both | https://github.com/zakarumych/allocator-api2 |
 | arrow | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | arrow-arith | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
@@ -62,6 +66,8 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | bitflags | 2.13.2 | `MIT OR Apache-2.0` | normal | both | https://github.com/bitflags/bitflags |
 | block-buffer | 0.12.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/RustCrypto/utils |
 | borsh | 1.9.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/near/borsh-rs |
+| brotli | 8.0.4 | `BSD-3-Clause AND MIT` | normal | both | https://github.com/dropbox/rust-brotli |
+| brotli-decompressor | 5.0.3 | `BSD-3-Clause/MIT` | normal | both | https://github.com/dropbox/rust-brotli-decompressor |
 | bumpalo | 3.20.3 | `MIT OR Apache-2.0` | normal | both | https://github.com/fitzgen/bumpalo |
 | byteorder | 1.5.0 | `Unlicense OR MIT` | normal | both | https://github.com/BurntSushi/byteorder |
 | bytes | 1.12.1 | `MIT` | normal | both | https://github.com/tokio-rs/bytes |
@@ -199,6 +205,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | once_cell | 1.21.4 | `MIT OR Apache-2.0` | normal | both | https://github.com/matklad/once_cell |
 | parking_lot | 0.12.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/Amanieu/parking_lot |
 | parking_lot_core | 0.9.12 | `MIT OR Apache-2.0` | normal | both | https://github.com/Amanieu/parking_lot |
+| parquet | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | percent-encoding | 2.3.2 | `MIT OR Apache-2.0` | normal | both | https://github.com/servo/rust-url/ |
 | petgraph | 0.8.3 | `MIT OR Apache-2.0` | normal | both | https://github.com/petgraph/petgraph |
 | phf | 0.12.1 | `MIT` | normal | both | https://github.com/rust-phf/rust-phf |
@@ -231,6 +238,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | same-file | 1.0.6 | `Unlicense/MIT` | normal | both | https://github.com/BurntSushi/same-file |
 | scopeguard | 1.2.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/bluss/scopeguard |
 | semver | 1.0.28 | `MIT OR Apache-2.0` | build | both | https://github.com/dtolnay/semver |
+| seq-macro | 0.3.6 | `MIT OR Apache-2.0` | build | both | https://github.com/dtolnay/seq-macro |
 | serde | 1.0.229 | `MIT OR Apache-2.0` | normal | both | https://github.com/serde-rs/serde |
 | serde_core | 1.0.229 | `MIT OR Apache-2.0` | normal | both | https://github.com/serde-rs/serde |
 | serde_derive | 1.0.229 | `MIT OR Apache-2.0` | build | both | https://github.com/serde-rs/serde |
@@ -243,6 +251,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | slab | 0.4.12 | `MIT` | normal | both | https://github.com/tokio-rs/slab |
 | smallvec | 1.16.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/servo/rust-smallvec |
 | smol_str | 0.3.7 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str |
+| snap | 1.1.2 | `BSD-3-Clause` | normal | both | https://github.com/BurntSushi/rust-snappy |
 | sqlparser | 0.62.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion-sqlparser-rs |
 | sqlparser_derive | 0.5.0 | `Apache-2.0` | build | both | https://github.com/sqlparser-rs/sqlparser-rs |
 | stable_deref_trait | 1.2.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/storyyeller/stable_deref_trait |
@@ -297,9 +306,9 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 
 ## NOTICE files
 
-### arrow 59.3.2 (NOTICE.txt) and 13 more
+### arrow 59.3.2 (NOTICE.txt) and 14 more
 
-Identical text ships in: arrow 59.3.2 (NOTICE.txt), arrow-arith 59.3.2 (NOTICE.txt), arrow-array 59.3.2 (NOTICE.txt), arrow-buffer 59.3.2 (NOTICE.txt), arrow-cast 59.3.2 (NOTICE.txt), arrow-csv 59.3.2 (NOTICE.txt), arrow-data 59.3.2 (NOTICE.txt), arrow-ipc 59.3.2 (NOTICE.txt), arrow-json 59.3.2 (NOTICE.txt), arrow-ord 59.3.2 (NOTICE.txt), arrow-row 59.3.2 (NOTICE.txt), arrow-schema 59.3.2 (NOTICE.txt), arrow-select 59.3.2 (NOTICE.txt), arrow-string 59.3.2 (NOTICE.txt).
+Identical text ships in: arrow 59.3.2 (NOTICE.txt), arrow-arith 59.3.2 (NOTICE.txt), arrow-array 59.3.2 (NOTICE.txt), arrow-buffer 59.3.2 (NOTICE.txt), arrow-cast 59.3.2 (NOTICE.txt), arrow-csv 59.3.2 (NOTICE.txt), arrow-data 59.3.2 (NOTICE.txt), arrow-ipc 59.3.2 (NOTICE.txt), arrow-json 59.3.2 (NOTICE.txt), arrow-ord 59.3.2 (NOTICE.txt), arrow-row 59.3.2 (NOTICE.txt), arrow-schema 59.3.2 (NOTICE.txt), arrow-select 59.3.2 (NOTICE.txt), arrow-string 59.3.2 (NOTICE.txt), parquet 59.3.2 (NOTICE.txt).
 
 ```text
 Apache Arrow

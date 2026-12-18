@@ -568,6 +568,8 @@ names! {
     pub enum Adapter {
         Json = "json",
         Ndjson = "ndjson",
+        Parquet = "parquet",
+        Arrow = "arrow",
         Csv = "csv",
         Xlsx = "xlsx",
         Sqlite = "sqlite",
@@ -1061,6 +1063,8 @@ pub fn default_check(code: &str, phase: Phase) -> String {
         | "INVALID_JSON"
         | "DUPLICATE_JSON_KEY"
         | "INVALID_CSV"
+        | "INVALID_PARQUET"
+        | "INVALID_ARROW"
         | "INVALID_XLSX"
         | "XLSX_QUANTIZATION_REQUIRED"
         | "XLSX_CELL_ERROR"

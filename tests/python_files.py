@@ -76,6 +76,41 @@ class Files(unittest.TestCase):
             connection.commit()
         self.assertEqual(self.amounts(rsp.sqlite(database, table="stock")), [Decimal("1.50")])
 
+    def test_columnar_sources_produce_the_csv_result(self):
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            self.skipTest("columnar dataframe coverage requires PyArrow")
+
+        def rows(binding, policy=None):
+            with rsp.run(recipe, {"items": binding}, policy) as result:
+                return list(result.rows("out"))
+
+        table = pa.table({"amount": pa.array([Decimal("1.50"), None]), "id": ["1", "2"]})
+        expected = rows(rsp.csv(self.items))
+        path = self.root / "stock.parquet"
+        pq.write_table(table, path, row_group_size=1)
+        self.assertEqual(rows(rsp.parquet(path)), expected)
+        stream = self.root / "stock.arrows"
+        with pa.OSFile(str(stream), "wb") as sink, pa.ipc.new_stream(sink, table.schema) as writer:
+            writer.write_table(table, max_chunksize=1)
+        self.assertEqual(rows(rsp.arrow(stream)), expected)
+
+        with rsp.arrow_table(table, directory=self.root) as binding:
+            self.assertEqual(rows(binding, rsp.policy(read_roots=[self.root])), expected)
+            snapshot = Path(binding["path"])
+        self.assertFalse(snapshot.exists())
+
+        for module in ("pandas", "polars"):
+            with self.subTest(dataframe=module):
+                try:
+                    frame = table.to_pandas() if module == "pandas" else __import__(module).from_arrow(table)
+                except ImportError:
+                    continue
+                with rsp.arrow_table(frame) as binding:
+                    self.assertEqual(rows(binding), expected)
+
     def test_dates_and_numbers_written_another_way(self):
         class Sale(rsp.Record, identity="id"):
             id = rsp.text()
@@ -190,9 +225,9 @@ class Files(unittest.TestCase):
         self.assertIn("did you mean items?", self.refused("UNKNOWN_SOURCE", rsp.run, recipe, {"itmes": self.files["items"]}))
         self.assertFalse(recipe.validate({**self.files, "itmes": self.files["items"]})["valid"])
         self.assertIn("csv(path)", self.refused("INVALID_BINDING", rsp.run, recipe, {"items": str(self.items)}))
-        unknown = {"items": {**self.files["items"], "adapter": "parquet"}}
+        unknown = {"items": {**self.files["items"], "adapter": "xml"}}
         for call in (recipe.validate, recipe.explain, lambda files: rsp.run(recipe, files)):
-            self.assertIn('there is no adapter "parquet"', self.refused("UNSUPPORTED_ADAPTER", call, unknown))
+            self.assertIn('there is no adapter "xml"', self.refused("UNSUPPORTED_ADAPTER", call, unknown))
 
     def test_a_value_that_does_not_fit_is_located_and_shown_only_on_request(self):
         bad = rsp.csv(self.write("bad.csv", "id,amount\n1,1.50\n2,ten\n"))

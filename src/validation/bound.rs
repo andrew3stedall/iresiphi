@@ -148,6 +148,8 @@ const DATA_CHECKS: [(&str, &[&str]); 4] = [
             "INVALID_JSON",
             "DUPLICATE_JSON_KEY",
             "INVALID_CSV",
+            "INVALID_PARQUET",
+            "INVALID_ARROW",
             "INVALID_XLSX",
             "INVALID_SQLITE",
             "XLSX_QUANTIZATION_REQUIRED",
