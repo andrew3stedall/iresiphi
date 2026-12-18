@@ -102,6 +102,8 @@ Tracked in [#181](https://github.com/andrew3stedall/iresiphi/issues/181).
 
 **Populations.** Lookups over a population read each member's recipient fields and period on demand instead of building a map per member, and allocation builds a member's evidence and exact share only when that line is recorded. On 960,000 customer-by-month members, peak memory fell from 1,956 MiB to about 600 MiB and wall time from 7.2 s to 2.7 s, with identical output files (including with full evidence and spilled recipients).
 
+**Key index.** Building an index over 8,192 or more records now hashes and splits them into 32 hash shards across worker threads, preserving source order and earliest error order. Across five alternating runs, median wall time fell by 9.4% on the 400k invoice review (2,181 to 1,975 ms; lookups 713 to 492 ms), 9.6% on customer by month (1,031 to 933 ms; lookups 137 to 74 ms), and 7.6% on dominant customer by month (1,312 to 1,213 ms; lookups 278 to 135 ms), with identical output files and peak memory of 326 MiB at 400k lines. All four items of #181 are now done.
+
 ## 5. More sources (L)
 
 Tracked in [#182](https://github.com/andrew3stedall/iresiphi/issues/182).
