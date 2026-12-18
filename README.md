@@ -170,6 +170,8 @@ Both programs build the same recipe, with the same hash. `recipe.save("review.ir
 
 A recipe holds no paths. You name the files when you run it, by the name each source has in the recipe: `rsp.json(path)`, `rsp.ndjson(path)`, `rsp.csv(path)`, `rsp.xlsx(path, sheet="Review")` or `rsp.sqlite(path, table="orders")`. In TypeScript, the options go in an object: `rsp.xlsx(path, {sheet: 'Review'})`.
 
+Use `rsp.parquet(path)` for Parquet or `rsp.arrow(path)` for Arrow IPC in either language. In Python, `rsp.arrow_table(frame)` supplies a scoped binding for a PyArrow table or a pandas or Polars dataframe. See [Parquet and Arrow sources](docs/preview.md#parquet-and-arrow-sources).
+
 A run reads the files you name and no others. Give it a `destination` to write the results to a new directory instead of keeping them in memory. To restrict a service to certain directories, or to change the resource limits, pass a [policy](docs/wiki/builders/runtime-bindings-policy.md#policy).
 
 ## Where to go next

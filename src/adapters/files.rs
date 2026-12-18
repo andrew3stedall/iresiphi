@@ -40,6 +40,37 @@ fn read_root(root: &Path, source: &Path) -> Result<std::path::PathBuf> {
 /// Open below an approved root without following any path-component symlink.
 #[cfg(unix)]
 pub(super) fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
+    let file = open_handle(path, roots, libc::O_RDONLY | libc::O_NONBLOCK)?;
+    if !file.metadata().map_err(io_error)?.is_file() {
+        return Err(err("SOURCE_ACCESS", "source must be a regular file"));
+    }
+    Ok(file)
+}
+
+/// Pin the authorized socket so replacing the path cannot redirect a connection.
+#[cfg(target_os = "linux")]
+pub(super) fn open_socket(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
+    use std::os::unix::fs::FileTypeExt;
+    let socket = open_handle(path, roots, libc::O_PATH)?;
+    let kind = socket.metadata().map_err(io_error)?.file_type();
+    if kind.is_symlink() {
+        return Err(err("POLICY_DENIED", "source path contains symlink"));
+    }
+    if !kind.is_socket() {
+        return Err(err(
+            "SOURCE_ACCESS",
+            "PostgreSQL source must be a Unix socket",
+        ));
+    }
+    Ok(socket)
+}
+
+#[cfg(unix)]
+fn open_handle(
+    path: &Path,
+    roots: &[std::path::PathBuf],
+    final_flags: libc::c_int,
+) -> Result<File> {
     use std::{
         ffi::CString,
         os::fd::{AsRawFd, FromRawFd},
@@ -90,10 +121,13 @@ pub(super) fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Resul
                 return Err(err("POLICY_DENIED", "invalid source path"));
             };
             let name = CString::new(name.as_encoded_bytes()).map_err(io_error)?;
-            let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-            if index + 1 < parts.len() {
-                flags |= libc::O_DIRECTORY;
-            }
+            let flags = libc::O_CLOEXEC
+                | libc::O_NOFOLLOW
+                | if index + 1 < parts.len() {
+                    libc::O_RDONLY | libc::O_NONBLOCK | libc::O_DIRECTORY
+                } else {
+                    final_flags
+                };
             let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
             if fd < 0 {
                 let cause = std::io::Error::last_os_error();
@@ -104,9 +138,6 @@ pub(super) fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Resul
                 return Err(access_error(cause));
             }
             file = unsafe { File::from_raw_fd(fd) };
-        }
-        if !file.metadata().map_err(io_error)?.is_file() {
-            return Err(err("SOURCE_ACCESS", "source must be a regular file"));
         }
         return Ok(file);
     }

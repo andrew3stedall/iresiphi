@@ -6,7 +6,7 @@ use crate::model::{Adapter, Binding, Bindings, Error, Phase, Policy};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-const NAME_FILES: &str = "Name each source's file by its type: json(path), ndjson(path), csv(path), xlsx(path, sheet) or sqlite(path, table).";
+const NAME_FILES: &str = "Name each source's file by its type: json(path), ndjson(path), csv(path), parquet(path), arrow(path), xlsx(path, sheet), sqlite(path, table) or postgres(socket, ...).";
 const ROOTS: [&str; 2] = ["allowed_read_roots", "allowed_output_roots"];
 
 /// A run's files and the policy they are used under.

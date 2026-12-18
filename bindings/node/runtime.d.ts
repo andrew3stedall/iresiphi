@@ -4,7 +4,7 @@ export type Scalar = null | boolean | string | bigint;
 export type Data = null | boolean | string | number | bigint | Data[] | {[key: string]: Data};
 /** Integer metadata in returned records is bigint too. */
 export type RecordData = {[key: string]: unknown};
-export interface Binding {path: string | readonly string[]; adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite'; settings?: {[key: string]: Data}}
+export interface Binding {path: string | readonly string[]; adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'arrow' | 'parquet' | 'postgres'; settings?: {[key: string]: Data}}
 export type Bindings = {[source: string]: Binding};
 /** What a run may use, and how. Without roots it may read the files it is given and write to its destination. */
 export type Policy = PolicyOptions & (

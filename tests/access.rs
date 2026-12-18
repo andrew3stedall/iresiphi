@@ -124,7 +124,7 @@ fn a_binding_that_names_no_file_type_says_how_to_write_one() {
 
 #[test]
 fn a_file_of_an_unknown_type_is_refused_by_name() {
-    for adapter in ["parquet", "CSV", ""] {
+    for adapter in ["xml", "CSV", ""] {
         let files = json!({"lines": {"path": "secret/lines", "adapter": adapter}});
         let Err(error) = resolve(files, None, None) else {
             panic!("adapter {adapter:?} was accepted")

@@ -1427,3 +1427,103 @@ fn nested_arrays_of_ndjson_lines_keep_the_line_and_the_fingerprint_of_the_file()
         assert!(rows.iter().all(|r| *r.reference.fingerprint == *digest));
     }
 }
+
+#[test]
+fn columnar_files_keep_exact_values_and_match_csv() {
+    use datafusion::arrow::{
+        array::{Decimal128Array, RecordBatch, StringArray},
+        ipc::writer::{FileWriter, StreamWriter},
+    };
+    use parquet::arrow::ArrowWriter;
+    use std::sync::Arc;
+
+    let batch = RecordBatch::try_from_iter([
+        (
+            "amount",
+            Arc::new(
+                Decimal128Array::from(vec![Some(1250), None])
+                    .with_precision_and_scale(8, 3)
+                    .unwrap(),
+            ) as _,
+        ),
+        ("id", Arc::new(StringArray::from(vec!["a", "b"])) as _),
+    ])
+    .unwrap();
+    let mut parquet = Vec::new();
+    let mut writer = ArrowWriter::try_new(&mut parquet, batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+
+    let mut file = Vec::new();
+    let mut writer = FileWriter::try_new(&mut file, &batch.schema()).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let mut stream = Vec::new();
+    let mut writer = StreamWriter::try_new(&mut stream, &batch.schema()).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let projection = json!({"id":string("id"),"amount":nullable(dec("amount"))});
+    let csv = One::new(
+        "csv",
+        b"id,amount\na,1.250\nb,\\N\n",
+        None,
+        projection.clone(),
+    );
+    let expected = csv.read().unwrap();
+    for (adapter, bytes) in [("parquet", parquet), ("arrow", file), ("arrow", stream)] {
+        let input = One::new(adapter, &bytes, None, projection.clone());
+        let rows = input.read().unwrap();
+        assert_eq!(rows.len(), expected.len());
+        for (row, want) in rows.iter().zip(&expected) {
+            for name in ["id", "amount"] {
+                assert_eq!(row.fields.get(name), want.fields.get(name));
+            }
+        }
+        assert_eq!(rows[1].reference.location, "record:2");
+        let contents =
+            iresiphi::adapters::inspect(&input.bindings["lines"], &[], &input.policy).unwrap();
+        assert_eq!(contents.tables.len(), 1);
+
+        let wrong = One::new(adapter, &bytes, None, json!({"id":int("amount")}));
+        assert_eq!(wrong.code(), "INVALID_PROJECTION");
+    }
+}
+
+#[test]
+fn arrow_reads_negative_decimal_scale_and_checks_ipc_lengths() {
+    use datafusion::arrow::{
+        array::{Decimal128Array, RecordBatch, StringArray},
+        ipc::writer::StreamWriter,
+    };
+    use std::sync::Arc;
+
+    let batch = RecordBatch::try_from_iter([
+        (
+            "amount",
+            Arc::new(
+                Decimal128Array::from(vec![12])
+                    .with_precision_and_scale(5, -2)
+                    .unwrap(),
+            ) as _,
+        ),
+        ("id", Arc::new(StringArray::from(vec!["a"])) as _),
+    ])
+    .unwrap();
+    let mut stream = Vec::new();
+    let mut writer = StreamWriter::try_new(&mut stream, &batch.schema()).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let projection = json!({"id":string("id"),"amount":dec("amount")});
+    let input = One::new("arrow", &stream, None, projection.clone());
+    let csv = One::new("csv", b"id,amount\na,1200\n", None, projection.clone());
+    assert_eq!(
+        input.read().unwrap()[0].fields.get("amount"),
+        csv.read().unwrap()[0].fields.get("amount")
+    );
+
+    let corrupt = One::new("arrow", &stream[..stream.len() - 10], None, projection);
+    assert_eq!(corrupt.code(), "INVALID_ARROW");
+}

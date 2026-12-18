@@ -30,10 +30,14 @@ pub(super) fn binding_identity(binding: &Binding) -> Result<String> {
 
 /// A source can have several files, each of them once.
 fn check_files(binding: &Binding) -> Result<()> {
-    if binding.path.count() > 1 && binding.adapter == Adapter::Sqlite {
+    if binding.path.count() > 1 && matches!(binding.adapter, Adapter::Sqlite | Adapter::Postgres) {
         return Err(err(
             "INVALID_BINDING",
-            "a SQLite source is read from one database, not from a list of files",
+            if binding.adapter == Adapter::Sqlite {
+                "a SQLite source is read from one database, not from a list of files"
+            } else {
+                "a PostgreSQL source is bound to exactly one socket"
+            },
         ));
     }
     let mut seen = BTreeMap::new();
@@ -64,9 +68,12 @@ pub(super) fn in_file(mut e: Error, files: &SourceFiles, number: usize) -> Error
 pub(super) fn check_settings(binding: &Binding) -> Result<()> {
     check_files(binding)?;
     let allowed: &[&str] = match binding.adapter {
-        Adapter::Json | Adapter::Ndjson => &[DATE_FORMAT, NUMBER_FORMAT],
+        Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => {
+            &[DATE_FORMAT, NUMBER_FORMAT]
+        }
         Adapter::Csv => CSV_SETTINGS,
         Adapter::Sqlite => &["table"],
+        Adapter::Postgres => &["database", "user", "schema", "table"],
         Adapter::Xlsx => return Ok(()),
     };
     match binding
@@ -145,11 +152,21 @@ fn files_in_words(files: &SourceFiles) -> String {
 /// never opens its binding or implies that it supports executor pushdown.
 pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json::Value {
     match adapter {
-        Adapter::Json | Adapter::Ndjson | Adapter::Csv | Adapter::Xlsx => serde_json::json!({
+        Adapter::Json
+        | Adapter::Ndjson
+        | Adapter::Csv
+        | Adapter::Xlsx
+        | Adapter::Parquet
+        | Adapter::Arrow => serde_json::json!({
             "location": "local", "typed_read": true,
             "pushdown": false, "streaming": false,
             "materialization": "bounded", "snapshot": if shared && adapter.reads_json() {"bytes_read"} else {"none"},
             "source_identity": "fingerprint_bytes_read",
+        }),
+        Adapter::Postgres => serde_json::json!({
+            "location": "local_unix_socket", "typed_read": true,
+            "pushdown": false, "streaming": false, "materialization": "bounded",
+            "snapshot": "repeatable_read", "source_identity": "fingerprint_projected_records",
         }),
         Adapter::Sqlite => serde_json::json!({
             "location": "local", "typed_read": true,

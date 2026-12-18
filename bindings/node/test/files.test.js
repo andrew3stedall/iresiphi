@@ -142,7 +142,7 @@ test('without roots a run uses what it names and nothing else', async t => {
   await refuses('MISSING_BINDING', {}, /items/);
   await refuses('UNKNOWN_SOURCE', {itmes: files.items}, /did you mean items\?/);
   await refuses('INVALID_BINDING', {items: path.join(root, 'items.csv')}, /csv\(path\)/);
-  await refuses('UNSUPPORTED_ADAPTER', {items: {...files.items, adapter: 'parquet'}}, /there is no adapter "parquet"/);
+  await refuses('UNSUPPORTED_ADAPTER', {items: {...files.items, adapter: 'xml'}}, /there is no adapter "xml"/);
 });
 
 test('an error says where it is and how to fix it, once', async t => {

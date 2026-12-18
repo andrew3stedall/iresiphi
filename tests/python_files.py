@@ -76,6 +76,94 @@ class Files(unittest.TestCase):
             connection.commit()
         self.assertEqual(self.amounts(rsp.sqlite(database, table="stock")), [Decimal("1.50")])
 
+    def test_columnar_sources_produce_the_csv_result(self):
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            self.skipTest("columnar dataframe coverage requires PyArrow")
+
+        def rows(binding, policy=None):
+            with rsp.run(recipe, {"items": binding}, policy) as result:
+                return list(result.rows("out"))
+
+        table = pa.table({"amount": pa.array([Decimal("1.50"), None]), "id": ["1", "2"]})
+        expected = rows(rsp.csv(self.items))
+        path = self.root / "stock.parquet"
+        pq.write_table(table, path, row_group_size=1)
+        self.assertEqual(rows(rsp.parquet(path)), expected)
+        stream = self.root / "stock.arrows"
+        with pa.OSFile(str(stream), "wb") as sink, pa.ipc.new_stream(sink, table.schema) as writer:
+            writer.write_table(table, max_chunksize=1)
+        self.assertEqual(rows(rsp.arrow(stream)), expected)
+
+        with rsp.arrow_table(table, directory=self.root) as binding:
+            self.assertEqual(rows(binding, rsp.policy(read_roots=[self.root])), expected)
+            snapshot = Path(binding["path"])
+        self.assertFalse(snapshot.exists())
+
+        for module in ("pandas", "polars"):
+            with self.subTest(dataframe=module):
+                try:
+                    frame = table.to_pandas() if module == "pandas" else __import__(module).from_arrow(table)
+                except ImportError:
+                    continue
+                with rsp.arrow_table(frame) as binding:
+                    self.assertEqual(rows(binding), expected)
+
+    def test_postgres_rows_match_the_same_csv_recipe(self):
+        socket = os.environ.get("IRESIPHI_TEST_POSTGRES_SOCKET")
+        if socket is None:
+            self.skipTest("set IRESIPHI_TEST_POSTGRES_SOCKET to the fixture server socket")
+
+        class BookedItem(rsp.Record, identity="id"):
+            id = rsp.integer()
+            amount = rsp.decimal(nullable=True)
+            booked = rsp.date()
+            active = rsp.boolean()
+
+        booked = rsp.source("items", BookedItem)
+        review = rsp.recipe("Booked items", rsp.output(
+            "out", one_row_per=booked, columns={"id": booked.id, "amount": booked.amount,
+                                              "booked": booked.booked, "active": booked.active}))
+        csv = self.write("booked.csv", "id,amount,booked,active\n2,1.50,2026-12-17,true\n10,\\N,2026-12-18,false\n")
+        binding = rsp.postgres(socket, database="iresiphi_test", user="iresiphi_reader", table="items")
+
+        def rows(file, policy=None):
+            with rsp.run(review, {"items": file}, policy) as result:
+                return list(result.rows("out"))
+
+        expected = rows(rsp.csv(csv))
+        self.assertTrue(review.validate({"items": binding})["valid"])
+        self.assertEqual(rows(binding), expected)
+        self.assertEqual(rows(binding, rsp.policy(read_roots=[socket])), expected)
+        self.refused("POLICY_DENIED", rows, binding, rsp.policy(read_roots=[self.root]))
+        self.refused("RESOURCE_LIMIT", rows, binding, rsp.policy(limits={"field_bytes": 2}))
+        self.assertEqual(rows(binding)[0]["amount"].as_tuple(), Decimal("1.50").as_tuple())
+
+        class Role(rsp.Record, identity="limit"):
+            limit = rsp.integer("rolconnlimit")
+
+        role = rsp.source("roles", Role)
+        denied = rsp.recipe("Roles", rsp.output("out", one_row_per=role, columns={"limit": role.limit}))
+        private = rsp.postgres(socket, database="iresiphi_test", user="iresiphi_reader",
+                               schema="pg_catalog", table="pg_authid")
+        self.assertFalse(denied.validate({"roles": private})["valid"])
+
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            return
+        table = pa.table({"id": [2, 10], "amount": [Decimal("1.50"), None],
+                          "booked": [date(2026, 12, 17), date(2026, 12, 18)],
+                          "active": [True, False]})
+        path = self.root / "booked.parquet"
+        pq.write_table(table, path)
+        self.assertEqual(rows(rsp.parquet(path)), expected)
+        with rsp.arrow_table(table) as file:
+            self.assertEqual(rows(file), expected)
+
     def test_dates_and_numbers_written_another_way(self):
         class Sale(rsp.Record, identity="id"):
             id = rsp.text()
@@ -190,9 +278,9 @@ class Files(unittest.TestCase):
         self.assertIn("did you mean items?", self.refused("UNKNOWN_SOURCE", rsp.run, recipe, {"itmes": self.files["items"]}))
         self.assertFalse(recipe.validate({**self.files, "itmes": self.files["items"]})["valid"])
         self.assertIn("csv(path)", self.refused("INVALID_BINDING", rsp.run, recipe, {"items": str(self.items)}))
-        unknown = {"items": {**self.files["items"], "adapter": "parquet"}}
+        unknown = {"items": {**self.files["items"], "adapter": "xml"}}
         for call in (recipe.validate, recipe.explain, lambda files: rsp.run(recipe, files)):
-            self.assertIn('there is no adapter "parquet"', self.refused("UNSUPPORTED_ADAPTER", call, unknown))
+            self.assertIn('there is no adapter "xml"', self.refused("UNSUPPORTED_ADAPTER", call, unknown))
 
     def test_a_value_that_does_not_fit_is_located_and_shown_only_on_request(self):
         bad = rsp.csv(self.write("bad.csv", "id,amount\n1,1.50\n2,ten\n"))

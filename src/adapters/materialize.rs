@@ -82,7 +82,16 @@ pub(super) fn materialize_sources(
         .filter(|source| independent(source))
         .map(|source| &bindings[&source.id])
         .collect();
-    let (threads, meters) = share_workers(&files, used.input);
+    let (workers, meters) = share_workers(&files, used.input);
+    // A live table is read once, in source order, within the remaining budgets.
+    let threads = if bindings
+        .values()
+        .any(|binding| binding.adapter == Adapter::Postgres)
+    {
+        1
+    } else {
+        workers
+    };
     // An independent file is first read as though it were the only source.
     let read_alone = |source: &Source| -> Option<Result<Load>> {
         (threads > 1 && independent(source)).then(|| {
@@ -290,7 +299,7 @@ impl Kept {
             };
             self.streams.targets.insert(id(), target);
         }
-        match reader.keep(source) {
+        match reader.keep(source, binding) {
             Keep::Keys => {
                 let deferred = Deferred {
                     source: source.clone(),

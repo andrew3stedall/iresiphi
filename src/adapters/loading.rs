@@ -188,7 +188,7 @@ impl SourceReader<'_> {
         admission.limits.retained_bytes =
             policy.limits.retained_bytes.saturating_sub(used.retained);
 
-        let keep = self.keep(source);
+        let keep = self.keep(source, binding);
         let retained = meters.map(|m| &m.retained);
         let at_source = self.at_source(binding);
         let mut collector = Collector::new(keep, recipe, source, &admission, at_source, retained);
@@ -284,6 +284,15 @@ impl SourceReader<'_> {
             meters,
             ..
         } = *reading;
+        if binding.adapter == Adapter::Postgres {
+            #[cfg(target_os = "linux")]
+            return self.read_postgres(reading, used, collector);
+            #[cfg(not(target_os = "linux"))]
+            return Err(err(
+                "UNSUPPORTED_CAPABILITY",
+                "PostgreSQL requires Linux Unix sockets",
+            ));
+        }
         let opened = self.open(source, binding, path, used, meters)?;
         let parsing = std::time::Instant::now();
         let reference = SourceReference {
@@ -361,6 +370,52 @@ impl SourceReader<'_> {
             scanned,
             again: ReadFile {
                 bytes: opened.file,
+                reference,
+            },
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_postgres(
+        &self,
+        reading: &Reading<'_>,
+        used: &mut Used,
+        collector: &mut Collector<'_>,
+    ) -> Result<OneRead> {
+        let mut reference = SourceReference {
+            source: reading.source.id.as_str().into(),
+            binding: Arc::clone(&reading.identity),
+            fingerprint: "0".repeat(64).into(),
+            location: String::new(),
+        };
+        let start = std::time::Instant::now();
+        let (rows, fingerprint, bytes_read) = super::postgres::read(
+            reading.source,
+            reading.binding,
+            &reference,
+            reading.admission,
+            used,
+            self.cancel,
+        )?;
+        reference.fingerprint = fingerprint.as_str().into();
+        let count = rows.len();
+        for row in rows {
+            super::check_cancel(self.cancel)?;
+            collector.sink().push(row)?;
+        }
+        Ok(OneRead {
+            file: FileRead {
+                bytes_read,
+                rows: count,
+                left_out: None,
+                fingerprint,
+            },
+            document: false,
+            access_us: micros(start),
+            parse_us: 0,
+            scanned: None,
+            again: ReadFile {
+                bytes: Arc::default(),
                 reference,
             },
         })
@@ -502,8 +557,10 @@ impl SourceReader<'_> {
     }
 
     /// What the run keeps of the records of `source`.
-    pub(super) fn keep(&self, source: &Source) -> Keep {
-        if self.retention.streamed.contains(&source.id) {
+    pub(super) fn keep(&self, source: &Source, binding: &Binding) -> Keep {
+        if binding.adapter == Adapter::Postgres {
+            Keep::Records
+        } else if self.retention.streamed.contains(&source.id) {
             Keep::Keys
         } else if self.retention.spillable.contains(&source.id) {
             Keep::RecordsOrKeys

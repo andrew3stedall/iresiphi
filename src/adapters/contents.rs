@@ -59,6 +59,12 @@ pub fn inspect_with_cancel(
     cancel: &AtomicBool,
 ) -> Result<Contents> {
     check_settings(binding)?;
+    if binding.adapter == Adapter::Postgres {
+        return Err(err(
+            "UNSUPPORTED_CAPABILITY",
+            "inspect PostgreSQL through a bound recipe",
+        ));
+    }
     let mut inspection = Inspection {
         binding,
         key,
@@ -80,6 +86,10 @@ pub fn inspect_with_cancel(
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
                 Adapter::Sqlite => inspection.sqlite(&bytes),
+                Adapter::Postgres => {
+                    unreachable!("database bindings are checked before reading files")
+                }
+                Adapter::Arrow | Adapter::Parquet => inspection.columnar(&bytes),
             })
             .map_err(|e| in_file(e, &binding.path, number))?;
     }
@@ -483,6 +493,79 @@ impl Inspection<'_> {
                 at,
                 header_may_be(row as usize + 1, header_row as usize + 1, "row"),
             );
+        }
+        Ok(())
+    }
+
+    fn columnar(&mut self, bytes: &[u8]) -> Result<()> {
+        use super::columnar::{format_column, open, stored};
+        let limits = &self.policy.limits;
+        let adapter = self.binding.adapter;
+        let (schema, batches) = open(self.binding, bytes, None, false, limits, self.cancel)?;
+        let at = self.table(Vec::new(), TableContents::default())?;
+        let positions =
+            self.columns(at, schema.fields().iter().map(|f| Some(f.name().as_str())))?;
+        let table = &mut self.tables[at];
+        let mut number = 0;
+        for batch in batches {
+            check_cancel(self.cancel)?;
+            let batch = batch?;
+            limit(
+                batch.get_array_memory_size() <= limits.engine_bytes,
+                "decoded columnar batch bytes",
+            )?;
+            let columns = batch
+                .columns()
+                .iter()
+                .map(|array| {
+                    let kind = stored(array.data_type());
+                    let formatter = match kind {
+                        Stored::Other | Stored::Blob | Stored::Real => None,
+                        _ => Some(format_column(array.as_ref(), adapter)?),
+                    };
+                    Ok((kind, formatter, array.logical_nulls()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            for row in 0..batch.num_rows() {
+                check_cancel(self.cancel)?;
+                number += 1;
+                limit(number <= limits.lookup_rows, "source row count")?;
+                let texts = columns
+                    .iter()
+                    .map(|(_, formatter, nulls)| {
+                        if nulls.as_ref().is_some_and(|nulls| nulls.is_null(row)) {
+                            return Ok(None);
+                        }
+                        let text = formatter.as_ref().map_or_else(
+                            || Ok(String::new()),
+                            |f| {
+                                f.value(row)
+                                    .try_to_string()
+                                    .map_err(|_| super::columnar::invalid(adapter))
+                            },
+                        )?;
+                        limit(text.len() <= limits.field_bytes, "columnar field bytes")?;
+                        Ok(Some(text))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let cells = positions
+                    .iter()
+                    .zip(&columns)
+                    .zip(&texts)
+                    .filter_map(|((position, (stored, _, _)), text)| {
+                        Some((
+                            (*position)?,
+                            text.as_deref().map(|text| Cell {
+                                stored: *stored,
+                                text,
+                            }),
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                table.row(&cells, &|_, _| None, &|| {
+                    format!("{}record:{number}", self.start)
+                });
+            }
         }
         Ok(())
     }

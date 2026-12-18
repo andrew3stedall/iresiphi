@@ -60,6 +60,12 @@ export const json = (path: Files, formats: Formats = {}): Binding => file(path, 
 /** An NDJSON file: one JSON value on each line, and each line is a row. Formats apply as in `json`. */
 export const ndjson = (path: Files, formats: Formats = {}): Binding => file(path, 'ndjson', written(formats));
 
+/** A local Parquet file. */
+export const parquet = (path: Files, formats: Formats = {}): Binding => file(path, 'parquet', written(formats));
+
+/** A local Arrow IPC file or stream. */
+export const arrow = (path: Files, formats: Formats = {}): Binding => file(path, 'arrow', written(formats));
+
 /**
  * A CSV file, with its column names on line 1 unless `headerRow` says which. Lines above
  * them are not read. The text is UTF-8 unless `encoding` names another, such as
@@ -98,3 +104,8 @@ export function sqlite(path: string, options?: {table?: undefined}): Unnamed;
 export function sqlite(path: string, {table}: {table?: string} = {}): Binding | Unnamed {
   return file(path, 'sqlite', {table});
 }
+
+/** Read one PostgreSQL table over a local Unix socket using the named role. */
+export const postgres = (socket: string, {database, user, schema = 'public', table}: {
+  database: string; user: string; schema?: string; table: string;
+}): Binding => file(socket, 'postgres', {database, user, schema, table});
