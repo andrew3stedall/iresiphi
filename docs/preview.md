@@ -78,7 +78,7 @@ Node.js 22/24 source bindings: [build and use the Node package](node.md).
 | --- | --- | --- |
 | Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 and 3.13; source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; abi3, free-threaded CPython, PyPy |
 | Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Windows x86_64 Rust/Python source build is implemented and cross-checked; native Windows runtime verification is pending. Node addon: Linux glibc x86_64, subject to CI evidence | macOS and ARM; Windows Node addon |
-| Inputs | Local UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays); local NDJSON, a row on each line; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)); local Parquet and Arrow IPC; Python tables and dataframes via `arrow_table` | SQL text, database servers, Snowflake, Spark, XML, arbitrary text, remote stores, network reads |
+| Inputs | Local UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays); local NDJSON, a row on each line; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)); local Parquet and Arrow IPC; Python tables and dataframes via `arrow_table`; PostgreSQL tables via local Unix sockets | SQL text, other database servers, Snowflake, Spark, XML, arbitrary text, remote stores, network reads |
 | Execution | One local executor; an index of the keys finds lookup candidate pairs, or a DataFusion 55.2.0 join when they might not fit in `engine_bytes`; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy, and the keys of held records can be sent to a SQLite lookup target when the policy permits a transfer ([sqlite.md](sqlite.md)); a source, lookup target or detail over its memory budget keeps its key records and reads the rest from a temporary file | Other pushdown, remote staging, other transfers, spilling the lookup join itself |
 | Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date | Floating point, timestamps and time zones |
 | Expressions | Literals, field and path references, casts, add, subtract, multiply (exact: add/subtract/sum keep the max input scale; multiply keeps the full product scale), `divide(left, right, scale, rounding, on_zero)` (the exact quotient rounded once), value comparisons, AND/OR/NOT, is-null, coalesce and case (combining any decimal branches without widening; strict across kinds), `quantize(expr, scale, rounding)` (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`), rate validity, text operations (`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad`, `join_text`), date operations (`add_days`, `add_months`, `days_between`) | Working days, parts of a date, regex, user-defined functions, Python callbacks |
@@ -240,6 +240,33 @@ The recipe can read text, integers, exact decimals, booleans, dates stored as
 Arrow Date32, and nulls in nullable fields. Supply monetary amounts as exact
 decimals or text. Nested values, timestamps and floating-point columns cannot
 be projected.
+
+## PostgreSQL sources
+
+On Linux, bind one ordinary PostgreSQL table through its Unix socket. Use a
+role configured for local authentication without a password and with
+SELECT access to the projected columns.
+
+```python
+files = {"items": rsp.postgres(
+    "/var/run/postgresql/.s.PGSQL.5432",
+    database="iresiphi_test", user="iresiphi_reader", schema="public", table="items",
+)}
+with rsp.run(recipe, files) as result:
+    rows = list(result.rows("out"))
+```
+
+TypeScript takes the same socket path and an options object with `database`,
+`user`, `schema` and `table`. Both languages default to the `public` schema.
+When supplying an explicit policy, include the socket or its directory in
+the read roots. Use bound recipe validation to check the projection.
+
+The adapter reads the projected rows in identity order in a read-only
+repeatable-read transaction and holds that result for the run. Each
+PostgreSQL source gets its own transaction. The projection can read text
+and varchar, signed integers, exact numeric values, dates and booleans.
+Recipes still declare their own nullable fields and identities. The adapter
+allows five seconds to connect and thirty seconds per database statement.
 
 ## Snapshot limitations
 

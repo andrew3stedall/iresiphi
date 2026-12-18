@@ -22,6 +22,8 @@ mod leave_out;
 mod loading;
 mod materialize;
 mod ndjson;
+#[cfg(target_os = "linux")]
+mod postgres;
 mod readings;
 mod rows;
 mod schemas;

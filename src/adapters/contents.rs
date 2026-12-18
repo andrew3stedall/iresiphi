@@ -59,6 +59,12 @@ pub fn inspect_with_cancel(
     cancel: &AtomicBool,
 ) -> Result<Contents> {
     check_settings(binding)?;
+    if binding.adapter == Adapter::Postgres {
+        return Err(err(
+            "UNSUPPORTED_CAPABILITY",
+            "inspect PostgreSQL through a bound recipe",
+        ));
+    }
     let mut inspection = Inspection {
         binding,
         key,
@@ -80,6 +86,9 @@ pub fn inspect_with_cancel(
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
                 Adapter::Sqlite => inspection.sqlite(&bytes),
+                Adapter::Postgres => {
+                    unreachable!("database bindings are checked before reading files")
+                }
                 Adapter::Arrow | Adapter::Parquet => inspection.columnar(&bytes),
             })
             .map_err(|e| in_file(e, &binding.path, number))?;

@@ -573,6 +573,7 @@ names! {
         Csv = "csv",
         Xlsx = "xlsx",
         Sqlite = "sqlite",
+        Postgres = "postgres",
     }
 }
 impl Adapter {

@@ -162,3 +162,9 @@ def arrow_table(table: Any, *, directory: Path | None = None,
         with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
             writer.write_table(table, max_chunksize=512)
         yield arrow(path, date_format=date_format, number_format=number_format)
+
+
+def postgres(socket: Path, *, database: str, user: str, table: str,
+             schema: str = "public") -> dict[str, Any]:
+    """Read one PostgreSQL table over a local Unix socket using the named role."""
+    return _file(socket, "postgres", database=database, user=user, schema=schema, table=table)

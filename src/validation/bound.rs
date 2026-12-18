@@ -68,7 +68,7 @@ fn bound_feasibility(
         check_binding(binding, policy)?;
         if inspect {
             for path in binding.path.iter() {
-                check_file(&source.id, path, policy)?;
+                check_file(&source.id, path, policy, binding.adapter)?;
             }
         }
     }
@@ -99,7 +99,7 @@ fn check_path(path: &Path, policy: &Policy) -> Result<()> {
 }
 
 /// The file is there, is reached without a link, and is within the size limit.
-fn check_file(source: &str, path: &Path, policy: &Policy) -> Result<()> {
+fn check_file(source: &str, path: &Path, policy: &Policy, adapter: Adapter) -> Result<()> {
     let mut current = PathBuf::new();
     for part in path.components() {
         current.push(part.as_os_str());
@@ -109,6 +109,18 @@ fn check_file(source: &str, path: &Path, policy: &Policy) -> Result<()> {
         }
     }
     let metadata = std::fs::metadata(path).map_err(|e| unreadable(&e, source))?;
+    #[cfg(unix)]
+    if adapter == Adapter::Postgres {
+        use std::os::unix::fs::FileTypeExt;
+        return if metadata.file_type().is_socket() {
+            Ok(())
+        } else {
+            Err(error(
+                "SOURCE_ACCESS",
+                "PostgreSQL source must be a Unix socket",
+            ))
+        };
+    }
     if !metadata.is_file() {
         return Err(error("SOURCE_ACCESS", "source must be a file"));
     }

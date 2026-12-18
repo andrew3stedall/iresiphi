@@ -33,7 +33,7 @@ from .authoring import (
     integer, join_text, month, output, population, recipe, source, status, text, valid_on,
 )
 from .build import policy
-from .files import arrow, arrow_table, csv, json, ndjson, parquet, sqlite, xlsx
+from .files import arrow, arrow_table, csv, json, ndjson, parquet, postgres, sqlite, xlsx
 from .errors import HandleClosedError, IresiphiError, RunCancelled, RunInterrupted
 
 __all__ = [
@@ -68,6 +68,7 @@ __all__ = [
     "arrow",
     "arrow_table",
     "parquet",
+    "postgres",
     "csv",
     "xlsx",
     "sqlite",

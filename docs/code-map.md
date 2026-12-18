@@ -65,6 +65,7 @@ then reads the sources, independent files at the same time:
 
 - `loading.rs` reads one source, file after file, and `files.rs` opens each.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
+  `postgres.rs` reads a live table once through an authorized Unix socket.
   `columnar.rs` decodes Parquet and Arrow IPC into the same typed records.
   `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates.
   `ndjson.rs` first turns lines into a JSON array, and `encodings.rs` turns the text of a

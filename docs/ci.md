@@ -33,3 +33,22 @@ carry over to a later one.
 The [x86 evidence record](measurements/ci-x86.md) and earlier measurements
 record runs from a GitHub Actions workflow that has since been removed, some of
 them on ARM. Those records stay as history.
+
+
+The Python PostgreSQL parity test runs when `IRESIPHI_TEST_POSTGRES_SOCKET`
+names a local Unix socket. On a disposable PostgreSQL server, create the
+fixture with an administrative role:
+
+```sql
+CREATE ROLE iresiphi_reader LOGIN;
+CREATE DATABASE iresiphi_test;
+\connect iresiphi_test
+CREATE TABLE public.items (
+    id bigint PRIMARY KEY, amount numeric(10,2), booked date NOT NULL, active boolean NOT NULL
+);
+INSERT INTO public.items VALUES (10, NULL, '2026-12-18', false), (2, 1.50, '2026-12-17', true);
+GRANT SELECT ON public.items TO iresiphi_reader;
+```
+
+Use `psql` for the fixture commands and configure local authentication for
+the fixture role. Install PyArrow to also exercise Parquet and Arrow parity.

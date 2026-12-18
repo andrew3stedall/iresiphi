@@ -104,3 +104,8 @@ export function sqlite(path: string, options?: {table?: undefined}): Unnamed;
 export function sqlite(path: string, {table}: {table?: string} = {}): Binding | Unnamed {
   return file(path, 'sqlite', {table});
 }
+
+/** Read one PostgreSQL table over a local Unix socket using the named role. */
+export const postgres = (socket: string, {database, user, schema = 'public', table}: {
+  database: string; user: string; schema?: string; table: string;
+}): Binding => file(socket, 'postgres', {database, user, schema, table});
