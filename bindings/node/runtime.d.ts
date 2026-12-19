@@ -31,7 +31,7 @@ export class Recipe {
   constructor(document: string | RecipeDocument);
   readonly hash: string;
   toJson(): string;
-  /** Write this recipe as a new `.iresiphi` file. An existing file is never replaced. */
+  /** Write this recipe as a new, readable `.iresiphi` file with the same hash. An existing file is never replaced. */
   save(path: string): void;
   canonicalJson(): string;
   validate(bindings?: Bindings, policy?: Policy, dataChecks?: 'none' | 'full'): RecordData & {valid: boolean};

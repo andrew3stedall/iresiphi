@@ -88,7 +88,7 @@ Returns the compact, key-sorted canonical JSON string whose SHA-256 digest is [`
 recipe.save(path: string): void
 ```
 
-Writes `this.toJson()` to a **new** file at `path` using exclusive creation (`flag: 'wx'`). Existing files are never overwritten (Node throws `EEXIST`). Reopening with [`rsp.load(path)`](../functions/README.md#load) produces the exact same `recipe.hash`.
+Writes the recipe to a **new** file at `path` using exclusive creation (`flag: 'wx'`). The file holds the same document as `this.toJson()`, indented two spaces with one field or item to a line and a final newline, so a rule edit shows in Git as a change to its own lines. Saving the same recipe again gives identical bytes. Existing files are never overwritten (Node throws `EEXIST`). Reopening with [`rsp.load(path)`](../functions/README.md#load) produces the exact same `recipe.hash`.
 
 ---
 

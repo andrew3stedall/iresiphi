@@ -72,7 +72,7 @@ class Recipe {
   #get() { if (!this.#loaded) throw failure('HANDLE_CLOSED', 'Recipe is closed'); return this.#loaded; }
   get hash() { return this.#get().hash; }
   toJson() { return this.#get().json; }
-  save(path) { fs.writeFileSync(path, this.toJson(), {flag: 'wx'}); }
+  save(path) { fs.writeFileSync(path, unwrap(native.inspectRecipe(this.toJson(), 'readable')), {flag: 'wx'}); }
   canonicalJson() { return this.#get().canonical; }
   validate(bindings, policy, dataChecks = 'none') { return unwrap(native.inspectRecipe(this.toJson(), 'validate', bindings === undefined ? undefined : document(bindings), policy === undefined ? undefined : document(policy), dataChecks)); }
   explain(bindings, policy) { return unwrap(native.inspectRecipe(this.toJson(), 'explain', bindings === undefined ? undefined : document(bindings), policy === undefined ? undefined : document(policy))); }

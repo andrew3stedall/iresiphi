@@ -1,5 +1,6 @@
 const {test, describe} = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const {DatabaseSync} = require('node:sqlite');
 const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
@@ -181,9 +182,61 @@ test('save makes a new file', t => {
   const {root} = temporary(t), file = path.join(root, 'items.iresiphi');
   recipe.save(file);
   assert.equal(rsp.load(file).hash, recipe.hash);
+  assert.ok(fs.readFileSync(file, 'utf8').split('\n').length > 20);
   fs.writeFileSync(file, 'mine');
   assert.throws(() => recipe.save(file), {code: 'EEXIST'});
   assert.equal(fs.readFileSync(file, 'utf8'), 'mine');
+});
+
+test('saved recipes are readable, deterministic, and keep identity', t => {
+  const {root} = temporary(t);
+  const first = path.join(root, 'first.iresiphi');
+  const second = path.join(root, 'second.iresiphi');
+  const reopenedPath = path.join(root, 'reopened.iresiphi');
+  recipe.save(first);
+  recipe.save(second);
+  const savedBytes = fs.readFileSync(first);
+  assert.deepEqual(fs.readFileSync(second), savedBytes);
+  const text = savedBytes.toString('utf8');
+  assert.ok(text.endsWith('}\n'));
+  assert.ok(text.includes('\n  "format_version": "0.1",\n'));
+  assert.deepEqual(JSON.parse(text), JSON.parse(recipe.toJson()));
+  const canonical = recipe.canonicalJson();
+  assert.ok(!canonical.includes('\n'));
+  assert.equal(crypto.createHash('sha256').update(canonical).digest('hex'), recipe.hash);
+
+  const reopened = rsp.load(first);
+  assert.equal(reopened.hash, recipe.hash);
+  assert.equal(reopened.canonicalJson(), canonical);
+  reopened.save(reopenedPath);
+  assert.deepEqual(fs.readFileSync(reopenedPath), savedBytes);
+
+  // A compact file written before readable saves still loads with the same hash.
+  const compact = path.join(root, 'compact.iresiphi');
+  fs.writeFileSync(compact, recipe.toJson());
+  assert.ok(!fs.readFileSync(compact, 'utf8').includes('\n'));
+  const fromCompact = rsp.load(compact);
+  assert.equal(fromCompact.hash, recipe.hash);
+  assert.equal(fromCompact.canonicalJson(), canonical);
+
+  // Editing a shared rule changes only its own line in the saved file.
+  const Rate = rsp.record({code: rsp.text(), rate: rsp.decimal()}, {identity: 'code'});
+  const Line = rsp.record({id: rsp.text(), code: rsp.text(), qty: rsp.decimal()}, {identity: 'id'});
+  const lines = rsp.source('lines', Line), rates = rsp.source('rates', Rate);
+  const build = strict => {
+    const rate = lines.lookup(rates, {on: {code: lines.code}, strict});
+    const detail = rsp.output('detail', {oneRowPer: lines, columns: {id: lines.id, charge: lines.qty.times(rate.rate)}});
+    const summary = rsp.output('summary', {oneRowPer: detail.id, columns: {charge: detail.charge.sum()}});
+    return rsp.recipe('Shared', [detail, summary]);
+  };
+  const beforePath = path.join(root, 'before.iresiphi'), afterPath = path.join(root, 'after.iresiphi');
+  build(false).save(beforePath);
+  build(true).save(afterPath);
+  const beforeLines = fs.readFileSync(beforePath, 'utf8').split('\n');
+  const afterLines = fs.readFileSync(afterPath, 'utf8').split('\n');
+  assert.equal(beforeLines.length, afterLines.length);
+  const diffs = beforeLines.flatMap((line, i) => line === afterLines[i] ? [] : [[line, afterLines[i]]]);
+  assert.deepEqual(diffs, [['      "strict": false', '      "strict": true']]);
 });
 
 test('rows that a result does not hold', async t => {

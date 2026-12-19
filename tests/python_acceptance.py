@@ -174,7 +174,10 @@ class SaveReopenRebind(unittest.TestCase):
             path = root / "review.iresiphi"
             iresiphi.save(recipe, path)
             saved = path.read_text(encoding="utf-8")
-            self.assertEqual(saved, recipe.to_json())
+            # The file is the readable form: the same document, one field or item to a line.
+            self.assertEqual(json.loads(saved), json.loads(recipe.to_json()))
+            self.assertTrue(saved.endswith("}\n"))
+            self.assertGreater(saved.count("\n"), 20)
             # Secret-free and machine-path-free: no binding data is saved.
             self.assertNotIn(str(root), saved)
             with self.assertRaises(FileExistsError):

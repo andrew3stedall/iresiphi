@@ -563,9 +563,13 @@ impl PyRecipe {
             Ok(())
         })
     }
-    /// Write this recipe as a new `.iresiphi` file. An existing file is never replaced.
+    /// Write this recipe as a new, readable `.iresiphi` file with the same hash. An
+    /// existing file is never replaced.
     fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
-        let text = self.to_json(py)?;
+        let text = self.with(py, |r| {
+            r.to_readable_json()
+                .map_err(|e| iresiphi_error(py, &e.completed()))
+        })?;
         let mut file = std::fs::File::create_new(path)?;
         Ok(file.write_all(text.as_bytes())?)
     }

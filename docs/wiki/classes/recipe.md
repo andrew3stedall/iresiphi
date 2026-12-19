@@ -171,7 +171,7 @@ A UTF-8 JSON `str` suitable for saving to a `.iresiphi` file or passing to [`Rec
 #### Usage Notes
 
 - Never contains runtime file paths, source data, or credentials.
-- Used internally by [`iresiphi.save`](../functions/README.md#save).
+- [`save`](#save) writes the same document indented, one field or item to a line, so that Git shows a rule edit on its own lines. Both forms load with the same hash.
 
 #### Example
 
@@ -461,7 +461,7 @@ print(entry["provenance"], len(entry["content_hash"]))
 
 ### `save`
 
-Write this recipe to a **new** `.iresiphi` file using Rust's exact UTF-8 JSON serializer.
+Write this recipe to a **new** `.iresiphi` file: the document [`to_json`](#to_json) returns, indented two spaces with one field or item to a line and a final newline. Saving the same recipe again gives identical bytes, and an older compact file loads with the same hash.
 
 #### Syntax
 
