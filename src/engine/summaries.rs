@@ -178,15 +178,14 @@ pub(super) fn summarise<'a>(
 ) -> Result<(serde_json::Value, usize)> {
     let evidence_before = results.count(Record::Primary);
     let full_evidence = policy.evidence == Evidence::Full;
-    let parts: Vec<&'a str> = output.read_outputs(recipe).collect();
-    if output.aggregates.is_empty() && output.computed.is_empty() {
+    if !output.stack.is_empty() {
+        let parts: Vec<&'a str> = output.read_outputs(recipe).collect();
         return stacked(recipe, output, &parts, finished, results, policy, cancel);
     }
-    // A stack reads the rows of its anchor, then those of each output it stacks.
-    let rows: Vec<&FinishedRow> = parts
-        .iter()
-        .flat_map(|part| finished.rows.get(part).map_or(&[][..], Vec::as_slice))
-        .collect();
+    let rows = finished
+        .rows
+        .get(output.anchor.as_str())
+        .map_or(&[][..], Vec::as_slice);
     let mut members = Vec::with_capacity(rows.len());
     let mut standings: BTreeMap<Standing, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
@@ -250,11 +249,8 @@ pub(super) fn summarise<'a>(
         "aggregate_null_inputs": grouping.null_inputs,
     });
     drop(members);
-    drop(rows);
     write_groups(output, grouping, results, finished)?;
-    for part in parts {
-        finished.read_by_one(part);
-    }
+    finished.read_by_one(&output.anchor);
     Ok((count, results.count(Record::Primary) - evidence_before))
 }
 
@@ -272,12 +268,11 @@ fn stacked<'a>(
 ) -> Result<(serde_json::Value, usize)> {
     let evidence_before = results.count(Record::Primary);
     let full_evidence = policy.evidence == Evidence::Full;
-    // A part with a line for each record of a source names that source as where its
-    // rows came from. A part that reads rows of another output names that output.
+    // Each part has a row for each record of a source or population, which is where
+    // the row came from.
     let origin = |part: &'a str| -> String {
         recipe
             .output(part)
-            .filter(|read| recipe.output(&read.anchor).is_none())
             .map_or(part, |read| read.anchor.as_str())
             .to_owned()
     };

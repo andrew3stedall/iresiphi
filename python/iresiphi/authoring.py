@@ -1080,8 +1080,9 @@ def stack(id: str, outputs: Sequence[Output]) -> Output:
         lines = stack("lines", [a_lines, b_lines])
         by_carrier = output("by_carrier", one_row_per=lines.carrier, columns={"charge": lines.charge.sum()})
 
-    Every output has the same columns with the same types and one row per record, or
-    is a summary with the same ``one_row_per``. No row is merged or dropped, so two
+    Every output has the same columns with the same types, and one row for each record
+    of a source or population: a summary, a detail output or another stack cannot be
+    one of them. No row is merged or dropped, so two
     rows with the same keys both stay, and each names the record it came from. A value
     that one of them repeats from a coarser record is not added up in the stack."""
     parts = list(outputs) if isinstance(outputs, (list, tuple)) else None

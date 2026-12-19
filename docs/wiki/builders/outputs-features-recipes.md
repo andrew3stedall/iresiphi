@@ -237,11 +237,11 @@ lines = b.output(
 ```
 
 - The anchor and every entry of `stack` are outputs declared before it, each listed once (`MISSING_REFERENCE`, `INVALID_GROUPING`). Their finished columns have the same names (`INVALID_GROUPING`) and types (`TYPE_MISMATCH`).
-- They have the same grain: all have one row per record, or all have the same `group_by` (`INVALID_GROUPING`).
-- With no `aggregates`, the stack's columns read the anchor's columns, and it has no `filter`, `detail` or `group_by`. With `aggregates`, it summarises the rows of every part, as [Summarise another output](#summarise-another-output) describes.
+- Each of them has one row for each record of a source or population: not a summary, a detail output or another stack (`INVALID_GROUPING`).
+- The stack has each of the anchor's columns as `b.ref(<anchor>, <name>)` under the same name, and nothing else: no `aggregates`, `computed`, `filter`, `eligibility`, `detail`, `group_by`, `complete` or `allocations` (`INVALID_GROUPING`). Summarise it in a later output, as [Summarise another output](#summarise-another-output) describes.
 - No row is merged or dropped. A row keeps its `_status` and `_reason`, and its evidence `source` names the record it came from.
 - A column takes the most restrictive ownership of its parts: a value repeated or broadcast in one part stays so in the stack.
-- `manifest["counts"][<id>]["stacked"]` lists the parts. A recipe without `stack` has the hash it had before the field existed.
+- `manifest["counts"][<id>]["stacked"]` lists the parts. The stack's rows are not totalled again in `manifest["totals"]`, because its parts are. A recipe without `stack` has the hash it had before the field existed.
 
 ### See Also
 

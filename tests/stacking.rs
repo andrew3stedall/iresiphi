@@ -441,3 +441,148 @@ fn a_fault_in_one_layout_names_the_stack_and_its_summary() {
     );
     assert!(report.tables.is_empty());
 }
+
+#[test]
+fn a_stack_does_not_change_how_its_parts_are_read_by_others() {
+    // A's fuel repeats per invoice and B's is per line. Stacking them must not make
+    // B's own fuel a repeated value for an output that reads only B.
+    let mut doc = document();
+    for (output, source) in [(0, "a"), (1, "b"), (2, "a_lines")] {
+        let columns = doc["outputs"][output]["columns"].as_array_mut().unwrap();
+        columns.push(json!({"name": "fuel", "expr": of(source, "fuel")}));
+    }
+    doc["outputs"][2]["anchor"] = json!("b_lines");
+    doc["outputs"][2]["stack"] = json!(["a_lines"]);
+    doc["outputs"][2]["columns"] = columns(
+        "b_lines",
+        &["carrier", "invoice", "period", "line", "charge", "fuel"],
+    );
+    doc["outputs"][3] = json!({"id": "b_fuel", "anchor": "b_lines", "group_by": ["carrier"],
+        "columns": columns("b_lines", &["carrier"]),
+        "aggregates": [{"name": "fuel", "function": "sum", "expr": of("b_lines", "fuel")}]});
+    let report = validate(&load(&doc));
+    assert!(report.valid, "{report:?}");
+    // The stack itself still holds A's repeated fuel.
+    doc["outputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "all_fuel", "anchor": "lines",
+        "group_by": ["carrier"], "columns": columns("lines", &["carrier"]),
+        "aggregates": [{"name": "fuel", "function": "sum", "expr": of("lines", "fuel")}]}));
+    assert_eq!(first_code(&doc), "GRAIN_VIOLATION");
+}
+
+#[test]
+fn a_stack_takes_rows_of_records_as_they_are() {
+    let stack_of = |doc: &mut Json, anchor: &str, parts: Json| {
+        doc["outputs"][2]["anchor"] = json!(anchor);
+        doc["outputs"][2]["stack"] = parts;
+        doc["outputs"][2]["columns"] = columns(anchor, &COLUMNS);
+    };
+    // The first fault, found when the document is loaded or validated.
+    let message = |doc: &Json| {
+        let fault = match Recipe::from_json(&doc.to_string()) {
+            Err(error) => error,
+            Ok(recipe) => validate(&recipe)
+                .checks
+                .iter()
+                .find_map(|c| c.diagnostic.clone())
+                .unwrap(),
+        };
+        (fault.code, fault.message)
+    };
+    // A stack of a stack: stack every part in one stack instead.
+    let mut doc = document();
+    doc["outputs"].as_array_mut().unwrap().insert(
+        3,
+        json!({"id": "again", "anchor": "lines",
+        "stack": ["b_lines"], "columns": columns("lines", &COLUMNS)}),
+    );
+    let (code, text) = message(&doc);
+    assert_eq!(code, "INVALID_GROUPING");
+    assert!(
+        text.contains("stacks lines, which reads another output"),
+        "{text}"
+    );
+    // A stack of summaries.
+    let mut doc = document();
+    for (at, source) in [(0, "a"), (1, "b")] {
+        doc["outputs"][at] = json!({"id": format!("{source}_lines"), "anchor": source,
+            "group_by": ["carrier", "period", "invoice", "line"], "columns": columns(source, &COLUMNS[..4]),
+            "aggregates": [{"name": "charge", "function": "sum", "expr": of(source, "charge")}]});
+    }
+    let (code, text) = message(&doc);
+    assert_eq!(code, "INVALID_GROUPING");
+    assert!(text.contains("which is a summary"), "{text}");
+    // A stack that summarises, filters or calculates.
+    let mut doc = document();
+    doc["outputs"].as_array_mut().unwrap().truncate(3);
+    doc["outputs"][2]["group_by"] = json!(["carrier"]);
+    doc["outputs"][2]["columns"] = columns("a_lines", &["carrier"]);
+    doc["outputs"][2]["aggregates"] =
+        json!([{"name": "charge", "function": "sum", "expr": of("a_lines", "charge")}]);
+    let (_, text) = message(&doc);
+    assert!(
+        text.contains("keeps every row of its parts as it is"),
+        "{text}"
+    );
+    let mut doc = document();
+    doc["outputs"][2]["columns"][4]["expr"] =
+        json!({"op": "add", "left": of("a_lines", "charge"), "right": of("a_lines", "charge")});
+    let (_, text) = message(&doc);
+    assert!(
+        text.contains("has each column of a_lines under its own name"),
+        "{text}"
+    );
+    // A detail part has a parent the other parts do not.
+    let mut doc = document();
+    doc["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "inv", "identity": ["invoice"],
+        "grain": ["invoice"], "projection": {"fields": {"invoice": field("invoice", "string")}}}));
+    doc["relationships"] = json!([{"id": "inv_b", "from": "inv", "to": "b", "from_keys": ["invoice"],
+        "to_keys": ["invoice"], "cardinality": "one_to_many"}]);
+    doc["outputs"][1]["detail"] = json!(true);
+    let (code, text) = message(&doc);
+    assert_eq!(code, "INVALID_GROUPING");
+    assert!(text.contains("b_lines, which is a detail output"), "{text}");
+    // The parts may come in any order.
+    let mut doc = document();
+    stack_of(&mut doc, "b_lines", json!(["a_lines"]));
+    for aggregate in doc["outputs"][3]["aggregates"].as_array_mut().unwrap() {
+        aggregate["expr"]["source"] = json!("lines");
+    }
+    assert!(validate(&load(&doc)).valid);
+}
+
+#[test]
+fn a_stack_is_not_totalled_again_and_is_drawn_from_every_part() {
+    let root = tempfile::tempdir().unwrap();
+    let recipe = load(&document());
+    let report = run(
+        &recipe,
+        &bindings(root.path(), A_JSON, B_CSV),
+        &policy(root.path()),
+    );
+    let totals = &report.manifest["totals"];
+    assert!(totals["by_output"].get("lines").is_none(), "{totals}");
+    assert!(totals.get("combined_withheld_reason").is_none(), "{totals}");
+    assert_eq!(
+        totals["combined"]["columns"]["charge"]["population"],
+        "26.75"
+    );
+
+    let page = iresiphi::draw(&recipe, None, None).unwrap();
+    let (_, rest) = page.split_once(r#"id="data">"#).unwrap();
+    let data: Json = serde_json::from_str(rest.split_once("</script>").unwrap().0).unwrap();
+    let mut into_lines: Vec<&str> = data["graph"]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|link| link["to"] == "output:lines")
+        .map(|link| link["from"].as_str().unwrap())
+        .collect();
+    into_lines.sort_unstable();
+    assert_eq!(into_lines, ["output:a_lines", "output:b_lines"]);
+}

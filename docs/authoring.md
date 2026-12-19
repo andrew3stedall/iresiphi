@@ -283,9 +283,11 @@ whole recipe. A delivery of either layout binds to its own source, and the recip
 
 - The stack has the rows of the first output, then those of the next. No row is merged,
   deduplicated or dropped, so two rows with the same keys both stay.
-- Every part has the same columns with the same types, and the same grain: all of them
-  have one row per record, or all of them are summaries with the same `one_row_per`. A
-  stack of rows has no `filter` of its own. Filter the parts, or the summary that reads it.
+- Every part has the same columns with the same types, and one row for each record of a
+  source or population. A summary, a detail output or another stack cannot be a part:
+  put every part in one stack, and summarise the stack in a later output.
+- A stack keeps its parts' rows as they are. Filter or calculate in the parts, or in the
+  output that reads the stack.
 - Each part is an earlier output, and the recipe lists it.
 - A row's `_status` and `_reason` carry over from its part. Its evidence names the source
   and the place in that source's file of the record it came from, such as

@@ -42,8 +42,9 @@ pub fn draw(recipe: &Recipe, bindings: Option<&Bindings>, run: Option<Counts>) -
         .with_remediation("Draw the recipe that was run, or leave out the run."));
     }
     // Recipes with one hash may list their declarations in different orders. The page
-    // follows the canonical order, so that one hash gives one page.
-    let recipe = Recipe::from_json(&recipe.canonical_json()?)?;
+    // follows the canonical order, so that one hash gives one page, except that an
+    // output comes after the outputs it reads, as a recipe must declare them.
+    let recipe = Recipe::from_json(&reads_first(recipe.canonical_json()?)?)?;
     let expanded = expand(&recipe);
     let drawing = Drawing::new(&expanded, &recipe, bindings, run);
     let data = json!({
@@ -55,6 +56,43 @@ pub fn draw(recipe: &Recipe, bindings: Option<&Bindings>, run: Option<Counts>) -
     // Inside a script element only `<` could end the data early.
     let data = data.to_string().replace('<', "\\u003c");
     Ok(PAGE.replacen(DATA, &data, 1))
+}
+
+/// `canonical` with each output moved after the outputs it reads, and otherwise in
+/// the order it had.
+fn reads_first(canonical: String) -> Result<String> {
+    let invalid =
+        |e: serde_json::Error| Error::new("INVALID_RECIPE", Phase::Explain, e.to_string());
+    let mut value: serde_json::Value = serde_json::from_str(&canonical).map_err(invalid)?;
+    let Some(serde_json::Value::Array(outputs)) = value.get_mut("outputs") else {
+        return Ok(canonical);
+    };
+    let ids: std::collections::BTreeSet<String> = outputs
+        .iter()
+        .filter_map(|o| o["id"].as_str().map(str::to_owned))
+        .collect();
+    let reads = |o: &serde_json::Value| -> Vec<String> {
+        let stack = o["stack"].as_array().into_iter().flatten();
+        std::iter::once(&o["anchor"])
+            .chain(stack)
+            .filter_map(|id| id.as_str())
+            .filter(|id| ids.contains(*id))
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut pending = std::mem::take(outputs);
+    let mut placed = std::collections::BTreeSet::new();
+    while !pending.is_empty() {
+        // A validated recipe has no cycle, so one is always ready.
+        let ready = pending
+            .iter()
+            .position(|o| reads(o).iter().all(|id| placed.contains(id)))
+            .unwrap_or(0);
+        let output = pending.remove(ready);
+        placed.insert(output["id"].as_str().unwrap_or_default().to_owned());
+        outputs.push(output);
+    }
+    serde_json::to_string(&value).map_err(invalid)
 }
 
 /// One file, or one source when the files are not known.
@@ -313,6 +351,10 @@ impl<'a> Drawing<'a> {
         }
         for allocation in &out.allocations {
             self.add_allocation(graph, out, allocation, &id);
+        }
+        // A stack's other parts feed it as its anchor does.
+        for part in &out.stack {
+            graph.link(&self.rows_of(part), &id, true);
         }
         then(graph, &id);
 

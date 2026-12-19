@@ -325,9 +325,10 @@ fn check_summary_of_output(out: &Output, subject: &str, faults: &mut Faults) {
     }
 }
 
-/// A stack appends the rows of earlier outputs to its anchor's rows. Each part has
-/// the anchor's grain and its columns with their types, so that every row of the
-/// stack means the same thing whichever source it came from.
+/// A stack appends the rows of earlier outputs to its anchor's rows, as they are. Each
+/// part has one row for each record of a source or population, and the anchor's
+/// columns with their types, so every row of the stack means the same thing whichever
+/// source it came from, and names the record it came from.
 fn check_stack(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) {
     let Some(anchor) = r.output(&out.anchor) else {
         let message = format!(
@@ -337,9 +338,68 @@ fn check_stack(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) {
         faults.fail(subject, error("INVALID_GROUPING", message));
         return;
     };
+    // A stack keeps the rows of its parts as they are. Anything else is done in a
+    // part, or in a later output that reads the stack.
+    let as_they_are = out.aggregates.is_empty()
+        && out.computed.is_empty()
+        && out.allocations.is_empty()
+        && out.complete.is_empty()
+        && out.group_by.is_empty()
+        && out.eligibility.is_none()
+        && out.filter.is_none()
+        && !out.detail;
+    if !as_they_are {
+        let message = format!(
+            "output {} keeps every row of its parts as it is; filter, calculate or summarise in the parts, or in a later output that reads the stack",
+            out.id
+        );
+        faults.fail(subject, error("INVALID_GROUPING", message));
+    }
+    let names = stacked_columns(anchor);
+    let passed_through = |c: &Column| {
+        matches!(&c.expr, Expr::Field { source, field, path }
+            if *source == anchor.id && *field == c.name && path.is_empty())
+    };
+    let columns: BTreeSet<&str> = out.columns.iter().map(|c| c.name.as_str()).collect();
+    if columns != names
+        || out.columns.len() != names.len()
+        || !out.columns.iter().all(passed_through)
+    {
+        let message = format!(
+            "output {} has each column of {} under its own name, and nothing else: {}",
+            out.id,
+            anchor.id,
+            names.iter().copied().collect::<Vec<_>>().join(", ")
+        );
+        faults.fail(subject, error("INVALID_GROUPING", message));
+    }
+    // Every part has one row for each record of a source or a population, so each row
+    // of the stack names the record it came from.
+    let not_record_rows = |part: &Output| {
+        let why = if !part.aggregates.is_empty() {
+            "is a summary"
+        } else if part.detail {
+            "is a detail output"
+        } else if r.output(&part.anchor).is_some() {
+            "reads another output"
+        } else {
+            return None;
+        };
+        Some(error(
+            "INVALID_GROUPING",
+            format!(
+                "output {} stacks {}, which {why}; stack outputs that have one row for each record of a source or population",
+                out.id, part.id
+            ),
+        ))
+    };
+    let anchor_fault = not_record_rows(anchor);
+    let anchor_rows = anchor_fault.is_none();
+    if let Some(fault) = anchor_fault {
+        faults.fail(subject, fault);
+    }
     let position = |id: &str| r.outputs.iter().position(|o| o.id == id);
     let mut seen = BTreeSet::from([anchor.id.as_str()]);
-    let shape = |o: &Output| (o.aggregates.is_empty(), o.group_by.clone());
     let type_of = |output: &str, name: &str| {
         source(r, output)
             .ok()
@@ -360,16 +420,16 @@ fn check_stack(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) {
             faults.fail(subject, error("INVALID_GROUPING", message));
             continue;
         }
-        if shape(other) != shape(anchor) {
-            let message = format!(
-                "output {} stacks {part} onto {}, which have different grains; stack outputs of one row per record, or summaries with the same one_row_per",
-                out.id, anchor.id
-            );
-            faults.fail(subject, error("INVALID_GROUPING", message));
+        if let Some(fault) = not_record_rows(other) {
+            faults.fail(subject, fault);
+            continue;
         }
-        let (mine, theirs) = (stacked_columns(anchor), stacked_columns(other));
-        if mine != theirs {
-            let missing: Vec<_> = mine.symmetric_difference(&theirs).copied().collect();
+        if !anchor_rows {
+            continue;
+        }
+        let theirs = stacked_columns(other);
+        if names != theirs {
+            let missing: Vec<_> = names.symmetric_difference(&theirs).copied().collect();
             let message = format!(
                 "output {} stacks {part} onto {}, but only one of them has the columns {}; give both the same columns",
                 out.id,
@@ -379,7 +439,7 @@ fn check_stack(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) {
             faults.fail(subject, error("INVALID_GROUPING", message));
             continue;
         }
-        for name in mine {
+        for name in &names {
             let (a, b) = (type_of(&anchor.id, name), type_of(part, name));
             if a.is_some() && b.is_some() && a != b {
                 let message = format!(
@@ -391,14 +451,6 @@ fn check_stack(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) {
                 faults.fail(subject, error("TYPE_MISMATCH", message));
             }
         }
-    }
-    let ungrouped = out.aggregates.is_empty() && out.computed.is_empty();
-    if ungrouped && (out.filter.is_some() || out.detail || !out.group_by.is_empty()) {
-        let message = format!(
-            "output {} keeps every row of its parts; filter the parts, or summarise the stack in a later output",
-            out.id
-        );
-        faults.fail(subject, error("INVALID_GROUPING", message));
     }
 }
 
