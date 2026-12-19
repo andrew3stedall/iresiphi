@@ -1,6 +1,9 @@
 """Naming a run's files, what a run may then read and write, and reading its rows."""
 import contextlib
+import difflib
+import hashlib
 import io
+import json
 import os
 import re
 import sqlite3
@@ -398,6 +401,68 @@ class Files(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 save(path)
         self.assertEqual(path.read_text(encoding="utf-8"), "mine")
+
+    def test_saved_recipes_are_readable_deterministic_and_keep_identity(self):
+        first = self.root / "first.iresiphi"
+        second = self.root / "second.iresiphi"
+        reopened_path = self.root / "reopened.iresiphi"
+        recipe.save(first)
+        rsp.save(recipe, second)
+        saved_bytes = first.read_bytes()
+        self.assertEqual(second.read_bytes(), saved_bytes)
+        text = saved_bytes.decode("utf-8")
+        self.assertTrue(text.endswith("}\n"))
+        self.assertIn('\n  "format_version": "0.1",\n', text)
+        self.assertEqual(json.loads(text), json.loads(recipe.to_json()))
+        canonical = recipe.canonical_json()
+        self.assertNotIn("\n", canonical)
+        self.assertEqual(hashlib.sha256(canonical.encode("utf-8")).hexdigest(), recipe.hash)
+
+        reopened = rsp.load(first)
+        self.assertEqual(reopened.hash, recipe.hash)
+        self.assertEqual(reopened.canonical_json(), canonical)
+        reopened.save(reopened_path)
+        self.assertEqual(reopened_path.read_bytes(), saved_bytes)
+
+        # A compact file written before readable saves still loads with the same hash.
+        compact = self.root / "compact.iresiphi"
+        compact.write_text(recipe.to_json(), encoding="utf-8")
+        self.assertNotIn("\n", compact.read_text(encoding="utf-8"))
+        from_compact = rsp.load(compact)
+        self.assertEqual(from_compact.hash, recipe.hash)
+        self.assertEqual(from_compact.canonical_json(), canonical)
+
+        # Editing a shared rule changes only its own line in the saved file.
+        class Rate(rsp.Record, identity="code"):
+            code = rsp.text()
+            rate = rsp.decimal()
+
+        class Line(rsp.Record, identity="id"):
+            id = rsp.text()
+            code = rsp.text()
+            qty = rsp.decimal()
+
+        lines = rsp.source("lines", Line)
+        rates = rsp.source("rates", Rate)
+
+        def build(strict):
+            rate = lines.lookup(rates, on={"code": lines.code}, strict=strict)
+            detail = rsp.output("detail", one_row_per=lines, columns={"id": lines.id, "charge": lines.qty * rate.rate})
+            summary = rsp.output("summary", one_row_per=detail.id, columns={"charge": detail.charge.sum()})
+            return rsp.recipe("Shared", [detail, summary])
+
+        before_path = self.root / "before.iresiphi"
+        after_path = self.root / "after.iresiphi"
+        build(False).save(before_path)
+        build(True).save(after_path)
+        diff = difflib.unified_diff(
+            before_path.read_text(encoding="utf-8").splitlines(),
+            after_path.read_text(encoding="utf-8").splitlines(),
+            lineterm="",
+            n=0,
+        )
+        changed = [line for line in diff if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+        self.assertEqual(changed, ['-      "strict": false', '+      "strict": true'])
 
 
 class Readme(unittest.TestCase):
