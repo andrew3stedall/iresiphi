@@ -2,9 +2,9 @@
 
 This page states what the 0.1.0 release candidate supports, and how each claim is
 checked. A claim is **supported** only when the checks of the release candidate's
-exact commit and wheels pass it. **Experimental** paths are implemented, but the
-release checks do not run them on the installed wheel, so they are not release
-claims. The [preview guide](preview.md) describes every feature in detail, and
+exact commit and wheels pass it. **Experimental** paths are implemented and tested
+from source, but the release does not ship or check them as installed, so they are
+not release claims. The [preview guide](preview.md) describes every feature in detail, and
 [docs/measurements](measurements/) holds evidence from earlier commits.
 
 ## Release candidate evidence
@@ -26,10 +26,12 @@ did. It does not qualify a later candidate.
 | Python | CPython 3.12 and 3.13 (the ordinary GIL builds), from the `cp312` and `cp313` manylinux_2_28 x86_64 wheels | | abi3, free-threaded CPython, PyPy |
 | Operating system | Linux x86_64 with glibc 2.28 or later | Windows x86_64, built from source ([windows.md](windows.md)); its runtime is not verified | macOS, ARM, musl |
 | Node.js | | Node 22 and 24 on Linux glibc x86_64, built from source ([node.md](node.md)); not published | Browsers, Deno, Bun |
-| Rust | The `iresiphi` crate, built from source with Rust 1.94.0; not published | | |
+| Rust | | The `iresiphi` crate, built from source with Rust 1.94.0; not published | |
 
-The wheels have no Python dependencies. `pip install` on another platform or Python
-version finds no matching wheel and stops; there is no source distribution to fall back on.
+The wheels have no Python dependencies. The release checks also build a source
+distribution, but only as a build input: it is not a release artifact, and building it
+needs Rust 1.94.0 and a C compiler. Without it, `pip install` on another platform or
+Python version finds no matching wheel and stops.
 
 ## Sources
 
@@ -55,8 +57,11 @@ that the file's metadata declares for the projected columns, and refuses the fil
 `RESOURCE_LIMIT` if a row group's total is over `limits.engine_bytes`. It cannot check
 those sizes against the data. The decoder's own buffers, for decompression and
 dictionaries, are not counted toward any limit, so a file can use more memory than its
-declared sizes and the limits suggest. Arrow IPC input is checked against
-`engine_bytes` the same way before it is decoded. Nested values, timestamps and
+declared sizes and the limits suggest. Before it decodes Arrow IPC input, the adapter
+checks each message's body length, the buffer sizes each record batch declares across
+all columns (the declared uncompressed length when a buffer is compressed), and the
+running total of dictionary bytes against `limits.engine_bytes`, and refuses the input
+with `RESOURCE_LIMIT` when one is over. Nested values, timestamps and
 floating-point columns cannot be projected.
 
 ### PostgreSQL limits

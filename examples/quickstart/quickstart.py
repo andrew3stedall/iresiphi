@@ -9,6 +9,7 @@ step found. Each step also checks its result, so the script stops with an error
 if the library no longer behaves as docs/quickstart.md describes."""
 import difflib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -153,7 +154,10 @@ def save_over(recipe, path):
 
 
 def git(work, *args):
-    return subprocess.run(["git", *args], cwd=work, check=True, capture_output=True, text=True).stdout
+    """Git with none of this machine's settings, so the diff looks the same everywhere."""
+    plain = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return subprocess.run(["git", *args], cwd=work, env=plain, check=True, capture_output=True,
+                          text=True).stdout
 
 
 def main(work):
@@ -174,7 +178,7 @@ def main(work):
         git(work, "init", "-q")
         git(work, "add", saved.name)
         git(work, "-c", "user.name=quickstart", "-c", "user.email=quickstart@example.invalid",
-            "commit", "-q", "-m", "Invoice review")
+            "commit", "-q", "--no-gpg-sign", "-m", "Invoice review")
 
     step("2. Run the November delivery")
     november = files_for(work, "2026-11")
@@ -276,7 +280,7 @@ def main(work):
     save_over(repaired, saved)
     after = saved.read_text(encoding="utf-8")
     if tracked:
-        diff = git(work, "diff", "--unified=0", "--", saved.name)
+        diff = git(work, "diff", "--no-color", "--no-ext-diff", "--unified=0", "--", saved.name)
     else:
         diff = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True), n=0))
     changed = [line for line in diff.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")]
@@ -289,7 +293,7 @@ def main(work):
     result = rsp.run(rsp.load(saved), february, destination=bundles / "2027-02")
     print("status", result.status)
     assert result.status == "succeeded"
-    print("\nDone. Bundles are in", bundles)
+    print("\nDone. The bundles are in", bundles.relative_to(work.parent))
 
 
 if __name__ == "__main__":

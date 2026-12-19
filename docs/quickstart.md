@@ -13,19 +13,21 @@ release prints.
 
 You need Linux x86_64 with glibc 2.28 or later and CPython 3.12 or 3.13. See the
 [support matrix](support.md) for everything else. Take the wheel for your Python and
-its checksum from the release record, and copy
+the release's `SHA256SUMS` file from the release record, and copy
 [`examples/quickstart/quickstart.py`](../examples/quickstart/quickstart.py) from the
 release's source into the same directory:
 
 ```sh
 mkdir invoice-review && cd invoice-review
 python3.12 -m venv .venv
-sha256sum -c iresiphi-0.1.0-cp312-cp312-manylinux_2_28_x86_64.whl.sha256
+grep cp312 SHA256SUMS | sed 's|ci-artifacts/dist/||' | sha256sum -c
 .venv/bin/pip install iresiphi-0.1.0-cp312-cp312-manylinux_2_28_x86_64.whl
 .venv/bin/python quickstart.py work
 ```
 
-The wheel has no Python dependencies. The script creates `work` and writes everything
+`SHA256SUMS` lists every file of the release under `ci-artifacts/dist/`, where the
+release checks built them; the `sed` drops that directory so `sha256sum` checks the
+wheel in the current directory. It must print `OK`. The wheel has no Python dependencies. The script creates `work` and writes everything
 there. If `git` is installed, the script also keeps the saved recipe in a Git
 repository, so you can see how a change looks in review.
 
@@ -34,7 +36,7 @@ repository, so you can see how a change looks in review.
 A supplier sends one invoice a month as JSON, and the contract team sends an item
 mapping and dated rates as CSV:
 
-```text
+```
 work/deliveries/2026-11/invoices.json   invoice A-1101: 4 lines
 work/deliveries/2026-11/mapping.csv     supplier item text -> contract item
 work/deliveries/2026-11/rates.csv       contract rates with start and end dates
@@ -76,6 +78,7 @@ hash identifies what the recipe means, and does not change when it is saved or r
 
 ```text
 == 1. Save the recipe and reopen it
+saved review.iresiphi hash c4006538aabc
 ```
 
 ## 2. Run the November delivery
@@ -169,6 +172,7 @@ and the manifest records the same recipe hash:
 
 ```text
 == 6. Rebind the December delivery to the saved recipe
+status succeeded - recipe hash unchanged: True
   line 1 service A  expected 150.00 matched
   line 2 pallet fee expected 40.00 matched
   line 3 fuel       expected 56.00 matched
@@ -227,7 +231,9 @@ recipe changes by one line:
   saved recipe diff:
     -            "path": "rate",
     +            "path": "unit_rate",
+  new hash 5e157c25569e - was c4006538aabc
 status succeeded
+Done. The bundles are in work/bundles
 ```
 
 The repaired recipe has a new hash, because it reads a different column. Runs record the

@@ -185,7 +185,7 @@ A run reads the files you name and no others. Give it a `destination` to write t
 - [Larger examples](examples/authoring) include [this review for two suppliers](examples/authoring/invoice_review.py) with different file layouts. The [TypeScript versions](bindings/node/examples) compile to the same recipes.
 - [Trace a result back to its inputs](docs/reconciliation.md) through the evidence a run records.
 - [Dataset modeling guide](docs/modeling.md) explains grain, relationships and status in three scenarios.
-- [Preview guide](docs/preview.md) lists the supported features and limits.
+- [Support matrix](docs/support.md) states what the release supports and how each claim is checked; the [preview guide](docs/preview.md) describes every feature.
 - [Recipe documents and builders](docs/builders.md) is for writing the document itself, from Python dictionaries.
 
 ## Design direction

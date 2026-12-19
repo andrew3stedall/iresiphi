@@ -155,7 +155,9 @@ def arrow_table(table: Any, *, directory: Path | None = None,
     Experimental: the release checks do not install PyArrow, so they do not run it.
 
     Requires PyArrow. A temporary IPC snapshot is written under `directory`, which
-    must be in an allowed read root when the run supplies an explicit policy.
+    must be in an allowed read root when the run supplies an explicit policy. The
+    table is held in memory while it is written, and the snapshot is read back under
+    the Arrow limits in docs/support.md. See docs/support.md.
     """
     import pyarrow as pa
 

@@ -2,8 +2,8 @@
 
 For the complete top-down API reference—with a dedicated page for every class and handle type, parameters, examples, and edge cases—see the [TypeScript / Node.js Developer Reference](wiki-ts/README.md).
 
-The source-only `bindings/node` package supports Node **22 and 24** on Linux
-**glibc x86_64**. Nothing is published to npm. Browser, Deno, Bun,
+The source-only `bindings/node` package is experimental in 0.1.0 ([support matrix](support.md)).
+It is built and tested with Node **22 and 24** on Linux **glibc x86_64**. Nothing is published to npm. Browser, Deno, Bun,
 Windows and macOS are outside this contract.
 
 Install Rust 1.94.0, a C compiler, and Node 22 or 24. From the repository root:
