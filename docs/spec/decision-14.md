@@ -35,3 +35,34 @@ Record hardware, OS/compiler/runtime versions, immutable fixture seed/hash, inpu
 Before publication recheck crate/PyPI names and account ownership, generate and review dependency/license notices, ensure no bundled secrets or unintended source data, and document installation limitations. Name availability is not reservation. These are ordinary release execution gates on artifacts that do not yet exist, not unresolved planning decisions or a need for external account access now. If a required name is unavailable, do not silently publish under a substitute; report the concrete conflict as a new naming decision.
 
 The decision route is ready for specification synthesis and implementation tickets. Nothing here claims packages have been built, tests executed, licenses audited, performance measured or artifacts published. Production implementation and publication remain outside this map.
+
+
+## Superseding resolution — 0.1.0 distribution (2026-12-19)
+
+Recorded for [#206](https://github.com/andrew3stedall/iresiphi/issues/206) before the
+final candidate is qualified. It replaces the distribution parts of the resolution
+above. The rest of that resolution stands: the license, the recipe format, the
+required evidence, the reporting rules and the pre-publication gates.
+
+- **Published:** only the two qualified manylinux_2_28 x86_64 wheels for the ordinary
+  CPython 3.12 and 3.13 builds, to PyPI under the name `iresiphi`, version 0.1.0.
+- **Built but not published:** the Python source distribution. It is built and checked
+  on every qualification, because the wheels are built from it, but it is not
+  uploaded. Without it, pip on any other platform or Python version finds no matching
+  distribution instead of attempting a Rust build.
+- **Deferred:** the `iresiphi` crate on crates.io and the Node package on npm. Both
+  stay source-built and experimental, as the [support matrix](../support.md) says.
+- **Recipe compatibility:** a 0.1.0 wheel reads and writes recipe format `0.1` exactly,
+  and refuses any other `format_version`. The recipe hash is computed over the
+  canonical document, so the same recipe has the same hash in Python and TypeScript
+  and after a save and reopen. A later package version that keeps format `0.1` must
+  open 0.1.0's saved recipes with the same hash.
+- **Names:** on 2026-12-19 at 04:44 UTC, `iresiphi` returned 404 on PyPI, TestPyPI,
+  crates.io and npm. That shows the name was free then, not that it is reserved.
+  Check again just before the upload. If the name is taken, report it as a naming
+  decision; don't publish under another name.
+- **Gate:** publish only when the [go/no-go record](../release/0.1.0/go-no-go.md)
+  links passing final-candidate qualification, the release rehearsal, the
+  clean-install quickstart and the two-workflow validation
+  ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)) to the exact
+  wheel hashes being uploaded.

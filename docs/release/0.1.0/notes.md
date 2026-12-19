@@ -1,0 +1,57 @@
+# Iresiphi 0.1.0 release notes
+
+Status: release candidate. Not yet published.
+
+Iresiphi 0.1.0 is a developer preview of reusable recipes. A recipe connects datasets
+in their native layouts and states what each record is, how records relate, which
+transformations and summaries apply, and which outputs to produce. You save it as a
+reviewable `.iresiphi` document and bind it to each new delivery of files. You don't
+run each stage yourself or keep intermediate datasets.
+
+## Install
+
+`pip install iresiphi`, on Linux x86_64 with glibc 2.28 or later and CPython 3.12 or
+3.13. No other platform or Python version has a published file. See the
+[support matrix](../../support.md).
+
+## In this release
+
+- Python authoring of recipes. Recipes save to a readable, deterministic document and
+  reopen with the same hash. Recipe format `0.1`.
+- Sources: JSON (with nested arrays and header fields), NDJSON, CSV with an explicit
+  dialect, XLSX with a named sheet, and one table of a SQLite file, with source
+  placement and key transfer.
+- Outputs: one row per source record or population, summaries, summaries of outputs,
+  stacks of outputs from differently shaped sources, and allocation of a quantity onto
+  a population.
+- Rebinding: a saved recipe runs on a fresh delivery that fits its declared sources,
+  with the same hash. A delivery that doesn't fit is refused with a diagnostic that names
+  the field and the change that would repair it. Nothing is published from a failed run.
+- Evidence: every run records evidence for records that didn't resolve, and for every
+  record when asked, so you can trace a result back to its inputs.
+- Review: `explain` and the saved document's diff show what a recipe change affects.
+- Admission limits on every run, set by its policy.
+
+## Experimental
+
+These are implemented but not released as supported. The TypeScript/Node binding,
+the Rust crate, and Parquet and Arrow sources are tested from source. PyArrow tables
+and dataframes (`arrow_table`) and PostgreSQL over a local socket have tests that
+need PyArrow or a live server. The release checks skip those tests, so the release
+records them as skipped.
+
+## Known limits
+
+- The Parquet decoder's own buffers aren't counted against the memory limits, and a
+  stack of outputs holds its rows in memory.
+- Only local files and local SQLite are supported. There are no remote stores or
+  network reads.
+- The limits are admission limits; they don't cap process memory.
+- Workload timings in the qualification records are single runs on one machine, not
+  benchmarks.
+
+## Evidence
+
+- [Pilot qualification](pilot-qualification.md) and the final qualification record
+- [Two-workflow validation](two-workflow-validation.md)
+- [Go/no-go record](go-no-go.md)

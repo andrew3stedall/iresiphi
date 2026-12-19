@@ -1,5 +1,7 @@
 # 0.1.0 release candidates
 
+[Release notes](notes.md) · [Go/no-go](go-no-go.md) · [How to release](../../release.md)
+
 Each candidate is one frozen commit qualified as described in
 [Qualifying a release candidate](../../ci.md#qualifying-a-release-candidate). A
 record names the exact wheels and checksums that were qualified. Any other build is

@@ -1,0 +1,94 @@
+# Iresiphi
+
+Iresiphi (isiZulu for "recipe") lets you write a reusable recipe that connects
+datasets in their native layouts and produces the tables you need from them. A recipe
+says what each source record is, how records relate, which transformations and
+summaries apply, and which outputs to produce. You don't run each stage yourself or
+keep intermediate datasets.
+
+Save a recipe as a readable `.iresiphi` document you can review in a diff. Next
+month, bind the same recipe to that month's files. If the files still fit the
+recipe, it runs with the same recipe hash. If they don't, the error names the field
+and the change that would repair it. Each run records evidence, so you can trace a
+result, or a record that didn't resolve, back to its inputs.
+
+0.1.0 is a developer preview.
+
+## Install
+
+```sh
+pip install iresiphi
+```
+
+Wheels are published for CPython 3.12 and 3.13 on Linux x86_64 with glibc 2.28 or later
+(manylinux_2_28). There is no wheel, and no source distribution to build from, for any
+other platform or Python version, so pip reports that it found no matching distribution.
+The wheel has no Python dependencies.
+
+## A first recipe
+
+```python
+import iresiphi as rsp
+
+
+class Line(rsp.Record, identity=["invoice", "line"]):
+    invoice = rsp.text()
+    line = rsp.text()
+    service = rsp.text()
+    weight = rsp.decimal()
+    charge = rsp.decimal()
+
+
+class Rate(rsp.Record, identity="service"):
+    service = rsp.text()
+    per_kg = rsp.decimal()
+
+
+lines = rsp.source("lines", Line)
+rates = rsp.source("rates", Rate)
+rate = lines.lookup(rates, on={"service": lines.service})
+expected = (lines.weight * rate.per_kg).round(2)
+
+recipe = rsp.recipe("Invoice review", rsp.output("review", one_row_per=lines, columns={
+    "invoice": lines.invoice,
+    "line": lines.line,
+    "charge": lines.charge,
+    "expected": expected,
+    "variance": lines.charge - expected,
+}))
+
+recipe.save("review.iresiphi")
+saved = rsp.load("review.iresiphi")
+with rsp.run(saved, {
+    "lines": rsp.csv("november/lines.csv"),
+    "rates": rsp.csv("november/rates.csv"),
+}) as result:
+    for row in result.rows("review"):
+        print(row)
+```
+
+The [quickstart](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/quickstart.md)
+starts from a clean install. It saves a recipe, runs it on four monthly deliveries,
+recovers from bad input, and reviews a change as a Git diff.
+
+## What 0.1.0 supports
+
+- Sources: JSON (with nested arrays and header fields), NDJSON, CSV, XLSX, and one
+  table of a SQLite file. Parquet, Arrow, dataframes and PostgreSQL are
+  experimental.
+- Outputs: one row per source record or population, summaries, summaries of outputs,
+  and stacks of outputs from differently shaped sources.
+- Authoring in Python. A TypeScript binding builds from source and compiles to the
+  same recipes, but it is not published.
+
+The [support matrix](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/support.md)
+lists every supported, experimental and unsupported path, the resource limits, and
+how each claim is checked.
+
+## Links
+
+- [Source and issues](https://github.com/andrew3stedall/iresiphi)
+- [Authoring guide](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/authoring.md)
+- [Release notes](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/release/0.1.0/notes.md)
+- [License: Apache-2.0](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/LICENSE).
+  The wheel includes third-party notices and a CycloneDX SBOM.
