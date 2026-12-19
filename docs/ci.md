@@ -30,6 +30,25 @@ A passing run is not required to merge. Run the full set, or the jobs a change
 touches, when you want evidence for a commit. Evidence for one commit does not
 carry over to a later one.
 
+## Qualifying a release candidate
+
+A release candidate is one commit, frozen before it is qualified. Run every job on it,
+then write its record:
+
+```sh
+scripts/ci/local.sh --ref <sha>
+python3 scripts/ci/qualify.py ci-artifacts/local/<sha> > docs/release/<version>/<name>.md
+```
+
+`qualify.py` reads only that commit's evidence. It stops without writing a record
+if a job did not pass, a wheel's SHA-256 does not match `SHA256SUMS`, auditwheel does
+not report `manylinux_2_28_x86_64`, an installed-wheel suite failed, the quickstart
+failed, or a source the [support matrix](support.md) calls supported was skipped or
+failed on either wheel. The record lists each artifact's checksum, each job's
+outcome, each skipped or ignored test and why, the source checks on each wheel, and
+the workload outcomes. The wheels and checksums handed on are the ones named in the
+record. A wheel rebuilt from the same commit is a different artifact: qualify it again.
+
 The [x86 evidence record](measurements/ci-x86.md) and earlier measurements
 record runs from a GitHub Actions workflow that has since been removed, some of
 them on ARM. Those records stay as history.
