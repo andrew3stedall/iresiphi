@@ -34,9 +34,11 @@ run each stage yourself or keep intermediate datasets.
 
 ## Experimental
 
-These are built and tested from source, but not released as supported: Parquet and
-Arrow sources, PyArrow tables and dataframes (`arrow_table`), PostgreSQL over a local
-socket, the TypeScript/Node binding, and the Rust crate.
+These are implemented but not released as supported. The TypeScript/Node binding,
+the Rust crate, and Parquet and Arrow sources are tested from source. PyArrow tables
+and dataframes (`arrow_table`) and PostgreSQL over a local socket have tests that
+need PyArrow or a live server. The release checks skip those tests, so the release
+records them as skipped.
 
 ## Known limits
 

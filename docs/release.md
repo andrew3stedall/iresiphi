@@ -37,35 +37,58 @@ The rehearsal publishes nothing. It writes its record to
 4. CPython 3.11 and 3.14, free-threaded 3.14, PyPy 3.12 and musl must each find no
    matching distribution.
 
-## 3. Go or no-go
+## 3. Go or no-go, and the release commit
 
-Fill in `docs/release/<version>/go-no-go.md`: each gate links its evidence and names
-the wheel hashes it covers. Merge it to `main`. Every gate must pass before you upload.
+Wheels are built from the qualified commit, but readers follow the PyPI links to
+`blob/v<version>/`. The tag therefore goes on a later commit that holds the final
+records and the published install instructions, with no change to anything that goes
+into a wheel. On a branch from `main`:
+
+- Add the final qualification record and fill in `docs/release/<version>/go-no-go.md`.
+  Each gate links its evidence and names the wheel hashes it covers.
+- In `docs/release/<version>/notes.md`, set the status to published on the planned date.
+- Change the install instructions in `README.md` and `docs/quickstart.md` from the
+  local wheel to `pip install iresiphi==<version>`.
+
+Check that only files outside the wheel changed since the qualified commit:
+
+```sh
+git diff --stat <sha> HEAD -- src python pyproject.toml Cargo.toml Cargo.lock rust-toolchain.toml LICENSE THIRD_PARTY_NOTICES.md  # must print nothing
+```
+
+Merge this release commit to `main`. Every gate must pass before you upload. If one
+fails, nothing is published.
 
 ## 4. Publish
 
-Check the name again, then tag the release commit. The PyPI description links to
-`blob/v<version>/`, so the tag must exist before the upload:
+Check the name again, then tag the release commit. The tag message names the
+qualified commit the wheels were built from:
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' https://pypi.org/pypi/iresiphi/json  # 404 before the first release
-git tag -a v<version> <sha> -m "iresiphi <version>" && git push origin v<version>
+git tag -a v<version> <release-commit> -m "iresiphi <version>, wheels built from <sha>"
+git push origin v<version>
 ```
 
 Upload the rehearsed files, which are the exact bytes that were qualified, to TestPyPI
-first. Then install from TestPyPI into a fresh supported environment and run the
-quickstart:
+first. Then install from TestPyPI into a fresh supported container and run that
+version's quickstart:
 
 ```sh
 cd ci-artifacts/local/<sha>/release-rehearsal
 .tools/bin/twine upload --repository testpypi upload/*.whl
-python3.12 -m venv /tmp/t && /tmp/t/bin/pip install --index-url https://test.pypi.org/simple/ iresiphi==<version>
+docker run --rm -v "$PWD/source/examples:/examples:ro" quay.io/pypa/manylinux_2_28_x86_64 bash -c '
+  /opt/python/cp312-cp312/bin/python -m venv /tmp/v &&
+  /tmp/v/bin/pip install --no-cache-dir --index-url https://test.pypi.org/simple/ iresiphi==<version> &&
+  cd /tmp && /tmp/v/bin/python /examples/quickstart/quickstart.py work | tail -n 1'
 ```
 
 If that works, upload the same files to PyPI with `.tools/bin/twine upload upload/*.whl`.
-Use an API token scoped to the project; after the first upload, replace it with one scoped
-to `iresiphi`. Never upload a rebuilt file: PyPI refuses to reuse a file name, and a
-rebuilt wheel would not be the one that was qualified.
+A project-scoped token can't be created until the project exists. Make the first
+upload with an account-wide API token, then straight away create a token scoped to
+`iresiphi` for later releases and revoke the account-wide one. Never upload a rebuilt
+file: PyPI refuses to reuse a file name, and a rebuilt wheel would not be the one that
+was qualified.
 
 After the upload, check that the hashes PyPI reports match the record:
 
@@ -73,9 +96,6 @@ After the upload, check that the hashes PyPI reports match the record:
 curl -s https://pypi.org/pypi/iresiphi/<version>/json | python3 -c \
   'import json,sys; [print(f["digests"]["sha256"], f["filename"]) for f in json.load(sys.stdin)["urls"]]'
 ```
-
-Then change the install instructions in `README.md` and `docs/quickstart.md` from the
-local wheel to `pip install iresiphi`.
 
 ## Yanking a bad release
 
