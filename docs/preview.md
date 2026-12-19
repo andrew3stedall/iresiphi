@@ -1,6 +1,6 @@
 # Iresiphi 0.1.0 developer preview
 
-This preview runs one workflow: an auditable invoice review. It reads two suppliers' invoice JSON, an XLSX enrichment workbook, and CSV mapping, rate and component tables. Then it compares billed charges with contracted rates and keeps every invoice line, including lines it cannot resolve. It ships as a Rust crate and a Python package that share one Rust core, both at version 0.1.0. The recipe format is versioned separately, at `0.1`.
+This preview runs reusable recipes over bound datasets. The freight invoice example reads two suppliers' invoice JSON, an XLSX enrichment workbook, and CSV mapping, rate and component tables. Then it compares billed charges with contracted rates and keeps every invoice line, including lines it cannot resolve. It ships as a Rust crate and a Python package that share one Rust core, both at version 0.1.0. The recipe format is versioned separately, at `0.1`.
 
 Nothing has been published to crates.io or PyPI. The initial Linux x86_64
 manylinux_2_28 wheels have passed workflow build, audit and clean-install checks;
