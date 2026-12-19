@@ -118,10 +118,46 @@ pub(crate) fn expand(r: &Recipe) -> Recipe {
         });
     }
     // In declared order, so an output reads what the ones before it finished.
-    let read: BTreeSet<&String> = r.outputs.iter().map(|o| &o.anchor).collect();
-    for out in r.outputs.iter().filter(|o| read.contains(&o.id)) {
-        let rows = output_rows(&expanded, out);
-        expanded.sources.push(rows);
+    let read: BTreeSet<&String> = r
+        .outputs
+        .iter()
+        .flat_map(|o| std::iter::once(&o.anchor).chain(&o.stack))
+        .collect();
+    for out in &r.outputs {
+        if read.contains(&out.id) {
+            let mut rows = output_rows(&expanded, out);
+            stack_ownership(&expanded, out, &mut rows);
+            expanded.sources.push(rows);
+        }
     }
     expanded
+}
+
+/// A stack's rows come from every part, so a column is owned only as far as it is
+/// owned in all of them: a value repeated from a coarser record in one part is never
+/// added up in the stack. The stack's own rows take the most restricted ownership of
+/// its parts; the parts keep theirs.
+fn stack_ownership(expanded: &Recipe, out: &Output, rows: &mut Source) {
+    let rank = |path: &str| match path {
+        "broadcast" => 3,
+        "repeated" => 2,
+        "owned" => 1,
+        _ => 0,
+    };
+    // Each part is read, so its rows are already a source. The latest one is the part's,
+    // should a source share its name.
+    let parts: Vec<&Source> = out
+        .stack
+        .iter()
+        .filter_map(|id| expanded.sources.iter().rev().find(|s| s.id == *id))
+        .collect();
+    for (name, field) in rows.projection.fields.iter_mut() {
+        for part in &parts {
+            if let Some(other) = part.projection.fields.get(name)
+                && rank(&other.path) > rank(&field.path)
+            {
+                field.path = other.path.clone();
+            }
+        }
+    }
 }

@@ -123,6 +123,7 @@ iresiphi.build.output(
     complete: Sequence[str] = (),
     allocations: Sequence[dict] = (),
     computed: Sequence[dict] = (),
+    stack: Sequence[str] = (),
 ) -> dict
 ```
 
@@ -144,6 +145,7 @@ iresiphi.build.output(
   - `hidden` (`bool`, *optional*, default `False`): Only `computed` and the output's `filter` read the measure; it is not a result column. It still counts toward `_status`, null counts and evidence.
   See [Aggregates Reference](../expressions/aggregates.md#grouped-output-aggregates-groupaggregate) for details.
 - **`computed`** *(optional, default `()`)*: For grouped outputs only: sequence of [`column()`](#column) dicts calculated after grouping. Each `expr` reads this output's group keys, measures and `_status` as `b.ref(output_id, name)`. It reads no line value (`GRAIN_VIOLATION`) and no other computed column (`INVALID_GROUPING`). A null total gives a null result, and computed columns never change `_status`. The output's `filter` can read them.
+- **`stack`** *(optional, default `()`)*: IDs of earlier outputs whose rows follow the anchor's. See [Stack outputs](#stack-outputs).
 - **`complete`** *(optional, default `()`)*: For population-anchored outputs only: sequence of `one_to_many` relationship IDs from the anchor population declared complete, so members with zero joined records yield `0` for `sum` instead of `None`.
 - **`allocations`** *(optional, default `()`)*: For population-anchored outputs only: sequence of [`allocation()`](populations-and-allocation.md#allocation) dicts.
 
@@ -220,6 +222,26 @@ totals = b.output(
 - A column keeps its ownership. A value read through a lookup, or a `context` measure, stays broadcast under another name, as a group key, in a `computed` column and in later summaries. A value from an outer JSON level stays repeated in the same way.
 - `manifest["counts"]` gives each such output its own `resolved_rows`, `unresolved_rows` and `incomplete_rows`, counted in rows it read. The run's `resolved_rows` and `unresolved_rows` count each source line once and do not include them.
 - An evidence record's `source` has the ID of the output that was read, and the location of the line or the key values of the group the row was made from. When the output that was read has a final filter, its lines that did not resolve and were left out are recorded with `"excluded": true` and counted as `excluded_unresolved_rows`.
+
+### Stack outputs
+
+An output anchored at an earlier output, with `stack` naming more earlier outputs, has the rows of all of them, the anchor's first:
+
+```python
+lines = b.output(
+    id="lines",
+    anchor="a_lines",
+    stack=["b_lines"],
+    columns=[b.column(name, b.ref("a_lines", name)) for name in ("carrier", "invoice", "period", "line", "charge")],
+)
+```
+
+- The anchor and every entry of `stack` are outputs declared before it, each listed once (`MISSING_REFERENCE`, `INVALID_GROUPING`). Their finished columns have the same names (`INVALID_GROUPING`) and types (`TYPE_MISMATCH`).
+- Each of them has one row for each record of a source or population: not a summary, a detail output or another stack (`INVALID_GROUPING`).
+- The stack has each of the anchor's columns as `b.ref(<anchor>, <name>)` under the same name, and nothing else: no `aggregates`, `computed`, `filter`, `eligibility`, `detail`, `group_by`, `complete` or `allocations` (`INVALID_GROUPING`). Summarise it in a later output, as [Summarise another output](#summarise-another-output) describes.
+- No row is merged or dropped. A row keeps its `_status` and `_reason`, and its evidence `source` names the record it came from.
+- A column takes the most restrictive ownership of its parts: a value repeated or broadcast in one part stays so in the stack.
+- `manifest["counts"][<id>]["stacked"]` lists the parts. The stack's rows are not totalled again in `manifest["totals"]`, because its parts are. A recipe without `stack` has the hash it had before the field existed.
 
 ### See Also
 

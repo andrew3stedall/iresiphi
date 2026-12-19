@@ -351,7 +351,7 @@ def column(name, expr):
 
 
 def output(id, anchor, columns, eligibility=None, filter=None, detail=False,
-           group_by=(), aggregates=(), complete=(), allocations=(), computed=()):
+           group_by=(), aggregates=(), complete=(), allocations=(), computed=(), stack=()):
     declared = {"id": id, "anchor": anchor, "columns": _list(columns)}
     if eligibility is not None:
         declared["eligibility"] = eligibility
@@ -369,6 +369,8 @@ def output(id, anchor, columns, eligibility=None, filter=None, detail=False,
         declared["complete"] = _list(complete)
     if allocations:
         declared["allocations"] = _list(allocations)
+    if stack:
+        declared["stack"] = _list(stack)
     return declared
 
 

@@ -556,6 +556,26 @@ pub struct Output {
     /// Allocations of a coarse quantity onto the anchor population.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allocations: Vec<Allocation>,
+    /// Earlier outputs whose rows follow the anchor output's rows, as if they were
+    /// one output: each source keeps its own layout and projection, and their rows
+    /// are appended, none merged or dropped. Every one has the same columns, types
+    /// and grain as the anchor. Omitted when empty, so recipes that stack nothing
+    /// keep their canonical JSON and hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack: Vec<String>,
+}
+impl Output {
+    /// The outputs whose rows this one reads: its anchor, when that is an output,
+    /// then each output it stacks.
+    pub(crate) fn read_outputs<'r>(
+        &'r self,
+        recipe: &Recipe,
+    ) -> impl Iterator<Item = &'r str> + use<'r> {
+        let anchor = recipe.output(&self.anchor).map(|_| self.anchor.as_str());
+        anchor
+            .into_iter()
+            .chain(self.stack.iter().map(String::as_str))
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -206,7 +206,8 @@ pub(super) struct ReviewTotals {
 }
 
 impl ReviewTotals {
-    /// Every line-grain output that is not a detail output is totalled.
+    /// Every line-grain output that is not a detail output is totalled. An output of
+    /// another output's rows, such as a stack, repeats lines already totalled.
     pub(super) fn new(recipe: &Recipe) -> Self {
         let mut outputs = BTreeMap::new();
         let mut anchors = std::collections::BTreeSet::new();
@@ -215,7 +216,7 @@ impl ReviewTotals {
         for output in recipe
             .outputs
             .iter()
-            .filter(|o| o.aggregates.is_empty() && !o.detail)
+            .filter(|o| o.aggregates.is_empty() && !o.detail && recipe.output(&o.anchor).is_none())
         {
             // Population outputs total only what is additive at member grain: owned
             // measures and allocated columns. Broadcast context is excluded, and

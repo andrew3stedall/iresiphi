@@ -53,6 +53,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`run`](functions/README.md#run) | Runtime | Asynchronously execute a `Recipe` on a napi-rs worker thread. |
 | [`source`](writing/README.md#source) | Authoring | Declare a named input `Row` handle with optional JSON/uniqueness layout. |
 | [`sqlite`](functions/README.md#sqlite) | File Binding | Bind one table or view of a SQLite database. |
+| [`stack`](writing/README.md#stack) | Authoring | One table of the rows of earlier outputs with the same columns, such as two layouts of the same records. |
 | [`status`](writing/README.md#status) | Authoring | Read a row's resolution status (`'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'`, `'unresolved'`). |
 | [`text`](writing/README.md#field-helpers) | Authoring | Declare a UTF-8 text `Field<'text'>`. |
 | [`validOn`](writing/README.md#validon) | Authoring | Relationship condition: half-open effective date window (`validFrom <= date < validTo`). |

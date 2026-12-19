@@ -136,6 +136,66 @@ The earlier output may have a filter, or be a summary itself. List every output 
 another one reads in the recipe. See
 [the guide](../../authoring.md#summaries-of-summaries).
 
+### Sources with different layouts
+
+Use [`stack`](#stack) to make one table of outputs with the same columns. See
+[the guide](../../authoring.md#sources-with-different-layouts).
+
+---
+
+## `stack`
+
+One table of the rows of earlier outputs: the first output's rows, then the next's.
+
+```python signature
+rsp.stack(id, outputs)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `id` | The name of the table. |
+| `outputs` | A list of two or more outputs with the same columns and types, each with one row for each record of a source or population. |
+
+Returns an `rsp.Output`, read like any other. No row is merged or dropped. Raises
+`TypeError` when `outputs` is not a list of two or more outputs, and `ValueError` when an
+output is listed twice or the outputs have different columns. Rust refuses columns of
+different types with `TYPE_MISMATCH`, and a summary, a detail output or another stack
+as a part with `INVALID_GROUPING`.
+
+### Example
+
+More lines arrive as JSON, with the supplier given once for the file:
+
+```json more_lines.json
+{"supplier": "s2", "lines": [{"id": "5", "item": "B", "quantity": "2", "billed": "11.00"}]}
+```
+
+```python
+more = rsp.source("more_lines", Line, array="/lines", header={"supplier": "/supplier"})
+csv_lines = rsp.output("csv_lines", one_row_per=line, columns={
+    "id": line.id, "supplier": line.supplier, "billed": line.billed,
+})
+json_lines = rsp.output("json_lines", one_row_per=more, columns={
+    "id": more.id, "supplier": more.supplier, "billed": more.billed,
+})
+all_lines = rsp.stack("all_lines", [csv_lines, json_lines])
+billed = rsp.output("billed", one_row_per=all_lines.supplier, columns={
+    "lines": rsp.count(all_lines),
+    "billed": all_lines.billed.sum(),
+})
+
+billing = rsp.recipe("Billed", [csv_lines, json_lines, all_lines, billed])
+both = {"lines": rsp.csv("lines.csv"), "more_lines": rsp.json("more_lines.json")}
+with rsp.run(billing, both) as result:
+    for row in result.rows("billed"):
+        print(row["supplier"], row["lines"], row["billed"])
+```
+
+```text
+s1 2 53.00
+s2 3 25.00
+```
+
 ---
 
 ## `status`
