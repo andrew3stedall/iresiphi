@@ -71,8 +71,8 @@ impl<'a> Finished<'a> {
     pub(super) fn new(recipe: &'a Recipe, retained: usize, policy: &Policy) -> Self {
         let mut readers = BTreeMap::new();
         for output in &recipe.outputs {
-            if let Some(read) = recipe.output(&output.anchor) {
-                *readers.entry(read.id.as_str()).or_default() += 1;
+            for read in output.read_outputs(recipe) {
+                *readers.entry(read).or_default() += 1;
             }
         }
         let names = readers
@@ -178,10 +178,15 @@ pub(super) fn summarise<'a>(
 ) -> Result<(serde_json::Value, usize)> {
     let evidence_before = results.count(Record::Primary);
     let full_evidence = policy.evidence == Evidence::Full;
-    let rows = finished
-        .rows
-        .get(output.anchor.as_str())
-        .map_or(&[][..], Vec::as_slice);
+    let parts: Vec<&'a str> = output.read_outputs(recipe).collect();
+    if output.aggregates.is_empty() && output.computed.is_empty() {
+        return stacked(recipe, output, &parts, finished, results, policy, cancel);
+    }
+    // A stack reads the rows of its anchor, then those of each output it stacks.
+    let rows: Vec<&FinishedRow> = parts
+        .iter()
+        .flat_map(|part| finished.rows.get(part).map_or(&[][..], Vec::as_slice))
+        .collect();
     let mut members = Vec::with_capacity(rows.len());
     let mut standings: BTreeMap<Standing, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
@@ -245,8 +250,127 @@ pub(super) fn summarise<'a>(
         "aggregate_null_inputs": grouping.null_inputs,
     });
     drop(members);
+    drop(rows);
     write_groups(output, grouping, results, finished)?;
-    finished.read_by_one(&output.anchor);
+    for part in parts {
+        finished.read_by_one(part);
+    }
+    Ok((count, results.count(Record::Primary) - evidence_before))
+}
+
+/// An output that keeps every row of the outputs it stacks, in their order: the
+/// anchor's rows, then each stacked output's. A row keeps its status, its reason and
+/// the record it was made from, so its evidence names the original source record.
+fn stacked<'a>(
+    recipe: &Recipe,
+    output: &'a Output,
+    parts: &[&'a str],
+    finished: &mut Finished<'a>,
+    results: &mut Results<'_>,
+    policy: &Policy,
+    cancel: &AtomicBool,
+) -> Result<(serde_json::Value, usize)> {
+    let evidence_before = results.count(Record::Primary);
+    let full_evidence = policy.evidence == Evidence::Full;
+    // A part with a line for each record of a source names that source as where its
+    // rows came from. A part that reads rows of another output names that output.
+    let origin = |part: &'a str| -> String {
+        recipe
+            .output(part)
+            .filter(|read| recipe.output(&read.anchor).is_none())
+            .map_or(part, |read| read.anchor.as_str())
+            .to_owned()
+    };
+    let rows: Vec<(String, &FinishedRow)> = parts
+        .iter()
+        .flat_map(|part| {
+            let rows = finished.rows.get(part).map_or(&[][..], Vec::as_slice);
+            rows.iter().map(|row| (origin(part), row))
+        })
+        .collect();
+    let mut standings: BTreeMap<Standing, usize> = BTreeMap::new();
+    let mut made = Vec::with_capacity(rows.len());
+    for (index, (origin, row)) in rows.iter().enumerate() {
+        if index % 1024 == 0 {
+            check(cancel)?;
+        }
+        let standing = Standing::from(row.status);
+        *standings.entry(standing).or_default() += 1;
+        let mut values: BTreeMap<String, Value> = BTreeMap::new();
+        for column in &output.columns {
+            let value = crate::eval::eval_validated(
+                &column.expr,
+                recipe,
+                &mut |source: &str, name: &str, _: &[String]| {
+                    let value = match source == output.id {
+                        true => values.get(name),
+                        false => row.values.get(name),
+                    };
+                    Ok(value.cloned().unwrap_or(Value::Null))
+                },
+            )
+            .map_err(|e| {
+                let subject = format!("output:{}/column:{}", output.id, column.name);
+                tag_expr(e, subject, &column.name)
+            })?;
+            values.insert(column.name.clone(), value);
+        }
+        values.insert("_status".into(), row.status.into());
+        values.insert("_reason".into(), row.reason.clone());
+        let reference = SourceReference {
+            source: origin.as_str().into(),
+            ..row.reference.clone()
+        };
+        if full_evidence || standing != Standing::Matched {
+            let original = row
+                .values
+                .iter()
+                .map(|(name, value)| (name.clone(), crate::adapters::plain_value(value)))
+                .collect();
+            let record = evidence::Primary {
+                aggregate_inputs: None,
+                allocations: None,
+                duplicates: vec![],
+                excluded: None,
+                group: None,
+                member: None,
+                original: &original,
+                output: &output.id,
+                parent: None,
+                reason: row.reason.clone(),
+                relationships: smallvec::SmallVec::new(),
+                source: (&reference).into(),
+                status: row.status,
+            };
+            results.record(
+                Record::Primary,
+                serde_json::to_value(record).map_err(engine_error)?,
+            )?;
+        }
+        made.push((values, row.status, row.causes.clone(), reference));
+    }
+    let tally = |standing| standings.get(&standing).copied().unwrap_or(0);
+    let count = serde_json::json!({
+        "source_rows": rows.len(),
+        "eligible_rows": rows.len(),
+        "output_rows": rows.len(),
+        "resolved_rows": tally(Standing::Matched),
+        "unresolved_rows": tally(Standing::Unresolved),
+        "incomplete_rows": tally(Standing::Incomplete),
+        "stacked": parts,
+    });
+    drop(rows);
+    let names = finished.names(&output.id);
+    for (values, status, causes, reference) in made {
+        if let Some(names) = &names {
+            let row = FinishedRow::new(names, &values, status, causes, reference)?;
+            finished.keep(&output.id, row)?;
+        }
+        results.row(&output.id, values)?;
+    }
+    for part in parts {
+        finished.read_by_one(part);
+    }
     Ok((count, results.count(Record::Primary) - evidence_before))
 }
 

@@ -7,7 +7,7 @@ use super::{
     expressions::too_deep,
     formula::{formula, measure_formula},
     levels::{level_of, levels},
-    lineage::{anchor_node, expression_node},
+    lineage::{anchor_node, column_node, expression_node},
     output_scope::{
         Purpose, aggregate_type, computed_scope, computed_type, group_scope, line_scope,
     },
@@ -198,7 +198,7 @@ fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>) {
     let mut columns = vec![];
     for c in &out.columns {
         let id = format!("{base}/column:{}", c.name);
-        columns.push(expression_node(id, "column", &c.expr, r));
+        columns.push(column_node(id, &c.expr, out, r));
     }
     for a in &out.aggregates {
         columns.push(measure_node(r, out, a, &anchor_grain));
@@ -232,6 +232,12 @@ fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>) {
         node["anchor"] = json!(format!("population:{}", out.anchor));
         node["population"] = json!(format!("population:{}", out.anchor));
         node["completeness"] = completeness(r, out);
+    }
+    if !out.stack.is_empty() {
+        let stacked: Vec<_> = out.stack.iter().map(|id| anchor_node(r, id)).collect();
+        node["stack"] = json!(stacked);
+        node["output_order"] =
+            json!("the anchor output's rows, then the rows of each stacked output in order");
     }
     nodes.extend(stages);
     nodes.extend(columns);

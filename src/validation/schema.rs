@@ -3,7 +3,7 @@ use super::{
     declarations::population_output,
     expand::expand,
     expressions::expression_type,
-    lineage::{anchor_node, origins},
+    lineage::{anchor_node, column_origins, origins},
     output_scope::{Purpose, aggregate_type, computed_scope, computed_type, line_scope},
     ownership::{additive, ownership},
 };
@@ -65,6 +65,10 @@ pub(super) fn output_columns(r: &Recipe, out: &Output) -> Json {
         schema["anchor"] = json!(format!("population:{}", out.anchor));
         schema["population"] = json!(format!("population:{}", out.anchor));
     }
+    if !out.stack.is_empty() {
+        let stacked: Vec<_> = out.stack.iter().map(|id| anchor_node(r, id)).collect();
+        schema["stack"] = json!(stacked);
+    }
     schema
 }
 
@@ -75,7 +79,7 @@ fn column(r: &Recipe, out: &Output, c: &Column, role: &str, grain: &[String]) ->
         "role": role,
         "ownership": ownership(&c.expr, r, &out.anchor).name(),
         "grain": grain,
-        "origins": origins(&c.expr, r),
+        "origins": column_origins(&c.expr, out, r),
     });
     if population_output(r, out) {
         column["additive"] = json!(additive(r, out, c));

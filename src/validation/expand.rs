@@ -118,10 +118,62 @@ pub(crate) fn expand(r: &Recipe) -> Recipe {
         });
     }
     // In declared order, so an output reads what the ones before it finished.
-    let read: BTreeSet<&String> = r.outputs.iter().map(|o| &o.anchor).collect();
-    for out in r.outputs.iter().filter(|o| read.contains(&o.id)) {
-        let rows = output_rows(&expanded, out);
-        expanded.sources.push(rows);
+    let read: BTreeSet<&String> = r
+        .outputs
+        .iter()
+        .flat_map(|o| std::iter::once(&o.anchor).chain(&o.stack))
+        .collect();
+    for out in &r.outputs {
+        if !out.stack.is_empty() {
+            stack_ownership(&mut expanded, out);
+        }
+        if read.contains(&out.id) {
+            let rows = output_rows(&expanded, out);
+            expanded.sources.push(rows);
+        }
     }
     expanded
+}
+
+/// A stacked output reads its anchor's columns from the rows of every part, so a
+/// column is owned only as far as it is owned in all of them: a value repeated from
+/// a coarser record in one part is never added up in the stack. The anchor's rows
+/// take the most restricted ownership of the parts.
+fn stack_ownership(expanded: &mut Recipe, out: &Output) {
+    // Only an output's rows hold ownership in their paths. Stacking onto anything
+    // else is reported by the check of the stack.
+    let parts_are_outputs = std::iter::once(&out.anchor)
+        .chain(&out.stack)
+        .all(|id| expanded.output(id).is_some());
+    if !parts_are_outputs {
+        return;
+    }
+    let rank = |path: &str| match path {
+        "broadcast" => 3,
+        "repeated" => 2,
+        "owned" => 1,
+        _ => 0,
+    };
+    let parts: Vec<Source> = out
+        .stack
+        .iter()
+        .filter_map(|id| expanded.sources.iter().rev().find(|s| s.id == *id).cloned())
+        .collect();
+    let Some(anchor) = expanded
+        .sources
+        .iter_mut()
+        .rev()
+        .find(|s| s.id == out.anchor)
+    else {
+        return;
+    };
+    for (name, field) in anchor.projection.fields.iter_mut() {
+        for part in &parts {
+            if let Some(other) = part.projection.fields.get(name)
+                && rank(&other.path) > rank(&field.path)
+            {
+                field.path = other.path.clone();
+            }
+        }
+    }
 }

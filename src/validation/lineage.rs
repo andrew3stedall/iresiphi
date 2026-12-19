@@ -146,8 +146,20 @@ fn trace_reduction(
 }
 
 pub(super) fn expression_node(id: String, kind: &str, e: &Expr, r: &Recipe) -> Json {
+    stacked_expression_node(id, kind, e, &[e.clone()], r)
+}
+
+/// [`expression_node`] for a column of `out`: a stack's column depends on the same
+/// column of every output it stacks.
+pub(super) fn column_node(id: String, e: &Expr, out: &Output, r: &Recipe) -> Json {
+    stacked_expression_node(id, "column", e, &stacked(e, out), r)
+}
+
+fn stacked_expression_node(id: String, kind: &str, e: &Expr, read: &[Expr], r: &Recipe) -> Json {
     let mut lineage = Lineage::default();
-    trace(e, r, true, &mut BTreeSet::new(), &mut lineage);
+    for read in read {
+        trace(read, r, true, &mut BTreeSet::new(), &mut lineage);
+    }
     json!({
         "id": id,
         "kind": kind,
@@ -180,6 +192,34 @@ pub(super) fn origins(e: &Expr, r: &Recipe) -> Vec<Json> {
     let mut lineage = Lineage::default();
     trace(e, r, true, &mut BTreeSet::new(), &mut lineage);
     lineage.origins.iter().map(|o| origin_json(r, o)).collect()
+}
+
+/// [`origins`] of a column of `out`, which for a stack reads the same column of
+/// every stacked output.
+pub(super) fn column_origins(e: &Expr, out: &Output, r: &Recipe) -> Vec<Json> {
+    let mut lineage = Lineage::default();
+    for e in stacked(e, out) {
+        trace(&e, r, true, &mut BTreeSet::new(), &mut lineage);
+    }
+    lineage.origins.iter().map(|o| origin_json(r, o)).collect()
+}
+
+/// `e`, and for a stack `e` read from each stacked output in place of the anchor.
+fn stacked(e: &Expr, out: &Output) -> Vec<Expr> {
+    let mut all = vec![e.clone()];
+    for part in &out.stack {
+        let mut from_part = |name: &str| {
+            Ok(Expr::Field {
+                source: part.clone(),
+                field: name.into(),
+                path: vec![],
+            })
+        };
+        if let Ok(read) = super::output_scope::rewrite_output_refs(e, &out.anchor, &mut from_part) {
+            all.push(read);
+        }
+    }
+    all
 }
 
 /// The node ID of a source, or of the output whose rows are read as one.

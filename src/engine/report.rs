@@ -29,16 +29,22 @@ fn outputs_reading(recipe: &Recipe, source: &str) -> Vec<String> {
         .outputs
         .iter()
         .filter(|output| {
-            // An output of another output reads what that one read.
-            let mut anchor = output.anchor.as_str();
-            for _ in &recipe.outputs {
-                match recipe.output(anchor) {
-                    Some(read) => anchor = &read.anchor,
-                    None => break,
+            // An output of other outputs, its anchor and those it stacks, reads what
+            // they read.
+            let mut anchors = std::collections::BTreeSet::new();
+            let mut reading: Vec<&Output> = vec![output];
+            while let Some(out) = reading.pop() {
+                for id in std::iter::once(&out.anchor).chain(&out.stack) {
+                    match recipe.output(id) {
+                        Some(read) => reading.push(read),
+                        None => {
+                            anchors.insert(id.as_str());
+                        }
+                    }
                 }
             }
-            let mut seen = std::collections::BTreeSet::from([anchor]);
-            let mut frontier = vec![anchor];
+            let mut seen = anchors.clone();
+            let mut frontier: Vec<&str> = anchors.into_iter().collect();
             while let Some(current) = frontier.pop() {
                 for rel in recipe.relationships.iter().filter(|r| r.from == current) {
                     if seen.insert(rel.to.as_str()) {

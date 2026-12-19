@@ -168,6 +168,9 @@ pub(super) fn check_outputs(r: &Recipe, faults: &mut Faults) {
         if r.output(&out.anchor).is_some() {
             check_summary_of_output(out, subject, faults);
         }
+        if !out.stack.is_empty() {
+            check_stack(r, out, subject, faults);
+        }
         let reached = |e: &Expr| check_output_paths(e, r, &out.anchor);
         for c in &out.columns {
             let subject = part_of(out, "column", &c.name);
@@ -304,8 +307,9 @@ fn check_reduction(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Resu
 /// An output of another output's rows groups them. Everything else about a row was
 /// decided by the output that made it.
 fn check_summary_of_output(out: &Output, subject: &str, faults: &mut Faults) {
-    // Computed columns without measures are reported with their types.
-    if out.aggregates.is_empty() && out.computed.is_empty() {
+    // Computed columns without measures are reported with their types. A stack
+    // without measures keeps one row for each row of its parts.
+    if out.aggregates.is_empty() && out.computed.is_empty() && out.stack.is_empty() {
         let message = format!(
             "output {} reads the rows of output {}, so it must summarise them; declare aggregates",
             out.id, out.anchor
@@ -319,4 +323,94 @@ fn check_summary_of_output(out: &Output, subject: &str, faults: &mut Faults) {
         );
         faults.fail(subject, error("INVALID_GROUPING", message));
     }
+}
+
+/// A stack appends the rows of earlier outputs to its anchor's rows. Each part has
+/// the anchor's grain and its columns with their types, so that every row of the
+/// stack means the same thing whichever source it came from.
+fn check_stack(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) {
+    let Some(anchor) = r.output(&out.anchor) else {
+        let message = format!(
+            "output {} stacks outputs onto {}, which is not an output; anchor it at the first output to stack",
+            out.id, out.anchor
+        );
+        faults.fail(subject, error("INVALID_GROUPING", message));
+        return;
+    };
+    let position = |id: &str| r.outputs.iter().position(|o| o.id == id);
+    let mut seen = BTreeSet::from([anchor.id.as_str()]);
+    let shape = |o: &Output| (o.aggregates.is_empty(), o.group_by.clone());
+    let type_of = |output: &str, name: &str| {
+        source(r, output)
+            .ok()
+            .and_then(|s| s.projection.fields.get(name))
+            .map(|f| f.data_type.clone())
+    };
+    for part in &out.stack {
+        let Some(other) = r
+            .output(part)
+            .filter(|_| position(part) < position(&out.id))
+        else {
+            let message = format!("stacked output {part}: declare it before {}", out.id);
+            faults.fail(subject, error("MISSING_REFERENCE", message));
+            continue;
+        };
+        if !seen.insert(part) {
+            let message = format!("output {} stacks the rows of {part} twice", out.id);
+            faults.fail(subject, error("INVALID_GROUPING", message));
+            continue;
+        }
+        if shape(other) != shape(anchor) {
+            let message = format!(
+                "output {} stacks {part} onto {}, which have different grains; stack outputs of one row per record, or summaries with the same one_row_per",
+                out.id, anchor.id
+            );
+            faults.fail(subject, error("INVALID_GROUPING", message));
+        }
+        let (mine, theirs) = (stacked_columns(anchor), stacked_columns(other));
+        if mine != theirs {
+            let missing: Vec<_> = mine.symmetric_difference(&theirs).copied().collect();
+            let message = format!(
+                "output {} stacks {part} onto {}, but only one of them has the columns {}; give both the same columns",
+                out.id,
+                anchor.id,
+                missing.join(", ")
+            );
+            faults.fail(subject, error("INVALID_GROUPING", message));
+            continue;
+        }
+        for name in mine {
+            let (a, b) = (type_of(&anchor.id, name), type_of(part, name));
+            if a.is_some() && b.is_some() && a != b {
+                let message = format!(
+                    "column {name} is {} in {} and {} in {part}; stacked columns have one type",
+                    describe(a.as_ref()),
+                    anchor.id,
+                    describe(b.as_ref())
+                );
+                faults.fail(subject, error("TYPE_MISMATCH", message));
+            }
+        }
+    }
+    let ungrouped = out.aggregates.is_empty() && out.computed.is_empty();
+    if ungrouped && (out.filter.is_some() || out.detail || !out.group_by.is_empty()) {
+        let message = format!(
+            "output {} keeps every row of its parts; filter the parts, or summarise the stack in a later output",
+            out.id
+        );
+        faults.fail(subject, error("INVALID_GROUPING", message));
+    }
+}
+
+fn stacked_columns(o: &Output) -> BTreeSet<&str> {
+    super::declarations::finished_columns(o)
+        .into_iter()
+        .collect()
+}
+
+fn describe(t: Option<&Type>) -> String {
+    t.map_or_else(
+        || "untyped".into(),
+        |t| serde_json::to_string(t).unwrap_or_default(),
+    )
 }

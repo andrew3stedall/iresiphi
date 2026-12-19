@@ -110,7 +110,11 @@ pub(super) fn check_identifiers(r: &Recipe, faults: &mut Faults) {
 /// No two declarations share an ID.
 fn check_declaration_ids(r: &Recipe, faults: &mut Faults) {
     // An output that another one reads is among the sources already.
-    let read: BTreeSet<&String> = r.outputs.iter().map(|o| &o.anchor).collect();
+    let read: BTreeSet<&String> = r
+        .outputs
+        .iter()
+        .flat_map(|o| std::iter::once(&o.anchor).chain(&o.stack))
+        .collect();
     let outputs = r.outputs.iter().map(|o| &o.id);
     let rows = r.sources.iter().map(|s| &s.id);
     let mut ids = BTreeSet::new();
