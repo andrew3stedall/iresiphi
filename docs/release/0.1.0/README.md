@@ -10,7 +10,7 @@ a different artifact.
 | Candidate | Commit | Record | Use |
 | --- | --- | --- | --- |
 | Pilot | `4828eaf99b84633bd266e546a4f9592c07d3a64b` | [pilot-qualification.md](pilot-qualification.md) | The wheel for the two-workflow validation ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)) |
-| Final | Not yet frozen | | Qualified again after #205 and the release preparation ([#206](https://github.com/andrew3stedall/iresiphi/issues/206)) |
+| Final | `187775aeee3699bf976b004ffda27653745b9bea` | [final-qualification.md](final-qualification.md), [rehearsal.md](rehearsal.md) | The release candidate: the wheels named in [go-no-go.md](go-no-go.md) |
 
 ## Validation on the pilot wheel
 
