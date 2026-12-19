@@ -183,6 +183,11 @@ also those of rows it looked up. It cannot read a total. A key that comes out nu
 nothing, and one that cannot be calculated fails the run and names the record. The row's
 `_reason`, `explain` and the drawing show the calculation, such as `upper(trim(raw_lines.item))`.
 
+A key must read at least one field: `on={"carrier": "Y"}` is refused, because a fixed
+value reads nothing. To match a value that a file leaves out, such as the carrier of a
+file that holds one carrier's lines, put it into a calculated key on both sides:
+`on=[(rsp.join_text([services.carrier, services.code], ":"), rsp.join_text(["Y", lines.code], ":"))]`.
+
 `when` conditions read fields, not calculations.
 
 ---

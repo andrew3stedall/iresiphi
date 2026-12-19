@@ -252,6 +252,40 @@ fn an_existing_destination_is_refused_before_any_source_is_read() {
     );
 }
 
+/// A destination inside a directory that is not there names that directory and says
+/// to create it: a run creates only the bundle directory itself.
+#[test]
+fn a_destination_in_a_missing_directory_names_the_directory() {
+    let (dir, recipe, bindings, policy) = fixture();
+    let missing = dir.path().join("bundles");
+    let destination = missing.join("2026-11");
+    let report = ExecutionContext::default().run_bundle(
+        &recipe,
+        &bindings,
+        &policy,
+        &destination,
+        &Phases::default(),
+    );
+    assert_eq!(report.status.as_str(), "failed");
+    let fault = &report.diagnostics[0];
+    assert_eq!(fault.code, "OUTPUT_IO");
+    assert_eq!(
+        fault.message,
+        format!(
+            "{} does not exist; a run creates only the bundle directory itself",
+            missing.display()
+        )
+    );
+    assert!(
+        fault
+            .remediation
+            .as_deref()
+            .unwrap()
+            .starts_with(&format!("Create the directory {}", missing.display()))
+    );
+    assert!(!missing.exists(), "nothing was created");
+}
+
 /// A run that fails after output started removes its staged rows and says so.
 #[test]
 fn a_run_failing_while_writing_removes_its_staging() {

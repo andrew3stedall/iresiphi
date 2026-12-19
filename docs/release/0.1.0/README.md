@@ -10,6 +10,13 @@ a different artifact.
 | Pilot | `4828eaf99b84633bd266e546a4f9592c07d3a64b` | [pilot-qualification.md](pilot-qualification.md) | The wheel for the two-workflow validation ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)) |
 | Final | Not yet frozen | | Qualified again after #205 and the release preparation ([#206](https://github.com/andrew3stedall/iresiphi/issues/206)) |
 
+## Validation on the pilot wheel
+
+[Two-workflow validation](two-workflow-validation.md): freight line review and
+support minutes against regional targets, written by an author from outside the
+project and checked against independently computed rows
+([#205](https://github.com/andrew3stedall/iresiphi/issues/205)).
+
 ## Pilot handoff
 
 The pilot workflows run on this wheel, checked against its recorded checksum before
