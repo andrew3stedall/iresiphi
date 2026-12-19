@@ -6,8 +6,8 @@ package is a thin layer over opaque handles:
 * ``recipe`` — write one from records (``Record``, ``source``), lookups and
   expressions, and ``output`` tables. See ``iresiphi.authoring``.
 * ``Recipe`` — a validated recipe, as ``recipe`` returns it. Or load one from a
-  ``.iresiphi`` document or from plain data built with ``iresiphi.build``; ``to_json``/``save`` write the same
-  document Rust writes, and ``hash`` is the same canonical SHA-256.
+  ``.iresiphi`` document or from plain data built with ``iresiphi.build``; ``to_json`` writes the compact document
+  Rust writes, ``save`` writes the same document readable in Git, and ``hash`` is the same canonical SHA-256.
 * ``inspect`` — says what a file holds before there is a recipe for it: its tables and
   columns, the types that read each column, and whether a key is unique.
 * ``run`` (or ``ExecutionContext.run``) — executes over the files you name with

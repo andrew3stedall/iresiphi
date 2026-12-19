@@ -266,4 +266,16 @@ impl Recipe {
         static_checks(self)?;
         serde_json::to_string(self).map_err(|e| error("INVALID_RECIPE", e.to_string()))
     }
+
+    /// The document as a saved file holds it: two-space indentation, one field or
+    /// item to a line, and a final newline. Fields keep the order of the model and
+    /// items keep the order the recipe gives, so a shared edit changes only its own
+    /// lines in Git. The same recipe reads back with the same hash.
+    pub fn to_readable_json(&self) -> Result<String> {
+        static_checks(self)?;
+        let mut text = serde_json::to_string_pretty(self)
+            .map_err(|e| error("INVALID_RECIPE", e.to_string()))?;
+        text.push('\n');
+        Ok(text)
+    }
 }

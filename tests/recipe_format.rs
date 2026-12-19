@@ -359,6 +359,31 @@ fn save_reload_preserves_identity_and_is_stable() {
 }
 
 #[test]
+fn readable_save_keeps_identity_and_shows_one_rule_edit_as_one_line() {
+    let recipe = load(&document()).unwrap();
+    let readable = recipe.to_readable_json().unwrap();
+    assert!(readable.ends_with("}\n"));
+    assert!(readable.lines().count() > 20);
+    assert_eq!(readable, recipe.to_readable_json().unwrap());
+    let reopened = Recipe::from_json(&readable).unwrap();
+    assert_eq!(reopened.hash().unwrap(), recipe.hash().unwrap());
+    assert_eq!(reopened.to_readable_json().unwrap(), readable);
+    let compact = Recipe::from_json(&recipe.to_json().unwrap()).unwrap();
+    assert_eq!(compact.to_readable_json().unwrap(), readable);
+
+    let mut doc = document();
+    *doc.pointer_mut("/features/0/expr/rounding").unwrap() = json!("ceiling");
+    let edited = load(&doc).unwrap().to_readable_json().unwrap();
+    let changed = readable
+        .lines()
+        .zip(edited.lines())
+        .filter(|(before, after)| before != after)
+        .count();
+    assert_eq!(readable.lines().count(), edited.lines().count());
+    assert_eq!(changed, 1);
+}
+
+#[test]
 fn saved_recipes_carry_no_bindings_paths_or_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("secret-input.csv");

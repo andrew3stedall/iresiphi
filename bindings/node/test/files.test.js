@@ -181,6 +181,7 @@ test('save makes a new file', t => {
   const {root} = temporary(t), file = path.join(root, 'items.iresiphi');
   recipe.save(file);
   assert.equal(rsp.load(file).hash, recipe.hash);
+  assert.ok(fs.readFileSync(file, 'utf8').split('\n').length > 20);
   fs.writeFileSync(file, 'mine');
   assert.throws(() => recipe.save(file), {code: 'EEXIST'});
   assert.equal(fs.readFileSync(file, 'utf8'), 'mine');

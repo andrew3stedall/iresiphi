@@ -118,8 +118,9 @@ for (const row of result.rows('review')) console.log(row.id, row.variance, row._
 ```
 
 `rsp.json`, `rsp.ndjson`, `rsp.xlsx(path, {sheet})` and `rsp.sqlite(path, {table})` name
-the other file types. `recipe.save(path)` writes a new `.iresiphi` file and `rsp.load(path)`
-opens one, in either language.
+the other file types. `recipe.save(path)` writes a new `.iresiphi` file, indented one field or
+item to a line so that Git shows an edit where it was made, and `rsp.load(path)` opens one, in
+either language. Both forms of the file have the same hash.
 
 The third argument holds the settings: `destination` writes the outputs to a new
 directory, `signal` cancels the run, and `policy` limits it. Without a policy that

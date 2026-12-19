@@ -371,7 +371,7 @@ The run reads those files and writes to that destination, and nothing else. A
 [policy](wiki/builders/runtime-bindings-policy.md#policy) changes the limits, or
 allows only certain directories whatever files a caller names.
 
-`recipe.save("review.iresiphi")` writes the recipe to a new file, and `rsp.load` opens it.
+`recipe.save("review.iresiphi")` writes the recipe to a new file, readable in Git with one field or item to a line, and `rsp.load` opens it. Older compact files still open with the same hash.
 
 ## See it
 

@@ -61,6 +61,7 @@ pub fn inspect_recipe(
             "load" => {
                 json!({"json": recipe.to_json()?, "canonical": recipe.canonical_json()?, "hash": recipe.hash()?})
             }
+            "readable" => json!(recipe.to_readable_json()?),
             "validate" => match bound {
                 Some(a) => json!(iresiphi::validation::validate_bound(
                     &recipe,
