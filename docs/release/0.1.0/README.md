@@ -1,0 +1,33 @@
+# 0.1.0 release candidates
+
+Each candidate is one frozen commit qualified as described in
+[Qualifying a release candidate](../../ci.md#qualifying-a-release-candidate). A
+record names the exact wheels and checksums that were qualified. Any other build is
+a different artifact.
+
+| Candidate | Commit | Record | Use |
+| --- | --- | --- | --- |
+| Pilot | `4828eaf99b84633bd266e546a4f9592c07d3a64b` | [pilot-qualification.md](pilot-qualification.md) | The wheel for the two-workflow validation ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)) |
+| Final | Not yet frozen | | Qualified again after #205 and the release preparation ([#206](https://github.com/andrew3stedall/iresiphi/issues/206)) |
+
+## Pilot handoff
+
+The pilot workflows run on this wheel, checked against its recorded checksum before
+it is installed:
+
+| Wheel | SHA-256 |
+| --- | --- |
+| `iresiphi-0.1.0-cp312-cp312-manylinux_2_28_x86_64.whl` | `018d21d8f9ebda13bc43881ed934c966f38e007c4222595dffd826ae077df6cd` |
+
+The cp313 wheel in the same record is qualified too, but the pilot doesn't use it.
+Neither wheel is published. They stay in the local evidence directory
+`ci-artifacts/local/4828eaf99b84633bd266e546a4f9592c07d3a64b/dist/`, which is not
+committed.
+
+## What the pilot record does not cover
+
+- Parquet, Arrow IPC, `arrow_table` and PostgreSQL are experimental. Their
+  installed-wheel checks were skipped and are recorded as skipped.
+- The workload timings are single runs on one host, not a benchmark.
+- If a later change touches what the release supports, the final candidate is
+  qualified on its own commit, and any #205 checks it affects are run again.

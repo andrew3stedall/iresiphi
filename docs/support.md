@@ -13,7 +13,8 @@ Each candidate is qualified from a frozen commit with `scripts/ci/local.sh`, whi
 writes its evidence to `ci-artifacts/local/<commit>/`. That record holds the commit, the
 build image digest, the SHA-256 of each wheel, the auditwheel reports, each job's log
 and outcome, and each test that was skipped and why. Only the wheels named there are
-qualified. A wheel built from another commit, or rebuilt, is not.
+qualified. A wheel built from another commit, or rebuilt, is not. The records for 0.1.0
+are listed in [docs/release/0.1.0](release/0.1.0/README.md).
 
 Evidence recorded for an earlier commit, including the [x86 CI history](measurements/ci-x86.md)
 and the [workload measurements](measurements/workload-100k.md), shows what that commit
