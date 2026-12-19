@@ -333,19 +333,38 @@ fn inspect_json(source: &Source, root: &serde_json::value::RawValue) -> Result<(
             return Err(missing("JSON array", array));
         }
     }
+    // Without an array the document is the one record, so a field that is not a
+    // header is checked with the words a run uses for a record's field.
     let whole_document = projection.array.is_none();
-    let mut fields = projection.fields.values();
-    while let Some(field) = fields.find(|f| (f.header || whole_document) && !f.nullable) {
+    let checked = projection
+        .fields
+        .iter()
+        .filter(|(_, f)| (f.header || whole_document) && !f.nullable);
+    for (name, field) in checked {
         match raw_json_lookup(root, &field.path)? {
-            None => return Err(missing("JSON field", &field.path).with_remediation(JSON_PATH_HINT)),
+            None if field.header => {
+                return Err(missing("JSON field", &field.path).with_remediation(JSON_PATH_HINT));
+            }
+            None => {
+                return Err(err(
+                    "NULL_REQUIRED",
+                    format!(
+                        "field {name}: the record has nothing at {}, and the field is not nullable",
+                        field.path
+                    ),
+                )
+                .with_remediation(JSON_PATH_HINT)
+                .with_loosening("Declare the field nullable."));
+            }
             Some(v) if v.get().trim() == "null" => {
                 return Err(err(
                     "NULL_REQUIRED",
                     format!(
-                        "declared JSON field {} is null in the source, and the field is not nullable",
+                        "field {name}: the value at {} is null, and the field is not nullable",
                         field.path
                     ),
                 )
+                .with_remediation("Supply the value in the file.")
                 .with_loosening("Declare the field nullable."));
             }
             Some(_) => {}

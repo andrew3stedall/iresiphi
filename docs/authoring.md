@@ -387,7 +387,8 @@ the column or JSON pointer it expected, and lists the outputs that read it:
   validation and in the run.
 - A JSON field of a record that is not there says `the record has nothing at /path`. One
   that is there and `null` says `the value at /path is null`. Validation reads only
-  headers, so it finds these with `data_checks="full"` or in the run.
+  headers, so it finds these with `data_checks="full"` or in the run. When the whole
+  file is one record, validation reads it and says the same as the run.
 
 When the file now names the value differently, change the field's `path` in the recipe,
 such as `rate = rsp.decimal(path="price")`, and save it. The repaired recipe has a new

@@ -519,3 +519,43 @@ fn an_absent_json_record_field_is_told_apart_from_an_explicit_null() {
     assert_ne!(repaired.hash().unwrap(), recipe.hash().unwrap());
     assert_ne!(run(&repaired, &bindings, &policy).status.as_str(), "failed");
 }
+
+#[test]
+fn a_whole_document_record_fails_the_same_way_in_validate_and_run() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut recipe, bindings, policy) = fixture(root.path());
+    // Without an array the document is the one record, so its fields are checked as
+    // a record's: the same code and words whether validation or a run finds them.
+    source_mut(&mut recipe, "b").projection.array = None;
+    let one = r#"{"vendor":"B","number":"B1","issued":"2026-11-12","currency":"AUD","position":"1","description":"service B","charge":"50"}"#;
+    write(root.path(), "b.json", one);
+    let validated = schema_fault(&recipe, &bindings, &policy);
+    let ran = failed_bundle(&recipe, &bindings, &policy, root.path());
+    let ran = diagnostic(&ran, "NULL_REQUIRED");
+    assert_eq!(validated.code, "NULL_REQUIRED");
+    assert_eq!(validated.message, ran.message);
+    assert!(
+        validated
+            .message
+            .contains("the record has nothing at /units"),
+        "{}",
+        validated.message
+    );
+    assert_eq!(validated.remediation, ran.remediation);
+    assert_eq!(validated.loosens, ran.loosens);
+
+    // An explicit null gets the run's remediation in validation too.
+    write(
+        root.path(),
+        "b.json",
+        &one.replace(r#""charge":"50""#, r#""charge":"50","units":null"#),
+    );
+    let validated = schema_fault(&recipe, &bindings, &policy);
+    let ran = run(&recipe, &bindings, &policy);
+    let ran = diagnostic(&ran, "NULL_REQUIRED");
+    assert_eq!(validated.message, ran.message);
+    assert_eq!(
+        validated.remediation.as_deref(),
+        Some("Supply the value in the file.")
+    );
+}
