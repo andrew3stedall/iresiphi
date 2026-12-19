@@ -164,5 +164,6 @@ Neither required workflow needs it.
 - The data is synthetic and small: 7 freight lines and 6 tickets per delivery. It
   exercises the rules, not scale. Scale evidence is in the workload rows of the
   [qualification records](README.md).
-- The checks ran on the pilot wheel. If the final candidate changes behaviour these
-  workflows use, rerun them on the final wheel.
+- The checks first ran on the pilot wheel. The author's saved recipes were then rerun
+  on the final cp312 wheel (`5545edbe…`, from `187775a`). Every recipe kept its hash,
+  and every output matched the expected rows again.
