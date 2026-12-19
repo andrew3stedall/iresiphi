@@ -84,12 +84,33 @@ fn approved_directory(directory: &Path, policy: &Policy) -> Result<File> {
         return Err(fail("POLICY_DENIED", "output is outside approved roots"));
     }
     let mut handle = directory_at(libc::AT_FDCWD, &name(b"/")?)?;
+    let mut reached = PathBuf::from("/");
     for component in directory.components() {
         if let Component::Normal(part) = component {
-            handle = directory_at(handle.as_raw_fd(), &name(part.as_bytes())?)?;
+            reached.push(part);
+            handle = directory_at(handle.as_raw_fd(), &name(part.as_bytes())?)
+                .map_err(|error| missing_directory(error, &reached))?;
         }
     }
     Ok(handle)
+}
+/// Name the directory that is not there: a run creates only its own bundle directory.
+fn missing_directory(error: Error, path: &Path) -> Error {
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT).to_string();
+    let not_directory = std::io::Error::from_raw_os_error(libc::ENOTDIR).to_string();
+    if error.code != "OUTPUT_IO" || (error.message != absent && error.message != not_directory) {
+        return error;
+    }
+    let what = if error.message == absent {
+        "does not exist"
+    } else {
+        "is not a directory"
+    };
+    fail("OUTPUT_IO", format!("{} {what}; a run creates only the bundle directory itself", path.display()))
+        .with_remediation(format!(
+            "Create the directory {} before the run, or give a destination inside a directory that exists.",
+            path.display()
+        ))
 }
 /// Check that `policy.spill_directory`, when stated, is an absolute path
 /// under an allowed output root. Nothing on disk is read.

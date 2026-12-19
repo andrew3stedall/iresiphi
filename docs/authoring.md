@@ -127,7 +127,9 @@ value it must equal. If nothing matches, or several different rows do, its value
 are null and `_status` says why.
 
 Either side of a match may be calculated. List pairs then, the target's key first:
-`on=[(items.code.trim(), line.item.trim().upper())]`.
+`on=[(items.code.trim(), line.item.trim().upper())]`. A key reads at least one field,
+so a fixed value such as a carrier a file leaves out goes into a calculated key on both
+sides, as [calculated keys](wiki/writing/related-rows.md#calculated-keys) shows.
 
 `rows.details(target, on=...)` is every `target` row that belongs to each row.
 There are many, so total them:
@@ -170,7 +172,7 @@ Use `+ - *`, `-value`, `abs(value)`, comparisons, and `& | ~` with each comparis
 | `value.divide(other, scale=4)` | The exact quotient, rounded once to 4 decimal places. Dividing by zero fails the run, or gives null with `on_zero="null"`. |
 | `rsp.constant(1)` | A constant that starts a calculation, as in `rsp.constant(1).divide(line.count, scale=4)`. |
 | `rsp.coalesce(value, 0)` | The first value that is not null. |
-| `rsp.case(condition, then, otherwise)` | One of two values. |
+| `rsp.case(condition, then, otherwise)` | One of two values. A null condition is not true, so it gives `otherwise`. |
 | `value.is_null()` | Whether the value is missing. |
 | `value.is_in(["A", "B"])` | Whether it equals one of them. |
 | `text.trim()`, `.upper()`, `.lower()` | The text without white space at its ends, in capital or in small letters. |
