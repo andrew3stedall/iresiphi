@@ -275,7 +275,10 @@ fn an_identity_is_one_record_of_all_the_files() {
 #[test]
 fn an_error_names_the_file_it_is_in() {
     let cases = [
-        ("id,shop\nB1,S0\n", "file 2 of 2: missing CSV column amount"),
+        (
+            "id,shop\nB1,S0\n",
+            "file 2 of 2: declared CSV column amount is not present in the source",
+        ),
         ("id,shop,amount\nB1\n", "file 2 of 2: record 2 has 1 fields"),
         ("id,shop,amount\nB1,S0,many\n", "file 2, record 2, "),
     ];

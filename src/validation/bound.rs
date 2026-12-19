@@ -274,7 +274,7 @@ fn schema_check(
         Ok(n) => (
             CheckStatus::Passed,
             format!(
-                "{n} bound sources: CSV headers, XLSX sheets and header rows, JSON array and required header pointers; no records decoded"
+                "{n} bound sources: CSV headers, XLSX sheets and header rows, JSON array and required header pointers; no records decoded, so record fields and values are checked only with data_checks full"
             ),
         ),
         Err(_) if cancelled => (
@@ -290,7 +290,9 @@ fn schema_check(
         id: "source_schema".into(),
         status,
         coverage,
-        diagnostic: schema.err().map(Error::completed),
+        diagnostic: schema
+            .err()
+            .and_then(|e| crate::engine::finalize(vec![e], recipe).pop()),
     }
 }
 

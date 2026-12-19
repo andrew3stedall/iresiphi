@@ -224,8 +224,8 @@ pub(super) fn read_csv(
                 .position(|h| h == path)
                 .map(|i| (name, f, i, formats.of(name)))
                 .ok_or_else(|| {
-                    err("INVALID_PROJECTION", format!("missing CSV column {path}"))
-                        .with_remediation(HEADER_HINT)
+                    let names = headers.iter().map(|h| h.as_ref());
+                    super::schemas::missing_column("CSV column", name, path, source, names, policy)
                 })
         })
         .collect::<Result<_>>()?;

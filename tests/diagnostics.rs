@@ -271,3 +271,251 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
         "INVALID_PROJECTION"
     );
 }
+
+// --- Rebinding a delivery whose source structure changed -------------------------
+
+/// The source-schema diagnostic of bound validation.
+fn schema_fault(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Error {
+    let report = validate_bound(recipe, bindings, policy, "none");
+    let check = check(&report, "source_schema");
+    assert_eq!(check.status.as_str(), "failed", "{report:?}");
+    check.diagnostic.clone().unwrap()
+}
+
+/// A run into a new directory that must fail without publishing it.
+fn failed_bundle(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    root: &std::path::Path,
+) -> iresiphi::RunReport {
+    let destination = root.join("bundle");
+    let report = iresiphi::ExecutionContext::default().run_bundle(
+        recipe,
+        bindings,
+        policy,
+        &destination,
+        &std::sync::atomic::AtomicBool::new(false),
+    );
+    assert_eq!(report.status.as_str(), "failed");
+    assert!(!destination.exists());
+    assert!(std::fs::read_dir(root).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".iresiphi-")
+    }));
+    report
+}
+
+#[test]
+fn a_renamed_csv_column_names_the_field_and_the_repair_in_validate_and_run() {
+    let root = tempfile::tempdir().unwrap();
+    let (recipe, bindings, mut policy) = fixture(root.path());
+    write(
+        root.path(),
+        "rates.csv",
+        &RATES.replacen("rate", "price", 1),
+    );
+
+    let validated = schema_fault(&recipe, &bindings, &policy);
+    assert_eq!(validated.code, "INVALID_PROJECTION");
+    assert_eq!(validated.subject.as_deref(), Some("source:rates"));
+    assert!(
+        validated.message.contains("CSV column rate"),
+        "{}",
+        validated.message
+    );
+    assert!(
+        validated.message.contains("1 column that no field reads"),
+        "{}",
+        validated.message
+    );
+    assert!(!validated.affected_outputs.is_empty());
+    let remediation = validated.remediation.as_deref().unwrap();
+    assert!(remediation.contains("path"), "{remediation}");
+    assert!(remediation.contains("new hash"), "{remediation}");
+    assert!(remediation.contains("diagnostic_values"), "{remediation}");
+    // Header names are listed only where the policy allows values.
+    assert!(validated.values.is_none());
+    assert!(!format!("{validated:?}").contains("price"));
+
+    let ran = failed_bundle(&recipe, &bindings, &policy, root.path());
+    let d = diagnostic(&ran, "INVALID_PROJECTION");
+    assert_eq!(d.subject, validated.subject);
+    assert_eq!(d.message, validated.message);
+    assert_eq!(d.affected_outputs, validated.affected_outputs);
+
+    policy.diagnostic_values = true;
+    let listed = schema_fault(&recipe, &bindings, &policy);
+    assert_eq!(listed.values, Some(vec![json!("price")]));
+    assert!(!listed.remediation.unwrap().contains("diagnostic_values"));
+
+    // The repair is a recipe change: the field reads the new column, with a new hash.
+    let mut repaired = recipe.clone();
+    source_mut(&mut repaired, "rates")
+        .projection
+        .fields
+        .get_mut("rate")
+        .unwrap()
+        .path = "price".into();
+    assert_ne!(repaired.hash().unwrap(), recipe.hash().unwrap());
+    assert!(validate_bound(&repaired, &bindings, &policy, "full").valid);
+    assert_ne!(run(&repaired, &bindings, &policy).status.as_str(), "failed");
+}
+
+#[test]
+fn unread_column_names_are_bounded() {
+    let root = tempfile::tempdir().unwrap();
+    let (recipe, bindings, mut policy) = fixture(root.path());
+    policy.diagnostic_values = true;
+    let extra: Vec<String> = (0..25).map(|i| format!("extra{i:02}")).collect();
+    let (header, rows) = RATES
+        .replacen("rate", "price", 1)
+        .split_once('\n')
+        .map(|(h, r)| (h.to_owned(), r.to_owned()))
+        .unwrap();
+    let padding = ",".repeat(extra.len());
+    let rows: String = rows
+        .lines()
+        .map(|line| format!("{line}{padding}\n"))
+        .collect();
+    write(
+        root.path(),
+        "rates.csv",
+        &format!("{header},{}\n{rows}", extra.join(",")),
+    );
+    let d = schema_fault(&recipe, &bindings, &policy);
+    assert!(
+        d.message
+            .contains("26 columns that no field reads, the first 10 listed"),
+        "{}",
+        d.message
+    );
+    let listed = d.values.unwrap();
+    assert_eq!(listed.len(), 10);
+    assert_eq!(listed[0], json!("price"));
+}
+
+#[test]
+fn a_moved_json_header_fails_the_same_way_in_validate_and_run() {
+    let root = tempfile::tempdir().unwrap();
+    let (recipe, bindings, policy) = fixture(root.path());
+    write(root.path(), "b.json", &B_JSON.replace("currency", "money"));
+    let validated = schema_fault(&recipe, &bindings, &policy);
+    let ran = failed_bundle(&recipe, &bindings, &policy, root.path());
+    let d = diagnostic(&ran, "INVALID_PROJECTION");
+    for d in [&validated, d] {
+        assert_eq!(d.code, "INVALID_PROJECTION");
+        assert_eq!(d.subject.as_deref(), Some("source:b"));
+        assert!(
+            d.message.contains("/currency is not present"),
+            "{}",
+            d.message
+        );
+        assert!(d.remediation.as_deref().unwrap().contains("new hash"));
+        assert!(!d.affected_outputs.is_empty());
+    }
+    // An explicit null is a missing value, not a moved field.
+    write(root.path(), "b.json", &B_JSON.replace(r#""AUD""#, "null"));
+    let null = schema_fault(&recipe, &bindings, &policy);
+    assert_eq!(null.code, "NULL_REQUIRED");
+    assert!(
+        null.message.contains("/currency is null"),
+        "{}",
+        null.message
+    );
+    assert_eq!(
+        diagnostic(&run(&recipe, &bindings, &policy), "NULL_REQUIRED").code,
+        "NULL_REQUIRED"
+    );
+}
+
+#[test]
+fn an_absent_json_record_field_is_told_apart_from_an_explicit_null() {
+    let root = tempfile::tempdir().unwrap();
+    let (recipe, bindings, policy) = fixture(root.path());
+    // Record fields are data: schema inspection says it did not look at them.
+    write(
+        root.path(),
+        "b.json",
+        &B_JSON.replace(r#""units""#, r#""qty""#),
+    );
+    let none = validate_bound(&recipe, &bindings, &policy, "none");
+    assert!(none.valid);
+    assert!(
+        check(&none, "source_schema")
+            .coverage
+            .contains("checked only with data_checks full")
+    );
+
+    let absent = failed_bundle(&recipe, &bindings, &policy, root.path());
+    let absent = diagnostic(&absent, "NULL_REQUIRED");
+    assert!(
+        absent.message.contains("the record has nothing at /units"),
+        "{}",
+        absent.message
+    );
+    assert!(
+        absent
+            .remediation
+            .as_deref()
+            .unwrap()
+            .contains("JSON pointer")
+    );
+    assert_eq!(
+        absent.loosens.as_deref(),
+        Some("Declare the field nullable.")
+    );
+    assert_eq!(absent.subject.as_deref(), Some("source:b"));
+
+    write(
+        root.path(),
+        "b.json",
+        &B_JSON.replace(r#""units":"1""#, r#""units":null"#),
+    );
+    let null = run(&recipe, &bindings, &policy);
+    let null = diagnostic(&null, "NULL_REQUIRED");
+    assert!(
+        null.message.contains("the value at /units is null"),
+        "{}",
+        null.message
+    );
+    assert_ne!(null.remediation, absent.remediation);
+
+    // A nullable field still reads an absent value as null.
+    let mut nullable = recipe.clone();
+    let field = source_mut(&mut nullable, "b")
+        .projection
+        .fields
+        .values_mut()
+        .find(|f| f.path == "/units")
+        .unwrap();
+    field.nullable = true;
+    write(
+        root.path(),
+        "b.json",
+        &B_JSON.replace(r#""units""#, r#""qty""#),
+    );
+    assert_ne!(
+        run(&nullable, &bindings, &policy)
+            .diagnostics
+            .iter()
+            .find(|d| d.message.contains("/units"))
+            .map(|d| d.code.as_str()),
+        Some("NULL_REQUIRED")
+    );
+
+    // Repairing the projection gives a new hash and reads the moved field.
+    let mut repaired = recipe.clone();
+    source_mut(&mut repaired, "b")
+        .projection
+        .fields
+        .values_mut()
+        .find(|f| f.path == "/units")
+        .unwrap()
+        .path = "/qty".into();
+    assert_ne!(repaired.hash().unwrap(), recipe.hash().unwrap());
+    assert_ne!(run(&repaired, &bindings, &policy).status.as_str(), "failed");
+}

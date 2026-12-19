@@ -54,7 +54,7 @@ fn outputs_reading(recipe: &Recipe, source: &str) -> Vec<String> {
 
 /// Complete every published diagnostic: affected outputs from its subject, check
 /// ID and remediation from its code.
-pub(super) fn finalize(diagnostics: Vec<Error>, recipe: &Recipe) -> Vec<Error> {
+pub(crate) fn finalize(diagnostics: Vec<Error>, recipe: &Recipe) -> Vec<Error> {
     diagnostics
         .into_iter()
         .map(|mut d| {
