@@ -60,10 +60,10 @@ export const json = (path: Files, formats: Formats = {}): Binding => file(path, 
 /** An NDJSON file: one JSON value on each line, and each line is a row. Formats apply as in `json`. */
 export const ndjson = (path: Files, formats: Formats = {}): Binding => file(path, 'ndjson', written(formats));
 
-/** A local Parquet file. */
+/** A local Parquet file. Experimental: the whole file is held in memory, twice while it is decoded, and the decoder's own buffers count toward no limit. See docs/support.md. */
 export const parquet = (path: Files, formats: Formats = {}): Binding => file(path, 'parquet', written(formats));
 
-/** A local Arrow IPC file or stream. */
+/** A local Arrow IPC file or stream. Experimental: the whole file is held in memory. See docs/support.md. */
 export const arrow = (path: Files, formats: Formats = {}): Binding => file(path, 'arrow', written(formats));
 
 /**
@@ -105,7 +105,7 @@ export function sqlite(path: string, {table}: {table?: string} = {}): Binding | 
   return file(path, 'sqlite', {table});
 }
 
-/** Read one PostgreSQL table over a local Unix socket using the named role. */
+/** Read one PostgreSQL table over a local Unix socket using the named role. Experimental: Linux only, with no TCP, TLS or password authentication, and `inspect` refuses it. See docs/support.md. */
 export const postgres = (socket: string, {database, user, schema = 'public', table}: {
   database: string; user: string; schema?: string; table: string;
 }): Binding => file(socket, 'postgres', {database, user, schema, table});

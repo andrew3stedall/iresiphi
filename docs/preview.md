@@ -2,10 +2,11 @@
 
 This preview runs reusable recipes over bound datasets. The freight invoice example reads two suppliers' invoice JSON, an XLSX enrichment workbook, and CSV mapping, rate and component tables. Then it compares billed charges with contracted rates and keeps every invoice line, including lines it cannot resolve. It ships as a Rust crate and a Python package that share one Rust core, both at version 0.1.0. The recipe format is versioned separately, at `0.1`.
 
-Nothing has been published to crates.io or PyPI. The initial Linux x86_64
-manylinux_2_28 wheels have passed workflow build, audit and clean-install checks;
-see the [commit-specific evidence](measurements/ci-x86.md). Each subsequent code
-change must pass those gates again before it is treated as verified.
+Nothing has been published to crates.io or PyPI. The [support matrix](support.md)
+states what a release candidate supports, and how its exact commit and wheels are
+qualified. Evidence from earlier commits, such as the [x86 CI history](measurements/ci-x86.md),
+shows what those commits did and does not qualify a later one. The
+[quickstart](quickstart.md) starts from a clean install.
 
 Linux checks run on x86_64 through the local script; ARM is not supported. See [Local checks](ci.md).
 Windows source-build instructions and the current verification boundary are in
@@ -73,6 +74,10 @@ The saved recipe holds no paths, data or secrets. Each run takes its bindings (s
 Node.js 22/24 source bindings: [build and use the Node package](node.md).
 
 ## Support and deferral matrix
+
+This table lists what the preview implements. The [support matrix](support.md) says
+which of it a release candidate supports: Parquet, Arrow, dataframes and PostgreSQL
+are experimental there.
 
 | Area | In this preview | Deferred |
 | --- | --- | --- |
@@ -241,6 +246,13 @@ Arrow Date32, and nulls in nullable fields. Supply monetary amounts as exact
 decimals or text. Nested values, timestamps and floating-point columns cannot
 be projected.
 
+These sources are experimental: the release checks do not run them on the installed
+wheel. The adapter holds the whole file in memory, and a Parquet file twice while it is
+decoded. Before decoding Parquet it refuses a row group whose projected columns the
+file's metadata declares as more than `limits.engine_bytes` uncompressed, but it cannot
+check that declaration, and the decoder's own buffers count toward no limit. See the
+[support matrix](support.md#parquet-and-arrow-limits).
+
 ## PostgreSQL sources
 
 On Linux, bind one ordinary PostgreSQL table through its Unix socket. Use a
@@ -267,6 +279,11 @@ PostgreSQL source gets its own transaction. The projection can read text
 and varchar, signed integers, exact numeric values, dates and booleans.
 Recipes still declare their own nullable fields and identities. The adapter
 allows five seconds to connect and thirty seconds per database statement.
+
+PostgreSQL sources are experimental: no release check starts a server, so the parity
+test is skipped. The adapter has no TCP, TLS or password authentication. `inspect`
+refuses a PostgreSQL binding with `UNSUPPORTED_CAPABILITY`; check the projection with
+bound validation instead.
 
 ## Snapshot limitations
 

@@ -129,13 +129,20 @@ def sqlite(path: Path, *, table: str | None = None) -> dict[str, Any]:
 
 def parquet(path: Files, *, date_format: DateFormat | None = None,
             number_format: NumberFormat | None = None) -> dict[str, Any]:
-    """Read a local Parquet file. Formats apply to fields stored as text."""
+    """Read a local Parquet file. Formats apply to fields stored as text.
+
+    Experimental: the release checks do not run it on the installed wheel. The whole
+    file is held in memory, twice while it is decoded, and the decoder's own buffers
+    count toward no limit. See docs/support.md."""
     return _file(path, "parquet", date_format=date_format, number_format=number_format)
 
 
 def arrow(path: Files, *, date_format: DateFormat | None = None,
           number_format: NumberFormat | None = None) -> dict[str, Any]:
-    """Read a local Arrow IPC file or stream. Formats apply to fields stored as text."""
+    """Read a local Arrow IPC file or stream. Formats apply to fields stored as text.
+
+    Experimental: the release checks do not run it on the installed wheel. The whole
+    file is held in memory. See docs/support.md."""
     return _file(path, "arrow", date_format=date_format, number_format=number_format)
 
 
@@ -144,6 +151,8 @@ def arrow_table(table: Any, *, directory: Path | None = None,
                 date_format: DateFormat | None = None,
                 number_format: NumberFormat | None = None) -> Iterator[dict[str, Any]]:
     """Bind a PyArrow table or a pandas or Polars DataFrame for the lifetime of the context.
+
+    Experimental: the release checks do not install PyArrow, so they do not run it.
 
     Requires PyArrow. A temporary IPC snapshot is written under `directory`, which
     must be in an allowed read root when the run supplies an explicit policy.
@@ -166,5 +175,9 @@ def arrow_table(table: Any, *, directory: Path | None = None,
 
 def postgres(socket: Path, *, database: str, user: str, table: str,
              schema: str = "public") -> dict[str, Any]:
-    """Read one PostgreSQL table over a local Unix socket using the named role."""
+    """Read one PostgreSQL table over a local Unix socket using the named role.
+
+    Experimental: no release check starts a server. Linux only, with no TCP, TLS or
+    password authentication. ``inspect`` refuses it; use bound validation instead.
+    See docs/support.md."""
     return _file(socket, "postgres", database=database, user=user, schema=schema, table=table)

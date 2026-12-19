@@ -237,7 +237,8 @@ recipe = rsp.recipe("billing", [review, by_customer, by_region])
 ```
 
 List every output that another one summarises. If one is missing, `recipe` raises an
-error that shows the list to write.
+error that shows the list to write. A run writes every output in the list, including
+one that only feeds a summary.
 
 A summary reads the rows that the earlier output's `filter` kept, and their `_status`
 carries over. One `unresolved` row makes its group `unresolved`. Otherwise one
