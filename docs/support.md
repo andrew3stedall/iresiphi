@@ -1,0 +1,97 @@
+# Release support matrix
+
+This page states what the 0.1.0 release candidate supports, and how each claim is
+checked. A claim is **supported** only when the checks of the release candidate's
+exact commit and wheels pass it. **Experimental** paths are implemented and tested
+from source, but the release does not ship or check them as installed, so they are
+not release claims. The [preview guide](preview.md) describes every feature in detail, and
+[docs/measurements](measurements/) holds evidence from earlier commits.
+
+## Release candidate evidence
+
+Each candidate is qualified from a frozen commit with `scripts/ci/local.sh`, which
+writes its evidence to `ci-artifacts/local/<commit>/`. That record holds the commit, the
+build image digest, the SHA-256 of each wheel, the auditwheel reports, each job's log
+and outcome, and each test that was skipped and why. Only the wheels named there are
+qualified. A wheel built from another commit, or rebuilt, is not.
+
+Evidence recorded for an earlier commit, including the [x86 CI history](measurements/ci-x86.md)
+and the [workload measurements](measurements/workload-100k.md), shows what that commit
+did. It does not qualify a later candidate.
+
+## Platforms and interfaces
+
+| | Supported | Experimental | Not supported |
+| --- | --- | --- | --- |
+| Python | CPython 3.12 and 3.13 (the ordinary GIL builds), from the `cp312` and `cp313` manylinux_2_28 x86_64 wheels | | abi3, free-threaded CPython, PyPy |
+| Operating system | Linux x86_64 with glibc 2.28 or later | Windows x86_64, built from source ([windows.md](windows.md)); its runtime is not verified | macOS, ARM, musl |
+| Node.js | | Node 22 and 24 on Linux glibc x86_64, built from source ([node.md](node.md)); not published | Browsers, Deno, Bun |
+| Rust | | The `iresiphi` crate, built from source with Rust 1.94.0; not published | |
+
+The wheels have no Python dependencies. The release checks also build a source
+distribution, but only as a build input: it is not a release artifact, and building it
+needs Rust 1.94.0 and a C compiler. Without it, `pip install` on another platform or
+Python version finds no matching wheel and stops.
+
+## Sources
+
+| Source | Status | Checked on the installed wheel |
+| --- | --- | --- |
+| JSON, with nested arrays and header fields | Supported | Yes |
+| NDJSON | Supported | Yes |
+| CSV, with an explicit dialect | Supported | Yes |
+| XLSX, with a named sheet and header row | Supported | Yes |
+| One table of a SQLite file, with source placement and key transfer | Supported | Yes |
+| Parquet files and Arrow IPC files or streams | Experimental | No: the wheel suite needs PyArrow, which the offline check does not install. The Rust suite reads them. |
+| PyArrow tables, pandas and Polars dataframes (`arrow_table`) | Experimental | No: needs PyArrow |
+| One PostgreSQL table over a local Unix socket | Experimental | No: needs a live server, and no check starts one |
+
+All sources are local. Remote stores, network reads, SQL text and other database
+servers are not supported.
+
+### Parquet and Arrow limits
+
+The adapter holds the whole encoded file in memory, and a Parquet file twice while it is decoded.
+Before it decodes a Parquet file it adds up, for each row group, the uncompressed sizes
+that the file's metadata declares for the projected columns, and refuses the file with
+`RESOURCE_LIMIT` if a row group's total is over `limits.engine_bytes`. It cannot check
+those sizes against the data. The decoder's own buffers, for decompression and
+dictionaries, are not counted toward any limit, so a file can use more memory than its
+declared sizes and the limits suggest. Before it decodes Arrow IPC input, the adapter
+checks each message's body length, the buffer sizes each record batch declares across
+all columns (the declared uncompressed length when a buffer is compressed), and the
+running total of dictionary bytes against `limits.engine_bytes`, and refuses the input
+with `RESOURCE_LIMIT` when one is over. Nested values, timestamps and
+floating-point columns cannot be projected.
+
+### PostgreSQL limits
+
+The adapter connects only through a local Unix socket on Linux, as a role that
+authenticates without a password. It has no TCP, TLS or password support. It reads one
+ordinary table per source in a read-only repeatable-read transaction, and holds the
+result for the run. `inspect` refuses a PostgreSQL binding with `UNSUPPORTED_CAPABILITY`:
+check the projection with bound validation instead, `recipe.validate(files)`.
+
+## Recipes and runs
+
+| Area | Supported |
+| --- | --- |
+| Authoring | Python and TypeScript authoring that compile to the same recipe hash; the `iresiphi.build` document builders |
+| Saved recipes | `.iresiphi` documents, format `0.1`, saved pretty-printed for review and reopened by either language with the same hash |
+| Outputs | One row per source, population or detail record; summaries; summaries of outputs; [stacks of outputs](authoring.md#sources-with-different-layouts); every declared output is written, including one that only feeds a summary |
+| Results | Typed results in memory, and bundle directories published in one rename; a run that fails publishes nothing |
+| Evidence | Evidence for lines that did not resolve by default, and for every line with `evidence: "full"` |
+
+### Resource limits
+
+Every run is admitted under the limits in its policy. The defaults are listed in
+[the preview guide](preview.md#resource-profile). They are admission limits, not
+measured capacity, and they do not cap process memory. Run Iresiphi in an OS-limited
+process if you need a hard memory ceiling.
+
+## Validation workflows
+
+The [quickstart](quickstart.md) is the release's clean-install check: it runs from an
+empty directory with only the wheel installed. Release qualification also runs two recipe
+workflows from public instructions, freight review and a non-freight operational report
+([#205](https://github.com/andrew3stedall/iresiphi/issues/205)).

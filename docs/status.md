@@ -213,10 +213,14 @@ Its customers stay under the default budget and are held.
 The broad product specification
 [#1](https://github.com/andrew3stedall/iresiphi/issues/1) remains a roadmap
 umbrella. Later slices added Node bindings, allocation, a SQLite source with eligibility filtering and same-database
-lookup target reduction, and key transfer to a SQLite lookup target. Still deferred: remote and dataframe connectors, other
+lookup target reduction, and key transfer to a SQLite lookup target. Still deferred: remote connectors, other
 pushdown, other transfers, staging and wider hybrid execution, and other platforms. These
 require their own bounded delivery specifications; they are not claims of this
 preview.
+
+The release's supported, experimental and unsupported paths, including the
+experimental dataframe binding (`arrow_table`), are listed in the
+[support matrix](support.md).
 
 Before any package publication, recheck crate/PyPI names and account ownership,
 retain the exact release commit's CI artifacts durably, and review its dependency

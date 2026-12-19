@@ -4,7 +4,7 @@
 
 Save the recipe as a reviewable `.iresiphi` document. Bind it to files or tables, validate it, and run its declared outputs directly from those sources. Iresiphi handles the execution stages. You can rebind the same recipe for fresh data that fits its declared source structure without maintaining intermediate datasets or running each stage yourself. Output evidence helps you trace results and identify unresolved records.
 
-Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview. See the [preview guide](docs/preview.md) for installation, source formats and limits.
+Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview. The [quickstart](docs/quickstart.md) goes from a clean install to a saved recipe that runs on each month's files. The [support matrix](docs/support.md) lists the supported platforms, sources and limits.
 
 ## Example: check an invoice against contracted rates
 
@@ -174,17 +174,18 @@ Both programs build the same recipe, with the same hash. `recipe.save("review.ir
 
 A recipe holds no paths. You name the files when you run it, by the name each source has in the recipe: `rsp.json(path)`, `rsp.ndjson(path)`, `rsp.csv(path)`, `rsp.xlsx(path, sheet="Review")` or `rsp.sqlite(path, table="orders")`. In TypeScript, the options go in an object: `rsp.xlsx(path, {sheet: 'Review'})`.
 
-Use `rsp.parquet(path)` for Parquet or `rsp.arrow(path)` for Arrow IPC in either language. In Python, `rsp.arrow_table(frame)` supplies a scoped binding for a PyArrow table or a pandas or Polars dataframe. See [Parquet and Arrow sources](docs/preview.md#parquet-and-arrow-sources).
+Parquet (`rsp.parquet(path)`), Arrow IPC (`rsp.arrow(path)`), Python dataframes (`rsp.arrow_table(frame)`) and PostgreSQL over a local socket (`rsp.postgres(...)`) are experimental: the release checks do not run them on the installed wheel. The [support matrix](docs/support.md#sources) gives their memory and access limits.
 
 A run reads the files you name and no others. Give it a `destination` to write the results to a new directory instead of keeping them in memory. To restrict a service to certain directories, or to change the resource limits, pass a [policy](docs/wiki/builders/runtime-bindings-policy.md#policy).
 
 ## Where to go next
 
+- [Quickstart](docs/quickstart.md) saves a recipe, runs it on two months of files, traces what did not resolve, and repairs it when a file changes shape.
 - [Write a recipe in Python](docs/authoring.md) covers summaries, detail rows, populations and allocation. The [Python reference](docs/wiki/README.md) has every function, with an example. [Node.js bindings](docs/node.md) shows the same in TypeScript.
 - [Larger examples](examples/authoring) include [this review for two suppliers](examples/authoring/invoice_review.py) with different file layouts. The [TypeScript versions](bindings/node/examples) compile to the same recipes.
 - [Trace a result back to its inputs](docs/reconciliation.md) through the evidence a run records.
 - [Dataset modeling guide](docs/modeling.md) explains grain, relationships and status in three scenarios.
-- [Preview guide](docs/preview.md) lists the supported features and limits.
+- [Support matrix](docs/support.md) states what the release supports and how each claim is checked; the [preview guide](docs/preview.md) describes every feature.
 - [Recipe documents and builders](docs/builders.md) is for writing the document itself, from Python dictionaries.
 
 ## Design direction
@@ -270,8 +271,9 @@ The Node.js 22 and 24 bindings are [built from source](docs/node.md).
 [SQLite sources and source placement](docs/sqlite.md) covers running an eligibility filter at the source and sending lookup keys to a SQLite target.
 
 The 0.1.0 Rust/Python developer preview is implemented but has not been published
-to crates.io or PyPI. Its scope and remaining limitations are described in the
-[preview guide](docs/preview.md). Preview decisions are tracked in the
+to crates.io or PyPI. The [support matrix](docs/support.md) states what a release
+candidate supports and how it is qualified. The [preview guide](docs/preview.md)
+describes the scope and remaining limitations. Preview decisions are tracked in the
 [developer-preview map](https://github.com/andrew3stedall/iresiphi/issues/2).
 Its resolution comments govern preview contracts; the design direction above
 preserves broader product intent.
