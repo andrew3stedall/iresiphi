@@ -1,10 +1,14 @@
 # Iresiphi
 
-**Iresiphi** (isiZulu for “recipe”) is a data integration library. You describe what each file holds, how the records relate and what you want to know. It checks the description, runs it over your files, and keeps the rows it could not match along with the reason.
+**Iresiphi** (isiZulu for “recipe”) is a library for authoring and maintaining reusable recipes across datasets. In a recipe, you describe what each source record represents, how records relate, which transformations and aggregations apply, and which outputs you want. The inputs can keep their native schemas and levels of detail.
 
-Recipes are written in Python or TypeScript and run by a shared Rust core. Inputs are JSON, NDJSON, CSV, XLSX and SQLite. Nothing is published yet: version 0.1.0 is a developer preview that you build from source.
+Save the recipe as a reviewable `.iresiphi` document. Bind it to files or tables, validate it, and run its declared outputs directly from those sources. Iresiphi handles the execution stages. You can rebind the same recipe for fresh data that fits its declared source structure without maintaining intermediate datasets or running each stage yourself. Output evidence helps you trace results and identify unresolved records.
+
+Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview. See the [preview guide](docs/preview.md) for installation, source formats and limits.
 
 ## Example: check an invoice against contracted rates
+
+Freight reconciliation is one use case for the recipe model. This example relates invoice lines, product mappings and dated rates while keeping the invoice-line grain.
 
 A supplier bills for “service A”. The contract lists that item as `shared`, at a rate that depends on the date. Was each line billed correctly?
 
@@ -284,7 +288,7 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 - [Implementation status](docs/status.md) records completed work, verification gates and remaining scope.
 - [Engine and bindings evidence](docs/research/preview-engine-bindings.md) records primary-source findings and implementation acceptance gates.
 - [Code map](docs/code-map.md) follows one run through the code, for anyone about to change it.
-- [Design notes](DESIGN.md) record the current intent, the pilot gate that tests it, and the original design questions with their answers.
+- [Design notes](DESIGN.md) record the current intent, the workflows used to validate it, and the original design questions with their answers.
 - [Shared terminology](CONTEXT.md) defines the domain language.
 - [Sources and execution](docs/design/sources-and-execution.md) captures format/location independence, cross-source composition, and proposed execution strategies.
 - [Domain grounding](docs/research/domain-grounding.md) examines related systems, documented tradeoffs, correctness pitfalls, lineage, and execution options. It includes a worked example and distinguishes evidence from hypotheses for Iresiphi.

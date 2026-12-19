@@ -10,34 +10,19 @@ Iresiphi aims to let engineers preserve source structures and define reusable in
 
 ## Current intent
 
-The decisions below were settled on 1 December 2026, after a review of the preview against these notes. They take precedence over the broader requirements later in this file. Those requirements remain the long-term direction.
+**Core promise.** Iresiphi lets engineers define a reusable view across datasets. A recipe describes how each dataset contributes to that view through relationships, transformations and grain, and declares the outputs to produce. Engineers can run an output directly from its bound sources without manually running or materialising a chain of intermediate stages.
 
-**Core promise.** Iresiphi is a reconciliation tool before it is an integration engine. An engineer must be able to trace every output line to the source records and relationships behind it, and every exception must name its cause. Cross-source composition and execution placement are later expansions, and they must keep that guarantee.
+**Recipes are data.** A recipe is a saved `.iresiphi` document that can be reviewed, compared and reused with new bindings. Python and TypeScript authoring compile to this document. Source locations and file-format details belong in bindings so the recipe can be reused across deliveries.
 
-**Anchor workflow.** Freight invoice reconciliation drives what is built next. Supplier invoices stay in their native schema, bridge keys map products to rate classes, and charges are checked against dated rate sheets. Features that do not serve this workflow wait.
+**Traceability.** Output lines can be traced to the source records and relationships behind them. The default records full evidence for unresolved and ambiguous lines and counts matched lines. Full per-line evidence is opt-in.
 
-**Recipes are data.** A recipe is a saved `.iresiphi` document that can be reviewed, compared, and reused from any binding. In Python and TypeScript a recipe is written as records, lookups and expressions, and both compile to this document. They do not replace it.
+**Reference use case.** Freight invoice reconciliation exercises native source layouts, product-to-rate mappings, date-qualified relationships and line-level evidence. It is one way to validate the recipe model.
 
-**Evidence.** The default records full evidence for unresolved and ambiguous lines and counts matched lines. Full per-line evidence is opt-in. New evidence work starts only when a reviewer cannot trace a wrong value with the evidence available.
+### MVP validation
 
-**Performance.** Generated workloads of 100,000 lines and more are measured, and the results are in `docs/measurements`. Bridge lookup memory at real freight delivery volume has not been measured. Other optimisation waits for a measured problem or for the baseline comparison below.
+Use a clean install to author, save, review and run a recipe that brings together datasets at different grains. Verify the requested outputs against expected results, trace an incorrect or unresolved line, then rebind fresh inputs and rerun the saved recipe. The workflow should require no user-managed intermediate datasets. Record authoring effort, preparation steps and where the recipe was hard to change or reuse.
 
-### Alignment gate
-
-The original problem counts as solved only after a supervised pilot:
-
-- **Scope.** One supplier, preferably the one with the most ambiguous product mappings, multi-hop bridges, and manual correction today. One operator runs the pilot from a locally built wheel. Nothing is published to PyPI or npm before the gate passes.
-- **Baseline.** The operator's current freight process, whether a script, a spreadsheet, or a manual check. The comparison uses the same three deliveries for both. No script is written only for the comparison.
-- **Pass.** Both conditions must hold:
-  - Accuracy: across all three deliveries, every output line matches an independent ledger and every exception is named.
-  - Effort: by the third delivery, hands-on time is lower than the baseline, and changes are limited to bindings and rate sheets. Recipe logic is not edited.
-- **Failure.** If accuracy fails, fix correctness before anything else. If accuracy holds and effort does not fall, investigate how recipes are authored before adding features.
-
-The evaluation method is described in [Evaluating Iresiphi against its original intent](docs/research/library-evaluation.md).
-
-### Deferred
-
-The source families, hybrid execution, and planning requirements under [Source and execution requirements](#source-and-execution-requirements) are deferred goals, not current requirements. JSON, NDJSON, CSV, XLSX and SQLite sources exist. The pilot's data chooses the next adapter.
+Exercise the same model on a second workflow outside freight to expose assumptions that the reference case cannot test. A supervised freight pilot can provide additional evidence on correctness and operator effort. The [freight evaluation method](docs/research/library-evaluation.md) describes that study.
 
 ## Vocabulary
 
