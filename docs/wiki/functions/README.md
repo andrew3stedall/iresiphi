@@ -323,7 +323,7 @@ with iresiphi.load("examples/customer_month.iresiphi") as recipe:
 
 ## `save`
 
-Write a [`Recipe`](../classes/recipe.md) to a **new** `.iresiphi` file using Rust's exact UTF-8 JSON serializer. `recipe.save(path)` does the same.
+Write a [`Recipe`](../classes/recipe.md) to a **new** `.iresiphi` file, indented one field or item to a line so that Git shows a rule edit on its own lines. `recipe.save(path)` does the same.
 
 ### Syntax
 
