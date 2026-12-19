@@ -255,6 +255,49 @@ and whatever is added to it. Read it with `single`. `sum` of it raises an error.
 The finished rows that a later summary reads stay in memory until it has read them, and
 count toward `limits.retained_bytes`.
 
+### Sources with different layouts
+
+Two suppliers can send the same kind of record in different shapes, for example one as
+nested JSON and the other as a flat CSV file. Write one output for each layout, with the
+same column names, and `stack` them into one table:
+
+```python
+def lines_of(source, id):
+    return rsp.output(id, one_row_per=source, columns={
+        "carrier": source.carrier, "invoice": source.invoice, "period": source.period,
+        "line": source.line, "charge": source.charge,
+    })
+
+a_lines = lines_of(carrier_a, "a_lines")
+b_lines = lines_of(carrier_b, "b_lines")
+lines = rsp.stack("lines", [a_lines, b_lines])
+by_carrier_period = rsp.output("by_carrier_period", one_row_per=[lines.carrier, lines.period], columns={
+    "charge": lines.charge.sum(),
+    "lines": rsp.count(lines),
+})
+recipe = rsp.recipe("Freight from two layouts", [a_lines, b_lines, lines, by_carrier_period])
+```
+
+[`examples/authoring/stacked_freight.py`](../examples/authoring/stacked_freight.py) is the
+whole recipe. A delivery of either layout binds to its own source, and the recipe hash stays the same.
+
+- The stack has the rows of the first output, then those of the next. No row is merged,
+  deduplicated or dropped, so two rows with the same keys both stay.
+- Every part has the same columns with the same types, and the same grain: all of them
+  have one row per record, or all of them are summaries with the same `one_row_per`. A
+  stack of rows has no `filter` of its own. Filter the parts, or the summary that reads it.
+- Each part is an earlier output, and the recipe lists it.
+- A row's `_status` and `_reason` carry over from its part. Its evidence names the source
+  and the place in that source's file of the record it came from, such as
+  `/invoices/0/lines/1` in the JSON file or `record:3` in the CSV file.
+- A column is as restrictive as its most restrictive part. If one part repeats a value
+  from a coarser record, such as a per-invoice surcharge on each line, `sum` of the
+  stacked column raises an error even though the other part's value is its own.
+- `manifest["counts"]["lines"]["stacked"]` lists the parts, and `explain` and the schema
+  name every part a column comes from.
+- A fault in one layout's file names the part, the stack and every summary of it in
+  `affected_outputs`.
+
 ## Populations and shares
 
 A population has a row for every record in every month, including months where

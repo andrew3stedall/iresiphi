@@ -34,6 +34,8 @@ interface Finished {
   id: string; columns: Map<string, AnyExpr>; declared: Json; anchor: Source; uses: Relationship[]; scope: Scope;
   /** The output whose rows this one groups. */
   summarises?: Finished;
+  /** Further outputs whose rows follow those of `summarises`, for a stack. */
+  stacked?: Finished[];
 }
 /** What rows of a source are: reached by which lookups, and which row they are a value of. */
 interface Place {source: Source; path: Relationship[]; scope: Scope}
@@ -930,6 +932,42 @@ function belongs(value: AnyExpr, scope: Scope, what: string): void {
     sameScope(value.scope, scope.parent) ? `; make one row per ${scope.name} source row and lookup() ${value.scope.name}` : ''}`);
 }
 
+/**
+ * One table of the rows of earlier outputs: the first output's rows, then the next's.
+ *
+ * Use it when sources of different layouts, such as nested JSON and a flat CSV file,
+ * each have an output with the same columns, and one summary should read them all:
+ *
+ * ```ts
+ * const lines = stack('lines', [aLines, bLines]);
+ * const byCarrier = output('by_carrier', {oneRowPer: lines.carrier, columns: {charge: lines.charge.sum()}});
+ * ```
+ *
+ * Every output has the same columns with the same types and one row per record, or is a
+ * summary with the same `oneRowPer`. No row is merged or dropped, so two rows with the
+ * same keys both stay, and each names the record it came from. A value that one of them
+ * repeats from a coarser record is not added up in the stack.
+ */
+export function stack<O extends AnyOutput>(id: string, outputs: readonly [O, ...AnyOutput[]]): O {
+  if (!Array.isArray(outputs) || outputs.length < 2)
+    throw new TypeError(`stack takes a list of two or more outputs, such as stack('${id}', [aLines, bLines])`);
+  const [first, ...rest] = outputs.map(table => outputOf(table, 'stack()'));
+  const names = [...first!.columns.keys()];
+  rest.forEach((part, at) => {
+    if (part === first || rest.slice(0, at).includes(part)) throw new TypeError(`stack ${id}: ${part.id} is listed twice`);
+    const theirs = [...part.columns.keys()];
+    const different = [...new Set([...names, ...theirs])].filter(name => !names.includes(name) || !theirs.includes(name)).sort();
+    if (different.length)
+      throw new TypeError(`stack ${id}: ${first!.id} and ${part.id} must have the same columns; only one of them has ${different.join(', ')}`);
+  });
+  const read = (name: string): AnyExpr =>
+    new Expr(first!.columns.get(name)!.kind, ref(first!.id, name), `${first!.id}.${name}`, first!.scope);
+  return finish({id, anchor: first!.anchor, uses: [first!, ...rest].flatMap(part => part.uses), summarises: first, stacked: rest,
+    columns: new Map(names.map(name => [name, read(name)])),
+    declared: {...stated({id, anchor: first!.id, stack: rest.map(part => part.id)}),
+      columns: names.map(name => ({name, expr: ref(first!.id, name)}))}});
+}
+
 function rowOutput(id: string, {source: anchor, path, scope}: Place, columns: Map<string, AnyExpr>, eligible: Condition | undefined,
   filter: Condition | undefined, include: AnyRows[]): Omit<Finished, 'scope'> {
   if (path.length) throw new TypeError(`oneRowPer is ${path.at(-1)!.id}, a looked-up row; pass the rows it was looked up from`);
@@ -1053,24 +1091,31 @@ function relationshipsOf(uses: Relationship[]): Map<string, Relationship> {
   return found;
 }
 
-/** The output whose rows the engine reads for this one, which the recipe then has to hold. */
-const readBy = ({summarises: lines, declared}: Finished) => lines && declared.anchor === lines.id ? lines : undefined;
+/** The outputs whose rows the engine reads for this one, which the recipe then has to hold. */
+const readBy = ({summarises: lines, declared, stacked = []}: Finished): Finished[] =>
+  [...(lines && declared.anchor === lines.id ? [lines] : []), ...stacked];
 
 /** `outputs` as given, except that one that reads another comes after it. */
 function inOrder(name: string, outputs: Finished[]): Finished[] {
   const waiting: Finished[] = [], ordered: Finished[] = [];
   let missing: [Finished, Finished] | undefined;
-  for (let table of outputs) {
-    const at = waiting.push(table) - 1;
-    for (let read = readBy(table); read && !outputs.includes(read) && !waiting.includes(read); table = read, read = readBy(table)) {
-      if (outputs.some(({id}) => id === read!.id)) throw new TypeError(`${table.id} summarises another output called "${read.id}" than this recipe has`);
+  /** Put each output that `table` reads, and the recipe does not give, before it. */
+  const held = (table: Finished): void => {
+    for (const read of readBy(table)) {
+      if (outputs.includes(read) || waiting.includes(read)) continue;
+      if (outputs.some(({id}) => id === read.id)) throw new TypeError(`${table.id} summarises another output called "${read.id}" than this recipe has`);
       missing ??= [table, read];
-      waiting.splice(at, 0, read);
+      waiting.splice(waiting.indexOf(table), 0, read);
+      held(read);
     }
+  };
+  for (const table of outputs) {
+    waiting.push(table);
+    held(table);
   }
   while (waiting.length) {
-    // Each output reads one that was made before it, so there is always one to take.
-    const ready = waiting.findIndex(table => !waiting.includes(readBy(table)!));
+    // Each output reads ones that were made before it, so there is always one to take.
+    const ready = waiting.findIndex(table => !readBy(table).some(read => waiting.includes(read)));
     ordered.push(...waiting.splice(ready, 1));
   }
   if (missing)

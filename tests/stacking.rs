@@ -427,10 +427,17 @@ fn a_fault_in_one_layout_names_the_stack_and_its_summary() {
     let root = tempfile::tempdir().unwrap();
     let recipe = load(&document());
     let broken = B_CSV.replace("charge", "amount");
-    let report = run(&recipe, &bindings(root.path(), A_JSON, &broken), &policy(root.path()));
+    let report = run(
+        &recipe,
+        &bindings(root.path(), A_JSON, &broken),
+        &policy(root.path()),
+    );
     assert_eq!(report.status.as_str(), "failed");
     let d = &report.diagnostics[0];
     assert_eq!(d.subject.as_deref(), Some("source:b"));
-    assert_eq!(d.affected_outputs, ["b_lines", "lines", "by_carrier_period"]);
+    assert_eq!(
+        d.affected_outputs,
+        ["b_lines", "lines", "by_carrier_period"]
+    );
     assert!(report.tables.is_empty());
 }

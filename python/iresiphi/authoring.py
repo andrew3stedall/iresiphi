@@ -1005,16 +1005,19 @@ class Output:
     """A finished table. Read a column as ``lines.billed`` or ``lines["billed"]`` to total it in another output."""
 
     def __init__(self, id: str, columns: Mapping[str, Expr], declared: dict[str, Any], anchor: _Source,
-                 uses: tuple[_Relationship, ...], summarises: Output | None = None):
+                 uses: tuple[_Relationship, ...], summarises: Output | None = None,
+                 stacked: tuple[Output, ...] = ()):
         self._id, self._columns, self._declared = id, dict(columns), declared
         self._anchor, self._uses, self._summarises = anchor, uses, summarises
+        self._stacked = stacked
         self._scope = _Scope(id, self, parent=_Scope(f"group of {id}", self))
 
     @property
-    def _reads(self) -> Output | None:
-        """The output whose rows the engine reads for this one, which the recipe then has to hold."""
+    def _reads(self) -> list[Output]:
+        """The outputs whose rows the engine reads for this one, which the recipe then has to hold."""
         lines = self._summarises
-        return lines if lines is not None and self._declared["anchor"] == lines._id else None
+        first = [lines] if lines is not None and self._declared["anchor"] == lines._id else []
+        return [*first, *self._stacked]
 
     def __getitem__(self, name: str) -> Expr:
         if name not in self._columns:
@@ -1066,6 +1069,37 @@ def output(id: str, *, one_row_per: Record | Expr | Sequence[Expr], columns: Map
             not isinstance(one_row_per, (list, tuple)) or any(not isinstance(key, Expr) for key in one_row_per)):
         _are_rows(one_row_per, "one_row_per")
     return _summary(id, [one_row_per] if isinstance(one_row_per, Expr) else list(one_row_per), values, filter)
+
+
+def stack(id: str, outputs: Sequence[Output]) -> Output:
+    """One table of the rows of earlier outputs: the first output's rows, then the next's.
+
+    Use it when sources of different layouts, such as nested JSON and a flat CSV file,
+    each have an output with the same columns, and one summary should read them all::
+
+        lines = stack("lines", [a_lines, b_lines])
+        by_carrier = output("by_carrier", one_row_per=lines.carrier, columns={"charge": lines.charge.sum()})
+
+    Every output has the same columns with the same types and one row per record, or
+    is a summary with the same ``one_row_per``. No row is merged or dropped, so two
+    rows with the same keys both stay, and each names the record it came from. A value
+    that one of them repeats from a coarser record is not added up in the stack."""
+    parts = list(outputs) if isinstance(outputs, (list, tuple)) else None
+    if parts is None or len(parts) < 2 or any(not isinstance(part, Output) for part in parts):
+        raise TypeError(f"stack takes a list of two or more outputs, such as stack({id!r}, [a_lines, b_lines])")
+    first, rest = parts[0], parts[1:]
+    names = list(first._columns)
+    for at, part in enumerate(rest):
+        if part is first or any(part is other for other in rest[:at]):
+            raise ValueError(f"stack {id}: {part._id} is listed twice")
+        if set(part._columns) != set(names):
+            different = sorted(set(part._columns) ^ set(names))
+            raise ValueError(f"stack {id}: {first._id} and {part._id} must have the same columns; "
+                             f"only one of them has {', '.join(different)}")
+    declared = b.output(id, first._id, [b.column(name, first[name]._declared) for name in names],
+                        stack=[part._id for part in rest])
+    uses = tuple(step for part in parts for step in part._uses)
+    return Output(id, {name: first[name] for name in names}, declared, first._anchor, uses, first, tuple(rest))
 
 
 def _row_output(id: str, rows: Record, columns: dict[str, Expr], eligible: Expr | None, filter: Expr | None,
@@ -1265,19 +1299,27 @@ def _in_order(name: str, outputs: list[Output]) -> list[Output]:
     """``outputs`` as given, except that one that reads another comes after it."""
     waiting: list[Output] = []
     missing = None
-    for table in outputs:
-        at = len(waiting)
-        waiting.append(table)
-        while (read := table._reads) is not None and not any(read is known for known in outputs + waiting):
+
+    def held(table: Output) -> None:
+        """Put each output that ``table`` reads, and the recipe does not give, before it."""
+        nonlocal missing
+        for read in table._reads:
+            if any(read is known for known in outputs + waiting):
+                continue
             if any(read._id == known._id for known in outputs):
                 raise ValueError(f"{table._id} summarises another output called {read._id!r} than this recipe has")
             missing = missing or (table, read)
-            waiting.insert(at, read)
-            table = read
+            waiting.insert(next(i for i, known in enumerate(waiting) if known is table), read)
+            held(read)
+
+    for table in outputs:
+        waiting.append(table)
+        held(table)
     ordered: list[Output] = []
     while waiting:
-        # Each output reads one that was made before it, so there is always one to take.
-        ready = next(table for table in waiting if not any(table._reads is later for later in waiting))
+        # Each output reads ones that were made before it, so there is always one to take.
+        ready = next(table for table in waiting
+                     if not any(read is later for read in table._reads for later in waiting))
         waiting.remove(ready)
         ordered.append(ready)
     if missing is not None:

@@ -226,6 +226,21 @@ Defines a result table returning an [`Output`](../classes/output.md). See [`Outp
 
 ---
 
+## `stack`
+
+```ts
+rsp.stack<O extends AnyOutput>(id: string, outputs: readonly [O, ...AnyOutput[]]): O
+```
+
+One table of the rows of earlier outputs: the first output's rows, then the next's. Every output has the same columns with the same types, and all have one row per record or are all summaries with the same `oneRowPer`. No row is merged or dropped, and each row's evidence names the record it came from. The result has the first output's columns. Throws `TypeError` when `outputs` is not two or more outputs, when one is listed twice, or when their columns differ. See [the guide](../../authoring.md#sources-with-different-layouts).
+
+```ts
+const lines = rsp.stack('lines', [aLines, bLines]);
+const byCarrier = rsp.output('by_carrier', {oneRowPer: lines.carrier, columns: {charge: lines.charge.sum()}});
+```
+
+---
+
 ## `recipe`
 
 ```ts

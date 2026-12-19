@@ -67,6 +67,8 @@ export interface OutputDeclaration {
   aggregates?: {name: string; function: AggregateFunction; expr: Expression; filter?: Expression | null; context?: boolean; hidden?: boolean}[];
   computed?: {name: string; expr: Expression}[];
   complete?: string[]; allocations?: AllocationDeclaration[];
+  /** Earlier outputs whose rows follow the anchor output's rows. */
+  stack?: string[];
 }
 export interface RecipeDocument {
   format_version: '0.1'; name: string;

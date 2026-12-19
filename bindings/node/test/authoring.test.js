@@ -435,6 +435,41 @@ describe('populations', () => {
   });
 });
 
+describe('stacks', () => {
+  const carrierA = JSON.stringify([
+    {carrier: 'A', invoice: '1', period: '2026-11', lines: [{line: '1', charge: '10.00'}, {line: '2', charge: '2.50'}]},
+    {carrier: 'A', invoice: '2', period: '2026-12', lines: [{line: '1', charge: '4.00'}]},
+  ]);
+  // Invoice 1 line 1 has the same keys as carrier A's: both rows stay.
+  const carrierB = 'carrier,invoice,period,line,charge\nB,1,2026-11,1,7.00\nB,7,2026-12,1,3.25\n';
+  const {recipe} = require('../dist/examples/stacked_freight.js');
+
+  test('one run over nested JSON and a flat CSV file', async () => {
+    const out = await collect(recipe, {carrier_a: carrierA, carrier_b: carrierB});
+    assert.deepEqual(out.lines.map(r => [r.carrier, r.invoice, r.line, r.charge]), [
+      ['A', '1', '1', '10.00'], ['A', '1', '2', '2.50'], ['A', '2', '1', '4.00'], ['B', '1', '1', '7.00'], ['B', '7', '1', '3.25']]);
+    const totals = out.by_carrier_period.map(r => [r.carrier, r.period, r.charge, r.lines]).sort();
+    assert.deepEqual(totals.map(String), [['A', '2026-11', '12.50', 2], ['A', '2026-12', '4.00', 1],
+      ['B', '2026-11', '7.00', 1], ['B', '2026-12', '3.25', 1]].map(String));
+    assert.deepEqual(recipe.toDict ? recipe.toDict().outputs[2].stack : JSON.parse(recipe.toJson()).outputs[2].stack, ['b_lines']);
+  });
+
+  test('mistakes', () => {
+    const items = rsp.source('items', Line);
+    const first = rsp.output('first', {oneRowPer: items, columns: {id: items.id, sku: items.sku}});
+    const other = rsp.output('other', {oneRowPer: items, columns: {id: items.id, quantity: items.quantity}});
+    const same = rsp.output('same', {oneRowPer: items, columns: {id: items.id, sku: items.quantity}});
+    assert.throws(() => rsp.stack('all', [first]), /a list of two or more outputs/);
+    assert.throws(() => rsp.stack('all', first), /a list of two or more outputs/);
+    assert.throws(() => rsp.stack('all', [first, other]), /only one of them has quantity, sku/);
+    assert.throws(() => rsp.stack('all', [first, same, same]), /same is listed twice/);
+    assert.throws(() => rsp.recipe('all', [first, same, rsp.stack('all', [first, same])]), /stacked columns have one type/);
+    const second = rsp.output('second', {oneRowPer: items, columns: {id: items.id, sku: items.sku}});
+    assert.throws(() => rsp.recipe('r', [rsp.stack('all', [first, second])]),
+      /all summarises the rows of first, which the recipe does not make/);
+  });
+});
+
 describe('a mistake the compiler cannot see fails on the line that holds it', () => {
   const price = priced(), refund = lines.details(refunds, {on: {line: lines.id}}), other = rsp.source('others', Line);
   const review = rsp.output('review', {oneRowPer: lines, columns: {sku: lines.sku, quantity: lines.quantity, price: price.price}});

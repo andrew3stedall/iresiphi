@@ -31,6 +31,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`Record`](classes/record.md) | Base class that says what one row holds; handle type for `source()`, `.lookup()`, `.details()`. |
 | [`recipe`](writing/outputs.md#recipe) | The outputs and what they use, as a checked [`Recipe`](classes/recipe.md). |
 | [`source`](writing/records-and-sources.md#source) | A named input, as rows of a `Record`. |
+| [`stack`](writing/outputs.md#stack) | One table of the rows of earlier outputs with the same columns. |
 | [`status`](writing/outputs.md#status) | Whether a row resolved. |
 | [`text`](writing/records-and-sources.md#fields) | Declare a text field. |
 | [`valid_on`](writing/related-rows.md#valid_on) | Condition: a row is in effect on a date. |

@@ -687,6 +687,64 @@ class Layouts(unittest.TestCase):
                          [("o1", D("2.50")), ("o1", D(3)), ("o2", D(4))])
 
 
+
+class Stacks(unittest.TestCase):
+    """Sources of different layouts made one table, then totalled as one, in one run."""
+
+    CARRIER_A = json.dumps([
+        {"carrier": "A", "invoice": "1", "period": "2026-11",
+         "lines": [{"line": "1", "charge": "10.00"}, {"line": "2", "charge": "2.50"}]},
+        {"carrier": "A", "invoice": "2", "period": "2026-12", "lines": [{"line": "1", "charge": "4.00"}]},
+    ])
+    # Invoice 1 line 1 has the same keys as carrier A's: both rows stay.
+    CARRIER_B = "carrier,invoice,period,line,charge\nB,1,2026-11,1,7.00\nB,7,2026-12,1,3.25\n"
+
+    def test_one_run_over_nested_json_and_flat_csv(self):
+        # bindings/node/test/authoring.test.js makes the same recipe and expects the same hash.
+        recipe = example("stacked_freight")
+        out = collect(recipe, carrier_a=self.CARRIER_A, carrier_b=self.CARRIER_B)
+        self.assertEqual([(r["carrier"], r["invoice"], r["line"], r["charge"]) for r in out["lines"]], [
+            ("A", "1", "1", D("10.00")), ("A", "1", "2", D("2.50")), ("A", "2", "1", D("4.00")),
+            ("B", "1", "1", D("7.00")), ("B", "7", "1", D("3.25"))])
+        totals = sorted((r["carrier"], r["period"], r["charge"], r["lines"]) for r in out["by_carrier_period"])
+        self.assertEqual(totals, [("A", "2026-11", D("12.50"), 2), ("A", "2026-12", D("4.00"), 1),
+                                  ("B", "2026-11", D("7.00"), 1), ("B", "2026-12", D("3.25"), 1)])
+        self.assertEqual(recipe.to_dict()["outputs"][2]["stack"], ["b_lines"])
+
+    def test_a_fresh_delivery_runs_with_the_same_hash(self):
+        recipe = example("stacked_freight")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "freight.iresiphi"
+            recipe.save(path)
+            reopened = rsp.load(path)
+        self.assertEqual(reopened.hash, recipe.hash)
+        out = collect(reopened, carrier_a=self.CARRIER_A.replace("2026-1", "2027-0"),
+                      carrier_b="carrier,invoice,period,line,charge\nB,9,2027-01,1,1.00\n")
+        totals = sorted((r["carrier"], r["period"], r["charge"]) for r in out["by_carrier_period"])
+        self.assertEqual(totals, [("A", "2027-01", D("12.50")), ("A", "2027-02", D("4.00")), ("B", "2027-01", D("1.00"))])
+
+    def test_mistakes(self):
+        items = rsp.source("items", Line)
+        first = rsp.output("first", one_row_per=items, columns={"id": items.id, "sku": items.sku})
+        other = rsp.output("other", one_row_per=items, columns={"id": items.id, "quantity": items.quantity})
+        same = rsp.output("same", one_row_per=items, columns={"id": items.id, "sku": items.quantity})
+        with self.assertRaisesRegex(TypeError, "a list of two or more outputs"):
+            rsp.stack("all", [first])
+        with self.assertRaisesRegex(TypeError, "a list of two or more outputs"):
+            rsp.stack("all", first)
+        with self.assertRaisesRegex(ValueError, "only one of them has quantity, sku"):
+            rsp.stack("all", [first, other])
+        with self.assertRaisesRegex(ValueError, "same is listed twice"):
+            rsp.stack("all", [first, same, same])
+        # Columns of other types are found by the engine, which checks the finished recipe.
+        with self.assertRaisesRegex(rsp.IresiphiError, "stacked columns have one type"):
+            rsp.recipe("all", [first, same, rsp.stack("all", [first, same])])
+        stacked = rsp.stack("all", [first, rsp.output("second", one_row_per=items, columns={
+            "id": items.id, "sku": items.sku})])
+        with self.assertRaisesRegex(ValueError, "all summarises the rows of first, which the recipe does not make"):
+            rsp.recipe("r", [stacked])
+
+
 class Mistakes(unittest.TestCase):
     """A mistake fails on the line that holds it, with a message that says what to do."""
 

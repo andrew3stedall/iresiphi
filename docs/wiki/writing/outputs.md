@@ -136,6 +136,41 @@ The earlier output may have a filter, or be a summary itself. List every output 
 another one reads in the recipe. See
 [the guide](../../authoring.md#summaries-of-summaries).
 
+### Sources with different layouts
+
+Use [`stack`](#stack) to make one table of outputs with the same columns. See
+[the guide](../../authoring.md#sources-with-different-layouts).
+
+---
+
+## `stack`
+
+One table of the rows of earlier outputs: the first output's rows, then the next's.
+
+```python signature
+rsp.stack(id, outputs)
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `id` | The name of the table. |
+| `outputs` | A list of two or more outputs with the same columns and types, all with one row per record or all summaries with the same `one_row_per`. |
+
+Returns an `rsp.Output`, read like any other. No row is merged or dropped. Raises
+`TypeError` when `outputs` is not a list of two or more outputs, and `ValueError` when an
+output is listed twice or the outputs have different columns. Rust refuses columns of
+different types with `TYPE_MISMATCH` and different grains with `INVALID_GROUPING`.
+
+### Example
+
+```python
+lines = rsp.stack("lines", [a_lines, b_lines])
+by_carrier = rsp.output("by_carrier", one_row_per=lines.carrier, columns={
+    "charge": lines.charge.sum(),
+})
+recipe = rsp.recipe("Freight", [a_lines, b_lines, lines, by_carrier])
+```
+
 ---
 
 ## `status`
