@@ -64,7 +64,7 @@ pub(super) fn read_xlsx(
         .leave_out
         .locate(|name| headers.get(name).map(|col| *col as usize))?;
     let sheet = Sheet {
-        columns: columns(source, &headers, &settings, &formats)?,
+        columns: columns(source, &headers, &settings, &formats, policy)?,
         row_label: format!("{name}!"),
         settings: &settings,
         cells,
@@ -128,12 +128,13 @@ fn columns<'a>(
     headers: &BTreeMap<String, u32>,
     settings: &XlsxSettings,
     formats: &'a Formats,
+    policy: &Policy,
 ) -> Result<Vec<Column<'a>>> {
     let column = |(name, field): (&'a String, &'a Field)| {
         let header = field.path.strip_prefix('/').unwrap_or(&field.path);
         let index = *headers.get(header).ok_or_else(|| {
-            let message = format!("missing XLSX column {header}");
-            err("INVALID_PROJECTION", message)
+            let names = headers.keys().map(String::as_str);
+            super::schemas::missing_column("XLSX column", name, header, source, names, policy)
         })?;
         let label = format!("{}!{}", settings.sheet, column_letters(index));
         Ok(Column {

@@ -3,13 +3,14 @@
 use super::{
     bindings::{check_settings, in_file},
     budgets::limit,
-    csv::{CsvRecords, HEADER_HINT},
+    csv::CsvRecords,
     csv_settings::CsvDialect,
     encodings::to_utf8,
     err,
     files::read_bytes,
     formats::Formats,
     json::{json_preflight, json_root, raw_json_lookup},
+    json_records::JSON_PATH_HINT,
     ndjson::{json_document, source_of_lines},
     snapshots::{document_key, nested_snapshots, sqlite_snapshots},
     sqlite, tag_source,
@@ -174,6 +175,63 @@ fn missing(what: &str, name: &str) -> Error {
     )
 }
 
+/// Most column names a missing-column diagnostic lists.
+const CANDIDATES: usize = 10;
+
+/// What to do when a declared column is not in the file.
+const RENAMED_COLUMN_HINT: &str = "If the file now names the column differently, give the field that name as its path in the recipe, such as path=\"Rate\" in Python or {path: 'Rate'} in TypeScript, and save it. The recipe then has a new hash: a renamed column changes what the recipe reads, so a new binding alone cannot repair it. If the names are not on the first line, say which line they are on in the binding, such as header_row 4.";
+
+/// A declared column that the header of a CSV or XLSX file does not name. The
+/// columns that no field reads are the likely new names. They are counted in the
+/// message and listed in `values` only where the policy allows diagnostic values,
+/// because a header read from the wrong line holds record data.
+pub(super) fn missing_column<'h>(
+    what: &str,
+    name: &str,
+    path: &str,
+    source: &Source,
+    headers: impl IntoIterator<Item = &'h str>,
+    policy: &Policy,
+) -> Error {
+    let read: BTreeSet<&str> = source
+        .projection
+        .fields
+        .values()
+        .map(|f| f.path.strip_prefix('/').unwrap_or(&f.path))
+        .collect();
+    let unread: Vec<&str> = headers.into_iter().filter(|h| !read.contains(h)).collect();
+    let field = match name == path {
+        true => String::new(),
+        false => format!(" for field {name}"),
+    };
+    let mut message = format!(
+        "declared {what} {path}{field} is not present in the source; the source has {} column{} that no field reads",
+        unread.len(),
+        if unread.len() == 1 { "" } else { "s" },
+    );
+    let mut hint = RENAMED_COLUMN_HINT.to_owned();
+    if !unread.is_empty() {
+        if policy.diagnostic_values {
+            if unread.len() > CANDIDATES {
+                message += &format!(", the first {CANDIDATES} listed");
+            }
+        } else {
+            hint +=
+                " Allow diagnostic_values in the policy to list the columns that no field reads.";
+        }
+    }
+    err("INVALID_PROJECTION", message)
+        .with_remediation(hint)
+        .with_values(
+            policy.diagnostic_values && !unread.is_empty(),
+            unread
+                .iter()
+                .take(CANDIDATES)
+                .map(|h| serde_json::Value::String((*h).to_owned()))
+                .collect(),
+        )
+}
+
 /// Check that the header record names every declared column once.
 fn inspect_csv(
     source: &Source,
@@ -184,10 +242,18 @@ fn inspect_csv(
 ) -> Result<()> {
     let mut reader = CsvRecords::new(bytes, dialect, policy.limits.field_bytes, cancel);
     let headers = reader.header()?;
-    for field in source.projection.fields.values() {
+    for (name, field) in &source.projection.fields {
         let path = field.path.strip_prefix('/').unwrap_or(&field.path);
         if !headers.iter().any(|h| h == path) {
-            return Err(missing("CSV column", path).with_remediation(HEADER_HINT));
+            let names = headers.iter().map(|h| h.as_ref());
+            return Err(missing_column(
+                "CSV column",
+                name,
+                path,
+                source,
+                names,
+                policy,
+            ));
         }
     }
     dialect
@@ -237,10 +303,18 @@ fn inspect_xlsx(
             return Err(err("INVALID_XLSX", "duplicate worksheet header"));
         }
     }
-    for field in source.projection.fields.values() {
+    for (name, field) in &source.projection.fields {
         let header = field.path.strip_prefix('/').unwrap_or(&field.path);
         if !headers.contains(header) {
-            return Err(missing("XLSX column", header));
+            let names = headers.iter().map(String::as_str);
+            return Err(missing_column(
+                "XLSX column",
+                name,
+                header,
+                source,
+                names,
+                policy,
+            ));
         }
     }
     settings
@@ -259,12 +333,41 @@ fn inspect_json(source: &Source, root: &serde_json::value::RawValue) -> Result<(
             return Err(missing("JSON array", array));
         }
     }
+    // Without an array the document is the one record, so a field that is not a
+    // header is checked with the words a run uses for a record's field.
     let whole_document = projection.array.is_none();
-    let mut fields = projection.fields.values();
-    while let Some(field) = fields.find(|f| (f.header || whole_document) && !f.nullable) {
-        let found = raw_json_lookup(root, &field.path)?;
-        if found.is_none_or(|v| v.get().trim() == "null") {
-            return Err(missing("JSON field", &field.path));
+    let checked = projection
+        .fields
+        .iter()
+        .filter(|(_, f)| (f.header || whole_document) && !f.nullable);
+    for (name, field) in checked {
+        match raw_json_lookup(root, &field.path)? {
+            None if field.header => {
+                return Err(missing("JSON field", &field.path).with_remediation(JSON_PATH_HINT));
+            }
+            None => {
+                return Err(err(
+                    "NULL_REQUIRED",
+                    format!(
+                        "field {name}: the record has nothing at {}, and the field is not nullable",
+                        field.path
+                    ),
+                )
+                .with_remediation(JSON_PATH_HINT)
+                .with_loosening("Declare the field nullable."));
+            }
+            Some(v) if v.get().trim() == "null" => {
+                return Err(err(
+                    "NULL_REQUIRED",
+                    format!(
+                        "field {name}: the value at {} is null, and the field is not nullable",
+                        field.path
+                    ),
+                )
+                .with_remediation("Supply the value in the file.")
+                .with_loosening("Declare the field nullable."));
+            }
+            Some(_) => {}
         }
     }
     Ok(())

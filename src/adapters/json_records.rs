@@ -47,6 +47,8 @@ const CANCEL_EVERY: u32 = 4096;
 const LINEAR_KEYS: usize = 16;
 const CANCELLED: &str = "source read cancelled";
 pub(super) const DUPLICATE: &str = "duplicate JSON key";
+/// What to do when a declared JSON pointer names nothing.
+pub(super) const JSON_PATH_HINT: &str = "If the file now holds the value under another key or at another depth, give the field that JSON pointer as its path in the recipe, such as path=\"/details/quantity\" in Python or {path: '/details/quantity'} in TypeScript, and save it. The recipe then has a new hash: a moved field changes what the recipe reads, so a new binding alone cannot repair it. Where some records leave the value out, declare the field nullable.";
 
 /// What one pointer resolved to.
 #[derive(Default)]
@@ -605,7 +607,41 @@ fn convert(
 ) -> Result<(serde_json::Value, Value)> {
     let differs = |stored: &str, value: String| misfit(name, field, stored, value);
     let raw = match found {
+        // A pointer that names nothing is told apart from an explicit null: the first
+        // is usually a renamed or moved key, which only the recipe can repair.
+        Found::Absent if !field.nullable && field.header => {
+            return Err(err(
+                "INVALID_PROJECTION",
+                format!(
+                    "declared JSON field {} is not present in the source",
+                    field.path
+                ),
+            )
+            .with_remediation(JSON_PATH_HINT));
+        }
+        Found::Absent if !field.nullable => {
+            return Err(err(
+                "NULL_REQUIRED",
+                format!(
+                    "field {name}: the record has nothing at {}, and the field is not nullable",
+                    field.path
+                ),
+            )
+            .with_remediation(JSON_PATH_HINT)
+            .with_loosening("Declare the field nullable."));
+        }
         Found::Absent => serde_json::Value::Null,
+        Found::Value(serde_json::Value::Null) if !field.nullable => {
+            return Err(err(
+                "NULL_REQUIRED",
+                format!(
+                    "field {name}: the value at {} is null, and the field is not nullable",
+                    field.path
+                ),
+            )
+            .with_remediation("Supply the value in the file.")
+            .with_loosening("Declare the field nullable."));
+        }
         Found::Value(value) => value,
         Found::Composite => {
             return Err(differs("an object or array", "<object or array>".into()));
