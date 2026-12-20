@@ -86,7 +86,7 @@ pub(super) fn materialize_sources(
     // A live table is read once, in source order, within the remaining budgets.
     let threads = if bindings
         .values()
-        .any(|binding| binding.adapter == Adapter::Postgres)
+        .any(|binding| matches!(binding.adapter, Adapter::Postgres | Adapter::Snowflake))
     {
         1
     } else {

@@ -30,13 +30,18 @@ pub(super) fn binding_identity(binding: &Binding) -> Result<String> {
 
 /// A source can have several files, each of them once.
 fn check_files(binding: &Binding) -> Result<()> {
-    if binding.path.count() > 1 && matches!(binding.adapter, Adapter::Sqlite | Adapter::Postgres) {
+    if binding.path.count() > 1
+        && matches!(
+            binding.adapter,
+            Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake
+        )
+    {
         return Err(err(
             "INVALID_BINDING",
             if binding.adapter == Adapter::Sqlite {
                 "a SQLite source is read from one database, not from a list of files"
             } else {
-                "a PostgreSQL source is bound to exactly one socket"
+                "a database source requires a single binding path"
             },
         ));
     }
@@ -74,6 +79,7 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
         Adapter::Csv => CSV_SETTINGS,
         Adapter::Sqlite => &["table"],
         Adapter::Postgres => &["database", "user", "schema", "table"],
+        Adapter::Snowflake => &["profile", "database", "schema", "table"],
         Adapter::Xlsx => return Ok(()),
     };
     match binding
@@ -162,6 +168,11 @@ pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json
             "pushdown": false, "streaming": false,
             "materialization": "bounded", "snapshot": if shared && adapter.reads_json() {"bytes_read"} else {"none"},
             "source_identity": "fingerprint_bytes_read",
+        }),
+        Adapter::Snowflake => serde_json::json!({
+            "location": "snowflake", "typed_read": true,
+            "pushdown": false, "streaming": false, "materialization": "bounded",
+            "snapshot": "statement", "source_identity": "fingerprint_projected_records",
         }),
         Adapter::Postgres => serde_json::json!({
             "location": "local_unix_socket", "typed_read": true,

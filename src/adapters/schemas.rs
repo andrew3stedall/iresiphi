@@ -56,6 +56,20 @@ pub fn inspect_schemas_with_cancel(
         let binding = bindings
             .get(&source.id)
             .ok_or_else(|| err("MISSING_BINDING", format!("missing binding {}", source.id)))?;
+        if binding.adapter == Adapter::Snowflake {
+            let subject = |e| tag_source(e, &source.id).with_check("source_schema");
+            check_settings(binding).map_err(subject)?;
+            #[cfg(feature = "snowflake")]
+            {
+                super::snowflake::inspect(source, binding, policy, cancel).map_err(subject)?;
+                continue;
+            }
+            #[cfg(not(feature = "snowflake"))]
+            return Err(subject(err(
+                "UNSUPPORTED_CAPABILITY",
+                "Snowflake requires the snowflake build feature",
+            )));
+        }
         if binding.adapter == Adapter::Postgres {
             let subject = |e| tag_source(e, &source.id).with_check("source_schema");
             check_settings(binding).map_err(subject)?;
@@ -161,7 +175,7 @@ fn inspect_schema(
         Adapter::Arrow | Adapter::Parquet => {
             super::columnar::inspect_schema(source, binding, &read()?, &policy.limits, cancel)
         }
-        Adapter::Sqlite | Adapter::Postgres => Err(err(
+        Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake => Err(err(
             "UNSUPPORTED_CAPABILITY",
             "a database table is compared through its database",
         )),

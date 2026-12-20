@@ -59,10 +59,10 @@ pub fn inspect_with_cancel(
     cancel: &AtomicBool,
 ) -> Result<Contents> {
     check_settings(binding)?;
-    if binding.adapter == Adapter::Postgres {
+    if matches!(binding.adapter, Adapter::Postgres | Adapter::Snowflake) {
         return Err(err(
             "UNSUPPORTED_CAPABILITY",
-            "inspect PostgreSQL through a bound recipe",
+            "inspect remote tables through a bound recipe",
         ));
     }
     let mut inspection = Inspection {
@@ -86,7 +86,7 @@ pub fn inspect_with_cancel(
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
                 Adapter::Sqlite => inspection.sqlite(&bytes),
-                Adapter::Postgres => {
+                Adapter::Postgres | Adapter::Snowflake => {
                     unreachable!("database bindings are checked before reading files")
                 }
                 Adapter::Arrow | Adapter::Parquet => inspection.columnar(&bytes),

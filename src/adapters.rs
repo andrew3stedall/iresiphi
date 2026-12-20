@@ -28,6 +28,8 @@ mod readings;
 mod rows;
 mod schemas;
 mod snapshots;
+#[cfg(feature = "snowflake")]
+mod snowflake;
 mod sqlite;
 mod store;
 mod streams;

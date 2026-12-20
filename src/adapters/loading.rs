@@ -286,11 +286,20 @@ impl SourceReader<'_> {
         } = *reading;
         if binding.adapter == Adapter::Postgres {
             #[cfg(target_os = "linux")]
-            return self.read_postgres(reading, used, collector);
+            return self.read_database(reading, used, collector, super::postgres::read);
             #[cfg(not(target_os = "linux"))]
             return Err(err(
                 "UNSUPPORTED_CAPABILITY",
                 "PostgreSQL requires Linux Unix sockets",
+            ));
+        }
+        if binding.adapter == Adapter::Snowflake {
+            #[cfg(feature = "snowflake")]
+            return self.read_database(reading, used, collector, super::snowflake::read);
+            #[cfg(not(feature = "snowflake"))]
+            return Err(err(
+                "UNSUPPORTED_CAPABILITY",
+                "Snowflake requires the snowflake build feature",
             ));
         }
         let opened = self.open(source, binding, path, used, meters)?;
@@ -375,12 +384,20 @@ impl SourceReader<'_> {
         })
     }
 
-    #[cfg(target_os = "linux")]
-    fn read_postgres(
+    #[cfg(any(target_os = "linux", feature = "snowflake"))]
+    fn read_database(
         &self,
         reading: &Reading<'_>,
         used: &mut Used,
         collector: &mut Collector<'_>,
+        read: impl FnOnce(
+            &Source,
+            &Binding,
+            &SourceReference,
+            &Policy,
+            &mut Used,
+            &AtomicBool,
+        ) -> Result<(Vec<Row>, String, usize)>,
     ) -> Result<OneRead> {
         let mut reference = SourceReference {
             source: reading.source.id.as_str().into(),
@@ -389,7 +406,7 @@ impl SourceReader<'_> {
             location: String::new(),
         };
         let start = std::time::Instant::now();
-        let (rows, fingerprint, bytes_read) = super::postgres::read(
+        let (rows, fingerprint, bytes_read) = read(
             reading.source,
             reading.binding,
             &reference,
@@ -558,7 +575,7 @@ impl SourceReader<'_> {
 
     /// What the run keeps of the records of `source`.
     pub(super) fn keep(&self, source: &Source, binding: &Binding) -> Keep {
-        if binding.adapter == Adapter::Postgres {
+        if matches!(binding.adapter, Adapter::Postgres | Adapter::Snowflake) {
             Keep::Records
         } else if self.retention.streamed.contains(&source.id) {
             Keep::Keys

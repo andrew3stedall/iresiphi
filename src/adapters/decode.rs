@@ -60,7 +60,7 @@ pub(super) fn read_file(
             super::columnar::read(source, binding, bytes, reference, policy, cancel, rows)?;
             Ok(0)
         }
-        Adapter::Sqlite | Adapter::Postgres => Err(err(
+        Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake => Err(err(
             "UNSUPPORTED_CAPABILITY",
             "a database table is read through its database, not decoded from bytes",
         )),
