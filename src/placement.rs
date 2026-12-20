@@ -193,6 +193,7 @@ impl Translator<'_> {
                     }
                     Value::Boolean { value } => (SqlValue::Integer((*value).into()), Kind::Boolean),
                     Value::Decimal { .. } => return Err(decimal_reason()),
+                    Value::Timestamp { .. } => return Err(timestamp_reason()),
                     Value::Null => {
                         return Err("the predicate compares with a null literal".into());
                     }
@@ -276,12 +277,17 @@ fn decimal_reason() -> String {
     "the predicate compares a decimal; sqlite has no exact decimal comparison, so the comparison stays in the local executor".into()
 }
 
+fn timestamp_reason() -> String {
+    "the predicate compares a timestamp; sqlite has no exact UTC timestamp comparison, so the comparison stays in the local executor".into()
+}
+
 fn kind(data_type: &Type) -> Reasoned<Kind> {
     match data_type {
         Type::Int64 => Ok(Kind::Integer),
         Type::String | Type::Date => Ok(Kind::Text),
         Type::Boolean => Ok(Kind::Boolean),
         Type::Decimal => Err(decimal_reason()),
+        Type::Timestamp => Err(timestamp_reason()),
     }
 }
 
@@ -370,12 +376,12 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                 None if source.identity.iter().any(|id| {
                     matches!(
                         source.projection.fields.get(id).map(|f| &f.data_type),
-                        Some(Type::Decimal)
+                        Some(Type::Decimal | Type::Timestamp)
                     )
                 }) =>
                 {
                     Err(format!(
-                        "source {} has a decimal identity, whose uniqueness sqlite cannot check exactly",
+                        "source {} has a decimal or timestamp identity, whose uniqueness sqlite cannot check exactly",
                         source.id
                     ))
                 }
@@ -537,8 +543,11 @@ fn reduction_reason(
     from: &Source,
     to: &Source,
 ) -> Option<String> {
-    let decimal = |source: &Source, field: &String| {
-        matches!(source.projection.fields[field].data_type, Type::Decimal)
+    let non_sqlite_eq = |source: &Source, field: &String| {
+        matches!(
+            source.projection.fields[field].data_type,
+            Type::Decimal | Type::Timestamp
+        )
     };
     if r.cardinality != Cardinality::ManyToOne
         || r.validity.is_some()
@@ -579,13 +588,13 @@ fn reduction_reason(
         Some("the target source has another use that needs every record".into())
     } else if !to.unique.is_empty() {
         Some("the target source declares uniqueness checks that need every record".into())
-    } else if r.from_keys.iter().any(|k| decimal(from, &k.name))
-        || r.to_keys.iter().any(|k| decimal(to, &k.name))
+    } else if r.from_keys.iter().any(|k| non_sqlite_eq(from, &k.name))
+        || r.to_keys.iter().any(|k| non_sqlite_eq(to, &k.name))
     {
-        Some("decimal keys cannot be reduced with exact executor equality".into())
-    } else if to.identity.iter().any(|k| decimal(to, k)) {
+        Some("decimal or timestamp keys cannot be reduced with exact executor equality".into())
+    } else if to.identity.iter().any(|k| non_sqlite_eq(to, k)) {
         Some(
-            "the target has a decimal identity whose uniqueness sqlite cannot check exactly".into(),
+            "the target has a decimal or timestamp identity whose uniqueness sqlite cannot check exactly".into(),
         )
     } else {
         None

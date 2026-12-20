@@ -165,7 +165,10 @@ pub(super) fn check_outputs(r: &Recipe, faults: &mut Faults) {
             continue;
         }
         check_population_output(r, out, faults);
-        if r.output(&out.anchor).is_some() {
+        check_graduated(r, out, subject, faults);
+        if !out.windows.is_empty() {
+            check_windows(r, out, subject, faults);
+        } else if r.output(&out.anchor).is_some() {
             check_summary_of_output(out, subject, faults);
         }
         if !out.stack.is_empty() {
@@ -286,6 +289,13 @@ fn check_reduction(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Resu
         return Ok(());
     }
     match aggregate.function {
+        AggregateFunction::Median | AggregateFunction::Percentile => Err(error(
+            "GRAIN_VIOLATION",
+            format!(
+                "measure {} ranks a broadcast value; aggregate it from its original source",
+                aggregate.name
+            ),
+        )),
         AggregateFunction::Sum => Err(error(
             "GRAIN_VIOLATION",
             format!(
@@ -301,6 +311,145 @@ fn check_reduction(r: &Recipe, out: &Output, aggregate: &GroupAggregate) -> Resu
             ),
         )),
         _ => Ok(()),
+    }
+}
+
+fn check_graduated(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) {
+    if !out.graduated.is_empty() && (r.output(&out.anchor).is_some() || !out.aggregates.is_empty())
+    {
+        faults.fail(
+            subject,
+            error(
+                "INVALID_TIERS",
+                "graduated charges belong to source or population rows before grouping",
+            ),
+        );
+    }
+    for tier in &out.graduated {
+        let place = &part_of(out, "graduated", &tier.name);
+        faults.check(place, super::expressions::check_scale(tier.scale));
+        let numeric = |source: &str, name: &str| -> Result<()> {
+            let field = super::declarations::field(r, source, name)?;
+            if !matches!(field.data_type, Type::Int64 | Type::Decimal) {
+                return Err(error(
+                    "TYPE_MISMATCH",
+                    format!("{source}.{name} must be numeric"),
+                ));
+            }
+            Ok(())
+        };
+        faults.check(place, numeric(&out.anchor, &tier.quantity));
+        faults.check(
+            place,
+            check_not_repeated(
+                &tier.name,
+                &Expr::Field {
+                    source: out.anchor.clone(),
+                    field: tier.quantity.clone(),
+                    path: vec![],
+                },
+                r,
+                &out.anchor,
+            ),
+        );
+        if let Some(rel) = faults.value(place, relationship(r, &tier.relationship)) {
+            if rel.from != out.anchor || rel.cardinality != Cardinality::OneToMany {
+                faults.fail(
+                    place,
+                    error(
+                        "INVALID_TIERS",
+                        "tier schedule requires a one_to_many relationship from the output anchor",
+                    ),
+                );
+            }
+            for name in [&tier.lower, &tier.upper, &tier.rate] {
+                faults.check(place, numeric(&rel.to, name));
+            }
+        }
+    }
+}
+
+pub(super) fn window_type(r: &Recipe, out: &Output, window: &WindowColumn) -> Result<Type> {
+    use WindowFunction::*;
+    let field_type = |name: &str| {
+        super::declarations::field(r, &out.anchor, name).map(|field| field.data_type.clone())
+    };
+    let value = window.value.as_deref().map(field_type).transpose()?;
+    match (window.function, value) {
+        (RowNumber | Rank | DenseRank, None) | (RunningCount, _) => Ok(Type::Int64),
+        (Lag | Lead | RunningMin | RunningMax, Some(kind)) => Ok(kind),
+        (RunningSum, Some(kind @ (Type::Int64 | Type::Decimal))) => Ok(kind),
+        _ => Err(error(
+            "INVALID_WINDOW",
+            "window function has an invalid input column",
+        )),
+    }
+}
+
+fn check_windows(r: &Recipe, out: &Output, subject: &str, faults: &mut Faults) {
+    if r.output(&out.anchor).is_none()
+        || out.eligibility.is_some()
+        || out.filter.is_some()
+        || out.detail
+        || !out.aggregates.is_empty()
+        || !out.group_by.is_empty()
+        || !out.stack.is_empty()
+        || !out.allocations.is_empty()
+        || !out.graduated.is_empty()
+        || !out.complete.is_empty()
+        || !out.computed.is_empty()
+    {
+        faults.fail(
+            subject,
+            error(
+                "INVALID_WINDOW",
+                "a window output reads one earlier output without grouping, filtering or stacking",
+            ),
+        );
+        return;
+    }
+    let mut names: BTreeSet<_> = out
+        .columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect();
+    names.extend(STATUS_COLUMNS);
+    for window in &out.windows {
+        let place = &part_of(out, "window", &window.name);
+        if window.name.is_empty() || !names.insert(&window.name) {
+            faults.fail(
+                place,
+                error(
+                    "INVALID_WINDOW",
+                    "window name must be a distinct output column",
+                ),
+            );
+        }
+        if window.order_by.is_empty() {
+            faults.fail(
+                place,
+                error("INVALID_WINDOW", "window requires an explicit order_by"),
+            );
+        }
+        if window.offset.is_some_and(|offset| {
+            offset == 0 || !matches!(window.function, WindowFunction::Lag | WindowFunction::Lead)
+        }) {
+            faults.fail(
+                place,
+                error(
+                    "INVALID_WINDOW",
+                    "only lag and lead accept a positive offset",
+                ),
+            );
+        }
+        for name in window
+            .partition_by
+            .iter()
+            .chain(window.order_by.iter().map(|order| &order.field))
+        {
+            faults.check(place, super::declarations::field(r, &out.anchor, name));
+        }
+        faults.check(place, window_type(r, out, window));
     }
 }
 

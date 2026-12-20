@@ -83,7 +83,7 @@ function fromTagged(value) {
   switch (value.kind) {
     case 'null': return null;
     case 'int64': return BigInt(value.value);
-    case 'decimal': case 'date': case 'string': case 'boolean': return value.value;
+    case 'decimal': case 'date': case 'timestamp': case 'string': case 'boolean': return value.value;
     default: throw failure('INVALID_VALUE', 'Unknown scalar kind');
   }
 }
@@ -120,11 +120,11 @@ class Run {
   close() { this.#report = null; }
 }
 function load(path) { return new Recipe(fs.readFileSync(path, 'utf8')); }
-const settingNames = ['signal', 'destination', 'policy'];
+const settingNames = ['signal', 'destination', 'bundleFormat', 'policy'];
 /** `run(recipe, files, settings)`, or `run(recipe, files, policy, settings)`. */
 async function run(recipe, bindings, policyOrSettings, settings) {
   const only = settings === undefined && settingNames.some(name => name in (policyOrSettings ?? {}));
-  const {signal, destination, policy} = only ? policyOrSettings : {...settings, policy: policyOrSettings};
+  const {signal, destination, policy, bundleFormat} = only ? policyOrSettings : {...settings, policy: policyOrSettings};
   const text = recipe.toJson(), b = document(bindings), p = policy === undefined ? undefined : document(policy);
   const token = new native.CancelToken();
   const cancel = () => token.cancel();
@@ -132,7 +132,7 @@ async function run(recipe, bindings, policyOrSettings, settings) {
   if (signal?.aborted) cancel();
   try {
     let output;
-    try { output = await native.execute(text, b, p, destination, token); }
+    try { output = await native.execute(text, b, p, destination, token, bundleFormat); }
     catch (e) { throw refusal(e); }
     const report = json.parse(output), result = new Run(report);
     if (['failed', 'cancelled'].includes(report.status)) throw new IresiphiError(report.diagnostics.find(d => d.severity === 'error') ?? report.diagnostics[0], result);

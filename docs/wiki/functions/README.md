@@ -14,7 +14,7 @@ Module-level entry points exported directly from `import iresiphi`.
 | [`plan`](#plan) | `plan(recipe, bindings, policy=None)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening sources. |
 | [`validate`](#validate) | `validate(recipe, bindings=None, policy=None, data_checks="none")` | Run static or bound validation checks on a recipe. |
 | [`explain`](#explain) | `explain(recipe, bindings=None, policy=None)` | Inspect a recipe's logical plan, lineage, and bound execution plan. |
-| [`run`](#run) | `run(recipe, bindings, policy=None, cancel=None, destination=None)` | Execute a recipe on a fresh [`ExecutionContext`](../classes/execution-context.md). |
+| [`run`](#run) | `run(recipe, bindings, policy=None, cancel=None, destination=None, *, bundle_format="csv")` | Execute a recipe on a fresh [`ExecutionContext`](../classes/execution-context.md). |
 | [`load`](#load) | `load(path)` | Load and validate a saved `.iresiphi` file from disk. |
 | [`save`](#save) | `save(recipe, path)` | Write a [`Recipe`](../classes/recipe.md) to a new `.iresiphi` file on disk. |
 | [`read_bundle`](#read_bundle) | `read_bundle(path)` | Read a committed output bundle directory into exact Python rows. |
@@ -245,6 +245,8 @@ iresiphi.run(
     policy: dict | None = None,
     cancel: CancellationToken | None = None,
     destination: str | os.PathLike | None = None,
+    *,
+    bundle_format: str = "csv",
 ) -> RunResult
 ```
 

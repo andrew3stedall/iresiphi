@@ -4,7 +4,7 @@ use super::{
     bindings::setting_byte,
     encodings::{ENCODING, TextEncoding},
     err,
-    formats::{DATE_FORMAT, NUMBER_FORMAT},
+    formats::{DATE_FORMAT, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
     leave_out::{LEAVE_OUT, LeaveOut},
 };
 use crate::model::*;
@@ -19,6 +19,8 @@ pub(super) const CSV_SETTINGS: &[&str] = &[
     ENCODING,
     LEAVE_OUT,
     DATE_FORMAT,
+    TIMESTAMP_FORMAT,
+    TIMEZONE,
     NUMBER_FORMAT,
 ];
 

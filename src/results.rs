@@ -155,13 +155,25 @@ impl Rows for Bundled<'_> {
         Ok(())
     }
     fn begin(&mut self, table: &str) -> Result<()> {
-        let columns = crate::sink::schema_columns(&self.schema, table)?;
-        self.staged.begin(table, columns)
+        self.staged.begin(table, &self.schema)
     }
     fn row(&mut self, table: &str, row: BTreeMap<String, Value>) -> Result<()> {
         self.staged.row(table, &row)
     }
     fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()> {
+        if self.staged.format != crate::sink::BundleFormat::Csv {
+            self.staged.begin_evidence(kind.table())?;
+            let value = serde_json::to_string(&record).map_err(encoding_error)?;
+            return self.staged.row(
+                kind.table(),
+                &BTreeMap::from([(
+                    "record_json".into(),
+                    Value::String {
+                        value: value.into(),
+                    },
+                )]),
+            );
+        }
         let mut row = Vec::new();
         crate::evidence::write_csv_record(&mut row, &record).map_err(encoding_error)?;
         self.staged.begin_evidence(kind.table())?;

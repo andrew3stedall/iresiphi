@@ -272,6 +272,9 @@ fn value_to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny
             }
             PyDate::new(py, date.year(), date.month() as u8, date.day() as u8)?.into_any()
         }
+        // Python datetime has microsecond precision. UTC text preserves every
+        // timestamp the core can represent, as it does in the Node binding.
+        Value::Timestamp { value } => PyString::new(py, value).into_any(),
     })
 }
 
@@ -893,7 +896,8 @@ fn value_bytes(value: &Value) -> usize {
         Value::Int64 { value }
         | Value::String { value }
         | Value::Decimal { value }
-        | Value::Date { value } => value.len(),
+        | Value::Date { value }
+        | Value::Timestamp { value } => value.len(),
     }
 }
 #[pymethods]
@@ -1138,7 +1142,7 @@ impl PyContext {
     /// Returns a `RunResult` for `succeeded`/`succeeded_with_unresolved`. A failed
     /// run raises `IresiphiError`; a cancelled run raises `RunCancelled`; a
     /// `KeyboardInterrupt` raises `RunInterrupted`. Each carries the run report.
-    #[pyo3(signature = (recipe, bindings, policy=None, cancel=None, destination=None))]
+    #[pyo3(signature = (recipe, bindings, policy=None, cancel=None, destination=None, *, bundle_format="csv"))]
     fn run(
         &self,
         py: Python<'_>,
@@ -1147,7 +1151,20 @@ impl PyContext {
         policy: Option<&Bound<'_, PyAny>>,
         cancel: Option<&PyToken>,
         destination: Option<PathBuf>,
+        bundle_format: &str,
     ) -> PyResult<Py<PyRun>> {
+        let format =
+            crate::sink::BundleFormat::parse(bundle_format).map_err(|e| iresiphi_error(py, &e))?;
+        if destination.is_none() && format != crate::sink::BundleFormat::Csv {
+            return Err(iresiphi_error(
+                py,
+                &record(
+                    "INVALID_BUNDLE_FORMAT",
+                    Phase::Delivery,
+                    "bundle_format requires a destination",
+                ),
+            ));
+        }
         let recipe = recipe.snapshot(py)?;
         let Access {
             bindings,
@@ -1161,7 +1178,14 @@ impl PyContext {
         let context = self.inner.clone();
         let (report, signal) =
             wait_for_worker(py, "iresiphi-run", &token, move || match destination {
-                Some(path) => context.run_bundle(&recipe, &bindings, &policy, &path, &worker_token),
+                Some(path) => context.run_bundle_with_format(
+                    &recipe,
+                    &bindings,
+                    &policy,
+                    &path,
+                    format,
+                    &worker_token,
+                ),
                 None => context.run(&recipe, &bindings, &policy, &worker_token),
             })?;
         let status = report.status;

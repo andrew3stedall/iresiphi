@@ -8,13 +8,14 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    cell::Cell,
     collections::BTreeMap,
     fs::File,
     io::Write,
     path::{Component, Path, PathBuf},
-    rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 pub(crate) const SCHEMA_FILE: &str = "schema.json";
@@ -53,7 +54,11 @@ pub(crate) fn bundle_file_name(bytes: &[u8]) -> bool {
         || [&b"table-"[..], &b"part-"[..]].iter().any(|prefix| {
             bytes
                 .strip_prefix(*prefix)
-                .and_then(|s| s.strip_suffix(b".csv"))
+                .and_then(|name| {
+                    [b".csv".as_slice(), b".parquet", b".arrow"]
+                        .iter()
+                        .find_map(|suffix| name.strip_suffix(*suffix))
+                })
                 .is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
         })
 }
@@ -92,8 +97,8 @@ pub struct DeliveryFailure {
 /// from pending to written as their chunk reaches the file.
 pub(crate) struct BudgetWriter<'a> {
     pub(crate) file: File,
-    pub(crate) total: Rc<Cell<usize>>,
-    pub(crate) pending_evidence: Rc<Cell<usize>>,
+    pub(crate) total: Arc<AtomicUsize>,
+    pub(crate) pending_evidence: Arc<AtomicUsize>,
     pub(crate) limit: usize,
     pub(crate) cancel: &'a AtomicBool,
     pub(crate) evidence: bool,
@@ -104,8 +109,8 @@ impl Write for BudgetWriter<'_> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(std::io::Error::other("CANCELLED"));
         }
-        let total = self.total.get();
-        let pending = self.pending_evidence.get();
+        let total = self.total.load(Ordering::Relaxed);
+        let pending = self.pending_evidence.load(Ordering::Relaxed);
         let remaining = if self.evidence {
             pending.min(self.limit.saturating_sub(total))
         } else {
@@ -115,9 +120,10 @@ impl Write for BudgetWriter<'_> {
             return Err(std::io::Error::other("RESOURCE_LIMIT"));
         }
         let count = self.file.write(bytes)?;
-        self.total.set(total + count);
+        self.total.store(total + count, Ordering::Relaxed);
         if self.evidence {
-            self.pending_evidence.set(pending - count);
+            self.pending_evidence
+                .store(pending - count, Ordering::Relaxed);
         }
         Ok(count)
     }
@@ -154,7 +160,8 @@ pub(crate) fn push_csv_text(into: &mut Vec<u8>, value: &Value) {
         Value::Int64 { value }
         | Value::String { value }
         | Value::Decimal { value, .. }
-        | Value::Date { value } => value,
+        | Value::Date { value }
+        | Value::Timestamp { value } => value,
     };
     if text.starts_with('\\') {
         into.push(b'\\');
@@ -220,7 +227,7 @@ pub fn publish_bundle(
     let written = (|| -> Result<()> {
         staged.start()?;
         for (table, rows) in tables {
-            staged.begin(table, schema_columns(schema, table)?)?;
+            staged.begin(table, schema)?;
             for row in rows {
                 staged.row(table, row)?;
             }

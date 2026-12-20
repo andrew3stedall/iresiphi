@@ -102,7 +102,8 @@ class ExecutionContext:
     def __new__(cls) -> Self: ...
     def run(self, recipe: Recipe, bindings: Mapping[str, Any], policy: Mapping[str, Any] | None = None,
             cancel: CancellationToken | None = None,
-            destination: str | PathLike[str] | None = None) -> RunResult: ...
+            destination: str | PathLike[str] | None = None, *,
+            bundle_format: Literal["csv", "parquet", "arrow"] = "csv") -> RunResult: ...
 
 
 def inspect(file: Mapping[str, Any], key: list[str] | None = None,

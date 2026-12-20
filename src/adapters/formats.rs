@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 /// The settings that declare a format, in the bindings of files that hold text.
 pub(super) const DATE_FORMAT: &str = "date_format";
+pub(super) const TIMESTAMP_FORMAT: &str = "timestamp_format";
+pub(super) const TIMEZONE: &str = "timezone";
 pub(super) const NUMBER_FORMAT: &str = "number_format";
 
 /// How the text of one field is written.
@@ -17,6 +19,10 @@ pub(super) enum Format<'a> {
     #[default]
     Plain,
     Date(&'a DateFormat),
+    Timestamp {
+        format: Option<&'a DateFormat>,
+        timezone: Option<crate::dates::DeclaredTimeZone>,
+    },
     Number(&'a NumberFormat),
 }
 
@@ -24,6 +30,8 @@ pub(super) enum Format<'a> {
 #[derive(Default)]
 pub(super) struct Formats {
     dates: BTreeMap<String, DateFormat>,
+    timestamps: BTreeMap<String, DateFormat>,
+    timezones: BTreeMap<String, (String, crate::dates::DeclaredTimeZone)>,
     numbers: BTreeMap<String, NumberFormat>,
 }
 
@@ -44,6 +52,35 @@ impl Formats {
                 DateFormat::from_json,
             )?,
         };
+        let timestamps = match setting(TIMESTAMP_FORMAT) {
+            None => BTreeMap::new(),
+            Some(declared) => by_field(
+                (TIMESTAMP_FORMAT, "timestamp"),
+                fields,
+                |data_type| *data_type == Type::Timestamp,
+                declared.as_object(),
+                declared,
+                DateFormat::from_json,
+            )?,
+        };
+        let timezones = match setting(TIMEZONE) {
+            None => BTreeMap::new(),
+            Some(declared) => by_field(
+                (TIMEZONE, "timestamp"),
+                fields,
+                |data_type| *data_type == Type::Timestamp,
+                declared.as_object(),
+                declared,
+                |value| {
+                    let name = value.as_str().ok_or_else(|| {
+                        "expected a time zone such as \"UTC\" or \"America/New_York\"".to_owned()
+                    })?;
+                    let parsed = crate::dates::DeclaredTimeZone::parse(name, Phase::Binding)
+                        .map_err(|e| e.message)?;
+                    Ok((name.to_owned(), parsed))
+                },
+            )?,
+        };
         let numbers = match setting(NUMBER_FORMAT) {
             None => BTreeMap::new(),
             Some(declared) => by_field(
@@ -58,17 +95,31 @@ impl Formats {
                 NumberFormat::from_json,
             )?,
         };
-        Ok(Self { dates, numbers })
+        Ok(Self {
+            dates,
+            timestamps,
+            timezones,
+            numbers,
+        })
     }
 
     pub(super) fn of(&self, name: &str) -> Format<'_> {
         if let Some(date) = self.dates.get(name) {
             Format::Date(date)
+        } else if self.timestamps.contains_key(name) || self.timezones.contains_key(name) {
+            Format::Timestamp {
+                format: self.timestamps.get(name),
+                timezone: self.timezones.get(name).map(|(_, tz)| *tz),
+            }
         } else if let Some(number) = self.numbers.get(name) {
             Format::Number(number)
         } else {
             Format::Plain
         }
+    }
+
+    pub(super) fn timezone(&self, name: &str) -> Option<crate::dates::DeclaredTimeZone> {
+        self.timezones.get(name).map(|(_, tz)| *tz)
     }
 
     /// The format of every field that has one, for the manifest.
@@ -77,6 +128,20 @@ impl Formats {
         if !self.dates.is_empty() {
             let dates = self.dates.iter().map(|(name, f)| (name, &f.pattern));
             described.insert(DATE_FORMAT.into(), json!(dates.collect::<BTreeMap<_, _>>()));
+        }
+        if !self.timestamps.is_empty() {
+            let timestamps = self.timestamps.iter().map(|(name, f)| (name, &f.pattern));
+            described.insert(
+                TIMESTAMP_FORMAT.into(),
+                json!(timestamps.collect::<BTreeMap<_, _>>()),
+            );
+        }
+        if !self.timezones.is_empty() {
+            let timezones = self.timezones.iter().map(|(name, (tz, _))| (name, tz));
+            described.insert(
+                TIMEZONE.into(),
+                json!(timezones.collect::<BTreeMap<_, _>>()),
+            );
         }
         if !self.numbers.is_empty() {
             let numbers = self.numbers.iter().map(|(name, f)| (name, f.describe()));
@@ -92,6 +157,17 @@ impl Formats {
         for (name, format) in &self.dates {
             dates.entry(format.pattern.clone()).or_default().push(name);
         }
+        let mut timestamps = BTreeMap::<String, Vec<&str>>::new();
+        for (name, format) in &self.timestamps {
+            timestamps
+                .entry(format.pattern.clone())
+                .or_default()
+                .push(name);
+        }
+        let mut timezones = BTreeMap::<String, Vec<&str>>::new();
+        for (name, (tz, _)) in &self.timezones {
+            timezones.entry(tz.clone()).or_default().push(name);
+        }
         let mut numbers = BTreeMap::<String, Vec<&str>>::new();
         for (name, format) in &self.numbers {
             let examples = [format.sample(false), format.negative()];
@@ -101,8 +177,20 @@ impl Formats {
         let line =
             |(format, names): (String, Vec<&str>)| format!("{format} in {}", names.join(", "));
         let dates = dates.into_iter().map(line).map(|text| ("Dates", text));
-        let numbers = numbers.into_iter().map(line);
-        dates.chain(numbers.map(|text| ("Numbers", text))).collect()
+        let timestamps = timestamps
+            .into_iter()
+            .map(line)
+            .map(|text| ("Timestamps", text));
+        let timezones = timezones
+            .into_iter()
+            .map(line)
+            .map(|text| ("Time zones", text));
+        let numbers = numbers.into_iter().map(line).map(|text| ("Numbers", text));
+        dates
+            .chain(timestamps)
+            .chain(timezones)
+            .chain(numbers)
+            .collect()
     }
 }
 
@@ -346,6 +434,151 @@ impl DateFormat {
         let date = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?;
         rest.is_empty().then(|| date.format("%Y-%m-%d").to_string())
     }
+
+    /// Parse a timestamp matching this pattern into canonical UTC text. Requires an
+    /// explicit offset (`Z` in pattern) or a declared `timezone`.
+    pub(super) fn read_timestamp(
+        &self,
+        text: &str,
+        timezone: Option<crate::dates::DeclaredTimeZone>,
+    ) -> std::result::Result<smol_str::SmolStr, Option<Error>> {
+        use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+        let mut rest = text;
+        let (mut year, mut month, mut day) = (0u32, 0u32, 0u32);
+        let (mut hour, mut minute, mut second, mut nanos) = (0u32, 0u32, 0u32, 0u32);
+        let mut half_day_pm: Option<bool> = None;
+        let mut is_half_day = false;
+        let mut offset: Option<FixedOffset> = None;
+        for &part in &self.parts {
+            if let Some((least, most)) = part.digits() {
+                let digits = rest.bytes().take(most);
+                let length = digits.take_while(u8::is_ascii_digit).count();
+                if length < least {
+                    return Err(None);
+                }
+                let (digits, after) = rest.split_at(length);
+                rest = after;
+                if part == Part::Fraction {
+                    let mut scale = 100_000_000u32;
+                    for b in digits.bytes() {
+                        nanos += u32::from(b - b'0') * scale;
+                        scale /= 10;
+                    }
+                    continue;
+                }
+                let number: u32 = digits.parse().map_err(|_| None)?;
+                match part {
+                    Part::Year => year = number,
+                    Part::ShortYear => year = 2000 + number,
+                    Part::Month(_) => month = number,
+                    Part::Day(_) => day = number,
+                    Part::Hour(_) if number > 23 => return Err(None),
+                    Part::Hour(_) => hour = number,
+                    Part::HalfDayHour(_) if !(1..=12).contains(&number) => return Err(None),
+                    Part::HalfDayHour(_) => {
+                        hour = number;
+                        is_half_day = true;
+                    }
+                    Part::Minute if number > 59 => return Err(None),
+                    Part::Minute => minute = number,
+                    Part::Second if number > 59 => return Err(None),
+                    Part::Second => second = number,
+                    _ => {}
+                }
+                continue;
+            }
+            rest = match part {
+                Part::MonthName { whole } => {
+                    let names = MONTHS
+                        .iter()
+                        .map(|name| if whole { name } else { &name[..3] });
+                    let (at, after) = names
+                        .enumerate()
+                        .find_map(|(at, name)| Some((at, strip_word(rest, name)?)))
+                        .ok_or(None)?;
+                    month = at as u32 + 1;
+                    after
+                }
+                Part::HalfDay => {
+                    if let Some(after) = strip_word(rest, "AM") {
+                        half_day_pm = Some(false);
+                        after
+                    } else if let Some(after) = strip_word(rest, "PM") {
+                        half_day_pm = Some(true);
+                        after
+                    } else {
+                        return Err(None);
+                    }
+                }
+                Part::Offset => {
+                    let after = strip_offset(rest).ok_or(None)?;
+                    let token = &rest[..rest.len() - after.len()];
+                    offset = Some(parse_pattern_offset(token).ok_or(None)?);
+                    after
+                }
+                Part::Text(c) => rest.strip_prefix(c).ok_or(None)?,
+                _ => unreachable!("a number was read above"),
+            };
+        }
+        if !rest.is_empty() {
+            return Err(None);
+        }
+        if is_half_day {
+            hour = match (hour, half_day_pm) {
+                (12, Some(false)) => 0,
+                (12, Some(true)) => 12,
+                (h, Some(true)) => h + 12,
+                (h, Some(false)) => h,
+                _ => return Err(None),
+            };
+        }
+        let date = NaiveDate::from_ymd_opt(year as i32, month, day).ok_or(None)?;
+        let time = NaiveTime::from_hms_nano_opt(hour, minute, second, nanos).ok_or(None)?;
+        let naive = NaiveDateTime::new(date, time);
+        let utc = if let Some(off) = offset {
+            off.from_local_datetime(&naive)
+                .single()
+                .ok_or(None)?
+                .with_timezone(&Utc)
+        } else if let Some(tz) = timezone {
+            tz.local_to_utc(naive, Phase::Source).map_err(Some)?
+        } else {
+            return Err(Some(err(
+                "INVALID_TIMESTAMP",
+                "timestamp format has no UTC offset; include Z in timestamp_format or declare timezone in the binding",
+            )));
+        };
+        crate::dates::format_timestamp_utc(utc, Phase::Source).map_err(Some)
+    }
+}
+
+fn parse_pattern_offset(token: &str) -> Option<chrono::FixedOffset> {
+    if token == "Z" {
+        return chrono::FixedOffset::east_opt(0);
+    }
+    let bytes = token.as_bytes();
+    let sign = match *bytes.first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let rest = &token[1..];
+    let (h, m) = match rest.len() {
+        2 => (rest.parse::<u32>().ok()?, 0u32),
+        4 => (
+            rest[..2].parse::<u32>().ok()?,
+            rest[2..].parse::<u32>().ok()?,
+        ),
+        5 if rest.as_bytes()[2] == b':' => (
+            rest[..2].parse::<u32>().ok()?,
+            rest[3..].parse::<u32>().ok()?,
+        ),
+        _ => return None,
+    };
+    if h > 23 || m > 59 {
+        return None;
+    }
+    chrono::FixedOffset::east_opt(sign * (i32::from(h as i16) * 3600 + i32::from(m as i16) * 60))
 }
 
 /// What follows `word` in `text`, whatever the case of its letters.

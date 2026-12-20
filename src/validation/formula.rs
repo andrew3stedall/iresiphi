@@ -86,6 +86,27 @@ pub(crate) fn formula(e: &Expr) -> String {
         Replace { expr, old, new } => {
             format!("replace({}, {old:?} with {new:?})", formula(expr))
         }
+        RegexMatch { expr, pattern } => {
+            format!("regex_match({}, {:?})", formula(expr), pattern.source())
+        }
+        RegexExtract {
+            expr,
+            pattern,
+            group,
+        } => format!(
+            "regex_extract({}, {:?}, {group})",
+            formula(expr),
+            pattern.source()
+        ),
+        RegexReplace {
+            expr,
+            pattern,
+            replacement,
+        } => format!(
+            "regex_replace({}, {:?}, {replacement:?})",
+            formula(expr),
+            pattern.source()
+        ),
         Pad {
             expr,
             length,
@@ -98,9 +119,33 @@ pub(crate) fn formula(e: &Expr) -> String {
         AddDays { expr, days } => format!("{} + {} days", operand(expr), operand(days)),
         AddMonths { expr, months } => format!("{} + {} months", operand(expr), operand(months)),
         DaysBetween { start, end } => format!("days({} to {})", operand(start), operand(end)),
+        ToDate { expr, timezone } => format!("to_date({}, {timezone:?})", formula(expr)),
+        ToTimestamp { expr, timezone } => format!("to_timestamp({}, {timezone:?})", formula(expr)),
+        Year { expr, timezone } => zoned("year", expr, timezone.as_deref()),
+        Quarter { expr, timezone } => zoned("quarter", expr, timezone.as_deref()),
+        Month { expr, timezone } => zoned("month", expr, timezone.as_deref()),
+        Week { expr, timezone } => zoned("week", expr, timezone.as_deref()),
+        Day { expr, timezone } => zoned("day", expr, timezone.as_deref()),
+        DayOfWeek { expr, timezone } => zoned("day_of_week", expr, timezone.as_deref()),
+        Hour { expr, timezone } => zoned("hour", expr, timezone.as_deref()),
+        Truncate {
+            expr,
+            unit,
+            timezone,
+        } => match timezone {
+            Some(tz) => format!("truncate({}, {unit}, {tz:?})", formula(expr)),
+            None => format!("truncate({}, {unit})", formula(expr)),
+        },
+        AddSeconds { expr, seconds } => {
+            format!("{} + {} seconds", operand(expr), operand(seconds))
+        }
+        SecondsBetween { start, end } => {
+            format!("seconds({} to {})", operand(start), operand(end))
+        }
         Aggregate {
             relationship,
             function,
+            order_statistic,
             field,
             expr,
             filter,
@@ -110,7 +155,12 @@ pub(crate) fn formula(e: &Expr) -> String {
                 Some(input) => format!("{input} over {relationship}"),
                 None => relationship.clone(),
             };
-            reduced(*function, &over, filter.as_deref())
+            reduced(
+                *function,
+                &over,
+                filter.as_deref(),
+                order_statistic.as_deref(),
+            )
         }
     }
 }
@@ -121,10 +171,20 @@ pub(crate) fn measure_formula(a: &GroupAggregate) -> String {
         AggregateFunction::CountRecords => "rows".into(),
         _ => formula(&a.expr),
     };
-    reduced(a.function, &input, a.filter.as_ref())
+    reduced(
+        a.function,
+        &input,
+        a.filter.as_ref(),
+        a.order_statistic.as_deref(),
+    )
 }
 
-fn reduced(function: AggregateFunction, input: &str, filter: Option<&Expr>) -> String {
+fn reduced(
+    function: AggregateFunction,
+    input: &str,
+    filter: Option<&Expr>,
+    options: Option<&OrderStatistic>,
+) -> String {
     let name = match function {
         AggregateFunction::CountRecords => "count",
         AggregateFunction::CountNonNull => "count not null",
@@ -132,9 +192,21 @@ fn reduced(function: AggregateFunction, input: &str, filter: Option<&Expr>) -> S
         AggregateFunction::Sum => "sum",
         AggregateFunction::Min => "min",
         AggregateFunction::Max => "max",
+        AggregateFunction::Median => "median",
+        AggregateFunction::Percentile => "percentile",
     };
     let only = filter.map_or(String::new(), |f| format!(" where {}", formula(f)));
-    format!("{name}({input}{only})")
+    let options = options.map_or(String::new(), |options| {
+        let fraction = options.fraction.as_ref().map_or(String::new(), |fraction| {
+            format!(", fraction {}", literal(fraction))
+        });
+        format!(
+            "{fraction}, {:?}, {}",
+            options.interpolation,
+            places(options.scale, options.rounding)
+        )
+    });
+    format!("{name}({input}{options}{only})")
 }
 
 fn binary(left: &Expr, sign: &str, right: &Expr) -> String {
@@ -159,8 +231,22 @@ fn operand(e: &Expr) -> String {
         | Slice { .. }
         | Part { .. }
         | Replace { .. }
+        | RegexMatch { .. }
+        | RegexExtract { .. }
+        | RegexReplace { .. }
         | Pad { .. }
         | DaysBetween { .. }
+        | ToDate { .. }
+        | ToTimestamp { .. }
+        | Year { .. }
+        | Quarter { .. }
+        | Month { .. }
+        | Week { .. }
+        | Day { .. }
+        | DayOfWeek { .. }
+        | Hour { .. }
+        | Truncate { .. }
+        | SecondsBetween { .. }
         | Aggregate { .. } => text,
         _ => format!("({text})"),
     }
@@ -185,9 +271,17 @@ fn literal(value: &Value) -> String {
         Value::Null => "null".into(),
         Value::Boolean { value } => value.to_string(),
         Value::String { value } => format!("{value:?}"),
-        Value::Int64 { value } | Value::Decimal { value } | Value::Date { value } => {
-            value.to_string()
-        }
+        Value::Int64 { value }
+        | Value::Decimal { value }
+        | Value::Date { value }
+        | Value::Timestamp { value } => value.to_string(),
+    }
+}
+
+fn zoned(name: &str, expr: &Expr, timezone: Option<&str>) -> String {
+    match timezone {
+        Some(tz) => format!("{name}({}, {tz:?})", formula(expr)),
+        None => format!("{name}({})", formula(expr)),
     }
 }
 

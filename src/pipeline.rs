@@ -44,4 +44,21 @@ impl Pipeline {
             cancel,
         )
     }
+    /// Run the prepared recipe into a bundle with the selected table encoding.
+    pub fn run_bundle_with_format<C: Cancellation + ?Sized>(
+        &self,
+        context: &ExecutionContext,
+        destination: &std::path::Path,
+        format: crate::sink::BundleFormat,
+        cancel: &C,
+    ) -> RunReport {
+        context.run_bundle_with_format(
+            &self.recipe,
+            &self.bindings,
+            &self.policy,
+            destination,
+            format,
+            cancel,
+        )
+    }
 }

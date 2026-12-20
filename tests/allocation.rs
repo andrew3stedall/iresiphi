@@ -727,3 +727,39 @@ fn allocation_rejects_quantity_more_granular_than_result_scale_at_runtime() {
         "900.2"
     );
 }
+
+#[test]
+fn independent_quantity_sources_conserve_each_allocation_on_the_same_population() {
+    let mut f = fixture();
+    let mut caps = f.doc["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|source| source["id"] == "targets")
+        .unwrap()
+        .clone();
+    caps["id"] = json!("caps");
+    f.doc["sources"].as_array_mut().unwrap().push(caps);
+    let path = f.dir.path().join("caps.csv");
+    std::fs::write(&path, "Territory,Period,Goal\nNorth,2026-01,120\nSouth,2026-01,100\nNorth,2026-02,80\nSouth,2026-02,40\n").unwrap();
+    let mut binding = f.bindings["targets"].clone();
+    binding.path = path.into();
+    f.bindings.insert("caps".into(), binding);
+    let mut rel = target_relationship();
+    rel["id"] = json!("region_cap");
+    rel["to"] = json!("caps");
+    f.doc["relationships"].as_array_mut().unwrap().push(rel);
+    let mut cap = allocation();
+    cap["name"] = json!("allocated_cap");
+    cap["quantity"]["source"] = json!("caps");
+    cap["via"] = json!("region_cap");
+    f.output()["allocations"].as_array_mut().unwrap().push(cap);
+    let report = f.succeeded();
+    let allocations = &report.manifest["allocations"]["customer_targets"];
+    for (name, total) in [("allocated_target", "2400.00"), ("allocated_cap", "340.00")] {
+        assert_eq!(allocations[name]["source_total"], total);
+        assert_eq!(allocations[name]["assigned_total"], total);
+        assert_eq!(allocations[name]["residual_total"], "0.00");
+        assert_eq!(allocations[name]["conserved"], true);
+    }
+}

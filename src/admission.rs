@@ -412,6 +412,9 @@ pub(crate) fn typed_map_size<'a>(
                 ValueRef::Date(value) => {
                     br#"{"kind":"date","value":}"#.len() as u128 + string_size(value)
                 }
+                ValueRef::Timestamp(value) => {
+                    br#"{"kind":"timestamp","value":}"#.len() as u128 + string_size(value)
+                }
             };
             string_size(name) + 1 + value
         }),
@@ -637,9 +640,13 @@ fn write_reconciliation(
 }
 
 /// Record on a failed bundle run that nothing was published, and what cleanup did.
-pub(crate) fn undelivered(report: &mut RunReport, cleanup: crate::sink::DeliveryCleanup) {
+pub(crate) fn undelivered(
+    report: &mut RunReport,
+    cleanup: crate::sink::DeliveryCleanup,
+    format: crate::sink::BundleFormat,
+) {
     report.manifest["complete"] = json!(false);
-    report.manifest["delivery"] = json!({"kind":"directory_bundle","encoding":"csv",
+    report.manifest["delivery"] = json!({"kind":"directory_bundle","encoding":format,
         "schema":"schema.json","status":report.status,"committed":false});
     report.manifest["cleanup"] = json!(cleanup);
 }
@@ -667,7 +674,7 @@ pub(crate) fn deliver(
     let schema = serde_json::Value::Object(schema);
     let reconciled = (|| -> Result<()> {
         let table = "_reconciliation";
-        staged.begin(table, crate::sink::schema_columns(&schema, table)?)?;
+        staged.begin(table, &schema)?;
         write_reconciliation(&report.manifest, |row| staged.row(table, row))
     })();
     // A bundle cannot record its own size: bytes_written is added to the run
@@ -678,7 +685,8 @@ pub(crate) fn deliver(
     if let Some(unknown) = report.manifest["unknown_measurements"].as_array_mut() {
         unknown.retain(|m| m != "bytes_written");
     }
-    report.manifest["delivery"] = json!({"kind":"directory_bundle","encoding":"csv",
+    let format = staged.format;
+    report.manifest["delivery"] = json!({"kind":"directory_bundle","encoding":format,
         "schema":"schema.json","status":"committed","committed":true});
     let published = match reconciled {
         Ok(()) => staged.commit(&schema, &report.manifest),
@@ -704,7 +712,7 @@ pub(crate) fn deliver(
                 RunStatus::Failed
             }
             .into();
-            undelivered(report, failure.cleanup);
+            undelivered(report, failure.cleanup, format);
             report.diagnostics.insert(0, failure.error);
         }
     }

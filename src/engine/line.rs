@@ -28,7 +28,8 @@ pub(super) struct Line<'p, 'a> {
     pub(super) index: usize,
     pub(super) view: View<'p>,
     /// What its lookups, parent, allocations and business keys came to.
-    reasons: Vec<Outcome>,
+    pub(super) reasons: Vec<Outcome>,
+    pub(super) tier_evidence: BTreeMap<String, serde_json::Value>,
     /// Lookups reached through another one, with the record each started from.
     pub(super) hops: Vec<(String, usize)>,
 }
@@ -59,6 +60,7 @@ impl<'a> LinePlan<'a> {
             index,
             view: chunk.view(self),
             reasons: vec![],
+            tier_evidence: BTreeMap::new(),
             hops: vec![],
         };
         if !line.eligible()? {
@@ -66,6 +68,7 @@ impl<'a> LinePlan<'a> {
         }
         out.eligible += 1;
         let mut values = line.columns()?;
+        line.graduated(&mut values.named)?;
         let mut inputs = line.measure_inputs(&values.named)?;
         let parent = line.parent(&mut values.named);
         line.allocated(&mut values.named);

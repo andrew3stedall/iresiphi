@@ -431,6 +431,8 @@ fn scalar_component_selection_at_line_grain_is_rejected() {
 
 fn with_detail_output(recipe: &mut Recipe) {
     recipe.outputs.push(Output {
+        windows: vec![],
+        graduated: vec![],
         stack: vec![],
         id: "components_detail".into(),
         anchor: "components".into(),

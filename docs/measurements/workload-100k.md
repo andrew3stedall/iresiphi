@@ -1,5 +1,21 @@
 # 100,000-line workload measurement
 
+## Compact evidence on x86_64
+
+The same 100,000-line generated invoice fixture was delivered to CSV bundles
+from a debug build with a 1 GiB byte limit. Each policy ran in its own process.
+Peak RSS is the process high-water mark from Linux `wait4`.
+
+| Evidence policy | Bundle bytes | Peak RSS (KiB) |
+| --- | ---: | ---: |
+| `full` | 803,531,565 | 236,692 |
+| `full_compact` | 725,676,226 | 234,120 |
+
+Compact evidence reduced bundle bytes by 9.7% on this fixture. To reproduce,
+generate the fixture with `--lines 100000 --byte-limit 1073741824` and run
+`examples/workload.rs` once per evidence policy with separate destinations.
+
+
 Recorded 2026-11-12 for ticket #24. These are observations of a few runs on one shared development machine. They are not benchmarks, not comparisons with any other tool, and not promises about time or memory on any other machine.
 
 ## Default evidence level (slice 6)

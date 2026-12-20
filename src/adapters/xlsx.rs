@@ -222,7 +222,9 @@ impl Sheet<'_> {
                     limit(text.len() <= self.field_bytes, "XLSX field bytes")?;
                     (value_from_text(Some(text), name, field, format)?, None)
                 }
-                Cell::Data(data) => cell_value((name, field), data, self.settings, self.epoch1904)?,
+                Cell::Data(data) => {
+                    cell_value((name, field), data, format, self.settings, self.epoch1904)?
+                }
             };
             row.fields.insert_borrowed(name, value);
             if values_only {

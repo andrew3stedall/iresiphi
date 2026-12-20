@@ -5,7 +5,7 @@ use super::{
     decode::{SPLIT_BYTES, Split, read_file},
     err,
     json::JsonRead,
-    key_records::Periods,
+    key_records::{PeriodKey, Periods},
     rows::Batches,
     snapshots::SqliteSnapshot,
     sqlite,
@@ -52,7 +52,7 @@ pub(crate) struct Streams {
     pub(super) targets: BTreeMap<String, Target>,
     pub(super) snapshots: BTreeMap<Vec<u8>, SqliteSnapshot>,
     /// Period sets taken by the first read, by source and field.
-    pub(super) periods: BTreeMap<(String, String), Periods>,
+    pub(super) periods: BTreeMap<PeriodKey, Periods>,
     /// Records of sources read only for periods, which are not kept.
     pub(super) period_records: usize,
     /// Eligible recipients of each population whose recipient source was read
@@ -67,8 +67,19 @@ impl Streams {
         self.eligible.get(id)
     }
     /// The period set field `field` of source `source` gave its first read.
-    pub(crate) fn periods(&self, source: &str, field: &str) -> Option<&Periods> {
-        self.periods.get(&(source.to_owned(), field.to_owned()))
+    pub(crate) fn periods(
+        &self,
+        source: &str,
+        field: &str,
+        calendar: Calendar,
+        boundaries: Option<&PeriodBoundaries>,
+    ) -> Option<&Periods> {
+        self.periods.get(&(
+            source.to_owned(),
+            field.to_owned(),
+            calendar,
+            boundaries.cloned(),
+        ))
     }
     /// Records read only for periods; the executor holds none of them.
     pub(crate) fn period_records(&self) -> usize {

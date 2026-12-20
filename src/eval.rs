@@ -51,6 +51,37 @@ fn date(v: &Value) -> Result<&SmolStr> {
         Err(fail("TYPE_MISMATCH", "date required"))
     }
 }
+fn timestamp(v: &Value) -> Result<&SmolStr> {
+    if let Value::Timestamp { value } = v {
+        Ok(value)
+    } else {
+        Err(fail("TYPE_MISMATCH", "timestamp required"))
+    }
+}
+fn date_part(value: Value, part: crate::dates::DatePart, timezone: Option<&str>) -> Result<Value> {
+    if value == Value::Null {
+        return Ok(Value::Null);
+    }
+    let extracted = match &value {
+        Value::Date { value } => {
+            if part == crate::dates::DatePart::Hour {
+                return Err(fail("TYPE_MISMATCH", "hour requires a timestamp"));
+            }
+            if timezone.is_some() {
+                return Err(fail(
+                    "INVALID_EXPRESSION",
+                    "timezone applies only to timestamps",
+                ));
+            }
+            crate::dates::date_part_date(value, part)?
+        }
+        Value::Timestamp { value } => crate::dates::date_part_timestamp(value, part, timezone)?,
+        _ => return Err(fail("TYPE_MISMATCH", "date or timestamp required")),
+    };
+    Ok(Value::Int64 {
+        value: extracted.to_smolstr(),
+    })
+}
 /// `date` moved by `count` days or months, or null when either is.
 fn moved(from: Value, count: Value, by: fn(&str, i64) -> Result<SmolStr>) -> Result<Value> {
     if from == Value::Null || count == Value::Null {
@@ -80,6 +111,9 @@ pub fn compare(a: &Value, b: &Value) -> Result<Option<Ordering>> {
         (Value::Int64 { .. }, Value::Int64 { .. }) => integer(a)?.cmp(&integer(b)?),
         (Value::String { value: a }, Value::String { value: b })
         | (Value::Date { value: a }, Value::Date { value: b }) => a.cmp(b),
+        (Value::Timestamp { value: a }, Value::Timestamp { value: b }) => {
+            crate::dates::compare_timestamps(a, b)?
+        }
         (Value::Boolean { value: a }, Value::Boolean { value: b }) => a.cmp(b),
         _ => {
             return Err(fail(
@@ -99,6 +133,7 @@ pub fn cast(value: Value, target: &Type) -> Result<Value> {
             value: match value {
                 Value::String { value }
                 | Value::Date { value }
+                | Value::Timestamp { value }
                 | Value::Int64 { value }
                 | Value::Decimal { value } => value,
                 Value::Boolean { value } => value.to_smolstr(),
@@ -149,6 +184,19 @@ pub fn cast(value: Value, target: &Type) -> Result<Value> {
         Type::Date => match value {
             Value::Date { value } | Value::String { value } => Value::Date { value },
             _ => return Err(fail("INVALID_CAST", "date requires explicit ISO text")),
+        },
+        Type::Timestamp => match value {
+            Value::Timestamp { value } => Value::Timestamp { value },
+            Value::String { value } => Value::Timestamp {
+                value: crate::dates::canonical_timestamp(&value, Phase::Execution)
+                    .map_err(|e| fail("INVALID_CAST", e.message))?,
+            },
+            _ => {
+                return Err(fail(
+                    "INVALID_CAST",
+                    "timestamp cast requires explicit ISO text with UTC offset; use to_timestamp with a declared timezone for dates",
+                ));
+            }
         },
         Type::Boolean => match value {
             Value::Boolean { value } => Value::Boolean { value },
@@ -297,20 +345,41 @@ where
             let date = next(date)?;
             let start = next(valid_from)?;
             let end = next(valid_to)?;
-            let (Value::Date { value: date }, Value::Date { value: start }) = (&date, &start)
-            else {
-                // A missing date or lower bound leaves validity unknown.
-                return Ok(Value::Null);
-            };
-            match &end {
-                Value::Null => Ok(bv(Some(start <= date))),
-                Value::Date { value: end } if end <= start => Err(fail(
-                    "INVALID_INTERVAL",
-                    "validity interval requires valid_from < valid_to",
+            match (&date, &start) {
+                (Value::Date { value: date }, Value::Date { value: start }) => match &end {
+                    Value::Null => Ok(bv(Some(start <= date))),
+                    Value::Date { value: end } if end <= start => Err(fail(
+                        "INVALID_INTERVAL",
+                        "validity interval requires valid_from < valid_to",
+                    )),
+                    // ISO YYYY-MM-DD text orders chronologically.
+                    Value::Date { value: end } => Ok(bv(Some(start <= date && date < end))),
+                    _ => Err(fail("TYPE_MISMATCH", "valid_to must be a date")),
+                },
+                (Value::Timestamp { value: ts }, Value::Timestamp { value: start }) => match &end {
+                    Value::Null => Ok(bv(Some(
+                        crate::dates::compare_timestamps(start, ts)? != Ordering::Greater,
+                    ))),
+                    Value::Timestamp { value: end } => {
+                        if crate::dates::compare_timestamps(end, start)? != Ordering::Greater {
+                            return Err(fail(
+                                "INVALID_INTERVAL",
+                                "validity interval requires valid_from < valid_to",
+                            ));
+                        }
+                        let after_start =
+                            crate::dates::compare_timestamps(start, ts)? != Ordering::Greater;
+                        let before_end =
+                            crate::dates::compare_timestamps(ts, end)? == Ordering::Less;
+                        Ok(bv(Some(after_start && before_end)))
+                    }
+                    _ => Err(fail("TYPE_MISMATCH", "valid_to must be a timestamp")),
+                },
+                (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+                _ => Err(fail(
+                    "TYPE_MISMATCH",
+                    "valid_on requires matching dates or timestamps",
                 )),
-                // ISO YYYY-MM-DD text orders chronologically.
-                Value::Date { value: end } => Ok(bv(Some(start <= date && date < end))),
-                _ => Err(fail("TYPE_MISMATCH", "valid_to must be a date")),
             }
         }
         Divide {
@@ -413,6 +482,35 @@ where
             Ok(part.map_or(Value::Null, |part| Value::String { value: part.into() }))
         }
         Replace { expr, old, new } => on_text(next(expr)?, |t| crate::text::replace(t, old, new)),
+        RegexMatch { expr, pattern } => match next(expr)? {
+            Value::Null => Ok(Value::Null),
+            Value::String { value } => Ok(Value::Boolean {
+                value: pattern.regex(Phase::Execution)?.is_match(&value),
+            }),
+            _ => Err(fail("TYPE_MISMATCH", "regex_match requires text")),
+        },
+        RegexExtract {
+            expr,
+            pattern,
+            group,
+        } => match next(expr)? {
+            Value::Null => Ok(Value::Null),
+            Value::String { value } => Ok(pattern
+                .regex(Phase::Execution)?
+                .captures(&value)
+                .and_then(|captures| captures.get(*group))
+                .map_or(Value::Null, |found| Value::String {
+                    value: found.as_str().into(),
+                })),
+            _ => Err(fail("TYPE_MISMATCH", "regex_extract requires text")),
+        },
+        RegexReplace {
+            expr,
+            pattern,
+            replacement,
+        } => on_text(next(expr)?, |text| {
+            crate::text::regex_replace(text, pattern.regex(Phase::Execution)?, replacement)
+        }),
         Pad {
             expr,
             length,
@@ -432,6 +530,112 @@ where
             let days = crate::dates::days_between(date(&start)?, date(&end)?)?;
             Ok(Value::Int64 {
                 value: days.to_smolstr(),
+            })
+        }
+        ToDate { expr, timezone } => {
+            let value = next(expr)?;
+            if value == Value::Null {
+                return Ok(Value::Null);
+            }
+            Ok(Value::Date {
+                value: crate::dates::timestamp_to_date(timestamp(&value)?, timezone)?,
+            })
+        }
+        ToTimestamp { expr, timezone } => {
+            let value = next(expr)?;
+            match value {
+                Value::Null => Ok(Value::Null),
+                Value::Date { value } => Ok(Value::Timestamp {
+                    value: crate::dates::date_to_timestamp(&value, timezone)?,
+                }),
+                Value::String { value } => Ok(Value::Timestamp {
+                    value: crate::dates::text_to_timestamp(&value, timezone)?,
+                }),
+                _ => Err(fail(
+                    "TYPE_MISMATCH",
+                    "to_timestamp requires a date or text",
+                )),
+            }
+        }
+        Year { expr, timezone } => date_part(
+            next(expr)?,
+            crate::dates::DatePart::Year,
+            timezone.as_deref(),
+        ),
+        Quarter { expr, timezone } => date_part(
+            next(expr)?,
+            crate::dates::DatePart::Quarter,
+            timezone.as_deref(),
+        ),
+        Month { expr, timezone } => date_part(
+            next(expr)?,
+            crate::dates::DatePart::Month,
+            timezone.as_deref(),
+        ),
+        Week { expr, timezone } => date_part(
+            next(expr)?,
+            crate::dates::DatePart::Week,
+            timezone.as_deref(),
+        ),
+        Day { expr, timezone } => date_part(
+            next(expr)?,
+            crate::dates::DatePart::Day,
+            timezone.as_deref(),
+        ),
+        DayOfWeek { expr, timezone } => date_part(
+            next(expr)?,
+            crate::dates::DatePart::DayOfWeek,
+            timezone.as_deref(),
+        ),
+        Hour { expr, timezone } => date_part(
+            next(expr)?,
+            crate::dates::DatePart::Hour,
+            timezone.as_deref(),
+        ),
+        Truncate {
+            expr,
+            unit,
+            timezone,
+        } => {
+            let value = next(expr)?;
+            match value {
+                Value::Null => Ok(Value::Null),
+                Value::Date { value } => {
+                    if timezone.is_some() {
+                        return Err(fail(
+                            "INVALID_EXPRESSION",
+                            "timezone applies only to timestamps",
+                        ));
+                    }
+                    Ok(Value::Date {
+                        value: crate::dates::truncate_date(&value, *unit)?,
+                    })
+                }
+                Value::Timestamp { value } => Ok(Value::Timestamp {
+                    value: crate::dates::truncate_timestamp(&value, *unit, timezone.as_deref())?,
+                }),
+                _ => Err(fail("TYPE_MISMATCH", "truncate requires date or timestamp")),
+            }
+        }
+        AddSeconds { expr, seconds } => {
+            let from = next(expr)?;
+            let count = next(seconds)?;
+            if from == Value::Null || count == Value::Null {
+                return Ok(Value::Null);
+            }
+            Ok(Value::Timestamp {
+                value: crate::dates::add_seconds(timestamp(&from)?, integer(&count)?)?,
+            })
+        }
+        SecondsBetween { start, end } => {
+            let start = next(start)?;
+            let end = next(end)?;
+            if start == Value::Null || end == Value::Null {
+                return Ok(Value::Null);
+            }
+            let seconds = crate::dates::seconds_between(timestamp(&start)?, timestamp(&end)?)?;
+            Ok(Value::Int64 {
+                value: seconds.to_smolstr(),
             })
         }
         Aggregate { .. } => aggregate(expr),

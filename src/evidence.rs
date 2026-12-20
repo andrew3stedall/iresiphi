@@ -47,12 +47,21 @@ impl<'a> From<&'a Row> for Observation<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum CandidateObservation<'a> {
+    Inline(Observation<'a>),
+    Reference(Reference<'a>),
+}
+
+#[derive(Serialize)]
 pub(crate) struct Candidate<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) agreed: Option<bool>,
     pub(crate) anchor: Reference<'a>,
     pub(crate) candidate: Reference<'a>,
     pub(crate) candidate_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fields: Option<&'a FieldMap<Value>>,
     pub(crate) original: &'a FieldMap<Json>,
     pub(crate) output: &'a str,
     pub(crate) relationship: &'a str,
@@ -76,7 +85,7 @@ pub(crate) struct Lookup<'a> {
     pub(crate) ambiguous_references: Vec<Reference<'a>>,
     pub(crate) candidate_count: usize,
     #[serde(serialize_with = "observations")]
-    pub(crate) candidates: smallvec::SmallVec<[Observation<'a>; 3]>,
+    pub(crate) candidates: smallvec::SmallVec<[CandidateObservation<'a>; 3]>,
     pub(crate) cardinality: &'a Cardinality,
     pub(crate) reason: Option<&'a str>,
     pub(crate) relationship: &'a str,
@@ -109,10 +118,12 @@ pub(crate) struct Primary<'a> {
     pub(crate) relationships: smallvec::SmallVec<[Lookup<'a>; 4]>,
     pub(crate) source: Reference<'a>,
     pub(crate) status: RowStatus,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) tiers: BTreeMap<String, Json>,
 }
 
 fn observations<S: serde::Serializer>(
-    values: &[Observation<'_>],
+    values: &[CandidateObservation<'_>],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     values.serialize(serializer)

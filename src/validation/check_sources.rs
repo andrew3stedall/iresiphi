@@ -288,7 +288,8 @@ fn aggregates<'a>(e: &'a Expr, r: &'a Recipe, seen: &mut BTreeSet<&'a str>) -> b
     }
 }
 
-/// A value and the bounds it is matched between are all integers or all decimals.
+/// A value and the bounds it is matched between are all matching comparable types
+/// (Int64, Decimal, Date or Timestamp).
 fn check_range(
     r: &Recipe,
     rel: &Relationship,
@@ -304,14 +305,18 @@ fn check_range(
     };
     if !matches!(
         (&value.data_type, &lower.data_type, &upper.data_type),
-        (Type::Int64, Type::Int64, Type::Int64) | (Type::Decimal, Type::Decimal, Type::Decimal)
+        (Type::Int64, Type::Int64, Type::Int64)
+            | (Type::Decimal, Type::Decimal, Type::Decimal)
+            | (Type::Date, Type::Date, Type::Date)
+            | (Type::Timestamp, Type::Timestamp, Type::Timestamp)
     ) {
-        let why = "range keys require matching numeric types (Int64 or Decimal)";
+        let why = "range keys require matching ordered types (Int64, Decimal, Date or Timestamp)";
         faults.fail(subject, error("TYPE_MISMATCH", why));
     }
 }
 
-/// The fields that say when a record is valid are dates, and only the end may be open.
+/// The fields that say when a record is valid are all Dates or all Timestamps,
+/// and only the end may be open.
 fn check_validity(
     r: &Recipe,
     rel: &Relationship,
@@ -322,9 +327,21 @@ fn check_validity(
     let date = own_field(r, &rel.from, &v.date, subject, faults);
     let from = own_field(r, &rel.to, &v.valid_from, subject, faults);
     let to = own_field(r, &rel.to, &v.valid_to, subject, faults);
-    let mut read = [date, from, to].into_iter().flatten();
-    if read.any(|field| field.data_type != Type::Date) {
-        let why = "validity fields require Date";
+    let mut domain: Option<&Type> = None;
+    let mut bad_type = false;
+    for field in [date, from, to].into_iter().flatten() {
+        match &field.data_type {
+            t @ (Type::Date | Type::Timestamp) => {
+                if domain.is_some_and(|prev| prev != t) {
+                    bad_type = true;
+                }
+                domain = Some(t);
+            }
+            _ => bad_type = true,
+        }
+    }
+    if bad_type {
+        let why = "validity fields require all Date or all Timestamp";
         faults.fail(subject, error("TYPE_MISMATCH", why));
     }
     let mut required = [date, from].into_iter().flatten();

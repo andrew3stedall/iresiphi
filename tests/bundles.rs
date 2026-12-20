@@ -929,3 +929,35 @@ fn bundle_reads_utf8_bom_before_the_header() {
     .unwrap();
     assert_eq!(rows, expected["review"]);
 }
+
+#[test]
+fn columnar_bundles_keep_null_empty_and_literal_backslash_distinct() {
+    use iresiphi::sink::{BundleFormat, read_bundle};
+
+    let (dir, recipe, bindings, policy) = fixture();
+    let context = ExecutionContext::default();
+    let cancel = AtomicBool::new(false);
+    let csv = dir.path().join("csv");
+    let baseline = context.run_bundle(&recipe, &bindings, &policy, &csv, &cancel);
+    assert_eq!(baseline.status, iresiphi::RunStatus::Succeeded);
+    let expected = read_bundle(&csv).unwrap();
+    for (name, format) in [
+        ("parquet", BundleFormat::Parquet),
+        ("arrow", BundleFormat::Arrow),
+    ] {
+        let dest = dir.path().join(name);
+        let report =
+            context.run_bundle_with_format(&recipe, &bindings, &policy, &dest, format, &cancel);
+        assert_eq!(
+            report.status,
+            iresiphi::RunStatus::Succeeded,
+            "{:?}",
+            report.diagnostics
+        );
+        assert_eq!(read_bundle(&dest).unwrap(), expected);
+        let retry =
+            context.run_bundle_with_format(&recipe, &bindings, &policy, &dest, format, &cancel);
+        assert_eq!(retry.diagnostics[0].code, "DESTINATION_EXISTS");
+        assert_eq!(read_bundle(&dest).unwrap(), expected);
+    }
+}

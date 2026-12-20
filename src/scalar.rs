@@ -460,6 +460,9 @@ fn key_text<'a>(
             ValueRef::Int64(value) => push_text(&mut key, r#"{"kind":"int64","value":""#, value),
             ValueRef::String(value) => push_text(&mut key, r#"{"kind":"string","value":""#, value),
             ValueRef::Date(value) => push_text(&mut key, r#"{"kind":"date","value":""#, value),
+            ValueRef::Timestamp(value) => {
+                push_text(&mut key, r#"{"kind":"timestamp","value":""#, value)
+            }
             ValueRef::Decimal(value) => {
                 key.push_str(r#"{"kind":"decimal","value":""#);
                 push_decimal_key_text(&mut key, value).map_err(invalid_component)?;
@@ -492,7 +495,10 @@ pub(crate) fn key_hash(
         match value {
             ValueRef::Null => has_null = true,
             ValueRef::Boolean(value) => value.hash(&mut hasher),
-            ValueRef::Int64(text) | ValueRef::String(text) | ValueRef::Date(text) => {
+            ValueRef::Int64(text)
+            | ValueRef::String(text)
+            | ValueRef::Date(text)
+            | ValueRef::Timestamp(text) => {
                 text.hash(&mut hasher);
             }
             ValueRef::Decimal(text) => {
@@ -682,6 +688,9 @@ mod canonical_key_tests {
             Value::Date {
                 value: "2026-12-06".into(),
             },
+            Value::Timestamp {
+                value: "2026-12-06T12:34:56.5Z".into(),
+            },
         ];
         // An exhaustive match: a new variant does not compile until it is
         // listed here, as a reminder to add a sample above.
@@ -694,6 +703,7 @@ mod canonical_key_tests {
                 Value::String { .. } => 3,
                 Value::Decimal { .. } => 4,
                 Value::Date { .. } => 5,
+                Value::Timestamp { .. } => 6,
             })
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(covered.len(), samples.len());
@@ -989,4 +999,96 @@ fn a_decimal_is_written_with_every_digit_of_its_scale() {
     let mut text = String::new();
     write_decimal(&mut text, true, &"9".repeat(60), 2).unwrap();
     assert_eq!(text, format!("-{}.99", "9".repeat(58)));
+}
+
+/// Resolve the fraction exactly before rank arithmetic.
+pub(crate) fn statistic_fraction(
+    function: crate::model::AggregateFunction,
+    options: &crate::model::OrderStatistic,
+    phase: crate::model::Phase,
+) -> crate::model::Result<Decimal> {
+    use crate::model::{AggregateFunction, Error};
+    let invalid = || {
+        Error::new(
+            "INVALID_EXPRESSION",
+            phase,
+            "percentile requires an exact decimal fraction from 0 to 1; median uses 0.5",
+        )
+    };
+    match (function, &options.fraction) {
+        (AggregateFunction::Median, None) => Ok(Decimal {
+            coefficient: 5,
+            scale: 1,
+        }),
+        (AggregateFunction::Percentile, Some(Value::Decimal { value })) => {
+            let fraction = Decimal::parse(value).map_err(|_| invalid())?;
+            if fraction.coefficient < 0 || fraction.cmp_value(Decimal::from(1)) == Ordering::Greater
+            {
+                return Err(invalid());
+            }
+            Ok(fraction)
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// Reduce the non-null numeric inputs using exact zero-based rank (n - 1) × p.
+/// Round only the finished value, so wide interpolants can still fit the result.
+pub(crate) fn order_statistic<'a>(
+    values: impl Iterator<Item = &'a Value>,
+    function: crate::model::AggregateFunction,
+    options: &crate::model::OrderStatistic,
+) -> crate::model::Result<Value> {
+    use crate::model::{Error, Interpolation, Phase};
+    use smol_str::ToSmolStr;
+    let invalid = || {
+        Error::new(
+            "TYPE_MISMATCH",
+            Phase::Aggregate,
+            "order statistic requires numeric values",
+        )
+    };
+    let mut values = values
+        .map(|value| match value {
+            Value::Int64 { value } => value
+                .parse::<i64>()
+                .map(Decimal::from)
+                .map_err(|_| invalid()),
+            Value::Decimal { value } => Decimal::parse(value).map_err(|_| invalid()),
+            _ => Err(invalid()),
+        })
+        .collect::<crate::model::Result<Vec<_>>>()?;
+    if values.is_empty() {
+        return Ok(Value::Null);
+    }
+    values.sort_unstable_by(|a, b| a.cmp_value(*b));
+    let fraction = statistic_fraction(function, options, Phase::Aggregate)?;
+    let denominator = BigInt::from(POWERS_OF_TEN[fraction.scale as usize]);
+    let rank = BigInt::from(values.len() - 1) * fraction.coefficient;
+    let lower_index = (&rank / &denominator)
+        .to_usize()
+        .expect("fraction is in [0, 1]");
+    let remainder = rank % &denominator;
+    let lower = values[lower_index];
+    let upper = values[lower_index + usize::from(!remainder.is_zero())];
+    let outcome = match options.interpolation {
+        Interpolation::Lower => lower.quantize(options.scale, options.rounding),
+        Interpolation::Higher => upper.quantize(options.scale, options.rounding),
+        Interpolation::Linear => {
+            let scale = lower.scale.max(upper.scale).max(options.scale);
+            let align = |d: Decimal| {
+                BigInt::from(d.coefficient) * POWERS_OF_TEN[(scale - d.scale) as usize]
+            };
+            let numerator = align(lower) * (&denominator - &remainder) + align(upper) * remainder;
+            let divisor = denominator * POWERS_OF_TEN[(scale - options.scale) as usize];
+            Decimal::from_big(
+                div_round(&numerator, &divisor, options.rounding),
+                options.scale,
+            )
+        }
+    }
+    .map_err(|e| Error::new("ARITHMETIC_OVERFLOW", Phase::Aggregate, e.to_string()))?;
+    Ok(Value::Decimal {
+        value: outcome.to_smolstr(),
+    })
 }

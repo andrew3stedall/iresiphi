@@ -21,6 +21,9 @@ fn normalize_literals(value: &mut Json) {
                 (Some("decimal"), Some(text)) if map.len() == 2 => {
                     Some(Value::Decimal { value: text.into() })
                 }
+                (Some("timestamp"), Some(text)) if map.len() == 2 => {
+                    Some(Value::Timestamp { value: text.into() })
+                }
                 _ => None,
             };
             if let Some(Ok(canonical)) = literal.as_ref().map(canonical_value) {

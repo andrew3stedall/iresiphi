@@ -1277,7 +1277,6 @@ fn deferred_aggregations_and_allocation_do_not_load() {
         "running_sum",
         "last",
         "first",
-        "median",
         "custom",
         "allocate",
         "allocation",
@@ -1543,4 +1542,161 @@ L5,C1,AUD,2026-01,0.001,1
     );
     let report = l.succeeded();
     assert_eq!(text(&report.tables["review"][0]["total"]), "0.001");
+}
+
+#[test]
+fn order_statistics_interpolate_exactly_at_detail_and_group_grain() {
+    let mut detail_fixture = ledger();
+    detail_fixture.write(
+        "components",
+        "id,line,amount\nk1,L1,1.01\nk2,L1,2.02\nk3,L1,\\N\nk4,L3,\\N\n",
+    );
+    let mut median = detail("line_components", "median", Some("amount"));
+    median["order_statistic"] = json!({"interpolation":"linear","scale":2,"rounding":"half_even"});
+    let mut upper = detail("line_components", "percentile", Some("amount"));
+    upper["order_statistic"] = json!({
+        "fraction": dec("0.1")["value"],
+        "interpolation":"higher","scale":2,"rounding":"half_even"
+    });
+    detail_fixture.add_column("median", median);
+    detail_fixture.add_column("upper", upper);
+    let report = detail_fixture.succeeded();
+    let rows = &report.tables["review"];
+    let first = row(rows, &[("id", "L1")]);
+    assert_eq!(text(&first["median"]), "1.52");
+    assert_eq!(text(&first["upper"]), "2.02");
+    assert_eq!(row(rows, &[("id", "L3")])["median"], Value::Null);
+
+    let mut group_fixture = ledger();
+    let mut percentile = measure("p75", "percentile", field("lines", "billed"));
+    percentile["order_statistic"] = json!({
+        "fraction":{"kind":"decimal","value":"0.75"},
+        "interpolation":"linear","scale":2,"rounding":"half_even"
+    });
+    group_fixture.group(&["currency"], vec![percentile]);
+    let report = group_fixture.succeeded();
+    assert_eq!(
+        text(&row(&report.tables["review"], &[("currency", "AUD")])["p75"]),
+        "60.00"
+    );
+}
+
+#[test]
+fn windows_order_partitions_without_reordering_outputs_or_allowing_resums() {
+    let mut f = ledger();
+    f.output()["columns"] = json!([
+        {"name":"id","expr":field("lines","id")},
+        {"name":"currency","expr":field("lines","currency")},
+        {"name":"amount","expr":field("lines","billed")}
+    ]);
+    let names = ["id", "currency", "amount"];
+    let window = |name: &str, function: &str, value: Option<&str>| {
+        let mut declared = json!({
+            "name":name, "function":function, "partition_by":["currency"],
+            "order_by":[{"field":"amount"}]
+        });
+        if let Some(value) = value {
+            declared["value"] = json!(value);
+        }
+        declared
+    };
+    f.doc["outputs"].as_array_mut().unwrap().push(json!({
+        "id":"ranked","anchor":"review","columns":names.map(|name| json!({"name":name,"expr":field("review",name)})),
+        "windows":[
+            window("row_number", "row_number", None), window("rank", "rank", None),
+            window("dense_rank", "dense_rank", None), window("lagged", "lag", Some("amount")),
+            window("lead", "lead", Some("amount")), window("sum", "running_sum", Some("amount")),
+            window("min", "running_min", Some("amount")), window("max", "running_max", Some("amount")),
+            window("count", "running_count", None)
+        ]
+    }));
+    let report = f.succeeded();
+    let input = &report.tables["review"];
+    let ranked = &report.tables["ranked"];
+    assert_eq!(
+        input
+            .iter()
+            .map(|row| row["id"].clone())
+            .collect::<Vec<_>>(),
+        ranked
+            .iter()
+            .map(|row| row["id"].clone())
+            .collect::<Vec<_>>()
+    );
+    let aud: Vec<_> = ranked
+        .iter()
+        .filter(|row| text(&row["currency"]) == "AUD")
+        .collect();
+    let top = aud
+        .iter()
+        .find(|row| text(&row["amount"]) == "110")
+        .unwrap();
+    assert_eq!(text(&top["row_number"]), "3");
+    assert_eq!(text(&top["rank"]), "3");
+    assert_eq!(text(&top["dense_rank"]), "2");
+    assert_eq!(text(&top["lagged"]), "10");
+    assert_eq!(top["lead"], Value::Null);
+    assert_eq!(text(&top["sum"]), "130");
+    assert_eq!(text(&top["min"]), "10");
+    assert_eq!(text(&top["max"]), "110");
+    assert_eq!(text(&top["count"]), "3");
+    f.doc["outputs"].as_array_mut().unwrap().push(json!({
+        "id":"bad","anchor":"ranked","columns":[],
+        "aggregates":[{"name":"wrong","function":"sum","expr":field("ranked","sum")}]
+    }));
+    assert_eq!(static_code(&f.recipe()), "GRAIN_VIOLATION");
+}
+
+#[test]
+fn graduated_charges_allow_shared_schedules_and_quarantine_a_gap() {
+    let mut f = ledger();
+    let path = f._root.path().join("bands.csv");
+    let bands = "id,currency,lower,upper,rate\na,AUD,0,20,2\nb,AUD,20,\\N,3\nc,USD,0,\\N,1.5\n";
+    std::fs::write(&path, bands).unwrap();
+    f.bindings.insert(
+        "bands".into(),
+        Binding {
+            adapter: Adapter::Csv,
+            path: path.into(),
+            settings: Default::default(),
+        },
+    );
+    f.doc["sources"].as_array_mut().unwrap().push(json!({
+        "id":"bands","identity":["id"],"grain":["id"],"projection":{"fields":{
+            "id":{"path":"id","data_type":{"kind":"string"}},
+            "currency":{"path":"currency","data_type":{"kind":"string"}},
+            "lower":{"path":"lower","data_type":{"kind":"decimal"}},
+            "upper":{"path":"upper","data_type":{"kind":"decimal"},"nullable":true},
+            "rate":{"path":"rate","data_type":{"kind":"decimal"}}
+        }}
+    }));
+    f.doc["relationships"].as_array_mut().unwrap().push(json!({
+        "id":"tier_bands","from":"lines","to":"bands","from_keys":["currency"],
+        "to_keys":["currency"],"cardinality":"one_to_many"
+    }));
+    f.output()["graduated"] = json!([{
+        "name":"charge","quantity":"billed","relationship":"tier_bands","lower":"lower",
+        "upper":"upper","rate":"rate","bounds":"half_open","scale":2,"rounding":"half_even"
+    }]);
+    let report = f.succeeded();
+    let rows = &report.tables["review"];
+    let high = rows
+        .iter()
+        .find(|row| text(&row["billed"]) == "110")
+        .unwrap();
+    assert_eq!(text(&high["charge"]), "310.00");
+    assert!(report.evidence.iter().any(|evidence| {
+        evidence["tiers"]["charge"]["charged"] == "310.00"
+            && evidence["tiers"]["charge"]["bands"]
+                .as_array()
+                .is_some_and(|bands| bands.len() == 2)
+    }));
+    f.write("bands", &bands.replace("b,AUD,20", "b,AUD,21"));
+    let report = f.succeeded();
+    let high = report.tables["review"]
+        .iter()
+        .find(|row| text(&row["billed"]) == "110")
+        .unwrap();
+    assert_eq!(high["charge"], Value::Null);
+    assert_eq!(text(&high["_status"]), "unmatched");
 }

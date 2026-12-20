@@ -366,3 +366,51 @@ fn a_failure_names_the_record() {
     assert_eq!(error.samples.len(), 1);
     assert_eq!(error.samples[0].location, "/1");
 }
+
+#[test]
+fn literal_regexes_match_extract_and_replace() {
+    let pattern = r"([A-Z]+)-([0-9]+)";
+    let text = "EU-10 US-20";
+    assert_eq!(
+        run_expr(&on("regex_match", lit(text), json!({"pattern": pattern}))).unwrap(),
+        Value::Boolean { value: true }
+    );
+    assert_eq!(
+        gives(&on(
+            "regex_extract",
+            lit(text),
+            json!({"pattern": pattern, "group": 2})
+        )),
+        Some("10".into())
+    );
+    assert_eq!(
+        gives(&on(
+            "regex_replace",
+            lit(text),
+            json!({"pattern": pattern, "replacement": "$1"})
+        )),
+        Some("$1 US-20".into())
+    );
+    assert_eq!(
+        gives(&on(
+            "regex_extract",
+            null(),
+            json!({"pattern": pattern, "group": 0})
+        )),
+        None
+    );
+    assert_eq!(
+        gives(&on(
+            "regex_extract",
+            lit("other"),
+            json!({"pattern": pattern, "group": 0})
+        )),
+        None
+    );
+    let invalid = recipe(
+        json!([{"name":"bad","expr":on("regex_match", field("code"), json!({"pattern":"["}))}]),
+        json!({}),
+    );
+    let error = Recipe::from_json(&invalid.to_string()).unwrap_err();
+    assert_eq!(error.code, "INVALID_REGEX");
+}

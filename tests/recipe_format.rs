@@ -467,7 +467,7 @@ fn an_unknown_aggregate_function_is_refused_when_the_recipe_loads() {
         assert_eq!(
             error.message,
             format!(
-                "aggregate function {function} at {at} is not supported in format 0.1; use one of count_records, count_non_null, count_distinct, sum, min, max{}",
+                "aggregate function {function} at {at} is not supported in format 0.1; use one of count_records, count_non_null, count_distinct, sum, min, max, median, percentile{}",
                 if function == "average" {
                     "; write an average as a sum divided by count_non_null, with the scale it keeps"
                 } else {
@@ -505,14 +505,24 @@ fn every_aggregate_function_is_saved_as_the_word_it_was_written_as() {
         "sum",
         "min",
         "max",
+        "median",
+        "percentile",
     ] {
         let mut doc = document();
         doc["outputs"][0]["aggregates"] = json!([{"name":"agg","function":function,"expr":{"op":"field","source":"lines","field":"quantity"}}]);
+        if matches!(function, "median" | "percentile") {
+            let measure = &mut doc["outputs"][0]["aggregates"][0];
+            measure["order_statistic"] =
+                json!({"interpolation":"linear","scale":2,"rounding":"half_even"});
+            if function == "percentile" {
+                measure["order_statistic"]["fraction"] = json!({"kind":"decimal","value":"0.75"});
+            }
+        }
         doc["outputs"][0]["group_by"] = json!(["id"]);
         let saved: Json = serde_json::from_str(&load(&doc).unwrap().to_json().unwrap()).unwrap();
         assert_eq!(saved["outputs"][0]["aggregates"][0]["function"], function);
     }
-    assert_eq!(AggregateFunction::ALL.len(), 6);
+    assert_eq!(AggregateFunction::ALL.len(), 8);
 }
 
 #[test]
@@ -740,7 +750,7 @@ fn deferred_operations_and_types_fail_explicitly() {
         doc["features"][0]["expr"] = json!({"op":op,"left":{"op":"literal","value":{"kind":"int64","value":"1"}},"right":{"op":"literal","value":{"kind":"int64","value":"0"}}});
         assert_eq!(load_code(&doc), "UNSUPPORTED_OPERATION", "{op}");
     }
-    for kind in ["timestamp", "float64"] {
+    for kind in ["time", "float64"] {
         let mut doc = document();
         doc["sources"][0]["projection"]["fields"]["quantity"]["data_type"] = json!({"kind":kind});
         assert_eq!(load_code(&doc), "UNSUPPORTED_TYPE", "{kind}");

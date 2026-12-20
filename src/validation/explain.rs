@@ -166,8 +166,11 @@ fn relationship_node(r: &Recipe, rel: &Relationship) -> Json {
         node["range_keys"] = json!(range_keys);
     }
     if let Some(pm) = &rel.period {
-        node["period"] = json!({"key": pm.key, "date": pm.date, "derive": "calendar_month",
-            "rule": "the member's period equals the calendar month (YYYY-MM) of the date as recorded; dates are business-local and never converted between time zones"});
+        node["period"] = json!({"key": pm.key, "date": pm.date, "derive": pm.calendar.derivation(),
+            "rule": format!("the member's period equals the {} of the date as recorded; dates are business-local and never converted between time zones", pm.calendar.key_description())});
+        if pm.calendar != Calendar::Month {
+            node["period"]["calendar"] = json!(pm.calendar);
+        }
     }
     node
 }
@@ -199,6 +202,26 @@ fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>) {
     for c in &out.columns {
         let id = format!("{base}/column:{}", c.name);
         columns.push(column_node(id, &c.expr, out, r));
+    }
+    for tier in &out.graduated {
+        columns.push(json!({
+            "id": format!("{base}/graduated:{}", tier.name),
+            "kind": "graduated",
+            "graduated": tier,
+            "ownership": "owned",
+            "depends_on": [format!("relationship:{}", tier.relationship)],
+        }));
+    }
+    for window in &out.windows {
+        columns.push(json!({
+            "id": format!("{base}/window:{}", window.name),
+            "kind": "window",
+            "depends_on": [format!("output:{}", out.anchor)],
+            "window": window,
+            "ownership": "broadcast",
+            "tie_breaker": "anchor output row order",
+            "null_order": "last",
+        }));
     }
     for a in &out.aggregates {
         columns.push(measure_node(r, out, a, &anchor_grain));
@@ -353,17 +376,21 @@ pub(super) fn completeness(r: &Recipe, out: &Output) -> Json {
 fn population_node(r: &Recipe, p: &Population) -> Json {
     let member = r.source(&p.id);
     let mut depends_on = vec![format!("source:{}", p.recipients)];
-    let period = match (&p.period.values, &p.period.from) {
+    let mut period = match (&p.period.values, &p.period.from) {
         (Some(values), _) => {
-            json!({"field": p.period.field, "calendar": "month", "values": values, "source": "listed"})
+            json!({"field": p.period.field, "calendar": p.period.calendar, "values": values, "source": "listed"})
         }
         (_, Some(from)) => {
             depends_on.push(format!("source:{}", from.source));
-            json!({"field": p.period.field, "calendar": "month", "from": format!("source:{}/field:{}", from.source, from.field),
+            json!({"field": p.period.field, "calendar": p.period.calendar, "from": format!("source:{}/field:{}", from.source, from.field),
                 "source": "distinct values of the named field, read at run time"})
         }
         _ => Json::Null,
     };
+    if let Some(boundaries) = &p.period.boundaries {
+        period["boundaries"] = json!(boundaries);
+        period["bounds"] = json!("half_open");
+    }
     let filter = p.filter.as_ref().map(|f| {
         let mut node = expression_node(
             format!("population:{}/filter", p.id),

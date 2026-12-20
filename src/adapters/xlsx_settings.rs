@@ -2,7 +2,7 @@
 //! cells become decimals and dates.
 use super::{
     err,
-    formats::{DATE_FORMAT, NUMBER_FORMAT},
+    formats::{DATE_FORMAT, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
     leave_out::{LEAVE_OUT, LeaveOut},
 };
 use crate::model::*;
@@ -38,6 +38,8 @@ pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSe
             "excel_dates",
             LEAVE_OUT,
             DATE_FORMAT,
+            TIMESTAMP_FORMAT,
+            TIMEZONE,
             NUMBER_FORMAT,
         ];
         if !known.contains(&key.as_str()) {
@@ -69,11 +71,16 @@ pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSe
     };
     let mut excel_dates = BTreeSet::new();
     if let Some(value) = binding.settings.get("excel_dates") {
-        let unlisted = || invalid("excel_dates must list declared date fields".into());
+        let unlisted = || invalid("excel_dates must list declared date or timestamp fields".into());
         for name in value.as_array().ok_or_else(unlisted)? {
             let name = name
                 .as_str()
-                .filter(|n| matches!(fields.get(*n).map(|f| &f.data_type), Some(Type::Date)))
+                .filter(|n| {
+                    matches!(
+                        fields.get(*n).map(|f| &f.data_type),
+                        Some(Type::Date | Type::Timestamp)
+                    )
+                })
                 .ok_or_else(unlisted)?;
             excel_dates.insert(name.to_owned());
         }

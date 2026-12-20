@@ -319,7 +319,7 @@ The value as another type. Text that does not hold the type fails the run.
 Expr.to_text(self)
 Expr.to_integer(self)
 Expr.to_decimal(self)
-Expr.to_date(self)
+Expr.to_date(self, timezone=None)
 Expr.to_boolean(self)
 ```
 
@@ -537,3 +537,39 @@ B 1 1
 
 - [Expressions reference](../expressions/README.md): the same operations in the document
 - [Types reference](../types/README.md): the exact types and their limits
+
+## Timestamps and regular expressions
+
+Use an offset-aware timestamp or canonical UTC text. Date extraction accepts an
+explicit business time zone. Timestamp arithmetic preserves fractional seconds.
+Regular expressions use literal patterns. Extraction returns the first match or
+the requested group. Replacement changes the first match using literal text.
+
+```python signature
+rsp.timestamp(path=None, nullable=False)
+Expr.add_seconds(self, seconds)
+Expr.seconds_since(self, earlier)
+Expr.year(self, timezone=None)
+Expr.quarter(self, timezone=None)
+Expr.week(self, timezone=None)
+Expr.day(self, timezone=None)
+Expr.day_of_week(self, timezone=None)
+Expr.hour(self, timezone=None)
+Expr.truncate(self, unit, timezone=None)
+Expr.to_timestamp(self, timezone=None)
+Expr.regex_match(self, pattern)
+Expr.regex_extract(self, pattern, group=0)
+Expr.regex_replace(self, pattern, replacement)
+```
+
+## Ordered reductions
+
+Median and percentile reduce non-null detail or group values. A window appends
+partitioned and ordered calculations to the finished rows of an earlier output.
+Include that earlier output in the recipe before the window output.
+
+```python signature
+Expr.median(self, *, scale, interpolation="linear", rounding="half_even", where=None)
+Expr.percentile(self, fraction, *, scale, interpolation="linear", rounding="half_even", where=None)
+rsp.window(id, *, over, columns)
+```
