@@ -52,6 +52,13 @@ on the same host to qualify the other entry points. These wheels are local build
 artifacts. The 0.1.0 release qualification script explicitly selects
 interpreter-specific tags for its historical wheel checks.
 
+The platform and engine foundation branch passed the clean-install quickstart
+and Python suite on Linux x86_64 with the same wheel on all three interpreters.
+The Python suite used the standard optional-source skips. A separate CPython
+3.14 run passed the PyArrow, pandas and Polars adapter check. The Node suites
+and type checks passed on Node 22 and 24 on the same host. Native validation
+remains open on Linux ARM64, macOS Apple Silicon and Windows x86_64.
+
 ## Sources
 
 | Source | Status | Checked on the installed wheel |
