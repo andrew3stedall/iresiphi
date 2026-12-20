@@ -3,12 +3,13 @@
 //! targets allocated by each customer's share.
 //!
 //! ```text
-//! cargo run --example customer_month -- WORK_DIR [TRANSACTIONS_CSV | --binding FILE]
+//! cargo run --example customer_month -- WORK_DIR [TRANSACTIONS_CSV | --binding FILE [RECIPE]]
 //! ```
 //!
 //! WORK_DIR must not exist yet. The program writes the three CSV inputs there,
-//! using TRANSACTIONS_CSV for transactions when supplied. It then
-//! loads `examples/customer_month.iresiphi`, validates and runs it to memory, and
+//! using TRANSACTIONS_CSV for transactions when supplied. With --binding it reads
+//! transactions from FILE, saves their read evidence, and can use a supplied RECIPE.
+//! By default it loads `examples/customer_month.iresiphi`, validates and runs it to memory, and
 //! prints the rows, the totals and the conservation figures of each partition.
 use iresiphi::{Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, model::Value};
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
@@ -48,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let work = args
         .next()
-        .ok_or("usage: customer_month WORK_DIR [TRANSACTIONS_CSV | --binding FILE]")?;
+        .ok_or("usage: customer_month WORK_DIR [TRANSACTIONS_CSV | --binding FILE [RECIPE]]")?;
     let transactions = args.next();
     let binding: Option<Binding> = if transactions.as_deref() == Some("--binding".as_ref()) {
         let path = args.next().ok_or("--binding requires a JSON file")?;
@@ -56,8 +57,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let recipe_file = if binding.is_some() { args.next() } else { None };
     if args.next().is_some() {
-        return Err("usage: customer_month WORK_DIR [TRANSACTIONS_CSV | --binding FILE]".into());
+        return Err(
+            "usage: customer_month WORK_DIR [TRANSACTIONS_CSV | --binding FILE [RECIPE]]".into(),
+        );
     }
     let work = Path::new(&work);
     std::fs::create_dir(work)?;
@@ -102,13 +106,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         evidence: Default::default(),
         spill_directory: None,
     };
-    let recipe = Recipe::from_json(RECIPE)?;
+    let alternate = recipe_file.map(std::fs::read_to_string).transpose()?;
+    let recipe = Recipe::from_json(alternate.as_deref().unwrap_or(RECIPE))?;
     let report = iresiphi::validate(&recipe);
     println!("validate: valid={} hash={}", report.valid, recipe.hash()?);
     let run = ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
     println!("run: {}", run.status);
     if run.status == iresiphi::RunStatus::Failed {
         return Err(format!("customer/month run failed: {:?}", run.diagnostics).into());
+    }
+    if binding.is_some() {
+        let evidence = serde_json::to_vec_pretty(&run.manifest["sources"]["transactions"])?;
+        std::fs::write(work.join("transaction-read.json"), evidence)?;
     }
     let mut rows = run
         .tables
