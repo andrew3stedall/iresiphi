@@ -26,7 +26,8 @@ cmp Cargo.lock /tmp/iresiphi-sdist/iresiphi-0.1.0/Cargo.lock
 cd /tmp/iresiphi-sdist/iresiphi-0.1.0
 for abi in cp312-cp312 cp313-cp313; do
   interpreter="/opt/python/$abi/bin/python"
-  maturin build --locked --release --interpreter "$interpreter" \
+  # The recorded 0.1.0 qualification expects interpreter-specific wheel tags.
+  maturin build --locked --release --features python --interpreter "$interpreter" \
     --compatibility manylinux_2_28 --out /tmp/wheels
   for wheel in /tmp/wheels/*"$abi"*.whl; do
     auditwheel show "$wheel" | tee "/io/ci-artifacts/audit/$abi-show.txt"

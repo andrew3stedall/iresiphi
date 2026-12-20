@@ -6,29 +6,28 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 
 `normal` crates are linked into the built library. `build` crates run only at compile time (build scripts and procedural macros) and are not shipped in a wheel, though an sdist build downloads and runs them.
 
-400 crates in total.
+334 crates in total.
 
 ## License expressions
 
 | License expression | Crates |
 | --- | ---: |
-| `MIT OR Apache-2.0` | 178 |
-| `Apache-2.0` | 57 |
-| `MIT` | 50 |
-| `Apache-2.0 OR MIT` | 30 |
+| `MIT OR Apache-2.0` | 162 |
+| `MIT` | 45 |
+| `Apache-2.0 OR MIT` | 27 |
+| `Apache-2.0` | 19 |
 | `Unicode-3.0` | 18 |
-| `MIT/Apache-2.0` | 17 |
+| `MIT/Apache-2.0` | 16 |
 | `BSD-3-Clause` | 7 |
 | `Unlicense/MIT` | 4 |
 | `(MIT OR Apache-2.0) AND Unicode-3.0` | 3 |
 | `Apache-2.0 OR ISC OR MIT` | 3 |
 | `ISC` | 3 |
 | `Unlicense OR MIT` | 3 |
-| `Zlib` | 3 |
 | `Apache-2.0 AND MIT` | 2 |
-| `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 2 |
 | `BSD-2-Clause OR Apache-2.0 OR MIT` | 2 |
 | `CC0-1.0 OR MIT-0 OR Apache-2.0` | 2 |
+| `Zlib` | 2 |
 | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | 1 |
 | `0BSD OR MIT OR Apache-2.0` | 1 |
 | `Apache-2.0 / MIT` | 1 |
@@ -53,34 +52,27 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | adler2 | 2.0.1 | `0BSD OR MIT OR Apache-2.0` | normal | Snowflake | https://github.com/oyvindln/adler2 |
 | aes | 0.8.4 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/RustCrypto/block-ciphers |
 | ahash | 0.8.12 | `MIT OR Apache-2.0` | normal | both | https://github.com/tkaitchuck/ahash |
-| aho-corasick | 1.1.5 | `Unlicense OR MIT` | normal | both | https://github.com/BurntSushi/aho-corasick |
+| aho-corasick | 1.1.5 | `Unlicense OR MIT` | normal | Snowflake | https://github.com/BurntSushi/aho-corasick |
 | alloc-no-stdlib | 2.0.4 | `BSD-3-Clause` | normal | both | https://github.com/dropbox/rust-alloc-no-stdlib |
 | alloc-stdlib | 0.2.4 | `BSD-3-Clause` | normal | both | https://github.com/dropbox/rust-alloc-no-stdlib |
-| allocator-api2 | 0.2.21 | `MIT OR Apache-2.0` | normal | both | https://github.com/zakarumych/allocator-api2 |
 | anyhow | 1.0.105 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/dtolnay/anyhow |
 | arc-swap | 1.9.5 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/vorner/arc-swap |
-| arrow | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
-| arrow-arith | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | arrow-array | 58.4.2 | `Apache-2.0 AND MIT` | normal | Snowflake | https://github.com/apache/arrow-rs |
 | arrow-array | 59.3.2 | `Apache-2.0 AND MIT` | normal | both | https://github.com/apache/arrow-rs |
 | arrow-buffer | 58.4.2 | `Apache-2.0` | normal | Snowflake | https://github.com/apache/arrow-rs |
 | arrow-buffer | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | arrow-cast | 58.4.2 | `Apache-2.0` | normal | Snowflake | https://github.com/apache/arrow-rs |
 | arrow-cast | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
-| arrow-csv | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | arrow-data | 58.4.2 | `Apache-2.0` | normal | Snowflake | https://github.com/apache/arrow-rs |
 | arrow-data | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | arrow-ipc | 58.4.2 | `Apache-2.0` | normal | Snowflake | https://github.com/apache/arrow-rs |
 | arrow-ipc | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
-| arrow-json | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | arrow-ord | 58.4.2 | `Apache-2.0` | normal | Snowflake | https://github.com/apache/arrow-rs |
 | arrow-ord | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
-| arrow-row | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | arrow-schema | 58.4.2 | `Apache-2.0` | normal | Snowflake | https://github.com/apache/arrow-rs |
 | arrow-schema | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | arrow-select | 58.4.2 | `Apache-2.0` | normal | Snowflake | https://github.com/apache/arrow-rs |
 | arrow-select | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
-| arrow-string | 59.3.2 | `Apache-2.0` | normal | both | https://github.com/apache/arrow-rs |
 | async-compression | 0.4.54 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/Nullus157/async-compression |
 | async-trait | 0.1.92 | `MIT OR Apache-2.0` | build | both | https://github.com/dtolnay/async-trait |
 | atoi | 2.0.0 | `MIT` | normal | both | https://github.com/pacman82/atoi-rs |
@@ -92,7 +84,6 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | base64 | 0.22.1 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/marshallpierce/rust-base64 |
 | base64 | 0.23.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/marshallpierce/rust-base64 |
 | base64ct | 1.8.3 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/RustCrypto/formats |
-| bigdecimal | 0.4.11 | `MIT/Apache-2.0` | normal | both | https://github.com/akubera/bigdecimal-rs |
 | bitflags | 2.13.2 | `MIT OR Apache-2.0` | normal | both | https://github.com/bitflags/bitflags |
 | block-buffer | 0.10.4 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/RustCrypto/utils |
 | block-buffer | 0.12.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/RustCrypto/utils |
@@ -110,12 +101,10 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | cfg_aliases | 0.2.2 | `MIT` | build | both | https://github.com/katharostech/cfg_aliases |
 | chacha20 | 0.10.2 | `MIT OR Apache-2.0` | normal | both | https://github.com/RustCrypto/stream-ciphers |
 | chrono | 0.4.45 | `MIT OR Apache-2.0` | normal | both | https://github.com/chronotope/chrono |
-| chrono-tz | 0.10.4 | `MIT OR Apache-2.0` | normal | both | https://github.com/chronotope/chrono-tz |
 | cipher | 0.4.4 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/RustCrypto/traits |
 | cmake | 0.1.58 | `MIT OR Apache-2.0` | build | Snowflake | https://github.com/rust-lang/cmake-rs |
 | cmov | 0.5.4 | `Apache-2.0 OR MIT` | normal | both | https://github.com/RustCrypto/utils |
 | codepage | 0.1.3 | `Apache-2.0 OR MIT` | normal | both | https://github.com/hsivonen/codepage |
-| comfy-table | 7.2.2 | `MIT` | normal | both | https://github.com/nukesor/comfy-table |
 | compression-codecs | 0.4.49 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/Nullus157/async-compression |
 | compression-core | 0.4.34 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/Nullus157/async-compression |
 | const-oid | 0.10.3 | `Apache-2.0 OR MIT` | normal | both | https://github.com/RustCrypto/formats |
@@ -127,44 +116,12 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | cpufeatures | 0.2.17 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/RustCrypto/utils |
 | cpufeatures | 0.3.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/RustCrypto/utils |
 | crc32fast | 1.5.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/srijs/rust-crc32fast |
-| crossbeam-utils | 0.8.23 | `MIT OR Apache-2.0` | normal | both | https://github.com/crossbeam-rs/crossbeam |
 | crunchy | 0.2.4 | `MIT` | build | both | https://github.com/eira-fransham/crunchy |
 | crypto-common | 0.1.7 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/RustCrypto/traits |
 | crypto-common | 0.2.2 | `MIT OR Apache-2.0` | normal | both | https://github.com/RustCrypto/traits |
 | csv | 1.4.0 | `Unlicense/MIT` | normal | both | https://github.com/BurntSushi/rust-csv |
 | csv-core | 0.1.13 | `Unlicense/MIT` | normal | both | https://github.com/BurntSushi/rust-csv |
 | ctutils | 0.4.9 | `Apache-2.0 OR MIT` | normal | both | https://github.com/RustCrypto/utils |
-| dashmap | 6.2.1 | `MIT` | normal | both | https://github.com/xacrimon/dashmap |
-| datafusion | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-catalog | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-catalog-listing | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-common | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-common-runtime | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-datasource | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-datasource-arrow | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-datasource-csv | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-datasource-json | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-doc | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-execution | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-expr | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-expr-common | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-functions | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-functions-aggregate | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-functions-aggregate-common | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-functions-nested | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-functions-table | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-functions-window | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-functions-window-common | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-macros | 55.2.0 | `Apache-2.0` | build | both | https://github.com/apache/datafusion |
-| datafusion-optimizer | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-physical-expr | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-physical-expr-adapter | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-physical-expr-common | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-physical-optimizer | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-physical-plan | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-pruning | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-session | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
-| datafusion-sql | 55.2.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion |
 | debug_unsafe | 0.1.4 | `MIT OR Apache-2.0` | normal | both | https://github.com/RoDmitry/debug_unsafe |
 | der | 0.7.10 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/RustCrypto/formats/tree/master/der |
 | deranged | 0.5.9 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/jhpratt/deranged |
@@ -172,27 +129,23 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | digest | 0.11.3 | `MIT OR Apache-2.0` | normal | both | https://github.com/RustCrypto/traits |
 | dirs | 6.0.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/soc/dirs-rs |
 | dirs-sys | 0.5.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/dirs-dev/dirs-sys-rs |
-| displaydoc | 0.2.7 | `MIT OR Apache-2.0` | build | both | https://github.com/yaahc/displaydoc |
+| displaydoc | 0.2.7 | `MIT OR Apache-2.0` | build | Snowflake | https://github.com/yaahc/displaydoc |
 | dunce | 1.0.5 | `CC0-1.0 OR MIT-0 OR Apache-2.0` | build | Snowflake | https://gitlab.com/kornelski/dunce |
 | ecb | 0.1.2 | `MIT` | normal | Snowflake | https://github.com/magic-akari/ecb |
-| either | 1.19.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/rayon-rs/either |
+| either | 1.19.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rayon-rs/either |
 | encoding_rs | 0.8.44 | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | normal | both | https://github.com/hsivonen/encoding_rs |
 | equivalent | 1.0.3 | `Apache-2.0 OR MIT` | normal | both | https://github.com/indexmap-rs/equivalent |
-| errno | 0.3.14 | `MIT OR Apache-2.0` | normal | both | https://github.com/lambda-fairy/rust-errno |
 | fallible-iterator | 0.2.0 | `MIT/Apache-2.0` | normal | both | https://github.com/sfackler/rust-fallible-iterator |
 | fallible-iterator | 0.3.0 | `MIT/Apache-2.0` | normal | both | https://github.com/sfackler/rust-fallible-iterator |
 | fallible-streaming-iterator | 0.1.9 | `MIT/Apache-2.0` | normal | both | https://github.com/sfackler/fallible-streaming-iterator |
 | fast-float2 | 0.2.4 | `MIT OR Apache-2.0` | normal | both | https://github.com/Alexhuszagh/fast-float-rust |
-| fastrand | 2.5.0 | `Apache-2.0 OR MIT` | normal | both | https://github.com/smol-rs/fastrand |
 | find-msvc-tools | 0.1.15 | `MIT OR Apache-2.0` | build | both | https://github.com/rust-lang/cc-rs |
 | firn | 0.17.0 | `Apache-2.0` | normal | Snowflake | https://github.com/wseaton/firn |
-| fixedbitset | 0.5.9 | `MIT OR Apache-2.0` | normal | both | https://github.com/petgraph/fixedbitset |
 | flatbuffers | 25.12.19 | `Apache-2.0` | normal | both | https://github.com/google/flatbuffers |
 | flate2 | 1.1.11 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/flate2-rs |
 | fnv | 1.0.7 | `Apache-2.0 / MIT` | normal | Snowflake | https://github.com/servo/rust-fnv |
-| foldhash | 0.1.5 | `Zlib` | normal | both | https://github.com/orlp/foldhash |
 | foldhash | 0.2.0 | `Zlib` | normal | both | https://github.com/orlp/foldhash |
-| form_urlencoded | 1.2.2 | `MIT OR Apache-2.0` | normal | both | https://github.com/servo/rust-url |
+| form_urlencoded | 1.2.2 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/servo/rust-url |
 | futures | 0.3.34 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/futures-rs |
 | futures-channel | 0.3.34 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/futures-rs |
 | futures-core | 0.3.34 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/futures-rs |
@@ -206,41 +159,37 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | getrandom | 0.2.17 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-random/getrandom |
 | getrandom | 0.3.4 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-random/getrandom |
 | getrandom | 0.4.3 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-random/getrandom |
-| glob | 0.3.4 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/glob |
+| glob | 0.3.4 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-lang/glob |
 | h2 | 0.4.21 | `MIT` | normal | Snowflake | https://github.com/hyperium/h2 |
 | half | 2.7.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/VoidStarKat/half-rs |
-| hashbrown | 0.14.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/hashbrown |
-| hashbrown | 0.15.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/hashbrown |
 | hashbrown | 0.17.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/hashbrown |
 | hashlink | 0.12.2 | `MIT OR Apache-2.0` | normal | both | https://github.com/djc/hashlink |
 | heck | 0.5.0 | `MIT OR Apache-2.0` | build | wheel only | https://github.com/withoutboats/heck |
-| hex | 0.4.3 | `MIT OR Apache-2.0` | normal | both | https://github.com/KokaKiwi/rust-hex |
 | hmac | 0.12.1 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/RustCrypto/MACs |
 | hmac | 0.13.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/RustCrypto/MACs |
-| http | 1.5.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/hyperium/http |
+| http | 1.5.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/hyperium/http |
 | http-body | 1.1.0 | `MIT` | normal | Snowflake | https://github.com/hyperium/http-body |
 | http-body-util | 0.1.5 | `MIT` | normal | Snowflake | https://github.com/hyperium/http-body |
 | httparse | 1.10.1 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/seanmonstar/httparse |
-| humantime | 2.4.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/chronotope/humantime |
+| humantime | 2.4.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/chronotope/humantime |
 | hybrid-array | 0.4.15 | `MIT OR Apache-2.0` | normal | both | https://github.com/RustCrypto/hybrid-array |
 | hyper | 1.13.1 | `MIT` | normal | Snowflake | https://github.com/hyperium/hyper |
 | hyper-rustls | 0.27.11 | `Apache-2.0 OR ISC OR MIT` | normal | Snowflake | https://github.com/rustls/hyper-rustls |
 | hyper-util | 0.1.22 | `MIT` | normal | Snowflake | https://github.com/hyperium/hyper-util |
 | iana-time-zone | 0.1.65 | `MIT OR Apache-2.0` | normal | both | https://github.com/strawlab/iana-time-zone |
-| icu_collections | 2.4.0 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| icu_locale_core | 2.4.0 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| icu_normalizer | 2.4.0 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| icu_normalizer_data | 2.4.0 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| icu_properties | 2.4.0 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| icu_properties_data | 2.4.0 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| icu_provider | 2.4.0 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| idna | 1.1.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/servo/rust-url/ |
-| idna_adapter | 1.2.2 | `Apache-2.0 OR MIT` | normal | both | https://github.com/hsivonen/idna_adapter |
+| icu_collections | 2.4.0 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| icu_locale_core | 2.4.0 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| icu_normalizer | 2.4.0 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| icu_normalizer_data | 2.4.0 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| icu_properties | 2.4.0 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| icu_properties_data | 2.4.0 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| icu_provider | 2.4.0 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| idna | 1.1.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/servo/rust-url/ |
+| idna_adapter | 1.2.2 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/hsivonen/idna_adapter |
 | indexmap | 2.14.2 | `Apache-2.0 OR MIT` | normal | both | https://github.com/indexmap-rs/indexmap |
 | inout | 0.1.4 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/RustCrypto/utils |
 | ipnet | 2.12.3 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/krisprice/ipnet |
-| itertools | 0.14.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-itertools/itertools |
-| itertools | 0.15.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-itertools/itertools |
+| itertools | 0.14.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-itertools/itertools |
 | itoa | 1.0.19 | `MIT OR Apache-2.0` | normal | both | https://github.com/dtolnay/itoa |
 | jobserver | 0.1.35 | `MIT OR Apache-2.0` | build | both | https://github.com/rust-lang/jobserver-rs |
 | jsonwebtoken | 9.3.1 | `MIT` | normal | Snowflake | https://github.com/Keats/jsonwebtoken |
@@ -255,8 +204,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | libm | 0.2.16 | `MIT` | normal | both | https://github.com/rust-lang/compiler-builtins |
 | libmimalloc-sys | 0.1.49 | `MIT` | normal | wheel only | https://github.com/purpleprotocol/mimalloc_rust/tree/master/libmimalloc-sys |
 | libsqlite3-sys | 0.40.0 | `MIT` | normal | both | https://github.com/rusqlite/rusqlite |
-| linux-raw-sys | 0.12.1 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | normal | both | https://github.com/sunfishcode/linux-raw-sys |
-| litemap | 0.8.3 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
+| litemap | 0.8.3 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
 | lock_api | 0.4.14 | `MIT OR Apache-2.0` | normal | both | https://github.com/Amanieu/parking_lot |
 | log | 0.4.35 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/log |
 | lru-slab | 0.1.3 | `MIT OR Apache-2.0 OR Zlib` | normal | Snowflake | https://github.com/Ralith/lru-slab |
@@ -276,7 +224,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | num-integer | 0.1.47 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-num/num-integer |
 | num-iter | 0.1.46 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-num/num-iter |
 | num-traits | 0.2.19 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-num/num-traits |
-| object_store | 0.13.2 | `MIT/Apache-2.0` | normal | both | https://github.com/apache/arrow-rs-object-store |
+| object_store | 0.13.2 | `MIT/Apache-2.0` | normal | Snowflake | https://github.com/apache/arrow-rs-object-store |
 | once_cell | 1.21.4 | `MIT OR Apache-2.0` | normal | both | https://github.com/matklad/once_cell |
 | openssl-probe | 0.2.2 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rustls/openssl-probe |
 | option-ext | 0.2.0 | `MPL-2.0` | normal | Snowflake | https://github.com/soc/option-ext.git |
@@ -287,13 +235,8 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | pem | 3.0.6 | `MIT` | normal | Snowflake | https://github.com/jcreekmore/pem-rs.git |
 | pem-rfc7468 | 0.7.0 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/RustCrypto/formats/tree/master/pem-rfc7468 |
 | percent-encoding | 2.3.2 | `MIT OR Apache-2.0` | normal | both | https://github.com/servo/rust-url/ |
-| petgraph | 0.8.3 | `MIT OR Apache-2.0` | normal | both | https://github.com/petgraph/petgraph |
-| phf | 0.12.1 | `MIT` | normal | both | https://github.com/rust-phf/rust-phf |
 | phf | 0.13.1 | `MIT` | normal | both | https://github.com/rust-phf/rust-phf |
-| phf_shared | 0.12.1 | `MIT` | normal | both | https://github.com/rust-phf/rust-phf |
 | phf_shared | 0.13.1 | `MIT` | normal | both | https://github.com/rust-phf/rust-phf |
-| pin-project | 1.1.13 | `Apache-2.0 OR MIT` | normal | both | https://github.com/taiki-e/pin-project |
-| pin-project-internal | 1.1.13 | `Apache-2.0 OR MIT` | build | both | https://github.com/taiki-e/pin-project |
 | pin-project-lite | 0.2.17 | `Apache-2.0 OR MIT` | normal | both | https://github.com/taiki-e/pin-project-lite |
 | pkcs1 | 0.7.5 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/RustCrypto/formats/tree/master/pkcs1 |
 | pkcs5 | 0.7.1 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/RustCrypto/formats/tree/master/pkcs5 |
@@ -301,9 +244,9 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | pkg-config | 0.3.34 | `MIT OR Apache-2.0` | build | both | https://github.com/rust-lang/pkg-config-rs |
 | postgres-protocol | 0.6.13 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-postgres/rust-postgres |
 | postgres-types | 0.2.15 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-postgres/rust-postgres |
-| potential_utf | 0.1.6 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
+| potential_utf | 0.1.6 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
 | powerfmt | 0.2.1 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/jhpratt/powerfmt |
-| ppv-lite86 | 0.2.21 | `MIT OR Apache-2.0` | normal | both | https://github.com/cryptocorrosion/cryptocorrosion |
+| ppv-lite86 | 0.2.21 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/cryptocorrosion/cryptocorrosion |
 | proc-macro2 | 1.0.107 | `MIT OR Apache-2.0` | build | both | https://github.com/dtolnay/proc-macro2 |
 | pyo3 | 0.30.1 | `MIT OR Apache-2.0` | normal | wheel only | https://github.com/pyo3/pyo3 |
 | pyo3-build-config | 0.30.1 | `MIT OR Apache-2.0` | build | wheel only | https://github.com/pyo3/pyo3 |
@@ -318,16 +261,13 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | quote | 1.0.47 | `MIT OR Apache-2.0` | build | both | https://github.com/dtolnay/quote |
 | rand | 0.10.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-random/rand |
 | rand | 0.8.8 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-random/rand |
-| rand | 0.9.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-random/rand |
 | rand_chacha | 0.3.1 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-random/rand |
-| rand_chacha | 0.9.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-random/rand |
 | rand_core | 0.10.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-random/rand_core |
 | rand_core | 0.6.4 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-random/rand |
-| rand_core | 0.9.5 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-random/rand |
 | rand_pcg | 0.10.3 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-random/rngs |
-| regex | 1.13.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/regex |
-| regex-automata | 0.4.18 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/regex |
-| regex-syntax | 0.8.11 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/regex |
+| regex | 1.13.1 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-lang/regex |
+| regex-automata | 0.4.18 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-lang/regex |
+| regex-syntax | 0.8.11 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rust-lang/regex |
 | reqwest | 0.12.28 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/seanmonstar/reqwest |
 | reqwest | 0.13.5 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/seanmonstar/reqwest |
 | reqwest-middleware | 0.5.2 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/TrueLayer/reqwest-middleware |
@@ -338,7 +278,6 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | rusqlite | 0.42.0 | `MIT` | normal | both | https://github.com/rusqlite/rusqlite |
 | rustc-hash | 2.1.5 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/rust-lang/rustc-hash |
 | rustc_version | 0.4.1 | `MIT OR Apache-2.0` | build | both | https://github.com/djc/rustc-version-rs |
-| rustix | 1.1.6 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | normal | both | https://github.com/bytecodealliance/rustix |
 | rustls | 0.23.49 | `Apache-2.0 OR ISC OR MIT` | normal | Snowflake | https://github.com/rustls/rustls |
 | rustls-native-certs | 0.8.5 | `Apache-2.0 OR ISC OR MIT` | normal | Snowflake | https://github.com/rustls/rustls-native-certs |
 | rustls-pki-types | 1.16.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rustls/pki-types |
@@ -347,7 +286,7 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | rustversion | 1.0.23 | `MIT OR Apache-2.0` | build | both | https://github.com/dtolnay/rustversion |
 | ryu | 1.0.23 | `Apache-2.0 OR BSL-1.0` | normal | both | https://github.com/dtolnay/ryu |
 | salsa20 | 0.10.2 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/RustCrypto/stream-ciphers |
-| same-file | 1.0.6 | `Unlicense/MIT` | normal | both | https://github.com/BurntSushi/same-file |
+| same-file | 1.0.6 | `Unlicense/MIT` | normal | Snowflake | https://github.com/BurntSushi/same-file |
 | scopeguard | 1.2.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/bluss/scopeguard |
 | scrypt | 0.11.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/RustCrypto/password-hashes/tree/master/scrypt |
 | secrecy | 0.10.3 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/iqlusioninc/crates/tree/main/secrecy |
@@ -374,30 +313,26 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | socket2 | 0.6.7 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-lang/socket2 |
 | spin | 0.9.9 | `MIT` | normal | Snowflake | https://github.com/mvdnes/spin-rs.git |
 | spki | 0.7.3 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/RustCrypto/formats/tree/master/spki |
-| sqlparser | 0.62.0 | `Apache-2.0` | normal | both | https://github.com/apache/datafusion-sqlparser-rs |
-| sqlparser_derive | 0.5.0 | `Apache-2.0` | build | both | https://github.com/sqlparser-rs/sqlparser-rs |
-| stable_deref_trait | 1.2.1 | `MIT OR Apache-2.0` | normal | both | https://github.com/storyyeller/stable_deref_trait |
+| stable_deref_trait | 1.2.1 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/storyyeller/stable_deref_trait |
 | stringprep | 0.1.5 | `MIT/Apache-2.0` | normal | both | https://github.com/sfackler/rust-stringprep |
 | subtle | 2.6.1 | `BSD-3-Clause` | normal | Snowflake | https://github.com/dalek-cryptography/subtle |
 | syn | 2.0.119 | `MIT OR Apache-2.0` | build | both | https://github.com/dtolnay/syn |
 | syn | 3.0.10 | `MIT OR Apache-2.0` | build | both | https://github.com/dtolnay/syn |
 | sync_wrapper | 1.0.3 | `Apache-2.0` | normal | Snowflake | https://github.com/Actyx/sync_wrapper |
-| synstructure | 0.14.0 | `MIT` | build | both | https://github.com/mystor/synstructure |
+| synstructure | 0.14.0 | `MIT` | build | Snowflake | https://github.com/mystor/synstructure |
 | target-lexicon | 0.13.5 | `Apache-2.0 WITH LLVM-exception` | build | wheel only | https://github.com/bytecodealliance/target-lexicon |
-| tempfile | 3.27.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/Stebalien/tempfile |
-| thiserror | 2.0.21 | `MIT OR Apache-2.0` | normal | both | https://github.com/dtolnay/thiserror |
-| thiserror-impl | 2.0.21 | `MIT OR Apache-2.0` | build | both | https://github.com/dtolnay/thiserror |
+| thiserror | 2.0.21 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/dtolnay/thiserror |
+| thiserror-impl | 2.0.21 | `MIT OR Apache-2.0` | build | Snowflake | https://github.com/dtolnay/thiserror |
 | time | 0.3.55 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/time-rs/time |
 | time-core | 0.1.9 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/time-rs/time |
 | time-macros | 0.2.32 | `MIT OR Apache-2.0` | build | Snowflake | https://github.com/time-rs/time |
 | tiny-keccak | 2.0.2 | `CC0-1.0` | build | both | crates.io |
-| tinystr | 0.8.5 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
+| tinystr | 0.8.5 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
 | tinyvec | 1.13.3 | `Zlib OR Apache-2.0 OR MIT` | normal | both | https://github.com/Lokathor/tinyvec |
 | tokio | 1.54.1 | `MIT` | normal | both | https://github.com/tokio-rs/tokio |
 | tokio-macros | 2.7.2 | `MIT` | build | both | https://github.com/tokio-rs/tokio |
 | tokio-postgres | 0.7.19 | `MIT OR Apache-2.0` | normal | both | https://github.com/rust-postgres/rust-postgres |
 | tokio-rustls | 0.26.6 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/rustls/tokio-rustls |
-| tokio-stream | 0.1.19 | `MIT` | normal | both | https://github.com/tokio-rs/tokio |
 | tokio-util | 0.7.20 | `MIT` | normal | both | https://github.com/tokio-rs/tokio |
 | toml | 1.2.3+spec-1.1.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/toml-rs/toml |
 | toml_datetime | 1.1.3+spec-1.1.0 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/toml-rs/toml |
@@ -407,9 +342,9 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | tower-http | 0.6.11 | `MIT` | normal | Snowflake | https://github.com/tower-rs/tower-http |
 | tower-layer | 0.3.3 | `MIT` | normal | Snowflake | https://github.com/tower-rs/tower |
 | tower-service | 0.3.3 | `MIT` | normal | Snowflake | https://github.com/tower-rs/tower |
-| tracing | 0.1.44 | `MIT` | normal | both | https://github.com/tokio-rs/tracing |
-| tracing-attributes | 0.1.31 | `MIT` | build | both | https://github.com/tokio-rs/tracing |
-| tracing-core | 0.1.36 | `MIT` | normal | both | https://github.com/tokio-rs/tracing |
+| tracing | 0.1.44 | `MIT` | normal | Snowflake | https://github.com/tokio-rs/tracing |
+| tracing-attributes | 0.1.31 | `MIT` | build | Snowflake | https://github.com/tokio-rs/tracing |
+| tracing-core | 0.1.36 | `MIT` | normal | Snowflake | https://github.com/tokio-rs/tracing |
 | try-lock | 0.2.5 | `MIT` | normal | Snowflake | https://github.com/seanmonstar/try-lock |
 | twox-hash | 2.1.5 | `MIT` | normal | both | https://github.com/shepmaster/twox-hash |
 | typed-path | 0.13.0 | `MIT OR Apache-2.0` | normal | both | https://github.com/chipsenkbeil/typed-path |
@@ -418,31 +353,29 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 | unicode-ident | 1.0.27 | `(MIT OR Apache-2.0) AND Unicode-3.0` | build | both | https://github.com/dtolnay/unicode-ident |
 | unicode-normalization | 0.1.26 | `(MIT OR Apache-2.0) AND Unicode-3.0` | normal | both | https://github.com/unicode-rs/unicode-normalization |
 | unicode-properties | 0.1.5 | `(MIT OR Apache-2.0) AND Unicode-3.0` | normal | both | https://github.com/unicode-rs/unicode-properties |
-| unicode-segmentation | 1.13.3 | `MIT OR Apache-2.0` | normal | both | https://github.com/unicode-rs/unicode-segmentation |
-| unicode-width | 0.2.3 | `MIT OR Apache-2.0` | normal | both | https://github.com/unicode-rs/unicode-width |
 | untrusted | 0.9.0 | `ISC` | normal | Snowflake | https://github.com/briansmith/untrusted |
-| url | 2.5.8 | `MIT OR Apache-2.0` | normal | both | https://github.com/servo/rust-url |
-| utf8_iter | 1.1.0 | `Apache-2.0 OR MIT` | normal | both | https://github.com/hsivonen/utf8_iter |
-| utf_types | 1.0.0 | `Apache-2.0 OR MIT` | normal | both | https://github.com/hsivonen/utf_types |
-| uuid | 1.29.2 | `Apache-2.0 OR MIT` | normal | both | https://github.com/uuid-rs/uuid |
+| url | 2.5.8 | `MIT OR Apache-2.0` | normal | Snowflake | https://github.com/servo/rust-url |
+| utf8_iter | 1.1.0 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/hsivonen/utf8_iter |
+| utf_types | 1.0.0 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/hsivonen/utf_types |
+| uuid | 1.29.2 | `Apache-2.0 OR MIT` | normal | Snowflake | https://github.com/uuid-rs/uuid |
 | vcpkg | 0.2.15 | `MIT/Apache-2.0` | build | both | https://github.com/mcgoo/vcpkg-rs |
 | version_check | 0.9.5 | `MIT/Apache-2.0` | build | both | https://github.com/SergioBenitez/version_check |
-| walkdir | 2.5.0 | `Unlicense/MIT` | normal | both | https://github.com/BurntSushi/walkdir |
+| walkdir | 2.5.0 | `Unlicense/MIT` | normal | Snowflake | https://github.com/BurntSushi/walkdir |
 | want | 0.3.2 | `MIT` | normal | Snowflake | https://github.com/seanmonstar/want |
 | whoami | 2.1.3 | `Apache-2.0 OR BSL-1.0 OR MIT` | normal | both | https://github.com/ardaku/whoami |
 | winnow | 1.0.5 | `MIT` | normal | Snowflake | https://github.com/winnow-rs/winnow |
-| writeable | 0.6.4 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| yoke | 0.8.4 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| yoke-derive | 0.8.4 | `Unicode-3.0` | build | both | https://github.com/unicode-org/icu4x |
+| writeable | 0.6.4 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| yoke | 0.8.4 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| yoke-derive | 0.8.4 | `Unicode-3.0` | build | Snowflake | https://github.com/unicode-org/icu4x |
 | zerocopy | 0.8.63 | `BSD-2-Clause OR Apache-2.0 OR MIT` | normal | both | https://github.com/google/zerocopy |
 | zerocopy-derive | 0.8.63 | `BSD-2-Clause OR Apache-2.0 OR MIT` | build | both | https://github.com/google/zerocopy |
-| zerofrom | 0.1.8 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| zerofrom-derive | 0.1.8 | `Unicode-3.0` | build | both | https://github.com/unicode-org/icu4x |
+| zerofrom | 0.1.8 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| zerofrom-derive | 0.1.8 | `Unicode-3.0` | build | Snowflake | https://github.com/unicode-org/icu4x |
 | zeroize | 1.9.1 | `Apache-2.0 OR MIT` | normal | both | https://github.com/RustCrypto/utils |
 | zeroize_derive | 1.5.0 | `Apache-2.0 OR MIT` | build | both | https://github.com/RustCrypto/utils |
-| zerotrie | 0.2.5 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| zerovec | 0.11.9 | `Unicode-3.0` | normal | both | https://github.com/unicode-org/icu4x |
-| zerovec-derive | 0.11.7 | `Unicode-3.0` | build | both | https://github.com/unicode-org/icu4x |
+| zerotrie | 0.2.5 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| zerovec | 0.11.9 | `Unicode-3.0` | normal | Snowflake | https://github.com/unicode-org/icu4x |
+| zerovec-derive | 0.11.7 | `Unicode-3.0` | build | Snowflake | https://github.com/unicode-org/icu4x |
 | zip | 9.5.1 | `MIT` | normal | both | https://github.com/zip-rs/zip2 |
 | zlib-rs | 0.6.8 | `Zlib` | normal | both | https://github.com/trifectatechfoundation/zlib-rs |
 | zmij | 1.0.23 | `MIT` | normal | both | https://github.com/dtolnay/zmij |
@@ -453,9 +386,9 @@ Iresiphi itself is licensed under Apache-2.0 (see `LICENSE`). The crates below a
 
 ## NOTICE files
 
-### arrow 59.3.2 (NOTICE.txt) and 22 more
+### arrow-array 58.4.2 (NOTICE.txt) and 16 more
 
-Identical text ships in: arrow 59.3.2 (NOTICE.txt), arrow-arith 59.3.2 (NOTICE.txt), arrow-array 58.4.2 (NOTICE.txt), arrow-array 59.3.2 (NOTICE.txt), arrow-buffer 58.4.2 (NOTICE.txt), arrow-buffer 59.3.2 (NOTICE.txt), arrow-cast 58.4.2 (NOTICE.txt), arrow-cast 59.3.2 (NOTICE.txt), arrow-csv 59.3.2 (NOTICE.txt), arrow-data 58.4.2 (NOTICE.txt), arrow-data 59.3.2 (NOTICE.txt), arrow-ipc 58.4.2 (NOTICE.txt), arrow-ipc 59.3.2 (NOTICE.txt), arrow-json 59.3.2 (NOTICE.txt), arrow-ord 58.4.2 (NOTICE.txt), arrow-ord 59.3.2 (NOTICE.txt), arrow-row 59.3.2 (NOTICE.txt), arrow-schema 58.4.2 (NOTICE.txt), arrow-schema 59.3.2 (NOTICE.txt), arrow-select 58.4.2 (NOTICE.txt), arrow-select 59.3.2 (NOTICE.txt), arrow-string 59.3.2 (NOTICE.txt), parquet 59.3.2 (NOTICE.txt).
+Identical text ships in: arrow-array 58.4.2 (NOTICE.txt), arrow-array 59.3.2 (NOTICE.txt), arrow-buffer 58.4.2 (NOTICE.txt), arrow-buffer 59.3.2 (NOTICE.txt), arrow-cast 58.4.2 (NOTICE.txt), arrow-cast 59.3.2 (NOTICE.txt), arrow-data 58.4.2 (NOTICE.txt), arrow-data 59.3.2 (NOTICE.txt), arrow-ipc 58.4.2 (NOTICE.txt), arrow-ipc 59.3.2 (NOTICE.txt), arrow-ord 58.4.2 (NOTICE.txt), arrow-ord 59.3.2 (NOTICE.txt), arrow-schema 58.4.2 (NOTICE.txt), arrow-schema 59.3.2 (NOTICE.txt), arrow-select 58.4.2 (NOTICE.txt), arrow-select 59.3.2 (NOTICE.txt), parquet 59.3.2 (NOTICE.txt).
 
 ```text
 Apache Arrow
@@ -502,18 +435,6 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 ---
-```
-
-### datafusion 55.2.0 (NOTICE.txt) and 29 more
-
-Identical text ships in: datafusion 55.2.0 (NOTICE.txt), datafusion-catalog 55.2.0 (NOTICE.txt), datafusion-catalog-listing 55.2.0 (NOTICE.txt), datafusion-common 55.2.0 (NOTICE.txt), datafusion-common-runtime 55.2.0 (NOTICE.txt), datafusion-datasource 55.2.0 (NOTICE.txt), datafusion-datasource-arrow 55.2.0 (NOTICE.txt), datafusion-datasource-csv 55.2.0 (NOTICE.txt), datafusion-datasource-json 55.2.0 (NOTICE.txt), datafusion-doc 55.2.0 (NOTICE.txt), datafusion-execution 55.2.0 (NOTICE.txt), datafusion-expr 55.2.0 (NOTICE.txt), datafusion-expr-common 55.2.0 (NOTICE.txt), datafusion-functions 55.2.0 (NOTICE.txt), datafusion-functions-aggregate 55.2.0 (NOTICE.txt), datafusion-functions-aggregate-common 55.2.0 (NOTICE.txt), datafusion-functions-nested 55.2.0 (NOTICE.txt), datafusion-functions-table 55.2.0 (NOTICE.txt), datafusion-functions-window 55.2.0 (NOTICE.txt), datafusion-functions-window-common 55.2.0 (NOTICE.txt), datafusion-macros 55.2.0 (NOTICE.txt), datafusion-optimizer 55.2.0 (NOTICE.txt), datafusion-physical-expr 55.2.0 (NOTICE.txt), datafusion-physical-expr-adapter 55.2.0 (NOTICE.txt), datafusion-physical-expr-common 55.2.0 (NOTICE.txt), datafusion-physical-optimizer 55.2.0 (NOTICE.txt), datafusion-physical-plan 55.2.0 (NOTICE.txt), datafusion-pruning 55.2.0 (NOTICE.txt), datafusion-session 55.2.0 (NOTICE.txt), datafusion-sql 55.2.0 (NOTICE.txt).
-
-```text
-Apache DataFusion
-Copyright 2019-2026 The Apache Software Foundation
-
-This product includes software developed at
-The Apache Software Foundation (http://www.apache.org/).
 ```
 
 ### object_store 0.13.2 (NOTICE.txt)

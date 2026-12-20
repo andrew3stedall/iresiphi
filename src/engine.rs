@@ -319,29 +319,16 @@ fn relationship<'a>(recipe: &'a Recipe, id: &str) -> &'a Relationship {
         .relationship(id)
         .expect("validation resolved every relationship name")
 }
+fn engine_error(error: impl std::fmt::Display) -> Error {
+    Error::new("EXECUTION_ERROR", Phase::Execution, error.to_string())
+}
+
 fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
         Err(Error::new("CANCELLED", Phase::Execution, "run cancelled"))
     } else {
         Ok(())
     }
-}
-fn engine_error(e: impl std::fmt::Display + 'static) -> Error {
-    // A stateful operator that cannot reserve within the tracked pool fails; it never spills.
-    let exhausted = (&e as &dyn std::any::Any)
-        .downcast_ref::<datafusion::error::DataFusionError>()
-        .is_some_and(|e| {
-            matches!(
-                e.find_root(),
-                datafusion::error::DataFusionError::ResourcesExhausted(_)
-            )
-        });
-    let code = if exhausted {
-        "RESOURCE_LIMIT"
-    } else {
-        "EXECUTION_ERROR"
-    };
-    Error::new(code, Phase::Execution, e.to_string())
 }
 fn key(row: Held<'_>, keys: &[String]) -> Result<Option<String>> {
     crate::scalar::canonical_key(keys.iter().map(|k| row.value(k)))

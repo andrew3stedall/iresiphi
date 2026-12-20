@@ -40,6 +40,7 @@ crate-type = ["rlib", "cdylib"]
 default = []
 snowflake = ["dep:firn", "dep:snowflake-arrow", "dep:snowflake-arrow-cast", "dep:toml", "dep:tokio-util"]
 python = ["dep:pyo3", "dep:mimalloc"]
+python-abi3 = ["python", "pyo3/abi3-py312"]
 
 [dependencies]
 ahash = { version = "=0.8.12", default-features = false }
@@ -49,7 +50,10 @@ snowflake-arrow = { package = "arrow-array", version = "58", optional = true }
 snowflake-arrow-cast = { package = "arrow-cast", version = "58", optional = true }
 toml = { version = "1", optional = true }
 tokio-util = { version = "=0.7.20", optional = true, features = ["rt"] }
-datafusion = { version = "=55.2.0", default-features = false, features = ["sql"] }
+arrow-array = { version = "=59.3.2", default-features = false }
+arrow-cast = { version = "=59.3.2", default-features = false }
+arrow-ipc = { version = "=59.3.2", default-features = false, features = ["lz4", "zstd"] }
+arrow-schema = { version = "=59.3.2", default-features = false }
 serde = { version = "=1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "=1.0.154", features = ["raw_value", "arbitrary_precision"] }
 csv = "=1.4.0"
