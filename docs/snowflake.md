@@ -26,3 +26,7 @@ Run the live example with `python examples/snowflake_customer_month.py --connect
 Run the fixture with `--compare-placement --allow-aggregate-transfer` in addition to the native options. It compares the original local recipe with a plan that filters January and February dates and aggregates by buyer and month inside Snowflake. The grouped input includes both gross sales and receipt counts. The local executor still builds all six population members, reads regional targets, and allocates each target over its full eligible partition.
 
 The example adds an undated receipt and a March receipt and checks that both stay outside the January/February sales. It prints the placement, filter timing, and actual number of transferred groups. The aggregate transfer requires explicit permission before the example opens a connection. The plan creates a view over synthetic source rows and leaves customer mappings and targets local. This placement contract is specific to the worked example. General recipe runs use the full Snowflake source projection.
+
+## Native semantic-view comparison
+
+Run the fixture with `--compare-semantic-view` in addition to the native options. It verifies four sales groups from a native semantic view and compares all six customer/month rows with Iresiphi after explicitly building the eligible population and allocating targets in Snowflake SQL. The fixture divides evenly at two decimal places. See the [research note](research/snowflake-semantic-views.md) for what the live run covers.

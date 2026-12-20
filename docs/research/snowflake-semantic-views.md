@@ -97,26 +97,26 @@ Assume AUD, business-local dates, stable regions and shares, complete activity, 
 
 ### Supported sales request
 
-The following deliberately excludes targets. It preserves physical field spelling through quoted identifiers and declares receipt/customer identity. It assumes those exact source tables and date types exist in the current schema. The syntax follows the current DDL grammar, including named relationships, and query grammar. It has not been executed. [CREATE reference](https://docs.snowflake.com/en/sql-reference/sql/create-semantic-view), [SEMANTIC_VIEW reference](https://docs.snowflake.com/en/sql-reference/constructs/semantic_view).
+The sales semantic view preserves physical field spelling through quoted identifiers and declares receipt and customer identity. The live example ran this definition against the synthetic fixture in a uniquely named transient database on Snowflake. [CREATE reference](https://docs.snowflake.com/en/sql-reference/sql/create-semantic-view), [SEMANTIC_VIEW reference](https://docs.snowflake.com/en/sql-reference/constructs/semantic_view).
 
 ```sql
 CREATE SEMANTIC VIEW customer_sales
   TABLES (
     c AS customers PRIMARY KEY ("CustNo"),
-    t AS transactions PRIMARY KEY (receipt_id)
+    t AS transactions PRIMARY KEY ("receipt_id")
   )
   RELATIONSHIPS (
-    buyer AS t (buyer_ref) REFERENCES c ("CustNo")
+    buyer AS t ("buyer_ref") REFERENCES c ("CustNo")
   )
-  FACTS (t.amount AS gross)
+  FACTS (t.amount AS "gross")
   DIMENSIONS (
     c.customer_id AS "CustNo",
     c.region AS "SalesArea",
-    t.month AS DATE_TRUNC('MONTH', booked_at)
+    t.month AS DATE_TRUNC('MONTH', "booked_at")
   )
   METRICS (
     t.sales AS SUM(t.amount),
-    t.transaction_count AS COUNT(receipt_id)
+    t.transaction_count AS COUNT("receipt_id")
   );
 
 SELECT * FROM SEMANTIC_VIEW(
@@ -126,15 +126,17 @@ SELECT * FROM SEMANTIC_VIEW(
 );
 ```
 
-Manual expected observed groups are A/January/100/2, B/January/200/1, C/January/50/1, B/February/120/1. Sales total 470. This request groups transaction activity; it does not explicitly declare the six-row eligible customer/month population. Do not promise absent February groups or zero filling without a population definition and execution check.
+The live query returned four observed groups. A/January had sales of 100 from two receipts, B/January had 200 from one, C/January had 50 from one, and B/February had 120 from one. Sales totalled 470. A and C had no February rows in the sales semantic view.
 
-The [live customer/month example](../../examples/snowflake_customer_month.py) checks the four observed sales groups with Snowflake SQL over synthetic rows. It also feeds those transactions into the customer/month recipe and compares the expanded population and allocation with the local fixture. The native semantic-view query above still needs a live check.
+The [live customer/month example](../../examples/snowflake_customer_month.py) crossed the three eligible customers with the two months in outer SQL, filled absent observed sales with zero under the completeness assumption, and joined targets by region and month. The SQL then divided each target by the sum of the eligible weights in its partition and multiplied by each recipient's weight. All six rows matched Iresiphi, including receipt counts, repeated target context, and allocated targets. The assigned total was 2,400 and the residual was zero.
+
+Every division in the fixture is exact at two decimal places. Largest-remainder rounding, changing eligibility, and multi-fact semantic views remain unverified by this run.
 
 ### Targets, context, and allocation
 
 A target logical table can declare composite identity `(Territory, Period)` and `SUM(Goal)` at its own grain. Connecting customers to targets using region alone would be invalid reasoning: North has two target rows. Connecting raw transactions by both region and month needs adaptation, since region is reached through customers and month is derived. The key validation rules allow base columns or direct-column semantic references, not arbitrary computed key expressions. An SQL-backed logical table can explicitly expose the needed region/month fields. [Key validation](https://docs.snowflake.com/en/user-guide/views-semantic/validation-rules), [SQL-backed table support](https://docs.snowflake.com/en/user-guide/views-semantic/inline-view).
 
-The following outcomes distinguish supported mechanisms from this note's unexecuted design proposals:
+The sales and explicit SQL population results were verified on this fixture. Multi-fact and native level-of-detail alternatives remain design proposals.
 
 | Requested result | Assessment |
 | --- | --- |
