@@ -12,6 +12,12 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 COLUMNS = ("receipt_id", "buyer_ref", "booked_at", "gross")
+OBSERVED_SALES = [
+    ("A", "2026-01", 100, 2),
+    ("B", "2026-01", 200, 1),
+    ("B", "2026-02", 120, 1),
+    ("C", "2026-01", 50, 1),
+]
 TRANSACTIONS = """
     SELECT column1 AS receipt_id, column2 AS buyer_ref,
            column3::DATE AS booked_at, column4::NUMBER(18, 0) AS gross
@@ -40,7 +46,14 @@ def main():
                         help="Compare local execution with Snowflake filtering and aggregation")
     parser.add_argument("--allow-aggregate-transfer", action="store_true",
                         help="Permit transferring grouped sales from Snowflake to the local executor")
+    parser.add_argument("--compare-semantic-view", action="store_true",
+                        help="Compare native semantic-view sales, population, and allocation")
     args = parser.parse_args()
+    if args.compare_semantic_view:
+        if args.native_config is None or args.compare_placement or args.allow_aggregate_transfer:
+            parser.error("--compare-semantic-view requires --native-config and runs on its own")
+        native_example(args.connection, args.native_config.resolve(strict=True), compare_semantic_view=True)
+        return
     if args.allow_aggregate_transfer and not args.compare_placement:
         parser.error("--allow-aggregate-transfer requires --compare-placement")
     if args.compare_placement:
@@ -68,17 +81,11 @@ def main():
         GROUP BY 1, 2
         ORDER BY 1, 2
     """)
-    expected = [
-        ("A", "2026-01", 100, 2),
-        ("B", "2026-01", 200, 1),
-        ("B", "2026-02", 120, 1),
-        ("C", "2026-01", 50, 1),
-    ]
     observed_groups = [
         (row["BUYER_REF"], row["MONTH"], Decimal(row["SALES"]), row["TRANSACTIONS"])
         for row in observed
     ]
-    if observed_groups != expected:
+    if observed_groups != OBSERVED_SALES:
         raise SystemExit("Snowflake observed sales differ from the worked example")
 
     command = ["cargo", "run", "--quiet", "--example", "customer_month", "--"]
@@ -97,7 +104,7 @@ def main():
         print("Snowflake SQL also matched the four observed customer/month sales groups.")
 
 
-def native_example(connection, config, *, compare_placement=False):
+def native_example(connection, config, *, compare_placement=False, compare_semantic_view=False):
     # The sessions used by the CLI and Rust adapter need a shared fixture.
     database = f"IRESIPHI_FIXTURE_{uuid4().hex.upper()}"
     try:
@@ -134,6 +141,8 @@ def native_example(connection, config, *, compare_placement=False):
             )
             if compare_placement:
                 compare_hybrid(connection, database, table, work, command, binding, remote)
+            if compare_semantic_view:
+                compare_semantic_sales(connection, database, table, work / "snowflake/customer-targets.json")
             if local != remote:
                 raise SystemExit("The native Snowflake result differs from the local fixture")
             print(remote, end="")
@@ -206,6 +215,92 @@ def compare_hybrid(connection, database, table, work, command, binding, baseline
     if (raw["rows"], grouped["rows"]) != (7, 4):
         raise SystemExit("Expected seven raw receipts and four transferred sales groups")
     print(json.dumps(plan.evidence(raw, grouped), indent=2))
+
+
+def compare_semantic_sales(connection, database, transactions, local_rows):
+    customers = f"{database}.PUBLIC.CUSTOMERS"
+    view = f"{database}.PUBLIC.CUSTOMER_SALES"
+    query(connection, f"""
+        CREATE TRANSIENT TABLE {customers} AS
+        SELECT column1 AS "CustNo", column2 AS "SalesArea", column3 AS "Share"
+        FROM VALUES ('A', 'North', 1), ('B', 'North', 3), ('C', 'South', 1)
+    """)
+    query(connection, f"""
+        CREATE SEMANTIC VIEW {view}
+          TABLES (
+            c AS {customers} PRIMARY KEY ("CustNo"),
+            t AS {transactions} PRIMARY KEY ("receipt_id")
+          )
+          RELATIONSHIPS (buyer AS t ("buyer_ref") REFERENCES c ("CustNo"))
+          FACTS (t.amount AS "gross")
+          DIMENSIONS (
+            c.customer_id AS "CustNo",
+            c.region AS "SalesArea",
+            t.month AS DATE_TRUNC('MONTH', "booked_at")
+          )
+          METRICS (t.sales AS SUM(t.amount), t.transaction_count AS COUNT("receipt_id"))
+    """)
+    semantic_sales = f"""
+        SELECT customer_id, month, sales, transaction_count
+        FROM SEMANTIC_VIEW(
+            {view}
+            METRICS t.sales AS sales, t.transaction_count AS transaction_count
+            DIMENSIONS c.customer_id AS customer_id, t.month AS month
+        )
+    """
+    observed = query(connection, f"""
+        SELECT customer_id, TO_CHAR(month, 'YYYY-MM') AS MONTH,
+               TO_VARCHAR(sales) AS SALES, transaction_count
+        FROM ({semantic_sales})
+        ORDER BY customer_id, month
+    """)
+    groups = [
+        (row["CUSTOMER_ID"], row["MONTH"], Decimal(row["SALES"]), row["TRANSACTION_COUNT"])
+        for row in observed
+    ]
+    if groups != OBSERVED_SALES:
+        raise SystemExit(f"Unexpected semantic-view sales groups: {groups}")
+
+    # Add the business population and weights outside the sales semantic view.
+    # Each share in this fixture divides exactly at two decimal places.
+    expanded = query(connection, f"""
+        WITH periods AS (
+            SELECT column1 AS month FROM VALUES ('2026-01'), ('2026-02')
+        ), targets AS (
+            SELECT column1 AS region, column2 AS month, column3 AS goal
+            FROM VALUES ('North', '2026-01', 900), ('South', '2026-01', 300),
+                        ('North', '2026-02', 800), ('South', '2026-02', 400)
+        ), population AS (
+            SELECT "CustNo" AS customer_id, "SalesArea" AS region, month,
+                   "Share" AS weight,
+                   SUM("Share") OVER (PARTITION BY "SalesArea", month) AS total_weight
+            FROM {customers} CROSS JOIN periods
+        ), observed AS ({semantic_sales})
+        SELECT p.customer_id, p.month, TO_VARCHAR(COALESCE(o.sales, 0)) AS sales,
+               COALESCE(o.transaction_count, 0) AS transaction_count,
+               TO_VARCHAR(t.goal) AS target_context,
+               TO_VARCHAR((t.goal * p.weight / p.total_weight)::NUMBER(38, 2)) AS allocated_target
+        FROM population p
+        LEFT JOIN observed o ON p.customer_id = o.customer_id AND p.month = TO_CHAR(o.month, 'YYYY-MM')
+        JOIN targets t ON p.region = t.region AND p.month = t.month
+    """)
+    rows = json.loads(local_rows.read_text(encoding="utf-8"))
+    local = sorted(
+        (row["CustNo"]["value"], row["month"]["value"], Decimal(row["sales"]["value"]),
+         int(row["transactions"]["value"]), Decimal(row["target_context"]["value"]),
+         Decimal(row["allocated_target"]["value"]))
+        for row in rows
+    )
+    snowflake = sorted(
+        (row["CUSTOMER_ID"], row["MONTH"], Decimal(row["SALES"]),
+         row["TRANSACTION_COUNT"], Decimal(row["TARGET_CONTEXT"]),
+         Decimal(row["ALLOCATED_TARGET"]))
+        for row in expanded
+    )
+    if snowflake != local:
+        raise SystemExit("Snowflake population and allocation differ from Iresiphi")
+    print(f"Native semantic view matched {len(groups)} observed sales groups.")
+    print(f"Explicit Snowflake population and allocation matched {len(local)} Iresiphi rows.")
 
 
 if __name__ == "__main__":

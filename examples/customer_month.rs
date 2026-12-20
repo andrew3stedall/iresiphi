@@ -118,6 +118,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if binding.is_some() {
         let evidence = serde_json::to_vec_pretty(&run.manifest["sources"]["transactions"])?;
         std::fs::write(work.join("transaction-read.json"), evidence)?;
+        let rows = serde_json::to_vec_pretty(run.table("customer_targets")?)?;
+        std::fs::write(work.join("customer-targets.json"), rows)?;
     }
     let mut rows = run
         .tables
