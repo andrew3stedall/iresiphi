@@ -5,4 +5,11 @@ const args = ['build', '--locked', '--manifest-path', path.join(__dirname, 'Carg
   '--config', 'profile.dev.package.iresiphi.codegen-units=207'];
 const result = spawnSync('cargo', args, {stdio: 'inherit'});
 if (result.status !== 0) process.exit(result.status ?? 1);
-copyFileSync(path.resolve(process.env.CARGO_TARGET_DIR || path.join(__dirname, 'target'), 'debug/libiresiphi_node.so'), path.join(__dirname, 'iresiphi.node'));
+const library = {
+  linux: 'libiresiphi_node.so',
+  darwin: 'libiresiphi_node.dylib',
+  win32: 'iresiphi_node.dll',
+}[process.platform];
+if (!library) throw new Error(`Unsupported platform: ${process.platform}`);
+const target = process.env.CARGO_TARGET_DIR || path.join(__dirname, 'target');
+copyFileSync(path.resolve(target, 'debug', library), path.join(__dirname, 'iresiphi.node'));

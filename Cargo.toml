@@ -40,6 +40,7 @@ crate-type = ["rlib", "cdylib"]
 default = []
 snowflake = ["dep:firn", "dep:snowflake-arrow", "dep:snowflake-arrow-cast", "dep:toml", "dep:tokio-util"]
 python = ["dep:pyo3", "dep:mimalloc"]
+python-abi3 = ["python", "pyo3/abi3-py312"]
 
 [dependencies]
 ahash = { version = "=0.8.12", default-features = false }

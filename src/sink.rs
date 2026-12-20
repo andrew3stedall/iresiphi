@@ -3,7 +3,7 @@
 //! A bundle is staged in a run-owned sibling directory (`.iresiphi-<128-bit hex>`, mode
 //! 0700, files 0600) of the destination, so staging and destination share a filesystem.
 //! The active run holds an exclusive `flock` on its staging directory. Publication is a
-//! single `renameat2(RENAME_NOREPLACE)`; filesystems without that primitive are refused.
+//! single exclusive rename. Filesystems without that primitive are refused.
 //! This is atomic visibility, not an fsync-backed durability guarantee.
 pub use crate::bundle::{
     DeliveryCleanup, DeliveryFailure, Leftover, Published, Skipped, StagingCleanup, publish_bundle,
@@ -331,6 +331,8 @@ fn publication_code(errno: Option<i32>) -> &'static str {
     match errno {
         Some(libc::EEXIST | libc::ENOTEMPTY) => "DESTINATION_EXISTS",
         Some(libc::EXDEV) => "CROSS_DEVICE",
+        #[cfg(target_os = "macos")]
+        Some(libc::ENOTSUP) => "PUBLICATION_UNSUPPORTED",
         Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP) => "PUBLICATION_UNSUPPORTED",
         _ => "PUBLICATION_FAILED",
     }
@@ -627,6 +629,7 @@ impl<'a> Staged<'a> {
             return Err(fail("CANCELLED", "cancelled before commit"));
         }
         let stage = self.stage.as_ref().expect("started");
+        #[cfg(target_os = "linux")]
         let rc = unsafe {
             libc::renameat2(
                 stage.parent.as_raw_fd(),
@@ -634,6 +637,16 @@ impl<'a> Staged<'a> {
                 stage.parent.as_raw_fd(),
                 self.destination_name.as_ptr(),
                 libc::RENAME_NOREPLACE,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let rc = unsafe {
+            libc::renameatx_np(
+                stage.parent.as_raw_fd(),
+                stage.name.as_ptr(),
+                stage.parent.as_raw_fd(),
+                self.destination_name.as_ptr(),
+                libc::RENAME_EXCL,
             )
         };
         if rc != 0 {
