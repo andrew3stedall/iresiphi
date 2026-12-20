@@ -706,3 +706,39 @@ fn a_cancelled_or_forbidden_inspection_reports_nothing() {
         "INVALID_BINDING"
     );
 }
+
+#[test]
+fn naming_a_cloud_object_does_not_grant_access() {
+    let access = iresiphi::access::resolve(
+        serde_json::json!({
+            "items": {"adapter": "csv", "path": "s3://example-bucket/private/items.csv"}
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    let source = &access.bindings["items"];
+    assert_eq!(
+        source.path.first().to_str(),
+        Some("s3://example-bucket/private/items.csv"),
+    );
+    let error = iresiphi::adapters::inspect(source, &[], &access.policy).unwrap_err();
+    assert_eq!(error.code, "POLICY_DENIED");
+}
+
+#[test]
+fn cloud_prefix_listing_requires_an_explicit_allowlist() {
+    let binding = serde_json::from_value(json!({
+        "adapter": "csv",
+        "path": "s3://example-bucket/private/"
+    }))
+    .unwrap();
+    let policy = Policy {
+        allowed_read_uris: vec!["s3://example-bucket/public".into()],
+        ..Policy::default()
+    };
+    assert_eq!(
+        inspect(&binding, &[], &policy).unwrap_err().code,
+        "POLICY_DENIED"
+    );
+}

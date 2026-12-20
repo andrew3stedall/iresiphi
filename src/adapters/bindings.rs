@@ -33,7 +33,12 @@ fn check_files(binding: &Binding) -> Result<()> {
     if binding.path.count() > 1
         && matches!(
             binding.adapter,
-            Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake
+            Adapter::Sqlite
+                | Adapter::Postgres
+                | Adapter::Snowflake
+                | Adapter::AzureSql
+                | Adapter::Mssql
+                | Adapter::Onelake
         )
     {
         return Err(err(
@@ -41,7 +46,7 @@ fn check_files(binding: &Binding) -> Result<()> {
             if binding.adapter == Adapter::Sqlite {
                 "a SQLite source is read from one database, not from a list of files"
             } else {
-                "a database source requires a single binding path"
+                "a database or Delta table source requires a single binding location"
             },
         ));
     }
@@ -73,19 +78,138 @@ pub(super) fn in_file(mut e: Error, files: &SourceFiles, number: usize) -> Error
 pub(super) fn check_settings(binding: &Binding) -> Result<()> {
     check_files(binding)?;
     let allowed: &[&str] = match binding.adapter {
-        Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => {
-            &[DATE_FORMAT, TIMESTAMP_FORMAT, TIMEZONE, NUMBER_FORMAT]
-        }
-        Adapter::Csv => CSV_SETTINGS,
-        Adapter::Sqlite => &["table", TIMEZONE],
-        Adapter::Postgres => &["database", "user", "schema", "table", TIMEZONE],
-        Adapter::Snowflake => &["profile", "database", "schema", "table", TIMEZONE],
+        Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => &[
+            DATE_FORMAT,
+            TIMESTAMP_FORMAT,
+            TIMEZONE,
+            NUMBER_FORMAT,
+            "storage",
+            "prefix",
+            "endpoint",
+            "region",
+            "account",
+            "anonymous",
+            "auth_mode",
+            "sas_token_env",
+            "account_key_env",
+            "tenant_id",
+            "client_id",
+            "client_secret_env",
+            "token_env",
+            "token_file",
+            "authority_host",
+            "imds_endpoint",
+        ],
+        Adapter::Csv => return check_csv_settings(binding),
+        Adapter::Sqlite => &[
+            "table",
+            TIMEZONE,
+            "storage",
+            "endpoint",
+            "region",
+            "account",
+            "anonymous",
+        ],
+        Adapter::Postgres => super::postgres::SETTINGS,
+        Adapter::Snowflake => &[
+            "profile",
+            "database",
+            "schema",
+            "table",
+            TIMEZONE,
+            "as_of",
+            "authenticator",
+            "private_key_passphrase_env",
+            "private_key_passphrase_file",
+            "token_env",
+            "token_file",
+            "workload_provider",
+            "tenant_id",
+            "client_id",
+            "client_secret_env",
+            "authority_host",
+            "imds_endpoint",
+        ],
+        Adapter::AzureSql | Adapter::Mssql => &[
+            "server",
+            "host",
+            "port",
+            "database",
+            "schema",
+            "table",
+            TIMEZONE,
+            "user",
+            "auth_mode",
+            "password_env",
+            "password_file",
+            "encrypt",
+            "trust_server_certificate",
+            "ca_cert",
+            "tenant_id",
+            "client_id",
+            "client_secret_env",
+            "token_env",
+            "token_file",
+            "authority_host",
+            "imds_endpoint",
+        ],
+        Adapter::Onelake => &[
+            "version",
+            DATE_FORMAT,
+            NUMBER_FORMAT,
+            "storage",
+            "endpoint",
+            "account",
+            "anonymous",
+            "auth_mode",
+            "sas_token_env",
+            "account_key_env",
+            "tenant_id",
+            "client_id",
+            "client_secret_env",
+            "token_env",
+            "token_file",
+            "authority_host",
+            "imds_endpoint",
+        ],
         Adapter::Xlsx => return Ok(()),
     };
     match binding
         .settings
         .keys()
         .find(|k| !allowed.contains(&k.as_str()))
+    {
+        Some(key) => Err(err(
+            "INVALID_BINDING",
+            format!("unsupported {} setting {key}", binding.adapter),
+        )),
+        None => Ok(()),
+    }
+}
+
+fn check_csv_settings(binding: &Binding) -> Result<()> {
+    const CLOUD_EXTRA: &[&str] = &[
+        "storage",
+        "prefix",
+        "endpoint",
+        "region",
+        "account",
+        "anonymous",
+        "auth_mode",
+        "sas_token_env",
+        "account_key_env",
+        "tenant_id",
+        "client_id",
+        "client_secret_env",
+        "token_env",
+        "token_file",
+        "authority_host",
+        "imds_endpoint",
+    ];
+    match binding
+        .settings
+        .keys()
+        .find(|k| !CSV_SETTINGS.contains(&k.as_str()) && !CLOUD_EXTRA.contains(&k.as_str()))
     {
         Some(key) => Err(err(
             "INVALID_BINDING",
@@ -171,13 +295,33 @@ pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json
         }),
         Adapter::Snowflake => serde_json::json!({
             "location": "snowflake", "typed_read": true,
-            "pushdown": false, "streaming": false, "materialization": "bounded",
+            "pushdown": true,
+            "pushdown_operations": ["anchor_eligibility_filter"],
+            "pushdown_types": ["int64", "string", "date", "boolean"],
+            "streaming": false, "materialization": "bounded",
             "snapshot": "statement", "source_identity": "fingerprint_projected_records",
         }),
         Adapter::Postgres => serde_json::json!({
-            "location": "local_unix_socket", "typed_read": true,
-            "pushdown": false, "streaming": false, "materialization": "bounded",
+            "location": "postgres", "typed_read": true,
+            "pushdown": true,
+            "pushdown_operations": ["anchor_eligibility_filter", "relationship_target_key_transfer"],
+            "transfers_accepted": ["keys"],
+            "pushdown_types": ["int64", "string", "date", "boolean"],
+            "streaming": false, "materialization": "bounded",
             "snapshot": "repeatable_read", "source_identity": "fingerprint_projected_records",
+        }),
+        Adapter::AzureSql | Adapter::Mssql => serde_json::json!({
+            "location": binding_location(adapter), "typed_read": true,
+            "pushdown": true,
+            "pushdown_operations": ["anchor_eligibility_filter"],
+            "pushdown_types": ["int64", "string", "date", "boolean"],
+            "streaming": false, "materialization": "bounded",
+            "snapshot": "statement", "source_identity": "fingerprint_projected_records",
+        }),
+        Adapter::Onelake => serde_json::json!({
+            "location": "onelake", "typed_read": true,
+            "pushdown": false, "streaming": false, "materialization": "bounded",
+            "snapshot": "delta_version", "source_identity": "fingerprint_bytes_read",
         }),
         Adapter::Sqlite => serde_json::json!({
             "location": "local", "typed_read": true,
@@ -190,6 +334,14 @@ pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json
             "materialization": "bounded", "snapshot": "bytes_read",
             "source_identity": "fingerprint_bytes_read",
         }),
+    }
+}
+
+fn binding_location(adapter: Adapter) -> &'static str {
+    match adapter {
+        Adapter::AzureSql => "azure_sql",
+        Adapter::Mssql => "mssql",
+        _ => "local",
     }
 }
 

@@ -49,8 +49,10 @@ export type LeaveOut = {[column: string]: string | string[] | {equals?: string |
 /** One file, or several read as one source in the order given. */
 export type Files = string | readonly string[];
 
+const location = (path: string): string => /^(az|abfss|s3|gs|postgres|postgresql):\/\//i.test(path) ? path : resolve(path);
+
 const file = (path: Files, adapter: Binding['adapter'], settings: {[name: string]: unknown} = {}): Binding => ({
-  path: typeof path === 'string' ? resolve(path) : path.map(each => resolve(each)), adapter,
+  path: typeof path === 'string' ? location(path) : path.map(location), adapter,
   settings: Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined)) as {[name: string]: Data}});
 
 const written = ({dateFormat, timestampFormat, timezone, numberFormat}: Formats) => ({
@@ -110,7 +112,13 @@ export function sqlite(path: string, {table, timezone}: {table?: string; timezon
   return file(path, 'sqlite', {table, timezone});
 }
 
-/** Read one PostgreSQL table over a local Unix socket using the named role. Experimental: Linux only, with no TCP, TLS or password authentication, and `inspect` refuses it. See docs/support.md. */
-export const postgres = (socket: string, {database, user, schema = 'public', table, timezone}: {
-  database: string; user: string; schema?: string; table: string; timezone?: string | {[field: string]: string};
-}): Binding => file(socket, 'postgres', {database, user, schema, table, timezone});
+/** Bind a PostgreSQL table by Unix socket path or PostgreSQL URI. TCP requires an explicit database target allowlist. */
+export const postgres = (socket: string, {database, user, schema = 'public', table, timezone, sslmode, passwordEnv}: {
+  database: string; user: string; schema?: string; table: string;
+  timezone?: string | {[field: string]: string}; sslmode?: 'verify-full' | 'verify-ca' | 'require' | 'disable'; passwordEnv?: string;
+}): Binding => file(socket, 'postgres', {database, user, schema, table, timezone, sslmode, password_env: passwordEnv});
+
+/** Bind a Snowflake table through a named profile in an external TOML file. */
+export const snowflake = (config: string, {profile, database, schema = 'PUBLIC', table}: {
+  profile: string; database: string; schema?: string; table: string;
+}): Binding => file(config, 'snowflake', {profile, database, schema, table});

@@ -94,6 +94,7 @@ fn fixture(outputs: &[Json]) -> Fixture {
         transfers: Default::default(),
         evidence: Evidence::Problems,
         spill_directory: None,
+        ..Policy::default()
     };
     Fixture {
         root,

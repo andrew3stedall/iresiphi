@@ -775,7 +775,7 @@ pub struct Column {
     pub expr: Expr,
 }
 names! {
-    /// The kind of file a source is read from.
+    /// The kind of file or remote source a binding reads from.
     pub enum Adapter {
         Json = "json",
         Ndjson = "ndjson",
@@ -786,12 +786,23 @@ names! {
         Sqlite = "sqlite",
         Postgres = "postgres",
         Snowflake = "snowflake",
+        AzureSql = "azure_sql",
+        Mssql = "mssql",
+        Onelake = "onelake",
     }
 }
 impl Adapter {
     /// Whether records are read from JSON, where a pointer names one value.
     pub(crate) fn reads_json(self) -> bool {
         matches!(self, Adapter::Json | Adapter::Ndjson)
+    }
+    /// Whether this adapter reads through a live remote database connection rather
+    /// than raw local or cloud object files.
+    pub(crate) fn is_remote_database(self) -> bool {
+        matches!(
+            self,
+            Adapter::Postgres | Adapter::Snowflake | Adapter::AzureSql | Adapter::Mssql
+        )
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -960,6 +971,24 @@ pub struct Limits {
     /// its key records and reads the records a batch of anchor lines needs when
     /// it needs them.
     pub target_bytes: usize,
+    /// Connection timeout in seconds for networked database and cloud connectors.
+    /// Omitted from serialized JSON when unset so the default profile is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_secs: Option<u64>,
+    /// Statement timeout in seconds for networked database connectors.
+    /// Omitted from serialized JSON when unset so the default profile is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement_timeout_secs: Option<u64>,
+}
+impl Limits {
+    /// Effective connection timeout for networked connectors.
+    pub fn connect_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.connect_timeout_secs.unwrap_or(15).max(1))
+    }
+    /// Effective statement timeout for networked database connectors.
+    pub fn statement_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.statement_timeout_secs.unwrap_or(60).max(1))
+    }
 }
 /// Byte limits keep what a run holds in memory small. The limits on rows, cells and
 /// pairs only stop a run that is far larger than its author meant, so they are set where
@@ -984,14 +1013,41 @@ impl Default for Limits {
             batch_bytes: 16 << 20,
             transfer_keys: 10_000,
             target_bytes: 16 << 20,
+            connect_timeout_secs: None,
+            statement_timeout_secs: None,
         }
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Output table format for bundle deliveries.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputFormat {
+    #[default]
+    Csv,
+    Parquet,
+    Arrow,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub allowed_read_roots: Vec<PathBuf>,
     pub allowed_output_roots: Vec<PathBuf>,
+    /// Explicit cloud object-storage URI prefixes a run may read from
+    /// (`az://`, `abfss://`, `s3://`, `gs://`). Empty means deny-all for cloud reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_read_uris: Vec<String>,
+    /// Explicit cloud object-storage URI prefixes a run may write bundles to.
+    /// Empty means deny-all for cloud writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_output_uris: Vec<String>,
+    /// Explicit networked database targets a run may connect to, formatted as
+    /// `host`, `host:port`, `host/database`, `host:port/database`, or
+    /// `<scheme>://host[:port][/database]`. Empty means deny-all for TCP databases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_database_targets: Vec<String>,
+    /// Output bundle table format (`csv`, `parquet`, `arrow`). Defaults to `csv`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_format: Option<OutputFormat>,
     #[serde(default)]
     pub limits: Limits,
     #[serde(default)]

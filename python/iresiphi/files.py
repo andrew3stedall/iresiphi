@@ -51,8 +51,14 @@ type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
 
 
 def _file(path: Files, adapter: str, **settings: Any) -> dict[str, Any]:
+    def location(each: Path) -> str:
+        name = os.fspath(each)
+        if name.lower().startswith(("az://", "abfss://", "s3://", "gs://", "postgres://", "postgresql://")):
+            return name
+        return os.path.abspath(name)
+
     one = isinstance(path, (str, os.PathLike))
-    return b.binding(os.path.abspath(path) if one else [os.path.abspath(each) for each in path], adapter,
+    return b.binding(location(path) if one else [location(each) for each in path], adapter,
                      **{name: value for name, value in settings.items() if value is not None})
 
 
@@ -197,11 +203,18 @@ def arrow_table(table: Any, *, directory: Path | None = None,
 
 
 def postgres(socket: Path, *, database: str, user: str, table: str,
-             schema: str = "public", timezone: DateFormat | None = None) -> dict[str, Any]:
-    """Read one PostgreSQL table over a local Unix socket using the named role.
+             schema: str = "public", timezone: DateFormat | None = None, sslmode: str | None = None,
+             password_env: str | None = None) -> dict[str, Any]:
+    """Bind a PostgreSQL table by Unix socket path or PostgreSQL URI.
 
-    Experimental: no release check starts a server. Linux only, with no TCP, TLS or
-    password authentication. ``inspect`` refuses it; use bound validation instead.
-    See docs/support.md."""
+    TCP connections require an explicit database target allowlist. Use
+    ``password_env`` to name an environment variable that holds the password.
+    """
     return _file(socket, "postgres", database=database, user=user, schema=schema, table=table,
-                 timezone=timezone)
+                 timezone=timezone, sslmode=sslmode, password_env=password_env)
+
+
+def snowflake(config: Path, *, profile: str, database: str, table: str,
+              schema: str = "PUBLIC") -> dict[str, Any]:
+    """Bind a Snowflake table through a named profile in an external TOML file."""
+    return _file(config, "snowflake", profile=profile, database=database, schema=schema, table=table)

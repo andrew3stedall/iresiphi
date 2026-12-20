@@ -497,7 +497,8 @@ def binding(path, adapter, **settings):
 
 
 def policy(read_roots=None, output_roots=(), limits=None, diagnostic_values=False, placement=None,
-           transfers=None, evidence=None, spill_directory=None):
+           transfers=None, evidence=None, spill_directory=None, *, allowed_read_uris=None,
+           allowed_output_uris=None, allowed_database_targets=None):
     """`read_roots` and `output_roots` are the files and directories a run may read from
     and write to: one path, or a list of paths. They must be absolute, and nothing outside
     them is used. Leave both out to allow what the run itself names: the files it is given,
@@ -521,6 +522,13 @@ def policy(read_roots=None, output_roots=(), limits=None, diagnostic_values=Fals
         declared["allowed_output_roots"] = _list(output_roots)
     elif _list(output_roots):
         raise ValueError("output_roots needs read_roots; leave both out to allow what the run names")
+    for name, values in (
+        ("allowed_read_uris", allowed_read_uris),
+        ("allowed_output_uris", allowed_output_uris),
+        ("allowed_database_targets", allowed_database_targets),
+    ):
+        if values is not None:
+            declared[name] = _list(values)
     if placement is not None:
         declared["placement"] = placement
     if transfers is not None:

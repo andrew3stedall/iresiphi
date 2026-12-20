@@ -36,6 +36,32 @@ fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+fn qualified_table(binding: &Binding) -> Result<String> {
+    Ok(["database", "schema", "table"]
+        .map(|name| setting(binding, name).map(quote))
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?
+        .join("."))
+}
+
+pub(super) fn inspect_contents(
+    binding: &Binding,
+    policy: &Policy,
+    cancel: &AtomicBool,
+) -> Result<Vec<firn::FieldSchema>> {
+    let sql = format!("SELECT * FROM {} LIMIT 0", qualified_table(binding)?);
+    run(cancel, |token| async move {
+        let api = connect(binding, policy)?;
+        let (metadata, _) = api
+            .query(&sql)
+            .with_cancel(&token)
+            .execute_stream()
+            .await
+            .map_err(unavailable)?;
+        Ok(metadata.column_schema)
+    })
+}
+
 fn connect(binding: &Binding, policy: &Policy) -> Result<SnowflakeApi> {
     let path = binding.path.first();
     let file = open_permitted(path, &policy.allowed_read_roots)?;
@@ -75,26 +101,45 @@ fn connect(binding: &Binding, policy: &Policy) -> Result<SnowflakeApi> {
             "invalid Snowflake account identifier",
         ));
     }
-    let key = profile
-        .get("private_key_file")
-        .and_then(toml::Value::as_str)
-        .ok_or_else(|| {
+    let profile_value = |name: &str| profile.get(name).and_then(toml::Value::as_str);
+    let directory = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    if let Some(variable) = profile_value("token_env") {
+        let token = super::cloud_auth::read_secret_env(variable)?;
+        config.apply("token", &token).map_err(unavailable)?;
+        config
+            .apply("authenticator", "oauth")
+            .map_err(unavailable)?;
+    } else if let Some(file) = profile_value("token_file") {
+        let token = super::cloud_auth::read_secret_file(
+            &directory.join(file),
+            &policy.allowed_read_roots,
+            "Snowflake OAuth token",
+        )?;
+        config.apply("token", &token).map_err(unavailable)?;
+        config
+            .apply("authenticator", "oauth")
+            .map_err(unavailable)?;
+    } else {
+        let key = profile_value("private_key_file").ok_or_else(|| {
             err(
                 "INVALID_BINDING",
-                "Snowflake profile requires private_key_file",
+                "Snowflake profile requires a private key or OAuth token",
             )
         })?;
-    let key = path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join(key);
-    let mut pem = String::new();
-    open_permitted(&key, &policy.allowed_read_roots)?
-        .take(65537)
-        .read_to_string(&mut pem)
-        .map_err(unavailable)?;
-    limit(pem.len() <= 65536, "Snowflake private key bytes")?;
-    config.apply("private_key_raw", &pem).map_err(unavailable)?;
+        let mut pem = String::new();
+        open_permitted(&directory.join(key), &policy.allowed_read_roots)?
+            .take(65537)
+            .read_to_string(&mut pem)
+            .map_err(unavailable)?;
+        limit(pem.len() <= 65536, "Snowflake private key bytes")?;
+        config.apply("private_key_raw", &pem).map_err(unavailable)?;
+        if let Some(variable) = profile_value("private_key_passphrase_env") {
+            let passphrase = super::cloud_auth::read_secret_env(variable)?;
+            config
+                .apply("private_key_file_pwd", &passphrase)
+                .map_err(unavailable)?;
+        }
+    }
     firn::SnowflakeApiBuilder::from_connection_config(config)
         .map_err(unavailable)?
         .build()
@@ -117,11 +162,7 @@ impl<'a> Projection<'a> {
                 "Snowflake requires a flat table projection",
             ));
         }
-        let table = ["database", "schema", "table"]
-            .map(|name| setting(binding, name).map(quote))
-            .into_iter()
-            .collect::<Result<Vec<_>>>()?
-            .join(".");
+        let table = qualified_table(binding)?;
         let columns = source
             .projection
             .fields

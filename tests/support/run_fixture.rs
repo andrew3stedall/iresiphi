@@ -114,6 +114,7 @@ pub fn fixture() -> Fixture {
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         spill_directory: None,
+        ..Policy::default()
     };
     Fixture {
         dir,

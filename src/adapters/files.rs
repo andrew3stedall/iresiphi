@@ -259,6 +259,34 @@ pub(super) fn read_bytes(
     meter: Option<&AtomicUsize>,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
+    read_bytes_observed(path, policy, total, meter, cancel).map(|(bytes, _)| bytes)
+}
+
+/// Read an input and retain the version identifiers supplied by an object store.
+pub(super) fn read_bytes_observed(
+    path: &Path,
+    policy: &Policy,
+    total: &mut usize,
+    meter: Option<&AtomicUsize>,
+    cancel: &AtomicBool,
+) -> Result<(Vec<u8>, Option<serde_json::Value>)> {
+    if let Some(uri) = path
+        .to_str()
+        .filter(|uri| super::cloud_auth::is_cloud_uri_str(uri))
+    {
+        return super::cloud_store::read_cloud_bytes(
+            uri,
+            &Default::default(),
+            policy,
+            total,
+            meter,
+            cancel,
+        )
+        .map(|object| {
+            let version = serde_json::json!({"etag": object.etag, "version": object.version});
+            (object.bytes, Some(version))
+        });
+    }
     let mut file = open_permitted(path, &policy.allowed_read_roots)?;
     let before = file.metadata().map_err(io_error)?;
     #[cfg(unix)]
@@ -326,5 +354,5 @@ pub(super) fn read_bytes(
             "source changed while reading; materialization is not certified",
         ));
     }
-    Ok(bytes)
+    Ok((bytes, None))
 }

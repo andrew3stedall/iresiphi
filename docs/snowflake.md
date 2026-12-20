@@ -15,9 +15,32 @@ Build the Rust crate with `--features snowflake` to read a Snowflake table along
 }
 ```
 
+With a Python package built with Snowflake support, pass the binding to `run`:
+
+```python
+import iresiphi as rsp
+
+transactions = rsp.snowflake(
+    "/absolute/path/to/.snowflake/config.toml",
+    profile="example", database="ANALYTICS", table="TRANSACTIONS",
+)
+```
+
+The TypeScript helper takes the same runtime values:
+
+```ts
+import {snowflake} from '@iresiphi/node';
+
+const transactions = snowflake('/absolute/path/to/.snowflake/config.toml', {
+  profile: 'example', database: 'ANALYTICS', table: 'TRANSACTIONS',
+});
+```
+
+`inspect` describes a bound Snowflake table or view using its declared schema. The report includes column names and supported Iresiphi types, with a schema-only note for row counts and key checks.
+
 Use the object's exact spelling. Snowflake stores unquoted identifiers in uppercase. Project flat fields and declare source identity so the source can read in a stable order. The adapter accepts text, boolean, date and fixed-point types. It transfers typed Arrow batches and converts fixed-point numbers and dates without passing through floating point. SQL nulls remain nulls. It reads the projection with a single SELECT and applies the run's row and byte limits. Source evidence includes a digest of the projected records.
 
-The optional adapter currently supports unencrypted PEM private keys and the account, user, warehouse and role settings. Use a Snowflake role with SELECT on the table. The Rust connector reads the profile at runtime. Keep the profile and key outside saved recipes.
+The adapter accepts PEM private keys and the account, user, warehouse and role settings. Set `private_key_passphrase_env` in the profile to name the environment variable for an encrypted key. For OAuth, use `token_env` or `token_file` in the profile. The token file must be under an allowed read root. Use a Snowflake role with SELECT on the table. The Rust connector reads the profile at runtime. Keep the profile and key outside saved recipes.
 
 Run the live example with `python examples/snowflake_customer_month.py --connection PROFILE --native-config PATH`. The verification creates a uniquely named transient database for synthetic rows and removes it at the end. Its role needs permission to create that database. It compares the six customer/month output rows and allocation evidence against the local fixture.
 

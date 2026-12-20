@@ -292,6 +292,7 @@ fn casting(rows: usize, bad_n: usize, bad_flag: usize) -> Generated {
         transfers: Default::default(),
         evidence: Evidence::Problems,
         spill_directory: None,
+        ..Policy::default()
     };
     Generated {
         dir,

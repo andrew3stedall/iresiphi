@@ -34,6 +34,6 @@ Issues = "https://github.com/andrew3stedall/iresiphi/issues"
 "Release notes" = "https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/release/0.1.0/notes.md"
 
 [tool.maturin]
-features = ["python-abi3"]
+features = ["python-abi3", "snowflake"]
 python-source = "python"
 module-name = "iresiphi._native"

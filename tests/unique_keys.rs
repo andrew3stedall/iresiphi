@@ -242,6 +242,7 @@ fn default_policy(root: &Path) -> Policy {
         transfers: Transfers::None,
         evidence: Evidence::Problems,
         spill_directory: None,
+        ..Policy::default()
     }
 }
 

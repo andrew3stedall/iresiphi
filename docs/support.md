@@ -70,10 +70,13 @@ remains open on Linux ARM64, macOS Apple Silicon and Windows x86_64.
 | One table of a SQLite file, with source placement and key transfer | Supported | Yes |
 | Parquet files and Arrow IPC files or streams | Experimental | No: the wheel suite needs PyArrow, which the offline check does not install. The Rust suite reads them. |
 | PyArrow tables, pandas and Polars dataframes (`arrow_table`) | Experimental | No: needs PyArrow |
-| One PostgreSQL table over a local Unix socket | Experimental | No: needs a live server, and no check starts one |
+| PostgreSQL tables and views over TCP or a local Unix socket | Experimental | No, requires a live server |
+| Azure Blob, ADLS Gen2, S3 and GCS file sources | Experimental | No, requires a cloud store or emulator |
 
-All sources are local. Remote stores, network reads, SQL text and other database
-servers are not supported.
+Cloud file bindings use the existing file helpers. For example,
+`rsp.csv("s3://sales-bucket/monthly/")` expands the prefix and reads its objects in key
+order. Pass an explicit `allowed_read_uris` entry for the prefix, and configure credentials
+in the runtime environment. A URI without a trailing slash names one object by default.
 
 ### Parquet and Arrow limits
 
@@ -92,11 +95,11 @@ floating-point columns cannot be projected.
 
 ### PostgreSQL limits
 
-The adapter connects only through a local Unix socket on Linux, as a role that
-authenticates without a password. It has no TCP, TLS or password support. It reads one
-ordinary table per source in a read-only repeatable-read transaction, and holds the
-result for the run. `inspect` refuses a PostgreSQL binding with `UNSUPPORTED_CAPABILITY`:
-check the projection with bound validation instead, `recipe.validate(files)`.
+TCP bindings require an explicit `allowed_database_targets` entry. Use a PostgreSQL URI
+for the host and port and keep passwords in a runtime secret source, such as the environment
+variable named by `password_env`. TCP supports TLS verification modes `verify-full` and
+`verify-ca`, as well as `require`. The adapter reads one source in a read-only
+repeatable-read transaction and supports `inspect` for tables and views.
 
 ## Recipes and runs
 

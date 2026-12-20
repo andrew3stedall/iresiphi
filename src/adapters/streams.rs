@@ -398,6 +398,7 @@ mod tests {
             transfers: Transfers::None,
             evidence: Evidence::Full,
             spill_directory: None,
+            ..Policy::default()
         };
         policy.limits.target_bytes = 0;
         let (mut rows, _, streams) = read_for_run(

@@ -159,6 +159,7 @@ fn run(recipe: &Recipe, bindings: &Bindings, root: &Path, limits: Limits) -> Run
         transfers: Default::default(),
         evidence: Evidence::Full,
         spill_directory: None,
+        ..Policy::default()
     };
     let bindings = bindings
         .iter()

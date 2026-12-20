@@ -86,6 +86,7 @@ impl Case {
             transfers: Default::default(),
             evidence: iresiphi::model::Evidence::Full,
             spill_directory: None,
+            ..Policy::default()
         };
         Case {
             _dir: dir,
@@ -231,6 +232,7 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         spill_directory: None,
+        ..Policy::default()
     };
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
@@ -366,6 +368,7 @@ fn a_large_dense_workbook_target_reads_alike_held_and_spilled() {
             transfers: Default::default(),
             evidence: iresiphi::model::Evidence::Full,
             spill_directory: None,
+            ..Policy::default()
         };
         let report =
             ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));

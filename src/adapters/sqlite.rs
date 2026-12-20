@@ -673,7 +673,10 @@ pub(super) fn read(
         .iter()
         .map(|p| match p {
             SqlValue::Integer(n) => rusqlite::types::Value::Integer(*n),
-            SqlValue::Text(text) => rusqlite::types::Value::Text(text.clone()),
+            SqlValue::Text(text) | SqlValue::Date(text) => {
+                rusqlite::types::Value::Text(text.clone())
+            }
+            SqlValue::Boolean(b) => rusqlite::types::Value::Integer(i64::from(*b)),
         });
     let mut records = statement
         .query(rusqlite::params_from_iter(parameters))

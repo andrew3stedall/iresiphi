@@ -135,6 +135,7 @@ pub fn fixture(root: &Path) -> (Recipe, Bindings, Policy) {
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         spill_directory: None,
+        ..Policy::default()
     };
     (recipe, bindings, policy)
 }

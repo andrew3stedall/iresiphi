@@ -83,10 +83,10 @@ pub(super) fn materialize_sources(
         .map(|source| &bindings[&source.id])
         .collect();
     let (workers, meters) = share_workers(&files, used.input);
-    // A live table is read once, in source order, within the remaining budgets.
+    // A live remote source is read once, in source order, within the remaining budgets.
     let threads = if bindings
         .values()
-        .any(|binding| matches!(binding.adapter, Adapter::Postgres | Adapter::Snowflake))
+        .any(|binding| binding.adapter.is_remote_database() || binding.adapter == Adapter::Onelake)
     {
         1
     } else {
@@ -361,6 +361,8 @@ pub(crate) fn read_for_run(
     BTreeMap<String, SourceRead>,
     Streams,
 )> {
+    let expanded = super::cloud_store::expand_bindings(bindings, policy, cancel)?;
+    let bindings = &expanded;
     let Kept {
         rows,
         reads,

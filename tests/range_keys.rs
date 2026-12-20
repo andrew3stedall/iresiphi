@@ -343,6 +343,7 @@ fn test_policy(dir: &Path) -> Policy {
         transfers: Default::default(),
         evidence: Default::default(),
         spill_directory: None,
+        ..Policy::default()
     }
 }
 
