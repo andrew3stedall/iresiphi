@@ -164,6 +164,8 @@ the finished directory into place in one step.
 - **A saved recipe keeps its hash.** A new field in `model.rs` is left out of the
   canonical JSON while it is unused.
 
+The [Snowflake customer/month example](../examples/snowflake_customer_month.py) reads synthetic transactions through a named Snowflake CLI profile and compares the local run with the existing CSV fixture. Run it with `python examples/snowflake_customer_month.py --connection PROFILE`.
+
 ## Tests
 
 `tests/*.rs` go through the public API with real files, one file per subject.
