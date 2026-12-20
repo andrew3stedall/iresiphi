@@ -3,10 +3,11 @@
 //! targets allocated by each customer's share.
 //!
 //! ```text
-//! cargo run --example customer_month -- WORK_DIR
+//! cargo run --example customer_month -- WORK_DIR [TRANSACTIONS_CSV | --binding FILE]
 //! ```
 //!
 //! WORK_DIR must not exist yet. The program writes the three CSV inputs there,
+//! using TRANSACTIONS_CSV for transactions when supplied. It then
 //! loads `examples/customer_month.iresiphi`, validates and runs it to memory, and
 //! prints the rows, the totals and the conservation figures of each partition.
 use iresiphi::{Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, model::Value};
@@ -44,16 +45,35 @@ fn text(value: &Value) -> String {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let work = std::env::args()
-        .nth(1)
-        .ok_or("usage: customer_month WORK_DIR")?;
+    let mut args = std::env::args_os().skip(1);
+    let work = args
+        .next()
+        .ok_or("usage: customer_month WORK_DIR [TRANSACTIONS_CSV | --binding FILE]")?;
+    let transactions = args.next();
+    let binding: Option<Binding> = if transactions.as_deref() == Some("--binding".as_ref()) {
+        let path = args.next().ok_or("--binding requires a JSON file")?;
+        Some(serde_json::from_slice(&std::fs::read(path)?)?)
+    } else {
+        None
+    };
+    if args.next().is_some() {
+        return Err("usage: customer_month WORK_DIR [TRANSACTIONS_CSV | --binding FILE]".into());
+    }
     let work = Path::new(&work);
     std::fs::create_dir(work)?;
     let work = work.canonicalize()?;
     let mut bindings = Bindings::new();
     for (id, content) in INPUTS {
+        if let ("transactions", Some(binding)) = (id, &binding) {
+            bindings.insert(id.into(), binding.clone());
+            continue;
+        }
         let path = work.join(format!("{id}.csv"));
-        std::fs::write(&path, content)?;
+        if let ("transactions", Some(source)) = (id, &transactions) {
+            std::fs::copy(source, &path)?;
+        } else {
+            std::fs::write(&path, content)?;
+        }
         bindings.insert(
             id.into(),
             Binding {
@@ -63,8 +83,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         );
     }
+    let mut allowed_read_roots = vec![work.clone()];
+    if let Some(binding) = &binding {
+        let path = std::fs::canonicalize(binding.path.first())?;
+        allowed_read_roots.push(
+            path.parent()
+                .ok_or("binding path has no parent")?
+                .to_owned(),
+        );
+    }
     let policy = Policy {
-        allowed_read_roots: vec![work.clone()],
+        allowed_read_roots,
         allowed_output_roots: vec![work.clone()],
         limits: Limits::default(),
         diagnostic_values: false,
@@ -78,7 +107,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("validate: valid={} hash={}", report.valid, recipe.hash()?);
     let run = ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
     println!("run: {}", run.status);
-    let mut rows = run.tables["customer_targets"].clone();
+    if run.status == iresiphi::RunStatus::Failed {
+        return Err(format!("customer/month run failed: {:?}", run.diagnostics).into());
+    }
+    let mut rows = run
+        .tables
+        .get("customer_targets")
+        .ok_or_else(|| format!("customer/month run ended with {}", run.status))?
+        .clone();
     rows.sort_by_key(|r| (text(&r["month"]), text(&r["CustNo"])));
     println!("CustNo month    sales  transactions target_context allocated_target");
     for row in &rows {

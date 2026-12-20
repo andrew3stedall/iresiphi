@@ -594,6 +594,7 @@ names! {
         Xlsx = "xlsx",
         Sqlite = "sqlite",
         Postgres = "postgres",
+        Snowflake = "snowflake",
     }
 }
 impl Adapter {

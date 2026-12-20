@@ -3,9 +3,9 @@
 
 Usage: python scripts/third_party_notices.py [--output THIRD_PARTY_NOTICES.md]
 
-Runs `cargo metadata --locked` for the Linux x86_64 target, once for
-the Rust crate (default features) and once for the Python wheel (`python`
-feature), walks the resolved graph from `iresiphi` through normal and build
+Runs `cargo metadata --locked` for the Linux x86_64 target, for
+the Rust crate (default features), the Python wheel (`python` feature), and
+the optional Snowflake adapter, walks the resolved graph from `iresiphi` through normal and build
 dependencies (never dev-dependencies), and records each crate's declared SPDX
 license expression. NOTICE files shipped in a crate's source are copied in full,
 because Apache-2.0 section 4(d) requires redistributing them.
@@ -19,7 +19,11 @@ import subprocess
 from pathlib import Path
 
 TARGETS = ["x86_64-unknown-linux-gnu"]
-VARIANTS = {"rust crate (default features)": [], "python wheel (feature python)": ["--features", "python"]}
+VARIANTS = {
+    "crate": [],
+    "wheel": ["--features", "python"],
+    "Snowflake": ["--features", "snowflake"],
+}
 
 
 def metadata(extra, target):
@@ -102,7 +106,12 @@ def main():
         package = packages[key]
         entry = usage[key]
         needed = "normal" if "normal" in entry["kinds"] else "build"
-        variants = "both" if len(entry["variants"]) == len(VARIANTS) else "wheel only" if "python" in next(iter(entry["variants"])) else "crate only"
+        base = entry["variants"] & {"crate", "wheel"}
+        variants = ", ".join(variant for variant in VARIANTS if variant in entry["variants"])
+        if base == {"crate", "wheel"}:
+            variants = "both"
+        elif base:
+            variants = f"{next(iter(base))} only"
         source = package.get("repository") or "crates.io"
         lines.append(f"| {key[0]} | {key[1]} | `{package.get('license')}` | {needed} | {variants} | {source} |")
     notices = []

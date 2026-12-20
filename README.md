@@ -295,6 +295,7 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 - [Shared terminology](CONTEXT.md) defines the domain language.
 - [Sources and execution](docs/design/sources-and-execution.md) captures format/location independence, cross-source composition, and proposed execution strategies.
 - [Domain grounding](docs/research/domain-grounding.md) examines related systems, documented tradeoffs, correctness pitfalls, lineage, and execution options. It includes a worked example and distinguishes evidence from hypotheses for Iresiphi.
+- [Snowflake sources](docs/snowflake.md) describes the optional Rust adapter and live fixture.
 - [Snowflake semantic views](docs/research/snowflake-semantic-views.md) studies reusable source mappings, relationship-aware metrics, level-of-detail calculations, and their implications for Iresiphi.
 
 ## Checks

@@ -68,6 +68,7 @@ then reads the sources, independent files at the same time:
   `postgres.rs` reads a live table once through an authorized Unix socket.
   `columnar.rs` decodes Parquet and Arrow IPC into the same typed records.
   `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates.
+  The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile.
   `ndjson.rs` first turns lines into a JSON array, and `encodings.rs` turns the text of a
   CSV file into UTF-8.
 - `csv_settings.rs` and `xlsx_settings.rs` read the settings of a binding, and
@@ -163,6 +164,8 @@ the finished directory into place in one step.
   lists every `match` that has to handle it.
 - **A saved recipe keeps its hash.** A new field in `model.rs` is left out of the
   canonical JSON while it is unused.
+
+The [Snowflake customer/month example](../examples/snowflake_customer_month.py) reads synthetic transactions through a named Snowflake CLI profile and compares the local run with the existing CSV fixture. Run it with `python examples/snowflake_customer_month.py --connection PROFILE`.
 
 ## Tests
 

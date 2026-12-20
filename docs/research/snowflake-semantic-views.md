@@ -121,12 +121,14 @@ CREATE SEMANTIC VIEW customer_sales
 
 SELECT * FROM SEMANTIC_VIEW(
   customer_sales
-  DIMENSIONS c.customer_id, t.month
   METRICS t.sales, t.transaction_count
+  DIMENSIONS c.customer_id, t.month
 );
 ```
 
 Manual expected observed groups are A/January/100/2, B/January/200/1, C/January/50/1, B/February/120/1. Sales total 470. This request groups transaction activity; it does not explicitly declare the six-row eligible customer/month population. Do not promise absent February groups or zero filling without a population definition and execution check.
+
+The [live customer/month example](../../examples/snowflake_customer_month.py) checks the four observed sales groups with Snowflake SQL over synthetic rows. It also feeds those transactions into the customer/month recipe and compares the expanded population and allocation with the local fixture. The native semantic-view query above still needs a live check.
 
 ### Targets, context, and allocation
 
