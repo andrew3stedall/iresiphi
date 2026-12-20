@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import subprocess
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,7 +36,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--connection", required=True, help="Named Snowflake CLI connection")
     parser.add_argument("--native-config", type=Path, help="Snowflake CLI TOML file for the Rust adapter")
+    parser.add_argument("--compare-placement", action="store_true",
+                        help="Compare local execution with Snowflake filtering and aggregation")
+    parser.add_argument("--allow-aggregate-transfer", action="store_true",
+                        help="Permit transferring grouped sales from Snowflake to the local executor")
     args = parser.parse_args()
+    if args.allow_aggregate_transfer and not args.compare_placement:
+        parser.error("--allow-aggregate-transfer requires --compare-placement")
+    if args.compare_placement:
+        if args.native_config is None:
+            parser.error("--compare-placement requires --native-config")
+        if not args.allow_aggregate_transfer:
+            parser.error("the Snowflake plan requires --allow-aggregate-transfer")
+        native_example(args.connection, args.native_config.resolve(strict=True), compare_placement=True)
+        return
     if args.native_config is not None:
         native_example(args.connection, args.native_config.resolve(strict=True))
         return
@@ -83,11 +97,11 @@ def main():
         print("Snowflake SQL also matched the four observed customer/month sales groups.")
 
 
-def native_example(connection, config):
+def native_example(connection, config, *, compare_placement=False):
     # The sessions used by the CLI and Rust adapter need a shared fixture.
     database = f"IRESIPHI_FIXTURE_{uuid4().hex.upper()}"
-    query(connection, f"CREATE TRANSIENT DATABASE {database}")
     try:
+        query(connection, f"CREATE TRANSIENT DATABASE {database}")
         table = f'{database}.PUBLIC.TRANSACTIONS'
         query(connection, f"""
             CREATE TRANSIENT TABLE {table} AS
@@ -95,6 +109,14 @@ def native_example(connection, config):
                    booked_at AS "booked_at", gross AS "gross"
             FROM ({TRANSACTIONS})
         """)
+        if compare_placement:
+            # The population retains Jan/Feb. Undated and out-of-period sales
+            # must not enter any customer/month aggregate.
+            query(connection, f"""
+                INSERT INTO {table} VALUES
+                    ('t6', 'A', '2026-03-01'::DATE, 700),
+                    ('t7', 'B', NULL, 800)
+            """)
         command = ["cargo", "run", "--quiet", "--features", "snowflake",
                    "--example", "customer_month", "--"]
         with TemporaryDirectory(prefix="iresiphi-snowflake-") as directory:
@@ -110,11 +132,80 @@ def native_example(connection, config):
             remote = subprocess.check_output(
                 command + [work / "snowflake", "--binding", binding], cwd=ROOT, text=True
             )
+            if compare_placement:
+                compare_hybrid(connection, database, table, work, command, binding, remote)
             if local != remote:
                 raise SystemExit("The native Snowflake result differs from the local fixture")
             print(remote, end="")
     finally:
         query(connection, f"DROP DATABASE IF EXISTS {database}")
+
+
+@dataclass(frozen=True)
+class CustomerMonthPlacement:
+    """The filter, grain, and transfer contract for this fixture."""
+
+    first_month: str = "2026-01-01"
+    after_last_month: str = "2026-03-01"
+
+    def grouped_sql(self, table):
+        return f"""
+            SELECT "buyer_ref", DATE_TRUNC('MONTH', "booked_at") AS "booked_at",
+                   SUM("gross") AS "gross", COUNT(*) AS "receipt_count"
+            FROM {table}
+            WHERE "booked_at" >= DATE '{self.first_month}'
+              AND "booked_at" < DATE '{self.after_last_month}'
+            GROUP BY 1, 2
+        """
+
+    def evidence(self, raw, grouped):
+        return {
+            "filter": {"location": "snowflake", "before": "sales_grouping",
+                       "range": [self.first_month, self.after_last_month],
+                       "null_date": "excluded"},
+            "sales_grouping": {"location": "snowflake", "keys": ["buyer_ref", "month"]},
+            "allocation": {"location": "local", "grain": ["customer", "month"]},
+            "transfer": {"from": "snowflake", "to": "local", "rows": grouped["rows"],
+                         "projected_bytes": grouped["bytes_read"],
+                         "baseline_rows": raw["rows"],
+                         "baseline_projected_bytes": raw["bytes_read"],
+                         "fields": ["buyer_ref", "booked_at", "gross", "receipt_count"]},
+        }
+
+
+def compare_hybrid(connection, database, table, work, command, binding, baseline):
+    plan = CustomerMonthPlacement()
+    # A view leaves the grouping in Snowflake without staging any local inputs.
+    query(connection, f"CREATE VIEW {database}.PUBLIC.MONTHLY_SALES AS {plan.grouped_sql(table)}")
+
+    # Declare the transferred grain and sum its receipt counts. The population,
+    # relationship and allocation are still evaluated by the local executor.
+    recipe = json.loads((ROOT / "examples/customer_month.iresiphi").read_text(encoding="utf-8"))
+    source = next(item for item in recipe["sources"] if item["id"] == "transactions")
+    source["identity"] = source["grain"] = ["buyer_ref", "booked_at"]
+    fields = source["projection"]["fields"]
+    del fields["receipt_id"]
+    fields["booked_at"]["nullable"] = False
+    fields["receipt_count"] = {"path": "receipt_count", "data_type": {"kind": "int64"}}
+    output = recipe["outputs"][0]
+    count_column = next(column for column in output["columns"] if column["name"] == "transactions")
+    count_column["expr"].update(function="sum", field="receipt_count")
+    recipe_file = work / "grouped.iresiphi"
+    recipe_file.write_text(json.dumps(recipe), encoding="utf-8")
+    grouped_binding = json.loads(binding.read_text(encoding="utf-8"))
+    grouped_binding["settings"]["table"] = "MONTHLY_SALES"
+    binding.write_text(json.dumps(grouped_binding), encoding="utf-8")
+    hybrid = subprocess.check_output(
+        command + [work / "grouped", "--binding", binding, recipe_file], cwd=ROOT, text=True
+    )
+    # The grouped input contract has its own recipe hash.
+    if baseline.splitlines()[1:] != hybrid.splitlines()[1:]:
+        raise SystemExit("Snowflake filtering and grouping changed the customer/month result")
+    raw = json.loads((work / "snowflake/transaction-read.json").read_text(encoding="utf-8"))
+    grouped = json.loads((work / "grouped/transaction-read.json").read_text(encoding="utf-8"))
+    if (raw["rows"], grouped["rows"]) != (7, 4):
+        raise SystemExit("Expected seven raw receipts and four transferred sales groups")
+    print(json.dumps(plan.evidence(raw, grouped), indent=2))
 
 
 if __name__ == "__main__":

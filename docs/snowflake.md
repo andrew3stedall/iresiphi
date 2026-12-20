@@ -20,3 +20,9 @@ Use the object's exact spelling. Snowflake stores unquoted identifiers in upperc
 The optional adapter currently supports unencrypted PEM private keys and the account, user, warehouse and role settings. Use a Snowflake role with SELECT on the table. The Rust connector reads the profile at runtime. Keep the profile and key outside saved recipes.
 
 Run the live example with `python examples/snowflake_customer_month.py --connection PROFILE --native-config PATH`. The verification creates a uniquely named transient database for synthetic rows and removes it at the end. Its role needs permission to create that database. It compares the six customer/month output rows and allocation evidence against the local fixture.
+
+## Customer/month placement
+
+Run the fixture with `--compare-placement --allow-aggregate-transfer` in addition to the native options. It compares the original local recipe with a plan that filters January and February dates and aggregates by buyer and month inside Snowflake. The grouped input includes both gross sales and receipt counts. The local executor still builds all six population members, reads regional targets, and allocates each target over its full eligible partition.
+
+The example adds an undated receipt and a March receipt and checks that both stay outside the January/February sales. It prints the placement, filter timing, and actual number of transferred groups. The aggregate transfer requires explicit permission before the example opens a connection. The plan creates a view over synthetic source rows and leaves customer mappings and targets local. This placement contract is specific to the worked example. General recipe runs use the full Snowflake source projection.
