@@ -7,9 +7,9 @@ use super::{
     matched::MatchLists,
     qualify::{TemporalKey, qualified, ranges_qualified, temporal_key},
 };
+use crate::admission::MemoryReservation;
 use crate::held::HeldView;
 use crate::model::{Error, Relationship, Result, Validity, ValueRef};
-use datafusion::execution::memory_pool::MemoryReservation;
 use std::sync::atomic::AtomicBool;
 
 pub(super) const MIN_HISTORY: usize = 16;

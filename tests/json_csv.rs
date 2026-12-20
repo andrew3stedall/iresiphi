@@ -1430,10 +1430,8 @@ fn nested_arrays_of_ndjson_lines_keep_the_line_and_the_fingerprint_of_the_file()
 
 #[test]
 fn columnar_files_keep_exact_values_and_match_csv() {
-    use datafusion::arrow::{
-        array::{Decimal128Array, RecordBatch, StringArray},
-        ipc::writer::{FileWriter, StreamWriter},
-    };
+    use arrow_array::{Decimal128Array, RecordBatch, StringArray};
+    use arrow_ipc::writer::{FileWriter, StreamWriter};
     use parquet::arrow::ArrowWriter;
     use std::sync::Arc;
 
@@ -1493,10 +1491,8 @@ fn columnar_files_keep_exact_values_and_match_csv() {
 
 #[test]
 fn arrow_reads_negative_decimal_scale_and_checks_ipc_lengths() {
-    use datafusion::arrow::{
-        array::{Decimal128Array, RecordBatch, StringArray},
-        ipc::writer::StreamWriter,
-    };
+    use arrow_array::{Decimal128Array, RecordBatch, StringArray};
+    use arrow_ipc::writer::StreamWriter;
     use std::sync::Arc;
 
     let batch = RecordBatch::try_from_iter([

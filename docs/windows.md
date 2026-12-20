@@ -8,7 +8,7 @@ test commands below pass on a Windows machine. No Windows wheels are published.
 
 ## Build and install
 
-Use 64-bit Windows, CPython 3.12 or 3.13, Rust 1.94.0, and the Visual Studio
+Use 64-bit Windows, CPython 3.12, 3.13 or 3.14, Rust 1.94.0, and the Visual Studio
 Build Tools C++ workload. The C++ compiler is needed by bundled native
 dependencies.
 
@@ -20,7 +20,7 @@ py -3.12 -m venv .venv
 python -m pip install -e .
 ```
 
-Use `py -3.13` instead to build against CPython 3.13. The package is built
+Use `py -3.13` or `py -3.14` to select that interpreter. The package is built
 locally from the checkout through the pinned `maturin` backend in `pyproject.toml`.
 
 ## Run the checks
@@ -28,6 +28,11 @@ locally from the checkout through the pinned `maturin` backend in `pyproject.tom
 ```powershell
 cargo test --locked
 python -m unittest discover -s tests -p "python_*.py"
+cd bindings/node
+npm ci
+npm run build
+npm test
+npm run typecheck
 ```
 
 The Unix-only filesystem and `/proc` tests are excluded on Windows. The

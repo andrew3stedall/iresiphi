@@ -3,20 +3,17 @@
 use super::{
     batches::LINE_CHUNK,
     calculated_keys::{self, CalculatedKeys},
-    check,
-    engine_join::EngineJoin,
-    evidence_budget,
+    check, engine_join, evidence_budget,
     key_index::KeyIndex,
     lookups::DerivedKey,
     matched::MatchLists,
     qualify::qualified,
     temporal,
 };
-use crate::admission::RunControl;
+use crate::admission::{MemoryReservation, RunControl};
 use crate::held::{Fields, HeldView, Values};
 use crate::model::*;
 use crate::parallel;
-use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
@@ -135,8 +132,7 @@ impl HeldIndex {
     fn build(sides: &Sides<'_>, cancel: &RunControl<'_>) -> Result<Self> {
         Ok(Self {
             index: KeyIndex::build(sides, cancel)?,
-            reservation: MemoryConsumer::new("local relationship index")
-                .register(&cancel.memory_pool()),
+            reservation: cancel.memory_pool().reserve("local relationship index"),
         })
     }
 }
@@ -174,11 +170,11 @@ impl<'a> PairFinder<'a> {
     ///
     /// Every way of matching gives the same pairs. Long histories of dated records are
     /// swept in date order. Otherwise an index of the right side finds them, when it
-    /// and the pairs fit in the run's memory budget. When they may not, the index only
-    /// counts the pairs and DataFusion joins them.
+    /// and the pairs fit in the run's memory budget. When they may not, the disk-backed
+    /// sort-merge join finds them within `limits.engine_bytes`.
     pub(super) fn find(
         &mut self,
-        recipe: &Recipe,
+        _recipe: &Recipe,
         declared: &'a Relationship,
         sides: &Sides<'_>,
         lasting: bool,
@@ -197,14 +193,14 @@ impl<'a> PairFinder<'a> {
         }
         if !lasting {
             let index = HeldIndex::build(sides, cancel)?;
-            return Ok(self.through(index, recipe, sides, policy, cancel)?.0);
+            return Ok(self.through(index, sides, policy, cancel)?.0);
         }
         let target = target(declared);
         let index = match self.kept.remove(&target) {
             Some(kept) => kept,
             None => HeldIndex::build(sides, cancel)?,
         };
-        let (pairs, index) = self.through(index, recipe, sides, policy, cancel)?;
+        let (pairs, index) = self.through(index, sides, policy, cancel)?;
         let waiting = self.waiting.entry(target.clone()).or_default();
         *waiting = waiting.saturating_sub(1);
         if let Some(index) = index.filter(|_| *waiting > 0) {
@@ -217,7 +213,6 @@ impl<'a> PairFinder<'a> {
     fn through(
         &mut self,
         held: HeldIndex,
-        recipe: &Recipe,
         sides: &Sides<'_>,
         policy: &Policy,
         cancel: &RunControl<'_>,
@@ -289,15 +284,28 @@ impl<'a> PairFinder<'a> {
             reservation.resize(bytes);
             return Ok((pairs, Some(held)));
         }
-        let (found, equal_keys) = scan(sides, index, keep, &mut self.total, policy, cancel)?;
-        if let Some(found) = found {
+        if keep {
+            let (found, equal_keys) = scan(sides, index, true, &mut self.total, policy, cancel)?;
             check(cancel)?;
             reservation.resize(bytes);
-            return Ok((Pairs { found, equal_keys }, Some(held)));
+            return Ok((
+                Pairs {
+                    found: found.expect("keep is true"),
+                    equal_keys,
+                },
+                Some(held),
+            ));
+        }
+        // Check fallible date and range predicates in source order, as the
+        // in-memory path does. The merge visits the same candidates in key order.
+        if rel.validity.is_some() || !rel.range_keys.is_empty() {
+            let mut checked = self.total;
+            scan(sides, index, false, &mut checked, policy, cancel)?;
         }
         // The join needs the memory more than a later relationship does.
         drop(held);
-        let found = EngineJoin::new(policy, cancel)?.pairs(recipe, sides, cancel)?;
+        let (found, equal_keys, count) = engine_join::join(sides, remaining, policy, cancel)?;
+        self.total += count;
         Ok((Pairs { found, equal_keys }, None))
     }
 }
@@ -310,7 +318,7 @@ fn names(keys: &[Key]) -> impl ExactSizeIterator<Item = &str> + Clone {
     keys.iter().map(|key| key.name.as_str())
 }
 
-fn over_pair_limit(rel: &Relationship, policy: &Policy) -> Error {
+pub(super) fn over_pair_limit(rel: &Relationship, policy: &Policy) -> Error {
     evidence_budget(format!(
         "qualified lookup candidates exceed limits.candidate_pairs ({}); candidate evidence would be incomplete",
         policy.limits.candidate_pairs
@@ -612,7 +620,7 @@ mod tests {
             )
             .unwrap();
 
-        // Tight budget: enough for DataFusion join on 300x200 rows, too small for keeping
+        // Tight budget: enough for the disk-backed join on 300x200 rows, too small for keeping
         // 300*200*12 = 720 KiB of pair reservation in PairFinder::through.
         let tight_policy = test_policy(512 * 1024, 1_000_000);
         let tight_control = RunControl::new(&cancel, &tight_policy);

@@ -724,7 +724,7 @@ fn visitor_refuses_incomplete_bundles_before_any_row() {
 /// in the measured process. Run this test alone to get peak read RSS.
 #[test]
 #[ignore]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn council_bench_read_workload_bundle() {
     let bundle = std::env::var_os("IRESIPHI_BENCH_BUNDLE").unwrap();
     let expected_rows: usize = std::env::var("IRESIPHI_BENCH_ROWS")
@@ -877,7 +877,7 @@ fn council_bench_read_bundle_extra() {
 
 #[test]
 #[ignore]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn council_bench_visit_workload_bundle() {
     let bundle = std::env::var_os("IRESIPHI_BENCH_BUNDLE").unwrap();
     let expected_rows: usize = std::env::var("IRESIPHI_BENCH_ROWS")

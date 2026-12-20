@@ -10,13 +10,11 @@ use super::{
     values::{ValueFailures, value_from_text},
 };
 use crate::model::*;
+use arrow_array::{Array, PrimitiveArray, RecordBatch, cast::AsArray};
+use arrow_cast::display::{ArrayFormatter, FormatOptions};
+use arrow_ipc::reader::{FileReader, StreamReader};
+use arrow_schema::{ArrowError, DataType, Schema, SchemaRef};
 use bytes::Bytes;
-use datafusion::arrow::{
-    array::RecordBatch,
-    datatypes::{DataType, Schema, SchemaRef},
-    ipc::reader::{FileReader, StreamReader},
-    util::display::{ArrayFormatter, FormatOptions},
-};
 use parquet::arrow::{ProjectionMask, arrow_reader::ParquetRecordBatchReaderBuilder};
 use std::{collections::BTreeSet, fmt::Write, io::Cursor, sync::atomic::AtomicBool};
 
@@ -218,29 +216,23 @@ pub(super) fn stored(data_type: &DataType) -> Stored {
     }
 }
 
-pub(super) fn format_column(
-    array: &dyn datafusion::arrow::array::Array,
-    adapter: Adapter,
-) -> Result<ArrayFormatter<'_>> {
+pub(super) fn format_column(array: &dyn Array, adapter: Adapter) -> Result<ArrayFormatter<'_>> {
     validate_decimal(array).map_err(|_| invalid(adapter))?;
     ArrayFormatter::try_new(array, &FormatOptions::default()).map_err(|_| invalid(adapter))
 }
 
 /// Arrow's formatter assumes coefficients fit their declared precision.
-fn validate_decimal(
-    array: &dyn datafusion::arrow::array::Array,
-) -> std::result::Result<(), datafusion::arrow::error::ArrowError> {
-    use datafusion::arrow::array::AsArray;
-    use datafusion::arrow::datatypes::{
-        Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type,
+fn validate_decimal(array: &dyn Array) -> std::result::Result<(), ArrowError> {
+    use arrow_array::types::{
+        Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType,
     };
 
     // Validate against the declared coefficient precision independently of whether
     // the decimal point is to the left or to the right of the coefficient.
-    fn validate<T: datafusion::arrow::datatypes::DecimalType>(
-        array: &datafusion::arrow::array::PrimitiveArray<T>,
+    fn validate<T: DecimalType>(
+        array: &PrimitiveArray<T>,
         precision: u8,
-    ) -> std::result::Result<(), datafusion::arrow::error::ArrowError> {
+    ) -> std::result::Result<(), ArrowError> {
         array
             .clone()
             .with_precision_and_scale(precision, 0)?

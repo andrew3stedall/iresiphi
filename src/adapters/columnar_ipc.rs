@@ -1,12 +1,10 @@
 //! Check IPC message ranges and expansion sizes before the Arrow reader allocates.
 use super::{budgets::limit, check_cancel, columnar::invalid};
 use crate::model::{Adapter, Result};
-use datafusion::arrow::{
-    datatypes::Schema,
-    ipc::{
-        Footer, convert::fb_to_schema, reader::read_footer_length, root_as_footer, root_as_message,
-    },
+use arrow_ipc::{
+    Footer, convert::fb_to_schema, reader::read_footer_length, root_as_footer, root_as_message,
 };
+use arrow_schema::Schema;
 use std::sync::atomic::AtomicBool;
 
 fn footer(bytes: &[u8]) -> Result<(usize, Footer<'_>)> {
