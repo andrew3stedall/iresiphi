@@ -159,7 +159,7 @@ pub(crate) fn formula(e: &Expr) -> String {
                 *function,
                 &over,
                 filter.as_deref(),
-                order_statistic.as_ref(),
+                order_statistic.as_deref(),
             )
         }
     }
@@ -175,7 +175,7 @@ pub(crate) fn measure_formula(a: &GroupAggregate) -> String {
         a.function,
         &input,
         a.filter.as_ref(),
-        a.order_statistic.as_ref(),
+        a.order_statistic.as_deref(),
     )
 }
 

@@ -217,7 +217,7 @@ pub(super) fn prepare<'a>(
                 let reduced = DetailAggregate::new(
                     recipe,
                     rel,
-                    (*function, order_statistic.as_ref()),
+                    (*function, order_statistic.as_deref()),
                     (field.as_deref(), calculation.as_deref()),
                     filter.as_deref(),
                     complete,
@@ -435,7 +435,7 @@ impl<'a> OutputExpression<'a> {
                 let aggregate = DetailAggregate::new(
                     recipe,
                     rel,
-                    (*function, order_statistic.as_ref()),
+                    (*function, order_statistic.as_deref()),
                     (field.as_deref(), calculation.as_deref()),
                     filter.as_deref(),
                     &output.complete,

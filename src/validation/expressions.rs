@@ -385,7 +385,7 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                 return Err(two_inputs(rel, field.is_some()));
             }
             let input = || detail_type(r, rel, field.as_deref(), expr.as_deref(), visiting);
-            let result = reduced_type(*function, order_statistic.as_ref(), input)?;
+            let result = reduced_type(*function, order_statistic.as_deref(), input)?;
             // Only an observed detail collection is reduced per anchor; reducing the
             // candidates of a to-one lookup would select among ambiguous context.
             if rel.cardinality != Cardinality::OneToMany {

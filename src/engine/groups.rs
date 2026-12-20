@@ -78,7 +78,7 @@ pub(super) fn group(
                 reduce(
                     values.iter(),
                     aggregate.function,
-                    aggregate.order_statistic.as_ref(),
+                    aggregate.order_statistic.as_deref(),
                 )
                 .map_err(|e| {
                     tag_expr(

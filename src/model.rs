@@ -585,7 +585,7 @@ pub enum Expr {
         relationship: String,
         function: AggregateFunction,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        order_statistic: Option<OrderStatistic>,
+        order_statistic: Option<Box<OrderStatistic>>,
         #[serde(default)]
         field: Option<String>,
         /// Reduced instead of `field`: a calculation over the detail record's own
@@ -1456,7 +1456,7 @@ pub struct GroupAggregate {
     pub name: String,
     pub function: AggregateFunction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub order_statistic: Option<OrderStatistic>,
+    pub order_statistic: Option<Box<OrderStatistic>>,
     pub expr: Expr,
     /// Aggregate input predicate: applied to each line before grouping. It
     /// excludes lines from this measure only and never changes the group population.
