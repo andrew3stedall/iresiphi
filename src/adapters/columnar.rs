@@ -258,15 +258,16 @@ fn validate_decimal(array: &dyn Array) -> std::result::Result<(), ArrowError> {
 
 /// Decode a single non-null Arrow Timestamp element into canonical UTC text.
 fn decode_arrow_timestamp(
-    array: &dyn datafusion::arrow::array::Array,
+    array: &dyn arrow_array::Array,
     index: usize,
     timezone: Option<crate::dates::DeclaredTimeZone>,
 ) -> Result<(Value, String)> {
-    use datafusion::arrow::array::AsArray;
-    use datafusion::arrow::datatypes::{
-        TimeUnit, TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::{
+        TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
         TimestampSecondType,
     };
+    use arrow_schema::TimeUnit;
     if let DataType::Dictionary(_, _) = array.data_type() {
         let dict = array.as_any_dictionary();
         let key_index = dict.normalized_keys()[index];

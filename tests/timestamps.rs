@@ -1,11 +1,8 @@
 //! First-class timestamps, explicit time-zone conversions, date/timestamp part
 //! extraction, truncation, arithmetic, validity/range joins, and adapter coverage.
-use datafusion::arrow::{
-    array::{StringArray, TimestampMicrosecondArray},
-    datatypes::{DataType, Field as ArrowField, Schema, TimeUnit},
-    ipc::writer::FileWriter,
-    record_batch::RecordBatch,
-};
+use arrow_array::{RecordBatch, StringArray, TimestampMicrosecondArray};
+use arrow_ipc::writer::FileWriter;
+use arrow_schema::{DataType, Field as ArrowField, Schema, TimeUnit};
 use iresiphi::{
     ExecutionContext, Recipe, RunStatus,
     eval::eval,

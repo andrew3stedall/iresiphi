@@ -4,15 +4,12 @@ use crate::{
     dates,
     model::{Phase, Result, Type, Value},
 };
-use datafusion::arrow::{
-    array::{
-        Array, ArrayRef, BooleanArray, Date32Array, Int64Array, StringArray,
-        TimestampNanosecondArray,
-    },
-    datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit},
-    ipc,
-    record_batch::RecordBatch,
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Date32Array, Int64Array, RecordBatch, StringArray,
+    TimestampNanosecondArray,
 };
+use arrow_ipc as ipc;
+use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use parquet::arrow::{ArrowWriter, arrow_reader::ParquetRecordBatchReaderBuilder};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs::File, sync::Arc};
