@@ -22,17 +22,171 @@ use crate::{
     engine::{RunReport, RunStatus, failed},
     model::*,
 };
-use datafusion::execution::memory_pool::{
-    GreedyMemoryPool, MemoryPool, PeakRecordingPool, TrackConsumersPool,
-};
 use serde_json::{Value as JsonValue, json};
 use smol_str::ToSmolStr;
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc, sync::atomic::AtomicBool};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
 
 pub(crate) const PARTITIONS: usize = 2;
 pub(crate) const QUEUED_BATCHES: usize = 2;
-/// Engine worker threads carry this name so their shutdown is observable.
-pub(crate) const WORKER_THREAD: &str = "iresiphi-exec";
+
+/// Atomic memory reservation pool bounded by `limits.engine_bytes`, tracking
+/// the run's peak reservation and whether a fallback join spilled to disk.
+pub(crate) struct MemoryPool {
+    limit: usize,
+    used: AtomicUsize,
+    peak: AtomicUsize,
+    spilled: AtomicBool,
+}
+
+impl MemoryPool {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            spilled: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn reserve(self: &Arc<Self>, consumer: &'static str) -> MemoryReservation {
+        MemoryReservation {
+            pool: self.clone(),
+            consumer,
+            size: AtomicUsize::new(0),
+        }
+    }
+
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub(crate) fn available(&self) -> usize {
+        self.limit.saturating_sub(self.used.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn peak_reserved(&self) -> usize {
+        self.peak.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_spilled(&self) {
+        self.spilled.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn spilled(&self) -> bool {
+        self.spilled.load(Ordering::Acquire)
+    }
+
+    fn try_allocate(&self, consumer: &'static str, delta: usize) -> Result<()> {
+        if delta == 0 {
+            return Ok(());
+        }
+        let mut current = self.used.load(Ordering::Acquire);
+        loop {
+            let Some(next) = current.checked_add(delta).filter(|&n| n <= self.limit) else {
+                return Err(Error::new(
+                    "RESOURCE_LIMIT",
+                    Phase::Execution,
+                    format!(
+                        "{consumer} reservation of {delta} bytes exceeds limits.engine_bytes ({})",
+                        self.limit
+                    ),
+                ));
+            };
+            match self.used.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    self.peak.fetch_max(next, Ordering::AcqRel);
+                    return Ok(());
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    fn allocate_unbounded(&self, delta: usize) {
+        if delta == 0 {
+            return;
+        }
+        let next = self
+            .used
+            .fetch_add(delta, Ordering::AcqRel)
+            .saturating_add(delta);
+        self.peak.fetch_max(next, Ordering::AcqRel);
+    }
+
+    fn release(&self, delta: usize) {
+        if delta == 0 {
+            return;
+        }
+        self.used.fetch_sub(delta, Ordering::AcqRel);
+    }
+}
+
+/// One consumer's tracked reservation against a [`MemoryPool`], freed on drop.
+pub(crate) struct MemoryReservation {
+    pool: Arc<MemoryPool>,
+    consumer: &'static str,
+    size: AtomicUsize,
+}
+
+impl MemoryReservation {
+    pub(crate) fn try_grow(&self, delta: usize) -> Result<()> {
+        self.pool.try_allocate(self.consumer, delta)?;
+        self.size.fetch_add(delta, Ordering::AcqRel);
+        Ok(())
+    }
+
+    pub(crate) fn try_resize(&self, target: usize) -> Result<()> {
+        let current = self.size.load(Ordering::Acquire);
+        if target > current {
+            self.try_grow(target - current)
+        } else {
+            self.shrink(current - target);
+            Ok(())
+        }
+    }
+
+    pub(crate) fn resize(&self, target: usize) {
+        let current = self.size.load(Ordering::Acquire);
+        if target > current {
+            let delta = target - current;
+            self.pool.allocate_unbounded(delta);
+            self.size.fetch_add(delta, Ordering::AcqRel);
+        } else {
+            self.shrink(current - target);
+        }
+    }
+
+    pub(crate) fn shrink(&self, delta: usize) {
+        let actual = delta.min(self.size.load(Ordering::Acquire));
+        if actual == 0 {
+            return;
+        }
+        self.size.fetch_sub(actual, Ordering::AcqRel);
+        self.pool.release(actual);
+    }
+
+    pub(crate) fn free(&self) {
+        let held = self.size.swap(0, Ordering::AcqRel);
+        self.pool.release(held);
+    }
+}
+
+impl Drop for MemoryReservation {
+    fn drop(&mut self) {
+        self.free();
+    }
+}
 
 impl<T: Cancellation + ?Sized> Cancellation for &T {
     fn flag(&self) -> &AtomicBool {
@@ -309,19 +463,13 @@ pub(crate) fn output_schema(recipe: &Recipe) -> serde_json::Map<String, serde_js
 /// Per-run cancellation and resource tracking passed through the executor.
 pub(crate) struct RunControl<'a> {
     cancel: &'a dyn Cancellation,
-    pool: Arc<PeakRecordingPool>,
-    limit: usize,
+    pool: Arc<MemoryPool>,
 }
 impl<'a> RunControl<'a> {
     pub(crate) fn new(cancel: &'a dyn Cancellation, policy: &Policy) -> Self {
-        let tracked: Arc<dyn MemoryPool> = Arc::new(TrackConsumersPool::new(
-            GreedyMemoryPool::new(policy.limits.engine_bytes),
-            NonZeroUsize::new(5).unwrap(),
-        ));
         Self {
             cancel,
-            pool: Arc::new(PeakRecordingPool::new(tracked)),
-            limit: policy.limits.engine_bytes,
+            pool: Arc::new(MemoryPool::new(policy.limits.engine_bytes)),
         }
     }
     pub(crate) fn cancel(&self) -> &dyn Cancellation {
@@ -330,8 +478,9 @@ impl<'a> RunControl<'a> {
     pub(crate) fn entered(&self, phase: crate::cancel::RunPhase) {
         self.cancel.entered(phase)
     }
-    /// The run's engine pool: a hard reservation budget with no spill.
-    pub(crate) fn memory_pool(&self) -> Arc<dyn MemoryPool> {
+    /// The run's engine pool: a tracked reservation budget shared by lookup
+    /// indexes, temporal sweeps and the disk-backed fallback join.
+    pub(crate) fn memory_pool(&self) -> Arc<MemoryPool> {
         self.pool.clone()
     }
     /// Record admission choices, budgets, tracked reservations and measured RSS.
@@ -340,8 +489,8 @@ impl<'a> RunControl<'a> {
         manifest["limits"] = json!(policy.limits);
         manifest["admission"] = admission(policy);
         manifest["engine_peak_reservation"] = json!({"peak_bytes":self.pool.peak_reserved(),
-            "limit_bytes":self.limit,"spill":false,
-            "scope":"tracked DataFusion pool reservations; some engine allocations are untracked"});
+            "limit_bytes":self.pool.limit(),"spill":self.pool.spilled(),
+            "scope":"tracked engine pool reservations; some engine allocations are untracked"});
         manifest["peak_rss"] = peak_rss();
         let rss_measured = manifest["peak_rss"].get("bytes").is_some();
         if let Some(unknown) = manifest["unknown_measurements"].as_array_mut() {

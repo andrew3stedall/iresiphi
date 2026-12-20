@@ -36,6 +36,61 @@ impl MatchLists {
         Self::Many { starts, positions }
     }
 
+    /// Exact bytes and total pair count required to store lists with these per-record
+    /// match counts, without over-allocation.
+    pub(super) fn exact_bytes(counts: &[u32]) -> (usize, usize, bool) {
+        let mut total = 0usize;
+        let mut many = false;
+        for &count in counts {
+            total += count as usize;
+            if count > 1 {
+                many = true;
+            }
+        }
+        let bytes = if many {
+            (counts.len() + 1)
+                .saturating_mul(size_of::<usize>())
+                .saturating_add(total.saturating_mul(size_of::<u32>()))
+        } else {
+            counts.len().saturating_mul(size_of::<u32>())
+        };
+        (total, bytes, many)
+    }
+
+    /// Build lists with exact capacity from per-record `counts` and a stream of
+    /// `(record, match)` pairs where every record's matches arrive in ascending source
+    /// order. Reuses `counts` as per-record write cursors.
+    pub(super) fn from_counts_and_pairs(
+        counts: &mut [u32],
+        mut replay: impl FnMut(&mut dyn FnMut(u32, u32)) -> crate::model::Result<()>,
+    ) -> crate::model::Result<Self> {
+        let (total, _, many) = Self::exact_bytes(counts);
+        if !many {
+            let mut singles = vec![NOTHING; counts.len()];
+            replay(&mut |record, position| {
+                singles[record as usize] = position;
+            })?;
+            return Ok(Self::Single(singles));
+        }
+        let mut starts = Vec::with_capacity(counts.len() + 1);
+        starts.push(0);
+        let mut offset = 0usize;
+        for &count in counts.iter() {
+            offset += count as usize;
+            starts.push(offset);
+        }
+        debug_assert_eq!(offset, total);
+        counts.fill(0);
+        let mut positions = vec![0u32; total];
+        replay(&mut |record, position| {
+            let i = record as usize;
+            let cursor = &mut counts[i];
+            positions[starts[i] + *cursor as usize] = position;
+            *cursor += 1;
+        })?;
+        Ok(Self::Many { starts, positions })
+    }
+
     /// The lists of `records` records, from every pair of a record and its match.
     pub(super) fn from_pairs(records: usize, mut pairs: Vec<(u32, u32)>) -> Self {
         pairs.sort_unstable();

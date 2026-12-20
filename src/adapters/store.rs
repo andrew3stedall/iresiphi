@@ -17,7 +17,7 @@ pub(super) fn spill_error(e: impl fmt::Display) -> Error {
 
 /// The directory spill files are created in: the policy's
 /// `spill_directory`, or the system temporary directory.
-pub(super) fn spill_directory(policy: &Policy) -> std::path::PathBuf {
+pub(crate) fn spill_directory(policy: &Policy) -> std::path::PathBuf {
     policy
         .spill_directory
         .clone()
@@ -27,7 +27,7 @@ pub(super) fn spill_directory(policy: &Policy) -> std::path::PathBuf {
 /// A failure creating or writing a spill file in `directory`. A full disk or
 /// an exhausted quota is `SPILL_NO_SPACE` naming the directory; anything else
 /// is the generic temporary file failure.
-pub(super) fn spill_write_error(e: &std::io::Error, directory: &std::path::Path) -> Error {
+pub(crate) fn spill_write_error(e: &std::io::Error, directory: &std::path::Path) -> Error {
     #[cfg(unix)]
     let out_of_space = matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT));
     #[cfg(windows)]
@@ -46,7 +46,7 @@ pub(super) fn spill_write_error(e: &std::io::Error, directory: &std::path::Path)
 }
 
 #[cfg(unix)]
-pub(super) fn spill_file(policy: &Policy) -> Result<File> {
+pub(crate) fn spill_file(policy: &Policy) -> Result<File> {
     use std::os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::OpenOptionsExt,
@@ -97,7 +97,7 @@ pub(super) fn spill_file(policy: &Policy) -> Result<File> {
 }
 
 #[cfg(windows)]
-pub(super) fn spill_file(policy: &Policy) -> Result<File> {
+pub(crate) fn spill_file(policy: &Policy) -> Result<File> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -160,13 +160,13 @@ impl Store {
 }
 
 #[cfg(unix)]
-pub(super) fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> std::io::Result<()> {
+pub(crate) fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> std::io::Result<()> {
     use std::os::unix::fs::FileExt;
     file.read_exact_at(buffer, offset)
 }
 
 #[cfg(windows)]
-pub(super) fn read_exact_at(
+pub(crate) fn read_exact_at(
     file: &File,
     mut buffer: &mut [u8],
     mut offset: u64,
