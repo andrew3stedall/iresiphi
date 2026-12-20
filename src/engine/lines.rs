@@ -43,7 +43,7 @@ pub(super) struct Inputs<'a> {
 impl Inputs<'_> {
     /// Whether every line is recorded as evidence, not only those with a problem.
     pub(super) fn full_evidence(&self) -> bool {
-        self.policy.evidence == Evidence::Full
+        self.policy.evidence.includes_resolved()
     }
 
     /// The source whose records `anchor`'s uniqueness checks cover: itself, or the
@@ -260,7 +260,9 @@ fn share_totals(expressions: &mut [OutputExpression<'_>]) {
         next - 1
     };
     for (_, total, slot) in expressions.iter_mut().flat_map(|e| &mut e.aggregates) {
-        let simple = total.filter.is_none() && total.calculation.is_none();
+        let simple = total.filter.is_none()
+            && total.calculation.is_none()
+            && total.order_statistic.is_none();
         *slot = if simple {
             let key = (&total.rel.id, total.function, total.field);
             *slots.entry(key).or_insert_with(&mut take)
@@ -278,7 +280,10 @@ fn calculation_reads<'a>(inputs: Inputs<'a>, output: &'a Output) -> Option<Calcu
         populations,
         ..
     } = inputs.records;
-    if inputs.full_evidence() || !(streams.spills() || !populations.is_empty()) {
+    if inputs.full_evidence()
+        || !output.graduated.is_empty()
+        || !(streams.spills() || !populations.is_empty())
+    {
         return None;
     }
     let measures = output

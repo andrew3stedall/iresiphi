@@ -2,7 +2,7 @@
 //! does not fit.
 use super::{
     err,
-    formats::{DATE_FORMAT, Format, NUMBER_FORMAT},
+    formats::{DATE_FORMAT, Format, NUMBER_FORMAT, TIMESTAMP_FORMAT},
 };
 use crate::model::*;
 use crate::scalar::{ScalarError, has_exponent, plain_text};
@@ -27,7 +27,8 @@ pub fn plain_value(value: &Value) -> serde_json::Value {
         Value::Int64 { value }
         | Value::String { value }
         | Value::Decimal { value, .. }
-        | Value::Date { value } => serde_json::Value::String(value.to_string()),
+        | Value::Date { value }
+        | Value::Timestamp { value } => serde_json::Value::String(value.to_string()),
     }
 }
 
@@ -46,11 +47,12 @@ pub(super) struct ValueFailures {
 
 impl ValueFailures {
     /// Codes that describe one record's value rather than the source's structure.
-    const CODES: [&'static str; 6] = [
+    const CODES: [&'static str; 7] = [
         "INVALID_VALUE",
         "INVALID_DECIMAL",
         "PRECISION_OVERFLOW",
         "INVALID_DATE",
+        "INVALID_TIMESTAMP",
         "NULL_REQUIRED",
         "XLSX_CELL_ERROR",
     ];
@@ -117,6 +119,9 @@ pub(super) fn expected(data_type: &Type) -> &'static str {
         Type::Int64 => "a whole number",
         Type::Decimal => "a decimal number such as 12.50",
         Type::Date => "a date written YYYY-MM-DD",
+        Type::Timestamp => {
+            "a timestamp written YYYY-MM-DDTHH:MM:SSZ (or with an explicit UTC offset)"
+        }
     }
 }
 
@@ -147,6 +152,16 @@ fn written_otherwise(name: &str, field: &Field, format: Format<'_>, text: &str) 
     let whole = field.data_type == Type::Int64;
     let (expected, setting) = match (format, &field.data_type) {
         (Format::Date(format), _) => (format!("a date written {}", format.pattern), DATE_FORMAT),
+        (
+            Format::Timestamp {
+                format: Some(format),
+                ..
+            },
+            _,
+        ) => (
+            format!("a timestamp written {}", format.pattern),
+            TIMESTAMP_FORMAT,
+        ),
         (Format::Number(format), _) => {
             let kind = if whole { "a whole" } else { "a decimal" };
             let sample = format.sample(whole);
@@ -157,6 +172,11 @@ fn written_otherwise(name: &str, field: &Field, format: Format<'_>, text: &str) 
         (_, Type::Date) => {
             return error.with_remediation(
                 "If the file writes its dates another way, say how in its binding, such as date_format \"DD/MM/YYYY\" for CSV, JSON and XLSX files. Otherwise correct the value in the file.",
+            );
+        }
+        (_, Type::Timestamp) => {
+            return error.with_remediation(
+                "Supply an ISO 8601 timestamp with an explicit offset (such as Z or +10:00), or declare timezone / timestamp_format in the binding.",
             );
         }
         (_, Type::Decimal | Type::Int64) => {
@@ -263,6 +283,32 @@ pub(super) fn value_from_text(
                 return Err(bad());
             }
             Value::Date { value: text.into() }
+        }
+        Type::Timestamp => {
+            let (ts_format, timezone) = match format {
+                Format::Timestamp { format, timezone } => (format, timezone),
+                _ => (None, None),
+            };
+            if let Some(ts_format) = ts_format {
+                let value = match ts_format.read_timestamp(text, timezone) {
+                    Ok(value) => value,
+                    Err(Some(mut error)) => {
+                        error.found = Some(serde_json::json!({ field_name: text }));
+                        return Err(error);
+                    }
+                    Err(None) => return Err(bad()),
+                };
+                return Ok(Value::Timestamp { value });
+            }
+            let utc = match crate::dates::parse_timestamp_adapter(text, timezone, Phase::Source) {
+                Ok(utc) => utc,
+                Err(mut error) => {
+                    error.found = Some(serde_json::json!({ field_name: text }));
+                    return Err(error);
+                }
+            };
+            let value = crate::dates::format_timestamp_utc(utc, Phase::Source)?;
+            Value::Timestamp { value }
         }
     })
 }

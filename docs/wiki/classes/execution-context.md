@@ -33,7 +33,7 @@ A new [`ExecutionContext`](execution-context.md) instance.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| [`run`](#run) | `context.run(recipe, bindings, policy=None, cancel=None, destination=None)` | Execute a recipe to memory or to a committed directory bundle. |
+| [`run`](#run) | `context.run(recipe, bindings, policy=None, cancel=None, destination=None, *, bundle_format="csv")` | Execute a recipe to memory or to a committed directory bundle. |
 
 ---
 
@@ -50,6 +50,8 @@ context.run(
     policy: dict | None = None,
     cancel: CancellationToken | None = None,
     destination: str | os.PathLike | None = None,
+    *,
+    bundle_format: str = "csv",
 ) -> RunResult
 ```
 

@@ -113,7 +113,7 @@ fn every_format_that_fits_is_reported_and_none_is_chosen() {
         ),
         (
             &["2026-12-31T10:00:00Z"],
-            &["date date_format=YYYY-MM-DDTHH:mm:ssZ"],
+            &["timestamp", "date date_format=YYYY-MM-DDTHH:mm:ssZ"],
         ),
         (
             &["2026-12-31 09:30"],

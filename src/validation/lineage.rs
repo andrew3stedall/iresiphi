@@ -52,6 +52,7 @@ fn trace(e: &Expr, r: &Recipe, direct: bool, seen: &mut BTreeSet<String>, out: &
             field,
             expr,
             filter,
+            ..
         } => {
             if direct {
                 out.depends_on

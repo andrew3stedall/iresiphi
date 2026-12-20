@@ -84,13 +84,13 @@ are experimental there.
 | Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 and 3.13; source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; abi3, free-threaded CPython, PyPy |
 | Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Windows x86_64 Rust/Python source build is implemented and cross-checked; native Windows runtime verification is pending. Node addon: Linux glibc x86_64, subject to CI evidence | macOS and ARM; Windows Node addon |
 | Inputs | Local UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays); local NDJSON, a row on each line; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)); local Parquet and Arrow IPC; Python tables and dataframes via `arrow_table`; PostgreSQL tables via local Unix sockets | SQL text, other database servers, Snowflake, Spark, XML, arbitrary text, remote stores, network reads |
-| Execution | One local executor; an index of the keys finds lookup candidate pairs, or a DataFusion 55.2.0 join when they might not fit in `engine_bytes`; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy, and the keys of held records can be sent to a SQLite lookup target when the policy permits a transfer ([sqlite.md](sqlite.md)); a source, lookup target or detail over its memory budget keeps its key records and reads the rest from a temporary file | Other pushdown, remote staging, other transfers, spilling the lookup join itself |
+| Execution | One local executor; an index of the keys finds lookup candidate pairs, or a disk-backed sort-merge join when they might not fit in `engine_bytes`; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy, and the keys of held records can be sent to a SQLite lookup target when the policy permits a transfer ([sqlite.md](sqlite.md)); a source, lookup target or detail over its memory budget keeps its key records and reads the rest from a temporary file | Other pushdown, remote staging, other transfers |
 | Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date | Floating point, timestamps and time zones |
-| Expressions | Literals, field and path references, casts, add, subtract, multiply (exact: add/subtract/sum keep the max input scale; multiply keeps the full product scale), `divide(left, right, scale, rounding, on_zero)` (the exact quotient rounded once), value comparisons, AND/OR/NOT, is-null, coalesce and case (combining any decimal branches without widening; strict across kinds), `quantize(expr, scale, rounding)` (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`), rate validity, text operations (`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad`, `join_text`), date operations (`add_days`, `add_months`, `days_between`) | Working days, parts of a date, regex, user-defined functions, Python callbacks |
+| Expressions | Literals, field and path references, casts, add, subtract, multiply (exact: add/subtract/sum keep the max input scale; multiply keeps the full product scale), `divide(left, right, scale, rounding, on_zero)` (the exact quotient rounded once), value comparisons, AND/OR/NOT, is-null, coalesce and case (combining any decimal branches without widening; strict across kinds), `quantize(expr, scale, rounding)` (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`), rate validity, text operations (`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad`, `join_text`), date and timestamp parts, truncation and arithmetic; regular-expression match, extract and replace | Working days, user-defined functions, Python callbacks |
 | Relationships | Typed equality on composite keys, also calculated ones such as a trimmed code or two joined fields; numeric range keys (`half_open`, `inclusive`, `upper_inclusive`, `exclusive`, open bounds) for weight breaks and price bands; one-to-one, many-to-one, one-to-many; invoice-date validity (`valid_from <= date < valid_to`, null `valid_to` open) | Many-to-many, fuzzy matching, automatic as-of selection, general temporal joins |
-| Grain | `count_records`, `count_non_null`, `count_distinct`, `sum`, `min`, `max` at declared group keys; an average as a sum divided by a count; broadcast along a validated to-one path; context `min`/`max`; explicit populations of recipients crossed with calendar months; allocation onto a population ([allocation.md](allocation.md)) | Windows, median, semi-additive measures, other calendars, allocation across several coarse sources |
-| Business rules | Optional source `unique` business-key checks flag clashing lines with `_status` `duplicate` and sibling evidence without failing the run. Decimals carry no semantic role and currency is an ordinary field in the raw data; the recipe decides which fields to group by or combine | Tax, graduated tiered pricing, credits, discounts |
-| Outputs | Typed memory results; local directory bundles (CSV tables, `schema.json`, `manifest.json`) | Other sinks |
+| Grain | `count_records`, `count_non_null`, `count_distinct`, `sum`, `min`, `max` at declared group keys; an average as a sum divided by a count; broadcast along a validated to-one path; context `min`/`max`; median and percentiles; partitioned windows; populations crossed with daily, weekly, monthly, quarterly or custom periods; independent allocations per quantity source ([allocation.md](allocation.md)) | Semi-additive measures |
+| Business rules | Optional source `unique` business-key checks flag clashing lines with `_status` `duplicate` and sibling evidence without failing the run. Decimals carry no semantic role and currency is an ordinary field in the raw data; the recipe decides which fields to group by or combine. Graduated pricing charges each part of a quantity at its matched band’s rate. | Built-in tax, credit and discount policies |
+| Outputs | Typed memory results; local directory bundles (CSV, Parquet or Arrow IPC tables with `schema.json` and `manifest.json`) | Other sinks |
 | XLSX formulas | Stored cached values only | Formula evaluation |
 
 Unsupported bindings and operations fail with a diagnostic (`UNSUPPORTED_OPERATION`, `UNSUPPORTED_CAPABILITY`, `INVALID_BINDING`). The library never switches to another executor and never collects data some other way.
@@ -162,7 +162,7 @@ The policy sets allowed read and output roots and these limits. The values below
 
 A run that exceeds a limit fails with `RESOURCE_LIMIT` and publishes nothing. Each execution context runs one run at a time, and another attempt gets `RUN_BUSY`. Engine joins use two partitions. Independent sources are read, large files decoded and output lines built on worker threads, up to six for each of those jobs (fewer on smaller machines); the bundle, limits and diagnostics are the same as on one thread.
 
-These limits do not cap process memory. A recipe whose lines all match the same million records reaches about 2.8 GB within the defaults. DataFusion does not track every allocation, the adapters hold each held source's rows and each streamed source's encoded bytes in memory, and a spilled source writes its records to a temporary file, and Python owns any values it copies out. The manifest reports the tracked engine reservation peak (`engine_peak_reservation`) separately from the process's peak resident set (`peak_rss`, read from `/proc/self/status`). That peak covers the whole process lifetime, not one run. If you need a hard memory ceiling, run Iresiphi in an OS-isolated process with its own limits. [The 100,000-line measurement](measurements/workload-100k.md) shows what one complete run used on one machine. That measurement recorded evidence for every line (now `evidence: full`), which at that size produces 757 MB and needs `output_bytes` raised to 1 GiB, and `retained_bytes` as well for a run without a bundle. Under the default evidence level the same workload runs within the default limits.
+These limits do not cap process memory. A recipe whose lines all match the same million records reaches about 2.8 GB within the defaults. Engine reservations cover lookup workspace and selected state, the adapters hold each held source's rows and each streamed source's encoded bytes in memory, and a spilled source writes its records to a temporary file, and Python owns any values it copies out. The manifest reports the tracked engine reservation peak (`engine_peak_reservation`) separately from the process's peak resident set (`peak_rss`, read from `/proc/self/status`). That peak covers the whole process lifetime, not one run. If you need a hard memory ceiling, run Iresiphi in an OS-isolated process with its own limits. [The 100,000-line measurement](measurements/workload-100k.md) shows what one complete run used on one machine. That measurement recorded evidence for every line (now `evidence: full`), which at that size produces 757 MB and needs `output_bytes` raised to 1 GiB, and `retained_bytes` as well for a run without a bundle. Under the default evidence level the same workload runs within the default limits.
 
 ## Explicit populations and allocation
 
@@ -196,6 +196,46 @@ An XLSX binding must name its sheet and its 1-based header row:
 - Before any source is read, the run fails if a file is larger than `file_bytes`, or if a worksheet declares a range larger than `worksheet_cells`.
 - Before reading the sheet, a preflight decompresses every part of the package, counting actual bytes against `xlsx_bytes` and worksheet cells against `worksheet_cells`. It covers every part and sheet, not only the declared one, so a large unrelated sheet can fail a run.
 - The adapter checks for cancellation between preflight chunks and between rows. Calamine's workbook parsing cannot be interrupted, so a cancel request waits for that call to return.
+
+## Window and tier semantics
+
+Windows use an explicit partition and order on an earlier output's finished
+rows. Nulls sort last in either direction. Tied rows use the earlier output's
+row order for row numbers, offsets, and running measures. Rank and dense rank
+share the same rank for equal order keys. Output rows stay in input order, and
+window columns are context for downstream aggregation.
+
+Percentiles use the exact rank `(n - 1) × fraction` over non-null values. Median
+uses fraction `0.5`. Lower and higher interpolation choose the floor or ceiling
+rank. Linear interpolation combines adjoining values exactly before rounding to
+the declared scale.
+
+Graduated charges take a quantity and a matched one-to-many schedule. Decimal
+quantities measure continuous widths. Open and closed endpoints have zero
+width, so they produce the same marginal charge at a shared cut. Integer
+quantities count whole units from 1 through the quantity, so inclusivity
+changes which band owns an endpoint unit. Missing coverage or overlapping
+applicable bands produce a null charge and an unresolved row. Full evidence
+shows each charged band's bounds, rate, exact quantity, and unrounded amount.
+
+A custom population calendar reads text period keys and half-open date bounds
+from a source table. Reversed intervals, duplicate period keys, and overlaps
+fail data validation. Dates in gaps match no member.
+
+## Bundle table formats
+
+CSV is the default. Use `ExecutionContext::run_bundle_with_format` in Rust,
+`bundle_format="parquet"` or `bundle_format="arrow"` in Python, or
+`bundleFormat: "parquet"` or `bundleFormat: "arrow"` in TypeScript. The format
+applies to all tables, including evidence and reconciliation. Each format
+publishes the directory atomically with the same manifest and logical schema.
+The companion schema lists the physical files under `columnar.files` for both
+columnar formats.
+
+Columnar tables store integers, Boolean values, and dates as Int64, Boolean,
+and Date32. Decimal columns use exact UTF-8 text to preserve each value's scale.
+Timestamps use UTC nanosecond timestamps. Instants outside the signed 64-bit
+nanosecond range fail delivery. Nulls use the format's native null representation.
 
 ## CSV input dialect and bundle escaping
 

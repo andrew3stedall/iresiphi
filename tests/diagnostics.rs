@@ -23,6 +23,7 @@ fn check<'a>(
 /// A total that validation refuses: `id` is text.
 fn sum_of_text() -> Expr {
     Expr::Aggregate {
+        order_statistic: None,
         relationship: "a_components".into(),
         function: AggregateFunction::Sum,
         field: Some("id".into()),

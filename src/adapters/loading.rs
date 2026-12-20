@@ -11,7 +11,7 @@ use super::{
     files::read_bytes_observed,
     identities::check_identities,
     json::JsonRead,
-    key_records::{Periods, key_fields, period_fields},
+    key_records::{PeriodKey, Periods, key_fields, period_fields},
     leave_out::LEAVE_OUT,
     materialize::Retention,
     micros,
@@ -38,7 +38,7 @@ pub(super) struct Load {
     pub(super) read: SourceRead,
     pub(super) spill: Option<Store>,
     pub(super) eligible: BTreeMap<String, Eligible>,
-    pub(super) periods: BTreeMap<(String, String), Periods>,
+    pub(super) periods: BTreeMap<PeriodKey, Periods>,
     pub(super) admission: Policy,
     /// What a streamed anchor is read again from.
     pub(super) files: Vec<ReadFile>,
@@ -220,10 +220,10 @@ impl SourceReader<'_> {
         let counted = (keep != Keep::Periods).then_some(&mut used.retained);
         check_identities(source, &rows, policy, counted, meters.is_some(), cancel)?;
         let mut periods = BTreeMap::new();
-        for field in period_fields(recipe, &source.id) {
+        for (field, calendar, bounds) in period_fields(recipe, &source.id) {
             periods
-                .entry((source.id.clone(), field.clone()))
-                .or_insert_with(|| Periods::from_rows(&rows, field));
+                .entry((source.id.clone(), field.clone(), calendar, bounds.cloned()))
+                .or_insert_with(|| Periods::from_rows(&rows, field, calendar, bounds));
         }
         let document = reads.iter().any(|read| read.document);
         let sum = |of: fn(&OneRead) -> u64| reads.iter().map(of).sum::<u64>();
@@ -737,11 +737,11 @@ fn describe_streamed(recipe: &Recipe, source: &Source, policy: &Policy) -> serde
 fn describe_periods(
     recipe: &Recipe,
     source: &Source,
-    periods: &BTreeMap<(String, String), Periods>,
+    periods: &BTreeMap<PeriodKey, Periods>,
 ) -> serde_json::Value {
     let distinct: serde_json::Map<_, _> = period_fields(recipe, &source.id)
-        .map(|field| {
-            let found = &periods[&(source.id.clone(), field.clone())];
+        .map(|(field, calendar, bounds)| {
+            let found = &periods[&(source.id.clone(), field.clone(), calendar, bounds.cloned())];
             (field.clone(), serde_json::json!(found.distinct.len()))
         })
         .collect();

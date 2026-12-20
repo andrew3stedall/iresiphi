@@ -15,6 +15,7 @@ use smol_str::ToSmolStr;
 pub(super) fn cell_value(
     (name, field): (&str, &Field),
     cell: &Data,
+    format: Format<'_>,
     settings: &XlsxSettings,
     epoch1904: bool,
 ) -> Result<(Value, Option<&'static str>)> {
@@ -40,6 +41,30 @@ pub(super) fn cell_value(
                 ),
             ))
         }
+    };
+    let timestamp_serial = |serial: f64| {
+        if !settings.excel_dates.contains(name) {
+            return Err(err(
+                "INVALID_BINDING",
+                format!(
+                    "field {name}: a timestamp read from a number cell must be listed in excel_dates"
+                ),
+            ));
+        }
+        let tz = match format {
+            Format::Timestamp {
+                timezone: Some(tz), ..
+            } => tz,
+            _ => {
+                return Err(err(
+                    "INVALID_BINDING",
+                    format!(
+                        "field {name}: an Excel timestamp serial has no time zone; declare timezone in the binding"
+                    ),
+                ));
+            }
+        };
+        excel_timestamp(name, serial, epoch1904, tz)
     };
     let value = match (cell, &field.data_type) {
         (Data::Empty, _) => value_from_text(None, name, field, Format::Plain)?,
@@ -88,10 +113,22 @@ pub(super) fn cell_value(
             date(value.as_f64())?
         }
         (Data::DateTimeIso(value), Type::Date) => {
-            value_from_text(Some(value), name, field, Format::Plain)?
+            value_from_text(Some(value), name, field, format)?
         }
         (Data::Int(value), Type::Date) => date(*value as f64)?,
         (Data::Float(value), Type::Date) => date(*value)?,
+        (Data::DateTime(value), Type::Timestamp) => {
+            if settings.excel_dates.contains(name) && value.is_duration() {
+                let found = value.as_f64().to_string();
+                return Err(misfit(name, field, "a duration", found));
+            }
+            timestamp_serial(value.as_f64())?
+        }
+        (Data::DateTimeIso(value), Type::Timestamp) => {
+            value_from_text(Some(value), name, field, format)?
+        }
+        (Data::Int(value), Type::Timestamp) => timestamp_serial(*value as f64)?,
+        (Data::Float(value), Type::Timestamp) => timestamp_serial(*value)?,
         _ => {
             let (kind, observed) = xlsx_observed(cell);
             let instead = format!("a {} cell", kind.replace('_', " "));
@@ -149,6 +186,62 @@ pub(super) fn excel_date(field_name: &str, serial: f64, epoch1904: bool) -> Resu
         return Err(invalid("Excel date outside ISO four-digit year range"));
     }
     Ok(Value::Date { value: text.into() })
+}
+
+pub(super) fn excel_timestamp(
+    field_name: &str,
+    serial: f64,
+    epoch1904: bool,
+    timezone: crate::dates::DeclaredTimeZone,
+) -> Result<Value> {
+    let invalid = |problem: &str| {
+        let mut error = err(
+            "INVALID_TIMESTAMP",
+            format!("field {field_name}: {problem}"),
+        );
+        error.found = Some(serde_json::json!({ field_name: serial.to_string() }));
+        error
+    };
+    let day_serial = serial.floor();
+    if !serial.is_finite()
+        || day_serial < if epoch1904 { 0.0 } else { 1.0 }
+        || day_serial > 3_000_000.0
+        || (!epoch1904 && day_serial == 60.0)
+    {
+        return Err(invalid(
+            "the number is not a valid date-time of the Excel calendar",
+        ));
+    }
+    let epoch = chrono::NaiveDate::from_ymd_opt(
+        if epoch1904 { 1904 } else { 1899 },
+        if epoch1904 { 1 } else { 12 },
+        if epoch1904 { 1 } else { 31 },
+    )
+    .unwrap();
+    let days = day_serial as i64
+        - if !epoch1904 && day_serial > 60.0 {
+            1
+        } else {
+            0
+        };
+    let date = epoch
+        .checked_add_signed(chrono::Duration::days(days))
+        .ok_or_else(|| invalid("Excel timestamp out of range"))?;
+    let frac = serial - day_serial;
+    let nanos = (frac * 86_400_000_000_000.0).round() as i64;
+    let naive = date
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .checked_add_signed(chrono::TimeDelta::nanoseconds(nanos))
+        .ok_or_else(|| invalid("Excel timestamp out of range"))?;
+    let utc = timezone
+        .local_to_utc(naive, Phase::Source)
+        .map_err(|mut e| {
+            e.found = Some(serde_json::json!({ field_name: serial.to_string() }));
+            e
+        })?;
+    let value = crate::dates::format_timestamp_utc(utc, Phase::Source)?;
+    Ok(Value::Timestamp { value })
 }
 
 /// Convert a finite stored double to its shortest round-trip decimal text, then apply

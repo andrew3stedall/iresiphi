@@ -15,7 +15,7 @@
   },
   "scripts": {
     "build": "node build.js && tsc -p tsconfig.build.json",
-    "test": "tsc -p tsconfig.examples.json && node --test test/*.test.js",
+    "test": "tsc -p tsconfig.examples.json && node --test \"test/*.test.js\"",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
@@ -27,9 +27,12 @@
   },
   "license": "Apache-2.0",
   "os": [
-    "linux"
+    "linux",
+    "darwin",
+    "win32"
   ],
   "cpu": [
-    "x64"
+    "x64",
+    "arm64"
   ]
 }

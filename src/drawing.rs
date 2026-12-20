@@ -268,14 +268,18 @@ impl<'a> Drawing<'a> {
     fn add_population(&self, graph: &mut Graph, p: &Population) {
         let id = format!("population:{}", p.id);
         let grain = self.recipe.source(&p.id).map(|s| s.grain.join(" + "));
+        let (label, periods, singular) = population_calendar(p.period.calendar);
         let mut more = vec![json!([
             "Rows",
-            format!("Every record of {} with every month", p.recipients)
+            format!("Every record of {} with every {singular}", p.recipients)
         ])];
+        if p.period.calendar != Calendar::Month {
+            more.push(json!(["Calendar", p.period.calendar.key_description()]));
+        }
         match (&p.period.values, &p.period.from) {
-            (Some(months), _) => more.push(json!(["Months", months.join(", ")])),
+            (Some(months), _) => more.push(json!([label, months.join(", ")])),
             (_, Some(from)) => {
-                more.push(json!(["Months", format!("{}.{}", from.source, from.field)]));
+                more.push(json!([label, format!("{}.{}", from.source, from.field)]));
                 graph.link(&self.rows_of(&from.source), &id, false);
             }
             _ => {}
@@ -285,7 +289,7 @@ impl<'a> Drawing<'a> {
         }
         graph.node(json!({
             "id": id, "kind": "step", "label": "Combine", "title": p.id,
-            "lines": [format!("{} × months", p.recipients),
+            "lines": [format!("{} × {periods}", p.recipients),
                 format!("One row per {}", grain.unwrap_or_default())],
             "more": more,
         }));
@@ -332,6 +336,39 @@ impl<'a> Drawing<'a> {
             }
         } else {
             reads.extend(&out.filter);
+        }
+        for tier in &out.graduated {
+            let tier_id = format!("graduated:{}:{}", out.id, tier.name);
+            graph.node(json!({"id": tier_id, "kind":"change", "label":"Graduated charge",
+                "title":tier.name,"lines":[format!("{} through {}", tier.quantity, tier.relationship)],"more":[]}));
+            if let Some(relationship) = self.recipe.relationship(&tier.relationship) {
+                let matched = self.add_match(graph, relationship);
+                graph.link(&matched, &tier_id, false);
+            }
+            then(graph, &tier_id);
+        }
+        if !out.windows.is_empty() {
+            let window_id = format!("window:{}", out.id);
+            let windows: Vec<_> = out
+                .windows
+                .iter()
+                .map(|window| {
+                    format!(
+                        "{} = {} ordered by {}",
+                        window.name,
+                        window.function,
+                        window
+                            .order_by
+                            .iter()
+                            .map(|order| order.field.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })
+                .collect();
+            graph.node(json!({"id": window_id, "kind":"change", "label":"Window",
+                "title":out.id,"lines":windows,"more":[]}));
+            then(graph, &window_id);
         }
         let into = match grouped {
             true => format!("group:{}", out.id),
@@ -592,7 +629,12 @@ impl<'a> Drawing<'a> {
             ));
         }
         if let Some(p) = &rel.period {
-            let text = format!("{} = month of {}", p.key, p.date);
+            let calendar = if p.calendar == Calendar::Month {
+                "month"
+            } else {
+                p.calendar.key_description()
+            };
+            let text = format!("{} = {calendar} of {}", p.key, p.date);
             pairs.push(pair(&p.key, &p.date, format!("in {}", p.key), text));
         }
         pairs
@@ -692,8 +734,9 @@ impl<'a> Drawing<'a> {
             let fields: Vec<_> = fields
                 .map(|f| json!({"id": ids.get(&place(f)), "name": f}))
                 .collect();
+            let (_, periods, _) = population_calendar(p.period.calendar);
             Some(json!({"id": format!("population:{}", p.id), "title": p.id,
-                "label": format!("{} × months", p.recipients), "nested": false,
+                "label": format!("{} × {periods}", p.recipients), "nested": false,
                 "levels": [{"depth": 1, "title": "", "fields": fields}]}))
         });
         let leaves = self.leaves.iter().map(|leaf| self.card(leaf, &ids));
@@ -888,4 +931,14 @@ fn count(n: u64) -> String {
         text.push(digit);
     }
     text
+}
+
+fn population_calendar(calendar: Calendar) -> (&'static str, &'static str, &'static str) {
+    match calendar {
+        Calendar::Month => ("Months", "months", "month"),
+        Calendar::Day => ("Days", "days", "day"),
+        Calendar::Week { .. } => ("Weeks", "weeks", "week"),
+        Calendar::Quarter => ("Quarters", "quarters", "quarter"),
+        Calendar::Custom => ("Periods", "periods", "period"),
+    }
 }

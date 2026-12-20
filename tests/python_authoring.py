@@ -285,6 +285,104 @@ class Running(unittest.TestCase):
             ["US", "us", "us", "us", "", "us", None, "us", "0004", "4..", "4/0/x", "4us", "4:us"]])
         self.assertEqual({row["clean"]: row["rows"] for row in out["total"]}, {"EU-10": 2, None: 1, "US": 1})
 
+    def test_windows_and_percentiles(self):
+        base = rsp.output("base", one_row_per=lines, columns={
+            "id": lines.id, "sku": lines.sku, "quantity": lines.quantity,
+        })
+        ranked = rsp.window("ranked", over=base, columns={
+            "position": {"function": "row_number", "partition_by": ["sku"],
+                         "order_by": [{"field": "quantity", "descending": True}]},
+            "running": {"function": "running_sum", "partition_by": ["sku"],
+                        "order_by": [{"field": "quantity", "descending": True}], "value": "quantity"},
+        })
+        stats = rsp.output("stats", one_row_per=ranked.sku, columns={
+            "median": ranked.quantity.median(scale=2),
+            "p75": ranked.quantity.percentile("0.75", scale=2),
+        })
+        recipe = rsp.recipe("window statistics", [base, ranked, stats])
+        self.assertEqual(recipe.hash, "fb5878375855d71afc1586441ea3d1360b4f0e291b4090f57905932a9b4a6bd1")
+        rows = collect(recipe, lines=LINES)
+        self.assertEqual([row["position"] for row in rows["ranked"]], [2, 1, 1, 1])
+        self.assertEqual([row["running"] for row in rows["ranked"]], [D("5"), D("3"), D("1"), D("5")])
+        by_sku = {row["sku"]: row for row in rows["stats"]}
+        self.assertEqual((by_sku["A"]["median"], by_sku["A"]["p75"]), (D("2.50"), D("2.75")))
+        with self.assertRaises(TypeError):
+            ranked.running.sum()
+
+    def test_graduated(self):
+        class Band(rsp.Record, identity="id"):
+            id = rsp.text()
+            sku = rsp.text()
+            lower = rsp.decimal()
+            upper = rsp.decimal(nullable=True)
+            rate = rsp.decimal()
+
+        bands = rsp.source("bands", Band)
+        band = lines.details(bands, on={"sku": lines.sku})
+        charge = rsp.graduated(lines.quantity, lower=band.lower, upper=band.upper,
+                               rate=band.rate, bounds="half_open", scale=2)
+        review = rsp.output("review", one_row_per=lines, columns={"id": lines.id, "charge": charge})
+        recipe = rsp.recipe("graduated charges", review)
+        self.assertEqual(recipe.hash, "05f4fe1b191da37da526eea240ad3bc625957c29792a88cac9b40c582cf2f190")
+        rows = collect(recipe, lines=LINES, bands="id,sku,lower,upper,rate\n1,A,0,2,5\n2,A,2,\\N,3\n")["review"]
+        self.assertEqual([row["charge"] for row in rows], [D("10.00"), D("13.00"), None, None])
+
+    def test_regex(self):
+        class Item(rsp.Record, identity="id"):
+            id = rsp.text()
+            code = rsp.text(nullable=True)
+
+        items = rsp.source("items", Item)
+        pattern = r"([A-Z]+)-([0-9]+)"
+        recipe = rsp.recipe("regex", rsp.output("out", one_row_per=items, columns={
+            "matches": items.code.regex_match(pattern),
+            "suffix": items.code.regex_extract(pattern, 2),
+            "clean": items.code.regex_replace(pattern, "X"),
+        }))
+        self.assertEqual(recipe.hash, "5b2649876f68f35e6129430babc1577e656d54386dd1ae8af13ce526a877b887")
+        rows = collect(recipe, items="id,code\n1,EU-10 US-20\n2,other\n3,\\N\n")["out"]
+        self.assertEqual([(row["matches"], row["suffix"], row["clean"]) for row in rows], [
+            (True, "10", "X US-20"), (False, None, "other"), (None, None, None),
+        ])
+        with self.assertRaisesRegex(rsp.IresiphiError, "regular expression"):
+            rsp.recipe("bad", rsp.output("out", one_row_per=items, columns={
+                "matches": items.code.regex_match("["),
+            }))
+
+    def test_timestamps(self):
+        class Event(rsp.Record, identity="id"):
+            id = rsp.text()
+            at = rsp.timestamp(nullable=True)
+
+        events = rsp.source("events", Event)
+        zone = "America/New_York"
+        recipe = rsp.recipe("timestamps", rsp.output("out", one_row_per=events, columns={
+            "day": events.at.to_date(zone),
+            "hour": events.at.hour(zone),
+            "instant": events.at.add_seconds(1).to_text(),
+        }))
+        self.assertEqual(recipe.hash, "f874b67347ae1c9cffd7b65b60ba73d7fa279fb9728588581f537d10fe1b4be7")
+        rows = collect(recipe, events=(
+            "id,at\n"
+            "leap,2024-03-01T00:00:00.123456789Z\n"
+            "before,2024-03-10T01:59:59-05:00\n"
+            "after,2024-03-10T03:00:00-04:00\n"
+            "missing,\\N\n"
+        ))["out"]
+        self.assertEqual([(row["day"], row["hour"], row["instant"]) for row in rows], [
+            (datetime.date(2024, 2, 29), 19, "2024-03-01T00:00:01.123456789Z"),
+            (datetime.date(2024, 3, 10), 1, "2024-03-10T07:00:00Z"),
+            (datetime.date(2024, 3, 10), 3, "2024-03-10T07:00:01Z"),
+            (None, None, None),
+        ])
+
+        self.assertEqual(
+            rsp.from_tagged({"kind": "timestamp", "value": "2024-03-01T00:00:00.123456789Z"}),
+            "2024-03-01T00:00:00.123456789Z",
+        )
+        with self.assertRaisesRegex(rsp.IresiphiError, "timestamp"):
+            collect(recipe, events="id,at\nbad,2024-03-10T02:30:00\n")
+
     def test_dates(self):
         # bindings/node/test/authoring.test.js makes the same recipe and expects the same hash.
         price = priced()
@@ -776,7 +874,7 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "lines.sku is text, not a number", lambda: lines.sku + 1)
         self.fails(TypeError, ".to_decimal()", lambda: lines.quantity * lines.id.to_integer())
         self.fails(TypeError, 'the float 1.1 is not exact; write Decimal("1.1")', lambda: lines.quantity * 1.1)
-        self.fails(TypeError, "cannot stand in a recipe: timestamps are deferred",
+        self.fails(TypeError, "cannot stand in a recipe: naive datetime has no time zone",
                    lambda: lines.sold == datetime.datetime(2026, 1, 1))
         self.fails(TypeError, "put each comparison in parentheses, as in (a > 1) & (b > 1)",
                    lambda: lines.quantity > 1 & lines.quantity)

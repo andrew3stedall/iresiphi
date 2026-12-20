@@ -10,13 +10,11 @@ use super::{
     values::{ValueFailures, value_from_text},
 };
 use crate::model::*;
+use arrow_array::{Array, PrimitiveArray, RecordBatch, cast::AsArray};
+use arrow_cast::display::{ArrayFormatter, FormatOptions};
+use arrow_ipc::reader::{FileReader, StreamReader};
+use arrow_schema::{ArrowError, DataType, Schema, SchemaRef};
 use bytes::Bytes;
-use datafusion::arrow::{
-    array::RecordBatch,
-    datatypes::{DataType, Schema, SchemaRef},
-    ipc::reader::{FileReader, StreamReader},
-    util::display::{ArrayFormatter, FormatOptions},
-};
 use parquet::arrow::{ProjectionMask, arrow_reader::ParquetRecordBatchReaderBuilder};
 use std::{collections::BTreeSet, fmt::Write, io::Cursor, sync::atomic::AtomicBool};
 
@@ -76,7 +74,8 @@ pub(super) fn open<'a>(
     let selected = |schema: &Schema| {
         source
             .map(|source| {
-                let mut indices = check_types(source, schema)?;
+                let formats = Formats::from_binding(source, binding)?;
+                let mut indices = check_types(source, schema, &formats)?;
                 indices.sort_unstable();
                 indices.dedup();
                 Ok(indices)
@@ -159,17 +158,30 @@ pub(super) fn inspect_schema(
     open(binding, bytes, Some(source), true, limits, cancel).map(|_| ())
 }
 
-fn check_types(source: &Source, schema: &Schema) -> Result<Vec<usize>> {
+fn check_types(source: &Source, schema: &Schema, formats: &Formats) -> Result<Vec<usize>> {
     let indices = columns(schema, source)?;
     for ((name, field), index) in source.projection.fields.iter().zip(&indices) {
         let data_type = schema.field(*index).data_type();
+        let logical = logical_type(data_type);
+        if let (DataType::Timestamp(_, None), Type::Timestamp) = (logical, &field.data_type) {
+            if formats.timezone(name).is_none() {
+                return Err(err(
+                    "INVALID_PROJECTION",
+                    format!(
+                        "column for field {name} is a timezone-naive Arrow timestamp ({data_type}); declare timezone in the binding"
+                    ),
+                ));
+            }
+            continue;
+        }
         let compatible = match (stored(data_type), &field.data_type) {
-            (Stored::Number, Type::Int64) => logical_type(data_type).is_integer(),
+            (Stored::Number, Type::Int64) => logical.is_integer(),
             (Stored::Number, Type::Decimal)
             | (Stored::Boolean, Type::Boolean)
             | (Stored::Date, Type::Date)
+            | (Stored::Timestamp, Type::Timestamp)
             | (Stored::Text, _) => true,
-            _ => *logical_type(data_type) == DataType::Null,
+            _ => *logical == DataType::Null,
         };
         if !compatible {
             return Err(err(
@@ -193,6 +205,7 @@ pub(super) fn stored(data_type: &DataType) -> Stored {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Stored::Text,
         DataType::Boolean => Stored::Boolean,
         DataType::Date32 => Stored::Date,
+        DataType::Timestamp(_, Some(_)) => Stored::Timestamp,
         kind if kind.is_integer() || kind.is_decimal() => Stored::Number,
         DataType::Float16 | DataType::Float32 | DataType::Float64 => Stored::Real,
         DataType::Binary
@@ -203,29 +216,23 @@ pub(super) fn stored(data_type: &DataType) -> Stored {
     }
 }
 
-pub(super) fn format_column(
-    array: &dyn datafusion::arrow::array::Array,
-    adapter: Adapter,
-) -> Result<ArrayFormatter<'_>> {
+pub(super) fn format_column(array: &dyn Array, adapter: Adapter) -> Result<ArrayFormatter<'_>> {
     validate_decimal(array).map_err(|_| invalid(adapter))?;
     ArrayFormatter::try_new(array, &FormatOptions::default()).map_err(|_| invalid(adapter))
 }
 
 /// Arrow's formatter assumes coefficients fit their declared precision.
-fn validate_decimal(
-    array: &dyn datafusion::arrow::array::Array,
-) -> std::result::Result<(), datafusion::arrow::error::ArrowError> {
-    use datafusion::arrow::array::AsArray;
-    use datafusion::arrow::datatypes::{
-        Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type,
+fn validate_decimal(array: &dyn Array) -> std::result::Result<(), ArrowError> {
+    use arrow_array::types::{
+        Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType,
     };
 
     // Validate against the declared coefficient precision independently of whether
     // the decimal point is to the left or to the right of the coefficient.
-    fn validate<T: datafusion::arrow::datatypes::DecimalType>(
-        array: &datafusion::arrow::array::PrimitiveArray<T>,
+    fn validate<T: DecimalType>(
+        array: &PrimitiveArray<T>,
         precision: u8,
-    ) -> std::result::Result<(), datafusion::arrow::error::ArrowError> {
+    ) -> std::result::Result<(), ArrowError> {
         array
             .clone()
             .with_precision_and_scale(precision, 0)?
@@ -247,6 +254,59 @@ fn validate_decimal(
         DataType::Dictionary(_, _) => validate_decimal(array.as_any_dictionary().values().as_ref()),
         _ => Ok(()),
     }
+}
+
+/// Decode a single non-null Arrow Timestamp element into canonical UTC text.
+fn decode_arrow_timestamp(
+    array: &dyn arrow_array::Array,
+    index: usize,
+    timezone: Option<crate::dates::DeclaredTimeZone>,
+) -> Result<(Value, String)> {
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::{
+        TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+        TimestampSecondType,
+    };
+    use arrow_schema::TimeUnit;
+    if let DataType::Dictionary(_, _) = array.data_type() {
+        let dict = array.as_any_dictionary();
+        let key_index = dict.normalized_keys()[index];
+        return decode_arrow_timestamp(dict.values().as_ref(), key_index, timezone);
+    }
+    let DataType::Timestamp(unit, tz_meta) = array.data_type() else {
+        unreachable!("decode_arrow_timestamp called for non-timestamp array");
+    };
+    let raw_i64 = match unit {
+        TimeUnit::Second => array.as_primitive::<TimestampSecondType>().value(index),
+        TimeUnit::Millisecond => array
+            .as_primitive::<TimestampMillisecondType>()
+            .value(index),
+        TimeUnit::Microsecond => array
+            .as_primitive::<TimestampMicrosecondType>()
+            .value(index),
+        TimeUnit::Nanosecond => array.as_primitive::<TimestampNanosecondType>().value(index),
+    };
+    let utc = match unit {
+        TimeUnit::Second => chrono::DateTime::from_timestamp(raw_i64, 0),
+        TimeUnit::Millisecond => chrono::DateTime::from_timestamp_millis(raw_i64),
+        TimeUnit::Microsecond => chrono::DateTime::from_timestamp_micros(raw_i64),
+        TimeUnit::Nanosecond => Some(chrono::DateTime::from_timestamp_nanos(raw_i64)),
+    }
+    .ok_or_else(|| err("INVALID_TIMESTAMP", "Arrow timestamp out of range"))?;
+    let utc = if tz_meta.is_some() {
+        utc
+    } else {
+        let tz = timezone.ok_or_else(|| {
+            err(
+                "INVALID_TIMESTAMP",
+                "timezone-naive Arrow timestamp requires timezone in the binding",
+            )
+        })?;
+        tz.local_to_utc(utc.naive_utc(), Phase::Source)?
+    };
+    let canonical = crate::dates::format_timestamp_utc(utc, Phase::Source)?;
+    let raw = canonical.to_string();
+    Ok((Value::Timestamp { value: canonical }, raw))
 }
 
 pub(super) fn read(
@@ -294,7 +354,31 @@ pub(super) fn read(
             {
                 let array = batch.column(*column);
                 let kind = stored(array.data_type());
-                let text = if nulls.as_ref().is_some_and(|nulls| nulls.is_null(index)) {
+                let is_null = nulls.as_ref().is_some_and(|nulls| nulls.is_null(index));
+                if matches!(logical_type(array.data_type()), DataType::Timestamp(_, _))
+                    && field.data_type == Type::Timestamp
+                {
+                    let decoded = if is_null {
+                        value_from_text(None, name, field, Format::Plain)
+                            .map(|value| (value, serde_json::Value::Null))
+                    } else {
+                        decode_arrow_timestamp(array.as_ref(), index, formats.timezone(name))
+                            .map(|(value, raw)| (value, raw.into()))
+                    };
+                    match decoded {
+                        Ok((value, raw)) => {
+                            row.fields.insert_borrowed(name, value);
+                            row.raw.insert_borrowed(name, raw);
+                        }
+                        Err(error) => {
+                            failures.record(error, &row.reference)?;
+                            valid = false;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                let text = if is_null {
                     None
                 } else {
                     Some(

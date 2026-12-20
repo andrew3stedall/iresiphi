@@ -27,7 +27,7 @@ calculation and file access is in Rust, so a rule changed there changes for both
 | What a drawing of a recipe shows | `src/drawing.rs`. `src/drawing.html` places it on the page |
 | What happens in a run | `src/engine.rs` and `src/engine/` |
 | How a file type is read | `src/adapters/` |
-| How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs`, over `src/bundle.rs` |
+| How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs`, over `src/bundle.rs` and `src/bundle_columnar.rs` |
 | How a result directory is read | `src/bundle_reader.rs` |
 
 ## One run, step by step
@@ -94,7 +94,7 @@ one match, none or several.
 
 - `pairs.rs` finds the matches with an index of the keys, which `key_index.rs` builds.
   Relationships that look in the same records by the same keys share one index. `engine_join.rs` finds them with a
-  DataFusion join when the matches might not fit in the memory the index may use.
+  disk-backed sort-merge join when the matches might not fit in the memory the index may use.
 - `matched.rs` holds what the lookups found, in a few bytes for each record.
 - `calculated_keys.rs` calculates the keys that a recipe writes as expressions, before
   the records are compared.
@@ -109,9 +109,10 @@ the recipe gives.
 - `expressions.rs` prepares the expressions of an output, and `eval.rs` calculates
   them, with `scalar.rs` for decimals, `text.rs` for text and `dates.rs` for dates.
 - `records.rs` gives a line the records it reads, fetching them from disk if needed.
+- `tiers.rs` evaluates marginal charges against a looked-up schedule.
 - `line_evidence.rs` records where the line's values came from.
 - `groups.rs` reduces lines to one row per group. `summaries.rs` does it for an output
-  that reads another output. `reasons.rs` says why a group did not resolve, and
+  that reads another output. `windows.rs` computes partitioned windows over finished rows. `reasons.rs` says why a group did not resolve, and
   `status.rs` lists the statuses a row can have.
 - `allocation_entries.rs` collects what an allocation shares out, and `allocation.rs`
   shares it.

@@ -22,6 +22,8 @@ crate::names::names! {
         Boolean = "boolean",
         /// A cell that Excel shows as a date.
         Date = "date",
+        /// A native timestamp column (Arrow/Parquet).
+        Timestamp = "timestamp",
         /// A SQLite REAL, which is not exact.
         Real = "real",
         Blob = "blob",
@@ -378,6 +380,7 @@ impl Readings {
         let plain = [
             Type::Boolean,
             Type::Date,
+            Type::Timestamp,
             Type::Int64,
             Type::Decimal,
             Type::String,
@@ -488,6 +491,9 @@ impl Readings {
         let without_format = plain(Type::Date);
         if let Some((_, misses)) = without_format {
             ways.push((reading("date", date_cells), misses));
+        }
+        if let Some((_, misses)) = plain(Type::Timestamp) {
+            ways.push((reading("timestamp", &[]), misses));
         }
         // Date cells need no format, so only text or digits can show one.
         let has_text = count(Stored::Text) > 0 || count(Stored::Number) > 0;
@@ -614,6 +620,7 @@ fn reads(adapter: Adapter, cell: Cell<'_>, data_type: &Type, format: Format<'_>)
         }
         (Stored::Boolean, Type::Boolean) => parsed(Format::Plain),
         (Stored::Date, Type::Date) => parsed(Format::Plain),
+        (Stored::Timestamp, Type::Timestamp) => parsed(Format::Plain),
         _ => None,
     }
 }
@@ -634,6 +641,7 @@ impl Reader {
             data_type: match reading.data_type {
                 "boolean" => Type::Boolean,
                 "date" => Type::Date,
+                "timestamp" => Type::Timestamp,
                 "int64" => Type::Int64,
                 "decimal" => Type::Decimal,
                 _ => Type::String,

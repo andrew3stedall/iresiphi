@@ -113,6 +113,8 @@ impl<'p> Line<'p, '_> {
                         anchor: anchor.into(),
                         candidate: (&target.reference).into(),
                         candidate_count: found.len(),
+                        fields: (self.plan.inputs.policy.evidence == Evidence::FullCompact)
+                            .then_some(&target.fields),
                         original: &target.raw,
                         output,
                         relationship: &rel.id,
@@ -142,6 +144,7 @@ impl<'p> Line<'p, '_> {
                 .map(|i| (&target(i).reference).into())
                 .collect()
         };
+        let compact = to_one && self.plan.inputs.policy.evidence == Evidence::FullCompact;
         evidence::Lookup {
             agreed_references: (to_one && outcome.agreed_duplicates).then(references),
             ambiguous_references: if to_one && outcome.status == RowStatus::Ambiguous {
@@ -150,7 +153,17 @@ impl<'p> Line<'p, '_> {
                 vec![]
             },
             candidate_count: found.len(),
-            candidates: found.iter().map(|i| target(i).into()).collect(),
+            candidates: found
+                .iter()
+                .map(|i| {
+                    let row = target(i);
+                    if compact {
+                        evidence::CandidateObservation::Reference((&row.reference).into())
+                    } else {
+                        evidence::CandidateObservation::Inline(row.into())
+                    }
+                })
+                .collect(),
             cardinality: &rel.cardinality,
             reason: outcome.reason.as_deref(),
             relationship: &rel.id,
@@ -201,6 +214,7 @@ impl<'p> Line<'p, '_> {
                 relationships: record.lookups,
                 source: (&row.reference).into(),
                 status: settled.status,
+                tiers: self.tier_evidence.clone(),
             },
         )
     }

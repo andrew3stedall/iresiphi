@@ -291,6 +291,7 @@ fn currency_safe_grouping_retains_owned_totals_and_filters_after_sum() {
     });
     out.group_by = vec!["currency".into()];
     out.aggregates = vec![GroupAggregate {
+        order_statistic: None,
         name: "total".into(),
         function: AggregateFunction::Sum,
         expr: Expr::Field {
@@ -334,6 +335,7 @@ fn summing_broadcast_rates_is_rejected_while_grouping_without_currency_is_allowe
     let root = tempfile::tempdir().unwrap();
     let (mut recipe, _, _) = fixture(root.path());
     recipe.outputs[0].aggregates = vec![GroupAggregate {
+        order_statistic: None,
         name: "wrong".into(),
         function: AggregateFunction::Sum,
         expr: Expr::Field {
@@ -406,6 +408,7 @@ fn independent_details_have_separate_aggregates_with_empty_and_null_semantics() 
         recipe.outputs[0].columns.push(Column {
             name: name.into(),
             expr: Expr::Aggregate {
+                order_statistic: None,
                 expr: None,
                 relationship: relationship.into(),
                 function: AggregateFunction::named(function).unwrap(),

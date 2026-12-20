@@ -153,7 +153,13 @@ fn check_output_names(out: &Output, faults: &mut Faults) {
     }
     let columns = out.columns.iter().map(|c| &c.name);
     let allocations = out.allocations.iter().map(|a| &a.name);
-    for name in repeated_names(out, columns.chain(allocations), &subject, faults) {
+    let graduated = out.graduated.iter().map(|tier| &tier.name);
+    for name in repeated_names(
+        out,
+        columns.chain(allocations).chain(graduated),
+        &subject,
+        faults,
+    ) {
         faults.breaks_column(out, name);
     }
     // A group row holds its keys, measures and computed columns. Those may share

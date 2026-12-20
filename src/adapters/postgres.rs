@@ -9,7 +9,7 @@ use super::{
     },
     err,
     files::open_permitted,
-    formats::Format,
+    formats::Formats,
     readings::Stored,
     rows::{RowCollector, RowSink},
     values::{ValueFailures, blank_row, projected_names, value_from_text},
@@ -46,6 +46,7 @@ pub(super) const SETTINGS: &[&str] = &[
     "host",
     "port",
     "database",
+    "timezone",
     "user",
     "schema",
     "table",
@@ -857,7 +858,7 @@ async fn connect(binding: &Binding, policy: &Policy, cancel: &AtomicBool) -> Res
     cfg.user(&conn.user)
         .dbname(&conn.database)
         .options(&format!(
-            "-c statement_timeout={stmt_ms} -c search_path=pg_catalog -c DateStyle=ISO,YMD"
+            "-c statement_timeout={stmt_ms} -c search_path=pg_catalog -c DateStyle=ISO,YMD -c TimeZone=UTC"
         ));
     if let Some(password) = &conn.password {
         cfg.password(password);
@@ -991,6 +992,7 @@ async fn table<'a>(
     tx: &Transaction<'_>,
     source: &'a Source,
     binding: &Binding,
+    formats: &Formats,
 ) -> Result<Table<'a>> {
     let schema = ident_setting(
         opt_setting(binding, "schema")?
@@ -1055,6 +1057,10 @@ async fn table<'a>(
                 ),
                 Type::Boolean => pg_type == Some(PgType::BOOL),
                 Type::Date => pg_type == Some(PgType::DATE),
+                Type::Timestamp => {
+                    pg_type == Some(PgType::TIMESTAMPTZ)
+                        || (pg_type == Some(PgType::TIMESTAMP) && formats.timezone(field).is_some())
+                }
             };
             if !compatible {
                 return Err(err(
@@ -1127,7 +1133,8 @@ pub(super) fn inspect(
             .start()
             .await
             .map_err(unavailable)?;
-        let table = table(&tx, source, binding).await?;
+        let formats = Formats::from_binding(source, binding)?;
+        let table = table(&tx, source, binding, &formats).await?;
         // A zero-row query checks SELECT privileges without fetching records.
         let columns = table
             .columns
@@ -1376,7 +1383,8 @@ pub(super) fn read(
             .start()
             .await
             .map_err(unavailable)?;
-        let table = table(&tx, source, binding).await?;
+        let formats = Formats::from_binding(source, binding)?;
+        let table = table(&tx, source, binding, &formats).await?;
 
         let total_rows = if pushed.is_some() {
             let count_row = tx
@@ -1477,7 +1485,12 @@ pub(super) fn read(
                         used.input.saturating_add(bytes) <= policy.limits.input_bytes,
                         "aggregate input bytes",
                     )?;
-                    match value_from_text(text, column.field, column.declared, Format::Plain) {
+                    match value_from_text(
+                        text,
+                        column.field,
+                        column.declared,
+                        formats.of(column.field),
+                    ) {
                         Ok(value) => {
                             row.fields.insert_borrowed(column.field, value);
                         }

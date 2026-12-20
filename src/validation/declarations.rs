@@ -109,7 +109,11 @@ pub(crate) fn finished_columns(out: &Output) -> Vec<&str> {
     if out.aggregates.is_empty() {
         let columns = out.columns.iter().map(|c| c.name.as_str());
         let allocations = out.allocations.iter().map(|a| a.name.as_str());
-        columns.chain(allocations).collect()
+        columns
+            .chain(allocations)
+            .chain(out.windows.iter().map(|window| window.name.as_str()))
+            .chain(out.graduated.iter().map(|tier| tier.name.as_str()))
+            .collect()
     } else {
         let keys = out.group_by.iter().map(String::as_str);
         let measures = out.aggregates.iter().filter(|a| !a.hidden);

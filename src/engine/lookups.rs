@@ -248,7 +248,14 @@ impl<'a> Matcher<'a, '_> {
         let right: &HeldView<'_> = &targets;
         let mut calculated = searched_keys(records.recipe, rel, right, self.cancel)?;
         if let Some(period) = &declared.period {
-            calculated.insert(DERIVED_PERIOD, derived_periods(right, &period.date));
+            let members = records
+                .populations
+                .get(&declared.from)
+                .expect("validated period relationship");
+            calculated.insert(
+                DERIVED_PERIOD,
+                derived_periods(right, period, &members.intervals, self.cancel)?,
+            );
         }
         let lasting = targets.is_borrowed() && calculated.is_empty();
         let mut left = records.every(&rel.from);

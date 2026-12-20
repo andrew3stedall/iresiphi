@@ -58,6 +58,10 @@ def date_type():
     return {"kind": "date"}
 
 
+def timestamp_type():
+    return {"kind": "timestamp"}
+
+
 def decimal_type():
     return {"kind": "decimal"}
 
@@ -83,7 +87,16 @@ def tagged(value):
     if isinstance(value, decimal.Decimal):
         return {"kind": "decimal", "value": _decimal_text(value)}
     if isinstance(value, datetime.datetime):
-        raise _non_portable("timestamps are deferred; convert to a declared business date")
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise _non_portable(
+                "naive datetime has no time zone; attach datetime.timezone.utc or an explicit UTC offset"
+            )
+        utc = value.astimezone(datetime.timezone.utc)
+        text = utc.isoformat().removesuffix("+00:00")
+        if utc.microsecond:
+            text = text.rstrip("0")
+        text += "Z"
+        return {"kind": "timestamp", "value": text}
     if isinstance(value, datetime.date):
         return {"kind": "date", "value": value.isoformat()}
     if isinstance(value, float):
@@ -186,6 +199,18 @@ def part(expr, separator, index):
     return {"op": "part", "expr": expr, "separator": separator, "index": index}
 
 
+def regex_match(expr, pattern):
+    return {"op": "regex_match", "expr": expr, "pattern": pattern}
+
+
+def regex_extract(expr, pattern, group=0):
+    return {"op": "regex_extract", "expr": expr, "pattern": pattern, "group": group}
+
+
+def regex_replace(expr, pattern, replacement):
+    return {"op": "regex_replace", "expr": expr, "pattern": pattern, "replacement": replacement}
+
+
 def replace(expr, old, new):
     """Every ``old`` in the text replaced by ``new``. ``old`` is text and not a pattern."""
     return {"op": "replace", "expr": expr, "old": old, "new": new}
@@ -211,11 +236,73 @@ def days_between(start, end):
     return {"op": "days_between", "start": start, "end": end}
 
 
+def to_date(expr, timezone):
+    """Convert a UTC timestamp to its business-local calendar date in ``timezone``."""
+    return {"op": "to_date", "expr": expr, "timezone": timezone}
+
+
+def to_timestamp(expr, timezone):
+    """Convert a calendar date (at 00:00:00) or local ISO text to a UTC timestamp in ``timezone``."""
+    return {"op": "to_timestamp", "expr": expr, "timezone": timezone}
+
+
+def _zoned_part(op, expr, timezone=None):
+    declared = {"op": op, "expr": expr}
+    if timezone is not None:
+        declared["timezone"] = timezone
+    return declared
+
+
+def year(expr, timezone=None):
+    return _zoned_part("year", expr, timezone)
+
+
+def quarter(expr, timezone=None):
+    return _zoned_part("quarter", expr, timezone)
+
+
+def month(expr, timezone=None):
+    return _zoned_part("month", expr, timezone)
+
+
+def week(expr, timezone=None):
+    return _zoned_part("week", expr, timezone)
+
+
+def day(expr, timezone=None):
+    return _zoned_part("day", expr, timezone)
+
+
+def day_of_week(expr, timezone=None):
+    return _zoned_part("day_of_week", expr, timezone)
+
+
+def hour(expr, timezone=None):
+    return _zoned_part("hour", expr, timezone)
+
+
+def truncate(expr, unit, timezone=None):
+    declared = {"op": "truncate", "expr": expr, "unit": unit}
+    if timezone is not None:
+        declared["timezone"] = timezone
+    return declared
+
+
+def add_seconds(expr, seconds):
+    """The UTC timestamp ``seconds`` later, or earlier when negative."""
+    return {"op": "add_seconds", "expr": expr, "seconds": seconds}
+
+
+def seconds_between(start, end):
+    """How many whole seconds the timestamp ``end`` is after ``start``."""
+    return {"op": "seconds_between", "start": start, "end": end}
+
+
 def valid_on(date, valid_from, valid_to):
     return {"op": "valid_on", "date": date, "valid_from": valid_from, "valid_to": valid_to}
 
 
-def aggregate(relationship, function, field=None, filter=None, expr=None):
+def aggregate(relationship, function, field=None, filter=None, expr=None, *, order_statistic=None):
     """Reduce the detail records of one line: their ``field``, or ``expr`` calculated for each."""
     declared = {"op": "aggregate", "relationship": relationship, "function": function}
     if field is not None:
@@ -224,6 +311,8 @@ def aggregate(relationship, function, field=None, filter=None, expr=None):
         declared["expr"] = expr
     if filter is not None:
         declared["filter"] = filter
+    if order_statistic is not None:
+        declared["order_statistic"] = order_statistic
     return declared
 
 
@@ -297,7 +386,15 @@ def months(field, values=None, from_=None):
 
     Give either the listed ``values`` or ``from_=(source, field)``: the distinct values
     of a named field of a named source. Nothing infers the period set."""
-    declared = {"field": field, "calendar": "month"}
+    return period_set(field, values, from_)
+
+
+def period_set(field, values=None, from_=None, *, calendar="month", boundaries=None):
+    """A finite set of keys in the selected calendar."""
+    declared = {"field": field, "calendar": calendar}
+    if boundaries is not None:
+        start, end = boundaries
+        declared["boundaries"] = {"start": start, "end": end}
     if values is not None:
         declared["values"] = _list(values)
     if from_ is not None:
@@ -315,10 +412,10 @@ def population(id, recipients, period, filter=None):
     return declared
 
 
-def period_match(key, date):
+def period_match(key, date, *, calendar="month"):
     """The member's period field ``key`` equals the calendar month of the target's
     ``date``. Dates are business-local; nothing converts time zones."""
-    return {"key": key, "date": date, "calendar": "month"}
+    return {"key": key, "date": date, "calendar": calendar}
 
 
 def allocation(name, quantity, partition, via, weight, scale, residual,
@@ -351,7 +448,7 @@ def column(name, expr):
 
 
 def output(id, anchor, columns, eligibility=None, filter=None, detail=False,
-           group_by=(), aggregates=(), complete=(), allocations=(), computed=(), stack=()):
+           group_by=(), aggregates=(), complete=(), allocations=(), computed=(), stack=(), *, windows=(), graduated=()):
     declared = {"id": id, "anchor": anchor, "columns": _list(columns)}
     if eligibility is not None:
         declared["eligibility"] = eligibility
@@ -371,6 +468,10 @@ def output(id, anchor, columns, eligibility=None, filter=None, detail=False,
         declared["allocations"] = _list(allocations)
     if stack:
         declared["stack"] = _list(stack)
+    if windows:
+        declared["windows"] = _list(windows)
+    if graduated:
+        declared["graduated"] = _list(graduated)
     return declared
 
 
@@ -408,8 +509,9 @@ def policy(read_roots=None, output_roots=(), limits=None, diagnostic_values=Fals
     `transfers` is "none" (the default) or "keys": whether lookup key values may
     be sent to a lookup target's source to reduce what it returns.
 
-    `evidence` is "problems" (the default) or "full": whether a run records
-    evidence only for lines that did not resolve, or for every line.
+    `evidence` is "problems" (the default) for unresolved lines, "full" for
+    every line, or "full_compact" for every line with lookup candidate payloads
+    stored only in candidate evidence.
 
     `spill_directory` is where lookup targets over `limits.target_bytes` write
     their temporary files. It must lie under one of `output_roots`; the system

@@ -3,7 +3,7 @@
 For the complete top-down API reference—with a dedicated page for every class and handle type, parameters, examples, and edge cases—see the [TypeScript / Node.js Developer Reference](wiki-ts/README.md).
 
 The source-only `bindings/node` package is experimental in 0.1.0 ([support matrix](support.md)).
-It is built and tested with Node **22 and 24** on Linux **glibc x86_64**. Nothing is published to npm. Browser, Deno, Bun,
+The local build targets Node **22 and 24**. Linux **glibc x86_64** has passed earlier qualification. Linux ARM64, macOS Apple Silicon and Windows x86_64 source builds still need native qualification. Nothing is published to npm. Browser, Deno, Bun,
 Windows and macOS are outside this contract.
 
 Install Rust 1.94.0, a C compiler, and Node 22 or 24. From the repository root:
@@ -92,9 +92,16 @@ hash, as the Python example of that name.
 `npm run build` also compiles `src/authoring.ts` into `dist/`, which the type
 check and the tests read. Build before you run them.
 
+```sh
+cd bindings/node
+npm ci
+npm run build
+npm test
+npm run typecheck
+```
+
 This builds the development-profile napi-rs addon. Its standalone Cargo.lock
-pins the addon dependency graph; no Cargo workspace is added. The root crate's
-lockfile, Python wheel build and sdist include list are unchanged. Local x86 CI
+pins the addon dependency graph; no Cargo workspace is added. Local x86 CI
 builds and tests the addon on Node 22 and 24. See [CI rules](ci.md).
 
 ## Look at a file first

@@ -72,25 +72,33 @@ def _leave_out(rows: LeaveOut | None) -> dict[str, Any] | None:
 
 
 def json(path: Files, *, date_format: DateFormat | None = None,
+         timestamp_format: DateFormat | None = None,
+         timezone: DateFormat | None = None,
          number_format: NumberFormat | None = None) -> dict[str, Any]:
     """A JSON file. The recipe's source says where its rows are.
 
     ``number_format`` is for numbers held as text. A JSON number is always read as it is."""
-    return _file(path, "json", date_format=date_format, number_format=number_format)
+    return _file(path, "json", date_format=date_format, timestamp_format=timestamp_format,
+                 timezone=timezone, number_format=number_format)
 
 
 def ndjson(path: Files, *, date_format: DateFormat | None = None,
+           timestamp_format: DateFormat | None = None,
+           timezone: DateFormat | None = None,
            number_format: NumberFormat | None = None) -> dict[str, Any]:
     """An NDJSON file: one JSON value on each line, and each line is a row.
 
     ``number_format`` is for numbers held as text. A JSON number is always read as it is."""
-    return _file(path, "ndjson", date_format=date_format, number_format=number_format)
+    return _file(path, "ndjson", date_format=date_format, timestamp_format=timestamp_format,
+                 timezone=timezone, number_format=number_format)
 
 
 def csv(path: Files, *, header_row: int | None = None, encoding: str | None = None,
         delimiter: str | None = None, quote: str | None = None,
         null_tokens: str | Sequence[str] | None = None,
         leave_out: LeaveOut | None = None, date_format: DateFormat | None = None,
+        timestamp_format: DateFormat | None = None,
+        timezone: DateFormat | None = None,
         number_format: NumberFormat | None = None) -> dict[str, Any]:
     r"""A CSV file, with its column names on line 1 unless ``header_row`` says which.
 
@@ -103,13 +111,16 @@ def csv(path: Files, *, header_row: int | None = None, encoding: str | None = No
     return _file(path, "csv", header_row=header_row, encoding=encoding, delimiter=delimiter, quote=quote,
                  leave_out=_leave_out(leave_out),
                  null_tokens=None if null_tokens is None else b._list(null_tokens),
-                 date_format=date_format, number_format=number_format)
+                 date_format=date_format, timestamp_format=timestamp_format,
+                 timezone=timezone, number_format=number_format)
 
 
 def xlsx(path: Files, *, sheet: str | None = None, header_row: int = 1,
          decimal_quantization: Mapping[str, Mapping[str, Any]] | None = None,
          excel_dates: str | Sequence[str] | None = None, leave_out: LeaveOut | None = None,
          date_format: DateFormat | None = None,
+         timestamp_format: DateFormat | None = None,
+         timezone: DateFormat | None = None,
          number_format: NumberFormat | None = None) -> dict[str, Any]:
     """One sheet of an Excel workbook, with its column names in ``header_row``.
 
@@ -123,38 +134,47 @@ def xlsx(path: Files, *, sheet: str | None = None, header_row: int = 1,
                  decimal_quantization=None if decimal_quantization is None else dict(decimal_quantization),
                  excel_dates=None if excel_dates is None else b._list(excel_dates),
                  leave_out=_leave_out(leave_out),
-                 date_format=date_format, number_format=number_format)
+                 date_format=date_format, timestamp_format=timestamp_format,
+                 timezone=timezone, number_format=number_format)
 
 
-def sqlite(path: Path, *, table: str | None = None) -> dict[str, Any]:
+def sqlite(path: Path, *, table: str | None = None, timezone: DateFormat | None = None) -> dict[str, Any]:
     """One table of a SQLite database.
 
     A run needs the name of the ``table``. ``rsp.inspect`` looks at every table without one."""
-    return _file(path, "sqlite", table=table)
+    return _file(path, "sqlite", table=table, timezone=timezone)
 
 
 def parquet(path: Files, *, date_format: DateFormat | None = None,
+            timestamp_format: DateFormat | None = None,
+            timezone: DateFormat | None = None,
             number_format: NumberFormat | None = None) -> dict[str, Any]:
     """Read a local Parquet file. Formats apply to fields stored as text.
 
     Experimental: the release checks do not run it on the installed wheel. The whole
     file is held in memory, twice while it is decoded, and the decoder's own buffers
     count toward no limit. See docs/support.md."""
-    return _file(path, "parquet", date_format=date_format, number_format=number_format)
+    return _file(path, "parquet", date_format=date_format, timestamp_format=timestamp_format,
+                 timezone=timezone, number_format=number_format)
 
 
 def arrow(path: Files, *, date_format: DateFormat | None = None,
+          timestamp_format: DateFormat | None = None,
+          timezone: DateFormat | None = None,
           number_format: NumberFormat | None = None) -> dict[str, Any]:
     """Read a local Arrow IPC file or stream. Formats apply to fields stored as text.
 
     Experimental: the release checks do not run it on the installed wheel. The whole
     file is held in memory. See docs/support.md."""
-    return _file(path, "arrow", date_format=date_format, number_format=number_format)
+    return _file(path, "arrow", date_format=date_format, timestamp_format=timestamp_format,
+                 timezone=timezone, number_format=number_format)
 
 
 @contextmanager
 def arrow_table(table: Any, *, directory: Path | None = None,
                 date_format: DateFormat | None = None,
+                timestamp_format: DateFormat | None = None,
+                timezone: DateFormat | None = None,
                 number_format: NumberFormat | None = None) -> Iterator[dict[str, Any]]:
     """Bind a PyArrow table or a pandas or Polars DataFrame for the lifetime of the context.
 
@@ -178,11 +198,12 @@ def arrow_table(table: Any, *, directory: Path | None = None,
         path = LocalPath(folder) / "table.arrow"
         with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
             writer.write_table(table, max_chunksize=512)
-        yield arrow(path, date_format=date_format, number_format=number_format)
+        yield arrow(path, date_format=date_format, timestamp_format=timestamp_format,
+                    timezone=timezone, number_format=number_format)
 
 
 def postgres(socket: Path, *, database: str, user: str, table: str,
-             schema: str = "public", sslmode: str | None = None,
+             schema: str = "public", timezone: DateFormat | None = None, sslmode: str | None = None,
              password_env: str | None = None) -> dict[str, Any]:
     """Bind a PostgreSQL table by Unix socket path or PostgreSQL URI.
 
@@ -190,7 +211,7 @@ def postgres(socket: Path, *, database: str, user: str, table: str,
     ``password_env`` to name an environment variable that holds the password.
     """
     return _file(socket, "postgres", database=database, user=user, schema=schema, table=table,
-                 sslmode=sslmode, password_env=password_env)
+                 timezone=timezone, sslmode=sslmode, password_env=password_env)
 
 
 def snowflake(config: Path, *, profile: str, database: str, table: str,

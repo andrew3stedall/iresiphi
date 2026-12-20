@@ -1,6 +1,7 @@
 //! Explicit populations: every recipient in every period. Members are derived from
 //! their recipient and period whenever they are read, and never stored.
 use super::{check, lookups::Matches, progress::Progress, records::Records};
+use crate::adapters::PeriodInterval;
 use crate::admission::RunControl;
 use crate::held::{HeldRows, HeldView, MemberRows};
 use crate::model::*;
@@ -19,6 +20,7 @@ pub(super) struct Members {
     /// Positions of the eligible recipients in the recipient source.
     pub(super) eligible: Vec<usize>,
     pub(super) periods: Vec<String>,
+    pub(super) intervals: Vec<PeriodInterval>,
     /// The period field each member adds to its recipient's fields.
     pub(super) field: String,
 }
@@ -160,14 +162,35 @@ pub(crate) fn recipient_eligible(recipe: &Recipe, p: &Population, row: &Row) -> 
 /// collide with a projected field: projection names never contain U+001F.
 pub(super) const DERIVED_PERIOD: &str = "\u{1f}period";
 
-/// The calendar month (`YYYY-MM`) of each target record, which a relationship reads
-/// under [`DERIVED_PERIOD`]. Dates are business-local: the month is read from the date
-/// as recorded, with no time zone conversion. A null date has no period.
-pub(super) fn derived_periods(rows: &HeldView<'_>, date: &str) -> Vec<Value> {
+/// Derive each target record's period from its recorded business-local date.
+pub(super) fn derived_periods(
+    rows: &HeldView<'_>,
+    period: &PeriodMatch,
+    intervals: &[PeriodInterval],
+    cancel: &AtomicBool,
+) -> Result<Vec<Value>> {
     rows.iter()
-        .map(|row| match row.value(date) {
-            ValueRef::Date(date) => ValueRef::String(&date[..7]).to_value(),
-            _ => Value::Null,
+        .enumerate()
+        .map(|(index, row)| {
+            if index % 1024 == 0 {
+                check(cancel)?;
+            }
+            Ok(match row.value(&period.date) {
+                ValueRef::Date(date) => {
+                    let key = if period.calendar == Calendar::Custom {
+                        let upper =
+                            intervals.partition_point(|interval| interval.start.as_str() <= date);
+                        upper.checked_sub(1).and_then(|index| {
+                            let interval = &intervals[index];
+                            (date < interval.end.as_str()).then(|| interval.key.clone())
+                        })
+                    } else {
+                        period.calendar.key_of_date(date)
+                    };
+                    key.map_or(Value::Null, |value| Value::String { value })
+                }
+                _ => Value::Null,
+            })
         })
         .collect()
 }
@@ -200,7 +223,7 @@ pub(super) fn materialize_populations(
         check(cancel)?;
         let recipients = &sources[&p.recipients];
         let eligible = eligible_recipients(recipe, p, recipients, streams)?;
-        let (periods, period_source) = periods(p, streams)?;
+        let (periods, period_source, intervals) = periods(p, streams)?;
         let members = count_members(p, eligible.len(), periods.len(), policy)?;
         total += members;
         let subject = format!("population:{}", p.id);
@@ -225,6 +248,10 @@ pub(super) fn materialize_populations(
                 "inference": "none: the declared recipients crossed with the declared periods",
             }),
         );
+        if p.period.calendar != Calendar::Month {
+            info.get_mut(&p.id).expect("population was just described")["calendar"] =
+                serde_json::json!(p.period.calendar);
+        }
         populations.0.insert(
             p.id.clone(),
             Members {
@@ -232,6 +259,7 @@ pub(super) fn materialize_populations(
                 recipients: p.recipients.clone(),
                 eligible,
                 periods,
+                intervals,
                 field: p.period.field.clone(),
             },
         );
@@ -296,9 +324,12 @@ fn eligible_recipients(
 }
 
 /// The population's periods, and where they come from.
-fn periods(p: &Population, streams: &crate::adapters::Streams) -> Result<(Vec<String>, String)> {
+fn periods(
+    p: &Population,
+    streams: &crate::adapters::Streams,
+) -> Result<(Vec<String>, String, Vec<PeriodInterval>)> {
     if let Some(values) = &p.period.values {
-        return Ok((values.clone(), "listed".to_string()));
+        return Ok((values.clone(), "listed".to_string(), Vec::new()));
     }
     let Some(from) = &p.period.from else {
         return Err(Error::new(
@@ -308,17 +339,23 @@ fn periods(p: &Population, streams: &crate::adapters::Streams) -> Result<(Vec<St
         ));
     };
     let found = streams
-        .periods(&from.source, &from.field)
+        .periods(
+            &from.source,
+            &from.field,
+            p.period.calendar,
+            p.period.boundaries.as_ref(),
+        )
         .expect("every period source's first read took its periods");
     if found.invalid > 0 {
         return Err(Error::new(
             "INVALID_PERIOD",
             Phase::Data,
             format!(
-                "{} {} records hold a {} that is not a calendar month YYYY-MM; the period set of population {} is never guessed",
+                "{} {} records hold a {} that is not a valid {}; the period set of population {} is never guessed",
                 found.invalid,
                 from.source,
                 from.field,
+                p.period.calendar.key_description(),
                 p.id
             ),
         )
@@ -326,9 +363,19 @@ fn periods(p: &Population, streams: &crate::adapters::Streams) -> Result<(Vec<St
         .with_check("population.periods")
         .with_affected(found.invalid, &found.samples));
     }
+    if found.overlaps {
+        return Err(Error::new(
+            "INVALID_PERIOD",
+            Phase::Data,
+            format!("custom periods overlap for population {}", p.id),
+        )
+        .with_subject(format!("source:{}", from.source))
+        .with_check("population.periods"));
+    }
     Ok((
         found.distinct.iter().cloned().collect(),
         format!("source:{}/field:{}", from.source, from.field),
+        found.intervals.clone(),
     ))
 }
 
@@ -387,7 +434,7 @@ pub(super) fn population_activity(
             serde_json::json!({
                 "relationship": format!("relationship:{}", rel.id),
                 "source": format!("source:{}", rel.to),
-                "period": rel.period.as_ref().map(|pm| serde_json::json!({"key": pm.key, "date": pm.date, "derive": "calendar_month"})),
+                "period": rel.period.as_ref().map(|pm| serde_json::json!({"key": pm.key, "date": pm.date, "derive": pm.calendar.derivation()})),
                 "records": details.len(),
                 "matched_records": details.len() - unmatched.len(),
                 "unmatched_records": unmatched.len(),

@@ -3,7 +3,7 @@ use super::{
     csv_settings::{CSV_SETTINGS, HEADER_ROW},
     encodings::{ENCODING, TextEncoding},
     err,
-    formats::{DATE_FORMAT, Formats, NUMBER_FORMAT},
+    formats::{DATE_FORMAT, Formats, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
     io_error,
     leave_out::{LEAVE_OUT, LeaveOut},
 };
@@ -80,6 +80,8 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
     let allowed: &[&str] = match binding.adapter {
         Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => &[
             DATE_FORMAT,
+            TIMESTAMP_FORMAT,
+            TIMEZONE,
             NUMBER_FORMAT,
             "storage",
             "prefix",
@@ -101,6 +103,7 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
         Adapter::Csv => return check_csv_settings(binding),
         Adapter::Sqlite => &[
             "table",
+            TIMEZONE,
             "storage",
             "endpoint",
             "region",
@@ -113,6 +116,7 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
             "database",
             "schema",
             "table",
+            TIMEZONE,
             "as_of",
             "authenticator",
             "private_key_passphrase_env",
@@ -133,6 +137,7 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
             "database",
             "schema",
             "table",
+            TIMEZONE,
             "user",
             "auth_mode",
             "password_env",
@@ -224,7 +229,7 @@ pub(crate) fn declared_format(
     let mut declared = Formats::from_binding(source, binding)?.describe();
     for (key, value) in &binding.settings {
         let value = match key.as_str() {
-            DATE_FORMAT | NUMBER_FORMAT => continue,
+            DATE_FORMAT | TIMESTAMP_FORMAT | TIMEZONE | NUMBER_FORMAT => continue,
             ENCODING => TextEncoding::from_binding(binding)?.name().into(),
             key if key == LEAVE_OUT || binding.adapter == Adapter::Csv => value.clone(),
             _ => continue,

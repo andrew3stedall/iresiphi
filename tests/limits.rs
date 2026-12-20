@@ -461,7 +461,7 @@ fn a_file_that_says_it_is_too_large_fails_before_any_source_is_read() {
 
 /// `/proc` files report a size of zero, so only counting while reading can bound them.
 #[test]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn unknown_size_input_is_counted_while_reading_and_aborts() {
     let root = std::path::PathBuf::from(format!("/proc/{}", std::process::id()));
     let status = root.join("status");

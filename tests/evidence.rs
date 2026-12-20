@@ -230,3 +230,50 @@ fn escaped_evidence_counts_toward_the_physical_bundle_limit() {
     assert!(!destination.exists());
     assert_eq!(failed.manifest["cleanup"]["leftovers"], json!([]));
 }
+
+#[test]
+fn compact_full_evidence_resolves_candidates_to_one_payload() {
+    let root = tempfile::tempdir().unwrap();
+    let (recipe, bindings, mut policy) = fixture(root.path());
+    policy.evidence = Evidence::Full;
+    let full = run(&recipe, &bindings, &policy);
+    policy.evidence = Evidence::FullCompact;
+    let compact = run(&recipe, &bindings, &policy);
+    assert_eq!(compact.manifest["evidence"]["level"], "full_compact");
+    assert_eq!(compact.status, full.status);
+    assert_eq!(compact.tables, full.tables);
+    assert_eq!(compact.detail_evidence, full.detail_evidence);
+
+    let mut expanded = compact.evidence.clone();
+    let mut resolved = 0;
+    for line in &mut expanded {
+        let output = line["output"].clone();
+        let source = line["source"].clone();
+        for lookup in line["relationships"].as_array_mut().into_iter().flatten() {
+            let relationship = lookup["relationship"].clone();
+            for reference in lookup["candidates"].as_array_mut().unwrap() {
+                if reference.get("reference").is_some() {
+                    continue;
+                }
+                let candidate = compact
+                    .candidate_evidence
+                    .iter()
+                    .find(|record| {
+                        record["output"] == output
+                            && record["anchor"] == source
+                            && record["relationship"] == relationship
+                            && record["candidate"] == *reference
+                    })
+                    .expect("primary reference resolves to candidate evidence");
+                *reference = json!({
+                    "reference": reference,
+                    "fields": candidate["fields"],
+                    "raw": candidate["original"],
+                });
+                resolved += 1;
+            }
+        }
+    }
+    assert!(resolved > 0);
+    assert_eq!(expanded, full.evidence);
+}

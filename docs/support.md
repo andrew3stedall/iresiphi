@@ -24,8 +24,8 @@ did. It does not qualify a later candidate.
 
 | | Supported | Experimental | Not supported |
 | --- | --- | --- | --- |
-| Python | CPython 3.12 and 3.13 (the ordinary GIL builds), from the `cp312` and `cp313` manylinux_2_28 x86_64 wheels | | abi3, free-threaded CPython, PyPy |
-| Operating system | Linux x86_64 with glibc 2.28 or later | Windows x86_64, built from source ([windows.md](windows.md)); its runtime is not verified | macOS, ARM, musl |
+| Python | CPython 3.12 and 3.13 (the ordinary GIL builds), from the `cp312` and `cp313` manylinux_2_28 x86_64 wheels | CPython 3.14 and local abi3 wheels | free-threaded CPython, PyPy |
+| Operating system | Linux x86_64 with glibc 2.28 or later | Windows x86_64 ([windows.md](windows.md)), Linux ARM64, and macOS Apple Silicon source builds pending native qualification | musl |
 | Node.js | | Node 22 and 24 on Linux glibc x86_64, built from source ([node.md](node.md)); not published | Browsers, Deno, Bun |
 | Rust | | The `iresiphi` crate, built from source with Rust 1.94.0; not published | |
 
@@ -33,6 +33,31 @@ The wheels have no Python dependencies. The release checks also build a source
 distribution, but only as a build input: it is not a release artifact, and building it
 needs Rust 1.94.0 and a C compiler. Without it, `pip install` on another platform or
 Python version finds no matching wheel and stops.
+
+### Local wheels and native checks
+
+With a native Rust toolchain, a C compiler, CPython 3.12 and maturin 1.16.0,
+build a local stable-ABI wheel with:
+
+```sh
+maturin build --locked --release --interpreter python3.12
+```
+
+On Windows, pass the path to the CPython 3.12 executable as the interpreter.
+Install the wheel from `target/wheels` in a fresh virtual environment for each
+of CPython 3.12, 3.13 and 3.14. Run the [quickstart](quickstart.md) and
+`python -m unittest discover -s tests -p "python_*.py"` against the installed
+wheel. Run `cargo test --locked` and the [Node addon checks](node.md#build-and-package)
+on the same host to qualify the other entry points. These wheels are local build
+artifacts. The 0.1.0 release qualification script explicitly selects
+interpreter-specific tags for its historical wheel checks.
+
+The platform and engine foundation branch passed the clean-install quickstart
+and Python suite on Linux x86_64 with the same wheel on all three interpreters.
+The Python suite used the standard optional-source skips. A separate CPython
+3.14 run passed the PyArrow, pandas and Polars adapter check. The Node suites
+and type checks passed on Node 22 and 24 on the same host. Native validation
+remains open on Linux ARM64, macOS Apple Silicon and Windows x86_64.
 
 ## Sources
 

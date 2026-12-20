@@ -58,24 +58,34 @@ fn range_matches(rk: &RangeKey, left: Held<'_>, right: Held<'_>) -> Result<bool>
     Ok(upper_ok)
 }
 
-pub(super) fn date_key<'a>(row: Held<'a>, name: &str) -> Result<&'a str> {
+/// An ordered date or UTC timestamp instant for validity interval comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TemporalKey<'a> {
+    Date(&'a str),
+    Timestamp(i128),
+}
+
+pub(super) fn temporal_key<'a>(row: Held<'a>, name: &str) -> Result<TemporalKey<'a>> {
     match row.value(name) {
-        ValueRef::Date(value) => Ok(value),
+        ValueRef::Date(value) => Ok(TemporalKey::Date(value)),
+        ValueRef::Timestamp(value) => Ok(TemporalKey::Timestamp(
+            crate::dates::timestamp_epoch_nanos(value)?,
+        )),
         _ => Err(Error::new(
             "INVALID_DATE",
             Phase::Data,
-            format!("required date {name}"),
+            format!("required date or timestamp {name}"),
         )),
     }
 }
 
 pub(super) fn qualified(rel: &Relationship, left: Held<'_>, right: Held<'_>) -> Result<bool> {
     if let Some(v) = &rel.validity {
-        let d = date_key(left, &v.date)?;
-        let start = date_key(right, &v.valid_from)?;
+        let d = temporal_key(left, &v.date)?;
+        let start = temporal_key(right, &v.valid_from)?;
         let end = match right.value(&v.valid_to) {
             ValueRef::Null => None,
-            _ => Some(date_key(right, &v.valid_to)?),
+            _ => Some(temporal_key(right, &v.valid_to)?),
         };
         if end.is_some_and(|e| e <= start) {
             return Err(Error::new(

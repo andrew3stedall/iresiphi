@@ -117,7 +117,12 @@ pub(super) fn combined_ownership(
         Expr::Multiply { left: a, right: b }
         | Expr::AddDays { expr: a, days: b }
         | Expr::AddMonths { expr: a, months: b }
-        | Expr::DaysBetween { start: a, end: b } => combine(
+        | Expr::DaysBetween { start: a, end: b }
+        | Expr::AddSeconds {
+            expr: a,
+            seconds: b,
+        }
+        | Expr::SecondsBetween { start: a, end: b } => combine(
             vec![
                 combined_ownership(a, r, read, seen),
                 combined_ownership(b, r, read, seen),

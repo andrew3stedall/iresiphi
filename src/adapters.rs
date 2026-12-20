@@ -20,6 +20,7 @@ mod identities;
 mod json;
 mod json_records;
 mod key_records;
+pub(crate) use key_records::PeriodInterval;
 mod leave_out;
 mod loading;
 mod materialize;
@@ -47,6 +48,7 @@ pub use contents_table::{ColumnContents, KeyContents, Note, TableContents};
 pub use materialize::{read_sources, read_sources_observed};
 pub use readings::{Nearly, Reading, Stored};
 pub use schemas::{inspect_schemas, inspect_schemas_with_cancel};
+pub(crate) use store::{read_exact_at, spill_directory, spill_file, spill_write_error};
 pub use values::plain_value;
 pub(crate) use {
     bindings::{adapter_capabilities, declared_format, declared_format_in_words},

@@ -99,3 +99,65 @@ pub(crate) fn pad(text: &str, length: u32, fill: &str, before: bool) -> SmolStr 
     }
     padded.finish()
 }
+
+/// A literal regex and its bounded compiled form, shared by cloned expressions.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct RegexPattern {
+    pattern: String,
+    #[serde(skip)]
+    compiled: std::sync::Arc<std::sync::OnceLock<Option<regex::Regex>>>,
+}
+
+impl RegexPattern {
+    pub fn new(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            compiled: Default::default(),
+        }
+    }
+
+    pub(crate) fn source(&self) -> &str {
+        &self.pattern
+    }
+
+    pub(crate) fn regex(&self, phase: Phase) -> Result<&regex::Regex> {
+        self.compiled
+            .get_or_init(|| {
+                if self.pattern.len() > 4096 {
+                    return None;
+                }
+                regex::RegexBuilder::new(&self.pattern)
+                    .size_limit(1 << 20)
+                    .dfa_size_limit(1 << 20)
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+            .ok_or_else(|| {
+                Error::new(
+                    "INVALID_REGEX",
+                    phase,
+                    "invalid regular expression or pattern exceeds the compilation limit",
+                )
+            })
+    }
+}
+
+/// Replace only the first match, keeping search linear in input length.
+pub(crate) fn regex_replace(
+    text: &str,
+    pattern: &regex::Regex,
+    replacement: &str,
+) -> Result<SmolStr> {
+    let Some(found) = pattern.find(text) else {
+        return Ok(text.into());
+    };
+    let bytes = text.len() - found.len() + replacement.len();
+    fits(bytes)?;
+    let mut out = SmolStrBuilder::new();
+    out.push_str(&text[..found.start()]);
+    out.push_str(replacement);
+    out.push_str(&text[found.end()..]);
+    Ok(out.finish())
+}

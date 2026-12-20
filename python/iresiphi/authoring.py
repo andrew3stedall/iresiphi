@@ -22,8 +22,8 @@ from . import build as b
 from ._native import Recipe
 from .errors import IresiphiError
 
-type Constant = str | int | Decimal | datetime.date | bool
-"""A value written into the recipe. Floats are refused because they are not exact."""
+type Constant = str | int | Decimal | datetime.date | datetime.datetime | bool
+"""A value written into the recipe. Floats and naive datetimes are refused."""
 
 type On = Mapping[str, Expr] | Sequence[tuple[str | Expr, Expr]]
 """What rows match on: each target field and its value, or pairs of a target's key and its value."""
@@ -242,6 +242,24 @@ class Expr:
         """The text with every ``old`` in it replaced by ``new``. Neither is a pattern."""
         return self._as_text(f"replace({old!r}, {new!r})", b.replace, _plain("old", old), _plain("new", new, empty=True))
 
+    def regex_match(self, pattern: str) -> Expr:
+        """Whether any part of the text matches the literal regular expression."""
+        return self._as_text(f"regex_match({pattern!r})", b.regex_match,
+                             _plain("pattern", pattern, empty=True), kind="boolean")
+
+    def regex_extract(self, pattern: str, group: int = 0) -> Expr:
+        """Capture group from the first match, or null. Zero returns the whole match."""
+        if not _whole(group) or group < 0:
+            raise TypeError("group must be a nonnegative whole number")
+        return self._as_text(f"regex_extract({pattern!r}, {group})", b.regex_extract,
+                             _plain("pattern", pattern, empty=True), group)
+
+    def regex_replace(self, pattern: str, replacement: str) -> Expr:
+        """Replace the first regular-expression match with literal replacement text."""
+        return self._as_text(f"regex_replace({pattern!r}, {replacement!r})", b.regex_replace,
+                             _plain("pattern", pattern, empty=True),
+                             _plain("replacement", replacement, empty=True))
+
     def pad_start(self, length: int, fill: str) -> Expr:
         """The text made ``length`` characters long by putting ``fill`` before it.
 
@@ -274,12 +292,108 @@ class Expr:
         start = self._operand(earlier)
         return self._beside(lambda end, start: b.days_between(start, end), f"{self}.days_since({start})", start, "int64")
 
+    def add_seconds(self, seconds: Expr | int) -> Expr:
+        """The UTC timestamp ``seconds`` later, or earlier when negative."""
+        if self._kind != "timestamp":
+            raise TypeError(f"cannot write {self}.add_seconds(...): {self} is {_kind(self)}, not a timestamp")
+        if not isinstance(seconds, Expr) and not _whole(seconds):
+            raise TypeError(f"seconds is a whole number or an integer value, not {seconds!r}")
+        by = seconds if isinstance(seconds, Expr) else _constant(seconds)
+        if by._kind != "int64":
+            raise TypeError(f"seconds is a whole number, and {by} is {_kind(by)}; convert it with .to_integer()")
+        return Expr("timestamp", b.add_seconds(self._declared, by._declared),
+                    f"{self}.add_seconds({by})", _same_rows(self, by), self._uses + by._uses)
+
+    def seconds_since(self, earlier: Expr | datetime.datetime) -> Expr:
+        """How many whole seconds this timestamp is after ``earlier``, as an integer."""
+        if self._kind != "timestamp":
+            raise TypeError(f"cannot write {self}.seconds_since(...): {self} is {_kind(self)}, not a timestamp")
+        start = self._operand(earlier)
+        return self._beside(lambda end, start: b.seconds_between(start, end),
+                            f"{self}.seconds_since({start})", start, "int64")
+
+    def year(self, timezone: str | None = None) -> Expr:
+        """Calendar year of a date, or of a timestamp in ``timezone`` (UTC when omitted)."""
+        return self._date_part("year", b.year, timezone)
+
+    def quarter(self, timezone: str | None = None) -> Expr:
+        """Calendar quarter (1 to 4) of a date, or of a timestamp in ``timezone`` (UTC when omitted)."""
+        return self._date_part("quarter", b.quarter, timezone)
+
+    def month(self, timezone: str | None = None) -> Expr:
+        """Calendar month (1 to 12) of a date, or of a timestamp in ``timezone`` (UTC when omitted)."""
+        return self._date_part("month", b.month, timezone)
+
+    def week(self, timezone: str | None = None) -> Expr:
+        """ISO 8601 week number (1 to 53) of a date, or of a timestamp in ``timezone`` (UTC when omitted)."""
+        return self._date_part("week", b.week, timezone)
+
+    def day(self, timezone: str | None = None) -> Expr:
+        """Day of month (1 to 31) of a date, or of a timestamp in ``timezone`` (UTC when omitted)."""
+        return self._date_part("day", b.day, timezone)
+
+    def day_of_week(self, timezone: str | None = None) -> Expr:
+        """ISO 8601 day of week (1 = Monday to 7 = Sunday) of a date or timestamp."""
+        return self._date_part("day_of_week", b.day_of_week, timezone)
+
+    def hour(self, timezone: str | None = None) -> Expr:
+        """Hour of day (0 to 23) of a timestamp in ``timezone`` (UTC when omitted)."""
+        return self._date_part("hour", b.hour, timezone, hour_only=True)
+
+    def truncate(self, unit: str, timezone: str | None = None) -> Expr:
+        """Truncate a date or timestamp to the start of ``unit``."""
+        valid_units = ("year", "quarter", "month", "week", "day", "hour", "minute", "second")
+        if unit not in valid_units:
+            raise ValueError(f"truncate unit must be one of {', '.join(map(repr, valid_units))}, not {unit!r}")
+        if self._kind not in ("date", "timestamp"):
+            raise TypeError(f"cannot write {self}.truncate({unit!r}): {self} is {_kind(self)}, not a date or timestamp")
+        if self._kind == "date":
+            if unit in ("hour", "minute", "second"):
+                raise TypeError(f"cannot truncate a calendar date to {unit!r}; only timestamps have sub-day units")
+            if timezone is not None:
+                raise TypeError("timezone applies only to timestamps; a calendar date has no time zone")
+        elif timezone is not None:
+            _plain("timezone", timezone)
+        shown = f"{self}.truncate({unit!r})" if timezone is None else f"{self}.truncate({unit!r}, {timezone!r})"
+        return self._with(self._kind, b.truncate(self._declared, unit, timezone), shown)
+
     # -- conversions ---------------------------------------------------------
 
     def to_text(self) -> Expr: return self._cast("string")
     def to_integer(self) -> Expr: return self._cast("int64")
     def to_decimal(self) -> Expr: return self._cast("decimal")
-    def to_date(self) -> Expr: return self._cast("date")
+
+    def to_date(self, timezone: str | None = None) -> Expr:
+        """Convert to a calendar date. Converting a timestamp requires an explicit ``timezone``."""
+        if self._kind == "timestamp":
+            if timezone is None:
+                raise TypeError(
+                    f"converting timestamp {self} to a calendar date requires an explicit timezone, "
+                    "such as .to_date('UTC') or .to_date('America/New_York')"
+                )
+            _plain("timezone", timezone)
+            return self._with("date", b.to_date(self._declared, timezone), f"{self}.to_date({timezone!r})")
+        if timezone is not None:
+            raise TypeError("timezone applies only when converting a timestamp with .to_date(timezone)")
+        return self._cast("date")
+
+    def to_timestamp(self, timezone: str | None = None) -> Expr:
+        """Convert to a UTC timestamp. Converting a date requires an explicit ``timezone``."""
+        if self._kind == "date":
+            if timezone is None:
+                raise TypeError(
+                    f"converting calendar date {self} to a timestamp requires an explicit timezone, "
+                    "such as .to_timestamp('UTC') or .to_timestamp('America/New_York')"
+                )
+            _plain("timezone", timezone)
+            return self._with("timestamp", b.to_timestamp(self._declared, timezone), f"{self}.to_timestamp({timezone!r})")
+        if timezone is not None:
+            if self._kind != "string":
+                raise TypeError("timezone applies only when converting a date or text to timestamp")
+            _plain("timezone", timezone)
+            return self._with("timestamp", b.to_timestamp(self._declared, timezone), f"{self}.to_timestamp({timezone!r})")
+        return self._cast("timestamp")
+
     def to_boolean(self) -> Expr: return self._cast("boolean")
 
     # -- totals --------------------------------------------------------------
@@ -299,6 +413,26 @@ class Expr:
     def max(self, where: Expr | None = None) -> Expr:
         """The largest value over detail rows, or over the rows of a group."""
         return _total("max", self, self._scope, where)
+
+    def median(self, *, scale: int, interpolation: str = "linear",
+               rounding: str = "half_even", where: Expr | None = None) -> Expr:
+        """Reduce to the middle value using exact rank interpolation."""
+        return self._order_statistic("median", None, scale, interpolation, rounding, where)
+
+    def percentile(self, fraction: Decimal | str, *, scale: int, interpolation: str = "linear",
+                   rounding: str = "half_even", where: Expr | None = None) -> Expr:
+        """Reduce to the given exact fraction of the sorted non-null values."""
+        if not isinstance(fraction, (Decimal, str)):
+            raise TypeError("percentile fraction must be exact decimal text or Decimal")
+        return self._order_statistic("percentile", b.tagged(Decimal(fraction)), scale, interpolation, rounding, where)
+
+    def _order_statistic(self, function, fraction, scale, interpolation, rounding, where) -> Expr:
+        if self._kind not in _NUMBERS:
+            raise TypeError(f"{self} is {_kind(self)}, not numeric")
+        options = {"scale": scale, "interpolation": interpolation, "rounding": rounding}
+        if fraction is not None:
+            options["fraction"] = fraction
+        return _total(function, self, self._scope, where, order_statistic=options)
 
     def count_distinct(self, where: Expr | None = None) -> Expr:
         """How many different values there are over detail rows, or over the rows of a group.
@@ -336,11 +470,25 @@ class Expr:
     def _cast(self, kind: str) -> Expr:
         return self._with(kind, b.cast(self._declared, {"kind": kind}), f"{self}.to_{_KINDS.get(kind, kind)}()")
 
-    def _as_text(self, call: str, build: Callable[..., dict[str, Any]], *given: object) -> Expr:
+    def _as_text(self, call: str, build: Callable[..., dict[str, Any]], *given: object, kind: str = "string") -> Expr:
         if self._kind != "string":
             raise TypeError(f"cannot write {self}.{call}: {self} is {_kind(self)}, not text; "
                             "convert it with .to_text()")
-        return self._with("string", build(self._declared, *given), f"{self}.{call}")
+        return self._with(kind, build(self._declared, *given), f"{self}.{call}")
+
+    def _date_part(self, name: str, build: Callable[..., dict[str, Any]],
+                   timezone: str | None, hour_only: bool = False) -> Expr:
+        if hour_only:
+            if self._kind != "timestamp":
+                raise TypeError(f"cannot write {self}.{name}(): {self} is {_kind(self)}, not a timestamp")
+        elif self._kind not in ("date", "timestamp"):
+            raise TypeError(f"cannot write {self}.{name}(): {self} is {_kind(self)}, not a date or timestamp")
+        if self._kind == "date" and timezone is not None:
+            raise TypeError("timezone applies only to timestamps; a calendar date has no time zone")
+        if timezone is not None:
+            _plain("timezone", timezone)
+        shown = f"{self}.{name}()" if timezone is None else f"{self}.{name}({timezone!r})"
+        return self._with("int64", build(self._declared, timezone), shown)
 
     def _moved(self, method: str, build: Callable[[Any, Any], dict[str, Any]], name: str, count: Expr | int) -> Expr:
         if self._kind != "date":
@@ -393,7 +541,13 @@ class Expr:
 
     def _number(self, build: Callable[[Any, Any], dict[str, Any]], sign: str, other: Expr | int | Decimal) -> Expr:
         if self._kind not in _NUMBERS:
-            hint = "; use .add_days(), .add_months() or .days_since()" if self._kind == "date" else ""
+            hint = (
+                "; use .add_days(), .add_months() or .days_since()"
+                if self._kind == "date"
+                else "; use .add_seconds() or .seconds_since()"
+                if self._kind == "timestamp"
+                else ""
+            )
             raise TypeError(f"cannot write {self} {sign} ...: {self} is {_kind(self)}, not a number{hint}")
         return self._pair(build, sign, other, self._kind)
 
@@ -486,7 +640,7 @@ _COUNTS = ("count_records", "count_non_null")
 
 
 def _total(function: str, value: Expr | None, scope: _Scope | None, where: Expr | None,
-           context: bool = False) -> Expr:
+           context: bool = False, order_statistic: dict[str, Any] | None = None) -> Expr:
     text = f"{value}.{function}()"
     if scope is None or scope.parent is None:
         raise TypeError(f"{value} has one value per row, so there is nothing to total; "
@@ -517,11 +671,14 @@ def _total(function: str, value: Expr | None, scope: _Scope | None, where: Expr 
         declared = b.aggregate(scope.through.id, function, reads["field"] if plain else None, condition,
                                None if plain else reads)
         uses += (scope.through,)
+    if order_statistic is not None:
+        declared["order_statistic"] = order_statistic
+        kind = "decimal"
     return Expr(kind, declared, text, scope.parent, uses)
 
 
 # What belongs to the row as soon as one of its parts does.
-_OWNED_BY_ONE = ("multiply", "add_days", "add_months", "days_between")
+_OWNED_BY_ONE = ("multiply", "add_days", "add_months", "days_between", "add_seconds", "seconds_between")
 
 
 def _repeats(value: Expr) -> bool:
@@ -537,6 +694,8 @@ def _owner(declared: dict[str, Any], lines: Output | None) -> str | None:
     same rule: a looked-up rate is repeated, but a quantity times that rate, or divided by it,
     belongs to the row. So do the days between a row's date and a looked-up one."""
     op = declared["op"]
+    if op == "window_column":
+        return "lookup"
     if op == "field":
         if lines is not None and declared["source"] == lines._id:
             if declared["field"] not in lines._columns:
@@ -628,6 +787,23 @@ def status(rows: Output | None = None) -> Expr:
     return Expr("string", b.ref(rows._id, "_status"), f"status({rows._id})", rows._scope)
 
 
+def graduated(quantity: Expr, *, lower: Expr, upper: Expr, rate: Expr, bounds: str,
+              scale: int, rounding: str = "half_even") -> Expr:
+    """Charge each part of a quantity at the rate in its matched band."""
+    scope = _same_rows(lower, upper, rate)
+    relation = scope.through if scope is not None else None
+    if relation is None or scope.parent != quantity._scope:
+        raise TypeError("graduated bounds and rate must be detail fields of the quantity's row")
+    for value in (quantity, lower, upper, rate):
+        if value._kind not in _NUMBERS or value._declared["op"] != "field" or value._declared.get("path"):
+            raise TypeError("graduated requires direct numeric quantity and band fields")
+    declared = {"op": "graduated", "quantity": quantity._declared["field"],
+                "relationship": relation.id, "lower": lower._declared["field"],
+                "upper": upper._declared["field"], "rate": rate._declared["field"],
+                "bounds": bounds, "scale": scale, "rounding": rounding}
+    return Expr("decimal", declared, f"graduated({quantity})", quantity._scope, (relation,))
+
+
 def allocate(quantity: Expr, *, by: Expr, scale: int, residual: str, among: Expr | None = None,
              null_weight: str | None = None, unallocated: str | None = None) -> Expr:
     """This population row's share of ``quantity``, in proportion to ``by``.
@@ -706,9 +882,19 @@ def date(path: str | None = None, nullable: bool = False) -> Field:
     return Field("date", path, nullable)
 
 
+def timestamp(path: str | None = None, nullable: bool = False) -> Field:
+    """An exact UTC timestamp field."""
+    return Field("timestamp", path, nullable)
+
+
+def period() -> Field:
+    """The period key of a population row."""
+    return Field("string", month=True)
+
+
 def month() -> Field:
     """The month of a ``population`` row, written ``YYYY-MM``."""
-    return Field("string", month=True)
+    return period()
 
 
 class Record:
@@ -910,6 +1096,12 @@ def in_month(date: Expr, month: Expr) -> When:
     """Match rows whose ``date`` falls in a population row's ``month``."""
     return When("in_month()", "period", b.period_match, month, (date,))
 
+def in_period(date: Expr, period: Expr, *, calendar: str | Mapping[str, Any]) -> When:
+    """Match a target date to the population period in the declared calendar."""
+    def build(key, date_field):
+        return b.period_match(key, date_field, calendar=calendar)
+    return When("in_period()", "period", build, period, (date,))
+
 
 # ---------------------------------------------------------------- sources
 
@@ -960,9 +1152,13 @@ def source[R: Record](id: str, record: type[R], *, array: str | None = None,
     return _rows(record, made, (), _Scope(id, made))
 
 
-def population[R: Record](id: str, record: type[R], *, each: Record, months: str | Sequence[str] | Expr,
+def population[R: Record](id: str, record: type[R], *, each: Record,
+                          months: str | Sequence[str] | Expr | None = None,
+                          periods: str | Sequence[str] | Expr | None = None,
+                          calendar: str | Mapping[str, Any] = "month",
+                          boundaries: tuple[str, str] | None = None,
                           where: Expr | None = None) -> R:
-    """One row for every ``each`` row in every month, whether or not anything happened in it.
+    """One row for every ``each`` row in every period, whether or not anything happened in it.
 
     ``record`` is the ``each`` record with a ``month()`` field added::
 
@@ -970,13 +1166,22 @@ def population[R: Record](id: str, record: type[R], *, each: Record, months: str
             month = rsp.month()
 
     ``months`` lists them as ``YYYY-MM``, or is a field of a source that holds them.
+    For another calendar, use a ``period()`` field and ``periods`` with
+    ``calendar="day"``, ``calendar="quarter"`` or
+    ``calendar={"week": {"start": "monday"}}``. For a custom calendar,
+    give a source's period key field and ``boundaries=(start_field, end_field)``.
     ``where`` picks the ``each`` rows that take part."""
+    if (months is None) == (periods is None):
+        raise TypeError("pass exactly one of months or periods")
+    if months is not None and calendar != "month":
+        raise TypeError("use periods for a calendar other than month")
+    keys = periods if periods is not None else months
     _are_rows(each, "each")
     if each._path or each._scope.through is not None or each._source.recipients is not None:
         raise TypeError(f"each={each!r}: pass what source() returned")
-    periods = [name for name, field in record._fields.items() if field.month]
+    period_fields = [name for name, field in record._fields.items() if field.month]
     others = {name: field.kind for name, field in record._fields.items() if not field.month}
-    if len(periods) != 1 or others != {name: field.kind for name, field in each._fields.items()}:
+    if len(period_fields) != 1 or others != {name: field.kind for name, field in each._fields.items()}:
         raise TypeError(f"{record.__name__} must hold the fields of {type(each).__name__} and one month(): "
                         f"class {record.__name__}({type(each).__name__}): month = month()")
     if where is not None:
@@ -986,14 +1191,15 @@ def population[R: Record](id: str, record: type[R], *, each: Record, months: str
         if where._uses:
             raise TypeError(f"where is decided before any lookup, and {where} reads one")
     reads = None
-    if isinstance(months, Expr):
-        if months._declared["op"] != "field" or months._declared["path"] or months._scope is None \
-                or not isinstance(months._scope.of, _Source):
-            raise TypeError(f"months={months}: pass a field of a source, or a list such as ['2026-01']")
-        reads = months._scope.of
-        period = b.months(periods[0], from_=(reads.id, months._declared["field"]))
+    if isinstance(keys, Expr):
+        if (keys._declared["op"] != "field" or keys._declared["path"] or keys._scope is None
+                or not isinstance(keys._scope.of, _Source)):
+            raise TypeError(f"periods={keys}: pass a field of a source or a list of period keys")
+        reads = keys._scope.of
+        period = b.period_set(period_fields[0], from_=(reads.id, keys._declared["field"]),
+                              calendar=calendar, boundaries=boundaries)
     else:
-        period = b.months(periods[0], values=months)
+        period = b.period_set(period_fields[0], values=keys, calendar=calendar, boundaries=boundaries)
     declared = b.population(id, each._source.id, period, where._declared if where is not None else None)
     made = _Source(id, record, declared, each._source, reads)
     return _rows(record, made, (), _Scope(id, made))
@@ -1071,6 +1277,32 @@ def output(id: str, *, one_row_per: Record | Expr | Sequence[Expr], columns: Map
     return _summary(id, [one_row_per] if isinstance(one_row_per, Expr) else list(one_row_per), values, filter)
 
 
+def window(id: str, *, over: Output, columns: Mapping[str, Mapping[str, Any]]) -> Output:
+    """Append window columns to an earlier output, keeping its rows in their original order.
+
+    Each column declares a function, order_by entries with field and optional descending,
+    and optionally partition_by column names. Lag, lead, and running value functions read
+    the named value column. Lag and lead accept a positive offset, defaulting to one.
+    """
+    if not isinstance(over, Output):
+        raise TypeError("over must be an earlier output")
+    if not columns:
+        raise TypeError("window needs at least one window column")
+    names = {name: over[name] for name in over._columns}
+    copied = [b.column(name, value._declared) for name, value in names.items()]
+    windows = []
+    for name, definition in columns.items():
+        if name in names:
+            raise TypeError(f"window column {name!r} is already in {over._id}")
+        function = definition["function"]
+        value = definition.get("value")
+        kind = "int64" if function in ("row_number", "rank", "dense_rank", "running_count") else over[value]._kind
+        names[name] = Expr(kind, {"op": "window_column"}, f"{id}.{name}", None)
+        windows.append({**definition, "name": name})
+    declared = b.output(id, over._id, copied, windows=windows)
+    return Output(id, names, declared, over._anchor, over._uses, over)
+
+
 def stack(id: str, outputs: Sequence[Output]) -> Output:
     """One table of the rows of earlier outputs: the first output's rows, then the next's.
 
@@ -1125,25 +1357,30 @@ def _row_output(id: str, rows: Record, columns: dict[str, Expr], eligible: Expr 
                 if what != "filter":
                     raise TypeError(f"{what}: status() describes the finished row, so only filter can read it")
                 return b.ref(id, "_status")
-            if d["op"] == "allocate":
+            if d["op"] in ("allocate", "graduated"):
                 for share, name in shares:
                     if what == "filter" and share == d:
                         return b.ref(id, name)
-                raise TypeError(f"{what}: an allocation is a column by itself; "
+                label = "an allocation" if d["op"] == "allocate" else "a graduated charge"
+                raise TypeError(f"{what}: {label} is a column by itself; "
                                 "nothing but the output's filter can read it")
             return None
         return _replace(value._declared, finished)
 
-    plain, allocations = [], []
+    plain, allocations, tiers = [], [], []
     for name, value in columns.items():
         d = value._declared
-        if d["op"] != "allocate":
+        if d["op"] not in ("allocate", "graduated"):
             plain.append(b.column(name, declare(value, name)))
             continue
         _belongs(value, scope, name)
         uses += value._uses
         shares.append((d, name))
-        allocations.append(b.allocation(name, **{key: part for key, part in d.items() if key != "op"}))
+        parts = {key: part for key, part in d.items() if key != "op"}
+        if d["op"] == "graduated":
+            tiers.append({"name": name, **parts})
+        else:
+            allocations.append(b.allocation(name, **parts))
     conditions = {name: declare(value, name) for name, value in (("eligible", eligible), ("filter", filter))
                   if value is not None}
     for related in include:
@@ -1157,7 +1394,7 @@ def _row_output(id: str, rows: Record, columns: dict[str, Expr], eligible: Expr 
     complete = sorted({step.id for step in uses if step.complete and step.origin is anchor})
     return Output(id, columns, b.output(
         id, anchor.id, plain, eligibility=conditions.get("eligible"), filter=conditions.get("filter"),
-        detail=scope.through is not None, complete=complete, allocations=allocations), anchor, uses)
+        detail=scope.through is not None, complete=complete, allocations=allocations, graduated=tiers), anchor, uses)
 
 
 def _belongs(value: Expr, scope: _Scope, what: str) -> None:
@@ -1213,7 +1450,7 @@ def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr |
                         "or columns of one earlier output, such as [lines.supplier]")
     # A summary of every row of a source reads the source itself. Any other reads the finished rows.
     from_source = lines._summarises is None and lines._anchor.recipients is None and not (
-        lines._declared.get("detail") or "filter" in lines._declared)
+        lines._declared.get("detail") or "filter" in lines._declared or lines._declared.get("graduated"))
     names = [key._declared["field"] for key in keys]
     for name in names:
         if name in columns:
@@ -1236,6 +1473,8 @@ def _summary(id: str, keys: list[Expr], columns: dict[str, Expr], filter: Expr |
             declared["filter"] = _replace(total["where"], line_value)
         if total["context"]:
             declared["context"] = True
+        if "order_statistic" in total:
+            declared["order_statistic"] = total["order_statistic"]
         measures.append({**declared, **hidden})
         known.append((total, name))
         return name

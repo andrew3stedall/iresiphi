@@ -55,6 +55,14 @@ fn check_intervals(rel: &Relationship, rows: &HeldView<'_>, policy: &Policy) -> 
                     ValueRef::Date(end) => end <= start,
                     _ => true,
                 },
+                ValueRef::Timestamp(start) => match row.value(&v.valid_to) {
+                    ValueRef::Null => false,
+                    ValueRef::Timestamp(end) => !matches!(
+                        crate::dates::compare_timestamps(start, end),
+                        Ok(std::cmp::Ordering::Less)
+                    ),
+                    _ => true,
+                },
                 _ => true,
             })
             .map(|(i, _)| i)

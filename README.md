@@ -5,6 +5,7 @@
 Save the recipe as a reviewable `.iresiphi` document. Bind it to files or tables, validate it, and run its declared outputs directly from those sources. Iresiphi handles the execution stages. You can rebind the same recipe for fresh data that fits its declared source structure without maintaining intermediate datasets or running each stage yourself. Output evidence helps you trace results and identify unresolved records.
 
 Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview. The [quickstart](docs/quickstart.md) goes from a clean install to a saved recipe that runs on each month's files. The [support matrix](docs/support.md) lists the supported platforms, sources and limits.
+Local source builds accept CPython 3.12 through 3.14. See the support matrix for release qualification.
 
 ## Example: check an invoice against contracted rates
 

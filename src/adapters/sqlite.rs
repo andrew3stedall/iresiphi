@@ -11,7 +11,7 @@
 use super::{
     budgets::limit,
     check_cancel, err,
-    formats::Format,
+    formats::{Format, Formats},
     readings::Stored,
     rows::RowSink,
     values::{ValueFailures, misfit, value_from_text},
@@ -290,7 +290,7 @@ pub(super) fn inspect(
 fn storage_classes(field: &Field) -> Vec<&'static str> {
     let mut classes = match field.data_type {
         Type::Int64 | Type::Boolean => vec!["integer"],
-        Type::String | Type::Date => vec!["text"],
+        Type::String | Type::Date | Type::Timestamp => vec!["text"],
         Type::Decimal => vec!["text", "integer"],
     };
     if field.nullable {
@@ -405,6 +405,7 @@ fn source_checks(
                     record.get_ref(i).map_err(sql_error)?,
                     id,
                     &source.projection.fields[id],
+                    Format::Plain,
                     limits,
                 )?;
                 match value {
@@ -455,6 +456,7 @@ fn convert(
     value: ValueRef<'_>,
     field_name: &str,
     field: &Field,
+    format: Format<'_>,
     limits: &Limits,
 ) -> Result<(Result<Value>, serde_json::Value)> {
     let bad = |stored: &str, value: String| misfit(field_name, field, stored, value);
@@ -481,8 +483,8 @@ fn convert(
             match std::str::from_utf8(bytes) {
                 Ok(text) => {
                     let converted = match field.data_type {
-                        Type::String | Type::Date | Type::Decimal => {
-                            value_from_text(Some(text), field_name, field, Format::Plain)
+                        Type::String | Type::Date | Type::Decimal | Type::Timestamp => {
+                            value_from_text(Some(text), field_name, field, format)
                         }
                         _ => Err(bad("TEXT", text.into())),
                     };
@@ -511,6 +513,7 @@ fn convert(
 fn record_row(
     record: &rusqlite::Row<'_>,
     table: &Table<'_>,
+    formats: &Formats,
     names: &crate::record::FieldNames,
     reference: &SourceReference,
     policy: &Policy,
@@ -521,7 +524,7 @@ fn record_row(
     let mut failure = None;
     for (i, (field, declared, _)) in table.columns.iter().enumerate() {
         let stored = record.get_ref(i + 1).map_err(sql_error)?;
-        let (converted, raw) = convert(stored, field, declared, &policy.limits)?;
+        let (converted, raw) = convert(stored, field, declared, formats.of(field), &policy.limits)?;
         row.raw.insert((*field).clone(), raw);
         match converted {
             Ok(value) => {
@@ -553,6 +556,7 @@ pub(super) fn fetch(
 ) -> Result<Vec<Row>> {
     let _cancellation = QueryCancellation::install(conn, cancel);
     let table = table(conn, source, binding)?;
+    let formats = Formats::from_binding(source, binding)?;
     let name = quoted(&table.name);
     let selected = table
         .columns
@@ -575,7 +579,7 @@ pub(super) fn fetch(
             .query(rusqlite::params_from_iter(chunk.iter()))
             .map_err(sql_error)?;
         while let Some(record) = records.next().map_err(sql_error)? {
-            let (row, failure) = record_row(record, &table, &names, reference, policy)?;
+            let (row, failure) = record_row(record, &table, &formats, &names, reference, policy)?;
             if let Some(error) = failure {
                 return Err(err(
                     "SOURCE_CHANGED",
@@ -614,6 +618,7 @@ pub(super) fn read(
 ) -> Result<Scan> {
     let _cancellation = QueryCancellation::install(conn, cancel);
     let table = table(&conn, source, binding)?;
+    let formats = Formats::from_binding(source, binding)?;
     let name = quoted(&table.name);
     let fallback = match group_fallback {
         Some(reason) => Some(reason.clone()),
@@ -680,7 +685,7 @@ pub(super) fn read(
     let mut failures = ValueFailures::default();
     while let Some(record) = records.next().map_err(sql_error)? {
         check_cancel(cancel)?;
-        let (row, failure) = record_row(record, &table, &names, reference, policy)?;
+        let (row, failure) = record_row(record, &table, &formats, &names, reference, policy)?;
         match failure {
             None => rows.push(row)?,
             Some(error) => failures.record(error, &row.reference)?,
@@ -723,6 +728,7 @@ pub(super) fn preflight(
 ) -> Result<Option<Fallback>> {
     let _cancellation = QueryCancellation::install(conn, cancel);
     let table = table(conn, source, binding)?;
+    let _ = Formats::from_binding(source, binding)?;
     source_checks(conn, source, &table, &policy.limits, cancel)
 }
 

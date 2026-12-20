@@ -3,7 +3,7 @@ use super::{
     budgets::{Used, limit},
     check_cancel, err,
     files::open_permitted,
-    formats::Format,
+    formats::Formats,
     rows::{RowCollector, RowSink},
     values::{ValueFailures, blank_row, projected_names, value_from_text},
 };
@@ -150,6 +150,7 @@ struct Projection<'a> {
     table: String,
     columns: Vec<(&'a str, &'a Field, String)>,
     order: String,
+    formats: Formats,
 }
 
 impl<'a> Projection<'a> {
@@ -194,10 +195,12 @@ impl<'a> Projection<'a> {
                 "Snowflake requires a source identity",
             ));
         }
+        let formats = Formats::from_binding(source, binding)?;
         Ok(Self {
             table,
             columns,
             order,
+            formats,
         })
     }
 
@@ -230,6 +233,13 @@ impl<'a> Projection<'a> {
                 Type::Boolean => column.type_ == SnowflakeType::Boolean,
                 Type::String => column.type_ == SnowflakeType::Text,
                 Type::Date => column.type_ == SnowflakeType::Date,
+                Type::Timestamp => {
+                    matches!(
+                        column.type_,
+                        SnowflakeType::TimestampTz | SnowflakeType::TimestampLtz
+                    ) || (column.type_ == SnowflakeType::TimestampNtz
+                        && self.formats.timezone(name).is_some())
+                }
                 Type::Decimal => column.type_ == SnowflakeType::Fixed,
                 Type::Int64 => column.type_ == SnowflakeType::Fixed && column.scale == Some(0),
             };
@@ -247,8 +257,14 @@ impl<'a> Projection<'a> {
         let values = self
             .columns
             .iter()
-            .map(|(_, field, sql)| match field.data_type {
+            .map(|(name, field, sql)| match field.data_type {
                 Type::Date => format!("TO_CHAR({sql}, 'YYYY-MM-DD')"),
+                Type::Timestamp if self.formats.timezone(name).is_some() => {
+                    format!("TO_CHAR({sql}, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF9')")
+                }
+                Type::Timestamp => {
+                    format!("TO_CHAR(CONVERT_TIMEZONE('UTC', {sql}), 'YYYY-MM-DD\"T\"HH24:MI:SS.FF9\"Z\"')")
+                }
                 _ => format!("TO_VARCHAR({sql})"),
             })
             .collect::<Vec<_>>();
@@ -413,7 +429,7 @@ pub(super) fn read(
                         used.input.saturating_add(bytes) <= policy.limits.input_bytes,
                         "aggregate input bytes",
                     )?;
-                    match value_from_text(text, name, field, Format::Plain) {
+                    match value_from_text(text, name, field, projection.formats.of(name)) {
                         Ok(value) => {
                             row.fields.insert_borrowed(name, value);
                         }

@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [All Symbols (A–Z)](../all-symbols.md) · [Writing a Recipe](../writing/README.md) · [Classes](../classes/README.md) · [Functions](../functions/README.md) · [Builders](../builders/README.md) · [Expressions](../expressions/README.md) · **Types** · [Exceptions](../exceptions/README.md)
 
-Iresiphi uses **five exact scalar types** plus null. Binary floating point (`float`) and timestamps (`datetime.datetime`) are intentionally rejected so calculations, serialization, and cross-language hashes stay exact and deterministic.
+Iresiphi uses **six exact scalar types** plus null. Binary floating point (`float`) cannot represent exact decimal values.
 
 ---
 
@@ -14,6 +14,7 @@ Iresiphi uses **five exact scalar types** plus null. Binary floating point (`flo
 | [`int64_type()`](#int64_type) | `{"kind": "int64"}` | `{"kind": "int64", "value": "42"}` | `int` | Signed 64-bit integer (`-2**63` to `2**63 - 1`), transported as decimal text to avoid JSON precision loss. |
 | [`decimal_type()`](#decimal_type) | `{"kind": "decimal"}` | `{"kind": "decimal", "value": "12.50"}` | `decimal.Decimal` | Exact base-10 decimal up to **38 digits**; preserves written scale. |
 | [`date_type()`](#date_type) | `{"kind": "date"}` | `{"kind": "date", "value": "2026-11-12"}` | `datetime.date` | Business-local ISO-8601 calendar date (`YYYY-MM-DD`). No timezone conversion. |
+| `timestamp_type()` | `{"kind": "timestamp"}` | `{"kind": "timestamp", "value": "2024-02-29T12:00:00.123456789Z"}` | `str` | UTC RFC 3339 text preserves nanosecond precision. |
 | [`boolean_type()`](#boolean_type) | `{"kind": "boolean"}` | `{"kind": "boolean", "value": true}` | `bool` | `True` or `False`. |
 | *(Null)* | *(nullable field)* | `{"kind": "null"}` | `None` | Supported when a field is `nullable=True` or from unresolved lookups. |
 
@@ -137,12 +138,12 @@ Convert an exact Python scalar into its portable tagged transport dictionary.
 #### Syntax
 
 ```python
-iresiphi.build.tagged(value: str | int | Decimal | datetime.date | bool | None) -> dict
+iresiphi.build.tagged(value: str | int | Decimal | datetime.date | datetime.datetime | bool | None) -> dict
 ```
 
 #### Arguments
 
-- **`value`** *(required)*: One of `None`, `bool`, `int`, `str`, `decimal.Decimal` (finite only), or `datetime.date` (not `datetime.datetime`).
+- **`value`** *(required)*: One of `None`, `bool`, `int`, `str`, `decimal.Decimal` (finite only), `datetime.date`, or an offset-aware `datetime.datetime`.
 
 #### Returns
 
@@ -152,7 +153,7 @@ A tagged dictionary: `{"kind": "null"}` or `{"kind": <kind>, "value": <encoded>}
 
 - **Rejected types** raise [`IresiphiError`](../exceptions/README.md#iresiphierror) (`code="NON_PORTABLE"`, `phase="portability"`):
   - `float` — binary floating point cannot carry exact decimals; pass `decimal.Decimal("...")`.
-  - `datetime.datetime` — timestamps are deferred in format `0.1`; pass a `datetime.date`.
+  - A naive `datetime.datetime` requires an explicit UTC offset.
   - `Decimal("NaN")`, `Decimal("Infinity")`, `Decimal("-Infinity")` — non-finite decimals are not values.
   - Callables and arbitrary objects — host-only objects cannot be saved or executed portably.
 - Inverse of [`iresiphi.from_tagged`](../functions/README.md#from_tagged).

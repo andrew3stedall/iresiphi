@@ -49,6 +49,54 @@ fn date(t: Option<Type>) -> Result<()> {
     }
 }
 
+/// Fail unless the type is a timestamp, or that of a bare null.
+fn timestamp(t: Option<Type>) -> Result<()> {
+    match t {
+        None | Some(Type::Timestamp) => Ok(()),
+        _ => Err(error(
+            "TYPE_MISMATCH",
+            "timestamp required; cast or convert it to timestamp",
+        )),
+    }
+}
+
+/// Validate a declared timezone string statically.
+fn check_timezone(tz: &str) -> Result<()> {
+    crate::dates::DeclaredTimeZone::parse(tz, Phase::Validation).map(|_| ())
+}
+
+/// Validate date/timestamp part extraction and return `Type::Int64`.
+fn date_or_timestamp_part(
+    t: Option<Type>,
+    timezone: Option<&str>,
+    hour_only: bool,
+) -> Result<Option<Type>> {
+    if let Some(tz) = timezone {
+        check_timezone(tz)?;
+    }
+    match t {
+        None => Ok(Some(Type::Int64)),
+        Some(Type::Timestamp) => Ok(Some(Type::Int64)),
+        Some(Type::Date) if hour_only => Err(error(
+            "TYPE_MISMATCH",
+            "hour requires a timestamp; a calendar date has no time of day",
+        )),
+        Some(Type::Date) if timezone.is_some() => Err(error(
+            "INVALID_EXPRESSION",
+            "timezone applies only to timestamps; a calendar date has no time zone",
+        )),
+        Some(Type::Date) => Ok(Some(Type::Int64)),
+        _ => Err(error(
+            "TYPE_MISMATCH",
+            if hour_only {
+                "timestamp required"
+            } else {
+                "date or timestamp required"
+            },
+        )),
+    }
+}
+
 fn not_empty(op: &str, name: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(error(
@@ -119,9 +167,27 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             valid_from,
             valid_to,
         } => {
+            let mut domain: Option<Type> = None;
             for part in [date, valid_from, valid_to] {
-                if !matches!(infer(part, r, visiting)?, None | Some(Type::Date)) {
-                    return Err(error("TYPE_MISMATCH", "validity predicate requires dates"));
+                match infer(part, r, visiting)? {
+                    None => {}
+                    Some(t @ (Type::Date | Type::Timestamp)) => {
+                        if let Some(prev) = &domain
+                            && prev != &t
+                        {
+                            return Err(error(
+                                "TYPE_MISMATCH",
+                                "validity predicate cannot mix dates and timestamps; convert explicitly with to_date or to_timestamp",
+                            ));
+                        }
+                        domain = Some(t);
+                    }
+                    _ => {
+                        return Err(error(
+                            "TYPE_MISMATCH",
+                            "validity predicate requires dates or timestamps",
+                        ));
+                    }
                 }
             }
             Ok(Some(Type::Boolean))
@@ -174,6 +240,29 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             not_empty("replace", "old", old)?;
             text(infer(expr, r, visiting)?)
         }
+        RegexMatch { expr, pattern } => {
+            pattern.regex(Phase::Validation)?;
+            text(infer(expr, r, visiting)?)?;
+            Ok(Some(Type::Boolean))
+        }
+        RegexExtract {
+            expr,
+            pattern,
+            group,
+        } => {
+            let regex = pattern.regex(Phase::Validation)?;
+            if *group >= regex.captures_len() {
+                return Err(error(
+                    "INVALID_REGEX",
+                    "capture group is absent from the regular expression",
+                ));
+            }
+            text(infer(expr, r, visiting)?)
+        }
+        RegexReplace { expr, pattern, .. } => {
+            pattern.regex(Phase::Validation)?;
+            text(infer(expr, r, visiting)?)
+        }
         Pad {
             expr, length, fill, ..
         } => {
@@ -210,9 +299,83 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
             date(infer(end, r, visiting)?)?;
             Ok(Some(Type::Int64))
         }
+        ToDate { expr, timezone } => {
+            check_timezone(timezone)?;
+            timestamp(infer(expr, r, visiting)?)?;
+            Ok(Some(Type::Date))
+        }
+        ToTimestamp { expr, timezone } => {
+            check_timezone(timezone)?;
+            match infer(expr, r, visiting)? {
+                None | Some(Type::Date | Type::String) => Ok(Some(Type::Timestamp)),
+                _ => Err(error(
+                    "TYPE_MISMATCH",
+                    "to_timestamp requires a date or text expression",
+                )),
+            }
+        }
+        Year { expr, timezone }
+        | Quarter { expr, timezone }
+        | Month { expr, timezone }
+        | Week { expr, timezone }
+        | Day { expr, timezone }
+        | DayOfWeek { expr, timezone } => {
+            date_or_timestamp_part(infer(expr, r, visiting)?, timezone.as_deref(), false)
+        }
+        Hour { expr, timezone } => {
+            date_or_timestamp_part(infer(expr, r, visiting)?, timezone.as_deref(), true)
+        }
+        Truncate {
+            expr,
+            unit,
+            timezone,
+        } => {
+            if let Some(tz) = timezone.as_deref() {
+                check_timezone(tz)?;
+            }
+            let sub_day = matches!(
+                unit,
+                TruncateUnit::Hour | TruncateUnit::Minute | TruncateUnit::Second
+            );
+            match infer(expr, r, visiting)? {
+                None => Ok(None),
+                Some(Type::Timestamp) => Ok(Some(Type::Timestamp)),
+                Some(Type::Date) if sub_day => Err(error(
+                    "TYPE_MISMATCH",
+                    format!(
+                        "cannot truncate a calendar date to {unit}; only timestamps have sub-day units"
+                    ),
+                )),
+                Some(Type::Date) if timezone.is_some() => Err(error(
+                    "INVALID_EXPRESSION",
+                    "timezone applies only to timestamps; a calendar date has no time zone",
+                )),
+                Some(Type::Date) => Ok(Some(Type::Date)),
+                _ => Err(error(
+                    "TYPE_MISMATCH",
+                    "truncate requires a date or timestamp",
+                )),
+            }
+        }
+        AddSeconds { expr, seconds } => {
+            timestamp(infer(expr, r, visiting)?)?;
+            if !matches!(infer(seconds, r, visiting)?, None | Some(Type::Int64)) {
+                return Err(error(
+                    "TYPE_MISMATCH",
+                    "a number of seconds must be an integer; cast it to int64",
+                ));
+            }
+            Ok(Some(Type::Timestamp))
+        }
+        SecondsBetween { start, end } => {
+            timestamp(infer(start, r, visiting)?)?;
+            timestamp(infer(end, r, visiting)?)?;
+            Ok(Some(Type::Int64))
+        }
         Aggregate {
             relationship: id,
             function,
+            order_statistic,
             field,
             expr,
             filter,
@@ -222,7 +385,7 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                 return Err(two_inputs(rel, field.is_some()));
             }
             let input = || detail_type(r, rel, field.as_deref(), expr.as_deref(), visiting);
-            let result = reduced_type(*function, input)?;
+            let result = reduced_type(*function, order_statistic.as_deref(), input)?;
             // Only an observed detail collection is reduced per anchor; reducing the
             // candidates of a to-one lookup would select among ambiguous context.
             if rel.cardinality != Cardinality::OneToMany {
@@ -234,7 +397,10 @@ fn infer(e: &Expr, r: &Recipe, visiting: &mut BTreeSet<String>) -> Result<Option
                     ),
                 ));
             }
-            if *function == AggregateFunction::Sum {
+            if matches!(
+                function,
+                AggregateFunction::Sum | AggregateFunction::Median | AggregateFunction::Percentile
+            ) {
                 let named = field.as_ref().map(|field| Field {
                     source: rel.to.clone(),
                     field: field.clone(),
@@ -346,8 +512,26 @@ fn detail_type(
 /// called for a function that reads no value.
 pub(super) fn reduced_type(
     function: AggregateFunction,
+    order_statistic: Option<&OrderStatistic>,
     input: impl FnOnce() -> Result<Option<Type>>,
 ) -> Result<Option<Type>> {
+    let ordered = matches!(
+        function,
+        AggregateFunction::Median | AggregateFunction::Percentile
+    );
+    match (ordered, order_statistic) {
+        (false, Some(_)) | (true, None) => {
+            return Err(error(
+                "INVALID_EXPRESSION",
+                "only median and percentile require order_statistic options",
+            ));
+        }
+        (true, Some(options)) => {
+            check_scale(options.scale)?;
+            crate::scalar::statistic_fraction(function, options, Phase::Validation)?;
+        }
+        (false, None) => {}
+    }
     match function {
         AggregateFunction::CountRecords => Ok(Some(Type::Int64)),
         AggregateFunction::CountNonNull | AggregateFunction::CountDistinct => {
@@ -359,6 +543,13 @@ pub(super) fn reduced_type(
             _ => Err(error("TYPE_MISMATCH", "sum requires numeric input")),
         },
         AggregateFunction::Min | AggregateFunction::Max => input(),
+        AggregateFunction::Median | AggregateFunction::Percentile => match input()? {
+            None | Some(Type::Decimal | Type::Int64) => Ok(Some(Type::Decimal)),
+            _ => Err(error(
+                "TYPE_MISMATCH",
+                "median and percentile require numeric input",
+            )),
+        },
     }
 }
 
@@ -439,13 +630,30 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         | Slice { expr, .. }
         | Part { expr, .. }
         | Replace { expr, .. }
-        | Pad { expr, .. } => vec![expr],
+        | RegexMatch { expr, .. }
+        | RegexExtract { expr, .. }
+        | RegexReplace { expr, .. }
+        | Pad { expr, .. }
+        | ToDate { expr, .. }
+        | ToTimestamp { expr, .. }
+        | Year { expr, .. }
+        | Quarter { expr, .. }
+        | Month { expr, .. }
+        | Week { expr, .. }
+        | Day { expr, .. }
+        | DayOfWeek { expr, .. }
+        | Hour { expr, .. }
+        | Truncate { expr, .. } => vec![expr],
         AddDays { expr, days: count }
         | AddMonths {
             expr,
             months: count,
+        }
+        | AddSeconds {
+            expr,
+            seconds: count,
         } => vec![expr, count],
-        DaysBetween { start, end } => vec![start, end],
+        DaysBetween { start, end } | SecondsBetween { start, end } => vec![start, end],
         ValidOn {
             date,
             valid_from,

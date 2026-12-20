@@ -153,21 +153,6 @@ pub fn staging_entries(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Live engine worker threads owned by runs in this process.
-pub fn engine_threads() -> usize {
-    #[cfg(windows)]
-    return 0;
-    #[cfg(not(windows))]
-    std::fs::read_dir("/proc/self/task")
-        .map(|tasks| {
-            tasks
-                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
-                .filter(|comm| comm.trim_end() == "iresiphi-exec")
-                .count()
-        })
-        .unwrap_or(0)
-}
-
 /// Exact serialized size of a memory result, measured the way the run budgets it.
 pub fn result_bytes(report: &iresiphi::RunReport) -> usize {
     serde_json::to_vec(&(
