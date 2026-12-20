@@ -27,7 +27,7 @@ calculation and file access is in Rust, so a rule changed there changes for both
 | What a drawing of a recipe shows | `src/drawing.rs`. `src/drawing.html` places it on the page |
 | What happens in a run | `src/engine.rs` and `src/engine/` |
 | How a file type is read | `src/adapters/` |
-| How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs`, over `src/bundle.rs` |
+| How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs`, over `src/bundle.rs` and `src/bundle_columnar.rs` |
 | How a result directory is read | `src/bundle_reader.rs` |
 
 ## One run, step by step
@@ -109,9 +109,10 @@ the recipe gives.
 - `expressions.rs` prepares the expressions of an output, and `eval.rs` calculates
   them, with `scalar.rs` for decimals, `text.rs` for text and `dates.rs` for dates.
 - `records.rs` gives a line the records it reads, fetching them from disk if needed.
+- `tiers.rs` evaluates marginal charges against a looked-up schedule.
 - `line_evidence.rs` records where the line's values came from.
 - `groups.rs` reduces lines to one row per group. `summaries.rs` does it for an output
-  that reads another output. `reasons.rs` says why a group did not resolve, and
+  that reads another output. `windows.rs` computes partitioned windows over finished rows. `reasons.rs` says why a group did not resolve, and
   `status.rs` lists the statuses a row can have.
 - `allocation_entries.rs` collects what an allocation shares out, and `allocation.rs`
   shares it.

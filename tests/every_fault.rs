@@ -229,7 +229,7 @@ fn parts_that_cannot_be_read_do_not_hide_the_rest() {
         ],
         &[
             "UNSUPPORTED_OPERATION: operation rank at /outputs/0/columns/0/expr is deferred in format 0.1",
-            "UNSUPPORTED_OPERATION: aggregate function average at /outputs/1/aggregates/0 is not supported in format 0.1; use one of count_records, count_non_null, count_distinct, sum, min, max; write an average as a sum divided by count_non_null, with the scale it keeps",
+            "UNSUPPORTED_OPERATION: aggregate function average at /outputs/1/aggregates/0 is not supported in format 0.1; use one of count_records, count_non_null, count_distinct, sum, min, max, median, percentile; write an average as a sum divided by count_non_null, with the scale it keeps",
             "INVALID_RECIPE: sources[\"lines\"].projection.fields[\"quantity\"].data_type: expected a data type, found the string \"decimal\"",
             "INVALID_RECIPE: outputs[\"regions\"].computed[\"double\"].expr.right: expected an expression, found the number 2",
             "MISSING_REFERENCE output:regions: group column area",

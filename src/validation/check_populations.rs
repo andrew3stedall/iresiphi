@@ -10,17 +10,6 @@ use super::{
 use crate::model::*;
 use std::collections::BTreeSet;
 
-/// `YYYY-MM` with a month from 01 to 12.
-pub(crate) fn calendar_month(text: &str) -> bool {
-    let b = text.as_bytes();
-    b.len() == 7
-        && b[4] == b'-'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| i == 4 || c.is_ascii_digit())
-        && matches!(text[5..].parse::<u8>(), Ok(1..=12))
-}
-
 /// A recipient filter reads recipient fields only: no paths, no aggregates.
 fn recipient_predicate(
     e: &Expr,
@@ -95,6 +84,32 @@ pub(super) fn check_populations(r: &Recipe, faults: &mut Faults) {
             faults.fail(subject, fault);
             faults.breaks_field(&p.id, name);
         }
+        match (p.period.calendar, &p.period.from, &p.period.boundaries) {
+            (Calendar::Custom, Some(from), Some(bounds)) => {
+                for name in [&bounds.start, &bounds.end] {
+                    if !faults.relies_on_field(&from.source, name)
+                        && let Some(declared) = faults.value(subject, field(r, &from.source, name))
+                        && declared.data_type != Type::Date
+                    {
+                        faults.fail(
+                            subject,
+                            error("TYPE_MISMATCH", "custom period boundaries must be dates"),
+                        );
+                    }
+                }
+            }
+            (Calendar::Custom, _, _) => faults.fail(
+                subject,
+                invalid_population(
+                    "a custom calendar requires a period source with start and end date fields",
+                ),
+            ),
+            (_, _, Some(_)) => faults.fail(
+                subject,
+                invalid_population("period boundaries apply only to a custom calendar"),
+            ),
+            _ => {}
+        }
         match (&p.period.values, &p.period.from) {
             (Some(values), None) => check_listed_periods(p, values, subject, faults),
             (None, Some(from)) => check_period_source(r, p, from, subject, faults),
@@ -157,10 +172,11 @@ fn check_listed_periods(p: &Population, values: &[String], subject: &str, faults
     }
     let mut seen = BTreeSet::new();
     for value in values {
-        if !calendar_month(value) {
+        if !p.period.calendar.valid_key(value) {
             let message = format!(
-                "period {value:?} of population {} is not a calendar month YYYY-MM",
-                p.id
+                "period {value:?} of population {} is not a valid {}",
+                p.id,
+                p.period.calendar.key_description()
             );
             faults.fail(subject, error("INVALID_PERIOD", message));
         }
@@ -191,7 +207,7 @@ fn check_period_source(
         && read.data_type != Type::String
     {
         let message = format!(
-            "period set of population {} reads {}.{}, which must be calendar-month text (string)",
+            "period set of population {} reads {}.{}, which must be period text (string)",
             p.id, from.source, from.field
         );
         faults.fail(subject, error("TYPE_MISMATCH", message));
@@ -217,6 +233,15 @@ pub(super) fn check_period_match(
                 rel.id, p.period.field, p.id
             );
             faults.fail(subject, invalid(message));
+        }
+        Some(p) if pm.calendar != p.period.calendar => {
+            faults.fail(
+                subject,
+                invalid(format!(
+                    "relationship {} must use the calendar of population {}",
+                    rel.id, p.id
+                )),
+            );
         }
         Some(_) => {}
         None if faults.relies_on(&rel.from) => {}

@@ -29,8 +29,8 @@ from copy import deepcopy
 from . import build
 from . import _native
 from .authoring import (
-    Expr, Field, Output, Record, allocate, boolean, case, coalesce, constant, count, date, decimal, in_month, in_range,
-    integer, join_text, month, output, population, recipe, source, stack, status, text, valid_on,
+    Expr, Field, Output, Record, allocate, boolean, case, coalesce, constant, count, date, decimal, graduated, in_month, in_period, in_range,
+    integer, join_text, month, output, period, population, recipe, source, stack, status, text, timestamp, valid_on, window,
 )
 from .build import policy
 from .files import arrow, arrow_table, csv, json, ndjson, parquet, postgres, sqlite, xlsx
@@ -44,12 +44,15 @@ __all__ = [
     "integer",
     "boolean",
     "date",
+    "timestamp",
     "month",
+    "period",
     "source",
     "population",
     "valid_on",
     "in_range",
     "in_month",
+    "in_period",
     "count",
     "status",
     "constant",
@@ -57,8 +60,10 @@ __all__ = [
     "join_text",
     "case",
     "allocate",
+    "graduated",
     "output",
     "stack",
+    "window",
     "recipe",
     "Field",
     "Expr",
@@ -151,7 +156,7 @@ def explain(recipe, bindings=None, policy=None):
     return recipe.explain(bindings, policy)
 
 
-def run(recipe, bindings, policy=None, cancel=None, destination=None):
+def run(recipe, bindings, policy=None, cancel=None, destination=None, *, bundle_format="csv"):
     """Run ``recipe`` over ``bindings``, which gives each source's file by the source's name::
 
         with rsp.run(recipe, {"lines": rsp.csv("lines.csv")}) as result:
@@ -159,10 +164,11 @@ def run(recipe, bindings, policy=None, cancel=None, destination=None):
                 print(row)
 
     ``destination`` writes the outputs to a new directory, which ``read_bundle`` reads,
-    instead of keeping them in the result. Without a ``policy`` that lists roots, the run
+    instead of keeping them in the result. Set ``bundle_format`` to ``"parquet"`` or
+    ``"arrow"`` for typed columnar tables. Without a ``policy`` that lists roots, the run
     reads the files in ``bindings`` and writes to ``destination``, and nothing else."""
     return ExecutionContext().run(recipe, bindings, policy, cancel=cancel,
-                                  destination=destination)
+                                  destination=destination, bundle_format=bundle_format)
 
 
 class Pipeline:
@@ -184,9 +190,9 @@ class Pipeline:
     def collect(self, cancel=None):
         return run(self._recipe, self._bindings, self._policy, cancel=cancel)
 
-    def run(self, destination, cancel=None):
+    def run(self, destination, cancel=None, *, bundle_format="csv"):
         return run(self._recipe, self._bindings, self._policy,
-                   cancel=cancel, destination=destination)
+                   cancel=cancel, destination=destination, bundle_format=bundle_format)
 
 
 def plan(recipe, bindings, policy=None):

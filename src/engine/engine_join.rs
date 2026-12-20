@@ -69,6 +69,10 @@ impl EngineJoin {
             .enumerate()
             .map(|(i, (key, spec))| (i, key, spec))
             .collect();
+        let validity_is_ts = rel.validity.as_ref().is_some_and(|v| {
+            crate::validation::key_field(recipe, &rel.from, &v.date)
+                .is_ok_and(|f| f.data_type == Type::Timestamp)
+        });
         let left = self
             .context
             .read_batch(batch(
@@ -82,6 +86,7 @@ impl EngineJoin {
                     )
                 },
                 [rel.validity.as_ref().map(|v| v.date.as_str()), None, None],
+                validity_is_ts,
                 &ranges,
                 true,
             )?)
@@ -103,6 +108,7 @@ impl EngineJoin {
                     rel.validity.as_ref().map(|v| v.valid_from.as_str()),
                     rel.validity.as_ref().map(|v| v.valid_to.as_str()),
                 ],
+                validity_is_ts,
                 &ranges,
                 false,
             )?)
@@ -230,6 +236,8 @@ fn join_condition(
 enum RangeArrowSpec {
     Int64,
     Decimal128 { precision: u8, scale: u8 },
+    Date,
+    Timestamp,
     ExactBigInt,
 }
 
@@ -253,6 +261,8 @@ fn range_arrow_specs(
         let hi_ty = &target.projection.fields[&rk.upper].data_type;
         let spec = match (val_ty, lo_ty, hi_ty) {
             (Type::Int64, Type::Int64, Type::Int64) => RangeArrowSpec::Int64,
+            (Type::Date, Type::Date, Type::Date) => RangeArrowSpec::Date,
+            (Type::Timestamp, Type::Timestamp, Type::Timestamp) => RangeArrowSpec::Timestamp,
             (Type::Decimal, Type::Decimal, Type::Decimal) => {
                 let mut max_scale = 0u8;
                 let mut max_int_digits = 0u8;
@@ -285,7 +295,7 @@ fn range_arrow_specs(
                 return Err(Error::new(
                     "TYPE_MISMATCH",
                     Phase::Execution,
-                    "range keys require matching numeric types (Int64 or Decimal)",
+                    "range keys require matching ordered types (Int64, Decimal, Date or Timestamp)",
                 ));
             }
         };
@@ -365,6 +375,42 @@ fn push_range_column(
                 .map_err(engine_error)?;
             arrays.push(Arc::new(arr));
         }
+        RangeArrowSpec::Date => {
+            fields.push(ArrowField::new(col_name, DataType::Utf8, true));
+            let vals: Vec<Option<&str>> = rows
+                .iter()
+                .map(|r| match r.value(field_name) {
+                    ValueRef::Date(value) => Some(value),
+                    _ => None,
+                })
+                .collect();
+            arrays.push(Arc::new(StringArray::from(vals)));
+        }
+        RangeArrowSpec::Timestamp => {
+            fields.push(ArrowField::new(
+                col_name,
+                DataType::Decimal128(crate::scalar::MAX_PRECISION, 0),
+                true,
+            ));
+            let vals: Vec<Option<i128>> = rows
+                .iter()
+                .map(|r| match r.value(field_name) {
+                    ValueRef::Null => Ok(None),
+                    ValueRef::Timestamp(value) => {
+                        crate::dates::timestamp_epoch_nanos(value).map(Some)
+                    }
+                    _ => Err(Error::new(
+                        "TYPE_MISMATCH",
+                        Phase::Execution,
+                        "Timestamp range key required",
+                    )),
+                })
+                .collect::<Result<_>>()?;
+            let arr = Decimal128Array::from(vals)
+                .with_precision_and_scale(crate::scalar::MAX_PRECISION, 0)
+                .map_err(engine_error)?;
+            arrays.push(Arc::new(arr));
+        }
         RangeArrowSpec::ExactBigInt => {}
     }
     Ok(())
@@ -375,16 +421,22 @@ fn batch(
     rows: &HeldView<'_>,
     key_for: impl Fn(usize) -> Result<Option<String>>,
     dates: [Option<&str>; 3],
+    validity_is_ts: bool,
     ranges: &[(usize, &RangeKey, RangeArrowSpec)],
     is_left: bool,
 ) -> Result<RecordBatch> {
     let name = |n: &str| format!("{prefix}{n}");
+    let validity_type = if validity_is_ts {
+        DataType::Decimal128(crate::scalar::MAX_PRECISION, 0)
+    } else {
+        DataType::Utf8
+    };
     let mut fields = vec![
         ArrowField::new(name("key"), DataType::Utf8, true),
         ArrowField::new(name("idx"), DataType::UInt64, false),
-        ArrowField::new(name("date"), DataType::Utf8, true),
-        ArrowField::new(name("start"), DataType::Utf8, true),
-        ArrowField::new(name("end"), DataType::Utf8, true),
+        ArrowField::new(name("date"), validity_type.clone(), true),
+        ArrowField::new(name("start"), validity_type.clone(), true),
+        ArrowField::new(name("end"), validity_type, true),
     ];
     let mut arrays: Vec<Arc<dyn datafusion::arrow::array::Array>> = vec![
         Arc::new(StringArray::from(
@@ -393,16 +445,32 @@ fn batch(
         Arc::new(UInt64Array::from_iter_values(0..rows.len() as u64)),
     ];
     for field in dates {
-        arrays.push(Arc::new(StringArray::from(
-            rows.iter()
-                .map(|r| {
-                    field.and_then(|f| match r.value(f) {
-                        ValueRef::Date(value) => Some(value),
-                        _ => None,
-                    })
+        if validity_is_ts {
+            let vals: Vec<Option<i128>> = rows
+                .iter()
+                .map(|r| match field.map(|f| r.value(f)) {
+                    Some(ValueRef::Timestamp(value)) => {
+                        crate::dates::timestamp_epoch_nanos(value).map(Some)
+                    }
+                    _ => Ok(None),
                 })
-                .collect::<Vec<_>>(),
-        )));
+                .collect::<Result<_>>()?;
+            let arr = Decimal128Array::from(vals)
+                .with_precision_and_scale(crate::scalar::MAX_PRECISION, 0)
+                .map_err(engine_error)?;
+            arrays.push(Arc::new(arr));
+        } else {
+            arrays.push(Arc::new(StringArray::from(
+                rows.iter()
+                    .map(|r| {
+                        field.and_then(|f| match r.value(f) {
+                            ValueRef::Date(value) => Some(value),
+                            _ => None,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+        }
     }
     for &(i, rk, spec) in ranges {
         if is_left {

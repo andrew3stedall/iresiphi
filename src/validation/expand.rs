@@ -29,7 +29,15 @@ fn output_rows(r: &Recipe, out: &Output) -> Source {
         None => column(name).map_or(Ownership::Constant, |c| owner(&c.expr)),
     };
     let typed = |name: &str| -> Result<(Option<Type>, Ownership)> {
-        if out.allocations.iter().any(|a| a.name == name) {
+        if let Some(window) = out.windows.iter().find(|window| window.name == name) {
+            return Ok((
+                Some(super::check_outputs::window_type(r, out, window)?),
+                Ownership::Broadcast,
+            ));
+        }
+        if out.graduated.iter().any(|tier| tier.name == name)
+            || out.allocations.iter().any(|a| a.name == name)
+        {
             return Ok((Some(Type::Decimal), Ownership::Owned));
         }
         if grouped {

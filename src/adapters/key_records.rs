@@ -50,7 +50,12 @@ pub(crate) fn key_fields(recipe: &Recipe, source: &Source) -> crate::record::Fie
         names.extend(rel.validity.as_ref().map(|v| v.date.as_str()));
         names.extend(rel.period.as_ref().map(|p| p.key.as_str()));
     }
-    names.extend(period_fields(recipe, &source.id).map(String::as_str));
+    for (field, _, bounds) in period_fields(recipe, &source.id) {
+        names.insert(field.as_str());
+        if let Some(bounds) = bounds {
+            names.extend([bounds.start.as_str(), bounds.end.as_str()]);
+        }
+    }
     std::sync::Arc::new(
         names
             .into_iter()
@@ -98,13 +103,27 @@ impl KeyRows {
 }
 
 /// Fields of source `id` that populations take their periods from.
-pub(super) fn period_fields<'r>(recipe: &'r Recipe, id: &str) -> impl Iterator<Item = &'r String> {
-    recipe
-        .populations
-        .iter()
-        .filter_map(|p| p.period.from.as_ref())
-        .filter(move |from| from.source == id)
-        .map(|from| &from.field)
+pub(super) fn period_fields<'r>(
+    recipe: &'r Recipe,
+    id: &str,
+) -> impl Iterator<Item = (&'r String, Calendar, Option<&'r PeriodBoundaries>)> {
+    recipe.populations.iter().filter_map(move |p| {
+        let from = p.period.from.as_ref()?;
+        (from.source == id).then_some((
+            &from.field,
+            p.period.calendar,
+            p.period.boundaries.as_ref(),
+        ))
+    })
+}
+
+pub(super) type PeriodKey = (String, String, Calendar, Option<PeriodBoundaries>);
+
+#[derive(Debug, Clone)]
+pub(crate) struct PeriodInterval {
+    pub(crate) start: smol_str::SmolStr,
+    pub(crate) end: smol_str::SmolStr,
+    pub(crate) key: smol_str::SmolStr,
 }
 
 /// The period set one field of a source gives a population: its distinct
@@ -113,28 +132,59 @@ pub(super) fn period_fields<'r>(recipe: &'r Recipe, id: &str) -> impl Iterator<I
 #[derive(Debug, Default)]
 pub(crate) struct Periods {
     pub(crate) distinct: BTreeSet<String>,
+    pub(crate) intervals: Vec<PeriodInterval>,
+    pub(crate) overlaps: bool,
     pub(crate) invalid: usize,
     pub(crate) samples: Vec<SourceReference>,
 }
 
 impl Periods {
-    pub(super) fn from_rows(rows: &HeldRows, field: &str) -> Self {
+    pub(super) fn from_rows(
+        rows: &HeldRows,
+        field: &str,
+        calendar: Calendar,
+        boundaries: Option<&PeriodBoundaries>,
+    ) -> Self {
         let mut periods = Self::default();
         for row in rows.iter() {
-            match row.value(field) {
-                ValueRef::String(value) if crate::validation::calendar_month(value) => {
-                    if !periods.distinct.contains(value) {
-                        periods.distinct.insert(value.to_string());
+            if let ValueRef::String(value) = row.value(field)
+                && calendar.valid_key(value)
+            {
+                match boundaries {
+                    None => {
+                        if !periods.distinct.contains(value) {
+                            periods.distinct.insert(value.to_owned());
+                        }
+                        continue;
                     }
-                }
-                _ => {
-                    periods.invalid += 1;
-                    if periods.samples.len() < Error::SAMPLE_CAP {
-                        periods.samples.push(row.reference());
+                    Some(bounds) => {
+                        if let (ValueRef::Date(start), ValueRef::Date(end)) =
+                            (row.value(&bounds.start), row.value(&bounds.end))
+                            && start < end
+                            && periods.distinct.insert(value.to_owned())
+                        {
+                            periods.intervals.push(PeriodInterval {
+                                start: start.into(),
+                                end: end.into(),
+                                key: value.into(),
+                            });
+                            continue;
+                        }
                     }
                 }
             }
+            periods.invalid += 1;
+            if periods.samples.len() < Error::SAMPLE_CAP {
+                periods.samples.push(row.reference());
+            }
         }
+        periods
+            .intervals
+            .sort_unstable_by(|a, b| a.start.cmp(&b.start));
+        periods.overlaps = periods
+            .intervals
+            .windows(2)
+            .any(|pair| pair[0].end > pair[1].start);
         periods
     }
 }

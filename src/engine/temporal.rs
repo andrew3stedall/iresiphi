@@ -5,7 +5,7 @@
 use super::{
     LINE_CHUNK, check,
     matched::MatchLists,
-    qualify::{date_key, qualified, ranges_qualified},
+    qualify::{TemporalKey, qualified, ranges_qualified, temporal_key},
 };
 use crate::held::HeldView;
 use crate::model::{Error, Relationship, Result, Validity, ValueRef};
@@ -16,12 +16,12 @@ pub(super) const MIN_HISTORY: usize = 16;
 
 struct Probe<'a> {
     bucket: usize,
-    date: &'a str,
+    date: TemporalKey<'a>,
     row: usize,
 }
 
 struct Boundary<'a> {
-    date: &'a str,
+    date: TemporalKey<'a>,
     slot: usize,
     starts: bool,
 }
@@ -118,7 +118,7 @@ pub(super) fn sweep<'a>(
             // Each target belongs to one bucket, so its first position names it.
             probes.push(Probe {
                 bucket: bucket[0] as usize,
-                date: date_key(row, &validity.date)?,
+                date: temporal_key(row, &validity.date)?,
                 row: i,
             });
             largest_probed = largest_probed.max(bucket.len());
@@ -165,13 +165,13 @@ pub(super) fn sweep<'a>(
                 check(cancel)?;
             }
             let target = right.at(position as usize);
-            let start = date_key(target, &validity.valid_from)?;
+            let start = temporal_key(target, &validity.valid_from)?;
             if start > last_date {
                 continue;
             }
             let end = match target.value(&validity.valid_to) {
                 ValueRef::Null => None,
-                _ => Some(date_key(target, &validity.valid_to)?),
+                _ => Some(temporal_key(target, &validity.valid_to)?),
             };
             if end.is_some_and(|end| end <= first_date) {
                 continue;

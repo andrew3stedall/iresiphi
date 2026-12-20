@@ -65,6 +65,80 @@ test('every name can be imported by an ES module', async () => {
 });
 
 describe('what each part of the vocabulary means when a recipe runs', () => {
+  test('windows and exact percentiles run through finished outputs', async () => {
+    const base = rsp.output('base', {oneRowPer: lines, columns: {id: lines.id, sku: lines.sku, quantity: lines.quantity}});
+    const ranked = rsp.window('ranked', {over: base, columns: {
+      position: {function: 'row_number', partitionBy: ['sku'], orderBy: [{field: 'quantity', descending: true}]},
+      running: {function: 'running_sum', partitionBy: ['sku'], orderBy: [{field: 'quantity', descending: true}], value: 'quantity'},
+    }});
+    const stats = rsp.output('stats', {oneRowPer: ranked.sku, columns: {
+      median: ranked.quantity.median({scale: 2}), p75: ranked.quantity.percentile('0.75', {scale: 2}),
+    }});
+    const recipe = rsp.recipe('window statistics', [base, ranked, stats]);
+    assert.equal(recipe.hash, 'fb5878375855d71afc1586441ea3d1360b4f0e291b4090f57905932a9b4a6bd1');
+    const rows = await collect(recipe, some('lines'));
+    assert.deepEqual(column(rows.ranked, 'position'), [2n, 1n, 1n, 1n]);
+    assert.deepEqual(column(rows.ranked, 'running'), ['5', '3', '1', '5']);
+    const a = rows.stats.find(row => row.sku === 'A');
+    assert.deepEqual([a.median, a.p75], ['2.50', '2.75']);
+    assert.throws(() => ranked.running.sum(), /rows repeat/);
+  });
+
+  test('graduated charges split usage across a looked-up schedule', async () => {
+    const bands = rsp.source('bands', rsp.record({
+      id: rsp.text(), sku: rsp.text(), lower: rsp.decimal(), upper: rsp.decimal({nullable: true}), rate: rsp.decimal(),
+    }, {identity: 'id'}));
+    const band = lines.details(bands, {on: {sku: lines.sku}});
+    const charge = rsp.graduated(lines.quantity, {
+      lower: band.lower, upper: band.upper, rate: band.rate, bounds: 'half_open', scale: 2,
+    });
+    const review = rsp.output('review', {oneRowPer: lines, columns: {id: lines.id, charge}});
+    const recipe = rsp.recipe('graduated charges', review);
+    assert.equal(recipe.hash, '05f4fe1b191da37da526eea240ad3bc625957c29792a88cac9b40c582cf2f190');
+    const {review: rows} = await collect(recipe, {
+      ...some('lines'), bands: 'id,sku,lower,upper,rate\n1,A,0,2,5\n2,A,2,\\N,3\n',
+    });
+    assert.deepEqual(column(rows, 'charge'), ['10.00', '13.00', null, null]);
+  });
+
+  test('regular expressions match, extract and replace text', async () => {
+    const items = rsp.source('items', rsp.record({id: rsp.text(), code: rsp.text({nullable: true})}, {identity: 'id'}));
+    const pattern = '([A-Z]+)-([0-9]+)';
+    const recipe = rsp.recipe('regex', rsp.output('out', {oneRowPer: items, columns: {
+      matches: items.code.regexMatch(pattern), suffix: items.code.regexExtract(pattern, 2),
+      clean: items.code.regexReplace(pattern, 'X'),
+    }}));
+    assert.equal(recipe.hash, '5b2649876f68f35e6129430babc1577e656d54386dd1ae8af13ce526a877b887');
+    const {out} = await collect(recipe, {items: 'id,code\n1,EU-10 US-20\n2,other\n3,\\N\n'});
+    assert.deepEqual(out.map(values), [
+      {matches: true, suffix: '10', clean: 'X US-20'},
+      {matches: false, suffix: null, clean: 'other'},
+      {matches: null, suffix: null, clean: null},
+    ]);
+    assert.throws(() => rsp.recipe('bad', rsp.output('out', {oneRowPer: items, columns: {
+      matches: items.code.regexMatch('['),
+    }})), /regular expression/);
+  });
+
+  test('timestamps preserve exact instants and use local calendar parts', async () => {
+    const events = rsp.source('events', rsp.record({id: rsp.text(), at: rsp.timestamp({nullable: true})}, {identity: 'id'}));
+    const zone = 'America/New_York';
+    const recipe = rsp.recipe('timestamps', rsp.output('out', {oneRowPer: events, columns: {
+      day: events.at.toDate(zone), hour: events.at.hour(zone), instant: events.at.addSeconds(1).toText(),
+    }}));
+    assert.equal(recipe.hash, 'f874b67347ae1c9cffd7b65b60ba73d7fa279fb9728588581f537d10fe1b4be7');
+    const {out} = await collect(recipe, {events:
+      'id,at\nleap,2024-03-01T00:00:00.123456789Z\nbefore,2024-03-10T01:59:59-05:00\n' +
+      'after,2024-03-10T03:00:00-04:00\nmissing,\\N\n'});
+    assert.deepEqual(out.map(values), [
+      {day: '2024-02-29', hour: 19n, instant: '2024-03-01T00:00:01.123456789Z'},
+      {day: '2024-03-10', hour: 1n, instant: '2024-03-10T07:00:00Z'},
+      {day: '2024-03-10', hour: 3n, instant: '2024-03-10T07:00:01Z'},
+      {day: null, hour: null, instant: null},
+    ]);
+    await assert.rejects(collect(recipe, {events: 'id,at\nbad,2024-03-10T02:30:00\n'}), /timestamp/i);
+  });
+
   test('values', async () => {
     const big = lines.quantity.atLeast(3);
     const {out} = await collect(oneOutput(lines, {

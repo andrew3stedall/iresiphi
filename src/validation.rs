@@ -37,7 +37,6 @@ pub use schema::output_schema;
 pub use values::{canonical_value, value_type};
 pub(crate) use {
     bound::check_files_have_sources,
-    check_populations::calendar_month,
     declarations::{
         activity, completeness_rule, finished_columns, key_field, key_path, key_reads,
         population_output, relationship_reads,

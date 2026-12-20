@@ -177,8 +177,8 @@ pub(super) fn summarise<'a>(
     cancel: &AtomicBool,
 ) -> Result<(serde_json::Value, usize)> {
     let evidence_before = results.count(Record::Primary);
-    let full_evidence = policy.evidence == Evidence::Full;
-    if !output.stack.is_empty() {
+    let full_evidence = policy.evidence.includes_resolved();
+    if !output.stack.is_empty() || !output.windows.is_empty() {
         let parts: Vec<&'a str> = output.read_outputs(recipe).collect();
         return stacked(recipe, output, &parts, finished, results, policy, cancel);
     }
@@ -228,6 +228,7 @@ pub(super) fn summarise<'a>(
                 relationships: smallvec::SmallVec::new(),
                 source: (&row.reference).into(),
                 status: row.status,
+                tiers: BTreeMap::new(),
             };
             results.record(
                 Record::Primary,
@@ -267,7 +268,7 @@ fn stacked<'a>(
     cancel: &AtomicBool,
 ) -> Result<(serde_json::Value, usize)> {
     let evidence_before = results.count(Record::Primary);
-    let full_evidence = policy.evidence == Evidence::Full;
+    let full_evidence = policy.evidence.includes_resolved();
     // Each part has a row for each record of a source or population, which is where
     // the row came from.
     let origin = |part: &'a str| -> String {
@@ -283,6 +284,22 @@ fn stacked<'a>(
             rows.iter().map(|row| (origin(part), row))
         })
         .collect();
+    let mut window_values = Vec::new();
+    let mut window_budget = finished.limit.saturating_sub(finished.retained);
+    if !output.windows.is_empty() {
+        let values: Vec<_> = rows.iter().map(|(_, row)| &row.values).collect();
+        for window in &output.windows {
+            let values = super::windows::calculate(window, &values, cancel, &mut window_budget)
+                .map_err(|error| {
+                    tag_expr(
+                        error,
+                        format!("output:{}/window:{}", output.id, window.name),
+                        &window.name,
+                    )
+                })?;
+            window_values.push(values.into_iter());
+        }
+    }
     let mut standings: BTreeMap<Standing, usize> = BTreeMap::new();
     let mut made = Vec::with_capacity(rows.len());
     for (index, (origin, row)) in rows.iter().enumerate() {
@@ -310,6 +327,26 @@ fn stacked<'a>(
             })?;
             values.insert(column.name.clone(), value);
         }
+        if !output.windows.is_empty() {
+            let row_bytes = crate::admission::result_row_size(&values)
+                .saturating_add(row.reference.location.len())
+                .saturating_add(text_bytes(&row.causes));
+            window_budget = window_budget.checked_sub(row_bytes).ok_or_else(|| {
+                Error::new(
+                    "RESOURCE_LIMIT",
+                    Phase::Execution,
+                    "window output rows exceed limits.retained_bytes",
+                )
+                .with_subject(format!("output:{}", output.id))
+                .with_check("budget")
+            })?;
+        }
+        for (window, calculated) in output.windows.iter().zip(&mut window_values) {
+            values.insert(
+                window.name.clone(),
+                calculated.next().expect("window covers every row"),
+            );
+        }
         values.insert("_status".into(), row.status.into());
         values.insert("_reason".into(), row.reason.clone());
         let reference = SourceReference {
@@ -336,6 +373,7 @@ fn stacked<'a>(
                 relationships: smallvec::SmallVec::new(),
                 source: (&reference).into(),
                 status: row.status,
+                tiers: BTreeMap::new(),
             };
             results.record(
                 Record::Primary,
@@ -345,7 +383,7 @@ fn stacked<'a>(
         made.push((values, row.status, row.causes.clone(), reference));
     }
     let tally = |standing| standings.get(&standing).copied().unwrap_or(0);
-    let count = serde_json::json!({
+    let mut count = serde_json::json!({
         "source_rows": rows.len(),
         "eligible_rows": rows.len(),
         "output_rows": rows.len(),
@@ -354,6 +392,13 @@ fn stacked<'a>(
         "incomplete_rows": tally(Standing::Incomplete),
         "stacked": parts,
     });
+    if !output.windows.is_empty() {
+        count
+            .as_object_mut()
+            .expect("count object")
+            .remove("stacked");
+        count["windows"] = serde_json::json!(output.windows.len());
+    }
     drop(rows);
     let names = finished.names(&output.id);
     for (values, status, causes, reference) in made {

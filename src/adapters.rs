@@ -18,6 +18,7 @@ mod identities;
 mod json;
 mod json_records;
 mod key_records;
+pub(crate) use key_records::PeriodInterval;
 mod leave_out;
 mod loading;
 mod materialize;

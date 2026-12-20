@@ -82,8 +82,7 @@ const DEFERRED_OPERATIONS: [&str; 18] = [
     "tier",
 ];
 
-const DEFERRED_TYPES: [&str; 7] = [
-    "timestamp",
+const DEFERRED_TYPES: [&str; 6] = [
     "timestamp_tz",
     "time",
     "float",

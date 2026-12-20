@@ -30,4 +30,12 @@ Through the public validate/explain/run seam:
 
 ## Out of scope
 
-Removing the repetition inside `full` evidence (each primary record still embeds its candidates, which the candidate table also holds). Sampling. Recording evidence for chosen lines or outputs. Re-deriving evidence for one line after a run. A level that records nothing.
+The opt-in `full_compact` policy records the same lines as `full`. For to-one
+relationships, each entry in a primary relationship's `candidates` array is
+a source reference. Resolve it in candidate evidence by matching the primary
+`output` and `source`, the lookup's `relationship`, and the reference against
+`output`, `anchor`, `relationship`, and `candidate` respectively. Candidate
+evidence holds both the original and projected fields. The manifest records
+the selected level in `evidence.level`.
+
+Sampling. Recording evidence for chosen lines or outputs. Re-deriving evidence for one line after a run. A level that records nothing.

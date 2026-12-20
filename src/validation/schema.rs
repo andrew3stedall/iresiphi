@@ -93,11 +93,31 @@ fn line_columns(r: &Recipe, out: &Output, grain: &[String]) -> Vec<Json> {
         .columns
         .iter()
         .map(|c| column(r, out, c, "column", grain));
+    let windows = out.windows.iter().map(|window| {
+        json!({
+            "name": window.name,
+            "type": super::check_outputs::window_type(r, out, window).ok(),
+            "role": "window",
+            "ownership": "broadcast",
+            "grain": grain,
+            "window": window,
+        })
+    });
     let allocations = out
         .allocations
         .iter()
         .map(|a| allocation_column(r, a, grain));
-    columns.chain(allocations).collect()
+    let graduated = out.graduated.iter().map(|tier| {
+        json!({
+            "name":tier.name,"type":Type::Decimal,"role":"graduated","ownership":"owned",
+            "grain":grain,"graduated":tier,
+        })
+    });
+    columns
+        .chain(allocations)
+        .chain(windows)
+        .chain(graduated)
+        .collect()
 }
 
 /// The columns of an output with a row for each group: its keys, the measures that are

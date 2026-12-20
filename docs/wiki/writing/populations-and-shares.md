@@ -41,7 +41,7 @@ South,2026-02,30.00
 ## `population`
 
 ```python signature
-rsp.population(id, record, *, each, months, where=None)
+rsp.population(id, record, *, each, months=None, periods=None, calendar="month", boundaries=None, where=None)
 ```
 
 | Argument | Meaning |
@@ -177,3 +177,15 @@ c 2026-02 30.00 30.00
 
 - [Explicit populations and allocation](../../allocation.md): what each option decides, and what a run checks
 - [Population and allocation builders](../builders/populations-and-allocation.md): the same declarations in the document
+
+## Other calendars and graduated charges
+
+Declare a period field and use the same calendar in the population and its
+date-based relationships. Graduated charges use a one-to-many relationship
+to the source that describes the bands and their rates.
+
+```python signature
+rsp.period()
+rsp.in_period(date, period, *, calendar)
+rsp.graduated(quantity, *, lower, upper, rate, bounds, scale, rounding="half_even")
+```

@@ -75,7 +75,12 @@ pub(super) fn group(
             }
             result.insert(
                 aggregate.name.clone(),
-                reduce(values.iter(), aggregate.function).map_err(|e| {
+                reduce(
+                    values.iter(),
+                    aggregate.function,
+                    aggregate.order_statistic.as_ref(),
+                )
+                .map_err(|e| {
                     tag_expr(
                         e,
                         format!("output:{}/aggregate:{}", output.id, aggregate.name),

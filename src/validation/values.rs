@@ -40,6 +40,10 @@ pub fn value_type(v: &Value) -> Result<Option<Type>> {
                 .map_err(|_| error("INVALID_VALUE", "invalid calendar date"))?;
             Some(Type::Date)
         }
+        Value::Timestamp { value } => {
+            crate::dates::parse_timestamp_strict(value, Phase::Validation)?;
+            Some(Type::Timestamp)
+        }
     })
 }
 
@@ -67,6 +71,9 @@ pub fn canonical_value(v: &Value) -> Result<Value> {
             value: crate::scalar::Decimal::parse(value)
                 .expect("validated")
                 .to_smolstr(),
+        },
+        Value::Timestamp { value } => Value::Timestamp {
+            value: crate::dates::canonical_timestamp(value, Phase::Validation).expect("validated"),
         },
         other => other.clone(),
     })

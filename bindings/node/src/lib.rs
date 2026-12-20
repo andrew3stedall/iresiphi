@@ -158,6 +158,7 @@ impl CancelToken {
     }
 }
 pub struct RunTask {
+    format: iresiphi::sink::BundleFormat,
     recipe: Recipe,
     access: Access,
     cancel: CancellationToken,
@@ -173,7 +174,14 @@ impl Task for RunTask {
             destination,
         } = &self.access;
         let report = match destination {
-            Some(path) => context.run_bundle(&self.recipe, bindings, policy, path, &self.cancel),
+            Some(path) => context.run_bundle_with_format(
+                &self.recipe,
+                bindings,
+                policy,
+                path,
+                self.format,
+                &self.cancel,
+            ),
             None => context.run(&self.recipe, bindings, policy, &self.cancel),
         };
         Ok(serde_json::to_string(&report).map_err(|e| napi::Error::from_reason(e.to_string()))?)
@@ -189,9 +197,20 @@ pub fn execute(
     policy: Option<String>,
     destination: Option<String>,
     cancel: &CancelToken,
+    bundle_format: Option<String>,
 ) -> napi::Result<AsyncTask<RunTask>> {
     let prepare = || -> Result<RunTask, iresiphi::Error> {
+        let format =
+            iresiphi::sink::BundleFormat::parse(bundle_format.as_deref().unwrap_or("csv"))?;
+        if destination.is_none() && format != iresiphi::sink::BundleFormat::Csv {
+            return Err(iresiphi::Error::new(
+                "INVALID_BUNDLE_FORMAT",
+                iresiphi::model::Phase::Delivery,
+                "bundleFormat requires a destination",
+            ));
+        }
         Ok(RunTask {
+            format,
             recipe: Recipe::from_json(&text)?,
             access: access(&bindings, policy.as_deref(), destination.as_deref())?,
             cancel: cancel.inner.clone(),

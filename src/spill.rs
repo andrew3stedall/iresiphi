@@ -52,6 +52,7 @@ fn put_value(to: &mut Vec<u8>, value: ValueRef<'_>) {
         ValueRef::Int64(text) => (4, Some(text)),
         ValueRef::Decimal(text) => (5, Some(text)),
         ValueRef::Date(text) => (6, Some(text)),
+        ValueRef::Timestamp(text) => (7, Some(text)),
     };
     to.push(tag);
     if let Some(text) = text {
@@ -252,7 +253,7 @@ impl<'a> Reader<'a> {
     fn skip_value(&mut self) -> Option<()> {
         match self.tag()? {
             0..=2 => {}
-            3..=6 => {
+            3..=7 => {
                 self.text_bytes()?;
             }
             _ => return None,
@@ -269,6 +270,7 @@ impl<'a> Reader<'a> {
             4 => ValueRef::Int64(self.text()?),
             5 => ValueRef::Decimal(self.text()?),
             6 => ValueRef::Date(self.text()?),
+            7 => ValueRef::Timestamp(self.text()?),
             _ => return None,
         })
     }

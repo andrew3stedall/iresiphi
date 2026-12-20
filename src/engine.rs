@@ -29,8 +29,10 @@ mod report;
 mod status;
 mod summaries;
 mod temporal;
+mod tiers;
 mod totals;
 mod unwritten;
+mod windows;
 
 use crate::admission::{RunControl, busy, run_id};
 use crate::cancel::{Cancellation, RunPhase};
@@ -509,11 +511,31 @@ impl ExecutionContext {
         destination: &std::path::Path,
         cancel: &C,
     ) -> RunReport {
+        self.run_bundle_with_format(
+            recipe,
+            bindings,
+            policy,
+            destination,
+            crate::sink::BundleFormat::Csv,
+            cancel,
+        )
+    }
+
+    /// Deliver a bundle with the selected table encoding.
+    pub fn run_bundle_with_format<C: Cancellation + ?Sized>(
+        &self,
+        recipe: &Recipe,
+        bindings: &Bindings,
+        policy: &Policy,
+        destination: &std::path::Path,
+        format: crate::sink::BundleFormat,
+        cancel: &C,
+    ) -> RunReport {
         let Some(_busy) = self.admit() else {
             return busy(policy);
         };
         let control = RunControl::new(&cancel, policy);
-        let staged = match crate::sink::Staged::open(destination, policy, control.cancel()) {
+        let mut staged = match crate::sink::Staged::open(destination, policy, control.cancel()) {
             Ok(staged) => staged,
             Err(error) => {
                 let mut report = finish_failed(
@@ -525,10 +547,11 @@ impl ExecutionContext {
                     &Progress::default(),
                 );
                 control.record(&mut report, recipe, policy);
-                crate::admission::undelivered(&mut report, Default::default());
+                crate::admission::undelivered(&mut report, Default::default(), format);
                 return report;
             }
         };
+        staged.format = format;
         let schema = serde_json::Value::Object(crate::admission::output_schema(recipe));
         let mut bundled = crate::results::Bundled::new(staged, schema);
         let mut report = self.run_admitted(recipe, bindings, policy, &control, &mut bundled);
@@ -543,7 +566,7 @@ impl ExecutionContext {
                         error.context = Some(crate::sink::leftover_context(&cleanup));
                     }
                 }
-                crate::admission::undelivered(&mut report, cleanup);
+                crate::admission::undelivered(&mut report, cleanup, format);
             }
             return report;
         }

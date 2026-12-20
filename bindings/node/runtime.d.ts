@@ -10,7 +10,7 @@ export type Bindings = {[source: string]: Binding};
 export type Policy = PolicyOptions & (
   | {allowed_read_roots: string[]; allowed_output_roots: string[]}
   | {allowed_read_roots?: undefined; allowed_output_roots?: undefined});
-export interface PolicyOptions {limits?: {[key: string]: number | bigint}; diagnostic_values?: boolean; placement?: 'local' | 'prefer_source' | 'require_source'; transfers?: 'none' | 'keys'; evidence?: 'problems' | 'full'; spill_directory?: string}
+export interface PolicyOptions {limits?: {[key: string]: number | bigint}; diagnostic_values?: boolean; placement?: 'local' | 'prefer_source' | 'require_source'; transfers?: 'none' | 'keys'; evidence?: 'problems' | 'full' | 'full_compact'; spill_directory?: string}
 export interface Diagnostic extends RecordData {
   code: string; phase: string; message: string; severity: string;
   /** How to correct the problem. */
@@ -105,6 +105,7 @@ export interface RunSettings {
   signal?: AbortSignal;
   /** Writes the outputs to a new directory instead of keeping them in the result. `readBundle` reads it. */
   destination?: string;
+  bundleFormat?: "csv" | "parquet" | "arrow";
   policy?: Policy;
 }
 /**
@@ -127,6 +128,6 @@ export class Pipeline {
   constructor(recipe: Recipe, bindings: Bindings, policy?: Policy);
   explain(): RecordData;
   collect(settings?: {signal?: AbortSignal}): Promise<Run>;
-  run(destination: string, settings?: {signal?: AbortSignal}): Promise<Run>;
+  run(destination: string, settings?: Pick<RunSettings, "signal" | "bundleFormat">): Promise<Run>;
 }
 export function plan(recipe: Recipe, bindings: Bindings, policy?: Policy): Pipeline;

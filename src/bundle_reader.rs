@@ -2,6 +2,7 @@
 //! whose files do not match its schema.
 use crate::{
     bundle::{MANIFEST_FILE, SCHEMA_FILE, bundle_file_name, fail, io_error},
+    bundle_columnar::{self, BundleFormat, TableSchema},
     model::{Error, Result, Type, Value},
 };
 use serde::Deserialize;
@@ -40,6 +41,12 @@ fn check_bundle_date(text: &str) -> CellResult<()> {
     valid_bundle_date(text).then_some(()).ok_or("date")
 }
 
+fn check_bundle_timestamp(text: &str) -> CellResult<()> {
+    crate::dates::parse_timestamp_strict(text, crate::model::Phase::Delivery)
+        .map(|_| ())
+        .map_err(|_| "timestamp")
+}
+
 fn check_bundle_decimal(text: &str) -> CellResult<()> {
     crate::scalar::Decimal::validate_fixed_text(text).map_err(|_| "decimal")
 }
@@ -75,6 +82,7 @@ fn decode_into(text: &str, data_type: Option<&Type>, slot: &mut Value) -> CellRe
         Value::String { value } => update_bundle_text(value, text, |_| Ok(())),
         Value::Int64 { value } => update_bundle_text(value, text, check_bundle_int),
         Value::Date { value } => update_bundle_text(value, text, check_bundle_date),
+        Value::Timestamp { value } => update_bundle_text(value, text, check_bundle_timestamp),
         Value::Decimal { value } => update_bundle_text(value, text, check_bundle_decimal),
         Value::Boolean { value } => {
             *value = bundle_boolean(text)?;
@@ -93,6 +101,10 @@ fn decode_into(text: &str, data_type: Option<&Type>, slot: &mut Value) -> CellRe
                 Some(Type::Date) => {
                     check_bundle_date(text)?;
                     Value::Date { value: text.into() }
+                }
+                Some(Type::Timestamp) => {
+                    check_bundle_timestamp(text)?;
+                    Value::Timestamp { value: text.into() }
                 }
                 Some(Type::Decimal) => {
                     check_bundle_decimal(text)?;
@@ -155,11 +167,12 @@ impl TableRows<'_> {
     }
 }
 
-/// Open each table of a complete bundle in schema order, after checking its CSV
-/// header against the schema, and hand its row reader to `table`.
+type VisitRows<'a> = dyn FnOnce(&mut dyn FnMut(&mut [Value]) -> Result<()>) -> Result<()> + 'a;
+
+/// Open each table of a complete bundle in schema order and validate its schema.
 fn for_each_table(
     bundle: &Path,
-    mut table: impl FnMut(&str, &[&str], &mut TableRows<'_>) -> Result<()>,
+    mut table: impl FnMut(&str, &[&str], Box<VisitRows<'_>>) -> Result<()>,
 ) -> Result<()> {
     let read = |file: &str| -> Result<serde_json::Value> {
         let bytes = std::fs::read(bundle.join(file)).map_err(io_error)?;
@@ -169,17 +182,49 @@ fn for_each_table(
         return Err(fail("INVALID_BUNDLE", "bundle manifest is not complete"));
     }
     let schema = read(SCHEMA_FILE)?;
-    let files = schema["csv"]["files"]
+    let format = if let Some(columnar) = schema.get("columnar") {
+        match BundleFormat::deserialize(&columnar["format"]) {
+            Ok(format @ (BundleFormat::Arrow | BundleFormat::Parquet)) => format,
+            _ => return Err(fail("INVALID_BUNDLE", "invalid columnar table format")),
+        }
+    } else {
+        BundleFormat::Csv
+    };
+    let layout = if format == BundleFormat::Csv {
+        "csv"
+    } else {
+        "columnar"
+    };
+    let files = schema[layout]["files"]
         .as_object()
         .ok_or_else(|| fail("INVALID_BUNDLE", "schema lists no files"))?;
     for (name, file) in files {
         let file = file
             .as_str()
-            .filter(|f| bundle_file_name(f.as_bytes()))
+            .filter(|f| {
+                bundle_file_name(f.as_bytes())
+                    && Path::new(f)
+                        .extension()
+                        .is_some_and(|ext| ext == format.extension())
+            })
             .ok_or_else(|| fail("INVALID_BUNDLE", "invalid table file name"))?;
         let columns = schema["tables"][name]["columns"]
             .as_array()
             .ok_or_else(|| fail("INVALID_BUNDLE", format!("no columns for {name}")))?;
+        let names: Vec<&str> = columns
+            .iter()
+            .map(|column| column["name"].as_str().unwrap_or_default())
+            .collect();
+        if format != BundleFormat::Csv {
+            let file = File::open(bundle.join(file)).map_err(io_error)?;
+            let typed = TableSchema::new(&schema["tables"][name]["columns"])?;
+            table(
+                name,
+                &names,
+                Box::new(move |visit| bundle_columnar::visit(file, format, typed, visit)),
+            )?;
+            continue;
+        }
         let mut reader = csv::ReaderBuilder::new()
             .has_headers(true)
             .from_path(bundle.join(file))
@@ -194,10 +239,6 @@ fn for_each_table(
         {
             return Err(fail("INVALID_BUNDLE", format!("header mismatch in {name}")));
         }
-        let names: Vec<&str> = columns
-            .iter()
-            .map(|column| column["name"].as_str().unwrap_or_default())
-            .collect();
         let mut rows = TableRows {
             table: name,
             names: &names,
@@ -210,7 +251,16 @@ fn for_each_table(
             values: vec![Value::Null; names.len()],
             row: 0,
         };
-        table(name, &names, &mut rows)?;
+        table(
+            name,
+            &names,
+            Box::new(move |visit| {
+                while let Some(values) = rows.next()? {
+                    visit(values)?;
+                }
+                Ok(())
+            }),
+        )?;
     }
     Ok(())
 }
@@ -237,13 +287,14 @@ pub fn read_bundle(bundle: &Path) -> Result<BTreeMap<String, Vec<BTreeMap<String
             .map(|name| (name.to_owned(), Value::Null))
             .collect();
         let mut decoded = Vec::new();
-        while let Some(values) = rows.next()? {
+        rows(&mut |values| {
             let mut row = empty_row.clone();
             for (value, &index) in row.values_mut().zip(&sorted_indexes) {
                 *value = std::mem::replace(&mut values[index], Value::Null);
             }
             decoded.push(row);
-        }
+            Ok(())
+        })?;
         tables.insert(table.to_owned(), decoded);
         Ok(())
     })?;
@@ -270,9 +321,6 @@ pub fn visit_bundle_rows(
     mut visit: impl FnMut(&str, &[&str], &[Value]) -> Result<()>,
 ) -> Result<()> {
     for_each_table(bundle, |table, names, rows| {
-        while let Some(values) = rows.next()? {
-            visit(table, names, values)?;
-        }
-        Ok(())
+        rows(&mut |values| visit(table, names, values))
     })
 }

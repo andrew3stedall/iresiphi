@@ -28,7 +28,10 @@ pub(super) fn bind_line(
             return Ok(column.expr.clone());
         }
         let value = values.get(name).cloned().unwrap_or(Value::Null);
-        if value == Value::Null && output.allocations.iter().any(|a| a.name == name) {
+        if value == Value::Null
+            && (output.allocations.iter().any(|a| a.name == name)
+                || output.graduated.iter().any(|tier| tier.name == name))
+        {
             return Ok(crate::validation::typed_null(Some(Type::Decimal)));
         }
         Ok(Expr::Literal { value })
@@ -50,6 +53,7 @@ pub(super) fn bind_line(
 pub(super) fn reduce<'a>(
     values: impl ExactSizeIterator<Item = &'a Value>,
     function: AggregateFunction,
+    order_statistic: Option<&OrderStatistic>,
 ) -> Result<Value> {
     let records = values.len();
     let mut values = values.filter(|v| **v != Value::Null);
@@ -67,6 +71,10 @@ pub(super) fn reduce<'a>(
             Ok(count(seen.len()))
         }
         AggregateFunction::Sum => sum(values),
+        AggregateFunction::Median | AggregateFunction::Percentile => {
+            let options = order_statistic.expect("validated order statistic options");
+            crate::scalar::order_statistic(values, function, options)
+        }
         AggregateFunction::Min | AggregateFunction::Max => {
             let wanted = if function == AggregateFunction::Min {
                 Ordering::Less
@@ -192,6 +200,7 @@ pub(super) fn prepare<'a>(
             if let Expr::Aggregate {
                 relationship,
                 function,
+                order_statistic,
                 field,
                 expr: calculation,
                 filter,
@@ -208,7 +217,7 @@ pub(super) fn prepare<'a>(
                 let reduced = DetailAggregate::new(
                     recipe,
                     rel,
-                    *function,
+                    (*function, order_statistic.as_ref()),
                     (field.as_deref(), calculation.as_deref()),
                     filter.as_deref(),
                     complete,
@@ -257,6 +266,7 @@ pub(super) fn prepare<'a>(
 pub(super) struct DetailAggregate<'a> {
     pub(super) rel: &'a Relationship,
     pub(super) function: AggregateFunction,
+    pub(super) order_statistic: Option<&'a OrderStatistic>,
     pub(super) field: Option<&'a str>,
     /// Reduced instead of `field`.
     pub(super) calculation: Option<&'a Expr>,
@@ -268,7 +278,7 @@ impl<'a> DetailAggregate<'a> {
     pub(super) fn new(
         recipe: &Recipe,
         rel: &'a Relationship,
-        function: AggregateFunction,
+        (function, order_statistic): (AggregateFunction, Option<&'a OrderStatistic>),
         (field, calculation): (Option<&'a str>, Option<&'a Expr>),
         filter: Option<&'a Expr>,
         complete: &[String],
@@ -278,6 +288,7 @@ impl<'a> DetailAggregate<'a> {
         Self {
             rel,
             function,
+            order_statistic,
             field,
             calculation,
             filter,
@@ -295,6 +306,7 @@ impl<'a> DetailAggregate<'a> {
         let Self {
             rel,
             function,
+            order_statistic,
             field,
             calculation,
             filter,
@@ -355,7 +367,11 @@ impl<'a> DetailAggregate<'a> {
         {
             return Ok(zero.clone());
         }
-        let value = reduce(values.iter().map(AsRef::as_ref), *function)?;
+        let value = reduce(
+            values.iter().map(AsRef::as_ref),
+            *function,
+            *order_statistic,
+        )?;
         // The numeric reducers build canonical text themselves. An extremum
         // comes directly from the source, so normalize it as a literal would.
         if matches!(function, AggregateFunction::Min | AggregateFunction::Max) {
@@ -410,6 +426,7 @@ impl<'a> OutputExpression<'a> {
             Expr::Aggregate {
                 relationship,
                 function,
+                order_statistic,
                 field,
                 expr: calculation,
                 filter,
@@ -418,7 +435,7 @@ impl<'a> OutputExpression<'a> {
                 let aggregate = DetailAggregate::new(
                     recipe,
                     rel,
-                    *function,
+                    (*function, order_statistic.as_ref()),
                     (field.as_deref(), calculation.as_deref()),
                     filter.as_deref(),
                     &output.complete,

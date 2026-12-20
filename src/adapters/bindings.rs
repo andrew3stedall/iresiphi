@@ -3,7 +3,7 @@ use super::{
     csv_settings::{CSV_SETTINGS, HEADER_ROW},
     encodings::{ENCODING, TextEncoding},
     err,
-    formats::{DATE_FORMAT, Formats, NUMBER_FORMAT},
+    formats::{DATE_FORMAT, Formats, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
     io_error,
     leave_out::{LEAVE_OUT, LeaveOut},
 };
@@ -74,12 +74,12 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
     check_files(binding)?;
     let allowed: &[&str] = match binding.adapter {
         Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => {
-            &[DATE_FORMAT, NUMBER_FORMAT]
+            &[DATE_FORMAT, TIMESTAMP_FORMAT, TIMEZONE, NUMBER_FORMAT]
         }
         Adapter::Csv => CSV_SETTINGS,
-        Adapter::Sqlite => &["table"],
-        Adapter::Postgres => &["database", "user", "schema", "table"],
-        Adapter::Snowflake => &["profile", "database", "schema", "table"],
+        Adapter::Sqlite => &["table", TIMEZONE],
+        Adapter::Postgres => &["database", "user", "schema", "table", TIMEZONE],
+        Adapter::Snowflake => &["profile", "database", "schema", "table", TIMEZONE],
         Adapter::Xlsx => return Ok(()),
     };
     match binding
@@ -105,7 +105,7 @@ pub(crate) fn declared_format(
     let mut declared = Formats::from_binding(source, binding)?.describe();
     for (key, value) in &binding.settings {
         let value = match key.as_str() {
-            DATE_FORMAT | NUMBER_FORMAT => continue,
+            DATE_FORMAT | TIMESTAMP_FORMAT | TIMEZONE | NUMBER_FORMAT => continue,
             ENCODING => TextEncoding::from_binding(binding)?.name().into(),
             key if key == LEAVE_OUT || binding.adapter == Adapter::Csv => value.clone(),
             _ => continue,

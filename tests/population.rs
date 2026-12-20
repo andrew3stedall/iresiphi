@@ -427,3 +427,89 @@ fn recipes_without_slice_two_declarations_keep_their_canonical_form() {
     let saved = recipe.to_json().unwrap();
     assert!(!saved.contains("populations"), "{saved}");
 }
+
+#[test]
+fn alternate_calendars_match_dates_to_declared_periods() {
+    for (calendar, values, first_period, first_count) in [
+        (
+            json!("day"),
+            json!(["2026-01-05", "2026-01-20"]),
+            "2026-01-05",
+            "1",
+        ),
+        (
+            json!({"week":{"start":"sunday"}}),
+            json!(["2026-01-04", "2026-01-18"]),
+            "2026-01-04",
+            "1",
+        ),
+        (
+            json!("quarter"),
+            json!(["2026-Q1", "2026-Q2"]),
+            "2026-Q1",
+            "2",
+        ),
+    ] {
+        let mut f = sales_fixture();
+        f.doc["populations"][0]["period"]["calendar"] = calendar.clone();
+        f.doc["populations"][0]["period"]["values"] = values;
+        f.doc["relationships"][0]["period"]["calendar"] = calendar.clone();
+        let report = f.succeeded();
+        assert_eq!(
+            report.manifest["populations"]["customer_sales"]["calendar"],
+            calendar
+        );
+        assert_eq!(
+            cell(
+                &report.tables["customer_sales"],
+                "A",
+                first_period,
+                "transactions"
+            ),
+            Some(first_count),
+        );
+    }
+}
+
+#[test]
+fn custom_calendar_reads_half_open_intervals_and_refuses_overlaps() {
+    use iresiphi::model::{Adapter, Binding};
+    let mut f = sales_fixture();
+    let calendar = f.dir.path().join("calendar.csv");
+    std::fs::write(
+        &calendar,
+        "label,start,end\nfirst,2026-01-01,2026-01-11\nsecond,2026-01-11,2026-03-01\n",
+    )
+    .unwrap();
+    f.bindings.insert(
+        "calendar".into(),
+        Binding {
+            adapter: Adapter::Csv,
+            path: calendar.into(),
+            settings: Default::default(),
+        },
+    );
+    f.doc["sources"].as_array_mut().unwrap().push(json!({
+        "id":"calendar","identity":["label"],"grain":["label"],"projection":{"fields":{
+            "label":{"path":"label","data_type":{"kind":"string"}},
+            "start":{"path":"start","data_type":{"kind":"date"}},
+            "end":{"path":"end","data_type":{"kind":"date"}}
+        }}
+    }));
+    f.doc["populations"][0]["period"] = json!({
+        "field":"month","calendar":"custom","from":{"source":"calendar","field":"label"},
+        "boundaries":{"start":"start","end":"end"}
+    });
+    f.doc["relationships"][0]["period"]["calendar"] = json!("custom");
+    let report = f.succeeded();
+    let table = &report.tables["customer_sales"];
+    assert_eq!(cell(table, "A", "first", "sales"), Some("60"));
+    assert_eq!(cell(table, "B", "first", "sales"), Some("0"));
+    assert_eq!(cell(table, "B", "second", "sales"), Some("320"));
+    f.write(
+        "calendar",
+        "label,start,end\nfirst,2026-01-01,2026-01-12\nsecond,2026-01-11,2026-03-01\n",
+    );
+    let failed = f.run();
+    assert_eq!(failed.diagnostics[0].code, "INVALID_PERIOD");
+}

@@ -8,6 +8,7 @@ pub mod access;
 mod admission;
 mod allocation;
 mod bundle;
+mod bundle_columnar;
 mod bundle_reader;
 pub mod cancel;
 mod dates;

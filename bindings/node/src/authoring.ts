@@ -8,7 +8,7 @@
  * catches misspelled names and mixed types. What it cannot see, such as combining values
  * of different rows, throws a TypeError on the line that holds it.
  */
-import type {RangeBounds, RecipeDocument, Rounding} from '../document';
+import type {Calendar, OrderStatistic, RangeBounds, RecipeDocument, Rounding, TruncateUnit, WindowColumn} from '../document';
 import {Recipe} from '../runtime';
 
 // ---------------------------------------------------------------- which row a value belongs to
@@ -91,17 +91,21 @@ const ref = (source: string, field: string, path: string[] = []): Json => ({op: 
 // ---------------------------------------------------------------- values
 
 /** The type of a value. */
-export type Kind = 'text' | 'decimal' | 'integer' | 'date' | 'boolean';
+export type Kind = 'text' | 'decimal' | 'integer' | 'date' | 'timestamp' | 'boolean';
 type Numeric = 'decimal' | 'integer';
+type Temporal = 'date' | 'timestamp';
+type Ordered = Numeric | Temporal;
+type DateTruncateUnit = 'year' | 'quarter' | 'month' | 'week' | 'day';
 /** What the recipe format calls each type. */
-const format = {text: 'string', decimal: 'decimal', integer: 'int64', date: 'date', boolean: 'boolean'} as const;
+const format = {text: 'string', decimal: 'decimal', integer: 'int64', date: 'date', timestamp: 'timestamp', boolean: 'boolean'} as const;
 
 /**
  * A constant beside a value of type K. A decimal is text such as `'1.10'`, or a whole
- * number. A date is text such as `'2026-01-31'`.
+ * number. A date is text such as `'2026-01-31'`. A timestamp is ISO 8601 UTC/offset text
+ * such as `'2026-01-31T12:00:00Z'`.
  */
 export type Constant<K extends Kind = Kind> =
-  K extends 'text' | 'date' ? string : K extends 'boolean' ? boolean : K extends 'integer' ? number | bigint : string | number | bigint;
+  K extends 'text' | 'date' | 'timestamp' ? string : K extends 'boolean' ? boolean : K extends 'integer' ? number | bigint : string | number | bigint;
 /** A value of type K, or a constant that can stand beside one. */
 export type Operand<K extends Kind> = Expr<K> | Constant<K>;
 type Condition = Expr<'boolean'>;
@@ -110,6 +114,12 @@ type AnyExpr = Expr<any>;
 export interface Where {where?: Expr<'boolean'>}
 
 /** How an average gives an exact decimal, and which rows it reads. */
+export interface PercentileOptions extends Where {
+  scale: number;
+  interpolation?: OrderStatistic['interpolation'];
+  rounding?: Rounding;
+}
+
 export interface Average extends Where {
   /** How many decimal places to keep, from 0 to 38. */
   scale: number;
@@ -226,6 +236,24 @@ class Expr<K extends Kind> {
     plain('by', by, true);
     return onText(this, `replace(${JSON.stringify(old)}, ${JSON.stringify(by)})`, {op: 'replace', old, new: by});
   }
+  /** Whether any part of the text matches the literal regular expression. */
+  regexMatch(this: Expr<K & 'text'>, pattern: string): Expr<'boolean'> {
+    plain('pattern', pattern, true);
+    return onText(this, `regexMatch(${JSON.stringify(pattern)})`, {op: 'regex_match', pattern}, 'boolean');
+  }
+  /** Capture group from the first match, or null. Zero returns the whole match. */
+  regexExtract(this: Expr<K & 'text'>, pattern: string, group = 0): Expr<'text'> {
+    plain('pattern', pattern, true);
+    whole('group', group);
+    if (group < 0) throw new TypeError('group must be nonnegative');
+    return onText(this, `regexExtract(${JSON.stringify(pattern)}, ${group})`, {op: 'regex_extract', pattern, group});
+  }
+  /** Replace the first regular-expression match with literal replacement text. */
+  regexReplace(this: Expr<K & 'text'>, pattern: string, replacement: string): Expr<'text'> {
+    plain('pattern', pattern, true);
+    plain('replacement', replacement, true);
+    return onText(this, `regexReplace(${JSON.stringify(pattern)}, ${JSON.stringify(replacement)})`, {op: 'regex_replace', pattern, replacement});
+  }
   /** The text made `length` characters long by putting `fill` before it: `.padStart(6, '0')` makes `42` into `000042`. A longer text is unchanged. */
   padStart(this: Expr<K & 'text'>, length: number, fill: string): Expr<'text'> { return pad(this, 'padStart', length, fill, 'start'); }
   /** The text made `length` characters long by putting `fill` after it. */
@@ -244,11 +272,88 @@ class Expr<K extends Kind> {
     const days = pair(this, 'daysSince', 'days_between', earlier, 'integer');
     return new Expr('integer', {op: 'days_between', start: days.declared.right, end: days.declared.left}, days.text, days.scope, days.uses);
   }
+  /** The UTC timestamp `seconds` later, or earlier when negative. */
+  addSeconds(this: Expr<K & 'timestamp'>, seconds: Operand<'integer'>): Expr<'timestamp'> {
+    if (this.kind !== 'timestamp') throw new TypeError(`cannot write ${this}.addSeconds(): ${this} is ${this.kind as Kind}, not a timestamp`);
+    if (!(seconds instanceof Expr) && typeof seconds !== 'bigint') whole('seconds', seconds);
+    const by: AnyExpr = seconds instanceof Expr ? seconds : literal('integer', seconds as number | bigint);
+    if (by.kind !== 'integer') throw new TypeError(`seconds is a whole number, and ${by} is ${by.kind}; convert it with .toInteger()`);
+    return new Expr('timestamp', {op: 'add_seconds', expr: this.declared, seconds: by.declared}, `${this.text}.addSeconds(${by.text})`, sameRows(this, by), [...this.uses, ...by.uses]);
+  }
+  /** How many whole seconds this timestamp is after `earlier`. Negative when it is before. */
+  secondsSince(this: Expr<K & 'timestamp'>, earlier: Operand<K & 'timestamp'>): Expr<'integer'> {
+    if (this.kind !== 'timestamp') throw new TypeError(`cannot write ${this}.secondsSince(): ${this} is ${this.kind as Kind}, not a timestamp`);
+    const secs = pair(this, 'secondsSince', 'seconds_between', earlier, 'integer');
+    return new Expr('integer', {op: 'seconds_between', start: secs.declared.right, end: secs.declared.left}, secs.text, secs.scope, secs.uses);
+  }
+  /** Calendar year of a date, or of a timestamp in `timezone` (UTC when omitted). */
+  year(this: Expr<K & Temporal>, timezone?: K extends 'timestamp' ? string : never): Expr<'integer'> { return datePart(this, 'year', 'year', timezone); }
+  /** Calendar quarter (1 to 4) of a date, or of a timestamp in `timezone` (UTC when omitted). */
+  quarter(this: Expr<K & Temporal>, timezone?: K extends 'timestamp' ? string : never): Expr<'integer'> { return datePart(this, 'quarter', 'quarter', timezone); }
+  /** Calendar month (1 to 12) of a date, or of a timestamp in `timezone` (UTC when omitted). */
+  month(this: Expr<K & Temporal>, timezone?: K extends 'timestamp' ? string : never): Expr<'integer'> { return datePart(this, 'month', 'month', timezone); }
+  /** ISO 8601 week number (1 to 53) of a date, or of a timestamp in `timezone` (UTC when omitted). */
+  week(this: Expr<K & Temporal>, timezone?: K extends 'timestamp' ? string : never): Expr<'integer'> { return datePart(this, 'week', 'week', timezone); }
+  /** Day of month (1 to 31) of a date, or of a timestamp in `timezone` (UTC when omitted). */
+  day(this: Expr<K & Temporal>, timezone?: K extends 'timestamp' ? string : never): Expr<'integer'> { return datePart(this, 'day', 'day', timezone); }
+  /** ISO 8601 day of week (1 = Monday to 7 = Sunday) of a date or timestamp. */
+  dayOfWeek(this: Expr<K & Temporal>, timezone?: K extends 'timestamp' ? string : never): Expr<'integer'> { return datePart(this, 'dayOfWeek', 'day_of_week', timezone); }
+  /** Hour of day (0 to 23) of a timestamp in `timezone` (UTC when omitted). */
+  hour(this: Expr<K & 'timestamp'>, timezone?: string): Expr<'integer'> { return datePart(this, 'hour', 'hour', timezone, true); }
+  /** Truncate a date or timestamp down to the start of `unit`. */
+  truncate(
+    this: Expr<K & Temporal>,
+    unit: K extends 'timestamp' ? TruncateUnit : DateTruncateUnit,
+    timezone?: K extends 'timestamp' ? string : never,
+  ): Expr<K> {
+    const valid: readonly TruncateUnit[] = ['year', 'quarter', 'month', 'week', 'day', 'hour', 'minute', 'second'];
+    if (!valid.includes(unit)) throw new TypeError(`truncate unit must be one of ${valid.join(', ')}, not ${unit}`);
+    if (this.kind !== 'date' && this.kind !== 'timestamp')
+      throw new TypeError(`cannot write ${this}.truncate(): ${this} is ${this.kind as Kind}, not a date or timestamp`);
+    if (this.kind === 'date') {
+      if (unit === 'hour' || unit === 'minute' || unit === 'second')
+        throw new TypeError(`cannot truncate a calendar date to '${unit}'; only timestamps have sub-day units`);
+      if (timezone !== undefined) throw new TypeError('timezone applies only to timestamps; a calendar date has no time zone');
+    } else if (timezone !== undefined) plain('timezone', timezone);
+    const declared = stated({op: 'truncate', expr: this.declared, unit, timezone});
+    const call = timezone === undefined ? `truncate(${JSON.stringify(unit)})` : `truncate(${JSON.stringify(unit)}, ${JSON.stringify(timezone)})`;
+    return change(this, this.kind, declared, call) as Expr<K>;
+  }
 
   toText(): Expr<'text'> { return cast(this, 'text', 'toText()'); }
   toInteger(): Expr<'integer'> { return cast(this, 'integer', 'toInteger()'); }
   toDecimal(): Expr<'decimal'> { return cast(this, 'decimal', 'toDecimal()'); }
-  toDate(): Expr<'date'> { return cast(this, 'date', 'toDate()'); }
+  /** Convert to a calendar date. Converting a timestamp requires an explicit `timezone`. */
+  toDate(this: Expr<'timestamp'>, timezone: string): Expr<'date'>;
+  toDate(this: Expr<Exclude<Kind, 'timestamp'>>): Expr<'date'>;
+  toDate(timezone?: string): Expr<'date'> {
+    if ((this.kind as Kind) === 'timestamp') {
+      if (timezone === undefined)
+        throw new TypeError(`converting timestamp ${this} to a calendar date requires an explicit timezone, such as .toDate('UTC')`);
+      plain('timezone', timezone);
+      return change(this, 'date', {op: 'to_date', expr: this.declared, timezone}, `toDate(${JSON.stringify(timezone)})`);
+    }
+    if (timezone !== undefined) throw new TypeError('timezone applies only when converting a timestamp with .toDate(timezone)');
+    return cast(this, 'date', 'toDate()');
+  }
+  /** Convert to a UTC timestamp. Converting a date requires an explicit `timezone`. */
+  toTimestamp(this: Expr<'date'>, timezone: string): Expr<'timestamp'>;
+  toTimestamp(this: Expr<'text'>, timezone?: string): Expr<'timestamp'>;
+  toTimestamp(this: Expr<'timestamp'>): Expr<'timestamp'>;
+  toTimestamp(timezone?: string): Expr<'timestamp'> {
+    if ((this.kind as Kind) === 'date') {
+      if (timezone === undefined)
+        throw new TypeError(`converting calendar date ${this} to a timestamp requires an explicit timezone, such as .toTimestamp('UTC')`);
+      plain('timezone', timezone);
+      return change(this, 'timestamp', {op: 'to_timestamp', expr: this.declared, timezone}, `toTimestamp(${JSON.stringify(timezone)})`);
+    }
+    if (timezone !== undefined) {
+      if ((this.kind as Kind) !== 'text') throw new TypeError('timezone applies only when converting a date or text to timestamp');
+      plain('timezone', timezone);
+      return change(this, 'timestamp', {op: 'to_timestamp', expr: this.declared, timezone}, `toTimestamp(${JSON.stringify(timezone)})`);
+    }
+    return cast(this, 'timestamp', 'toTimestamp()');
+  }
   toBoolean(): Expr<'boolean'> { return cast(this, 'boolean', 'toBoolean()'); }
 
   /** Add this value up over detail rows, or over the rows of a group. */
@@ -260,6 +365,15 @@ class Expr<K extends Kind> {
   min(options: Where = {}): Expr<K> { return total('min', this, this.scope, options) as Expr<K>; }
   /** The largest value over detail rows, or over the rows of a group. */
   max(options: Where = {}): Expr<K> { return total('max', this, this.scope, options) as Expr<K>; }
+  /** Reduce to the middle value using exact rank interpolation. */
+  median(this: Expr<K & Numeric>, options: PercentileOptions): Expr<'decimal'> {
+    return orderStatistic(this, 'median', undefined, options);
+  }
+  /** Reduce to the given exact fraction of the sorted non-null values. */
+  percentile(this: Expr<K & Numeric>, fraction: string, options: PercentileOptions): Expr<'decimal'> {
+    plain('fraction', fraction);
+    return orderStatistic(this, 'percentile', fraction, options);
+  }
   /**
    * How many different values there are over detail rows, or over the rows of a group. A null
    * is not counted. Decimals that differ only in trailing zeros, such as 10.5 and 10.50, are one value.
@@ -313,9 +427,11 @@ function plain(name: string, value: unknown, empty = false): void {
   if (typeof value !== 'string') throw new TypeError(`${name} is text written in the recipe, such as '-', not ${value}`);
   if (!value && !empty) throw new TypeError(`${name} needs at least one character`);
 }
-function onText(of: AnyExpr, call: string, declared: Json): Expr<'text'> {
+function onText(of: AnyExpr, call: string, declared: Json): Expr<'text'>;
+function onText(of: AnyExpr, call: string, declared: Json, kind: 'boolean'): Expr<'boolean'>;
+function onText(of: AnyExpr, call: string, declared: Json, kind: 'text' | 'boolean' = 'text'): AnyExpr {
   if (of.kind !== 'text') throw new TypeError(`cannot write ${of}.${call}: ${of} is ${of.kind}, not text; convert it with .toText()`);
-  return change(of, 'text', {...declared, expr: of.declared}, call);
+  return change(of, kind, {...declared, expr: of.declared}, call);
 }
 function moved(of: AnyExpr, method: string, op: string, name: string, count: unknown): Expr<'date'> {
   if (of.kind !== 'date') throw new TypeError(`cannot write ${of}.${method}(): ${of} is ${of.kind}, not a date; convert text with .toDate()`);
@@ -323,6 +439,18 @@ function moved(of: AnyExpr, method: string, op: string, name: string, count: unk
   const by: AnyExpr = count instanceof Expr ? count : literal('integer', count as number | bigint);
   if (by.kind !== 'integer') throw new TypeError(`${name} is a whole number, and ${by} is ${by.kind}; convert it with .toInteger()`);
   return new Expr('date', {op, expr: of.declared, [name]: by.declared}, `${of.text}.${method}(${by.text})`, sameRows(of, by), [...of.uses, ...by.uses]);
+}
+function datePart(of: AnyExpr, method: string, op: string, timezone?: string, hourOnly = false): Expr<'integer'> {
+  if (hourOnly) {
+    if (of.kind !== 'timestamp') throw new TypeError(`cannot write ${of}.${method}(): ${of} is ${of.kind}, not a timestamp`);
+  } else if (of.kind !== 'date' && of.kind !== 'timestamp') {
+    throw new TypeError(`cannot write ${of}.${method}(): ${of} is ${of.kind}, not a date or timestamp`);
+  }
+  if (of.kind === 'date' && timezone !== undefined)
+    throw new TypeError('timezone applies only to timestamps; a calendar date has no time zone');
+  if (timezone !== undefined) plain('timezone', timezone);
+  const call = timezone === undefined ? `${method}()` : `${method}(${JSON.stringify(timezone)})`;
+  return change(of, 'integer', stated({op, expr: of.declared, timezone}), call);
 }
 function pad(of: AnyExpr, method: string, length: number, fill: string, side: 'start' | 'end'): Expr<'text'> {
   if (!Number.isInteger(length) || length < 1 || length > 1000)
@@ -340,6 +468,7 @@ function literal<K extends Kind>(kind: K, value: Constant<K>, beside?: AnyExpr):
     : kind === 'boolean' ? typeof value === 'boolean'
     : kind === 'integer' ? whole
     : kind === 'decimal' ? whole || (typeof value === 'string' && /^[+-]?\d+(\.\d+)?$/.test(value))
+    : kind === 'timestamp' ? typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/.test(value)
     : typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value);
   if (!right) {
     const shown = typeof value === 'string' ? JSON.stringify(value) : String(value);
@@ -348,7 +477,7 @@ function literal<K extends Kind>(kind: K, value: Constant<K>, beside?: AnyExpr):
     if (typeof value === 'number' && kind === 'decimal')
       throw new TypeError(`the number ${shown} is not exact; write it as text, such as '${shown}'`);
     throw new TypeError(`${beside ? `${beside} is ${kind}, and ` : ''}${shown} is not ${
-      {text: 'text', boolean: 'true or false', integer: 'a whole number', decimal: "a decimal, such as '1.10'", date: "a date, such as '2026-01-31'"}[kind]}`);
+      {text: 'text', boolean: 'true or false', integer: 'a whole number', decimal: "a decimal, such as '1.10'", date: "a date, such as '2026-01-31'", timestamp: "an ISO 8601 timestamp with offset, such as '2026-01-31T12:00:00Z'"}[kind]}`);
   }
   return new Expr(kind, {op: 'literal', value: {kind: format[kind], value: kind === 'boolean' ? value : String(value)}},
     isNumeric(kind) || kind === 'boolean' ? String(value) : JSON.stringify(value));
@@ -392,7 +521,8 @@ function numeric(value: AnyExpr, method: string): Numeric {
 }
 function number(left: AnyExpr, method: string, op: string, other: unknown): AnyExpr {
   if (!isNumeric(left.kind)) throw new TypeError(`cannot write ${left}.${method}(): ${left} is ${left.kind}, not a number${
-    left.kind === 'date' ? '; use .addDays(), .addMonths() or .daysSince()' : ''}`);
+    left.kind === 'date' ? '; use .addDays(), .addMonths() or .daysSince()'
+    : left.kind === 'timestamp' ? '; use .addSeconds() or .secondsSince()' : ''}`);
   return pair(left, method, op, other, left.kind as Kind);
 }
 function condition(value: unknown, where: string): Condition {
@@ -421,8 +551,19 @@ function sameRows(...values: AnyExpr[]): Scope | undefined {
   return first?.scope;
 }
 
-type TotalFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null' | 'count_distinct';
-function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | undefined, {where}: Where, context = false): AnyExpr {
+function orderStatistic(of: AnyExpr, fn: 'median' | 'percentile', fraction: string | undefined,
+                        {scale, interpolation = 'linear', rounding = 'half_even', where}: PercentileOptions): Expr<'decimal'> {
+  if (!isNumeric(of.kind)) throw new TypeError(`${of} is ${of.kind}, not numeric`);
+  whole('scale', scale);
+  const options: OrderStatistic = {scale, interpolation, rounding};
+  if (fraction !== undefined) {
+    options.fraction = {kind: 'decimal', value: fraction};
+  }
+  return total(fn, of, of.scope, {where}, false, options) as Expr<'decimal'>;
+}
+
+type TotalFunction = 'sum' | 'min' | 'max' | 'count_records' | 'count_non_null' | 'count_distinct' | 'median' | 'percentile';
+function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | undefined, {where}: Where, context = false, orderStatistic?: OrderStatistic): AnyExpr {
   if (!scope?.parent)
     throw new TypeError(`${value} has one value per row, so there is nothing to total; total details() rows, or a column of another output`);
   const counts = fn === 'count_records' || fn === 'count_non_null';
@@ -443,11 +584,12 @@ function total(fn: TotalFunction, value: AnyExpr | undefined, scope: Scope | und
       ...(reads?.op === 'field' ? {field: reads.field} : {expr: reads})});
     uses.push(scope.through);
   }
-  return new Expr(fn.startsWith('count') ? 'integer' : value!.kind, declared, text, scope.parent, uses);
+  if (orderStatistic !== undefined) declared.order_statistic = orderStatistic;
+  return new Expr(orderStatistic ? 'decimal' : fn.startsWith('count') ? 'integer' : value!.kind, declared, text, scope.parent, uses);
 }
 
 /** What belongs to the row as soon as one of its parts does. */
-const ownedByOne = ['multiply', 'add_days', 'add_months', 'days_between'];
+const ownedByOne = ['multiply', 'add_days', 'add_months', 'days_between', 'add_seconds', 'seconds_between'];
 
 /**
  * Whether each row has a value of its own, "row", or repeats one from a "lookup". The
@@ -455,6 +597,7 @@ const ownedByOne = ['multiply', 'add_days', 'add_months', 'days_between'];
  * rate, or divided by it, belongs to the row. So do the days between a row's date and a looked-up one. `lines` is the output whose columns `declared` reads, if any.
  */
 function owner(declared: Json, lines: Finished | undefined): 'row' | 'lookup' | undefined {
+  if (declared.op === 'window_column') return 'lookup';
   if (declared.op === 'field') {
     if (declared.source !== lines?.id) return declared.path.length ? 'lookup' : 'row';
     const column = lines!.columns.get(declared.field);
@@ -543,6 +686,22 @@ export function status(rows?: AnyOutput): Expr<'text'> {
  * through a lookup, and the rows that find the same record share it. The result is a
  * column by itself.
  */
+export function graduated(quantity: Expr<Numeric>, {lower, upper, rate, bounds, scale, rounding = 'half_even'}: {
+  lower: Expr<Numeric>; upper: Expr<Numeric>; rate: Expr<Numeric>; bounds: RangeBounds; scale: number; rounding?: Rounding;
+}): Expr<'decimal'> {
+  const scope = sameRows(lower, upper, rate);
+  const relationship = scope?.through;
+  if (!relationship || !sameScope(scope?.parent, quantity.scope))
+    throw new TypeError('graduated bounds and rate must be detail fields of the quantity row');
+  for (const value of [quantity, lower, upper, rate]) {
+    if (!isNumeric(value.kind) || value.declared.op !== 'field' || value.declared.path?.length)
+      throw new TypeError('graduated requires direct numeric quantity and band fields');
+  }
+  return new Expr('decimal', {op: 'graduated', quantity: quantity.declared.field,
+    relationship: relationship.id, lower: lower.declared.field, upper: upper.declared.field,
+    rate: rate.declared.field, bounds, scale, rounding}, `graduated(${quantity})`, quantity.scope, [relationship]);
+}
+
 export function allocate(quantity: Expr<'decimal'>, {by, scale, residual, among, nullWeight, unallocated}: {
   by: Expr<'decimal'> | Expr<'integer'>;
   scale: number;
@@ -589,8 +748,12 @@ export const integer = (options: FieldOptions = {}): Field<'integer'> => field('
 export const boolean = (options: FieldOptions = {}): Field<'boolean'> => field('boolean', options);
 /** A calendar date field. */
 export const date = (options: FieldOptions = {}): Field<'date'> => field('date', options);
+/** An exact UTC timestamp field. */
+export const timestamp = (options: FieldOptions = {}): Field<'timestamp'> => field('timestamp', options);
 /** The month of a `population` row, written `YYYY-MM`. */
-export const month = (): Field<'text'> => field('text', {}, true);
+export const month = (): Field<'text'> => period();
+/** The period key of a population row. */
+export const period = (): Field<'text'> => field('text', {}, true);
 
 type Names<F> = (keyof F & string) | readonly (keyof F & string)[];
 /** Rows use these names themselves. */
@@ -764,20 +927,26 @@ export interface When {
  * Match rows in effect on `date`: `validFrom <= date < validTo`. A row whose `validTo` is
  * null is still in effect.
  */
-export const validOn = (date: Expr<'date'>, validFrom: Expr<'date'>, validTo: Expr<'date'>): When => ({[inner]: {
+export const validOn = <K extends Temporal>(date: Expr<K>, validFrom: Expr<NoInfer<K>>, validTo: Expr<NoInfer<K>>): When => ({[inner]: {
   name: 'validOn()', key: 'validity', mine: date, theirs: [validFrom, validTo],
   build: (date, valid_from, valid_to) => ({date, valid_from, valid_to})}});
 /**
  * Match rows whose band holds `value`: `lower <= value < upper`, unless `bounds` says which
  * ends count. A null bound is open.
  */
-export const inRange = <K extends Numeric>(value: Expr<K>, lower: Expr<NoInfer<K>>, upper: Expr<NoInfer<K>>, bounds: RangeBounds = 'half_open'): When => ({[inner]: {
+export const inRange = <K extends Ordered>(value: Expr<K>, lower: Expr<NoInfer<K>>, upper: Expr<NoInfer<K>>, bounds: RangeBounds = 'half_open'): When => ({[inner]: {
   name: 'inRange()', key: 'range_keys', mine: value, theirs: [lower, upper],
   build: (value, lower, upper) => ({value, lower, upper, bounds})}});
 /** Match rows whose `date` falls in a population row's `month`. */
 export const inMonth = (date: Expr<'date'>, month: Expr<'text'>): When => ({[inner]: {
   name: 'inMonth()', key: 'period', mine: month, theirs: [date],
   build: (key, date) => ({key, date, calendar: 'month'})}});
+
+/** Match a target date to the population period in the declared calendar. */
+export const inPeriod = (date: Expr<'date'>, period: Expr<'text'>, calendar: Calendar): When => ({[inner]: {
+  name: 'inPeriod()', key: 'period', mine: period, theirs: [date],
+  build: (key, date) => ({key, date, calendar})}});
+
 
 // ---------------------------------------------------------------- sources
 
@@ -820,17 +989,23 @@ export function source<F extends Fields>(id: string, record: RecordType<F>, {arr
 }
 const sourceRows = (made: Source) => rows(made, [], {name: made.id, of: made});
 
+type PeriodKeys = string | readonly string[] | Expr<'text'>;
+
 /**
  * One row for every `each` row in every month, whether or not anything happened in it.
  * `record` is the `each` record with a `month()` field: `Customer.with({month: month()})`.
  */
-export function population<F extends Fields>(id: string, record: RecordType<F>, {each, months, where}: {
+export function population<F extends Fields>(id: string, record: RecordType<F>, {each, months, periods: declaredPeriods, calendar = 'month', boundaries, where}: {
   each: AnyRows;
   /** Listed as `YYYY-MM`, or a field of a source that holds them. */
-  months: string | readonly string[] | Expr<'text'>;
   /** Picks the `each` rows that take part. */
   where?: Expr<'boolean'>;
-}): Row<F> {
+} & ({months: PeriodKeys; periods?: never; calendar?: 'month'; boundaries?: never} |
+     {periods: PeriodKeys; months?: never; calendar: Calendar; boundaries?: {start: string; end: string}})): Row<F> {
+  if ((months === undefined) === (declaredPeriods === undefined))
+    throw new TypeError('pass exactly one of months or periods');
+  if (months !== undefined && calendar !== 'month') throw new TypeError('use periods for a calendar other than month');
+  const keys = declaredPeriods ?? months!;
   const recipients = placeOf(each, 'each');
   if (!isSourceRows(recipients) || recipients.source.recipients) throw new TypeError('each: pass what source() returned');
   const all = Object.entries<Field>(record.fields), periods = all.filter(([, field]) => field.month);
@@ -842,16 +1017,18 @@ export function population<F extends Fields>(id: string, record: RecordType<F>, 
       throw new TypeError(`where reads ${where}, which is not a value of each ${recipients.scope.name} row`);
     if (where.uses.length) throw new TypeError(`where is decided before any lookup, and ${where} reads one`);
   }
-  let periodSource: Source | undefined, period: Json = {values: list<string>(months as string)};
-  if (months instanceof Expr) {
-    const {declared, scope} = months;
+  let periodSource: Source | undefined, period: Json;
+  if (keys instanceof Expr) {
+    const {declared, scope} = keys;
     if (declared.op !== 'field' || declared.path.length || !scope || isOutput(scope.of))
-      throw new TypeError(`months is ${months}; pass a field of a source, or a list such as ['2026-01']`);
+      throw new TypeError(`periods is ${keys}; pass a field of a source or a list of period keys`);
     periodSource = scope.of;
     period = {from: {source: periodSource.id, field: declared.field}};
+  } else {
+    period = {values: list<string>(keys)};
   }
   return sourceRows({id, record, recipients: recipients.source, ...(periodSource && {periods: periodSource}),
-    declared: stated({id, recipients: recipients.source.id, period: {field: periods[0]![0], calendar: 'month', ...period}, filter: where?.declared})});
+    declared: stated({id, recipients: recipients.source.id, period: stated({field: periods[0]![0], calendar, boundaries, ...period}), filter: where?.declared})});
 }
 
 // ---------------------------------------------------------------- outputs
@@ -932,6 +1109,33 @@ function belongs(value: AnyExpr, scope: Scope, what: string): void {
     sameScope(value.scope, scope.parent) ? `; make one row per ${scope.name} source row and lookup() ${value.scope.name}` : ''}`);
 }
 
+export interface WindowSpec extends Omit<WindowColumn, 'name' | 'partition_by' | 'order_by'> {
+  partitionBy?: readonly string[];
+  orderBy: WindowColumn['order_by'];
+}
+
+/** Append partitioned window columns to the finished rows of an earlier output. */
+export function window<O extends AnyOutput, C extends Record<string, WindowSpec>>(
+  id: string, {over, columns}: {over: O; columns: C},
+): O & Output<{[N in keyof C]: Expr<any>}> {
+  const input = outputOf(over, 'window()');
+  if (!Object.keys(columns).length) throw new TypeError('window needs at least one window column');
+  const copied = [...input.columns].map(([name]) => ({name, expr: ref(input.id, name)}));
+  const values = new Map([...input.columns].map(([name, value]) => [
+    name, new Expr(value.kind, ref(input.id, name), `${input.id}.${name}`, input.scope),
+  ]));
+  const windows = Object.entries(columns).map(([name, {function: fn, partitionBy, orderBy, value, offset}]) => {
+    if (values.has(name)) throw new TypeError(`window column ${name} is already in ${input.id}`);
+    const kind = ['row_number', 'rank', 'dense_rank', 'running_count'].includes(fn)
+      ? 'integer' : input.columns.get(value ?? '')?.kind;
+    if (!kind) throw new TypeError(`window column ${name} requires an input column`);
+    values.set(name, new Expr(kind, {op: 'window_column'}, `${id}.${name}`));
+    return stated({name, function: fn, partition_by: partitionBy, order_by: orderBy, value, offset});
+  });
+  return finish({id, columns: values, anchor: input.anchor, uses: input.uses, summarises: input,
+    declared: {id, anchor: input.id, columns: copied, windows}});
+}
+
 /**
  * One table of the rows of earlier outputs: the first output's rows, then the next's.
  *
@@ -985,20 +1189,21 @@ function rowOutput(id: string, {source: anchor, path, scope}: Place, columns: Ma
         if (what !== 'filter') throw new TypeError(`${what}: status() describes the finished row, so only filter can read it`);
         return ref(id, '_status');
       }
-      if (operation.op !== 'allocate') return undefined;
+      if (operation.op !== 'allocate' && operation.op !== 'graduated') return undefined;
       const share = what === 'filter' && shares.find(({declared}) => declared === JSON.stringify(operation));
-      if (!share) throw new TypeError(`${what}: an allocation is a column by itself; nothing but the output's filter can read it`);
+      const label = operation.op === 'allocate' ? 'an allocation' : 'a graduated charge';
+      if (!share) throw new TypeError(`${what}: ${label} is a column by itself; nothing but the output's filter can read it`);
       return ref(id, share.name);
     });
   };
-  const plain: Json[] = [], allocations: Json[] = [];
+  const plain: Json[] = [], allocations: Json[] = [], graduated: Json[] = [];
   for (const [name, value] of columns) {
-    if (value.declared.op !== 'allocate') { plain.push({name, expr: declare(value, name)}); continue; }
+    if (value.declared.op !== 'allocate' && value.declared.op !== 'graduated') { plain.push({name, expr: declare(value, name)}); continue; }
     belongs(value, scope, name);
     uses.push(...value.uses);
     shares.push({name, declared: JSON.stringify(value.declared)});
     const {op, ...allocation} = value.declared;
-    allocations.push(stated({name, ...allocation}));
+    (op === 'graduated' ? graduated : allocations).push(stated({name, ...allocation}));
   }
   const eligibility = declare(eligible, 'eligible'), kept = declare(filter, 'filter');
   for (const related of include) {
@@ -1009,7 +1214,7 @@ function rowOutput(id: string, {source: anchor, path, scope}: Place, columns: Ma
   }
   relationshipsOf(uses);
   const complete = [...new Set(uses.filter(step => step.complete && step.origin === anchor).map(step => step.id))].sort();
-  const declared = stated({id, anchor: anchor.id, eligibility, filter: kept, detail: !!scope.through, complete, allocations});
+  const declared = stated({id, anchor: anchor.id, eligibility, filter: kept, detail: !!scope.through, complete, allocations, graduated});
   return {id, columns, declared: {...declared, columns: plain}, anchor, uses};
 }
 
@@ -1034,7 +1239,7 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
   if (!lines || !isOutput(lines) || keys.some(key => !sameScope(key.scope, lines.scope) || !lines.columns.has(key.declared.field)))
     throw new TypeError('oneRowPer takes the rows of a source, population or details(), or columns of one earlier output, such as [lines.supplier]');
   // A summary of every row of a source reads the source itself. Any other reads the finished rows.
-  const fromSource = !lines.summarises && !lines.anchor.recipients && !lines.declared.detail && !lines.declared.filter;
+  const fromSource = !lines.summarises && !lines.anchor.recipients && !lines.declared.detail && !lines.declared.filter && !lines.declared.graduated?.length;
   const names = keys.map(key => key.declared.field as string), group = lines.scope.parent!;
   for (const name of names) if (columns.has(name)) throw new TypeError(`${name} is already a column, from oneRowPer`);
   const lineValue = (value?: Json) => replace(value, operation =>
@@ -1042,8 +1247,8 @@ function summary(id: string, keys: AnyExpr[], columns: Map<string, AnyExpr>, fil
   const aggregates: Json[] = [], taken = new Set([...names, ...columns.keys()]);
   const known = new Map<string, string>(); // each total, and the measure that holds it
   const measure = (declared: Json, name: string, hidden = false): string => {
-    const {function: fn, value, where, context} = declared;
-    aggregates.push(stated({name, function: fn, expr: value ? lineValue(value) : names.length ? ref(id, names[0]!) : literal('integer', 1).declared, filter: lineValue(where), context, hidden}));
+    const {function: fn, value, where, context, order_statistic} = declared;
+    aggregates.push(stated({name, function: fn, order_statistic, expr: value ? lineValue(value) : names.length ? ref(id, names[0]!) : literal('integer', 1).declared, filter: lineValue(where), context, hidden}));
     known.set(JSON.stringify(declared), name);
     return name;
   };

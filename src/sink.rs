@@ -8,18 +8,19 @@
 pub use crate::bundle::{
     DeliveryCleanup, DeliveryFailure, Leftover, Published, Skipped, StagingCleanup, publish_bundle,
 };
-pub(crate) use crate::bundle::{leftover_context, push_csv_text, schema_columns};
+pub(crate) use crate::bundle::{leftover_context, push_csv_text};
+pub use crate::bundle_columnar::BundleFormat;
 pub use crate::bundle_reader::{read_bundle, visit_bundle_rows};
 use crate::{
     bundle::{
         BudgetWriter, MANIFEST_FILE, SCHEMA_FILE, bundle_file_name, csv_text, fail, io_error,
-        lexical, under_output_root, writer_error,
+        lexical, schema_columns, under_output_root, writer_error,
     },
+    bundle_columnar::{ColumnarWriter, TableSchema},
     cancel::{Cancellation, RunPhase},
     model::{Error, Phase, Policy, Result, Value},
 };
 use std::{
-    cell::Cell,
     collections::BTreeMap,
     ffi::{CStr, CString},
     fs::File,
@@ -29,8 +30,10 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Component, Path, PathBuf},
-    rc::Rc,
-    sync::atomic::Ordering,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const STAGE_PREFIX: &str = ".iresiphi-";
@@ -338,6 +341,7 @@ fn publication_code(errno: Option<i32>) -> &'static str {
 
 /// Output tables take CSV fields. Evidence tables take complete CSV rows.
 enum TableWriter<'a> {
+    Columnar(Box<ColumnarWriter<'a>>),
     Csv(csv::Writer<BudgetWriter<'a>>),
     Evidence(BufWriter<BudgetWriter<'a>>),
 }
@@ -357,13 +361,14 @@ struct TableFile<'a> {
 /// and the complete-marker manifest, and publishes with one no-replace rename.
 /// Dropping an uncommitted stage removes what it wrote.
 pub(crate) struct Staged<'a> {
+    pub(crate) format: BundleFormat,
     parent: Option<File>,
     parent_path: PathBuf,
     destination_name: CString,
     stage: Option<Stage>,
     tables: BTreeMap<String, TableFile<'a>>,
-    total: Rc<Cell<usize>>,
-    pending_evidence: Rc<Cell<usize>>,
+    total: Arc<AtomicUsize>,
+    pending_evidence: Arc<AtomicUsize>,
     limit: usize,
     cancel: &'a dyn Cancellation,
 }
@@ -400,8 +405,9 @@ impl<'a> Staged<'a> {
             destination_name,
             stage: None,
             tables: BTreeMap::new(),
-            total: Rc::new(Cell::new(0)),
-            pending_evidence: Rc::new(Cell::new(0)),
+            format: BundleFormat::Csv,
+            total: Arc::new(AtomicUsize::new(0)),
+            pending_evidence: Arc::new(AtomicUsize::new(0)),
             limit: policy.limits.output_bytes,
             cancel,
         })
@@ -432,8 +438,23 @@ impl<'a> Staged<'a> {
     }
     /// Begin `table` with its header row; it is part of the bundle even if no row
     /// follows. Beginning a table again does nothing.
-    pub(crate) fn begin(&mut self, table: &str, columns: Vec<String>) -> Result<()> {
+    pub(crate) fn begin(&mut self, table: &str, schema: &serde_json::Value) -> Result<()> {
         if self.has(table) {
+            return Ok(());
+        }
+        let columns = schema_columns(schema, table)?;
+        if self.format != BundleFormat::Csv {
+            let schema = TableSchema::new(&schema[table]["columns"])?;
+            let (filename, budget) = self.table_file(false)?;
+            let writer = ColumnarWriter::new(self.format, budget, schema)?;
+            self.tables.insert(
+                table.into(),
+                TableFile {
+                    writer: TableWriter::Columnar(Box::new(writer)),
+                    columns,
+                    filename,
+                },
+            );
             return Ok(());
         }
         let (filename, budget) = self.table_file(false)?;
@@ -456,7 +477,7 @@ impl<'a> Staged<'a> {
 
     fn table_file(&mut self, evidence: bool) -> Result<(String, BudgetWriter<'a>)> {
         self.start()?;
-        let filename = format!("part-{}.csv", self.tables.len());
+        let filename = format!("part-{}.{}", self.tables.len(), self.format.extension());
         let stage = self.stage.as_mut().expect("started");
         let budget = BudgetWriter {
             file: stage.file(&filename)?,
@@ -472,6 +493,12 @@ impl<'a> Staged<'a> {
     pub(crate) fn begin_evidence(&mut self, table: &str) -> Result<()> {
         if self.has(table) {
             return Ok(());
+        }
+        if self.format != BundleFormat::Csv {
+            return self.begin(
+                table,
+                &serde_json::json!({(table): crate::results::record_schema()}),
+            );
         }
         const HEADER: &[u8] = b"record_json\n";
         let (filename, budget) = self.table_file(true)?;
@@ -497,16 +524,17 @@ impl<'a> Staged<'a> {
         if self.cancel.flag().load(Ordering::Acquire) {
             return Err(fail("CANCELLED", "cancelled writing CSV"));
         }
-        let pending = self.pending_evidence.get();
+        let pending = self.pending_evidence.load(Ordering::Relaxed);
         if bytes
             > self
                 .limit
-                .saturating_sub(self.total.get())
+                .saturating_sub(self.total.load(Ordering::Relaxed))
                 .saturating_sub(pending)
         {
             return Err(writer_error("RESOURCE_LIMIT".into()));
         }
-        self.pending_evidence.set(pending + bytes);
+        self.pending_evidence
+            .store(pending + bytes, Ordering::Relaxed);
         Ok(())
     }
 
@@ -531,7 +559,10 @@ impl<'a> Staged<'a> {
 
     /// The columns of a table that has begun.
     pub(crate) fn columns(&self, table: &str) -> Option<&[String]> {
-        self.tables.get(table).map(|file| file.columns.as_slice())
+        self.tables.get(table).and_then(|file| match file.writer {
+            TableWriter::Csv(_) => Some(file.columns.as_slice()),
+            _ => None,
+        })
     }
     /// Append one row, already the CSV text of each column, to a begun table.
     pub(crate) fn row_text<'t>(
@@ -571,6 +602,9 @@ impl<'a> Staged<'a> {
                 "output row does not match declared columns",
             ));
         }
+        if let TableWriter::Columnar(writer) = &mut file.writer {
+            return writer.row(&file.columns, row);
+        }
         let TableWriter::Csv(writer) = &mut file.writer else {
             return Err(fail("INVALID_SCHEMA", "expected a CSV output table"));
         };
@@ -604,18 +638,26 @@ impl<'a> Staged<'a> {
                 writer, filename, ..
             } = file;
             match writer {
-                TableWriter::Csv(mut writer) => writer.flush(),
-                TableWriter::Evidence(mut writer) => writer.flush(),
-            }
-            .map_err(|e| writer_error(e.to_string()))?;
-            let published = format!("table-{index}.csv");
+                TableWriter::Columnar(writer) => writer.finish(),
+                TableWriter::Csv(mut writer) => {
+                    writer.flush().map_err(|e| writer_error(e.to_string()))
+                }
+                TableWriter::Evidence(mut writer) => {
+                    writer.flush().map_err(|e| writer_error(e.to_string()))
+                }
+            }?;
+            let published = format!("table-{index}.{}", self.format.extension());
             self.stage
                 .as_mut()
                 .expect("started")
                 .rename(&filename, &published)?;
             csv_locations.insert(table, published);
         }
-        let companion = serde_json::json!({"tables":schema,"csv":{"encoding":"UTF-8","delimiter":",","quoting":"RFC4180","record_ending":"LF","header_rows":1,"null":"\\N","non_null_backslash_prefix":"double first backslash","files":csv_locations}});
+        let companion = if self.format == BundleFormat::Csv {
+            serde_json::json!({"tables":schema,"csv":{"encoding":"UTF-8","delimiter":",","quoting":"RFC4180","record_ending":"LF","header_rows":1,"null":"\\N","non_null_backslash_prefix":"double first backslash","files":csv_locations}})
+        } else {
+            serde_json::json!({"tables":schema,"columnar":{"format":self.format,"files":csv_locations}})
+        };
         self.write_json(SCHEMA_FILE, &companion)?;
         let mut complete = manifest
             .as_object()
@@ -641,7 +683,7 @@ impl<'a> Staged<'a> {
             let code = publication_code(error.raw_os_error());
             return Err(fail(code, format!("no-replace rename: {error}")));
         }
-        Ok(self.total.get())
+        Ok(self.total.load(Ordering::Relaxed))
     }
     /// Publish the staged tables with the complete type `schema` and a
     /// complete-marker `manifest` at the destination.

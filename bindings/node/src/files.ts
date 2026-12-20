@@ -30,6 +30,10 @@ export interface Formats {
    * and left out of the date, and the date is not moved to another time zone.
    */
   dateFormat?: string | {[field: string]: string};
+  /** Pattern for non-ISO timestamp text such as `DD/MM/YYYY HH:mm:ssZ`. */
+  timestampFormat?: string | {[field: string]: string};
+  /** Explicit IANA time zone or fixed offset for naive timestamp fields. */
+  timezone?: string | {[field: string]: string};
   /** `{thousands: ',', symbol: '$', negative: 'brackets'}` reads `($1,234.50)`. */
   numberFormat?: NumberFormat | {[field: string]: NumberFormat};
 }
@@ -49,7 +53,8 @@ const file = (path: Files, adapter: Binding['adapter'], settings: {[name: string
   path: typeof path === 'string' ? resolve(path) : path.map(each => resolve(each)), adapter,
   settings: Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined)) as {[name: string]: Data}});
 
-const written = ({dateFormat, numberFormat}: Formats) => ({date_format: dateFormat, number_format: numberFormat});
+const written = ({dateFormat, timestampFormat, timezone, numberFormat}: Formats) => ({
+  date_format: dateFormat, timestamp_format: timestampFormat, timezone, number_format: numberFormat});
 
 /**
  * A JSON file. The recipe's source says where its rows are. `numberFormat` is for numbers
@@ -98,14 +103,14 @@ type Sheet = {
 } & Formats;
 
 /** One table of a SQLite database. */
-export function sqlite(path: string, options: {table: string}): Binding;
+export function sqlite(path: string, options: {table: string; timezone?: string | {[field: string]: string}}): Binding;
 /** Every table of a database, for `inspect`. A run needs the name of one. */
-export function sqlite(path: string, options?: {table?: undefined}): Unnamed;
-export function sqlite(path: string, {table}: {table?: string} = {}): Binding | Unnamed {
-  return file(path, 'sqlite', {table});
+export function sqlite(path: string, options?: {table?: undefined; timezone?: string | {[field: string]: string}}): Unnamed;
+export function sqlite(path: string, {table, timezone}: {table?: string; timezone?: string | {[field: string]: string}} = {}): Binding | Unnamed {
+  return file(path, 'sqlite', {table, timezone});
 }
 
 /** Read one PostgreSQL table over a local Unix socket using the named role. Experimental: Linux only, with no TCP, TLS or password authentication, and `inspect` refuses it. See docs/support.md. */
-export const postgres = (socket: string, {database, user, schema = 'public', table}: {
-  database: string; user: string; schema?: string; table: string;
-}): Binding => file(socket, 'postgres', {database, user, schema, table});
+export const postgres = (socket: string, {database, user, schema = 'public', table, timezone}: {
+  database: string; user: string; schema?: string; table: string; timezone?: string | {[field: string]: string};
+}): Binding => file(socket, 'postgres', {database, user, schema, table, timezone});

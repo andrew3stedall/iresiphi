@@ -6,6 +6,7 @@
 //! a saved `.iresiphi` file may say, so an added field is left out of the canonical
 //! JSON when it is unused and older recipes keep their hashes.
 use crate::names::names;
+pub use crate::text::RegexPattern;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use std::{collections::BTreeMap, path::PathBuf};
@@ -18,6 +19,7 @@ pub enum Type {
     String,
     Decimal,
     Date,
+    Timestamp,
 }
 impl<'de> Deserialize<'de> for Type {
     fn deserialize<D: serde::Deserializer<'de>>(
@@ -31,6 +33,7 @@ impl<'de> Deserialize<'de> for Type {
             String,
             Decimal,
             Date,
+            Timestamp,
         }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -44,11 +47,12 @@ impl<'de> Deserialize<'de> for Type {
             Kind::String => Type::String,
             Kind::Decimal => Type::Decimal,
             Kind::Date => Type::Date,
+            Kind::Timestamp => Type::Timestamp,
         })
     }
 }
-/// One value of a record. Numbers and dates are exact text. A run holds millions of
-/// them, and [`SmolStr`] keeps up to 23 bytes of text without memory of its own.
+/// One value of a record. Numbers, dates and timestamps are exact text. A run holds
+/// millions of them, and [`SmolStr`] keeps up to 23 bytes of text without memory of its own.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Value {
@@ -58,6 +62,7 @@ pub enum Value {
     String { value: SmolStr },
     Decimal { value: SmolStr },
     Date { value: SmolStr },
+    Timestamp { value: SmolStr },
 }
 /// A [`Value`] read where its text stands, so that reading it takes no memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +73,7 @@ pub(crate) enum ValueRef<'a> {
     String(&'a str),
     Decimal(&'a str),
     Date(&'a str),
+    Timestamp(&'a str),
 }
 impl ValueRef<'_> {
     pub(crate) fn to_value(self) -> Value {
@@ -78,6 +84,7 @@ impl ValueRef<'_> {
             Self::String(text) => Value::String { value: text.into() },
             Self::Decimal(text) => Value::Decimal { value: text.into() },
             Self::Date(text) => Value::Date { value: text.into() },
+            Self::Timestamp(text) => Value::Timestamp { value: text.into() },
         }
     }
 }
@@ -90,6 +97,7 @@ impl<'a> From<&'a Value> for ValueRef<'a> {
             Value::String { value } => Self::String(value),
             Value::Decimal { value } => Self::Decimal(value),
             Value::Date { value } => Self::Date(value),
+            Value::Timestamp { value } => Self::Timestamp(value),
         }
     }
 }
@@ -459,6 +467,23 @@ pub enum Expr {
         old: String,
         new: String,
     },
+    /// Whether a literal regular expression matches any part of the text.
+    RegexMatch {
+        expr: Box<Expr>,
+        pattern: RegexPattern,
+    },
+    /// The first match or one of its capture groups.
+    RegexExtract {
+        expr: Box<Expr>,
+        pattern: RegexPattern,
+        group: usize,
+    },
+    /// Replace the first match with literal text.
+    RegexReplace {
+        expr: Box<Expr>,
+        pattern: RegexPattern,
+        replacement: String,
+    },
     /// The text made `length` characters long with the character `fill`. A longer text
     /// is unchanged.
     Pad {
@@ -483,9 +508,84 @@ pub enum Expr {
         start: Box<Expr>,
         end: Box<Expr>,
     },
+    /// Convert a UTC timestamp to its business-local calendar date in `timezone`
+    /// (an IANA zone name or fixed offset such as `+10:00`).
+    ToDate {
+        expr: Box<Expr>,
+        timezone: String,
+    },
+    /// Convert a business-local calendar date (at `00:00:00`) or local ISO timestamp
+    /// string into an exact UTC timestamp using the declared `timezone`.
+    ToTimestamp {
+        expr: Box<Expr>,
+        timezone: String,
+    },
+    /// Calendar year of a date, or of a timestamp in `timezone` (UTC when omitted).
+    Year {
+        expr: Box<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+    },
+    /// Calendar quarter (1 to 4) of a date, or of a timestamp in `timezone` (UTC when omitted).
+    Quarter {
+        expr: Box<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+    },
+    /// Calendar month (1 to 12) of a date, or of a timestamp in `timezone` (UTC when omitted).
+    Month {
+        expr: Box<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+    },
+    /// ISO 8601 week number (1 to 53) of a date, or of a timestamp in `timezone` (UTC when omitted).
+    Week {
+        expr: Box<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+    },
+    /// Day of month (1 to 31) of a date, or of a timestamp in `timezone` (UTC when omitted).
+    Day {
+        expr: Box<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+    },
+    /// ISO 8601 day of week (1 = Monday to 7 = Sunday) of a date, or of a timestamp
+    /// in `timezone` (UTC when omitted).
+    DayOfWeek {
+        expr: Box<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+    },
+    /// Hour of day (0 to 23) of a timestamp in `timezone` (UTC when omitted).
+    Hour {
+        expr: Box<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+    },
+    /// Truncate a date or timestamp down to the start of `unit`. For timestamps,
+    /// `timezone` defaults to UTC when omitted.
+    Truncate {
+        expr: Box<Expr>,
+        unit: TruncateUnit,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timezone: Option<String>,
+    },
+    /// The UTC timestamp `seconds` later, or earlier when `seconds` is negative.
+    AddSeconds {
+        expr: Box<Expr>,
+        seconds: Box<Expr>,
+    },
+    /// How many whole seconds `end` is after `start`. Negative when it is before.
+    SecondsBetween {
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
     Aggregate {
         relationship: String,
         function: AggregateFunction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order_statistic: Option<OrderStatistic>,
         #[serde(default)]
         field: Option<String>,
         /// Reduced instead of `field`: a calculation over the detail record's own
@@ -504,6 +604,19 @@ names! {
     }
 }
 names! {
+    /// Calendar or clock unit for `truncate`.
+    pub enum TruncateUnit {
+        Year = "year",
+        Quarter = "quarter",
+        Month = "month",
+        Week = "week",
+        Day = "day",
+        Hour = "hour",
+        Minute = "minute",
+        Second = "second",
+    }
+}
+names! {
     /// How an aggregate reduces many values to one. Format 0.1 has no others: an
     /// average is a sum divided by a count, and an allocation is refused when the
     /// recipe loads.
@@ -517,14 +630,36 @@ names! {
         Sum = "sum",
         Min = "min",
         Max = "max",
+        Median = "median",
+        Percentile = "percentile",
     }
 }
+/// Exact rank and interpolation choices for a median or percentile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderStatistic {
+    /// Exact fraction in [0, 1]. Median always uses 0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fraction: Option<Value>,
+    pub interpolation: Interpolation,
+    pub scale: u8,
+    pub rounding: crate::scalar::Rounding,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Interpolation {
+    Lower,
+    Higher,
+    Linear,
+}
+
 impl AggregateFunction {
     /// Whether the result is made from the values themselves, so that skipping a
     /// null input leaves it incomplete. A count says what it counted.
     pub(crate) fn reads_value(self) -> bool {
         match self {
-            Self::Sum | Self::Min | Self::Max => true,
+            Self::Sum | Self::Min | Self::Max | Self::Median | Self::Percentile => true,
             Self::CountRecords | Self::CountNonNull | Self::CountDistinct => false,
         }
     }
@@ -563,7 +698,63 @@ pub struct Output {
     /// keep their canonical JSON and hash.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stack: Vec<String>,
+    /// Window measures over the finished rows of the anchor output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<WindowColumn>,
+    /// Marginal charges over a looked-up schedule of bands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graduated: Vec<GraduatedColumn>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraduatedColumn {
+    pub name: String,
+    pub quantity: String,
+    pub relationship: String,
+    pub lower: String,
+    pub upper: String,
+    pub rate: String,
+    pub bounds: RangeBounds,
+    pub scale: u8,
+    pub rounding: crate::scalar::Rounding,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowColumn {
+    pub name: String,
+    pub function: WindowFunction,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partition_by: Vec<String>,
+    pub order_by: Vec<WindowOrder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowOrder {
+    pub field: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub descending: bool,
+}
+
+names! {
+    pub enum WindowFunction {
+        RowNumber = "row_number",
+        Rank = "rank",
+        DenseRank = "dense_rank",
+        Lag = "lag",
+        Lead = "lead",
+        RunningSum = "running_sum",
+        RunningMin = "running_min",
+        RunningMax = "running_max",
+        RunningCount = "running_count",
+    }
+}
+
 impl Output {
     /// The outputs whose rows this one reads: its anchor, when that is an output,
     /// then each output it stacks.
@@ -832,7 +1023,16 @@ pub enum Evidence {
     Problems,
     /// Evidence for every selected line.
     Full,
+    /// Full evidence with primary lookup candidates represented by references.
+    FullCompact,
 }
+
+impl Evidence {
+    pub(crate) fn includes_resolved(self) -> bool {
+        self != Self::Problems
+    }
+}
+
 /// Data movement the policy permits. It is run policy, never recipe meaning.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1079,6 +1279,7 @@ pub fn default_check(code: &str, phase: Phase) -> String {
         "INVALID_VALUE"
         | "INVALID_DECIMAL"
         | "INVALID_DATE"
+        | "INVALID_TIMESTAMP"
         | "TYPE_MISMATCH"
         | "NULL_REQUIRED"
         | "UNKNOWN_PATH"
@@ -1140,7 +1341,13 @@ pub fn default_remediation(code: &str) -> &'static str {
             "Values exceeded the 38-digit exact decimal limit; quantize intermediate results explicitly or narrow inputs."
         }
         "DIVISION_BY_ZERO" => "Correct the zero divisor.",
-        "DATE_OUT_OF_RANGE" => "Correct the date, or the number of days or months added to it.",
+        "DATE_OUT_OF_RANGE" => "Correct the date or timestamp, or the offset added to it.",
+        "INVALID_TIMESTAMP" => {
+            "Supply an ISO 8601 timestamp with an explicit UTC offset (such as Z or +10:00), or declare an explicit IANA time zone / fixed offset where local times are converted."
+        }
+        "INVALID_TIMEZONE" => {
+            "Declare a valid IANA time zone (such as \"UTC\" or \"America/New_York\") or a fixed offset (such as \"+10:00\" or \"-05:00\")."
+        }
         "TEXT_TOO_LONG" => "Join shorter values, or replace with a shorter text.",
         "NULL_IDENTITY" | "DUPLICATE_IDENTITY" => {
             "Correct the source records so every declared identity is present and unique."
@@ -1248,6 +1455,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct GroupAggregate {
     pub name: String,
     pub function: AggregateFunction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_statistic: Option<OrderStatistic>,
     pub expr: Expr,
     /// Aggregate input predicate: applied to each line before grouping. It
     /// excludes lines from this measure only and never changes the group population.
@@ -1293,12 +1502,27 @@ pub struct Catalog {
 // ---------------------------------------------------------------------------
 // Explicit populations and allocation.
 
-/// The calendar a period set and a period derivation use. Format 0.1 knows
-/// calendar months only, written `YYYY-MM`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+/// The calendar a period set and a period derivation share.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Calendar {
     Month,
+    Day,
+    Quarter,
+    Custom,
+    Week { start: Weekday },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Weekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
 }
 
 /// An explicit output population: every record of `recipients` that passes
@@ -1324,9 +1548,19 @@ pub struct PeriodSet {
     pub field: String,
     pub calendar: Calendar,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundaries: Option<PeriodBoundaries>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<FieldRef>,
+}
+
+/// Half-open date intervals read from the same source as the period key.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct PeriodBoundaries {
+    pub start: String,
+    pub end: String,
 }
 
 /// A field of a named source.

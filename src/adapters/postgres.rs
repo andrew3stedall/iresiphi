@@ -3,7 +3,7 @@ use super::{
     budgets::{Used, limit},
     check_cancel, err,
     files::open_socket,
-    formats::Format,
+    formats::Formats,
     rows::{RowCollector, RowSink},
     values::{ValueFailures, blank_row, projected_names, value_from_text},
 };
@@ -85,7 +85,7 @@ async fn connect(binding: &Binding, policy: &Policy) -> Result<Client> {
         Config::new()
             .user(user)
             .dbname(database)
-            .options("-c statement_timeout=30000 -c search_path=pg_catalog -c DateStyle=ISO,YMD")
+            .options("-c statement_timeout=30000 -c search_path=pg_catalog -c DateStyle=ISO,YMD -c TimeZone=UTC")
             .connect_raw(stream, NoTls)
             .await
             .map_err(unavailable)
@@ -113,6 +113,7 @@ async fn table<'a>(
     tx: &Transaction<'_>,
     source: &'a Source,
     binding: &Binding,
+    formats: &Formats,
 ) -> Result<Table<'a>> {
     let schema = setting(binding, "schema")?;
     let table = setting(binding, "table")?;
@@ -166,6 +167,10 @@ async fn table<'a>(
                 ),
                 Type::Boolean => pg_type == Some(PgType::BOOL),
                 Type::Date => pg_type == Some(PgType::DATE),
+                Type::Timestamp => {
+                    pg_type == Some(PgType::TIMESTAMPTZ)
+                        || (pg_type == Some(PgType::TIMESTAMP) && formats.timezone(field).is_some())
+                }
             };
             if !compatible {
                 return Err(err(
@@ -232,7 +237,8 @@ pub(super) fn inspect(
             .start()
             .await
             .map_err(unavailable)?;
-        let table = table(&tx, source, binding).await?;
+        let formats = Formats::from_binding(source, binding)?;
+        let table = table(&tx, source, binding, &formats).await?;
         // A zero-row query checks SELECT privileges without fetching records.
         let columns = table
             .columns
@@ -267,7 +273,8 @@ pub(super) fn read(
             .start()
             .await
             .map_err(unavailable)?;
-        let table = table(&tx, source, binding).await?;
+        let formats = Formats::from_binding(source, binding)?;
+        let table = table(&tx, source, binding, &formats).await?;
         let mut rows = RowCollector::new(policy);
         let names = projected_names(source);
         let mut failures = ValueFailures::default();
@@ -336,7 +343,12 @@ pub(super) fn read(
                         used.input.saturating_add(bytes) <= policy.limits.input_bytes,
                         "aggregate input bytes",
                     )?;
-                    match value_from_text(text, column.field, column.declared, Format::Plain) {
+                    match value_from_text(
+                        text,
+                        column.field,
+                        column.declared,
+                        formats.of(column.field),
+                    ) {
                         Ok(value) => {
                             row.fields.insert_borrowed(column.field, value);
                         }
