@@ -158,6 +158,7 @@ fn run(recipe: &Json, root: &Path, limits: Limits) -> RunReport {
         transfers: Default::default(),
         evidence: Evidence::Full,
         spill_directory: Some(root.to_owned()),
+        ..Policy::default()
     };
     ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false))
 }

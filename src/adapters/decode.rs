@@ -60,9 +60,14 @@ pub(super) fn read_file(
             super::columnar::read(source, binding, bytes, reference, policy, cancel, rows)?;
             Ok(0)
         }
-        Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake => Err(err(
+        Adapter::Sqlite
+        | Adapter::Postgres
+        | Adapter::Snowflake
+        | Adapter::AzureSql
+        | Adapter::Mssql
+        | Adapter::Onelake => Err(err(
             "UNSUPPORTED_CAPABILITY",
-            "a database table is read through its database, not decoded from bytes",
+            "a database or Delta table is read through its connector, not decoded from raw bytes",
         )),
     }
 }

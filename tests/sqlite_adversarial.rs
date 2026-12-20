@@ -113,6 +113,7 @@ fn fixture_doc(doc: Json, statements: &[&str]) -> Fixture {
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         spill_directory: None,
+        ..Policy::default()
     };
     Fixture {
         dir,

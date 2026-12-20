@@ -4,7 +4,7 @@ use super::{
     bindings::{check_settings, in_file},
     budgets::limit,
     err,
-    files::{open_permitted, read_bytes},
+    files::{open_permitted, read_bytes, read_bytes_observed},
     io_error,
     json::json_preflight,
     micros,
@@ -86,6 +86,7 @@ pub(super) fn sqlite_snapshots(
 /// The deepest projection validates every subtree. Other projections can
 /// skip unselected subtrees because publication requires all reads to pass.
 pub(super) struct JsonSnapshot {
+    pub(super) object_version: Option<serde_json::Value>,
     /// Bytes of the file.
     pub(super) size: usize,
     pub(super) cuts: Vec<(usize, usize)>,
@@ -166,13 +167,15 @@ pub(super) fn nested_snapshots(
             .find(|(_, path)| document_key(binding, path) == key)
             .expect("the document is a file of its owner");
         let subject = |e| tag_source(in_file(e, &binding.path, number), &owner.id);
-        let file = read_bytes(path, policy, total, None, cancel).map_err(subject)?;
+        let (file, object_version) =
+            read_bytes_observed(path, policy, total, None, cancel).map_err(subject)?;
         let (size, fingerprint) = (file.len(), crate::validation::hex(&Sha256::digest(&file)));
         let bytes = json_document(binding, file, cancel).map_err(subject)?;
         let cuts = json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;
         snapshots.insert(
             key,
             JsonSnapshot {
+                object_version,
                 size,
                 cuts,
                 fingerprint,

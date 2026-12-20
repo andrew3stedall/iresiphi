@@ -58,11 +58,25 @@ pub fn inspect_with_cancel(
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<Contents> {
+    let expanded = super::cloud_store::expand_binding(binding, policy, cancel)?;
+    let binding = &expanded;
     check_settings(binding)?;
-    if matches!(binding.adapter, Adapter::Postgres | Adapter::Snowflake) {
+    if binding.adapter == Adapter::Snowflake {
+        #[cfg(feature = "snowflake")]
+        return snowflake_contents(binding, key, policy, cancel);
+        #[cfg(not(feature = "snowflake"))]
         return Err(err(
             "UNSUPPORTED_CAPABILITY",
-            "inspect remote tables through a bound recipe",
+            "Snowflake requires the snowflake build feature",
+        ));
+    }
+    if matches!(
+        binding.adapter,
+        Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake
+    ) {
+        return Err(err(
+            "UNSUPPORTED_CAPABILITY",
+            "inspect for this remote connector is not yet wired",
         ));
     }
     let mut inspection = Inspection {
@@ -76,6 +90,20 @@ pub fn inspect_with_cancel(
         file: 0,
         start: String::new(),
     };
+    if binding.adapter == Adapter::Postgres {
+        inspection.file = 1;
+        inspection.start = String::new();
+        inspection.postgres()?;
+        let tables = finish(inspection.tables, 1)?;
+        if !key.is_empty() && tables.iter().all(|table| table.key.is_none()) {
+            return Err(no_key(key, &tables));
+        }
+        return Ok(Contents {
+            adapter: binding.adapter,
+            files: 1,
+            tables,
+        });
+    }
     let (mut total, mut expanded) = (0, 0);
     for (number, path) in (1..).zip(binding.path.iter()) {
         inspection.file = number;
@@ -86,8 +114,12 @@ pub fn inspect_with_cancel(
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
                 Adapter::Sqlite => inspection.sqlite(&bytes),
-                Adapter::Postgres | Adapter::Snowflake => {
-                    unreachable!("database bindings are checked before reading files")
+                Adapter::Postgres
+                | Adapter::Snowflake
+                | Adapter::AzureSql
+                | Adapter::Mssql
+                | Adapter::Onelake => {
+                    unreachable!("database bindings are handled before reading local files")
                 }
                 Adapter::Arrow | Adapter::Parquet => inspection.columnar(&bytes),
             })
@@ -136,6 +168,75 @@ fn no_key(key: &[String], tables: &[TableContents]) -> Error {
     error.with_remediation(
         "Name the columns of a key as the report does. In nested JSON, name a column of a surrounding record from the top of the document, such as \"/invoices/*/id\".",
     )
+}
+
+#[cfg(feature = "snowflake")]
+fn snowflake_contents(
+    binding: &Binding,
+    key: &[String],
+    policy: &Policy,
+    cancel: &AtomicBool,
+) -> Result<Contents> {
+    use super::{contents_table::ColumnContents, readings::Reading};
+    use firn::SnowflakeType;
+
+    let schema = super::snowflake::inspect_contents(binding, policy, cancel)?;
+    let columns = schema
+        .into_iter()
+        .map(|column| {
+            let types: &[&str] = match column.type_ {
+                SnowflakeType::Boolean => &["boolean"],
+                SnowflakeType::Text => &["string"],
+                SnowflakeType::Date => &["date"],
+                SnowflakeType::Fixed
+                    if column.scale == Some(0)
+                        && column.precision.is_some_and(|precision| precision <= 18) =>
+                {
+                    &["int64", "decimal"]
+                }
+                SnowflakeType::Fixed => &["decimal"],
+                _ => &[],
+            };
+            ColumnContents {
+                name: column.name,
+                reads_as: types
+                    .iter()
+                    .map(|data_type| Reading {
+                        data_type,
+                        settings: BTreeMap::new(),
+                    })
+                    .collect(),
+                nearly: None,
+                stored: BTreeMap::new(),
+                blank: 0,
+                distinct: 0,
+                samples: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let tables = vec![TableContents {
+        table: binding.settings["table"].as_str().map(str::to_owned),
+        columns,
+        notes: vec![Note {
+            code: "SCHEMA_ONLY",
+            message: "Snowflake inspection describes the table schema without scanning rows."
+                .into(),
+            remediation: String::new(),
+            places: Vec::new(),
+        }],
+        ..TableContents::default()
+    }];
+    if key
+        .iter()
+        .any(|name| tables[0].columns.iter().all(|column| &column.name != name))
+    {
+        return Err(no_key(key, &tables));
+    }
+    Ok(Contents {
+        adapter: binding.adapter,
+        files: 1,
+        tables,
+    })
 }
 
 /// What has been found of the files so far.
@@ -613,6 +714,40 @@ impl Inspection<'_> {
                     table.row(&cells, &|_, _| None, &|| format!("rowid:{rowid}"));
                 },
             )?;
+        }
+        Ok(())
+    }
+
+    fn postgres(&mut self) -> Result<()> {
+        let inspected = super::postgres::inspect_contents(self.binding, self.policy, self.cancel)?;
+        for pg_table in inspected {
+            let found = TableContents {
+                table: Some(pg_table.name.clone()),
+                ..TableContents::default()
+            };
+            let at = self.table(vec![pg_table.name], found)?;
+            let positions = self.columns(
+                at,
+                pg_table.columns.iter().map(|(name, _)| Some(name.as_str())),
+            )?;
+            let positions: Vec<_> = positions.into_iter().flatten().collect();
+            let table = &mut self.tables[at];
+            for (index, row) in pg_table.rows.iter().enumerate() {
+                let row_num = index + 1;
+                let cells: Vec<_> = positions
+                    .iter()
+                    .zip(pg_table.columns.iter())
+                    .zip(row.iter())
+                    .map(|((pos, (_, stored)), cell)| {
+                        let cell = cell.as_deref().map(|text| Cell {
+                            stored: *stored,
+                            text,
+                        });
+                        (*pos, cell)
+                    })
+                    .collect();
+                table.row(&cells, &|_, _| None, &|| format!("record:{row_num}"));
+            }
         }
         Ok(())
     }

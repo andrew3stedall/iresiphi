@@ -19,6 +19,8 @@ type Reasoned<T> = std::result::Result<T, String>;
 pub enum SqlValue {
     Integer(i64),
     Text(String),
+    Boolean(bool),
+    Date(String),
 }
 
 /// An eligibility predicate that runs at its anchor source.
@@ -47,7 +49,7 @@ pub struct Plan {
     pub transfer_records: Vec<serde_json::Value>,
 }
 
-/// A many-to-one lookup whose SQLite target is reduced to keys the executor
+/// A many-to-one lookup whose database target is reduced to keys the executor
 /// transfers from the delivered records of a source elsewhere.
 #[derive(Debug, Clone)]
 pub struct Transfer {
@@ -55,6 +57,7 @@ pub struct Transfer {
     pub stage: String,
     /// Transfer ID: `relationship:<id>/keys`.
     pub id: String,
+    pub adapter: Adapter,
     pub from: String,
     pub from_keys: Vec<String>,
     /// Target key operands, stripped of affinity and collation.
@@ -83,10 +86,15 @@ impl Transfer {
                             "an int64 key is out of range",
                         )
                     })?),
-                    ValueRef::String(value) | ValueRef::Date(value) => {
-                        SqlValue::Text(value.to_string())
+                    ValueRef::String(value) => SqlValue::Text(value.to_string()),
+                    ValueRef::Date(value) => SqlValue::Date(value.to_string()),
+                    ValueRef::Boolean(value) => {
+                        if self.adapter == Adapter::Sqlite {
+                            SqlValue::Integer(value.into())
+                        } else {
+                            SqlValue::Boolean(value)
+                        }
                     }
-                    ValueRef::Boolean(value) => SqlValue::Integer(value.into()),
                     // Null keys match nothing. Decimal keys are never planned.
                     _ => continue 'rows,
                 });
@@ -99,7 +107,11 @@ impl Transfer {
     /// The target condition selecting exactly the records whose key is in `keys`.
     pub(crate) fn pushed(&self, keys: std::collections::BTreeSet<Vec<SqlValue>>) -> Pushed {
         let sql = if keys.is_empty() {
-            "0".to_string()
+            if self.adapter == Adapter::Sqlite {
+                "0".to_string()
+            } else {
+                "FALSE".to_string()
+            }
         } else if self.target_keys.len() == 1 {
             format!(
                 "({} IN ({}))",
@@ -124,7 +136,14 @@ impl Transfer {
 
 /// True when `adapter` can evaluate a negotiated filter during its scan.
 pub(crate) fn filter_pushdown(adapter: Adapter) -> bool {
-    adapter == Adapter::Sqlite
+    matches!(
+        adapter,
+        Adapter::Sqlite
+            | Adapter::Postgres
+            | Adapter::AzureSql
+            | Adapter::Mssql
+            | Adapter::Snowflake
+    )
 }
 
 /// Quote an SQL identifier.
@@ -132,20 +151,48 @@ pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+fn mssql_quoted(name: &str) -> String {
+    format!("[{}]", name.replace(']', "]]"))
+}
+
 /// The column a declared field reads, as the SQLite reader resolves it.
 pub(crate) fn column(field: &Field) -> &str {
-    &field.path
+    field.path.strip_prefix('/').unwrap_or(&field.path)
+}
+
+fn target_key_expr(adapter: Adapter, field: &Field) -> String {
+    let col = column(field);
+    match adapter {
+        Adapter::Sqlite => format!("+iresiphi_target.{} COLLATE BINARY", quoted(col)),
+        Adapter::Postgres => match field.data_type {
+            Type::String => format!("src.{} COLLATE pg_catalog.\"C\"", quoted(col)),
+            Type::Date => format!("src.{}::pg_catalog.text", quoted(col)),
+            _ => format!("src.{}", quoted(col)),
+        },
+        Adapter::AzureSql | Adapter::Mssql => match field.data_type {
+            Type::String => format!("src.{} COLLATE Latin1_General_BIN2", mssql_quoted(col)),
+            Type::Date => format!("CONVERT(varchar(10), src.{}, 23)", mssql_quoted(col)),
+            _ => format!("src.{}", mssql_quoted(col)),
+        },
+        Adapter::Snowflake => match field.data_type {
+            Type::Date => format!("TO_CHAR({}, 'YYYY-MM-DD')", quoted(col)),
+            _ => quoted(col),
+        },
+        _ => quoted(col),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Integer,
     Text,
+    Date,
     Boolean,
 }
 
 struct Translator<'a> {
     source: &'a Source,
+    adapter: Adapter,
     parameters: Vec<SqlValue>,
 }
 
@@ -169,14 +216,36 @@ impl Translator<'_> {
                     .fields
                     .get(field)
                     .ok_or_else(|| format!("unknown field {field}"))?;
-                let kind = kind(&declared.data_type)?;
-                // Unary plus removes the column's declared affinity and COLLATE
-                // BINARY its declared collation, so SQLite compares the stored
-                // values themselves: integers numerically and text bytewise.
-                Ok((
-                    format!("+{} COLLATE BINARY", quoted(column(declared))),
-                    kind,
-                ))
+                let kind = kind(&declared.data_type, self.adapter)?;
+                let col = column(declared);
+                let sql = match self.adapter {
+                    Adapter::Sqlite => {
+                        // Unary plus removes the column's declared affinity and COLLATE
+                        // BINARY its declared collation, so SQLite compares the stored
+                        // values themselves: integers numerically and text bytewise.
+                        format!("+{} COLLATE BINARY", quoted(col))
+                    }
+                    Adapter::Postgres => match declared.data_type {
+                        Type::String => format!("src.{} COLLATE pg_catalog.\"C\"", quoted(col)),
+                        Type::Date => format!("src.{}::pg_catalog.text", quoted(col)),
+                        _ => format!("src.{}", quoted(col)),
+                    },
+                    Adapter::AzureSql | Adapter::Mssql => match declared.data_type {
+                        Type::String => {
+                            format!("src.{} COLLATE Latin1_General_BIN2", mssql_quoted(col))
+                        }
+                        Type::Date => {
+                            format!("CONVERT(varchar(10), src.{}, 23)", mssql_quoted(col))
+                        }
+                        _ => format!("src.{}", mssql_quoted(col)),
+                    },
+                    Adapter::Snowflake => match declared.data_type {
+                        Type::Date => format!("TO_CHAR({}, 'YYYY-MM-DD')", quoted(col)),
+                        _ => quoted(col),
+                    },
+                    _ => quoted(col),
+                };
+                Ok((sql, kind))
             }
             Expr::Literal { value } => {
                 let (parameter, kind) = match value {
@@ -188,11 +257,24 @@ impl Translator<'_> {
                         ),
                         Kind::Integer,
                     ),
-                    Value::String { value } | Value::Date { value } => {
-                        (SqlValue::Text(value.to_string()), Kind::Text)
-                    }
-                    Value::Boolean { value } => (SqlValue::Integer((*value).into()), Kind::Boolean),
-                    Value::Decimal { .. } => return Err(decimal_reason()),
+                    Value::String { value } => (SqlValue::Text(value.to_string()), Kind::Text),
+                    Value::Date { value } => (
+                        if self.adapter == Adapter::Sqlite {
+                            SqlValue::Text(value.to_string())
+                        } else {
+                            SqlValue::Date(value.to_string())
+                        },
+                        Kind::Date,
+                    ),
+                    Value::Boolean { value } => (
+                        if self.adapter == Adapter::Sqlite {
+                            SqlValue::Integer((*value).into())
+                        } else {
+                            SqlValue::Boolean(*value)
+                        },
+                        Kind::Boolean,
+                    ),
+                    Value::Decimal { .. } => return Err(decimal_reason(self.adapter)),
                     Value::Null => {
                         return Err("the predicate compares with a null literal".into());
                     }
@@ -255,7 +337,10 @@ impl Translator<'_> {
                 if kind != Kind::Boolean {
                     return Err("the predicate uses a value that is not Boolean as a condition".into());
                 }
-                Ok(format!("({operand} = 1)"))
+                Ok(match self.adapter {
+                    Adapter::Postgres | Adapter::Snowflake => format!("({operand} = TRUE)"),
+                    _ => format!("({operand} = 1)"),
+                })
             }
             Expr::Feature { .. } => Err(
                 "the predicate reads a named feature; only fields and literals can be evaluated at the source"
@@ -272,16 +357,20 @@ impl Translator<'_> {
     }
 }
 
-fn decimal_reason() -> String {
-    "the predicate compares a decimal; sqlite has no exact decimal comparison, so the comparison stays in the local executor".into()
+fn decimal_reason(adapter: Adapter) -> String {
+    format!(
+        "the predicate compares a decimal; {} pushdown keeps exact decimal comparisons in the local executor",
+        adapter.as_str()
+    )
 }
 
-fn kind(data_type: &Type) -> Reasoned<Kind> {
+fn kind(data_type: &Type, adapter: Adapter) -> Reasoned<Kind> {
     match data_type {
         Type::Int64 => Ok(Kind::Integer),
-        Type::String | Type::Date => Ok(Kind::Text),
+        Type::String => Ok(Kind::Text),
+        Type::Date => Ok(Kind::Date),
         Type::Boolean => Ok(Kind::Boolean),
-        Type::Decimal => Err(decimal_reason()),
+        Type::Decimal => Err(decimal_reason(adapter)),
     }
 }
 
@@ -367,12 +456,13 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                     "source {} has another use that needs every record: {used}",
                     source.id
                 )),
-                None if source.identity.iter().any(|id| {
-                    matches!(
-                        source.projection.fields.get(id).map(|f| &f.data_type),
-                        Some(Type::Decimal)
-                    )
-                }) =>
+                None if adapter == Some(Adapter::Sqlite)
+                    && source.identity.iter().any(|id| {
+                        matches!(
+                            source.projection.fields.get(id).map(|f| &f.data_type),
+                            Some(Type::Decimal)
+                        )
+                    }) =>
                 {
                     Err(format!(
                         "source {} has a decimal identity, whose uniqueness sqlite cannot check exactly",
@@ -382,6 +472,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                 None => {
                     let mut translator = Translator {
                         source,
+                        adapter: adapter.unwrap_or(Adapter::Sqlite),
                         parameters: vec![],
                     };
                     translator.condition(predicate, 0).map(|sql| Pushed {
@@ -433,8 +524,11 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
         let (Some(a), Some(b)) = (bindings.get(&r.from), bindings.get(&r.to)) else {
             continue;
         };
-        if r.from != r.to && b.adapter == Adapter::Sqlite && !colocated(a, b) {
-            plan_transfer(&mut plan, recipe, r, policy)?;
+        if r.from != r.to
+            && matches!(b.adapter, Adapter::Sqlite | Adapter::Postgres)
+            && !colocated(a, b)
+        {
+            plan_transfer(&mut plan, recipe, r, b.adapter, policy)?;
             continue;
         }
         if r.from == r.to || !colocated(a, b) {
@@ -592,12 +686,13 @@ fn reduction_reason(
     }
 }
 
-/// Plan the key transfer of one relationship whose target is a SQLite table and
-/// whose from source is elsewhere.
+/// Plan the key transfer of one relationship whose target is a SQLite or PostgreSQL
+/// table and whose from source is elsewhere.
 fn plan_transfer(
     plan: &mut Plan,
     recipe: &Recipe,
     r: &Relationship,
+    adapter: Adapter,
     policy: &Policy,
 ) -> Result<()> {
     let (Some(from), Some(to)) = (recipe.source(&r.from), recipe.source(&r.to)) else {
@@ -674,17 +769,13 @@ fn plan_transfer(
         Transfer {
             stage,
             id,
+            adapter,
             from: r.from.clone(),
             from_keys: r.from_keys.iter().map(|k| k.name.clone()).collect(),
             target_keys: r
                 .to_keys
                 .iter()
-                .map(|t| {
-                    format!(
-                        "+iresiphi_target.{} COLLATE BINARY",
-                        quoted(column(&to.projection.fields[&t.name]))
-                    )
-                })
+                .map(|t| target_key_expr(adapter, &to.projection.fields[&t.name]))
                 .collect(),
         },
     );

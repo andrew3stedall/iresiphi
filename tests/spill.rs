@@ -204,6 +204,7 @@ fn wide_target(held_anchor: bool) -> (tempfile::TempDir, Recipe, Bindings, Polic
         transfers: Default::default(),
         evidence: Default::default(),
         spill_directory: None,
+        ..Policy::default()
     };
     (dir, recipe, bindings, policy)
 }
@@ -393,6 +394,7 @@ fn local_policy(dir: &Path) -> Policy {
         transfers: Transfers::None,
         evidence: Evidence::Full,
         spill_directory: None,
+        ..Policy::default()
     }
 }
 

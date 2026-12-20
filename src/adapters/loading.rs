@@ -8,7 +8,7 @@ use super::{
     decode::{SPLIT_BYTES, Split, read_file},
     encodings::to_utf8,
     err,
-    files::read_bytes,
+    files::read_bytes_observed,
     identities::check_identities,
     json::JsonRead,
     key_records::{Periods, key_fields, period_fields},
@@ -61,6 +61,7 @@ pub(super) struct SourceReader<'a> {
 
 /// The bytes of one file of a source, and what opening them took.
 struct Opened<'a> {
+    object_version: Option<serde_json::Value>,
     /// The database the bytes were opened as, for a SQLite source.
     database: Option<&'a SqliteSnapshot>,
     /// The document the bytes belong to, when several sources read it.
@@ -122,6 +123,7 @@ struct OneRead {
     access_us: u64,
     parse_us: u64,
     scanned: Option<Scanned>,
+    object_version: Option<serde_json::Value>,
     again: ReadFile,
 }
 
@@ -227,6 +229,12 @@ impl SourceReader<'_> {
         let sum = |of: fn(&OneRead) -> u64| reads.iter().map(of).sum::<u64>();
         let (access_us, parse_us) = (sum(|read| read.access_us), sum(|read| read.parse_us));
         let scanned = reads.iter_mut().find_map(|read| read.scanned.take());
+        let objects: Vec<_> = reads.iter().enumerate().filter_map(|(index, read)| {
+            read.object_version.as_ref().map(|version| {
+                serde_json::json!({"file": index + 1, "etag": version["etag"], "version": version["version"]})
+            })
+        }).collect();
+        let remote = (!objects.is_empty()).then(|| serde_json::json!({"objects": objects}));
         let (files, again): (Vec<_>, Vec<_>) = reads
             .into_iter()
             .map(|read| (read.file, read.again))
@@ -254,6 +262,7 @@ impl SourceReader<'_> {
                 .as_ref()
                 .map(|store| store.describe(recipe, source, rows.len(), policy)),
             periods: (keep == Keep::Periods).then(|| describe_periods(recipe, source, &periods)),
+            remote,
         };
         Ok(Load {
             rows,
@@ -285,13 +294,7 @@ impl SourceReader<'_> {
             ..
         } = *reading;
         if binding.adapter == Adapter::Postgres {
-            #[cfg(target_os = "linux")]
-            return self.read_database(reading, used, collector, super::postgres::read);
-            #[cfg(not(target_os = "linux"))]
-            return Err(err(
-                "UNSUPPORTED_CAPABILITY",
-                "PostgreSQL requires Linux Unix sockets",
-            ));
+            return self.read_postgres(reading, transfer.take(), used, collector);
         }
         if binding.adapter == Adapter::Snowflake {
             #[cfg(feature = "snowflake")]
@@ -300,6 +303,15 @@ impl SourceReader<'_> {
             return Err(err(
                 "UNSUPPORTED_CAPABILITY",
                 "Snowflake requires the snowflake build feature",
+            ));
+        }
+        if matches!(
+            binding.adapter,
+            Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake
+        ) {
+            return Err(err(
+                "UNSUPPORTED_CAPABILITY",
+                format!("{} connector is not yet wired", binding.adapter),
             ));
         }
         let opened = self.open(source, binding, path, used, meters)?;
@@ -377,6 +389,7 @@ impl SourceReader<'_> {
             access_us: opened.access_us,
             parse_us: micros(parsing),
             scanned,
+            object_version: opened.object_version,
             again: ReadFile {
                 bytes: opened.file,
                 reference,
@@ -384,7 +397,72 @@ impl SourceReader<'_> {
         })
     }
 
-    #[cfg(any(target_os = "linux", feature = "snowflake"))]
+    fn read_postgres(
+        &self,
+        reading: &Reading<'_>,
+        transfer: Option<KeyTransfer>,
+        used: &mut Used,
+        collector: &mut Collector<'_>,
+    ) -> Result<OneRead> {
+        let mut reference = SourceReference {
+            source: reading.source.id.as_str().into(),
+            binding: Arc::clone(&reading.identity),
+            fingerprint: "0".repeat(64).into(),
+            location: String::new(),
+        };
+        let pushed_from_transfer = transfer
+            .as_ref()
+            .filter(|t| t.fallback.is_none())
+            .map(|t| &t.pushed);
+        let pushed = pushed_from_transfer.or_else(|| self.plan.pushed.get(&reading.source.id));
+        let start = std::time::Instant::now();
+        let pg = super::postgres::read(
+            reading.source,
+            reading.binding,
+            &reference,
+            reading.admission,
+            used,
+            self.cancel,
+            pushed,
+        )?;
+        reference.fingerprint = pg.fingerprint.as_str().into();
+        let count = pg.rows.len();
+        for row in pg.rows {
+            super::check_cancel(self.cancel)?;
+            collector.sink().push(row)?;
+        }
+        let mut placement = pg.placement;
+        if let Some(sent) = transfer.and_then(|t| t.sent)
+            && let Some(placement) = &mut placement
+            && placement["scan"] == "source"
+        {
+            placement["reduction"] = serde_json::json!("transferred_keys");
+            placement["transfer"] = sent;
+        }
+        let scanned = placement.map(|p| Scanned {
+            total_rows: pg.total_rows,
+            placement: Some(p),
+        });
+        Ok(OneRead {
+            file: FileRead {
+                bytes_read: pg.bytes_read,
+                rows: count,
+                left_out: None,
+                fingerprint: pg.fingerprint,
+            },
+            document: false,
+            access_us: micros(start),
+            parse_us: 0,
+            scanned,
+            object_version: None,
+            again: ReadFile {
+                bytes: Arc::default(),
+                reference,
+            },
+        })
+    }
+
+    #[cfg(feature = "snowflake")]
     fn read_database(
         &self,
         reading: &Reading<'_>,
@@ -431,6 +509,7 @@ impl SourceReader<'_> {
             access_us: micros(start),
             parse_us: 0,
             scanned: None,
+            object_version: None,
             again: ReadFile {
                 bytes: Arc::default(),
                 reference,
@@ -520,6 +599,7 @@ impl SourceReader<'_> {
             && let Some(database) = self.snapshots.get(path.as_os_str().as_encoded_bytes())
         {
             return Ok(Opened {
+                object_version: None,
                 database: Some(database),
                 document: None,
                 file: Arc::default(),
@@ -531,6 +611,7 @@ impl SourceReader<'_> {
         if let Some(doc) = self.json.get(&document_key(binding, path)) {
             let access_us = doc.access_us.saturating_add(micros(opening));
             return Ok(Opened {
+                object_version: doc.object_version.clone(),
                 database: None,
                 document: Some(doc),
                 file: Arc::clone(&doc.bytes),
@@ -540,7 +621,8 @@ impl SourceReader<'_> {
             });
         }
         let meter = meters.map(|m| &m.input);
-        let file = read_bytes(path, self.policy, &mut used.input, meter, self.cancel)?;
+        let (file, object_version) =
+            read_bytes_observed(path, self.policy, &mut used.input, meter, self.cancel)?;
         let fingerprint = crate::validation::hex(&Sha256::digest(&file));
         let size = file.len();
         let file = match binding.adapter {
@@ -548,6 +630,7 @@ impl SourceReader<'_> {
             _ => json_document(binding, file, self.cancel)?,
         };
         Ok(Opened {
+            object_version,
             database: None,
             document: None,
             fingerprint,
@@ -575,7 +658,7 @@ impl SourceReader<'_> {
 
     /// What the run keeps of the records of `source`.
     pub(super) fn keep(&self, source: &Source, binding: &Binding) -> Keep {
-        if matches!(binding.adapter, Adapter::Postgres | Adapter::Snowflake) {
+        if binding.adapter.is_remote_database() || binding.adapter == Adapter::Onelake {
             Keep::Records
         } else if self.retention.streamed.contains(&source.id) {
             Keep::Keys

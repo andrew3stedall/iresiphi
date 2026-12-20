@@ -115,6 +115,7 @@ fn fixture_with(customers: &[&str]) -> Fixture {
         transfers: Transfers::None,
         evidence: iresiphi::model::Evidence::Full,
         spill_directory: None,
+        ..Policy::default()
     };
     Fixture {
         dir,
@@ -627,6 +628,7 @@ fn compound_keys_compare_stored_values_without_affinity_or_collation() {
         transfers: Transfers::None,
         evidence: iresiphi::model::Evidence::Full,
         spill_directory: None,
+        ..Policy::default()
     };
     let run = |policy: &Policy| {
         let report =
@@ -714,6 +716,7 @@ fn thousands_of_keys_transfer_within_the_default_limit() {
         transfers: Transfers::None,
         evidence: iresiphi::model::Evidence::Full,
         spill_directory: None,
+        ..Policy::default()
     };
     // The lookup row limit refuses the full table but admits the reduced scan.
     policy.limits.lookup_rows = 4000;

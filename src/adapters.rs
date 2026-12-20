@@ -3,6 +3,8 @@
 //! `rows`, `key_records` and `targets` hold what the run keeps of it.
 mod bindings;
 mod budgets;
+pub(crate) mod cloud_auth;
+pub(crate) mod cloud_store;
 mod collector;
 mod columnar;
 mod columnar_ipc;
@@ -22,7 +24,6 @@ mod leave_out;
 mod loading;
 mod materialize;
 mod ndjson;
-#[cfg(target_os = "linux")]
 mod postgres;
 mod readings;
 mod rows;
@@ -129,6 +130,10 @@ pub struct SourceRead {
     /// number of distinct periods each field gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub periods: Option<serde_json::Value>,
+    /// Connector-specific remote metadata (e.g., query IDs, Delta table versions,
+    /// cloud object ETags, or Time Travel timestamps), never containing credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<serde_json::Value>,
 }
 
 /// What was read of one file of a source that has several.

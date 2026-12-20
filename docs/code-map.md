@@ -65,7 +65,7 @@ then reads the sources, independent files at the same time:
 
 - `loading.rs` reads one source, file after file, and `files.rs` opens each.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
-  `postgres.rs` reads a live table once through an authorized Unix socket.
+  `postgres.rs` reads a live table through an authorized Unix socket or TCP connection.
   `columnar.rs` decodes Parquet and Arrow IPC into the same typed records.
   `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates.
   The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile.
@@ -141,6 +141,7 @@ the finished directory into place in one step.
 | `pipeline.rs` | A run that is prepared now and started later |
 | `adapters/bindings.rs`, `schemas.rs` | What a binding says, and comparing a file's columns with the recipe |
 | `adapters/contents.rs`, `contents_table.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each, and trying every type and format on a column |
+| `adapters/cloud_auth.rs`, `cloud_store.rs` | Remote allowlists, credentials, ordered prefix expansion, and bounded cloud object reads |
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
 | `adapters/decode.rs` | Decoding a large file on several threads |
 | `adapters/streams.rs` | Reading a source's records again after the first read |

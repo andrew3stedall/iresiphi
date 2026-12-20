@@ -1,13 +1,31 @@
 //! What a run may read and write when its policy does not say.
 //!
-//! Naming a file in the call that uses it is permission for that file. A policy that
-//! lists roots is checked as it stands; one that lists none gets the roots here.
+//! Naming a local file grants access to that file when no access lists are supplied.
+//! Cloud storage and network databases require explicit allowlists.
+use crate::adapters::cloud_auth::{canonical_database_target, is_database_uri, is_remote_uri};
 use crate::model::{Adapter, Binding, Bindings, Error, Phase, Policy};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-const NAME_FILES: &str = "Name each source's file by its type: json(path), ndjson(path), csv(path), parquet(path), arrow(path), xlsx(path, sheet), sqlite(path, table) or postgres(socket, ...).";
+const NAME_FILES: &str = "Name each source's file by its type: json(path), ndjson(path), csv(path), parquet(path), arrow(path), xlsx(path, sheet), sqlite(path, table), postgres(...), azure_sql(...), mssql(...), onelake(...), or snowflake(...).";
 const ROOTS: [&str; 2] = ["allowed_read_roots", "allowed_output_roots"];
+const REMOTE_ALLOWLISTS: [&str; 3] = [
+    "allowed_read_uris",
+    "allowed_output_uris",
+    "allowed_database_targets",
+];
+/// Binding settings that name a local credential/certificate/service file when no
+/// explicit policy allowlist is supplied.
+const LOCAL_FILE_SETTINGS: [&str; 8] = [
+    "sslrootcert",
+    "sslcert",
+    "sslkey",
+    "pgpass_file",
+    "service_file",
+    "password_file",
+    "token_file",
+    "private_key_passphrase_file",
+];
 
 /// A run's files and the policy they are used under.
 pub struct Access {
@@ -18,10 +36,9 @@ pub struct Access {
 
 /// The access a call has. `bindings` gives each source's file by the source's name. `policy` is the policy document, if the caller gave one.
 ///
-/// When it names neither read nor output roots, the run may read exactly the bound files.
-/// It may write in the directory that holds `destination`, where a bundle is staged before
-/// it takes that name. Relative paths and symlinks are resolved here, once, because the
-/// caller chose them. Everything after this point still refuses a symlink.
+/// With no access lists, local bindings and the parent directory of a local destination
+/// are resolved once against the filesystem. Remote URIs stay untouched and require
+/// explicit allowlists.
 pub fn resolve(
     bindings: Value,
     policy: Option<Value>,
@@ -30,24 +47,57 @@ pub fn resolve(
     let mut bindings = files(bindings)?;
     let mut document = policy.unwrap_or_else(|| serde_json::json!({}));
     let mut destination = destination.map(Path::to_owned);
-    if let Some(fields) = document.as_object_mut()
-        && ROOTS.iter().all(|key| !fields.contains_key(*key))
-    {
-        for named in bindings.values_mut().flat_map(|b| b.path.iter_mut()) {
-            *named = real(named);
-        }
-        let read: Vec<_> = bindings.values().flat_map(|b| b.path.iter()).collect();
-        if let Some(named) = &mut destination {
-            *named = real(named);
-        }
-        let write = destination.iter().filter_map(|named| named.parent());
-        let roots = [
-            serde_json::to_value(read),
-            write.map(serde_json::to_value).collect(),
-        ];
-        for (key, roots) in ROOTS.into_iter().zip(roots) {
-            let roots = roots.map_err(invalid)?;
-            fields.insert(key.into(), roots);
+    if let Some(fields) = document.as_object_mut() {
+        let has_local_roots = ROOTS.iter().any(|key| fields.contains_key(*key));
+        let has_remote_allowlists = REMOTE_ALLOWLISTS
+            .iter()
+            .any(|key| fields.contains_key(*key));
+        if !has_local_roots && !has_remote_allowlists {
+            let mut read_roots = Vec::<PathBuf>::new();
+
+            for binding in bindings.values_mut() {
+                for named in binding.path.iter_mut() {
+                    if !is_remote_uri(named) && !named.as_os_str().is_empty() {
+                        *named = real(named);
+                        read_roots.push(named.clone());
+                    }
+                }
+                for key in LOCAL_FILE_SETTINGS {
+                    if let Some(path_str) = binding.settings.get(key).and_then(Value::as_str)
+                        && !path_str.is_empty()
+                    {
+                        let resolved = real(Path::new(path_str));
+                        binding.settings.insert(
+                            key.to_owned(),
+                            Value::String(resolved.to_string_lossy().into_owned()),
+                        );
+                        read_roots.push(resolved);
+                    }
+                }
+            }
+
+            let mut output_roots = Vec::<PathBuf>::new();
+            if let Some(named) = &mut destination {
+                if !is_remote_uri(named) {
+                    *named = real(named);
+                    if let Some(parent) = named.parent() {
+                        output_roots.push(parent.to_owned());
+                    }
+                }
+            }
+
+            fields.insert(
+                "allowed_read_roots".into(),
+                serde_json::to_value(read_roots).map_err(invalid)?,
+            );
+            fields.insert(
+                "allowed_output_roots".into(),
+                serde_json::to_value(output_roots).map_err(invalid)?,
+            );
+        } else if !has_local_roots && has_remote_allowlists {
+            // Explicit cloud/database allowlist policy without local roots denies local filesystem access.
+            fields.insert("allowed_read_roots".into(), serde_json::json!([]));
+            fields.insert("allowed_output_roots".into(), serde_json::json!([]));
         }
     }
     Ok(Access {
@@ -55,6 +105,56 @@ pub fn resolve(
         policy: serde_json::from_value(document).map_err(invalid)?,
         destination,
     })
+}
+
+/// Extract a canonical database allowlist target from a networked database binding.
+pub(crate) fn database_target_of(binding: &Binding) -> Option<String> {
+    let default_port: u16 = match binding.adapter {
+        Adapter::Postgres => 5432,
+        Adapter::AzureSql | Adapter::Mssql => 1433,
+        _ => return None,
+    };
+    let scheme = binding.adapter.as_str();
+    let setting_host = binding
+        .settings
+        .get("host")
+        .or_else(|| binding.settings.get("server"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let setting_port = binding
+        .settings
+        .get("port")
+        .and_then(|v| v.as_u64().and_then(|p| u16::try_from(p).ok()));
+    let setting_db = binding
+        .settings
+        .get("database")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    if let Some(host) = setting_host {
+        return Some(canonical_database_target(
+            scheme,
+            host,
+            setting_port.unwrap_or(default_port),
+            setting_db,
+        ));
+    }
+    let path_str = binding.path.first().to_str()?;
+    if is_database_uri(binding.path.first())
+        && let Ok(parsed) = url::Url::parse(path_str)
+        && let Some(host) = parsed.host_str()
+    {
+        let port = setting_port
+            .or_else(|| parsed.port())
+            .unwrap_or(default_port);
+        let db = if !setting_db.is_empty() {
+            setting_db
+        } else {
+            parsed.path().trim_start_matches('/')
+        };
+        return Some(canonical_database_target(scheme, host, port, db));
+    }
+    None
 }
 
 /// The file that a call names by itself, and the policy to read it under, as [`resolve`]

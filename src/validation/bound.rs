@@ -50,7 +50,14 @@ fn bound_feasibility(
             ));
         }
     }
-    if policy.allowed_read_roots.is_empty() {
+    let needs_local_roots = recipe.sources.iter().any(|source| {
+        let binding = &bindings[&source.id];
+        binding.path.iter().any(|path| {
+            !crate::adapters::cloud_auth::is_remote_uri(path)
+                && crate::access::database_target_of(binding).is_none()
+        })
+    });
+    if needs_local_roots && policy.allowed_read_roots.is_empty() {
         return Err(error("POLICY_DENIED", "no allowed read roots"));
     }
     crate::sink::check_spill_directory(policy, Phase::Validation)?;
@@ -67,7 +74,13 @@ fn bound_feasibility(
         let binding = &bindings[&source.id];
         check_binding(binding, policy)?;
         if inspect {
+            if crate::access::database_target_of(binding).is_some() {
+                continue;
+            }
             for path in binding.path.iter() {
+                if crate::adapters::cloud_auth::is_remote_uri(path) {
+                    continue;
+                }
                 check_file(&source.id, path, policy, binding.adapter)?;
             }
         }
@@ -75,12 +88,36 @@ fn bound_feasibility(
     Ok(())
 }
 
-/// Every path is below an allowed root.
+/// Every path, cloud URI, or networked database target is permitted by the policy.
 fn check_binding(binding: &Binding, policy: &Policy) -> Result<()> {
-    binding
-        .path
-        .iter()
-        .try_for_each(|path| check_path(path, policy))
+    if let Some(target) = crate::access::database_target_of(binding) {
+        let parsed = url::Url::parse(&target)
+            .map_err(|_| error("INVALID_BINDING", "invalid networked database target"))?;
+        let host = parsed.host_str().unwrap_or_default();
+        let port = parsed.port().unwrap_or(match binding.adapter {
+            Adapter::Postgres => 5432,
+            _ => 1433,
+        });
+        let db = parsed.path().trim_start_matches('/');
+        crate::adapters::cloud_auth::check_database_target(
+            binding.adapter.as_str(),
+            host,
+            port,
+            db,
+            policy,
+        )?;
+        return Ok(());
+    }
+    binding.path.iter().try_for_each(|path| {
+        if crate::adapters::cloud_auth::is_cloud_uri(path) {
+            let uri = path
+                .to_str()
+                .ok_or_else(|| error("INVALID_BINDING", "cloud URI must be valid UTF-8"))?;
+            crate::adapters::cloud_auth::check_read_uri(uri, policy)
+        } else {
+            check_path(path, policy)
+        }
+    })
 }
 
 fn check_path(path: &Path, policy: &Policy) -> Result<()> {
@@ -118,6 +155,16 @@ fn check_file(source: &str, path: &Path, policy: &Policy, adapter: Adapter) -> R
             Err(error(
                 "SOURCE_ACCESS",
                 "PostgreSQL source must be a Unix socket",
+            ))
+        };
+    }
+    if adapter == Adapter::Onelake {
+        return if metadata.is_dir() {
+            Ok(())
+        } else {
+            Err(error(
+                "SOURCE_ACCESS",
+                "local OneLake / Delta source must be a directory",
             ))
         };
     }

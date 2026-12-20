@@ -105,6 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         transfers: Default::default(),
         evidence: Default::default(),
         spill_directory: None,
+        ..Policy::default()
     };
     let alternate = recipe_file.map(std::fs::read_to_string).transpose()?;
     let recipe = Recipe::from_json(alternate.as_deref().unwrap_or(RECIPE))?;

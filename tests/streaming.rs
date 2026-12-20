@@ -118,6 +118,7 @@ fn wide_anchor() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         transfers: Default::default(),
         evidence: Default::default(),
         spill_directory: None,
+        ..Policy::default()
     };
     (dir, recipe, bindings, policy)
 }

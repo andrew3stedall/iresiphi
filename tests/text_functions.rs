@@ -89,6 +89,7 @@ fn run(document: &Json, rows: Json) -> RunReport {
         transfers: Default::default(),
         evidence: Default::default(),
         spill_directory: None,
+        ..Policy::default()
     };
     ExecutionContext::default().run(&load(document), &bindings, &policy, &AtomicBool::new(false))
 }

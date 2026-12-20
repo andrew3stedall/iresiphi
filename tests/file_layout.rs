@@ -45,6 +45,7 @@ impl One {
                 transfers: Default::default(),
                 evidence: Evidence::Full,
                 spill_directory: None,
+                ..Policy::default()
             },
             dir,
         };
