@@ -8,7 +8,8 @@
 //!
 //! WORK_DIR must not exist yet. The program writes the three CSV inputs there,
 //! using TRANSACTIONS_CSV for transactions when supplied. With --binding it reads
-//! transactions from FILE, saves their read evidence, and can use a supplied RECIPE.
+//! transactions from FILE, can use a supplied RECIPE, and saves the read evidence to
+//! `transaction-read.json` and the output rows to `customer-targets.json`.
 //! By default it loads `examples/customer_month.iresiphi`, validates and runs it to memory, and
 //! prints the rows, the totals and the conservation figures of each partition.
 use iresiphi::{Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, model::Value};

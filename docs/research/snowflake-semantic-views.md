@@ -1,6 +1,6 @@
 # Snowflake semantic views and Iresiphi
 
-Research and source access date: 11 November 2026. This is documentation research using opened, first-party Snowflake pages. No Snowflake account was available. SQL below is illustrative, manually reviewed against the cited syntax references, and unexecuted. There are no benchmark results or claims about observed runtime behavior. Project context comes from [README.md](../../README.md), [DESIGN.md](../../DESIGN.md), and the [domain-grounding note](domain-grounding.md).
+Research and source access date: 11 November 2026. This is documentation research using opened, first-party Snowflake pages. The customer/month sales query and an explicit SQL allocation have since run on Snowflake against synthetic rows; [Supported sales request](#supported-sales-request) records what they returned. Everything else describes documented behavior and was not executed. There are no benchmark results. Project context comes from [README.md](../../README.md), [DESIGN.md](../../DESIGN.md), and the [domain-grounding note](domain-grounding.md).
 
 ## Finding and status
 
@@ -128,7 +128,7 @@ SELECT * FROM SEMANTIC_VIEW(
 
 The live query returned four observed groups. A/January had sales of 100 from two receipts, B/January had 200 from one, C/January had 50 from one, and B/February had 120 from one. Sales totalled 470. A and C had no February rows in the sales semantic view.
 
-The [live customer/month example](../../examples/snowflake_customer_month.py) crossed the three eligible customers with the two months in outer SQL, filled absent observed sales with zero under the completeness assumption, and joined targets by region and month. The SQL then divided each target by the sum of the eligible weights in its partition and multiplied by each recipient's weight. All six rows matched Iresiphi, including receipt counts, repeated target context, and allocated targets. The assigned total was 2,400 and the residual was zero.
+The [live customer/month example](../../examples/snowflake_customer_month.py) crossed the three eligible customers with the two months in outer SQL, filled absent observed sales with zero under the completeness assumption, and joined targets by region and month. The SQL then multiplied each target by the recipient's weight and divided by the sum of the eligible weights in its partition. All six rows matched Iresiphi, including receipt counts, repeated target context, and allocated targets. The assigned total was 2,400 and the residual was zero.
 
 Every division in the fixture is exact at two decimal places. Largest-remainder rounding, changing eligibility, and multi-fact semantic views remain unverified by this run.
 
@@ -146,7 +146,7 @@ The sales and explicit SQL population results were verified on this fixture. Mul
 | `regional_goal_context` repeated on all six eligible customer/months | Requires an explicit eligible population and region/month lookup. An SQL logical-table definition can express this plan. A native LOD-only alternative remains unverified. |
 | `allocated_goal` weighted by eligible `Share` | Needs an explicit SQL formula and recipient definition, possibly inside a logical table, or precomputation. No reviewed source establishes a dedicated allocation operator. This is not evidence that SQL cannot express it. |
 
-The compatibility assessment uses the [metric-dimension rule](https://docs.snowflake.com/en/sql-reference/sql/show-semantic-dimensions-for-metric); the SQL-definition route uses [documented logical-table queries](https://docs.snowflake.com/en/user-guide/views-semantic/inline-view). The table's specific plans are interpretation, not executed Snowflake results.
+The compatibility assessment uses the [metric-dimension rule](https://docs.snowflake.com/en/sql-reference/sql/show-semantic-dimensions-for-metric); the SQL-definition route uses [documented logical-table queries](https://docs.snowflake.com/en/user-guide/views-semantic/inline-view). The live run covered customer/month sales, and computed the repeated target context and the allocation in SQL outside the semantic view. The table's other plans, including placing that SQL in a logical table, are interpretation and have not been executed.
 
 For an explicit SQL definition, first build six eligible customer/month rows, aggregate transactions, and join each row to its unique regional target. Normalize `Share` over eligible customers within region/month, then multiply by `Goal`. This avoids counting A twice because A has two January receipts. January allocations are A=225, B=675, C=300; February allocations are A=200, B=600, C=400. They total 2400. Repeated context totals 4100 and must not become a target-total metric. Joining January receipts first would instead multiply North's 900 three times, producing a false January target sum of 3000 including South.
 
@@ -173,7 +173,7 @@ The credible differentiation hypothesis is an embedded, portable workflow with r
 
 Concrete later experiments should:
 
-1. Execute the sales example and verify the four observed groups and total 470, then define the six-row population separately.
+1. Put the six-row population and the allocation in SQL-backed logical tables, and compare them with the outer SQL that the live example runs.
 2. Corrupt `CustNo`, receipt identity, and target uniqueness; establish which stages detect violations and inspect wrong-result risks.
 3. Compare shared-dimension multi-fact queries with manual aggregation, including missing targets and inactive customer/months.
 4. Test the predicted fine-dimension rejection, bridge deduplication, ambiguous-path errors, and `USING` behavior.
@@ -181,4 +181,4 @@ Concrete later experiments should:
 6. Inspect `EXPLAIN`, metadata, and executed profiles for path/grain explanations; identify what additional row diagnostics require separate queries.
 7. Test snapshot ties, missing dates, timezone boundaries, zero denominators, rounding residuals, and generated-SQL fallback privileges.
 
-Those experiments would establish operational guarantees. This documentation study establishes substantial semantic-planning overlap and a narrower, still unproven opportunity for Iresiphi's local execution and debugging workflow.
+Those experiments would establish operational guarantees. This study, with its one live fixture, establishes substantial semantic-planning overlap and a narrower, still unproven opportunity for Iresiphi's local execution and debugging workflow.
