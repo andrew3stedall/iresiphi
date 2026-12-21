@@ -71,7 +71,7 @@ The first run reproduces the agreed acceptance values: billed 180 in full, 160 c
 
 The saved recipe holds no paths, data or secrets. Each run takes its bindings (source ID to file, adapter and settings) and its policy (allowed roots and limits) as separate inputs. Rebinding `rates` changes the rate source and nothing else.
 
-Node.js 22/24 source bindings: [build and use the Node package](node.md).
+Node.js 22/24 source bindings: [build and use the Node package](node.md). Rust crate usage: [use the Rust crate](rust.md).
 
 ## Support and deferral matrix
 
@@ -83,9 +83,9 @@ are experimental there.
 | --- | --- | --- |
 | Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 and 3.13; source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; abi3, free-threaded CPython, PyPy |
 | Platforms | Linux x86_64, glibc 2.28 or later, as manylinux_2_28 wheels, subject to the commit's CI evidence. Windows x86_64 Rust/Python source build is implemented and cross-checked; native Windows runtime verification is pending. Node addon: Linux glibc x86_64, subject to CI evidence | macOS and ARM; Windows Node addon |
-| Inputs | Local UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays); local NDJSON, a row on each line; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)); local Parquet and Arrow IPC; Python tables and dataframes via `arrow_table`; PostgreSQL tables via local Unix sockets | SQL text, other database servers, Snowflake, Spark, XML, arbitrary text, remote stores, network reads |
+| Inputs | Local UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays); local NDJSON, a row on each line; local CSV with an explicit dialect; local XLSX with a named sheet, declared header row and typed columns; one table of a local SQLite database file ([sqlite.md](sqlite.md)); local Parquet and Arrow IPC; Python tables and dataframes via `arrow_table`; PostgreSQL tables and views over TCP or a local Unix socket; Snowflake tables ([snowflake.md](snowflake.md)); files in Azure, S3 and GCS object storage | SQL text, other database servers, general Snowflake pushdown and execution, Spark, XML, arbitrary text, other remote stores |
 | Execution | One local executor; an index of the keys finds lookup candidate pairs, or a disk-backed sort-merge join when they might not fit in `engine_bytes`; an output's anchor eligibility can run inside a SQLite source under an explicit placement policy, and the keys of held records can be sent to a SQLite lookup target when the policy permits a transfer ([sqlite.md](sqlite.md)); a source, lookup target or detail over its memory budget keeps its key records and reads the rest from a temporary file | Other pushdown, remote staging, other transfers |
-| Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date | Floating point, timestamps and time zones |
+| Scalars | Boolean, Int64, UTF-8 string, exact Decimal (per-value scale, up to 38 significant digits and scale 0 to 38; declared as `{"kind": "decimal"}` with no precision or scale), calendar date, timestamp (held in UTC, with an explicit time zone for a source that states none) | Floating point |
 | Expressions | Literals, field and path references, casts, add, subtract, multiply (exact: add/subtract/sum keep the max input scale; multiply keeps the full product scale), `divide(left, right, scale, rounding, on_zero)` (the exact quotient rounded once), value comparisons, AND/OR/NOT, is-null, coalesce and case (combining any decimal branches without widening; strict across kinds), `quantize(expr, scale, rounding)` (`half_even`, `toward_zero`, `ceiling`, `away_from_zero`), rate validity, text operations (`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad`, `join_text`), date and timestamp parts, truncation and arithmetic; regular-expression match, extract and replace | Working days, user-defined functions, Python callbacks |
 | Relationships | Typed equality on composite keys, also calculated ones such as a trimmed code or two joined fields; numeric range keys (`half_open`, `inclusive`, `upper_inclusive`, `exclusive`, open bounds) for weight breaks and price bands; one-to-one, many-to-one, one-to-many; invoice-date validity (`valid_from <= date < valid_to`, null `valid_to` open) | Many-to-many, fuzzy matching, automatic as-of selection, general temporal joins |
 | Grain | `count_records`, `count_non_null`, `count_distinct`, `sum`, `min`, `max` at declared group keys; an average as a sum divided by a count; broadcast along a validated to-one path; context `min`/`max`; median and percentiles; partitioned windows; populations crossed with daily, weekly, monthly, quarterly or custom periods; independent allocations per quantity source ([allocation.md](allocation.md)) | Semi-additive measures |
@@ -282,9 +282,9 @@ with rsp.arrow_table(frame) as source:
 The context creates and removes a temporary Arrow IPC snapshot. Pass
 `directory=...` inside an allowed read root when using an explicit read policy.
 The recipe can read text, integers, exact decimals, booleans, dates stored as
-Arrow Date32, and nulls in nullable fields. Supply monetary amounts as exact
-decimals or text. Nested values, timestamps and floating-point columns cannot
-be projected.
+Arrow Date32, timestamps, and nulls in nullable fields. A timestamp column without a
+time zone needs `timezone` in the binding. Supply monetary amounts as exact
+decimals or text. Nested values and floating-point columns cannot be projected.
 
 These sources are experimental: the release checks do not run them on the installed
 wheel. The adapter holds the whole file in memory, and a Parquet file twice while it is
@@ -295,9 +295,9 @@ check that declaration, and the decoder's own buffers count toward no limit. See
 
 ## PostgreSQL sources
 
-On Linux, bind one ordinary PostgreSQL table through its Unix socket. Use a
-role configured for local authentication without a password and with
-SELECT access to the projected columns.
+Bind one PostgreSQL table or view by a `postgresql://` URI, or on Linux by its Unix
+socket. Use a role with SELECT access to the projected columns. This example uses a
+socket and local authentication without a password.
 
 ```python
 files = {"items": rsp.postgres(
@@ -321,9 +321,10 @@ Recipes still declare their own nullable fields and identities. The adapter
 allows five seconds to connect and thirty seconds per database statement.
 
 PostgreSQL sources are experimental: no release check starts a server, so the parity
-test is skipped. The adapter has no TCP, TLS or password authentication. `inspect`
-refuses a PostgreSQL binding with `UNSUPPORTED_CAPABILITY`; check the projection with
-bound validation instead.
+test is skipped. A TCP connection needs an `allowed_database_targets` entry in the policy
+and verifies the server certificate unless `sslmode` says otherwise. A URI must not hold a
+password; name its environment variable in `password_env`. See the
+[support matrix](support.md#postgresql-limits).
 
 ## Snapshot limitations
 

@@ -4,8 +4,44 @@
 
 Save the recipe as a reviewable `.iresiphi` document. Bind it to files or tables, validate it, and run its declared outputs directly from those sources. Iresiphi handles the execution stages. You can rebind the same recipe for fresh data that fits its declared source structure without maintaining intermediate datasets or running each stage yourself. Output evidence helps you trace results and identify unresolved records.
 
-Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview. The [quickstart](docs/quickstart.md) goes from a clean install to a saved recipe that runs on each month's files. The [support matrix](docs/support.md) lists the supported platforms, sources and limits.
-Local source builds accept CPython 3.12 through 3.14. See the support matrix for release qualification.
+Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview, so install it from a source checkout (or from a release wheel). The [quickstart](docs/quickstart.md) goes from a clean install to a saved recipe that runs on each month's files. The [support matrix](docs/support.md) lists the supported platforms, sources and limits.
+
+## Install
+
+Iresiphi is not yet published to PyPI, npm or crates.io. You need Linux x86_64 (glibc 2.28 or later), Rust 1.94.0 (pinned in `rust-toolchain.toml`) and a C compiler to build from a checkout. See [Windows source builds](docs/windows.md) for experimental Windows instructions.
+
+### Python (3.12 to 3.14)
+
+From the repository root:
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/pip install .
+```
+
+Use `python3.13` or `python3.14` for those versions, or `.venv/bin/pip install -e .` for an editable install while developing. Release wheels are qualified for 3.12 and 3.13 only. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes; once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding). If you have a prebuilt release wheel, follow the [quickstart](docs/quickstart.md#install).
+
+### TypeScript / Node.js (Node 22 or 24)
+
+Build the local addon from the repository root:
+
+```sh
+cd bindings/node
+npm ci
+npm run build
+```
+
+To use it from another local project, install the built directory: `npm install /path/to/iresiphi/bindings/node`. See [Node.js bindings](docs/node.md) for testing, typechecking and usage details.
+
+### Rust (1.94.0)
+
+Add `iresiphi` as a path or git dependency in `Cargo.toml`, or run the checked-in examples directly:
+
+```sh
+cargo run --example customer_month -- /tmp/iresiphi-customer-month
+```
+
+See [Use the Rust crate](docs/rust.md) for the Rust API and the optional `snowflake` feature.
 
 ## Example: check an invoice against contracted rates
 
@@ -175,20 +211,24 @@ Both programs build the same recipe, with the same hash. `recipe.save("review.ir
 
 A recipe holds no paths. You name the files when you run it, by the name each source has in the recipe: `rsp.json(path)`, `rsp.ndjson(path)`, `rsp.csv(path)`, `rsp.xlsx(path, sheet="Review")` or `rsp.sqlite(path, table="orders")`. In TypeScript, the options go in an object: `rsp.xlsx(path, {sheet: 'Review'})`.
 
-Parquet (`rsp.parquet(path)`), Arrow IPC (`rsp.arrow(path)`), Python dataframes (`rsp.arrow_table(frame)`) and PostgreSQL over a local socket (`rsp.postgres(...)`) are experimental: the release checks do not run them on the installed wheel. The [support matrix](docs/support.md#sources) gives their memory and access limits.
+Parquet (`rsp.parquet(path)`), Arrow IPC (`rsp.arrow(path)`), Python dataframes (`rsp.arrow_table(frame)`), PostgreSQL over TCP or a local socket (`rsp.postgres(...)`), Snowflake tables ([`rsp.snowflake(...)`](docs/snowflake.md)) and files in cloud object storage are experimental: the release checks do not run them on the installed wheel. The [support matrix](docs/support.md#sources) gives each source's status, memory and access limits.
 
 A run reads the files you name and no others. Give it a `destination` to write the results to a new directory instead of keeping them in memory. To restrict a service to certain directories, or to change the resource limits, pass a [policy](docs/wiki/builders/runtime-bindings-policy.md#policy).
 
 ## Where to go next
 
-- [Quickstart](docs/quickstart.md) saves a recipe, runs it on two months of files, traces what did not resolve, and repairs it when a file changes shape.
-- [Write a recipe in Python](docs/authoring.md) covers summaries, detail rows, populations and allocation. The [Python reference](docs/wiki/README.md) has every function, with an example. [Node.js bindings](docs/node.md) shows the same in TypeScript.
-- [Larger examples](examples/authoring) include [this review for two suppliers](examples/authoring/invoice_review.py) with different file layouts. The [TypeScript versions](bindings/node/examples) compile to the same recipes.
+- [Quickstart](docs/quickstart.md) installs the package, saves a recipe, runs it on monthly files, traces what did not resolve, and repairs it when a file changes shape.
+- [Write a recipe in Python](docs/authoring.md) covers summaries, detail rows, populations, stacks and allocation. The [Python reference](docs/wiki/README.md) documents every exported symbol with runnable examples.
+- [Node.js bindings](docs/node.md) and the [TypeScript reference](docs/wiki-ts/README.md) cover the same workflow in TypeScript.
+- [Use the Rust crate](docs/rust.md) covers loading, validating, explaining and running recipes directly from Rust.
+- [Larger examples](examples/authoring) include [an invoice review for two suppliers](examples/authoring/invoice_review.py), [stacked freight layouts](examples/authoring/stacked_freight.py) and four more recipes. The [TypeScript versions](bindings/node/examples) compile to the same recipes and hashes.
 - [Trace a result back to its inputs](docs/reconciliation.md) through the evidence a run records.
 - [Dataset modeling guide](docs/modeling.md) explains grain, relationships and status in three scenarios.
+- [Explicit populations and allocation](docs/allocation.md) explains calendar-month populations, completeness and conservation-checked allocation.
+- [SQLite sources and placement](docs/sqlite.md) covers reading SQLite tables, source-side filtering and key transfers.
+- [Support matrix](docs/support.md) states what the release supports and how each claim is checked; the [preview guide](docs/preview.md) describes every feature and limit.
+- [Recipe documents and builders](docs/builders.md) is for writing the `.iresiphi` document directly from Python dictionaries.
 - [Releasing](docs/release.md) covers qualification, the rehearsal, publishing and yanking. The [0.1.0 records](docs/release/0.1.0/README.md) hold the evidence.
-- [Support matrix](docs/support.md) states what the release supports and how each claim is checked; the [preview guide](docs/preview.md) describes every feature.
-- [Recipe documents and builders](docs/builders.md) is for writing the document itself, from Python dictionaries.
 
 ## Design direction
 

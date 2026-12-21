@@ -4,7 +4,9 @@
 
 Welcome to the **Iresiphi TypeScript / Node.js API Reference** for `@iresiphi/node` (`0.1.0`, recipe format `0.1`, Node.js 22 and 24 on Linux glibc x86_64).
 
-Iresiphi lets you write **source-preserving, exact-arithmetic data recipes** in TypeScript and execute them in Rust. You declare row schemas ([`RecordType`](classes/record-type.md)), join related datasets ([`Row`](classes/row.md)), build typed expressions ([`Expr`](classes/expr.md)), and define result tables ([`Output`](classes/output.md)). TypeScript compiles those declarations into a portable `.iresiphi` [`Recipe`](classes/recipe.md) document; Rust validates it, executes it deterministically over local files (`csv`, `json`, `ndjson`, `xlsx`, `sqlite`), and returns exact values (`string` for decimals and ISO dates, `bigint` for Int64, `boolean`, `null`) with row-level status and audit evidence.
+Iresiphi lets you write **source-preserving, exact-arithmetic data recipes** in TypeScript and execute them in Rust. You declare row schemas ([`RecordType`](classes/record-type.md)), join related datasets ([`Row`](classes/row.md)), build typed expressions ([`Expr`](classes/expr.md)), and define result tables ([`Output`](classes/output.md)). TypeScript compiles those declarations into a portable `.iresiphi` [`Recipe`](classes/recipe.md) document; Rust validates it, executes it deterministically over local files (`csv`, `json`, `ndjson`, `xlsx`, `sqlite`, plus experimental `parquet` and `arrow` files and `postgres` and `snowflake` tables), and returns exact values (`string` for decimals and ISO dates, `bigint` for Int64, `boolean`, `null`) with row-level status and audit evidence.
+
+New to `@iresiphi/node`? Follow the [Node.js setup and build guide](../node.md) to build the native addon from source before running the examples below.
 
 ---
 
@@ -25,7 +27,7 @@ Follow this reference **from top to bottom** in the order you build and run a re
 | Step | Goal | Start Here | Key Classes & Functions |
 | --- | --- | --- | --- |
 | **1. Author a Recipe** | Declare schemas, join datasets, write exact expressions, define outputs & populations. | [Writing a Recipe](writing/README.md) | [`RecordType`](classes/record-type.md), [`Field`](classes/field.md), [`Row`](classes/row.md), [`Expr`](classes/expr.md), [`Output`](classes/output.md), `record`, `source`, `population`, `output`, `recipe` |
-| **2. Bind Files & Policy** | Point each source ID at a local file or SQLite table; configure optional `Policy` roots, limits, placement, and evidence. | [Functions & Files](functions/README.md) · [Types](types/README.md#policy-and-policyoptions) | `csv`, `json`, `ndjson`, `xlsx`, `sqlite`, `Policy` |
+| **2. Bind Files & Policy** | Point each source ID at a local file or database table; configure optional `Policy` roots, limits, placement, and evidence. | [Functions & Files](functions/README.md) · [Types](types/README.md#policy-and-policyoptions) | `csv`, `json`, `ndjson`, `xlsx`, `sqlite`, `Policy` (experimental: `parquet`, `arrow`, `postgres`, `snowflake`) |
 | **3. Validate, Plan & Run** | Inspect plans without reading rows, save/load `.iresiphi` files, execute asynchronously with `AbortSignal`. | [Classes](classes/README.md) · [Functions & Files](functions/README.md) | [`Recipe`](classes/recipe.md), [`Pipeline`](classes/pipeline.md), `load`, `plan`, `run` |
 | **4. Read Results & Bundles** | Iterate exact rows or bounded batches, inspect manifest/schema/evidence, or read a committed bundle directory. | [`Run`](classes/run.md) | [`Run`](classes/run.md), `readBundle` |
 | **5. Handle Errors** | Catch structured Rust diagnostics by stable `code` and `phase`, and close `error.report`. | [`IresiphiError`](classes/iresiphi-error.md) | [`IresiphiError`](classes/iresiphi-error.md), `Diagnostic` |
@@ -118,4 +120,4 @@ Keep these invariants in mind when writing or generating TypeScript code for `@i
 
 - [Node.js setup & build guide](../node.md) — building the native addon, running tests, and typechecking
 - [Python Developer Reference](../wiki/README.md) — equivalent reference for the Python package
-- [Runnable TypeScript examples](../../bindings/node/examples) — `order_totals.ts`, `invoice_review.ts`, `supplier_summary.ts`, `customer_month.ts`, `nested_invoices.ts`
+- [Runnable TypeScript examples](../../bindings/node/examples) — `order_totals.ts`, `invoice_review.ts`, `supplier_summary.ts`, `customer_month.ts`, `nested_invoices.ts`, `stacked_freight.ts`

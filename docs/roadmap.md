@@ -112,11 +112,13 @@ Parquet and Arrow tables first, which also admits Polars and pandas data. A data
 
 **Done when** the same recipe gives the same result from CSV, Parquet and a dataframe.
 
+**Result.** Local Parquet (`parquet`), Arrow IPC (`arrow`), Python tables and dataframes (`arrow_table`), PostgreSQL over TCP or a local socket (`postgres`), Snowflake table projections (`snowflake`, [snowflake.md](snowflake.md)) and files in cloud object storage are now implemented as experimental sources. See the [support matrix](support.md#sources) for their current limits and check coverage.
+
 ## Deferred
 
 These parts of the original specification ([#1](https://github.com/andrew3stedall/iresiphi/issues/1), now closed) have no issue and no date. Each waits for a pilot or a user who needs it.
 
-- Snowflake as a source or an executor.
+- General Snowflake pushdown and remote execution (reading a table projection is experimental; see [snowflake.md](snowflake.md)).
 - Spark dataframes.
 - Staging data on a remote system: every transfer so far stays in the process.
 - Publishing the Python and Node packages.

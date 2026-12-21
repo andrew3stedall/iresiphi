@@ -11,11 +11,30 @@ release prints.
 
 ## Install
 
-You need Linux x86_64 with glibc 2.28 or later and CPython 3.12 or 3.13. See the
-[support matrix](support.md) for everything else. Take the wheel for your Python and
-the release's `SHA256SUMS` file from the release record, and copy
-[`examples/quickstart/quickstart.py`](../examples/quickstart/quickstart.py) from the
-release's source into the same directory:
+You need Linux x86_64 with glibc 2.28 or later and CPython 3.12 or 3.13. A source
+checkout also builds for CPython 3.14. See the
+[support matrix](support.md) for everything else.
+
+### From a source checkout
+
+To install from a clone of this repository, you also need Rust 1.94.0 (pinned in
+`rust-toolchain.toml`) and a C compiler. From the repository root:
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/pip install .
+.venv/bin/python examples/quickstart/quickstart.py work
+```
+
+Use `python3.13` or `python3.14` for those versions. `pip` invokes the pinned `maturin` build backend in
+`pyproject.toml` to compile the Rust extension; the first source build takes several
+minutes.
+
+### From a release wheel
+
+Take the wheel for your Python and the release's `SHA256SUMS` file from the release
+record, and copy [`examples/quickstart/quickstart.py`](../examples/quickstart/quickstart.py)
+from the release's source into the same directory:
 
 ```sh
 mkdir invoice-review && cd invoice-review
@@ -27,9 +46,11 @@ grep cp312 SHA256SUMS | sed 's|ci-artifacts/dist/||' | sha256sum -c
 
 `SHA256SUMS` lists every file of the release under `ci-artifacts/dist/`, where the
 release checks built them; the `sed` drops that directory so `sha256sum` checks the
-wheel in the current directory. It must print `OK`. The wheel has no Python dependencies. The script creates `work` and writes everything
-there. If `git` is installed, the script also keeps the saved recipe in a Git
-repository, so you can see how a change looks in review.
+wheel in the current directory. It must print `OK`.
+
+In either setup, the installed package has no Python dependencies. The script creates
+`work` and writes everything there. If `git` is installed, the script also keeps the
+saved recipe in a Git repository, so you can see how a change looks in review.
 
 ## The files
 
@@ -244,5 +265,7 @@ revision that made them. To rerun one of them, check out that revision of
 ## Next
 
 - [Write a recipe in Python](authoring.md) covers summaries, details, populations and stacks.
+- [Python developer reference](wiki/README.md) documents every class, function and expression.
+- [Node.js bindings](node.md) and [Use the Rust crate](rust.md) show how to run the same saved `.iresiphi` file from TypeScript or Rust.
 - [Trace a result back to its inputs](reconciliation.md) explains each evidence table.
 - The [support matrix](support.md) lists the supported sources, platforms and limits.

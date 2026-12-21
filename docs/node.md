@@ -16,6 +16,12 @@ npm test
 npm run typecheck
 ```
 
+To use the built package from another local Node.js project, install the local directory:
+
+```sh
+npm install /path/to/iresiphi/bindings/node
+```
+
 ## Write a recipe
 
 Describe the records in each file, say how they relate, and calculate with
@@ -82,10 +88,10 @@ in camel case, and options go in an object. These differ:
 Join conditions with `.and()`, never `&&`. JavaScript gives `a && b` the value
 of `b` alone, and neither the compiler nor the library can see that.
 
-[bindings/node/examples](../bindings/node/examples) has an invoice review, a
+[bindings/node/examples](../bindings/node/examples) has six recipes: an invoice review, a
 summary of it, order totals summarised twice, sales and targets by customer and
-month, and nested JSON invoices. Each compiles to the same recipe, with the same
-hash, as the Python example of that name.
+month, nested JSON invoices, and stacked freight layouts. Each compiles to the same recipe,
+with the same hash, as the Python example of that name.
 
 ## Build and package
 
@@ -125,7 +131,9 @@ for (const row of result.rows('review')) console.log(row.id, row.variance, row._
 ```
 
 `rsp.json`, `rsp.ndjson`, `rsp.xlsx(path, {sheet})` and `rsp.sqlite(path, {table})` name
-the other file types. `recipe.save(path)` writes a new `.iresiphi` file, indented one field or
+the other supported file types. Experimental bindings `rsp.parquet(path)`,
+`rsp.arrow(path)`, `rsp.postgres(address, {database, user, table, schema?})` and
+`rsp.snowflake(config, {profile, database, table, schema?})` are also exported; see the [support matrix](support.md#sources) for their limits. `recipe.save(path)` writes a new `.iresiphi` file, indented one field or
 item to a line so that Git shows an edit where it was made, and `rsp.load(path)` opens one, in
 either language. Both forms of the file have the same hash.
 

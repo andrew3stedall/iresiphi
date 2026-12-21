@@ -276,7 +276,7 @@ iresiphi.build.recipe(
 - **`relationships`** *(optional, default `()`)*: Sequence of [`relationship()`](relationships.md#relationship) declarations.
 - **`features`** *(optional, default `()`)*: Sequence of [`feature_declaration()`](#feature_declaration) declarations.
 - **`required_capabilities`** *(optional, default `()`)*: Sequence of capability names required by this recipe. Supported capabilities in `0.1.0`:
-  `"sqlite"`, `"population"`, `"allocation"`, `"local"`, `"json"`, `"ndjson"`, `"csv"`, `"xlsx"`, `"exact_decimal"`, `"date"`, `"lookup"`, `"aggregate"`, `"broadcast"`, `"memory"`, `"bundle"`.
+  `"sqlite"`, `"postgres"`, `"population"`, `"allocation"`, `"local"`, `"json"`, `"ndjson"`, `"parquet"`, `"arrow"`, `"csv"`, `"xlsx"`, `"exact_decimal"`, `"date"`, `"lookup"`, `"aggregate"`, `"broadcast"`, `"memory"`, `"bundle"`.
   - Must include `"population"` whenever `populations` is non-empty.
   - Must include `"allocation"` whenever any output has `allocations`.
 - **`annotations`** *(optional, default `None`)*: Arbitrary JSON-serializable metadata dictionary (e.g., author, ticket ID, description). Must not contain machine-local filesystem paths.

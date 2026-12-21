@@ -31,6 +31,7 @@ every month, and quantities shared out over rows.
 | Convert a value or start from a constant | [`.to_decimal()` and others](values.md#conversions), [`constant`](values.md#constant) | Values |
 | Total rows | [`.sum()`, `.min()`, `.max()`](values.md#sum-min-and-max), [`.average()`](values.md#average), [`.count_distinct()`](values.md#count_distinct), [`.single()`](values.md#single), [`count`](values.md#count) | Values |
 | Make a table | [`output`](outputs.md#output) | Outputs |
+| Combine outputs of different layouts | [`stack`](outputs.md#stack) | Outputs |
 | Ask whether a row resolved | [`status`](outputs.md#status) | Outputs |
 | Finish the recipe | [`recipe`](outputs.md#recipe) | Outputs |
 | Have a row for every month | [`population`](populations-and-shares.md#population), [`month`](populations-and-shares.md#month) | Populations and shares |

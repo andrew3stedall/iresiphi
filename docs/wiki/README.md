@@ -4,7 +4,9 @@
 
 Welcome to the **Iresiphi Python API Developer Reference** for developer preview `0.1.0` (recipe format `0.1`).
 
-Iresiphi lets you write **source-preserving, exact-arithmetic data recipes** in Python and execute them in Rust. You declare what each file's rows look like ([`Record`](classes/record.md)), how datasets relate (`.lookup()`, `.details()`), and what tables to compute ([`Output`](classes/output.md)). Python compiles those declarations into a portable `.iresiphi` [`Recipe`](classes/recipe.md) document; Rust validates it, executes it deterministically over local files (`csv`, `json`, `ndjson`, `xlsx`, `sqlite`), and returns exact Python values (`Decimal`, `int`, `datetime.date`, `str`, `bool`, `None`) with full row-level status and audit evidence.
+Iresiphi lets you write **source-preserving, exact-arithmetic data recipes** in Python and execute them in Rust. You declare what each file's rows look like ([`Record`](classes/record.md)), how datasets relate (`.lookup()`, `.details()`), and what tables to compute ([`Output`](classes/output.md)). Python compiles those declarations into a portable `.iresiphi` [`Recipe`](classes/recipe.md) document; Rust validates it, executes it deterministically over local files (`csv`, `json`, `ndjson`, `xlsx`, `sqlite`, plus experimental `parquet`, `arrow`, `arrow_table`, `postgres` and `snowflake` sources), and returns exact Python values (`Decimal`, `int`, `datetime.date`, `str`, `bool`, `None`) with full row-level status and audit evidence.
+
+New to Iresiphi? Follow the [install instructions](../../README.md#install) or the [quickstart](../quickstart.md) to install from source or a release wheel before running the examples below.
 
 ---
 
@@ -25,7 +27,7 @@ Follow this reference **from top to bottom** in the order you build and run a re
 | Step | Goal | Start Here | Key Classes & Functions |
 | --- | --- | --- | --- |
 | **1. Author a Recipe** | Describe rows, join related datasets, write exact expressions, define outputs & populations. | [Writing a Recipe](writing/README.md) | [`Record`](classes/record.md), [`Field`](classes/field.md), [`Expr`](classes/expr.md), [`Output`](classes/output.md), `source`, `population`, `output`, `recipe` |
-| **2. Bind Files & Policy** | Point each source ID at a file or SQLite table; optionally set access roots, limits, placement, and evidence level. | [Bindings & Policy](builders/runtime-bindings-policy.md) | `csv`, `json`, `ndjson`, `xlsx`, `sqlite`, `policy` |
+| **2. Bind Files & Policy** | Point each source ID at a file, dataframe, or database table; optionally set access roots, limits, placement, and evidence level. | [Bindings & Policy](builders/runtime-bindings-policy.md) | `csv`, `json`, `ndjson`, `xlsx`, `sqlite`, `policy` (experimental: `parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`) |
 | **3. Validate, Plan & Run** | Inspect plans without scanning rows, check data, save/load `.iresiphi` files, execute in memory or to a bundle. | [Functions](functions/README.md) · [Classes](classes/README.md) | [`Recipe`](classes/recipe.md), [`Catalog`](classes/catalog.md), [`Pipeline`](classes/pipeline.md), [`ExecutionContext`](classes/execution-context.md), [`CancellationToken`](classes/cancellation-token.md), `run`, `plan`, `validate`, `explain`, `load`, `save` |
 | **4. Read Results & Bundles** | Iterate exact rows or bounded batches, inspect manifest/schema/evidence, or read a committed bundle directory. | [`RunResult`](classes/run-result.md) | [`RunResult`](classes/run-result.md), [`RowIterator`](classes/row-iterator.md), [`BatchIterator`](classes/batch-iterator.md), `read_bundle`, `cleanup_staging`, `from_tagged` |
 | **5. Handle Errors** | Catch structured Rust diagnostics by stable `code`/`phase`, handle closed handles, cancellation, and Ctrl-C. | [Exceptions](exceptions/README.md) | [`IresiphiError`](exceptions/iresiphi-error.md), [`HandleClosedError`](exceptions/handle-closed-error.md), [`RunCancelled`](exceptions/run-cancelled.md), [`RunInterrupted`](exceptions/run-interrupted.md) |
@@ -106,6 +108,7 @@ Keep these invariants in mind when writing or generating Iresiphi code:
 
 ## Guides and Deeper Reading
 
+- [Quickstart](../quickstart.md) — install, save a recipe, run monthly deliveries, trace failures, and repair schema changes.
 - [Write a recipe in Python](../authoring.md) — end-to-end authoring guide in one page.
 - [Dataset modeling guide](../modeling.md) — worked multi-source scenarios (invoice reconciliation, order payments & shipments, grain changes).
 - [Invoice reconciliation quickstart](../reconciliation.md) — tracing invoice lines through mappings, rates, and evidence.

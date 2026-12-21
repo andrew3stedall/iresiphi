@@ -7,7 +7,8 @@ Runtime inputs kept strictly outside the `.iresiphi` recipe document so the same
 | Builder | Summary |
 | --- | --- |
 | [`json`, `ndjson`, `csv`, `xlsx`, `sqlite`](#json-ndjson-csv-xlsx-and-sqlite) | Name the file or files a source is read from, by their type. |
-| [`binding`](#binding) | Bind one recipe source ID to a concrete local file or SQLite table with adapter settings. |
+| [`parquet`, `arrow`, `arrow_table`, `postgres`, `snowflake`](#experimental-sources-parquet-arrow-arrow_table-postgres-and-snowflake) | Experimental bindings for Parquet, Arrow IPC, Python dataframes, PostgreSQL, and Snowflake. |
+| [`binding`](#binding) | Bind one recipe source ID to a concrete source with adapter settings. |
 | [`policy`](#policy) | Declare allowed read/output roots, resource budgets, placement, key transfers, and evidence policy. |
 
 ---
@@ -54,6 +55,36 @@ with rsp.run(recipe, files) as result:
 
 ---
 
+## Experimental sources: `parquet`, `arrow`, `arrow_table`, `postgres` and `snowflake`
+
+These bindings are exported at the top level of `iresiphi` as experimental paths: release wheel checks do not run them because they need PyArrow or a live server. See the [support matrix](../../support.md#sources) and [preview guide](../../preview.md#parquet-and-arrow-sources) for their memory and access limits.
+
+### Syntax
+
+```python
+iresiphi.parquet(path, *, date_format=None, timestamp_format=None, timezone=None, number_format=None)
+iresiphi.arrow(path, *, date_format=None, timestamp_format=None, timezone=None, number_format=None)
+iresiphi.arrow_table(table, *, directory=None, date_format=None, timestamp_format=None,
+                     timezone=None, number_format=None)  # context manager
+iresiphi.postgres(socket, *, database, user, table, schema="public", timezone=None,
+                  sslmode=None, password_env=None)
+iresiphi.snowflake(config, *, profile, database, table, schema="PUBLIC")
+```
+
+- **`parquet(path, ...)`** and **`arrow(path, ...)`**: Read Parquet or Arrow IPC files/streams using flat column projections matched by name. `date_format`, `timestamp_format` and `number_format` apply to fields stored as text. `timezone` is required for a timestamp column stored without one. Nested values and floating-point columns cannot be projected.
+- **`arrow_table(table, ...)`**: Context manager accepting a PyArrow `Table`, a Polars `DataFrame`, or a pandas `DataFrame` (requires `pyarrow` installed). Writes a temporary Arrow IPC snapshot under `directory` (which must be inside `allowed_read_roots` when using an explicit policy) and removes it on exit:
+
+  ```python
+  with rsp.arrow_table(frame) as source:
+      with rsp.run(recipe, {"items": source}) as result:
+          rows = list(result.rows("out"))
+  ```
+
+- **`postgres(socket, ...)`**: Reads one PostgreSQL table or view. `socket` is a `postgresql://` URI for TCP, or on Linux the path of a Unix socket. TCP needs an `allowed_database_targets` entry in the policy, and `sslmode` then defaults to `"verify-full"`. A URI must not hold a password; `password_env` names the environment variable that does.
+- **`snowflake(config, ...)`**: Reads one Snowflake table through a named profile in a Snowflake CLI TOML file. The TOML file and any key or token file it names must be under an allowed read root. See [Snowflake sources](../../snowflake.md).
+
+---
+
 ## `binding`
 
 Bind a single declared [`source`](sources-and-schema.md#source) ID to a local file or database table at runtime.
@@ -71,7 +102,7 @@ iresiphi.build.binding(
 ### Arguments
 
 - **`path`** *(required)*: Path to the local file or SQLite database, or a list of files to [read as one source](#several-files-as-one-source). Each must be absolute, and inside `policy["allowed_read_roots"]` when the policy has roots.
-- **`adapter`** *(required)*: One of the five supported adapters in `0.1.0`: `"json"`, `"ndjson"`, `"csv"`, `"xlsx"`, or `"sqlite"`. Any other is refused with `UNSUPPORTED_ADAPTER` by the call that takes the bindings, before anything is checked or run.
+- **`adapter`** *(required)*: One of the five release-supported adapters (`"json"`, `"ndjson"`, `"csv"`, `"xlsx"`, `"sqlite"`), or an experimental one (`"parquet"`, `"arrow"`, `"postgres"`, `"snowflake"`). An unknown adapter is refused with `UNSUPPORTED_ADAPTER` before anything is checked or run.
 - **`**settings`** *(optional, adapter-specific)*: Explicit dialect and source settings. Unknown or misspelled settings fail immediately with `INVALID_BINDING` rather than silently falling back.
 
 ### Supported Adapters & Settings
@@ -82,7 +113,11 @@ iresiphi.build.binding(
 | `"ndjson"` | *(none)* | `date_format`, `number_format` | One JSON value on each line, and each line is a row. Give the source no `array` or `header`; `nested` starts from `""`. Blank lines may only end the file, and a value may not be split over lines (`INVALID_JSON`, with the line). Evidence locates a record as `line:2`. |
 | `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `number_format` | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
 | `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling), `leave_out`, `date_format`, `number_format` (both for cells that hold text) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
-| `"sqlite"` | `table` (`str`, table or view name) | *(none)* | Supports source-side eligibility filtering (`placement`) and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
+| `"sqlite"` | `table` (`str`, ordinary rowid table name) | *(none)* | Views, virtual tables, and `WITHOUT ROWID` tables are rejected (`INVALID_BINDING`). Supports source-side eligibility filtering (`placement`) and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
+| `"parquet"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | Parquet file(s) with flat column projection. Holds the encoded file in memory, twice while decoding; see [support matrix](../../support.md#parquet-and-arrow-limits). |
+| `"arrow"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | Arrow IPC file(s) or streams with flat column projection. Also used by `arrow_table(...)`. |
+| `"postgres"` *(experimental)* | `database`, `user`, `table` | `schema` (default `"public"`), `timezone`, `sslmode`, `password_env` | `path` is a `postgresql://` URI, or a Unix socket on Linux. See the [support matrix](../../support.md#postgresql-limits). |
+| `"snowflake"` *(experimental)* | `profile`, `database`, `schema`, `table` | *(none)* | `path` is a Snowflake CLI TOML file whose profile uses key-pair or OAuth authentication. A direct Rust build needs `--features snowflake`. See [Snowflake sources](../../snowflake.md). |
 
 ### Several files as one source
 
