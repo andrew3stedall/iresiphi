@@ -98,8 +98,17 @@ impl Transfer {
         allowed: usize,
         cancel: &AtomicBool,
     ) -> Result<Option<std::collections::BTreeSet<Vec<SqlValue>>>> {
+        self.keys_of(rows.iter(), allowed, cancel)
+    }
+
+    fn keys_of<'a>(
+        &self,
+        rows: impl Iterator<Item = crate::held::Held<'a>>,
+        allowed: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Option<std::collections::BTreeSet<Vec<SqlValue>>>> {
         let mut keys = std::collections::BTreeSet::new();
-        'rows: for (index, row) in rows.iter().enumerate() {
+        'rows: for (index, row) in rows.enumerate() {
             if index % CANCEL_ROWS == 0 {
                 crate::adapters::check_cancel(cancel)?;
             }
@@ -834,6 +843,7 @@ pub(crate) fn colocated(a: &Binding, b: &Binding) -> bool {
 mod tests {
     use super::*;
     use crate::held::HeldRows;
+    use std::sync::atomic::Ordering;
 
     fn transfer() -> Transfer {
         Transfer {
@@ -877,6 +887,23 @@ mod tests {
             .keys(&rows, 4, &AtomicBool::new(true))
             .unwrap_err();
         assert_eq!(error.code, "CANCELLED");
+    }
+
+    #[test]
+    fn collecting_keys_stops_when_the_run_is_cancelled_partway() {
+        let rows = orders(&["1"; 3 * CANCEL_ROWS]);
+        let cancel = AtomicBool::new(false);
+        let cancelled_at = CANCEL_ROWS + 10;
+        let mut read = 0;
+        let rows = rows.iter().inspect(|_| {
+            read += 1;
+            if read == cancelled_at {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        let error = transfer().keys_of(rows, 4, &cancel).unwrap_err();
+        assert_eq!(error.code, "CANCELLED");
+        assert!(read - cancelled_at <= CANCEL_ROWS, "{read}");
     }
 
     #[test]
