@@ -50,13 +50,7 @@ pub fn inspect_recipe(
     envelope((|| {
         let recipe = Recipe::from_json(&text)?;
         let data_checks = match data_checks {
-            Some(word) => DataChecks::named(&word).ok_or_else(|| {
-                iresiphi::Error::new(
-                    "UNSUPPORTED_OPERATION",
-                    Phase::Validation,
-                    "data_checks accepts none or full; there is no sampled mode",
-                )
-            })?,
+            Some(word) => DataChecks::parse(&word)?,
             None => DataChecks::None,
         };
         let bound = match (bindings, policy) {

@@ -35,7 +35,7 @@ run each stage yourself or keep intermediate datasets.
 ## Changed since the release candidate
 
 - Recipe hashes change for recipes that list populations, complete relationships or
-  inherited fields out of order.
+  inherited fields out of order, or list a complete relationship more than once.
 - `validate` in Python and TypeScript refuses a `data_checks` (`dataChecks`) word other
   than `none` or `full` with `UNSUPPORTED_OPERATION`. It used to return a report with a
   failed `data_mode` check, or `MISSING_BINDING` without bindings.

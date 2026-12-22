@@ -723,6 +723,31 @@ fn other_uses_of_the_anchor_keep_its_filter_local() {
     assert_eq!(report.diagnostics[0].code, "PLACEMENT_INFEASIBLE");
 }
 
+/// The order populations are listed in is no part of a recipe, so it does not decide which
+/// of them a refusal names.
+#[test]
+fn a_placement_reason_does_not_follow_the_listed_order_of_populations() {
+    let population = |id: &str| {
+        json!({"id":id,"recipients":"orders",
+            "period":{"field":"month","calendar":"month","values":["2026-01"]}})
+    };
+    let refusal = |ids: [&str; 2]| {
+        let mut doc = recipe_doc(field("open"), "many_to_one");
+        doc["required_capabilities"] = json!(["population"]);
+        doc["populations"] = json!(ids.map(population));
+        let mut f = fixture_doc(doc, &[ORDERS_DDL, ORDERS]);
+        let report = f.run_with(Placement::RequireSource);
+        assert_eq!(codes(&report), ["PLACEMENT_INFEASIBLE"]);
+        report.diagnostics[0].message.clone()
+    };
+    let message = refusal(["by_area", "by_customer"]);
+    assert!(
+        message.ends_with("population by_area takes its recipients from it"),
+        "{message}"
+    );
+    assert_eq!(refusal(["by_customer", "by_area"]), message);
+}
+
 /// Predicates the planner must keep local: a decimal anywhere, a computed operand,
 /// a path, a null literal and nesting beyond its depth bound.
 #[test]

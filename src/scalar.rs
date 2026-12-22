@@ -410,7 +410,7 @@ pub(crate) fn canonical_key<'a>(
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) enum DistinctKey<'a> {
     Value(&'a Value),
-    Decimal((bool, &'a str, &'a str)),
+    Decimal(DecimalKey<'a>),
 }
 
 pub(crate) fn distinct_key(value: &Value) -> Result<DistinctKey<'_>, crate::model::Error> {
@@ -542,16 +542,33 @@ fn push_text(key: &mut String, prefix: &str, text: &str) {
     key.push_str(r#""}"#);
 }
 
-/// The parts of a decimal's canonical key text, borrowed from `text`: whether it is
-/// negative, its integer digits ("0" when it has none) and its fraction digits without
-/// trailing zeros. Zero is never negative.
-fn decimal_key_parts(text: &str) -> Result<(bool, &str, &str), ScalarError> {
+/// The parts of a decimal's canonical key text. Equal decimals have equal parts.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DecimalKey<'a> {
+    /// Never set for zero.
+    negative: bool,
+    /// "0" when there are none.
+    integer_digits: &'a str,
+    /// Without trailing zeros.
+    fraction_digits: &'a str,
+}
+
+/// The parts of the decimal `text`, borrowed from it.
+fn decimal_key_parts(text: &str) -> Result<DecimalKey<'_>, ScalarError> {
     let (negative, integer, fraction) = fixed_parts(text)?;
     let fraction = fraction.trim_end_matches('0');
     if integer.is_empty() {
-        return Ok((negative && !fraction.is_empty(), "0", fraction));
+        return Ok(DecimalKey {
+            negative: negative && !fraction.is_empty(),
+            integer_digits: "0",
+            fraction_digits: fraction,
+        });
     }
-    Ok((negative, integer, fraction))
+    Ok(DecimalKey {
+        negative,
+        integer_digits: integer,
+        fraction_digits: fraction,
+    })
 }
 
 /// Append the text [`Decimal::canonical_key_text`] gives for the decimal
@@ -559,14 +576,14 @@ fn decimal_key_parts(text: &str) -> Result<(bool, &str, &str), ScalarError> {
 /// coefficient: no sign for zero, no leading integer zeros, and no trailing
 /// fractional zeros.
 fn push_decimal_key_text(key: &mut String, text: &str) -> Result<(), ScalarError> {
-    let (negative, integer, fraction) = decimal_key_parts(text)?;
-    if negative {
+    let parts = decimal_key_parts(text)?;
+    if parts.negative {
         key.push('-');
     }
-    key.push_str(integer);
-    if !fraction.is_empty() {
+    key.push_str(parts.integer_digits);
+    if !parts.fraction_digits.is_empty() {
         key.push('.');
-        key.push_str(fraction);
+        key.push_str(parts.fraction_digits);
     }
     Ok(())
 }
@@ -726,7 +743,9 @@ mod canonical_key_tests {
         };
         for (group, a) in written() {
             let (_, parts, canonical) = groups[group];
-            assert_eq!(super::decimal_key_parts(a).unwrap(), parts, "{a}");
+            let found = super::decimal_key_parts(a).unwrap();
+            let found = (found.negative, found.integer_digits, found.fraction_digits);
+            assert_eq!(found, parts, "{a}");
             assert_eq!(
                 canonical_key([&decimal(a)]).unwrap().unwrap(),
                 format!(r#"[{{"kind":"decimal","value":"{canonical}"}}]"#),

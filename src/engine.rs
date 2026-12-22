@@ -50,7 +50,7 @@ use populations::materialize_populations;
 use progress::Progress;
 use reading::{read_sources, report_reading};
 use records::Records;
-pub(crate) use report::finalize;
+pub(crate) use report::{finalize, finalize_one};
 use report::{finish_failed, success_manifest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -136,7 +136,7 @@ impl RunReport {
 }
 
 fn evidence_kind(kind: &str) -> Result<Record> {
-    let known = Record::ALL.into_iter().find(|record| record.kind() == kind);
+    let known = Record::named(kind);
     known.ok_or_else(|| {
         Error::new(
             "INVALID_ARGUMENT",
@@ -153,7 +153,7 @@ fn evidence_kind(kind: &str) -> Result<Record> {
 /// duplicate evidence of a recipe that declares no `unique` check.
 fn written_evidence(record: Record, manifest: &serde_json::Value) -> Option<usize> {
     let written = manifest["delivery"]["committed"] == true;
-    let rows = &manifest["evidence"][format!("{}_rows", record.kind())];
+    let rows = &manifest["evidence"][format!("{}_rows", record.as_str())];
     rows.as_u64().filter(|_| written).map(|rows| rows as usize)
 }
 
@@ -354,6 +354,22 @@ fn tag_expr(mut e: Error, subject: String, label: &str) -> Error {
     }
     e
 }
+/// Say that `e` came from calculating a measure of `output`.
+fn tag_measure(e: Error, output: &Output, measure: &GroupAggregate) -> Error {
+    tag_expr(e, measure_subject(output, measure), &measure.name)
+}
+/// Say that `e` came from the filter of a measure of `output`.
+fn tag_measure_filter(e: Error, output: &Output, measure: &GroupAggregate) -> Error {
+    let label = format!("{} filter", measure.name);
+    tag_expr(e, measure_subject(output, measure), &label)
+}
+fn measure_subject(output: &Output, measure: &GroupAggregate) -> String {
+    format!("output:{}/aggregate:{}", output.id, measure.name)
+}
+/// Say that `e` came from the final filter of `output`.
+fn tag_filter(e: Error, output: &Output) -> Error {
+    tag_expr(e, format!("output:{}/filter", output.id), "filter")
+}
 /// Whether an error with this code comes from the values an expression read, and not
 /// from the recipe or the run itself.
 pub(super) fn caused_by_record(code: &str) -> bool {
@@ -384,7 +400,7 @@ fn at_record(mut e: Error, reference: &SourceReference) -> Error {
 
 struct Execution {
     /// Records per evidence table, in [`crate::results::Record`] order.
-    records: [usize; 5],
+    records: [usize; crate::results::Record::COUNT],
     /// Exact serialized size of the result and evidence tables.
     result_bytes: usize,
     /// Per population output: members, periods, activity coverage and the

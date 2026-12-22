@@ -82,7 +82,7 @@ iresiphi.build.ref(
 
 - **Explicit paths only**: Competing routes between two sources are never chosen implicitly. If a field lives on a lookup target, you must specify `path=[...]` or validation fails with `INVALID_PATH`.
 - **Grain safety**: You cannot follow a `one_to_many` relationship in `ref(..., path=...)` (`GRAIN_VIOLATION`); summarize finer records with [`build.aggregate`](aggregates.md#aggregate) instead.
-- **Unresolved lookups**: If any relationship step along `path` is unmatched or ambiguous, `ref` evaluates to null (`None`) and marks the anchor line unresolved. This holds also when the field is read inside a calculated key.
+- **Unresolved lookups**: If any relationship step along `path` is unmatched or ambiguous, `ref` evaluates to null (`None`) and marks the anchor line unresolved. This holds also when the field is read inside the calculated key of another lookup that the row reads, but not for totals over details.
 - **Broadcast ownership**: Reading a field through a non-empty to-one `path` marks the resulting output column as `"broadcast"` ownership in `result.schema(...)`.
 
 ### Example

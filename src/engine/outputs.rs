@@ -507,7 +507,7 @@ impl<'a, 'r> Written<'a, 'r> {
         progress.pass("evidence", evidence_coverage);
         let lines = || self.resolved.values().flatten().flatten();
         Ok(Execution {
-            records: Record::ALL.map(|kind| self.results.count(kind)),
+            records: std::array::from_fn(|i| self.results.count(Record::ALL[i])),
             result_bytes,
             resolved: lines().filter(|&&matched| matched).count(),
             unresolved: lines().filter(|&&matched| !matched).count(),

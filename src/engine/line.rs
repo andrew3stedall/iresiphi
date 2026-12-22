@@ -13,7 +13,7 @@ use super::{
     records::View,
     status::RowStatus,
     summaries::FinishedRow,
-    tag_expr,
+    tag_expr, tag_filter, tag_measure, tag_measure_filter,
 };
 use crate::held::Held;
 use crate::model::*;
@@ -98,7 +98,7 @@ impl<'a> LinePlan<'a> {
         let excluded = match &self.filter {
             Some(predicate) => !line
                 .selects(predicate, &values.named, &mut totals)
-                .map_err(|e| tag_expr(e, format!("output:{}/filter", output.id), "filter"))?,
+                .map_err(|e| tag_filter(e, output))?,
             None => false,
         };
         if excluded {
@@ -346,10 +346,7 @@ impl<'p> Line<'p, '_> {
                         None => self.resolve((s, f, p)),
                     },
                 )
-                .map_err(|e| {
-                    let subject = format!("output:{}/aggregate:{}", output.id, aggregate.name);
-                    tag_expr(e, subject, &aggregate.name)
-                });
+                .map_err(|e| tag_measure(e, output, aggregate));
             found.push(match value {
                 Ok(value) => Input::Value(value),
                 Err(error) if caused_by_record(&error.code) => Input::Held(error),
@@ -372,10 +369,9 @@ impl<'p> Line<'p, '_> {
         let measures = output.aggregates.iter().zip(&self.plan.measures);
         for (input, (aggregate, (_, filter))) in inputs.into_iter().zip(measures) {
             if let Some(predicate) = filter {
-                let selected = self.selects(predicate, values, totals).map_err(|e| {
-                    let subject = format!("output:{}/aggregate:{}", output.id, aggregate.name);
-                    tag_expr(e, subject, &format!("{} filter", aggregate.name))
-                })?;
+                let selected = self
+                    .selects(predicate, values, totals)
+                    .map_err(|e| tag_measure_filter(e, output, aggregate))?;
                 if !selected {
                     kept.push(None);
                     continue;
@@ -466,7 +462,8 @@ impl<'p> Line<'p, '_> {
         reference
     }
 
-    /// Add what each allocation assigned to the line.
+    /// Add what each allocation assigned to the line. A recipient read the quantity
+    /// through a lookup, so it also reports the outcomes which that lookup carries.
     fn allocated(&mut self, values: &mut BTreeMap<String, Value>) {
         for allocated in &self.plan.allocations {
             let assignment = &allocated.outcome.members[self.index];
@@ -481,6 +478,11 @@ impl<'p> Line<'p, '_> {
                     agreed_duplicates: false,
                     carried: Default::default(),
                 });
+            }
+            if assignment.recipient {
+                let outcomes = &self.plan.inputs.matches.outcomes[&allocated.declared.via];
+                self.reasons
+                    .extend(outcomes[self.index].carried.iter().cloned());
             }
         }
     }

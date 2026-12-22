@@ -185,7 +185,8 @@ nothing, and one that cannot be calculated fails the run and names the record. T
 
 A key may read a lookup that did not resolve and still match through a fallback such as
 `coalesce`. The row keeps that match, and its `_status` and `_reason` name the lookup that
-did not resolve, as a column that read it would.
+did not resolve, as a column that read it would. Totals over
+[details](#details) and graduated charges do not report a lookup that their keys read.
 
 A key must read at least one field: `on={"carrier": "Y"}` is refused, because a fixed
 value reads nothing. To match a value that a file leaves out, such as the carrier of a

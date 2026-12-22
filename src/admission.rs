@@ -664,7 +664,7 @@ pub(crate) fn deliver(
     let delivering = std::time::Instant::now();
     let mut staged = bundled.staged;
     let mut schema = output_schema(recipe);
-    for kind in crate::results::Record::ALL {
+    for &kind in crate::results::Record::ALL {
         // Allocation and duplicate evidence exist only when a record does.
         if staged.tables.has(kind.table()) {
             schema.insert(kind.table().into(), crate::results::record_schema());

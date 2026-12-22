@@ -5,6 +5,7 @@ use super::{
     expressions::{children, fields_read},
 };
 use crate::model::*;
+use crate::names::names;
 use std::collections::BTreeSet;
 
 /// A declaration that an output may depend on, by its ID.
@@ -15,6 +16,17 @@ pub(crate) enum Declaration {
     Population(String),
     Feature(String),
     Output(String),
+}
+
+names! {
+    /// The kind of a [`Declaration`], as subjects write it.
+    enum Kind {
+        Source = "source",
+        Relationship = "relationship",
+        Population = "population",
+        Feature = "feature",
+        Output = "output",
+    }
 }
 
 impl Declaration {
@@ -36,26 +48,25 @@ impl Declaration {
     fn named(subject: &str) -> Option<Self> {
         let declaration = subject.split('/').next().unwrap_or(subject);
         let (kind, id) = declaration.split_once(':')?;
-        let kind = match kind {
-            "source" => Self::Source,
-            "relationship" => Self::Relationship,
-            "population" => Self::Population,
-            "feature" => Self::Feature,
-            "output" => Self::Output,
-            _ => return None,
+        let new = match Kind::named(kind)? {
+            Kind::Source => Self::Source,
+            Kind::Relationship => Self::Relationship,
+            Kind::Population => Self::Population,
+            Kind::Feature => Self::Feature,
+            Kind::Output => Self::Output,
         };
-        Some(kind(id.to_owned()))
+        Some(new(id.to_owned()))
     }
 }
 
 impl std::fmt::Display for Declaration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (kind, id) = match self {
-            Self::Source(id) => ("source", id),
-            Self::Relationship(id) => ("relationship", id),
-            Self::Population(id) => ("population", id),
-            Self::Feature(id) => ("feature", id),
-            Self::Output(id) => ("output", id),
+            Self::Source(id) => (Kind::Source, id),
+            Self::Relationship(id) => (Kind::Relationship, id),
+            Self::Population(id) => (Kind::Population, id),
+            Self::Feature(id) => (Kind::Feature, id),
+            Self::Output(id) => (Kind::Output, id),
         };
         write!(f, "{kind}:{id}")
     }

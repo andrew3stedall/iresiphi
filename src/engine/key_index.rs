@@ -102,6 +102,15 @@ impl Shard {
             largest: 0,
         }
     }
+
+    fn keys(&self) -> usize {
+        self.starts.len().saturating_sub(1)
+    }
+}
+
+/// Slots of a table with room for the keys of `records` records.
+fn slot_count(records: usize) -> usize {
+    (records + records / 2 + 1).next_power_of_two()
 }
 
 /// One key of the index, or [`EMPTY`].
@@ -118,20 +127,12 @@ const EMPTY: Slot = Slot {
 };
 
 impl KeyIndex {
-    /// Index the right side of `sides` by its keys. A record with a null key is left
-    /// out, because nothing matches it.
+    /// Index the right side of `sides` by its keys, on up to `threads` threads. A record
+    /// with a null key is left out, because nothing matches it.
     ///
     /// `reservation` starts empty and grows before each allocation. It ends at
     /// [`KeyIndex::bytes`]. After any other outcome the caller frees it.
     pub(super) fn build(
-        sides: &Sides<'_>,
-        reservation: &MemoryReservation,
-        cancel: &AtomicBool,
-    ) -> Result<Built> {
-        Self::build_with_threads(sides, crate::parallel::workers(), reservation, cancel)
-    }
-
-    fn build_with_threads(
         sides: &Sides<'_>,
         threads: usize,
         reservation: &MemoryReservation,
@@ -154,7 +155,14 @@ impl KeyIndex {
     #[cfg(test)]
     pub(super) fn build_unlimited(sides: &Sides<'_>, cancel: &AtomicBool) -> Self {
         let pool = std::sync::Arc::new(crate::admission::MemoryPool::new(usize::MAX));
-        match Self::build(sides, &pool.reserve("test index"), cancel).unwrap() {
+        match Self::build(
+            sides,
+            crate::parallel::workers(),
+            &pool.reserve("test index"),
+            cancel,
+        )
+        .unwrap()
+        {
             Built::Index(index) => index,
             Built::Unfit => panic!("an unlimited pool holds every index"),
         }
@@ -179,6 +187,40 @@ impl KeyIndex {
             let range = shard.starts[key] as usize..shard.starts[key + 1] as usize;
             &shard.positions[range]
         }))
+    }
+
+    /// Most memory that building an index of `records` records on one thread reserves at
+    /// any moment, whatever their keys. The shard and the slots are held throughout, and
+    /// so are `key_of` and, once made, `starts` and `next`. Beside those, [`places`]
+    /// holds `keys` and later `positions`, never both. `keys` has room for at most as many
+    /// items as the next power of two, of eight bytes each, and `positions` for one of
+    /// four bytes per record, so counting `keys` covers both. Each is largest when every
+    /// record has a key of its own, and that is what this counts.
+    pub(super) fn most_build_bytes(records: usize) -> usize {
+        let numbers = |count: usize| count.saturating_mul(size_of::<u32>());
+        // A vector of `counted_push` has room for four items, and then doubles.
+        let keys = records.next_power_of_two().max(4);
+        size_of::<Shard>()
+            .saturating_add(slot_count(records).saturating_mul(size_of::<Slot>()))
+            .saturating_add(keys.saturating_mul(size_of::<(u32, u32)>()))
+            .saturating_add(numbers(records))
+            .saturating_add(numbers(records + 1))
+            .saturating_add(numbers(records))
+    }
+
+    /// Whether it was built on several threads.
+    pub(super) fn is_sharded(&self) -> bool {
+        self.shards.len() > 1
+    }
+
+    /// Memory the index would hold if one thread had built it of the same `records`
+    /// records.
+    pub(super) fn bytes_in_one_shard(&self, records: usize) -> usize {
+        let keys: usize = self.shards.iter().map(Shard::keys).sum();
+        let positions: usize = self.shards.iter().map(|s| s.positions.len()).sum();
+        size_of::<Shard>()
+            + slot_count(records) * size_of::<Slot>()
+            + (keys + 1 + positions) * size_of::<u32>()
     }
 
     /// Memory the index holds.
@@ -220,6 +262,42 @@ fn build_single(
     })
 }
 
+/// Where the positions of the records of each key go.
+struct Places {
+    /// As in [`Shard`].
+    starts: Vec<u32>,
+    /// Where the next position of each key goes.
+    next: Vec<u32>,
+    /// Room for every position.
+    positions: Vec<u32>,
+    /// Most records that share one key.
+    largest: usize,
+}
+
+/// Lay out the positions of `keys`, which are the first record of each key and how many
+/// have it.
+fn places(keys: Vec<(u32, u32)>, reservation: &MemoryReservation) -> Building<Places> {
+    let mut starts = counted_vec(reservation, keys.len() + 1)?;
+    let mut end = 0;
+    starts.push(0);
+    for &(_, count) in &keys {
+        end += count;
+        starts.push(end);
+    }
+    let largest = keys.iter().map(|(_, count)| *count).max().unwrap_or(0) as usize;
+    let mut next: Vec<u32> = counted_vec(reservation, keys.len())?;
+    next.extend_from_slice(&starts[..keys.len()]);
+    release(reservation, keys);
+    let mut positions = counted_vec(reservation, end as usize)?;
+    positions.resize(end as usize, 0);
+    Ok(Places {
+        starts,
+        next,
+        positions,
+        largest,
+    })
+}
+
 /// Index every record in one shard.
 fn build_whole(
     sides: &Sides<'_>,
@@ -231,7 +309,7 @@ fn build_whole(
     if records == 0 {
         return Ok(Shard::empty());
     }
-    let slot_count = (records + records / 2 + 1).next_power_of_two();
+    let slot_count = slot_count(records);
     let mut slots = counted_vec(reservation, slot_count)?;
     slots.resize(slot_count, EMPTY);
     // The first record of each key, and how many have it.
@@ -266,20 +344,12 @@ fn build_whole(
             }
         };
     }
-    let mut starts = counted_vec(reservation, keys.len() + 1)?;
-    let mut end = 0;
-    starts.push(0);
-    for &(_, count) in &keys {
-        end += count;
-        starts.push(end);
-    }
-    let largest = keys.iter().map(|(_, count)| *count).max().unwrap_or(0) as usize;
-    // Where the next position of each key goes.
-    let mut next: Vec<u32> = counted_vec(reservation, keys.len())?;
-    next.extend_from_slice(&starts[..keys.len()]);
-    release(reservation, keys);
-    let mut positions = counted_vec(reservation, end as usize)?;
-    positions.resize(end as usize, 0);
+    let Places {
+        starts,
+        mut next,
+        mut positions,
+        largest,
+    } = places(keys, reservation)?;
     for (i, &key) in key_of
         .iter()
         .enumerate()
@@ -354,7 +424,7 @@ fn build_shard(
     if records == 0 {
         return Ok(Shard::empty());
     }
-    let slot_count = (records + records / 2 + 1).next_power_of_two();
+    let slot_count = slot_count(records);
     let mut slots = counted_vec(reservation, slot_count)?;
     slots.resize(slot_count, EMPTY);
     let mut keys: Vec<(u32, u32)> = counted_vec(reservation, 0)?;
@@ -389,19 +459,12 @@ fn build_shard(
             key_of.push(key);
         }
     }
-    let mut starts = counted_vec(reservation, keys.len() + 1)?;
-    let mut end = 0u32;
-    starts.push(0);
-    for &(_, count) in &keys {
-        end += count;
-        starts.push(end);
-    }
-    let largest = keys.iter().map(|(_, count)| *count).max().unwrap_or(0) as usize;
-    let mut next: Vec<u32> = counted_vec(reservation, keys.len())?;
-    next.extend_from_slice(&starts[..keys.len()]);
-    release(reservation, keys);
-    let mut positions = counted_vec(reservation, end as usize)?;
-    positions.resize(end as usize, 0);
+    let Places {
+        starts,
+        mut next,
+        mut positions,
+        largest,
+    } = places(keys, reservation)?;
     let mut idx = 0usize;
     for bucket in buckets {
         for &(row, _) in &bucket {
@@ -706,20 +769,10 @@ mod tests {
         for (a, b) in [&whole, &packed_pair] {
             let (a, b) = (HeldView::Borrowed(a), HeldView::Borrowed(b));
             let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
-            let baseline = index(KeyIndex::build_with_threads(
-                &sides,
-                1,
-                &unlimited(),
-                &cancel,
-            ));
+            let baseline = index(KeyIndex::build(&sides, 1, &unlimited(), &cancel));
             assert_eq!(baseline.shards.len(), 1);
             for threads in [4, 6] {
-                let index = index(KeyIndex::build_with_threads(
-                    &sides,
-                    threads,
-                    &unlimited(),
-                    &cancel,
-                ));
+                let index = index(KeyIndex::build(&sides, threads, &unlimited(), &cancel));
                 assert_eq!(index.shards.len(), SHARDS);
                 assert_eq!(index.largest, baseline.largest);
                 assert!(index.bytes() > 0);
@@ -750,12 +803,7 @@ mod tests {
         for (threads, transient) in [(1, 4 * records), (4, 16 * records)] {
             let pool = Arc::new(MemoryPool::new(1 << 30));
             let reservation = pool.reserve("test index");
-            let built = index(KeyIndex::build_with_threads(
-                &sides,
-                threads,
-                &reservation,
-                &cancel,
-            ));
+            let built = index(KeyIndex::build(&sides, threads, &reservation, &cancel));
             assert!(pool.peak_reserved() >= transient, "threads={threads}");
             assert!(pool.peak_reserved() > built.bytes(), "threads={threads}");
             // Everything but the finished index was given back.
@@ -764,12 +812,75 @@ mod tests {
             for limit in [0, transient - 1, built.bytes()] {
                 let pool = Arc::new(MemoryPool::new(limit));
                 let reservation = pool.reserve("test index");
-                let built =
-                    KeyIndex::build_with_threads(&sides, threads, &reservation, &cancel).unwrap();
+                let built = KeyIndex::build(&sides, threads, &reservation, &cancel).unwrap();
                 assert!(matches!(built, Built::Unfit), "threads={threads} {limit}");
                 assert!(pool.peak_reserved() <= limit);
             }
         }
+    }
+
+    #[test]
+    fn no_build_on_one_thread_reserves_more_than_the_most_it_may() {
+        let rel: Relationship = serde_json::from_value(serde_json::json!({
+            "id": "r", "from": "a", "to": "b", "cardinality": "many_to_one",
+            "from_keys": ["code"], "to_keys": ["code"],
+        }))
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let long = "long key ".repeat(500);
+        type KeyOf<'a> = &'a dyn Fn(usize) -> Option<String>;
+        let shapes: [(&str, KeyOf); 6] = [
+            ("unique", &|i| Some(i.to_string())),
+            ("repeated", &|i| Some((i / 20).to_string())),
+            ("twice", &|i| Some((i / 2).to_string())),
+            ("one", &|_| Some("same".into())),
+            ("long", &|i| Some(format!("{long}{i}"))),
+            ("null", &|_| None),
+        ];
+        // Around the powers of two at which the slots and the keys double.
+        for records in [0, 1, 2, 4, 5, 341, 342, 512, 513, 1023, 1024, 1025, 1366] {
+            let most = KeyIndex::most_build_bytes(records);
+            for (name, key) in shapes {
+                let mut right = rows(records, ["code", "amount", "number"]);
+                for (i, row) in right.iter_mut().enumerate() {
+                    let value = key(i).map_or(Value::Null, |value| Value::String {
+                        value: value.into(),
+                    });
+                    row.fields.insert("code".into(), value);
+                }
+                let left = HeldRows::Whole(vec![]);
+                let right = HeldRows::Whole(right);
+                let (a, b) = (HeldView::Borrowed(&left), HeldView::Borrowed(&right));
+                let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
+                let pool = Arc::new(MemoryPool::new(usize::MAX));
+                let reservation = pool.reserve("test index");
+                index(KeyIndex::build(&sides, 1, &reservation, &cancel));
+                let peak = pool.peak_reserved();
+                assert!(peak <= most, "{records} {name}: {peak} of {most}");
+                if records > 0 && matches!(name, "unique" | "long") {
+                    assert_eq!(peak, most, "{records} {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sharded_index_knows_what_it_would_hold_in_one_shard() {
+        let rel: Relationship = serde_json::from_value(serde_json::json!({
+            "id": "r", "from": "a", "to": "b", "cardinality": "many_to_one",
+            "from_keys": ["code", "number"], "to_keys": ["to_code", "line"],
+        }))
+        .unwrap();
+        let records = PARALLEL_BUILD + 500;
+        let left = HeldRows::Whole(rows(1, ["code", "amount", "number"]));
+        let right = HeldRows::Whole(rows(records, ["to_code", "price", "line"]));
+        let (a, b) = (HeldView::Borrowed(&left), HeldView::Borrowed(&right));
+        let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
+        let cancel = AtomicBool::new(false);
+        let build = |threads| index(KeyIndex::build(&sides, threads, &unlimited(), &cancel));
+        let (whole, sharded) = (build(1), build(4));
+        assert!(!whole.is_sharded() && sharded.is_sharded());
+        assert_eq!(sharded.bytes_in_one_shard(records), whole.bytes());
     }
 
     #[test]
@@ -864,19 +975,18 @@ mod tests {
         let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
 
         let cancel = AtomicBool::new(false);
-        let single_err = KeyIndex::build_with_threads(&sides, 1, &unlimited(), &cancel)
+        let single_err = KeyIndex::build(&sides, 1, &unlimited(), &cancel)
             .err()
             .expect("single-threaded build fails on bad decimal");
-        let parallel_err = KeyIndex::build_with_threads(&sides, 4, &unlimited(), &cancel)
+        let parallel_err = KeyIndex::build(&sides, 4, &unlimited(), &cancel)
             .err()
             .expect("parallel build fails on bad decimal");
         assert_eq!(parallel_err.code, single_err.code);
         assert_eq!(parallel_err.message, single_err.message);
 
-        let cancelled =
-            KeyIndex::build_with_threads(&sides, 4, &unlimited(), &AtomicBool::new(true))
-                .err()
-                .expect("cancelled build fails");
+        let cancelled = KeyIndex::build(&sides, 4, &unlimited(), &AtomicBool::new(true))
+            .err()
+            .expect("cancelled build fails");
         assert_eq!(cancelled.code, "CANCELLED");
     }
 }
