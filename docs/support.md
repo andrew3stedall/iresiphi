@@ -34,6 +34,14 @@ distribution, but only as a build input: it is not a release artifact, and build
 needs Rust 1.94.0 and a C compiler. Without it, `pip install` on another platform or
 Python version finds no matching wheel and stops.
 
+### Threads
+
+Handles may be used from several threads. Closing a handle makes later calls raise
+`HandleClosedError`; a call already copying keeps its values. Runs on separate
+`ExecutionContext`s run at the same time; one context runs one run at a time
+(`RUN_BUSY`). Free-threaded CPython is not supported; the module asks CPython to keep
+the GIL on.
+
 ### Local wheels and native checks
 
 With a native Rust toolchain, a C compiler, CPython 3.12 and maturin 1.16.0,
