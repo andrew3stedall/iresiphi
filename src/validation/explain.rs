@@ -3,6 +3,7 @@ use super::{
     declarations::{
         activity, completeness_rule, key_path, key_reads, population_output, relationship_reads,
     },
+    dependencies::{Dependencies, output_dependencies},
     expand::expand,
     expressions::too_deep,
     formula::{formula, measure_formula},
@@ -52,8 +53,9 @@ pub fn explain(declared: &Recipe) -> Json {
             r,
         ));
     }
+    let dependencies = output_dependencies(r);
     for out in sorted(&r.outputs, |o| &o.id) {
-        output_nodes(r, out, &mut nodes);
+        output_nodes(r, out, &dependencies, &mut nodes);
     }
     json!({
         "recipe": {"name": r.name, "format_version": r.format_version, "hash": declared.hash().ok()},
@@ -190,7 +192,7 @@ fn range_predicate(range: &RangeKey) -> String {
 
 /// The nodes of one output: its predicates, columns, measures, computed columns and
 /// allocations, then the output itself, which names them.
-fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>) {
+fn output_nodes(r: &Recipe, out: &Output, dependencies: &Dependencies, nodes: &mut Vec<Json>) {
     let base = format!("output:{}", out.id);
     let anchor_grain = r
         .source(&out.anchor)
@@ -241,6 +243,7 @@ fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>) {
     let mut node = json!({
         "id": base,
         "kind": "output",
+        "depends_on": dependencies.subjects(&out.id),
         "anchor": anchor_node(r, &out.anchor),
         "anchor_grain": anchor_grain,
         "grain": if grouped { &out.group_by } else { &anchor_grain },

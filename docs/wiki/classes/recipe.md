@@ -306,7 +306,7 @@ recipe.explain(
 
 #### Returns
 
-An explanation `dict` containing logical `nodes`, lineage metadata, and (when bound) a `bound` section with `feasible`, `placement`, `transfers`, and source capabilities.
+An explanation `dict` containing logical `nodes`, lineage metadata, and (when bound) a `bound` section with `feasible`, `placement`, `transfers`, and source capabilities. Each output node has `depends_on`: the declarations it depends on, sorted and written as `source:<id>`, `relationship:<id>`, `population:<id>`, `feature:<id>` or `output:<id>`. A problem in one of them lists the output in `affected_outputs`.
 
 #### Usage Notes
 

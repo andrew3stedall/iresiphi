@@ -173,6 +173,21 @@ fn unmatched_finer_records_are_counted_with_samples_and_never_widen_the_populati
 }
 
 #[test]
+fn a_repeated_recipient_affects_the_population_output_and_its_summary() {
+    let mut f = sales_fixture();
+    let summary = json!({"id":"by_month","anchor":"customer_sales","group_by":["month"],
+        "columns":[named("month", field("customer_sales","month"))],
+        "aggregates":[{"name":"sales","function":"sum","expr":field("customer_sales","sales")}]});
+    f.doc["outputs"].as_array_mut().unwrap().push(summary);
+    f.write("customers", &format!("{CUSTOMERS}A,South,1\n"));
+    let report = f.run();
+    let fault = failure(&report);
+    assert_eq!(fault.code, "DUPLICATE_IDENTITY");
+    assert_eq!(fault.subject.as_deref(), Some("source:customers"));
+    assert_eq!(fault.affected_outputs, ["customer_sales", "by_month"]);
+}
+
+#[test]
 fn calendar_month_derivation_uses_business_local_dates_without_conversion() {
     let f = sales_fixture();
     f.write(

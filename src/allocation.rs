@@ -306,7 +306,6 @@ pub(crate) fn allocate(
         Error::new(code, Phase::Allocation, message)
             .with_subject(subject.clone())
             .with_check(check)
-            .with_outputs(vec![output.id.clone()])
             .with_affected(affected.len(), affected)
     };
     let scale = allocation.scale;
@@ -594,7 +593,6 @@ pub(crate) fn allocate(
             .warning()
             .with_subject(subject.clone())
             .with_check("allocation.coverage")
-            .with_outputs(vec![output.id.clone()])
             .with_affected(missing.len(), missing),
         );
     }

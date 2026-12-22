@@ -191,7 +191,6 @@ fn check_context(
     )
     .with_subject(format!("output:{}/aggregate:{}", output.id, aggregate.name))
     .with_check("aggregate.context")
-    .with_outputs(vec![output.id.clone()])
     .with_affected(affected.len(), affected.iter().map(|m| &m.reference))
     .with_values(
         policy.diagnostic_values,
