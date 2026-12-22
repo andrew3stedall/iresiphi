@@ -27,7 +27,7 @@ calculation and file access is in Rust, so a rule changed there changes for both
 | What a drawing of a recipe shows | `src/drawing.rs`. `src/drawing.html` places it on the page |
 | What happens in a run | `src/engine.rs` and `src/engine/` |
 | How a file type is read | `src/adapters/` |
-| How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs`, over `src/bundle.rs` and `src/bundle_columnar.rs` |
+| How a result directory is written | `src/staged_tables.rs` writes the tables, and `src/sink.rs` (Linux) and `src/sink_windows.rs` stage and publish the directory. All are over `src/bundle.rs` and `src/bundle_columnar.rs` |
 | How a result directory is read | `src/bundle_reader.rs` |
 
 The modules of the bindings themselves:

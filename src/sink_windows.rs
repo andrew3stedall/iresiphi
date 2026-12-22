@@ -11,24 +11,18 @@ pub use crate::bundle_columnar::BundleFormat;
 pub use crate::bundle_reader::{read_bundle, visit_bundle_rows};
 use crate::{
     bundle::{
-        BudgetWriter, MANIFEST_FILE, SCHEMA_FILE, bundle_file_name, csv_text, fail, io_error,
-        lexical, schema_columns, under_output_root, write_json_file, writer_error,
+        MANIFEST_FILE, SCHEMA_FILE, bundle_file_name, fail, io_error, lexical, under_output_root,
     },
-    bundle_columnar::{ColumnarWriter, TableSchema},
     cancel::{Cancellation, RunPhase},
-    model::{Error, Phase, Policy, Result, Value},
+    model::{Error, Phase, Policy, Result},
+    staged_tables::StagedTables,
 };
 use std::{
-    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
-    io::{BufWriter, Write},
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::Ordering,
 };
 
 const STAGE_PREFIX: &str = ".iresiphi-";
@@ -288,7 +282,8 @@ struct Stage {
 impl Stage {
     fn create(parent: &Path) -> Result<Self> {
         let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|error| io_error(std::io::Error::other(error)))?;
+        getrandom::fill(&mut random)
+            .map_err(|error| io_error(std::io::Error::other(error.to_string())))?;
         let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let path = parent.join(format!("{STAGE_PREFIX}{suffix}"));
         create_private_directory(&path)?;
@@ -358,26 +353,40 @@ impl Drop for Stage {
         let _ = self.cleanup();
     }
 }
-enum TableWriter<'a> {
-    Columnar(Box<ColumnarWriter<'a>>),
-    Csv(csv::Writer<BudgetWriter<'a>>),
-    Evidence(BufWriter<BudgetWriter<'a>>),
-}
-struct TableFile<'a> {
-    writer: TableWriter<'a>,
-    columns: Vec<String>,
-    filename: String,
-}
-pub(crate) struct Staged<'a> {
-    pub(crate) format: BundleFormat,
+
+/// Where a bundle is staged: a directory that exists once its first file is needed.
+struct Staging<'a> {
     parent: PathBuf,
-    destination: PathBuf,
     stage: Option<Stage>,
-    tables: BTreeMap<String, TableFile<'a>>,
-    total: Arc<AtomicUsize>,
-    pending_evidence: Arc<AtomicUsize>,
-    limit: usize,
     cancel: &'a dyn Cancellation,
+}
+impl Staging<'_> {
+    fn start(&mut self) -> Result<()> {
+        if self.stage.is_some() {
+            return Ok(());
+        }
+        if self.cancel.flag().load(Ordering::Acquire) {
+            return Err(fail("CANCELLED", "cancelled before staging"));
+        }
+        self.stage = Some(Stage::create(&self.parent)?);
+        self.cancel.entered(RunPhase::Write);
+        if self.cancel.flag().load(Ordering::Acquire) {
+            return Err(fail("CANCELLED", "cancelled writing the bundle"));
+        }
+        Ok(())
+    }
+    /// Create the staged file `name`, and the staging directory before the first.
+    fn file(&mut self, name: &str) -> Result<File> {
+        self.start()?;
+        self.stage.as_mut().expect("started").file(name)
+    }
+}
+
+pub(crate) struct Staged<'a> {
+    /// Before `staging`, so that a dropped bundle closes its files before removing them.
+    pub(crate) tables: StagedTables<'a>,
+    staging: Staging<'a>,
+    destination: PathBuf,
 }
 impl<'a> Staged<'a> {
     pub(crate) fn open(
@@ -398,210 +407,30 @@ impl<'a> Staged<'a> {
             Err(error) => return Err(io_error(error)),
         }
         Ok(Self {
-            parent,
+            tables: StagedTables::new(policy.limits.output_bytes, cancel),
+            staging: Staging {
+                parent,
+                stage: None,
+                cancel,
+            },
             destination,
-            stage: None,
-            tables: BTreeMap::new(),
-            format: BundleFormat::Csv,
-            total: Arc::new(AtomicUsize::new(0)),
-            pending_evidence: Arc::new(AtomicUsize::new(0)),
-            limit: policy.limits.output_bytes,
-            cancel,
         })
     }
     pub(crate) fn start(&mut self) -> Result<()> {
-        if self.stage.is_some() {
-            return Ok(());
-        }
-        if self.cancel.flag().load(Ordering::Acquire) {
-            return Err(fail("CANCELLED", "cancelled before staging"));
-        }
-        self.stage = Some(Stage::create(&self.parent)?);
-        self.cancel.entered(RunPhase::Write);
-        if self.cancel.flag().load(Ordering::Acquire) {
-            return Err(fail("CANCELLED", "cancelled writing the bundle"));
-        }
-        Ok(())
+        self.staging.start()
     }
-    pub(crate) fn has(&self, table: &str) -> bool {
-        self.tables.contains_key(table)
-    }
+    /// Begin `table`; see [`StagedTables::begin`].
     pub(crate) fn begin(&mut self, table: &str, schema: &serde_json::Value) -> Result<()> {
-        if self.has(table) {
-            return Ok(());
-        }
-        let columns = schema_columns(schema, table)?;
-        if self.format != BundleFormat::Csv {
-            let schema = TableSchema::new(&schema[table]["columns"])?;
-            let (filename, budget) = self.table_file(false)?;
-            let writer = ColumnarWriter::new(self.format, budget, schema)?;
-            self.tables.insert(
-                table.into(),
-                TableFile {
-                    writer: TableWriter::Columnar(Box::new(writer)),
-                    columns,
-                    filename,
-                },
-            );
-            return Ok(());
-        }
-        let (filename, budget) = self.table_file(false)?;
-        let mut writer = csv::WriterBuilder::new()
-            .terminator(csv::Terminator::Any(b'\n'))
-            .from_writer(budget);
-        writer
-            .write_record(&columns)
-            .map_err(|e| writer_error(e.to_string()))?;
-        self.tables.insert(
-            table.to_owned(),
-            TableFile {
-                writer: TableWriter::Csv(writer),
-                columns,
-                filename,
-            },
-        );
-        Ok(())
+        self.tables
+            .begin(table, schema, &mut |name| self.staging.file(name))
     }
-
-    fn table_file(&mut self, evidence: bool) -> Result<(String, BudgetWriter<'a>)> {
-        self.start()?;
-        let filename = format!("part-{}.{}", self.tables.len(), self.format.extension());
-        let stage = self.stage.as_mut().expect("started");
-        let budget = BudgetWriter {
-            file: stage.file(&filename)?,
-            total: self.total.clone(),
-            pending_evidence: self.pending_evidence.clone(),
-            limit: self.limit,
-            cancel: self.cancel.flag(),
-            evidence,
-        };
-        Ok((filename, budget))
-    }
-
     pub(crate) fn begin_evidence(&mut self, table: &str) -> Result<()> {
-        if self.has(table) {
-            return Ok(());
-        }
-        if self.format != BundleFormat::Csv {
-            return self.begin(
-                table,
-                &serde_json::json!({(table): crate::results::record_schema()}),
-            );
-        }
-        const HEADER: &[u8] = b"record_json\n";
-        let (filename, budget) = self.table_file(true)?;
-        self.charge_evidence_bytes(HEADER.len())?;
-        let mut writer = BufWriter::with_capacity(128 * 1024, budget);
-        writer
-            .write_all(HEADER)
-            .map_err(|e| writer_error(e.to_string()))?;
-        self.tables.insert(
-            table.to_owned(),
-            TableFile {
-                writer: TableWriter::Evidence(writer),
-                columns: vec!["record_json".into()],
-                filename,
-            },
-        );
-        Ok(())
-    }
-
-    /// Charge each evidence row in line order, even when several rows will
-    /// share a write. Chunk size cannot change when the byte limit is checked.
-    pub(crate) fn charge_evidence_bytes(&self, bytes: usize) -> Result<()> {
-        if self.cancel.flag().load(Ordering::Acquire) {
-            return Err(fail("CANCELLED", "cancelled writing CSV"));
-        }
-        if bytes
-            > self
-                .limit
-                .saturating_sub(self.total.load(Ordering::Relaxed))
-                .saturating_sub(self.pending_evidence.load(Ordering::Relaxed))
-        {
-            return Err(writer_error("RESOURCE_LIMIT".into()));
-        }
-        self.pending_evidence.fetch_add(bytes, Ordering::Relaxed);
-        Ok(())
-    }
-    pub(crate) fn evidence_rows(&mut self, table: &str, rows: &[u8]) -> Result<()> {
-        if self.cancel.flag().load(Ordering::Acquire) {
-            return Err(fail("CANCELLED", "cancelled writing CSV"));
-        }
-        let Some(TableWriter::Evidence(writer)) = self.tables.get_mut(table).map(|f| &mut f.writer)
-        else {
-            return Err(fail(
-                "INVALID_SCHEMA",
-                format!("evidence table {table} has not begun"),
-            ));
-        };
-        writer
-            .write_all(rows)
-            .map_err(|e| writer_error(e.to_string()))
-    }
-    pub(crate) fn columns(&self, table: &str) -> Option<&[String]> {
-        self.tables.get(table).and_then(|file| match file.writer {
-            TableWriter::Csv(_) => Some(file.columns.as_slice()),
-            _ => None,
-        })
-    }
-    /// Append one row, already the CSV text of each column, to a begun table.
-    pub(crate) fn row_text<'t>(
-        &mut self,
-        table: &str,
-        fields: &mut dyn Iterator<Item = &'t str>,
-    ) -> Result<()> {
-        if self.cancel.flag().load(Ordering::Acquire) {
-            return Err(fail("CANCELLED", "cancelled writing CSV"));
-        }
-        let Some(TableWriter::Csv(writer)) =
-            self.tables.get_mut(table).map(|file| &mut file.writer)
-        else {
-            return Err(fail(
-                "INVALID_SCHEMA",
-                format!("CSV table {table} has not begun"),
-            ));
-        };
-        writer
-            .write_record(fields)
-            .map_err(|e| writer_error(e.to_string()))
-    }
-    /// Append one row to a table that has begun.
-    pub(crate) fn row(&mut self, table: &str, row: &BTreeMap<String, Value>) -> Result<()> {
-        if self.cancel.flag().load(Ordering::Acquire) {
-            return Err(fail("CANCELLED", "cancelled writing CSV"));
-        }
-        let file = self
-            .tables
-            .get_mut(table)
-            .ok_or_else(|| fail("INVALID_SCHEMA", format!("table {table} has not begun")))?;
-        if row.len() != file.columns.len()
-            || file.columns.iter().any(|column| !row.contains_key(column))
-        {
-            return Err(fail(
-                "INVALID_SCHEMA",
-                "output row does not match declared columns",
-            ));
-        }
-        if let TableWriter::Columnar(writer) = &mut file.writer {
-            return writer.row(&file.columns, row);
-        }
-        let TableWriter::Csv(writer) = &mut file.writer else {
-            return Err(fail("INVALID_SCHEMA", "expected a CSV output table"));
-        };
-        writer
-            .write_record(file.columns.iter().map(|column| csv_text(&row[column])))
-            .map_err(|e| writer_error(e.to_string()))
+        self.tables
+            .begin_evidence(table, &mut |name| self.staging.file(name))
     }
     fn write_json(&mut self, filename: &str, value: &impl serde::Serialize) -> Result<()> {
-        let writer = BudgetWriter {
-            file: self.stage.as_mut().unwrap().file(filename)?,
-            total: self.total.clone(),
-            pending_evidence: self.pending_evidence.clone(),
-            limit: self.limit,
-            cancel: self.cancel.flag(),
-            evidence: false,
-        };
-        write_json_file(writer, value)
+        let file = self.staging.file(filename)?;
+        self.tables.write_json(file, value)
     }
     fn publish(
         &mut self,
@@ -609,31 +438,11 @@ impl<'a> Staged<'a> {
         manifest: &serde_json::Value,
     ) -> Result<usize> {
         use windows_sys::Win32::Storage::FileSystem::MoveFileW;
-        self.start()?;
-        let flag = self.cancel.flag();
-        let mut locations = BTreeMap::new();
-        for (index, (table, file)) in std::mem::take(&mut self.tables).into_iter().enumerate() {
-            match file.writer {
-                TableWriter::Columnar(writer) => writer.finish(),
-                TableWriter::Csv(mut writer) => {
-                    writer.flush().map_err(|e| writer_error(e.to_string()))
-                }
-                TableWriter::Evidence(mut writer) => {
-                    writer.flush().map_err(|e| writer_error(e.to_string()))
-                }
-            }?;
-            let published = format!("table-{index}.{}", self.format.extension());
-            self.stage
-                .as_mut()
-                .unwrap()
-                .rename(&file.filename, &published)?;
-            locations.insert(table, published);
-        }
-        let companion = if self.format == BundleFormat::Csv {
-            serde_json::json!({"tables":schema,"csv":{"encoding":"UTF-8","delimiter":",","quoting":"RFC4180","record_ending":"LF","header_rows":1,"null":"\\N","non_null_backslash_prefix":"double first backslash","files":locations}})
-        } else {
-            serde_json::json!({"tables":schema,"columnar":{"format":self.format,"files":locations}})
-        };
+        self.staging.start()?;
+        let flag = self.staging.cancel.flag();
+        let stage = self.staging.stage.as_mut().expect("started");
+        let locations = self.tables.finish(&mut |from, to| stage.rename(from, to))?;
+        let companion = self.tables.companion(schema, &locations);
         self.write_json(SCHEMA_FILE, &companion)?;
         let mut complete = manifest
             .as_object()
@@ -645,6 +454,7 @@ impl<'a> Staged<'a> {
             return Err(fail("CANCELLED", "cancelled before commit"));
         }
         let from: Vec<u16> = self
+            .staging
             .stage
             .as_ref()
             .unwrap()
@@ -668,7 +478,7 @@ impl<'a> Staged<'a> {
             };
             return Err(fail(code, format!("no-replace move: {error}")));
         }
-        Ok(self.total.load(Ordering::Relaxed))
+        Ok(self.tables.bytes())
     }
     pub(crate) fn commit(
         mut self,
@@ -677,11 +487,11 @@ impl<'a> Staged<'a> {
     ) -> std::result::Result<Published, DeliveryFailure> {
         match self.publish(schema, manifest) {
             Ok(bytes) => {
-                let mut stage = self.stage.take().unwrap();
+                let mut stage = self.staging.stage.take().unwrap();
                 let staging_path = stage.path.clone();
                 stage.done = true;
                 drop(stage);
-                self.cancel.entered(RunPhase::Committed);
+                self.staging.cancel.entered(RunPhase::Committed);
                 Ok(Published {
                     bytes,
                     cleanup: DeliveryCleanup {
@@ -696,7 +506,7 @@ impl<'a> Staged<'a> {
     }
     pub(crate) fn abort(&mut self) -> DeliveryCleanup {
         self.tables.clear();
-        let Some(mut stage) = self.stage.take() else {
+        let Some(mut stage) = self.staging.stage.take() else {
             return DeliveryCleanup::default();
         };
         let path = stage.path.clone();
@@ -707,7 +517,7 @@ impl<'a> Staged<'a> {
         }
     }
     pub(crate) fn started(&self) -> bool {
-        self.stage.is_some()
+        self.staging.stage.is_some()
     }
     pub(crate) fn fail(&mut self, mut error: Error) -> DeliveryFailure {
         let cleanup = self.abort();

@@ -666,7 +666,7 @@ pub(crate) fn deliver(
     let mut schema = output_schema(recipe);
     for kind in crate::results::Record::ALL {
         // Allocation and duplicate evidence exist only when a record does.
-        if staged.has(kind.table()) {
+        if staged.tables.has(kind.table()) {
             schema.insert(kind.table().into(), crate::results::record_schema());
         }
     }
@@ -675,7 +675,7 @@ pub(crate) fn deliver(
     let reconciled = (|| -> Result<()> {
         let table = "_reconciliation";
         staged.begin(table, &schema)?;
-        write_reconciliation(&report.manifest, |row| staged.row(table, row))
+        write_reconciliation(&report.manifest, |row| staged.tables.row(table, row))
     })();
     // A bundle cannot record its own size: bytes_written is added to the run
     // report only after commit, so it is neither present nor "unknown" inside.
@@ -685,7 +685,7 @@ pub(crate) fn deliver(
     if let Some(unknown) = report.manifest["unknown_measurements"].as_array_mut() {
         unknown.retain(|m| m != "bytes_written");
     }
-    let format = staged.format;
+    let format = staged.tables.format;
     report.manifest["delivery"] = json!({"kind":"directory_bundle","encoding":format,
         "schema":"schema.json","status":"committed","committed":true});
     let published = match reconciled {

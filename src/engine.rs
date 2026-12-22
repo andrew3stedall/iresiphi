@@ -553,7 +553,7 @@ impl ExecutionContext {
                 return report;
             }
         };
-        staged.format = format;
+        staged.tables.format = format;
         let schema = serde_json::Value::Object(crate::admission::output_schema(recipe));
         let mut bundled = crate::results::Bundled::new(staged, schema);
         let mut report = self.run_admitted(recipe, bindings, policy, &control, &mut bundled);
