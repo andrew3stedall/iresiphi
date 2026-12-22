@@ -377,7 +377,13 @@ impl<'a, 'r> Written<'a, 'r> {
         source_rows: usize,
     ) -> Result<serde_json::Value> {
         let recipe = self.inputs.records.recipe;
-        let grouping = group(recipe, output, &tally.members, self.inputs.policy)?;
+        let grouping = group(
+            recipe,
+            output,
+            &tally.members,
+            self.inputs.policy,
+            self.inputs.cancel,
+        )?;
         let matched = tally.status(RowStatus::Matched);
         let count = serde_json::json!({
             "source_rows": source_rows,

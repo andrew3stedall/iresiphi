@@ -237,7 +237,7 @@ pub(super) fn summarise<'a>(
         }
         members.push(member);
     }
-    let grouping = group(recipe, output, &members, policy)?;
+    let grouping = group(recipe, output, &members, policy, cancel)?;
     let tally = |standing| standings.get(&standing).copied().unwrap_or(0);
     let count = serde_json::json!({
         "source_rows": rows.len(),

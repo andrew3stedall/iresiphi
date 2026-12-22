@@ -1597,6 +1597,76 @@ fn named_context_reduction_requires_equal_values_in_every_group() {
     assert_eq!(static_code(&l.recipe()), "UNSUPPORTED_OPERATION");
 }
 
+/// One group with a line for each of `budgets`, reduced to the budget its customers share.
+fn one_context(budgets: impl IntoIterator<Item = String>) -> Ledger {
+    let mut l = ledger();
+    let mut lines = String::from("id,customer,currency,month,billed,quantity\n");
+    let mut customers = String::from("id,budget\n");
+    for (i, budget) in budgets.into_iter().enumerate() {
+        lines.push_str(&format!("L{i},C{i},AUD,2026-01,1,1\n"));
+        customers.push_str(&format!("C{i},{budget}\n"));
+    }
+    l.write("lines", &lines);
+    l.write("customers", &customers);
+    l.doc["sources"][1]["projection"]["fields"]["budget"]["nullable"] = json!(true);
+    let mut context = measure("budget", "max", via("customers", "budget", &["customer"]));
+    context["context"] = json!(true);
+    l.group(&["currency"], vec![context]);
+    l
+}
+
+#[test]
+fn context_values_that_are_equal_are_one_value_however_they_are_written() {
+    let shared = |budgets: &[&str], kind: &str| {
+        let mut l = one_context(budgets.iter().map(|b| b.to_string()));
+        l.doc["sources"][1]["projection"]["fields"]["budget"]["data_type"] = json!({"kind":kind});
+        let report = l.succeeded();
+        let table = &report.tables["review"];
+        assert_eq!(table.len(), 1);
+        let aud = row(table, &[("currency", "AUD")]);
+        let budget = serde_json::to_value(&aud["budget"]).unwrap()["value"].clone();
+        (budget, aud["_status"].clone())
+    };
+    let (budget, status) = shared(&["10.5", "10.50", "10.500"], "decimal");
+    assert_eq!(budget, "10.5");
+    assert_eq!(text(&status), "matched");
+    assert_eq!(shared(&["5", "", "5"], "decimal").0, "5");
+    let instants = ["2026-01-01T10:00:00+10:00", "2026-01-01T00:00:00Z"];
+    assert_eq!(shared(&instants, "timestamp").0, "2026-01-01T00:00:00Z");
+}
+
+#[test]
+fn a_large_group_reports_exactly_how_many_context_values_it_has() {
+    let mut l = one_context((0..20_000).map(|i| i.to_string()));
+    l.policy.diagnostic_values = true;
+    let report = l.run();
+    assert_eq!(failure(&report), "CONTEXT_NOT_CONSTANT");
+    let diagnostic = &report.diagnostics[0];
+    assert_eq!(
+        diagnostic.message,
+        "context reduction budget of output review found 20000 different values in one group of 20000 lines; broadcast context is not additive and has no single value here"
+    );
+    assert_eq!(diagnostic.affected_count, Some(20_000));
+    // The first different values, in the order of the lines.
+    let first: Vec<Json> = (0..20).map(|i| json!(i.to_string())).collect();
+    assert_eq!(json!(diagnostic.values), json!(first));
+
+    // Two spellings of a value count once, and only the lines are counted twice.
+    let budgets = (0..60).map(|i| format!("{}{}", i / 2, if i % 2 == 0 { "" } else { ".0" }));
+    let mut l = one_context(budgets);
+    l.policy.diagnostic_values = true;
+    let report = l.run();
+    let diagnostic = &report.diagnostics[0];
+    assert!(
+        diagnostic
+            .message
+            .contains("found 30 different values in one group of 60 lines"),
+        "{}",
+        diagnostic.message
+    );
+    assert_eq!(json!(diagnostic.values), json!(first));
+}
+
 #[test]
 fn nested_component_scalars_stay_invalid_without_explicit_aggregation() {
     let component = via("components", "amount", &["line_components"]);
