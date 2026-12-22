@@ -31,6 +31,7 @@ use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// What the file of a binding holds, or several files that are read as one source.
@@ -113,7 +114,7 @@ pub fn inspect_with_cancel(
                 Adapter::Csv => inspection.csv(bytes),
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
-                Adapter::Sqlite => inspection.sqlite(&bytes),
+                Adapter::Sqlite => inspection.sqlite(&Arc::new(bytes)),
                 Adapter::Postgres
                 | Adapter::Snowflake
                 | Adapter::AzureSql
@@ -671,8 +672,8 @@ impl Inspection<'_> {
         Ok(())
     }
 
-    fn sqlite(&mut self, bytes: &[u8]) -> Result<()> {
-        let conn = sqlite::open(bytes)?;
+    fn sqlite(&mut self, image: &Arc<Vec<u8>>) -> Result<()> {
+        let conn = sqlite::open(image)?;
         let wanted = self.binding.settings.get("table");
         let names = match wanted {
             None => sqlite::table_names(&conn)?,
