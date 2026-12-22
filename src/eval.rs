@@ -293,6 +293,19 @@ where
             }
         }
         Aggregate { .. } => aggregate(expr),
+        // The commonest operations, without a list of their operands.
+        Add { left, right }
+        | Subtract { left, right }
+        | Multiply { left, right }
+        | Equal { left, right }
+        | Less { left, right }
+        | LessEqual { left, right }
+        | And { left, right }
+        | Or { left, right } => {
+            let left = next(left)?;
+            let right = next(right)?;
+            of_two(expr, &left, &right)
+        }
         _ => {
             let mut values = Operands::new();
             for operand in children(expr) {
@@ -300,6 +313,73 @@ where
             }
             operation(expr, values)
         }
+    }
+}
+
+/// Apply arithmetic, a comparison or `and` and `or`. Like [`operation`], it stays out of
+/// `evaluate`.
+#[inline(never)]
+fn of_two(expr: &Expr, a: &Value, b: &Value) -> Result<Value> {
+    use Expr::*;
+    match expr {
+        Add { .. } | Subtract { .. } | Multiply { .. } => {
+            if *a == Value::Null || *b == Value::Null {
+                return Ok(Value::Null);
+            }
+            match (a, b) {
+                (Value::Int64 { .. }, Value::Int64 { .. }) => {
+                    let a = integer(a)?;
+                    let b = integer(b)?;
+                    let n = match expr {
+                        Add { .. } => a.checked_add(b),
+                        Subtract { .. } => a.checked_sub(b),
+                        _ => a.checked_mul(b),
+                    }
+                    .ok_or_else(|| fail("ARITHMETIC_OVERFLOW", "Int64 arithmetic"))?;
+                    Ok(Value::Int64 {
+                        value: n.to_smolstr(),
+                    })
+                }
+                (Value::Decimal { .. }, Value::Decimal { .. }) => {
+                    let a = decimal(a)?;
+                    let b = decimal(b)?;
+                    let result = match expr {
+                        Add { .. } => a.checked_add(b),
+                        Subtract { .. } => a.checked_sub(b),
+                        _ => a.checked_mul(b),
+                    }
+                    .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?;
+                    Ok(dv(result))
+                }
+                _ => Err(fail("TYPE_MISMATCH", "numeric arithmetic")),
+            }
+        }
+        Equal { .. } | Less { .. } | LessEqual { .. } => {
+            let order = compare(a, b)?;
+            Ok(bv(order.map(|x| match expr {
+                Equal { .. } => x == Ordering::Equal,
+                Less { .. } => x == Ordering::Less,
+                _ => x != Ordering::Greater,
+            })))
+        }
+        And { .. } | Or { .. } => {
+            let a = truth(a)?;
+            let b = truth(b)?;
+            Ok(bv(if matches!(expr, And { .. }) {
+                match (a, b) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                }
+            } else {
+                match (a, b) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                }
+            }))
+        }
+        _ => unreachable!("`evaluate` sends no other operation here"),
     }
 }
 
@@ -315,67 +395,6 @@ fn operation(expr: &Expr, values: Operands) -> Result<Value> {
     let mut next = || values.next().expect("a value for each operand");
     use Expr::*;
     match expr {
-        Add { .. } | Subtract { .. } | Multiply { .. } => {
-            let a = next();
-            let b = next();
-            if a == Value::Null || b == Value::Null {
-                return Ok(Value::Null);
-            }
-            match (&a, &b) {
-                (Value::Int64 { .. }, Value::Int64 { .. }) => {
-                    let a = integer(&a)?;
-                    let b = integer(&b)?;
-                    let n = match expr {
-                        Add { .. } => a.checked_add(b),
-                        Subtract { .. } => a.checked_sub(b),
-                        _ => a.checked_mul(b),
-                    }
-                    .ok_or_else(|| fail("ARITHMETIC_OVERFLOW", "Int64 arithmetic"))?;
-                    Ok(Value::Int64 {
-                        value: n.to_smolstr(),
-                    })
-                }
-                (Value::Decimal { .. }, Value::Decimal { .. }) => {
-                    let a = decimal(&a)?;
-                    let b = decimal(&b)?;
-                    let result = match expr {
-                        Add { .. } => a.checked_add(b),
-                        Subtract { .. } => a.checked_sub(b),
-                        _ => a.checked_mul(b),
-                    }
-                    .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?;
-                    Ok(dv(result))
-                }
-                _ => Err(fail("TYPE_MISMATCH", "numeric arithmetic")),
-            }
-        }
-        Equal { .. } | Less { .. } | LessEqual { .. } => {
-            let a = next();
-            let b = next();
-            let order = compare(&a, &b)?;
-            Ok(bv(order.map(|x| match expr {
-                Equal { .. } => x == Ordering::Equal,
-                Less { .. } => x == Ordering::Less,
-                _ => x != Ordering::Greater,
-            })))
-        }
-        And { .. } | Or { .. } => {
-            let a = truth(&next())?;
-            let b = truth(&next())?;
-            Ok(bv(if matches!(expr, And { .. }) {
-                match (a, b) {
-                    (Some(false), _) | (_, Some(false)) => Some(false),
-                    (Some(true), Some(true)) => Some(true),
-                    _ => None,
-                }
-            } else {
-                match (a, b) {
-                    (Some(true), _) | (_, Some(true)) => Some(true),
-                    (Some(false), Some(false)) => Some(false),
-                    _ => None,
-                }
-            }))
-        }
         Not { .. } => Ok(bv(truth(&next())?.map(|x| !x))),
         IsNull { .. } => Ok(Value::Boolean {
             value: next() == Value::Null,
@@ -628,6 +647,14 @@ fn operation(expr: &Expr, values: Operands) -> Result<Value> {
             })
         }
         Literal { .. }
+        | Add { .. }
+        | Subtract { .. }
+        | Multiply { .. }
+        | Equal { .. }
+        | Less { .. }
+        | LessEqual { .. }
+        | And { .. }
+        | Or { .. }
         | Field { .. }
         | Feature { .. }
         | Coalesce { .. }
