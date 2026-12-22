@@ -447,18 +447,24 @@ fn member(
     values.insert("_reason", row.reason.clone());
     let mut inputs = Vec::with_capacity(output.aggregates.len());
     for aggregate in &output.aggregates {
-        let tagged = |e| {
+        let tagged = |e, label: &str| {
             let subject = format!("output:{}/aggregate:{}", output.id, aggregate.name);
-            tag_expr(e, subject, &aggregate.name)
+            tag_expr(e, subject, label)
         };
+        // The filter decides first: an input it leaves out cannot fail the run.
         let counted = match &aggregate.filter {
             Some(filter) => {
-                evaluate(filter, &values).map_err(tagged)? == (Value::Boolean { value: true })
+                let selected = evaluate(filter, &values)
+                    .map_err(|e| tagged(e, &format!("{} filter", aggregate.name)))?;
+                selected == (Value::Boolean { value: true })
             }
             None => true,
         };
-        let input = evaluate(&aggregate.expr, &values).map_err(tagged)?;
-        inputs.push(counted.then_some(input));
+        inputs.push(if counted {
+            Some(evaluate(&aggregate.expr, &values).map_err(|e| tagged(e, &aggregate.name))?)
+        } else {
+            None
+        });
     }
     let keys: BTreeMap<String, Value> = output
         .group_by

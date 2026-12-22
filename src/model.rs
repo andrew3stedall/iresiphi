@@ -1514,8 +1514,9 @@ pub struct GroupAggregate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order_statistic: Option<Box<OrderStatistic>>,
     pub expr: Expr,
-    /// Aggregate input predicate: applied to each line before grouping. It
-    /// excludes lines from this measure only and never changes the group population.
+    /// Aggregate input predicate: applied to each line before grouping; an input it
+    /// leaves out cannot fail the run. It excludes lines from this measure only and
+    /// never changes the group population.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<Expr>,
     /// Named context reduction: a `min`/`max` of a value broadcast along a to-one

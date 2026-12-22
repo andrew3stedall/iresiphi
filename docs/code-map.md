@@ -166,6 +166,8 @@ the finished directory into place in one step.
   lists every `match` that has to handle it.
 - **A saved recipe keeps its hash.** A new field in `model.rs` is left out of the
   canonical JSON while it is unused.
+- **No Python code runs while a Python handle is locked.** `python.rs` keeps each
+  handle's value in a `Guarded`, and builds errors and Python objects after it returns.
 
 The [Snowflake customer/month example](../examples/snowflake_customer_month.py) reads synthetic transactions through a named Snowflake CLI profile and compares the local run with the existing CSV fixture. Run it with `python examples/snowflake_customer_month.py --connection PROFILE`.
 

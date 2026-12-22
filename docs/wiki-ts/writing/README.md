@@ -171,6 +171,8 @@ rsp.count(what: AnyRows | AnyOutput | Expr<Kind>, options?: {where?: Expr<'boole
 
 Pass `.details()` rows or an earlier [`Output`](../classes/output.md) to count rows (`count_records`), or pass one of their field/column `Expr` values to count non-null values (`count_non_null`).
 
+`where` picks the rows that count, here as in `.sum()` and the other totals. The filter decides first: a line it leaves out cannot fail the measure, even when its value cannot be calculated. What the line read still counts toward its status.
+
 ### `status`
 
 ```ts

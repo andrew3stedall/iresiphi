@@ -129,7 +129,9 @@ pub(super) fn group(
             result.insert(column.name.clone(), value);
         }
         if let Some(predicate) = &output.filter {
-            if finished(predicate, &result)? != (Value::Boolean { value: true }) {
+            let selected = finished(predicate, &result)
+                .map_err(|e| tag_expr(e, format!("output:{}/filter", output.id), "filter"))?;
+            if selected != (Value::Boolean { value: true }) {
                 continue;
             }
         }

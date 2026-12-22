@@ -729,6 +729,48 @@ fn a_zero_divisor_fails_on_the_record_that_holds_it_or_gives_null() {
 }
 
 #[test]
+fn a_filter_keeps_a_left_out_input_of_a_summary_from_failing() {
+    let mut per = summary(
+        "per_region",
+        "review",
+        &["region"],
+        &[("per", "sum", "one")],
+    );
+    let measure = &mut per["aggregates"][0];
+    measure["expr"] = divide(own("review", "billed"), own("review", "paid"));
+    let zero = binary("equal", own("review", "paid"), lit("decimal", "0"));
+    measure["filter"] = json!({"op":"not","expr":zero});
+    let mut f = fixture(&[per]);
+    std::fs::write(
+        &f.bindings["lines"].path.first(),
+        "id,customer,region,billed,paid\nL1,C1,N,10,2\nL2,C1,N,5,0\n",
+    )
+    .unwrap();
+    let report = f.succeeded();
+    assert_eq!(
+        values(&report.tables["per_region"], &["region", "per", "_status"]),
+        [["N", "5.00", "matched"]]
+    );
+
+    // A filter that fails says that it is the filter.
+    let quotient = divide(own("review", "billed"), own("review", "paid"));
+    f.output("per_region")["aggregates"][0]["filter"] =
+        binary("equal", quotient, lit("decimal", "0"));
+    let report = f.run();
+    let error = &report.diagnostics[0];
+    assert_eq!(error.code, "DIVISION_BY_ZERO");
+    assert_eq!(
+        error.subject.as_deref(),
+        Some("output:per_region/aggregate:per")
+    );
+    assert!(
+        error.message.starts_with("per filter: a divisor is zero"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
 fn a_quotient_is_owned_as_its_numerator_is() {
     let one = || lit("decimal", "1");
     let billed = || own("lines", "billed");
