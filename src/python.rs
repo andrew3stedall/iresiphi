@@ -18,8 +18,10 @@
 //!
 //! No Python code runs while a handle's mutex is held: a thread that held it while
 //! the interpreter switched threads would freeze every other user of the handle.
-//! `Recipe`, `Catalog` and `RunResult` keep their value in a [`guarded::Guarded`],
-//! which enforces this. Errors and Python objects are built after it returns.
+//! `Recipe`, `Catalog` and `RunResult` keep their value in a [`guarded::Guarded`], and
+//! the iterators their position, which enforces this. Errors and Python objects are
+//! built after it returns. So an iterator first claims its next records under the lock
+//! ([`PyRun::claim`]) and then copies them, and each record goes to one caller.
 use crate::{
     Cancellation, CancellationToken, Error, ExecutionContext, Policy, Recipe, RunPhase, RunReport,
     RunStatus,
@@ -35,9 +37,11 @@ use pyo3::{
 };
 use serde_json::Value as Json;
 use std::{
+    collections::BTreeMap,
     io::Write,
+    ops::Range,
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -811,28 +815,17 @@ impl PyRun {
             .table(name)
             .map_err(|error| iresiphi_error(py, &error.completed()))
     }
-    fn evidence_of<'a>(
-        py: Python<'_>,
-        report: &'a RunReport,
-        kind: &str,
-    ) -> PyResult<&'a [serde_json::Value]> {
-        report
-            .evidence_of(kind)
-            .map_err(|error| iresiphi_error(py, &error.completed()))
-    }
-    fn columns(report: &RunReport, name: &str) -> Option<Vec<String>> {
+    /// The columns of a table in declared order.
+    fn columns(report: &RunReport, name: &str) -> Vec<String> {
         report.manifest["schema"][name]["columns"]
             .as_array()
-            .map(|columns| {
-                columns
-                    .iter()
-                    .filter_map(|c| c["name"].as_str().map(str::to_owned))
-                    .collect()
-            })
+            .into_iter()
+            .flatten()
+            .filter_map(|column| column["name"].as_str().map(str::to_owned))
+            .collect()
     }
     /// Copy at most `rows` records starting at `offset`, stopping before the
     /// batch's decoded size would exceed the policy's per-batch byte budget.
-    /// Returns the copied records and the next offset (`None` at the end).
     fn copy_batch<'py>(
         &self,
         py: Python<'py>,
@@ -840,86 +833,149 @@ impl PyRun {
         name: &str,
         offset: usize,
         rows: Option<usize>,
-    ) -> PyResult<(Bound<'py, PyList>, Option<usize>)> {
+    ) -> PyResult<Bound<'py, PyList>> {
         let rows = self.limit(py, rows)?;
         let report = self.report(py)?;
-        let list = PyList::empty(py);
-        let mut bytes = 0usize;
-        let over = |py: Python<'_>, size: usize| {
-            iresiphi_error(
-                py,
-                &record(
-                    "RESOURCE_LIMIT",
-                    Phase::Python,
-                    format!(
-                        "one record of {size} decoded bytes exceeds the batch byte limit {}",
-                        self.batch_bytes
-                    ),
-                )
-                .with_check("budget".to_string()),
-            )
-        };
-        let total;
-        let mut index = offset;
-        match records {
-            Records::Table => {
-                let table = Self::table(py, &report, name)?;
-                total = table.len();
-                let order = Self::columns(&report, name);
-                while index < total && index - offset < rows {
-                    let row = &table[index];
-                    let size: usize = row.iter().map(|(k, v)| k.len() + 16 + value_bytes(v)).sum();
-                    if size > self.batch_bytes {
-                        return Err(over(py, size));
-                    }
-                    if bytes + size > self.batch_bytes {
-                        break;
-                    }
-                    bytes += size;
-                    let dict = PyDict::new(py);
-                    match &order {
-                        Some(order) => {
-                            for column in order {
-                                if let Some(value) = row.get(column) {
-                                    dict.set_item(column, value_to_py(py, value)?)?;
-                                }
-                            }
-                            for (column, value) in row {
-                                if !order.contains(column) {
-                                    dict.set_item(column, value_to_py(py, value)?)?;
-                                }
-                            }
-                        }
-                        None => {
-                            for (column, value) in row {
-                                dict.set_item(column, value_to_py(py, value)?)?;
-                            }
-                        }
-                    }
-                    list.append(dict)?;
-                    index += 1;
-                }
+        let range = plan_batch(&report, records, name, offset, rows, self.batch_bytes)
+            .map_err(|error| iresiphi_error(py, &error))?;
+        copy_range(py, &report, records, name, range)
+    }
+    /// Claim the next records for one caller of a shared iterator. `None` is the end.
+    ///
+    /// The cursor moves under its lock, before anything is copied, so no two callers
+    /// get the same record. An error leaves the cursor where it is, so every later
+    /// call meets it again. The caller copies from the returned report, which a
+    /// `close` in the meantime does not take away.
+    fn claim(
+        &self,
+        py: Python<'_>,
+        records: Records,
+        name: &str,
+        next: &Guarded<Option<usize>>,
+        rows: usize,
+    ) -> PyResult<Option<(Arc<RunReport>, Range<usize>)>> {
+        let report = self.report(py)?;
+        let claimed = next.with(py, |next| {
+            let Some(offset) = *next else {
+                return Ok(None);
+            };
+            let range = plan_batch(&report, records, name, offset, rows, self.batch_bytes)?;
+            if range.is_empty() {
+                *next = None;
+                return Ok(None);
             }
-            Records::Evidence => {
-                let evidence = Self::evidence_of(py, &report, name)?;
-                total = evidence.len();
-                while index < total && index - offset < rows {
-                    let size = crate::admission::evidence_size(&evidence[index])
-                        .map_err(|error| iresiphi_error(py, &error.completed()))?;
-                    if size > self.batch_bytes {
-                        return Err(over(py, size));
-                    }
-                    if bytes + size > self.batch_bytes {
-                        break;
-                    }
-                    bytes += size;
-                    list.append(json_to_py(py, &evidence[index])?)?;
-                    index += 1;
-                }
+            *next = Some(range.end);
+            Ok(Some(range))
+        });
+        claimed
+            .map(|range| range.map(|range| (report, range)))
+            .map_err(|error| iresiphi_error(py, &error))
+    }
+}
+/// The records of one batch: at most `rows` from `offset` on, and no more than
+/// `batch_bytes` decoded bytes. Empty at the end. A record that is larger than
+/// `batch_bytes` by itself is an error. Runs under a cursor's lock, so no Python here.
+fn plan_batch(
+    report: &RunReport,
+    records: Records,
+    name: &str,
+    offset: usize,
+    rows: usize,
+    batch_bytes: usize,
+) -> Result<Range<usize>, Error> {
+    match records {
+        Records::Table => {
+            let table = report.table(name).map_err(|error| error.completed())?;
+            plan(table, offset, rows, batch_bytes, |row| {
+                Ok(row.iter().map(|(k, v)| k.len() + 16 + value_bytes(v)).sum())
+            })
+        }
+        Records::Evidence => {
+            let evidence = report
+                .evidence_of(name)
+                .map_err(|error| error.completed())?;
+            plan(evidence, offset, rows, batch_bytes, |item| {
+                crate::admission::evidence_size(item).map_err(|error| error.completed())
+            })
+        }
+    }
+}
+/// [`plan_batch`] over the records themselves, each measured by `size`.
+fn plan<T>(
+    records: &[T],
+    offset: usize,
+    rows: usize,
+    batch_bytes: usize,
+    size: impl Fn(&T) -> Result<usize, Error>,
+) -> Result<Range<usize>, Error> {
+    let start = offset.min(records.len());
+    let mut end = start;
+    let mut bytes = 0usize;
+    for item in records[start..].iter().take(rows) {
+        let size = size(item)?;
+        if size > batch_bytes {
+            return Err(record(
+                "RESOURCE_LIMIT",
+                Phase::Python,
+                format!(
+                    "one record of {size} decoded bytes exceeds the batch byte limit {batch_bytes}"
+                ),
+            )
+            .with_check("budget".to_string()));
+        }
+        if bytes + size > batch_bytes {
+            break;
+        }
+        bytes += size;
+        end += 1;
+    }
+    Ok(start..end)
+}
+/// Copy one row into Python: the columns in `order`, then any others.
+fn copy_row<'py>(
+    py: Python<'py>,
+    order: &[String],
+    row: &BTreeMap<String, Value>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    for column in order {
+        if let Some(value) = row.get(column) {
+            dict.set_item(column, value_to_py(py, value)?)?;
+        }
+    }
+    for (column, value) in row {
+        if !order.contains(column) {
+            dict.set_item(column, value_to_py(py, value)?)?;
+        }
+    }
+    Ok(dict)
+}
+/// Copy the records of a range from [`plan_batch`] into Python.
+fn copy_range<'py>(
+    py: Python<'py>,
+    report: &RunReport,
+    records: Records,
+    name: &str,
+    range: Range<usize>,
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    match records {
+        Records::Table => {
+            let order = PyRun::columns(report, name);
+            for row in &PyRun::table(py, report, name)?[range] {
+                list.append(copy_row(py, &order, row)?)?;
             }
         }
-        Ok((list, (index < total).then_some(index)))
+        Records::Evidence => {
+            let evidence = report
+                .evidence_of(name)
+                .map_err(|error| iresiphi_error(py, &error.completed()))?;
+            for item in &evidence[range] {
+                list.append(json_to_py(py, item)?)?;
+            }
+        }
     }
+    Ok(list)
 }
 fn value_bytes(value: &Value) -> usize {
     match value {
@@ -989,7 +1045,7 @@ impl PyRun {
         offset: usize,
         rows: Option<usize>,
     ) -> PyResult<Bound<'py, PyList>> {
-        Ok(self.copy_batch(py, Records::Table, table, offset, rows)?.0)
+        self.copy_batch(py, Records::Table, table, offset, rows)
     }
     /// Iterate over copied batches of `table`; each step copies one batch.
     #[pyo3(signature = (table, rows=None))]
@@ -999,25 +1055,27 @@ impl PyRun {
         table: &str,
         rows: Option<usize>,
     ) -> PyResult<PyBatches> {
-        {
-            let this = slf.get();
-            this.limit(py, rows)?;
-            let report = this.report(py)?;
-            Self::table(py, &report, table)?;
-        }
+        let this = slf.get();
+        let rows = this.limit(py, rows)?;
+        Self::table(py, &*this.report(py)?, table)?;
         Ok(PyBatches {
             run: slf,
             records: Records::Table,
             name: table.to_owned(),
             rows,
-            next: Mutex::new(Some(0)),
+            next: Guarded::new(Some(0)),
         })
     }
-    /// Iterate over every row of `table`, copying one batch at a time.
+    /// Iterate over every row of `table`; each step copies one row.
     fn rows(slf: Py<Self>, py: Python<'_>, table: &str) -> PyResult<PyRows> {
+        let report = slf.get().report(py)?;
+        Self::table(py, &report, table)?;
         Ok(PyRows {
-            batches: Self::batches(slf, py, table, None)?,
-            current: Mutex::new(None),
+            run: slf,
+            order: Self::columns(&report, table),
+            records: Records::Table,
+            name: table.to_owned(),
+            next: Guarded::new(Some(0)),
         })
     }
     /// Copy one batch of evidence records (`primary`, `candidate`, `detail` or
@@ -1031,9 +1089,7 @@ impl PyRun {
         offset: usize,
         rows: Option<usize>,
     ) -> PyResult<Bound<'py, PyList>> {
-        Ok(self
-            .copy_batch(py, Records::Evidence, kind, offset, rows)?
-            .0)
+        self.copy_batch(py, Records::Evidence, kind, offset, rows)
     }
     #[pyo3(signature = (kind="primary", rows=None))]
     fn evidence_batches(
@@ -1042,17 +1098,17 @@ impl PyRun {
         kind: &str,
         rows: Option<usize>,
     ) -> PyResult<PyBatches> {
-        {
-            let this = slf.get();
-            this.limit(py, rows)?;
-            Self::evidence_of(py, &*this.report(py)?, kind)?;
-        }
+        let this = slf.get();
+        let rows = this.limit(py, rows)?;
+        this.report(py)?
+            .evidence_of(kind)
+            .map_err(|error| iresiphi_error(py, &error.completed()))?;
         Ok(PyBatches {
             run: slf,
             records: Records::Evidence,
             name: kind.to_owned(),
             rows,
-            next: Mutex::new(Some(0)),
+            next: Guarded::new(Some(0)),
         })
     }
     /// Release retained tables, evidence and the report. Values already copied
@@ -1087,14 +1143,14 @@ impl PyRun {
     }
 }
 
-/// Bounded iteration: each `next()` copies exactly one batch.
+/// Bounded iteration: each `next()` copies exactly one batch, which no other caller gets.
 #[pyclass(name = "BatchIterator", module = "iresiphi._native", frozen)]
 struct PyBatches {
     run: Py<PyRun>,
     records: Records,
     name: String,
-    rows: Option<usize>,
-    next: Mutex<Option<usize>>,
+    rows: usize,
+    next: Guarded<Option<usize>>,
 }
 #[pymethods]
 impl PyBatches {
@@ -1102,49 +1158,36 @@ impl PyBatches {
         slf
     }
     fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyList>>> {
-        let Some(offset) = *self.next.lock().unwrap_or_else(|e| e.into_inner()) else {
-            return Ok(None);
-        };
-        let (batch, next) =
-            self.run
-                .get()
-                .copy_batch(py, self.records, &self.name, offset, self.rows)?;
-        if batch.is_empty() {
-            *self.next.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            return Ok(None);
-        }
-        *self.next.lock().unwrap_or_else(|e| e.into_inner()) = next;
-        Ok(Some(batch))
+        let run = self.run.get();
+        run.claim(py, self.records, &self.name, &self.next, self.rows)?
+            .map(|(report, range)| copy_range(py, &report, self.records, &self.name, range))
+            .transpose()
     }
 }
 
-/// Every row of a table in turn, over a [`PyBatches`].
+/// Every row of a table in turn: each `next()` copies one row, which no other caller gets.
 #[pyclass(name = "RowIterator", module = "iresiphi._native", frozen)]
 struct PyRows {
-    batches: PyBatches,
-    current: Mutex<Option<(Py<PyList>, usize)>>,
+    run: Py<PyRun>,
+    /// Kept, since looking it up again for each row is slow.
+    order: Vec<String>,
+    records: Records,
+    name: String,
+    next: Guarded<Option<usize>>,
 }
 #[pymethods]
 impl PyRows {
     fn __iter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
-    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        loop {
-            let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((batch, next)) = current.as_mut() {
-                let batch = batch.bind(py);
-                if *next < batch.len() {
-                    *next += 1;
-                    return Ok(Some(batch.get_item(*next - 1)?));
-                }
-            }
-            let Some(batch) = self.batches.__next__(py)? else {
-                *current = None;
-                return Ok(None);
-            };
-            *current = Some((batch.unbind(), 0));
-        }
+    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let run = self.run.get();
+        run.claim(py, self.records, &self.name, &self.next, 1)?
+            .map(|(report, range)| {
+                let row = &PyRun::table(py, &report, &self.name)?[range.start];
+                copy_row(py, &self.order, row)
+            })
+            .transpose()
     }
 }
 

@@ -241,7 +241,7 @@ A [`RowIterator`](row-iterator.md) yielding one `dict` per row with exact Python
 
 #### Usage Notes
 
-- Copies one bounded batch at a time from Rust into Python. The run itself has already finished and holds every row until [`close()`](#close); write to a `destination` when the results are too large for that.
+- Copies one row at a time from Rust into Python. The run itself has already finished and holds every row until [`close()`](#close); write to a `destination` when the results are too large for that.
 - Advancing the iterator after [`result.close()`](#close) raises [`HandleClosedError`](../exceptions/handle-closed-error.md).
 
 #### Example

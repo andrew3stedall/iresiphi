@@ -37,10 +37,10 @@ Python version finds no matching wheel and stops.
 ### Threads
 
 Handles may be used from several threads. Closing a handle makes later calls raise
-`HandleClosedError`; a call already copying keeps its values. Runs on separate
-`ExecutionContext`s run at the same time; one context runs one run at a time
-(`RUN_BUSY`). Free-threaded CPython is not supported; the module asks CPython to keep
-the GIL on.
+`HandleClosedError`; a call already copying keeps its values. An iterator shared
+by threads gives each row to exactly one of them. Runs on separate `ExecutionContext`s
+run at the same time; one context runs one run at a time (`RUN_BUSY`). Free-threaded
+CPython is not supported; the module asks CPython to keep the GIL on.
 
 ### Local wheels and native checks
 
