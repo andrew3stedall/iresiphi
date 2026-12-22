@@ -533,3 +533,94 @@ fn retained_bytes_spent_by_early_allocation_entries_outrank_a_later_bad_weight()
         "{out}"
     );
 }
+
+/// `count` lines whose group and context value come from `line`, summarised by group.
+fn grouped(count: usize, line: impl Fn(usize) -> (String, String)) -> Fx {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let mut csv = String::from("id,g,v\n");
+    for i in 0..count {
+        let (group, value) = line(i);
+        csv.push_str(&format!("L{i},{group},{value}\n"));
+    }
+    std::fs::write(root.join("lines.csv"), csv).unwrap();
+    let recipe = Recipe::from_json(
+        &json!({
+            "format_version":"0.1","name":"grouped lines","relationships":[],
+            "sources":[{"id":"lines","identity":["id"],"grain":["id"],"projection":{"fields":{
+                "id":string("id"),"g":string("g"),
+                "v":{"path":"v","data_type":{"kind":"string"},"nullable":true}}}}],
+            "outputs":[{"id":"o","anchor":"lines","group_by":["g"],
+                "columns":[{"name":"g","expr":field("lines","g",&[])}],
+                "aggregates":[
+                    {"name":"v","function":"max","context":true,"expr":field("lines","v",&[])},
+                    {"name":"n","function":"count_records","expr":field("lines","id",&[])}
+                ]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    Fx {
+        policy: policy(&root),
+        bindings: Bindings::from([(
+            "lines".into(),
+            binding(
+                root.join("lines.csv"),
+                "csv",
+                json!({"null_tokens": ["NULL"]}),
+            ),
+        )]),
+        dir,
+        recipe,
+    }
+}
+
+#[test]
+fn the_first_failing_group_decides_the_error() {
+    // The first bad group is much the largest, so a later one is reduced sooner.
+    let fx = grouped(40_000, |i| match i % 40 {
+        0 => ("g2".into(), (i % 3).to_string()),
+        1 => ("g3".into(), (i % 5).to_string()),
+        2..30 => ("g1".into(), (i % 2).to_string()),
+        _ => ("g0".into(), "same".into()),
+    });
+    let out = run(fx);
+    assert!(
+        out.starts_with("failed CONTEXT_NOT_CONSTANT ")
+            && out.contains("2 different values in one group of 28000 lines"),
+        "{out}"
+    );
+}
+
+#[test]
+fn groups_shared_out_to_workers_come_back_in_key_order_with_their_nulls_counted() {
+    let count = 20_000;
+    let fx = grouped(count, |i| {
+        let group = (count - i) % 1000;
+        let value = if i < 3000 { "NULL" } else { "v" };
+        (format!("g{group:04}"), value.into())
+    });
+    let report = ExecutionContext::default().run(
+        &fx.recipe,
+        &fx.bindings,
+        &fx.policy,
+        &AtomicBool::new(false),
+    );
+    assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
+    let rows: Vec<_> = report.tables["o"]
+        .iter()
+        .map(|row| (row["g"].clone(), row["n"].clone()))
+        .collect();
+    let expected: Vec<_> = (0..1000)
+        .map(|n| {
+            let group = Value::String {
+                value: format!("g{n:04}").into(),
+            };
+            (group, Value::Int64 { value: "20".into() })
+        })
+        .collect();
+    assert_eq!(rows, expected);
+    let counts = &report.manifest["counts"]["o"];
+    assert_eq!(counts["group_rows"], 1000);
+    assert_eq!(counts["aggregate_null_inputs"]["v"], 3000);
+}

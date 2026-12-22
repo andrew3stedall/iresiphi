@@ -1,4 +1,5 @@
-//! Reduce the lines of a grouped output to one row per group.
+//! Reduce the lines of a grouped output to one row per group. Workers reduce the groups;
+//! their rows and errors are taken back in key order.
 use super::{
     check,
     expressions::reduce,
@@ -7,11 +8,14 @@ use super::{
     status::{RowStatus, Standing},
     tag_expr, tag_filter, tag_measure,
 };
-use crate::{model::*, scalar::DistinctKey};
+use crate::{model::*, parallel, scalar::DistinctKey};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::atomic::AtomicBool,
 };
+
+/// Lines one worker reduces at a time, in whole groups.
+const LINES_PER_JOB: usize = 2048;
 
 pub(super) fn group_key<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<String> {
     crate::scalar::key_with_nulls(values)
@@ -59,22 +63,95 @@ pub(super) fn group(
     for member in members {
         groups.entry(member.key.as_str()).or_default().push(member);
     }
-    let of_groups = recipe
-        .output(&output.anchor)
-        .is_some_and(|read| !read.aggregates.is_empty());
-    let mut null_inputs = BTreeMap::new();
+    let groups: Vec<Vec<&Member>> = groups.into_values().collect();
+    let threads = if members.len() > LINES_PER_JOB && groups.len() > 1 {
+        parallel::workers()
+    } else {
+        1
+    };
+    let reducer = Reducer {
+        recipe,
+        output,
+        of_groups: recipe
+            .output(&output.anchor)
+            .is_some_and(|read| !read.aggregates.is_empty()),
+        policy,
+        cancel,
+    };
     let mut rows = vec![];
-    for lines in groups.values() {
+    let mut null_inputs = BTreeMap::new();
+    parallel::ordered(
+        threads,
+        |job: &[Vec<&Member>]| -> Result<Vec<Reduced>> {
+            job.iter().map(|lines| reducer.reduce(lines)).collect()
+        },
+        |submit| {
+            let mut rest = groups.as_slice();
+            while !rest.is_empty() {
+                let mut lines = 0;
+                let filled = rest.iter().position(|group| {
+                    lines += group.len();
+                    lines >= LINES_PER_JOB
+                });
+                let (job, after) = rest.split_at(filled.map_or(rest.len(), |last| last + 1));
+                submit(job)?;
+                rest = after;
+            }
+            Ok(())
+        },
+        |reduced| {
+            for Reduced { row, skipped } in reduced? {
+                rows.extend(row);
+                for (measure, nulls) in skipped {
+                    *null_inputs.entry(measure.to_owned()).or_default() += nulls;
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(Grouping {
+        rows,
+        groups: groups.len(),
+        null_inputs,
+    })
+}
+
+/// What one group came to.
+struct Reduced<'a> {
+    /// `None` when the final predicate leaves the group out.
+    row: Option<GroupRow>,
+    /// The measures that skipped null inputs, with how many.
+    skipped: Vec<(&'a str, usize)>,
+}
+
+/// What reducing any group of one output needs.
+struct Reducer<'a> {
+    recipe: &'a Recipe,
+    output: &'a Output,
+    /// Whether the lines are themselves groups of another output.
+    of_groups: bool,
+    policy: &'a Policy,
+    cancel: &'a AtomicBool,
+}
+
+impl<'a> Reducer<'a> {
+    fn reduce(&self, lines: &[&Member]) -> Result<Reduced<'a>> {
+        let Self {
+            recipe,
+            output,
+            of_groups,
+            policy,
+            cancel,
+        } = *self;
         check(cancel)?;
         let mut result = lines[0].keys.clone();
         let mut skipped = vec![];
         for (i, aggregate) in output.aggregates.iter().enumerate() {
-            let values: Vec<Value> = lines.iter().filter_map(|m| m.inputs[i].clone()).collect();
+            let values: Vec<&Value> = lines.iter().filter_map(|m| m.inputs[i].as_ref()).collect();
             if aggregate.function.reads_value() {
-                let nulls = values.iter().filter(|v| **v == Value::Null).count();
+                let nulls = values.iter().filter(|v| ***v == Value::Null).count();
                 if nulls > 0 {
                     skipped.push((aggregate.name.as_str(), nulls));
-                    *null_inputs.entry(aggregate.name.clone()).or_default() += nulls;
                 }
             }
             if aggregate.context {
@@ -83,7 +160,7 @@ pub(super) fn group(
             result.insert(
                 aggregate.name.clone(),
                 reduce(
-                    values.iter(),
+                    values.iter().copied(),
                     aggregate.function,
                     aggregate.order_statistic.as_deref(),
                 )
@@ -132,23 +209,21 @@ pub(super) fn group(
         if let Some(predicate) = &output.filter {
             let selected = finished(predicate, &result).map_err(|e| tag_filter(e, output))?;
             if selected != (Value::Boolean { value: true }) {
-                continue;
+                return Ok(Reduced { row: None, skipped });
             }
         }
         for measure in output.aggregates.iter().filter(|a| a.hidden) {
             result.remove(&measure.name);
         }
-        rows.push(GroupRow {
-            values: result,
-            status,
-            causes,
-        });
+        Ok(Reduced {
+            row: Some(GroupRow {
+                values: result,
+                status,
+                causes,
+            }),
+            skipped,
+        })
     }
-    Ok(Grouping {
-        rows,
-        groups: groups.len(),
-        null_inputs,
-    })
 }
 
 /// A named context reduction is valid only when every non-null value of the
@@ -158,14 +233,14 @@ fn check_context(
     aggregate: &GroupAggregate,
     lines: &[&Member],
     index: usize,
-    values: &[Value],
+    values: &[&Value],
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<()> {
     // `count_distinct` counts by the same key, so the two agree on what is different.
     let mut distinct: HashSet<DistinctKey, ahash::RandomState> = HashSet::default();
     let mut samples: Vec<&Value> = vec![];
-    for (position, value) in values.iter().enumerate() {
+    for (position, &value) in values.iter().enumerate() {
         if position % 1024 == 0 {
             check(cancel)?;
         }

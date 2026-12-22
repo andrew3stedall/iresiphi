@@ -40,15 +40,36 @@ Seconds, for `k` columns or measures:
 ## Against the target
 
 The target was at most 1.5 times the detail output at `k = 8`, and at most 0.05 s for
-each added measure. **Neither is met.**
+each added measure. This run met neither, but the machine was busy for part of it. The
+same code meets both on an idle machine, as the next section shows.
 
 | Output | Times detail at k = 8, before | After | Seconds per added measure, before | After |
 | --- | ---: | ---: | ---: | ---: |
 | `sum(a_i * 2)` | 3.8 | 2.0 | 0.24 | 0.08 |
 | `sum(c_i)` where `0 < c_i` | 9.3 | 2.2 | 0.67 | 0.06 |
 
-Much of what remains is outside the expressions. In stack samples of the run's thread at
-`k = 8` (84 and 145 samples, on a busy machine), reducing the groups took 11 to 21 % and
-freeing the grouped lines up to 8 %. Both happen on one thread, after the workers have
-finished. `engine/groups.rs` also copies every input before it reduces them. Reducing the
-groups on the worker threads is the likely next step.
+## Groups reduced on worker threads
+
+Recorded 2026-12-23 on the same machine, 99 to 100 % idle at the start, with Python 3.13
+and the best of five runs. Before is `16587f5`, which has the expressions prepared once.
+It copied every input and reduced all groups on one thread. After, worker threads reduce
+the groups and read the inputs where they are. Both builds gave the same rows.
+
+| Build | Output | k = 1 | k = 4 | k = 8 |
+| --- | --- | ---: | ---: | ---: |
+| before | detail, `k` columns `a_i * 2` | 0.52 | 0.57 | 0.61 |
+| before | `k` measures `sum(a_i * 2)` | 0.61 | 0.72 | 0.78 |
+| before | `k` columns `c_i`, `k` measures `sum(c_i)` where `0 < c_i` | 0.63 | 0.71 | 0.81 |
+| after | detail, `k` columns `a_i * 2` | 0.51 | 0.55 | 0.61 |
+| after | `k` measures `sum(a_i * 2)` | 0.60 | 0.65 | 0.69 |
+| after | `k` columns `c_i`, `k` measures `sum(c_i)` where `0 < c_i` | 0.59 | 0.69 | 0.75 |
+
+Both targets are met, before and after:
+
+| Output | Times detail at k = 8, before | After | Seconds per added measure, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| `sum(a_i * 2)` | 1.3 | 1.1 | 0.024 | 0.013 |
+| `sum(c_i)` where `0 < c_i` | 1.3 | 1.2 | 0.026 | 0.023 |
+
+A group is never split between workers, so an output with a single group gains only from
+not copying its inputs.
