@@ -548,7 +548,8 @@ fn grouped(count: usize, line: impl Fn(usize) -> (String, String)) -> Fx {
         &json!({
             "format_version":"0.1","name":"grouped lines","relationships":[],
             "sources":[{"id":"lines","identity":["id"],"grain":["id"],"projection":{"fields":{
-                "id":string("id"),"g":string("g"),"v":string("v")}}}],
+                "id":string("id"),"g":string("g"),
+                "v":{"path":"v","data_type":{"kind":"string"},"nullable":true}}}}],
             "outputs":[{"id":"o","anchor":"lines","group_by":["g"],
                 "columns":[{"name":"g","expr":field("lines","g",&[])}],
                 "aggregates":[
@@ -563,7 +564,11 @@ fn grouped(count: usize, line: impl Fn(usize) -> (String, String)) -> Fx {
         policy: policy(&root),
         bindings: Bindings::from([(
             "lines".into(),
-            binding(root.join("lines.csv"), "csv", json!({})),
+            binding(
+                root.join("lines.csv"),
+                "csv",
+                json!({"null_tokens": ["NULL"]}),
+            ),
         )]),
         dir,
         recipe,
@@ -592,8 +597,8 @@ fn groups_shared_out_to_workers_come_back_in_key_order_with_their_nulls_counted(
     let count = 20_000;
     let fx = grouped(count, |i| {
         let group = (count - i) % 1000;
-        let value = if i < 3000 { String::new() } else { "v".into() };
-        (format!("g{group:04}"), value)
+        let value = if i < 3000 { "NULL" } else { "v" };
+        (format!("g{group:04}"), value.into())
     });
     let report = ExecutionContext::default().run(
         &fx.recipe,
@@ -601,6 +606,7 @@ fn groups_shared_out_to_workers_come_back_in_key_order_with_their_nulls_counted(
         &fx.policy,
         &AtomicBool::new(false),
     );
+    assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
     let rows: Vec<_> = report.tables["o"]
         .iter()
         .map(|row| (row["g"].clone(), row["n"].clone()))
