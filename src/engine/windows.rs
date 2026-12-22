@@ -1,6 +1,7 @@
 //! Evaluate windows on finished rows, preserving their physical order on output.
 use super::{
     check, engine_error,
+    expressions::int_sum_overflow,
     totals::{Sum, add_decimal},
 };
 use crate::{model::*, record::FieldMap, scalar::Decimal};
@@ -95,6 +96,7 @@ pub(super) fn calculate(
         let mut dense_rank = 1;
         let mut running = Value::Null;
         let mut decimal_sum = Sum::default();
+        let mut int_sum: i128 = 0;
         let mut running_count = 0;
         let offset = window.offset.unwrap_or(1);
         for (position, &index) in partition.iter().enumerate() {
@@ -167,19 +169,11 @@ pub(super) fn calculate(
                         }
                         Value::Int64 { value } => {
                             let current: i64 = value.parse().map_err(engine_error)?;
-                            let previous = match &running {
-                                Value::Int64 { value } => {
-                                    value.parse::<i64>().map_err(engine_error)?
-                                }
-                                _ => 0,
-                            };
-                            let sum = previous.checked_add(current).ok_or_else(|| {
-                                Error::new(
-                                    "ARITHMETIC_OVERFLOW",
-                                    Phase::Aggregate,
-                                    "running Int64 sum",
-                                )
-                            })?;
+                            int_sum = int_sum
+                                .checked_add(i128::from(current))
+                                .ok_or_else(|| int_sum_overflow("running sum"))?;
+                            let sum = i64::try_from(int_sum)
+                                .map_err(|_| int_sum_overflow("running sum"))?;
                             running = Value::Int64 {
                                 value: sum.to_smolstr(),
                             };

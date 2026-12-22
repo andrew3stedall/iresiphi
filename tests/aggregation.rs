@@ -1229,18 +1229,124 @@ fn decimal_sum_overflow_and_integer_overflow_fail_the_run() {
     let report = l.succeeded();
     assert_eq!(text(&report.tables["review"][0]["total"]), nines);
 
-    // Checked Int64 accumulation: count-derived integers overflow loudly.
+    // Only the total has to fit an int64, whatever the order of the records.
+    let sum_of = |values: &[&str], expr: Json| {
+        let mut l = ledger();
+        l.doc["sources"][0]["projection"]["fields"]["units"] =
+            column("units", json!({"kind":"int64"}));
+        l.write("lines", &unit_lines(values));
+        l.group(&["currency"], vec![measure("total", "sum", expr)]);
+        l.run()
+    };
+    let units = field("lines", "units");
+    for (values, total) in [
+        ([MAX, "1", "-1"], MAX),
+        ([MAX, "-1", "1"], MAX),
+        ([MIN, MAX, "1"], "0"),
+    ] {
+        let report = sum_of(&values, units.clone());
+        assert_succeeded(&report);
+        assert_eq!(
+            report.tables["review"][0]["total"],
+            Value::Int64 {
+                value: total.into()
+            }
+        );
+    }
+    for values in [[MAX, "1"], [MIN, "-1"]] {
+        let report = sum_of(&values, units.clone());
+        assert_int_overflow(
+            &report,
+            "output:review/aggregate:total",
+            "total: sum of int64 values is outside the int64 range",
+        );
+    }
+    // The way out that the remediation names.
+    let report = sum_of(
+        &[MAX, "1"],
+        json!({"op":"cast","expr":units,"data_type":decimal()}),
+    );
+    assert_succeeded(&report);
+    assert_eq!(
+        report.tables["review"][0]["total"],
+        Value::Decimal {
+            value: "9223372036854775808".into()
+        }
+    );
+}
+
+fn assert_succeeded(report: &RunReport) {
+    assert!(
+        report.status.as_str().starts_with("succeeded"),
+        "{:?}",
+        report.diagnostics
+    );
+}
+
+const MAX: &str = "9223372036854775807";
+const MIN: &str = "-9223372036854775808";
+
+/// Invoice lines L1, L2 and so on, of one currency, with these `units`.
+fn unit_lines(units: &[&str]) -> String {
+    let mut content = "id,customer,currency,month,billed,quantity,units\n".to_owned();
+    for (index, units) in units.iter().enumerate() {
+        content += &format!("L{},C1,AUD,2026-01,1,1,{units}\n", index + 1);
+    }
+    content
+}
+
+fn assert_int_overflow(report: &RunReport, subject: &str, message: &str) {
+    assert_eq!(failure(report), "ARITHMETIC_OVERFLOW");
+    let diagnostic = &report.diagnostics[0];
+    assert_eq!(diagnostic.phase, Phase::Aggregate);
+    assert_eq!(diagnostic.check.as_deref(), Some("data.types"));
+    assert_eq!(diagnostic.subject.as_deref(), Some(subject));
+    assert_eq!(diagnostic.message, message);
+    assert_eq!(
+        diagnostic.remediation.as_deref(),
+        Some(
+            "The exact total does not fit a 64-bit integer (-9223372036854775808 to 9223372036854775807). Cast the input to decimal before summing it, which allows 38 digits, or group more finely."
+        )
+    );
+    assert_eq!(diagnostic.loosens, None);
+}
+
+#[test]
+fn a_manifest_total_of_integers_has_no_int64_limit() {
     let mut l = ledger();
     l.doc["sources"][0]["projection"]["fields"]["units"] = column("units", json!({"kind":"int64"}));
-    l.write(
-        "lines",
-        "id,customer,currency,month,billed,quantity,units\nL1,C1,AUD,2026-01,1,1,9223372036854775807\nL2,C1,AUD,2026-01,1,1,1\n",
+    l.write("lines", &unit_lines(&[MAX, "1"]));
+    l.add_column("units", field("lines", "units"));
+    let report = l.succeeded();
+    let totals = &report.manifest["totals"]["by_output"]["review"]["columns"];
+    assert_eq!(totals["units"]["population"], "9223372036854775808");
+}
+
+#[test]
+fn a_detail_total_of_integers_must_fit_only_at_the_end() {
+    let run = |amounts: &[&str]| {
+        let mut l = ledger();
+        l.doc["sources"][2]["projection"]["fields"]["amount"] =
+            column("amount", json!({"kind":"int64"}));
+        let mut content = "id,line,amount\n".to_owned();
+        for (index, amount) in amounts.iter().enumerate() {
+            content += &format!("k{index},L1,{amount}\n");
+        }
+        l.write("components", &content);
+        l.add_column("t", detail("line_components", "sum", Some("amount")));
+        l.run()
+    };
+    let report = run(&[MAX, "1", "-1"]);
+    assert_succeeded(&report);
+    assert_eq!(
+        text(&row(&report.tables["review"], &[("id", "L1")])["t"]),
+        MAX
     );
-    l.group(
-        &["currency"],
-        vec![measure("units", "sum", field("lines", "units"))],
+    assert_int_overflow(
+        &run(&[MAX, "1"]),
+        "output:review/column:t",
+        "sum of int64 values is outside the int64 range (lines record 2)",
     );
-    assert_eq!(failure(&l.run()), "ARITHMETIC_OVERFLOW");
 }
 
 #[test]
@@ -1793,6 +1899,45 @@ fn windows_order_partitions_without_reordering_outputs_or_allowing_resums() {
         "aggregates":[{"name":"wrong","function":"sum","expr":field("ranked","sum")}]
     }));
     assert_eq!(static_code(&f.recipe()), "GRAIN_VIOLATION");
+}
+
+#[test]
+fn a_running_sum_of_integers_must_fit_at_every_row() {
+    let run = |units: &[&str]| {
+        let mut l = ledger();
+        l.doc["sources"][0]["projection"]["fields"]["units"] =
+            json!({"path":"units","data_type":{"kind":"int64"},"nullable":true});
+        l.write("lines", &unit_lines(units));
+        l.add_column("units", field("lines", "units"));
+        l.doc["outputs"].as_array_mut().unwrap().push(json!({
+            "id":"ranked","anchor":"review",
+            "columns":[named("id",field("review","id")),named("units",field("review","units"))],
+            "windows":[{"name":"so_far","function":"running_sum","value":"units",
+                "partition_by":[],"order_by":[{"field":"id"}]}]
+        }));
+        l.run()
+    };
+    // Every row's total is a result, so a later record cannot bring one back in range.
+    assert_int_overflow(
+        &run(&[MAX, "1", "-1"]),
+        "output:ranked/window:so_far",
+        "so_far: running sum of int64 values is outside the int64 range",
+    );
+    // A null adds nothing: the total before the first value is null.
+    let report = run(&["\\N", MAX, "-1", "\\N", "1"]);
+    assert_succeeded(&report);
+    let totals: Vec<_> = report.tables["ranked"]
+        .iter()
+        .map(|row| row["so_far"].clone())
+        .collect();
+    let int = |value: &str| Value::Int64 {
+        value: value.into(),
+    };
+    let less = int("9223372036854775806");
+    assert_eq!(
+        totals,
+        [Value::Null, int(MAX), less.clone(), less, int(MAX)]
+    );
 }
 
 #[test]

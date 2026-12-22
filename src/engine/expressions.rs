@@ -94,6 +94,18 @@ pub(super) fn reduce<'a>(
     }
 }
 
+/// The error for a total of integers, named by `what`, that is not itself an `int64`.
+pub(super) fn int_sum_overflow(what: &str) -> Error {
+    Error::new(
+        "ARITHMETIC_OVERFLOW",
+        Phase::Aggregate,
+        format!("{what} of int64 values is outside the int64 range"),
+    )
+    .with_remediation(
+        "The exact total does not fit a 64-bit integer (-9223372036854775808 to 9223372036854775807). Cast the input to decimal before summing it, which allows 38 digits, or group more finely.",
+    )
+}
+
 /// The exact sum of `values`, none of them null. The sum of no values is null.
 fn sum<'a>(values: impl Iterator<Item = &'a Value>) -> Result<Value> {
     let mut values = values.peekable();
@@ -102,22 +114,23 @@ fn sum<'a>(values: impl Iterator<Item = &'a Value>) -> Result<Value> {
     };
     match first {
         Value::Int64 { .. } => {
-            let mut sum = 0i64;
+            // Later values can bring a total back in range, so only the final one
+            // has to fit.
+            let mut sum: i128 = 0;
             for value in values {
-                if let Value::Int64 { value } = value {
-                    sum = sum
-                        .checked_add(value.parse().map_err(engine_error)?)
-                        .ok_or_else(|| {
-                            Error::new("ARITHMETIC_OVERFLOW", Phase::Aggregate, "Int64 sum")
-                        })?;
-                } else {
+                let Value::Int64 { value } = value else {
                     return Err(Error::new(
                         "TYPE_MISMATCH",
                         Phase::Aggregate,
                         "mixed sum types",
                     ));
-                }
+                };
+                let value: i64 = value.parse().map_err(engine_error)?;
+                sum = sum
+                    .checked_add(i128::from(value))
+                    .ok_or_else(|| int_sum_overflow("sum"))?;
             }
+            let sum = i64::try_from(sum).map_err(|_| int_sum_overflow("sum"))?;
             Ok(Value::Int64 {
                 value: sum.to_smolstr(),
             })
@@ -508,5 +521,33 @@ fn zero_sum(
     match data_type {
         Some(Type::Decimal) => Value::Decimal { value: "0".into() },
         _ => Value::Int64 { value: "0".into() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_integer_sum_must_fit_only_at_the_end() {
+        let int = |value: &i64| Value::Int64 {
+            value: value.to_smolstr(),
+        };
+        let sum = |inputs: &[i64]| {
+            let values: Vec<_> = inputs.iter().map(int).collect();
+            reduce(values.iter(), AggregateFunction::Sum, None)
+        };
+        let (min, max) = (i64::MIN, i64::MAX);
+        for (inputs, total) in [([max, 1, -1], max), ([max, -1, 1], max), ([min, max, 1], 0)] {
+            assert_eq!(sum(&inputs).unwrap(), int(&total), "{inputs:?}");
+        }
+        for inputs in [[max, 1], [min, -1]] {
+            let error = sum(&inputs).unwrap_err();
+            assert_eq!(error.code, "ARITHMETIC_OVERFLOW", "{inputs:?}");
+            assert_eq!(
+                error.message,
+                "sum of int64 values is outside the int64 range"
+            );
+        }
     }
 }
