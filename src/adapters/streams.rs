@@ -501,7 +501,7 @@ mod tests {
                  INSERT INTO customers VALUES ('C1','North');",
             )
             .unwrap();
-        let bytes = std::fs::read(&smaller).unwrap();
+        let bytes = Arc::new(std::fs::read(&smaller).unwrap());
         for snapshot in streams.snapshots.values_mut() {
             snapshot.conn = sqlite::open(&bytes).unwrap().into();
         }

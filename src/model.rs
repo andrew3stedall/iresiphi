@@ -144,6 +144,14 @@ impl Recipe {
             .iter()
             .find(|population| population.id == id)
     }
+    /// The populations in the order of their IDs. The order they are listed in is not
+    /// part of what a recipe means, so whatever goes through them, and may stop at the
+    /// first that fails, uses this one.
+    pub(crate) fn populations_by_id(&self) -> Vec<&Population> {
+        let mut populations: Vec<_> = self.populations.iter().collect();
+        populations.sort_by(|a, b| a.id.cmp(&b.id));
+        populations
+    }
 }
 /// A declared business-key uniqueness check on a [`Source`]. Every record
 /// sharing a non-null key tuple with another record of the same source is
@@ -193,7 +201,8 @@ impl Projection {
 #[serde(deny_unknown_fields)]
 pub struct ChildArray {
     pub path: String,
-    /// Fields whose pointers resolve against the parent of this array.
+    /// Fields whose pointers resolve against the parent of this array. Order is not
+    /// significant; the canonical JSON sorts it.
     #[serde(default)]
     pub inherit: Vec<String>,
 }
@@ -686,6 +695,7 @@ pub struct Output {
     pub computed: Vec<Column>,
     /// One-to-many relationships from the anchor population whose activity is
     /// declared complete: a member with no records sums to zero instead of null.
+    /// Order is not significant; the canonical JSON sorts it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub complete: Vec<String>,
     /// Allocations of a coarse quantity onto the anchor population.

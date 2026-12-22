@@ -1081,6 +1081,107 @@ fn hash_is_independent_of_declaration_order_and_literal_spelling() {
     );
 }
 
+/// Two populations with two complete relationships, a child array that inherits two
+/// fields, and an output for each kind of list whose order shows in its rows.
+fn lists() -> Json {
+    let text = |path: &str| json!({"path":path,"data_type":{"kind":"string"}});
+    let population = |id: &str| {
+        json!({"id":id,"recipients":"customers",
+            "period":{"field":"month","calendar":"month","values":["2026-01","2026-02"]}})
+    };
+    let activity = |id: &str| {
+        json!({"id":id,"from":"first","to":"sales","from_keys":["customer"],"to_keys":["customer"],
+            "cardinality":"one_to_many",
+            "period":{"key":"month","date":id,"calendar":"month"}})
+    };
+    let columns = |source: &str, names: &[&str]| {
+        let column =
+            |name: &&str| json!({"name":name,"expr":{"op":"field","source":source,"field":name}});
+        Json::from(names.iter().map(column).collect::<Vec<_>>())
+    };
+    let names = ["customer", "area"];
+    json!({
+        "format_version":"0.1",
+        "name":"lists",
+        "required_capabilities":["population"],
+        "sources":[
+            {"id":"customers","identity":["customer"],"grain":["customer"],
+                "unique":[{"id":"by_area","keys":["area"]},{"id":"by_code","keys":["code"]}],
+                "projection":{"fields":{"customer":text("customer"),"area":text("area"),"code":text("code")}}},
+            {"id":"sales","identity":["sale"],"grain":["sale"],"projection":{"fields":{
+                "sale":text("sale"),"customer":text("customer"),
+                "ordered":{"path":"ordered","data_type":{"kind":"date"}},
+                "shipped":{"path":"shipped","data_type":{"kind":"date"}}}}},
+            {"id":"lines","identity":["invoice","date","line"],"grain":["invoice","date","line"],
+                "projection":{"array":"","each":[{"path":"/lines","inherit":["date","invoice"]}],
+                "fields":{"invoice":text("/id"),"date":text("/date"),"line":text("/id")}}}
+        ],
+        "populations":[population("first"),population("second")],
+        "relationships":[activity("ordered"),activity("shipped")],
+        "outputs":[
+            {"id":"activity","anchor":"first","complete":["ordered","shipped"],"columns":[
+                {"name":"customer","expr":{"op":"field","source":"first","field":"customer"}},
+                {"name":"month","expr":{"op":"field","source":"first","field":"month"}},
+                {"name":"ordered","expr":{"op":"aggregate","relationship":"ordered","function":"count_records"}},
+                {"name":"shipped","expr":{"op":"aggregate","relationship":"shipped","function":"count_records"}}]},
+            {"id":"part_a","anchor":"customers","columns":columns("customers", &names)},
+            {"id":"part_b","anchor":"customers","columns":columns("customers", &names)},
+            {"id":"part_c","anchor":"customers","columns":columns("customers", &names)},
+            {"id":"stacked","anchor":"part_a","stack":["part_b","part_c"],"columns":columns("part_a", &names)},
+            {"id":"grouped","anchor":"part_a","group_by":["area","customer"],"columns":columns("part_a", &names),
+                "aggregates":[{"name":"rows","function":"count_records",
+                    "expr":{"op":"field","source":"part_a","field":"customer"}}]}
+        ]
+    })
+}
+fn hash_with(pointer: &str, change: impl Fn(&mut Vec<Json>)) -> String {
+    let mut doc = lists();
+    change(doc.pointer_mut(pointer).unwrap().as_array_mut().unwrap());
+    load(&doc)
+        .unwrap_or_else(|e| panic!("{pointer}: {e:?}"))
+        .hash()
+        .unwrap()
+}
+
+#[test]
+fn populations_complete_and_inherit_are_sets_in_the_hash() {
+    let base = load(&lists()).unwrap().hash().unwrap();
+    let inherit = "/sources/2/projection/each/0/inherit";
+    for pointer in ["/populations", "/outputs/0/complete", inherit] {
+        assert_eq!(hash_with(pointer, |l| l.reverse()), base, "{pointer}");
+    }
+    let complete = "/outputs/0/complete";
+    assert_eq!(hash_with(complete, |l| l.push(json!("ordered"))), base);
+    // Leaving one out does change the recipe.
+    for pointer in ["/populations", complete] {
+        assert_ne!(hash_with(pointer, |l| l.truncate(1)), base, "{pointer}");
+    }
+    // The saved document keeps each list as it was written.
+    let mut doc = lists();
+    doc["populations"].as_array_mut().unwrap().reverse();
+    doc["outputs"][0]["complete"] = json!(["shipped", "ordered", "shipped"]);
+    *doc.pointer_mut(inherit).unwrap() = json!(["invoice", "date"]);
+    let saved: Json = serde_json::from_str(&load(&doc).unwrap().to_json().unwrap()).unwrap();
+    assert_eq!(saved["populations"][0]["id"], "second");
+    for pointer in [complete, inherit] {
+        assert_eq!(saved.pointer(pointer), doc.pointer(pointer), "{pointer}");
+    }
+}
+
+#[test]
+fn ordered_lists_keep_their_order_in_the_hash() {
+    let base = load(&lists()).unwrap().hash().unwrap();
+    for pointer in [
+        "/sources/0/unique",
+        "/populations/0/period/values",
+        "/outputs/1/columns",
+        "/outputs/4/stack",
+        "/outputs/5/group_by",
+    ] {
+        assert_ne!(hash_with(pointer, |l| l.reverse()), base, "{pointer}");
+    }
+}
+
 #[test]
 fn mixed_scale_decimal_branches_report_decimal_type_and_preserve_canonical_hash() {
     let mut matching = document();

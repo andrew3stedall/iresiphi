@@ -2,8 +2,9 @@
 //! docs/spec/slice-3.md.
 //!
 //! The database file is read once under the read policy and byte limits, like
-//! every other source, and the copy is queried read-only in memory. The
-//! fingerprint therefore identifies exactly the data the queries saw.
+//! every other source, into one image. Every connection of the run queries that image
+//! read-only and in place. The fingerprint therefore identifies exactly the data the
+//! queries saw.
 //!
 //! Values are converted by their own storage class and never through a float.
 //! A pushed eligibility predicate (`crate::placement`) is evaluated by SQLite
@@ -20,6 +21,8 @@ use crate::model::*;
 use crate::placement::{Pushed, SqlValue, column, quoted};
 use rusqlite::{Connection, config::DbConfig, types::ValueRef};
 use std::collections::BTreeSet;
+use std::ops::Deref;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What one scan of a SQLite table produced.
@@ -92,21 +95,61 @@ impl Drop for QueryCancellation<'_> {
     }
 }
 
-/// Open the bytes read as a read-only in-memory database.
-pub(super) fn open(bytes: &[u8]) -> Result<Connection> {
-    if bytes.is_empty() {
+/// A connection to a read-only database image that it shares with others.
+pub(super) struct ImageConnection {
+    // Declared first, so it is dropped, and closed, before `image` lets the bytes go.
+    conn: Connection,
+    _image: Arc<Vec<u8>>,
+}
+
+// There is no DerefMut: with `&mut Connection` a caller could put another database in
+// place of the image.
+impl Deref for ImageConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+/// Open the image as a read-only database, which SQLite reads in place.
+pub(super) fn open(image: &Arc<Vec<u8>>) -> Result<ImageConnection> {
+    if image.is_empty() {
         return Err(err("INVALID_SQLITE", "the database file is empty"));
     }
-    let mut conn = Connection::open_in_memory().map_err(sql_error)?;
-    conn.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), true)
-        .map_err(sql_error)?;
+    let conn = Connection::open_in_memory().map_err(sql_error)?;
+    let len = image.len() as rusqlite::ffi::sqlite3_int64;
+    // SAFETY: the pointer outlives every use, because an ImageConnection closes `conn`
+    // before it drops its share of the image, and on a failure here `conn` drops while
+    // the caller still holds the image. No other database can take its place: only
+    // `&Connection` is given out and no ATTACH runs. SQLite never writes, grows or frees
+    // the image, because it is attached read-only, not resizeable and not owned. Each
+    // connection has its own in-memory store over the bytes, which nobody writes, so
+    // several threads may read them.
+    let code = unsafe {
+        rusqlite::ffi::sqlite3_deserialize(
+            conn.handle(),
+            c"main".as_ptr(),
+            image.as_ptr().cast_mut(),
+            len,
+            len,
+            rusqlite::ffi::SQLITE_DESERIALIZE_READONLY,
+        )
+    };
+    if code != rusqlite::ffi::SQLITE_OK {
+        let failure = rusqlite::ffi::Error::new(code);
+        return Err(sql_error(rusqlite::Error::SqliteFailure(failure, None)));
+    }
     // The file is untrusted input: its schema may not run functions or virtual
     // tables with side effects.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
         .map_err(sql_error)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
         .map_err(sql_error)?;
-    Ok(conn)
+    Ok(ImageConnection {
+        conn,
+        _image: Arc::clone(image),
+    })
 }
 
 /// The bound table, its rowid alias and the column of each declared field.
@@ -763,6 +806,63 @@ pub(super) fn preflight(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
+
+    /// The bytes of a database with one table of `megabytes` rows, each 1 MiB.
+    fn image(megabytes: usize) -> Arc<Vec<u8>> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE items (body BLOB)")
+            .unwrap();
+        for _ in 0..megabytes {
+            conn.execute("INSERT INTO items VALUES (zeroblob(1048576))", [])
+                .unwrap();
+        }
+        conn.close().unwrap();
+        Arc::new(std::fs::read(path).unwrap())
+    }
+
+    #[test]
+    fn two_connections_share_one_image() {
+        // SAFETY: the function only reads a counter that SQLite guards itself.
+        let used = || unsafe { rusqlite::ffi::sqlite3_memory_used() };
+        let count = |conn: &Connection| {
+            conn.query_row("SELECT sum(length(body)) FROM items", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        let image = image(8);
+        let before = used();
+        let first = open(&image).unwrap();
+        let one = used();
+        let second = open(&image).unwrap();
+        let two = used();
+        // The counter covers the whole process. Tests beside this one use little.
+        assert!(one - before < 2 << 20, "first grew by {}", one - before);
+        assert!(two - one < 2 << 20, "second grew by {}", two - one);
+        assert_eq!(count(&first), 8 << 20);
+        drop(first);
+        drop(image);
+        assert_eq!(count(&second), 8 << 20);
+    }
+
+    #[test]
+    fn opening_an_image_never_writes_it() {
+        let image = image(1);
+        let hash = || crate::validation::hex(&Sha256::digest(&image[..]));
+        let before = hash();
+        let conn = open(&image).unwrap();
+        let error = conn.execute_batch("PRAGMA user_version = 7").unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ReadOnly)
+        );
+        assert_eq!(sql_error(error).code, "INVALID_SQLITE");
+        drop(conn);
+        assert_eq!(hash(), before);
+    }
 
     #[test]
     fn cancellation_interrupts_a_query_before_it_delivers_a_record() {

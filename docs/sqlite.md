@@ -17,7 +17,7 @@ In TypeScript, write `rsp.sqlite('/data/sales.db', {table: 'orders'})`. With the
 
 `settings.table` names one ordinary table, matched exactly. Views, virtual tables, `WITHOUT ROWID` tables and SQL text are rejected with `INVALID_BINDING`. A field's `path` is its column name. A missing column fails with `INVALID_PROJECTION`, and bound validation finds it without reading a record.
 
-The run reads the file once, under the same read roots and byte limits as any other source, and queries that copy read-only in memory. The fingerprint in the manifest is therefore the fingerprint of exactly what the query saw. A file that is not a database fails with `INVALID_SQLITE`. So does a database in WAL mode, which SQLite cannot open from a copy; switch it to a rollback journal first.
+The run reads the file once, under the same read roots and byte limits as any other source, and holds one image of it in memory. Every connection of the run queries that image read-only and in place, so SQLite keeps no copy of its own. The fingerprint in the manifest is therefore the fingerprint of exactly what the query saw. A file that is not a database fails with `INVALID_SQLITE`. So does a database in WAL mode, which SQLite cannot open from a copy; switch it to a rollback journal first.
 
 Each record's reference location is `rowid:<n>`, and records are read in ascending rowid order.
 
@@ -77,7 +77,8 @@ Static validation rejects expressions deeper than 18, including feature referenc
 ## Same-database lookup target reduction
 
 Bindings using `sqlite` with byte-for-byte equal declared path spellings share
-one immutable in-memory snapshot under every placement. Every binding is
+one immutable in-memory image under every placement, and every connection reads
+it in place. Every binding is
 independently admitted against its settings and read policy. The bytes are read,
 fingerprinted and charged to `input_bytes` once. Each manifest source reports the
 file's full `bytes_read`, the common fingerprint, and the other source IDs in

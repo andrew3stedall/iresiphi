@@ -80,7 +80,7 @@ struct Opened<'a> {
 impl Opened<'_> {
     fn bytes(&self) -> &[u8] {
         match self.database {
-            Some(database) => &database.bytes,
+            Some(database) => &database.bytes[..],
             None => &self.file,
         }
     }

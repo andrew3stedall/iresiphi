@@ -65,6 +65,7 @@ then reads the sources, independent files at the same time:
 
 - `loading.rs` reads one source, file after file, and `files.rs` opens each.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
+  A SQLite file is held once and shared by every connection.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection.
   `columnar.rs` decodes Parquet and Arrow IPC into the same typed records.
   `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates.
@@ -106,8 +107,9 @@ the recipe gives.
 
 - `lines.rs` hands parts of the anchor's records to worker threads. `line.rs`
   calculates one line: filter, columns, status.
-- `expressions.rs` prepares the expressions of an output, and `eval.rs` calculates
-  them, with `scalar.rs` for decimals, `text.rs` for text and `dates.rs` for dates.
+- `expressions.rs` prepares every expression of an output once (columns, measures,
+  filters, allocation weights), and `eval.rs` calculates them for each line, with
+  `scalar.rs` for decimals, `text.rs` for text and `dates.rs` for dates.
 - `records.rs` gives a line the records it reads, fetching them from disk if needed.
 - `tiers.rs` evaluates marginal charges against a looked-up schedule.
 - `line_evidence.rs` records where the line's values came from.

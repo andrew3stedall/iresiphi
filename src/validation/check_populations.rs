@@ -60,7 +60,7 @@ fn invalid_allocation(message: impl Into<String>) -> Error {
 
 /// Population declarations: recipients, period set and recipient filter.
 pub(super) fn check_populations(r: &Recipe, faults: &mut Faults) {
-    for p in &r.populations {
+    for p in r.populations_by_id() {
         let subject = &format!("population:{}", p.id);
         let recipients = check_recipients(r, p, subject, faults);
         if recipients.is_none() {

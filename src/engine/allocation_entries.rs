@@ -3,14 +3,14 @@
 use super::{
     batches::{BatchErrors, Failure, LINE_CHUNK, Part},
     check, engine_error,
-    expressions::prepare,
+    expressions::{LineTotals, OutputExpression, features, share_totals},
     lookups::{Matches, Outcome, resolve_path},
     records::{Fetched, Records, View, fetch_batch, spill_projections},
     status::RowStatus,
 };
 use crate::model::*;
 use crate::parallel;
-use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
 /// The members of an output's population, as one of its allocations sees them.
@@ -22,6 +22,28 @@ pub(super) struct AllocationMembers {
     pub(super) weight_reasons: Vec<Vec<Outcome>>,
     /// Serialized bytes of all of them.
     pub(super) bytes: usize,
+}
+
+/// The expressions of an allocation, prepared once for all members.
+struct Shares<'a> {
+    features: BTreeMap<&'a str, &'a Expr>,
+    recipient_filter: Option<OutputExpression<'a>>,
+    weight: OutputExpression<'a>,
+}
+
+impl<'a> Shares<'a> {
+    fn new(recipe: &'a Recipe, output: &Output, a: &'a Allocation) -> Self {
+        let features = features(recipe);
+        let new = |expr| OutputExpression::new(expr, recipe, output, &features);
+        let mut recipient_filter = a.recipient_filter.as_ref().map(new);
+        let mut weight = new(&a.weight);
+        share_totals(recipient_filter.iter_mut().chain([&mut weight]));
+        Self {
+            features,
+            recipient_filter,
+            weight,
+        }
+    }
 }
 
 /// What a worker made of one part of the members.
@@ -53,6 +75,7 @@ pub(super) fn allocation_members(
         std::iter::once(&a.weight).chain(&a.recipient_filter),
         (&output.anchor, identity),
     );
+    let shares = Shares::new(recipe, output, a);
     let fetch = |lines| {
         let reads = (output.anchor.as_str(), Some(&projections));
         fetch_batch(records, matches, reads, lines, cancel)
@@ -67,8 +90,14 @@ pub(super) fn allocation_members(
             fetched,
         };
         let row = view.row(&output.anchor, index);
-        let (member, reasons) =
-            allocation_member(recipe, &view, matches, (output, a), (index, row), identity)?;
+        let (member, reasons) = allocation_member(
+            recipe,
+            &view,
+            matches,
+            (output, a, &shares),
+            (index, row),
+            identity,
+        )?;
         let bytes = entry_size(&member, &reasons)?;
         Ok((member, reasons, bytes))
     };
@@ -170,41 +199,39 @@ fn allocation_member(
     recipe: &Recipe,
     view: &View<'_>,
     matches: &Matches,
-    (output, a): (&Output, &Allocation),
+    (output, a, shares): (&Output, &Allocation, &Shares<'_>),
     (index, row): (usize, &Row),
     identity: &[String],
 ) -> Result<(crate::allocation::Member, Vec<Outcome>)> {
-    let evaluate = |expr: &Expr, reasons: &mut Vec<Outcome>| -> Result<Value> {
-        let prepared = prepare(
-            Cow::Borrowed(expr),
-            recipe,
-            view,
-            matches,
-            &output.anchor,
-            index,
-            &output.complete,
-        )?;
+    let mut totals = LineTotals::default();
+    let mut evaluate = |expr: &OutputExpression<'_>, reasons: &mut Vec<Outcome>| {
         let mut ignored_hops = vec![];
-        crate::eval::eval(&prepared, recipe, &mut |s: &str, f: &str, p: &[String]| {
-            resolve_path(
-                recipe,
-                view,
-                matches,
-                (&output.anchor, index),
-                reasons,
-                &mut ignored_hops,
-                (s, f, p),
-            )
-        })
+        expr.evaluate(
+            recipe,
+            &shares.features,
+            (view, matches, index),
+            &mut totals,
+            &mut |s, f, p| {
+                resolve_path(
+                    recipe,
+                    view,
+                    matches,
+                    (&output.anchor, index),
+                    reasons,
+                    &mut ignored_hops,
+                    (s, f, p),
+                )
+            },
+        )
     };
     // Recipient filter: before normalization; false and unknown exclude.
-    let recipient = match &a.recipient_filter {
+    let recipient = match &shares.recipient_filter {
         None => true,
         Some(filter) => evaluate(filter, &mut vec![])? == (Value::Boolean { value: true }),
     };
     let mut reasons = vec![];
     let weight = if recipient {
-        evaluate(&a.weight, &mut reasons)?
+        evaluate(&shares.weight, &mut reasons)?
     } else {
         Value::Null
     };
