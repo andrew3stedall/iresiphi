@@ -80,6 +80,8 @@ recipe.canonicalJson(): string
 
 Returns the compact, key-sorted canonical JSON string whose SHA-256 digest is [`recipe.hash`](#hash).
 
+Sorted: sources, relationships, features, outputs and populations by ID; required capabilities and an output's `complete` relationships as sets; a child array's `inherit` fields. Every other list keeps its order, because its order is part of the result.
+
 ---
 
 ### `save`

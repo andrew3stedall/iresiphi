@@ -244,6 +244,42 @@ fn a_run_adds_its_counts() {
 }
 
 #[test]
+fn a_run_belongs_to_its_recipe_whatever_the_order_of_the_populations() {
+    let root = tempfile::tempdir().unwrap();
+    let mut listed = document();
+    let population = |id: &str| {
+        json!({"id":id,"recipients":"stores",
+            "period":{"field":"month","calendar":"month","values":["2026-01","2026-02"]}})
+    };
+    listed["required_capabilities"] = json!(["population"]);
+    listed["populations"] = json!([population("b"), population("a")]);
+    for id in ["a", "b"] {
+        let key = |name: &str| json!({"name":name,"expr":{"op":"field","source":id,"field":name}});
+        listed["outputs"].as_array_mut().unwrap().push(
+            json!({"id":format!("{id}_months"),"anchor":id,"columns":[key("store"),key("month")]}),
+        );
+    }
+    let mut sorted = listed.clone();
+    sorted["populations"].as_array_mut().unwrap().reverse();
+    let (listed, sorted) = (recipe(listed), recipe(sorted));
+    let report = run(&listed, root.path());
+    let page = |recipe| {
+        let counts = Counts {
+            manifest: &report.manifest,
+            diagnostics: &report.diagnostics,
+        };
+        draw(recipe, Some(&bindings(root.path())), Some(counts)).unwrap()
+    };
+    let drawn = page(&listed);
+    let data = data(&drawn);
+    for output in ["a_months", "b_months"] {
+        let lines = node(&data, output)["lines"].as_array().unwrap();
+        assert!(lines.contains(&json!("4 rows, all resolved")), "{lines:?}");
+    }
+    assert_eq!(drawn, page(&sorted));
+}
+
+#[test]
 fn names_cannot_add_markup_and_the_page_loads_nothing() {
     let name = "</script><script>alert(1)</script><img src=x onerror=alert(1)>";
     let mut changed = document();

@@ -730,7 +730,7 @@ pub(super) fn too_deep(r: &Recipe) -> Vec<Error> {
     for f in &r.features {
         roots.push((format!("feature:{}", f.id), &f.expr));
     }
-    for p in &r.populations {
+    for p in r.populations_by_id() {
         let filter = p.filter.iter();
         roots.extend(filter.map(|e| (format!("population:{}", p.id), e)));
     }

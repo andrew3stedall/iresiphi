@@ -94,7 +94,7 @@ fn output_rows(r: &Recipe, out: &Output) -> Source {
 /// hashes come from the declared recipe.
 pub(crate) fn expand(r: &Recipe) -> Recipe {
     let mut expanded = r.clone();
-    for p in &r.populations {
+    for p in r.populations_by_id() {
         let recipients = r.source(&p.recipients);
         let mut fields = recipients
             .map(|s| s.projection.fields.clone())
