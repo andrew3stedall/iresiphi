@@ -410,6 +410,7 @@ fn a_decimal_comparison_is_never_pushed() {
         error.subject.as_deref(),
         Some("output:open_orders/eligibility")
     );
+    assert_eq!(error.affected_outputs, ["open_orders"]);
     assert!(error.message.contains("decimal"), "{}", error.message);
     assert!(
         error
@@ -422,13 +423,17 @@ fn a_decimal_comparison_is_never_pushed() {
     let validation = validate_bound(&f.recipe(), &f.bindings, &f.policy, "none");
     assert!(!validation.valid);
     assert!(validation.checks.iter().any(|c| {
-        c.diagnostic
-            .as_ref()
-            .is_some_and(|d| d.code == "PLACEMENT_INFEASIBLE")
+        c.diagnostic.as_ref().is_some_and(|d| {
+            d.code == "PLACEMENT_INFEASIBLE" && d.affected_outputs == ["open_orders"]
+        })
     }));
     let bound = &f.explain()["bound"];
     assert_eq!(bound["feasible"], false);
     assert_eq!(bound["diagnostic"]["code"], "PLACEMENT_INFEASIBLE");
+    assert_eq!(
+        bound["diagnostic"]["affected_outputs"],
+        json!(["open_orders"])
+    );
     assert_eq!(bound["placement"]["operations"][0]["placement"], "local");
 }
 

@@ -132,6 +132,7 @@ the finished directory into place in one step.
 | `validation/bundling.rs` | Copying a catalog's declarations into a recipe |
 | `validation/bound.rs` | `validate` and `explain` with the files a recipe is bound to |
 | `validation/formula.rs`, `levels.rs` | Writing an expression for a person to read, and the level of a nested file each field is read from |
+| `validation/dependencies.rs` | Which declarations each output depends on, for `affected_outputs` and `explain` |
 | `validation/declarations.rs`, `values.rs`, `known_names.rs` | Finding a declaration by its ID, checking one value, and suggesting a name |
 | `cancel.rs` | Stopping a run when its caller asks |
 | `record.rs` | How one whole record is held in memory |

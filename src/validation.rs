@@ -14,6 +14,7 @@ mod check_outputs;
 mod check_populations;
 mod check_sources;
 mod declarations;
+mod dependencies;
 mod expand;
 mod explain;
 mod expressions;
@@ -41,6 +42,7 @@ pub(crate) use {
         activity, completeness_rule, finished_columns, key_path, key_reads, population_output,
         relationship_reads,
     },
+    dependencies::output_dependencies,
     expand::expand,
     expressions::{EXPRESSION_DEPTH, children, typed_null},
     faults::Broken,

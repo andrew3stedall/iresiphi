@@ -518,7 +518,6 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                         ),
                     )
                     .with_subject(stage.clone())
-                    .with_outputs(vec![output.id.clone()])
                     .with_remediation(
                         "Use placement prefer_source to run this predicate in the local executor, or local to place every operation there; the policy is not overridden.",
                     ));
