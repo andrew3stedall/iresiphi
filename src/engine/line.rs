@@ -438,6 +438,7 @@ impl<'p> Line<'p, '_> {
                 reason: detail.map(|d| format!("parent {status}: {d}")),
                 inherited: false,
                 agreed_duplicates: false,
+                carried: Default::default(),
             },
         );
         let mut reference = None;
@@ -477,6 +478,7 @@ impl<'p> Line<'p, '_> {
                     reason: Some(reason.clone()),
                     inherited: false,
                     agreed_duplicates: false,
+                    carried: Default::default(),
                 });
             }
         }
@@ -511,6 +513,7 @@ impl<'p> Line<'p, '_> {
                 )),
                 inherited: false,
                 agreed_duplicates: false,
+                carried: Default::default(),
             });
         }
         clashes

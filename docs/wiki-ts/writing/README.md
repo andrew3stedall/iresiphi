@@ -92,7 +92,7 @@ Creates one row for every `each` row in every calendar month (`'YYYY-MM'`), even
 
 ## Relationship Conditions (`When`)
 
-Pass these in `when` on [`.lookup()`](../classes/row.md#lookup) or [`.details()`](../classes/row.md#details):
+Pass these in `when` on [`.lookup()`](../classes/row.md#lookup) or [`.details()`](../classes/row.md#details). A field read through a lookup that is unmatched or ambiguous is `null` and marks the row unresolved. This holds also when the field is read inside a calculated key.
 
 ### `validOn`
 
