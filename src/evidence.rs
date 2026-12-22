@@ -3,6 +3,7 @@
 //! from sorted JSON objects, including inside CSV cells.
 use crate::{
     engine::RowStatus,
+    held::Held,
     model::{Cardinality, Row, SourceReference, Value},
     record::FieldMap,
 };
@@ -25,6 +26,16 @@ impl<'a> From<&'a SourceReference> for Reference<'a> {
             fingerprint: &reference.fingerprint,
             location: &reference.location,
             source: &reference.source,
+        }
+    }
+}
+
+impl<'a> Reference<'a> {
+    /// The reference of a stored record. A population member has none of its own.
+    pub(crate) fn stored(record: Held<'a>) -> Self {
+        Self {
+            location: record.location(),
+            ..record.file().into()
         }
     }
 }
@@ -78,6 +89,34 @@ pub(crate) struct Detail<'a> {
     pub(crate) relationship: &'a str,
 }
 
+/// Records that share a key of a uniqueness check. Each group is recorded once, so
+/// that evidence grows with the number of records and not with its square.
+#[derive(Serialize)]
+pub(crate) struct DuplicateGroup<'a> {
+    pub(crate) check: &'a str,
+    pub(crate) group: usize,
+    pub(crate) group_size: usize,
+    /// The key as the group's first record has it.
+    pub(crate) key: Json,
+    pub(crate) keys: &'a [String],
+    pub(crate) records: Vec<DuplicateMember<'a>>,
+    pub(crate) source: &'a str,
+}
+
+#[derive(Serialize)]
+pub(crate) struct DuplicateMember<'a> {
+    pub(crate) identity: Json,
+    pub(crate) reference: Reference<'a>,
+}
+
+/// The [`DuplicateGroup`] that a line's record is in, by its number.
+#[derive(Serialize)]
+pub(crate) struct DuplicateLink<'a> {
+    pub(crate) check: &'a str,
+    pub(crate) group: usize,
+    pub(crate) group_size: usize,
+}
+
 #[derive(Serialize)]
 pub(crate) struct Lookup<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,7 +139,7 @@ pub(crate) struct Primary<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) allocations: Option<BTreeMap<&'a str, Json>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) duplicates: Vec<Json>,
+    pub(crate) duplicates: Vec<DuplicateLink<'a>>,
     /// The output's final filter left this line out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) excluded: Option<bool>,

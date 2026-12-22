@@ -21,13 +21,15 @@ pub(crate) enum Record {
     Candidate,
     Detail,
     Allocation,
+    Duplicate,
 }
 impl Record {
-    pub(crate) const ALL: [Record; 4] = [
+    pub(crate) const ALL: [Record; 5] = [
         Record::Primary,
         Record::Candidate,
         Record::Detail,
         Record::Allocation,
+        Record::Duplicate,
     ];
     pub(crate) fn table(self) -> &'static str {
         match self {
@@ -35,6 +37,7 @@ impl Record {
             Record::Candidate => "_candidate_evidence",
             Record::Detail => "_detail_evidence",
             Record::Allocation => "_allocation_evidence",
+            Record::Duplicate => "_duplicate_evidence",
         }
     }
     /// What a caller asks for this evidence by.
@@ -44,6 +47,7 @@ impl Record {
             Record::Candidate => "candidate",
             Record::Detail => "detail",
             Record::Allocation => "allocation",
+            Record::Duplicate => "duplicate",
         }
     }
     fn index(self) -> usize {
@@ -103,7 +107,7 @@ pub(crate) trait Rows {
 #[derive(Default)]
 pub(crate) struct Retained {
     pub(crate) tables: BTreeMap<String, Table>,
-    pub(crate) records: [Vec<serde_json::Value>; 4],
+    pub(crate) records: [Vec<serde_json::Value>; 5],
 }
 impl Rows for Retained {
     fn retains(&self) -> bool {
@@ -148,7 +152,7 @@ impl Rows for Bundled<'_> {
     fn start(&mut self) -> Result<()> {
         self.staged.start()?;
         // Primary, candidate and detail evidence tables are always in a bundle;
-        // allocation evidence only when a record exists.
+        // allocation and duplicate evidence only when a record exists.
         for kind in [Record::Primary, Record::Candidate, Record::Detail] {
             self.staged.begin_evidence(kind.table())?;
         }
@@ -243,13 +247,13 @@ pub(crate) struct Encoder {
     columns: Option<Arc<[String]>>,
     text: Vec<u8>,
     ends: Vec<usize>,
-    evidence: [Vec<u8>; 4],
+    evidence: [Vec<u8>; 5],
 }
-fn encoding_error(e: serde_json::Error) -> Error {
+pub(crate) fn encoding_error(e: serde_json::Error) -> Error {
     Error::new("INTERNAL_ERROR", Phase::Execution, e.to_string())
 }
 
-fn size(value: &impl serde::Serialize) -> Result<usize> {
+pub(crate) fn size(value: &impl serde::Serialize) -> Result<usize> {
     serialized_size(value).map_err(encoding_error)
 }
 impl Encoder {
@@ -357,7 +361,7 @@ impl Items {
 pub(crate) struct Results<'r> {
     rows: &'r mut dyn Rows,
     tables: BTreeMap<String, Items>,
-    records: [Items; 4],
+    records: [Items; 5],
     /// Serialized bytes of every item so far; the exact total adds only structure.
     items: usize,
     limit: usize,
@@ -373,7 +377,7 @@ impl<'r> Results<'r> {
         Self {
             rows,
             tables: BTreeMap::new(),
-            records: [Items::default(); 4],
+            records: [Items::default(); 5],
             items: 0,
             limit,
             candidate_pairs: policy.limits.candidate_pairs,
@@ -388,7 +392,12 @@ impl<'r> Results<'r> {
     }
     fn add(&mut self, bytes: usize) -> Result<()> {
         self.items += bytes;
-        if self.items > self.limit {
+        self.room_for(0)
+    }
+    /// Fail if `bytes` more of rows or records would exceed the budget, so that a large
+    /// record can stop before it is whole.
+    pub(crate) fn room_for(&self, bytes: usize) -> Result<()> {
+        if self.items.saturating_add(bytes) > self.limit {
             return Err(self.over(format!("more than {}", self.limit)));
         }
         Ok(())
@@ -517,8 +526,8 @@ impl<'r> Results<'r> {
         self.tables.get(table).map_or(0, |items| items.count)
     }
     /// Exact serialized size of the memory result: the tables and the primary,
-    /// candidate and detail evidence as one JSON array, plus allocation evidence
-    /// when there is any.
+    /// candidate and detail evidence as one JSON array, plus allocation and
+    /// duplicate evidence when there is any.
     pub(crate) fn bytes(&self) -> usize {
         let tables = 2
             + self.tables.len().saturating_sub(1)
@@ -536,9 +545,11 @@ impl<'r> Results<'r> {
                 .iter()
                 .map(|kind| self.records[kind.index()].array())
                 .sum::<usize>();
-        let allocation = self.records[Record::Allocation.index()];
-        if allocation.count > 0 {
-            bytes += allocation.array();
+        for kind in [Record::Allocation, Record::Duplicate] {
+            let records = self.records[kind.index()];
+            if records.count > 0 {
+                bytes += records.array();
+            }
         }
         bytes
     }

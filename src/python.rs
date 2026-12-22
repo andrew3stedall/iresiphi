@@ -1078,8 +1078,8 @@ impl PyRun {
             next: Guarded::new(Some(0)),
         })
     }
-    /// Copy one batch of evidence records (`primary`, `candidate`, `detail` or
-    /// `allocation`).
+    /// Copy one batch of evidence records (`primary`, `candidate`, `detail`,
+    /// `allocation` or `duplicate`).
     /// Records are plain JSON; scalar values stay tagged exact text.
     #[pyo3(signature = (kind="primary", offset=0, rows=None))]
     fn evidence<'py>(

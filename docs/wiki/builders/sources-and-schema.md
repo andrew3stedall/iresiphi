@@ -92,7 +92,7 @@ iresiphi.build.unique_key(
 
 ### Usage Notes
 
-- Unlike `identity` (where duplicate identities **fail** the run with `DUPLICATE_IDENTITY`), a `unique_key` check **does not fail the run**. Instead, every record sharing a non-null key tuple with another record in the same source is flagged per line with `_status == "duplicate"`, emits a `DUPLICATE_BUSINESS_KEY` diagnostic, and records evidence listing the clashing sibling records.
+- Unlike `identity` (where duplicate identities **fail** the run with `DUPLICATE_IDENTITY`), a `unique_key` check **does not fail the run**. Instead, every record sharing a non-null key tuple with another record in the same source is flagged per line with `_status == "duplicate"`, emits a `DUPLICATE_BUSINESS_KEY` diagnostic, and the run records one duplicate evidence record per clashing group, read with `result.evidence("duplicate")`.
 - Records where any component of `keys` is null are not flagged as duplicate by that check.
 - Decimal and integer key components are compared by canonical value (so `"10.0"` and `"10.00"` match).
 

@@ -313,14 +313,15 @@ class FreightBridge(unittest.TestCase):
                         self.assertEqual(rows[dup_id]["expected"], Decimal("120.00"))
                     ev = {e["source"]["location"]: e for e in result.evidence("primary")}
                     self.assertEqual(set(ev), {"record:4", "record:5"})
-                    self.assertEqual(
-                        ev["record:4"]["duplicates"][0]["other_records"][0]["identity"],
-                        {"line_id": "L4"},
-                    )
-                    self.assertEqual(
-                        ev["record:5"]["duplicates"][0]["other_records"][0]["identity"],
-                        {"line_id": "L3"},
-                    )
+                    [group] = result.evidence("duplicate")
+                    self.assertEqual(result.evidence_count("duplicate"), 1)
+                    self.assertEqual(group["check"], "shipment_charge_once")
+                    self.assertEqual([r["identity"] for r in group["records"]],
+                                     [{"line_id": "L3"}, {"line_id": "L4"}])
+                    for location in ("record:4", "record:5"):
+                        self.assertEqual(ev[location]["duplicates"], [
+                            {"check": "shipment_charge_once", "group": group["group"], "group_size": 2},
+                        ])
                     billed = result.manifest["totals"]["by_output"]["review"]["columns"]["billed"]
                     self.assertEqual(billed["population"], "414.00")
                     self.assertEqual(billed["comparable"], "174.00")

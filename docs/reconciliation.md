@@ -137,7 +137,7 @@ Each primary output (`a_review` and `b_review`) declares an `anchor` (`a` or `b`
 - Every eligible anchor line appears once in its output table. Lookups and detail tables never drop an unmatched line and never multiply a line into duplicates (`output.population` check).
 - Reading a field from a `many_to_one` or `one_to_one` target (such as `rates.rate` through `["a_rate"]`) broadcasts that lookup value onto the anchor line.
 - Combining finer `one_to_many` records (such as `components`) into an anchor output requires an explicit `aggregate` expression (`sum`, `count_records`, `count_non_null`, `count_distinct`, `min`, or `max`), or a separate output with `"detail": true`. This prevents fan-out double counting of parent invoice amounts.
-- Adding `"unique": [{"id": "...", "keys": [...]}]` on a source checks business-key uniqueness across its records. Clashing lines keep their matched lookup values, receive `_status = "duplicate"`, stay excluded from comparable totals, and emit a `DUPLICATE_BUSINESS_KEY` warning.
+- Adding `"unique": [{"id": "...", "keys": [...]}]` on a source checks business-key uniqueness across its records. Clashing lines keep their matched lookup values, receive `_status = "duplicate"`, stay excluded from comparable totals, and emit a `DUPLICATE_BUSINESS_KEY` warning. Each clashing group is recorded once in the `_duplicate_evidence` table.
 
 ## 4. Expected and actual charges
 

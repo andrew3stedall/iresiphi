@@ -9,7 +9,7 @@ FORMAT_VERSION: str
 MAX_BATCH_ROWS: int
 SIGNAL_CHECK_MS: int
 
-type _Evidence = Literal["primary", "candidate", "detail", "allocation"]
+type _Evidence = Literal["primary", "candidate", "detail", "allocation", "duplicate"]
 
 
 class _Handle:

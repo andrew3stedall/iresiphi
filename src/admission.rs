@@ -665,7 +665,7 @@ pub(crate) fn deliver(
     let mut staged = bundled.staged;
     let mut schema = output_schema(recipe);
     for kind in crate::results::Record::ALL {
-        // Allocation evidence exists only for recipes that allocate.
+        // Allocation and duplicate evidence exist only when a record does.
         if staged.has(kind.table()) {
             schema.insert(kind.table().into(), crate::results::record_schema());
         }
@@ -1165,6 +1165,7 @@ mod tests {
             candidate_evidence: vec![],
             detail_evidence: vec![],
             allocation_evidence: vec![],
+            duplicate_evidence: vec![],
             diagnostics: vec![],
             manifest: reconciliation_manifest(),
         };

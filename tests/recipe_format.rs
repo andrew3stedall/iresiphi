@@ -203,6 +203,7 @@ fn internal_bundle_table_names_are_rejected_before_execution() {
         "_evidence",
         "_candidate_evidence",
         "_detail_evidence",
+        "_duplicate_evidence",
         "_reconciliation",
     ] {
         let mut doc = document();

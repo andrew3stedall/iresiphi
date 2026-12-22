@@ -99,6 +99,10 @@ pub struct RunReport {
     /// weight sum, assigned sum, residual and policy. Absent when nothing allocates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allocation_evidence: Vec<serde_json::Value>,
+    /// One record per group of records that share a key of a `unique` check, with every
+    /// record of the group. Absent when nothing clashes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicate_evidence: Vec<serde_json::Value>,
     pub diagnostics: Vec<Error>,
     pub manifest: serde_json::Value,
 }
@@ -109,8 +113,8 @@ impl RunReport {
             .get(name)
             .ok_or_else(|| missing_table(name, &self.manifest))
     }
-    /// The evidence records of one kind: `primary`, `candidate`, `detail` or
-    /// `allocation`.
+    /// The evidence records of one kind: `primary`, `candidate`, `detail`,
+    /// `allocation` or `duplicate`.
     pub fn evidence_of(&self, kind: &str) -> Result<&[serde_json::Value]> {
         check_evidence(kind, &self.manifest)?;
         Ok(self.records(evidence_kind(kind)?))
@@ -126,6 +130,7 @@ impl RunReport {
             Record::Candidate => &self.candidate_evidence,
             Record::Detail => &self.detail_evidence,
             Record::Allocation => &self.allocation_evidence,
+            Record::Duplicate => &self.duplicate_evidence,
         }
     }
 }
@@ -136,13 +141,16 @@ fn evidence_kind(kind: &str) -> Result<Record> {
         Error::new(
             "INVALID_ARGUMENT",
             Phase::Result,
-            format!("evidence kind {kind:?} is not primary, candidate, detail or allocation"),
+            format!(
+                "evidence kind {kind:?} is not primary, candidate, detail, allocation or duplicate"
+            ),
         )
     })
 }
 
 /// How many records of this kind are in the run's destination. `None` when they are in
-/// the result, and for allocation evidence of a recipe that allocates nothing.
+/// the result, for allocation evidence of a recipe that allocates nothing, and for
+/// duplicate evidence of a recipe that declares no `unique` check.
 fn written_evidence(record: Record, manifest: &serde_json::Value) -> Option<usize> {
     let written = manifest["delivery"]["committed"] == true;
     let rows = &manifest["evidence"][format!("{}_rows", record.kind())];
@@ -228,12 +236,13 @@ impl ExecutionContext {
         let mut retained = Retained::default();
         let mut report = self.run_admitted(recipe, bindings, policy, &control, &mut retained);
         if report.status.finished() {
-            let [evidence, candidates, details, allocations] = retained.records;
+            let [evidence, candidates, details, allocations, duplicates] = retained.records;
             report.tables = retained.tables;
             report.evidence = evidence;
             report.candidate_evidence = candidates;
             report.detail_evidence = details;
             report.allocation_evidence = allocations;
+            report.duplicate_evidence = duplicates;
         }
         control.record(&mut report, recipe, policy);
         report
@@ -307,6 +316,7 @@ impl ExecutionContext {
                     candidate_evidence: vec![],
                     detail_evidence: vec![],
                     allocation_evidence: vec![],
+                    duplicate_evidence: vec![],
                     diagnostics: finalize(run.diagnostics, recipe),
                     manifest,
                 }
@@ -374,7 +384,7 @@ fn at_record(mut e: Error, reference: &SourceReference) -> Error {
 
 struct Execution {
     /// Records per evidence table, in [`crate::results::Record`] order.
-    records: [usize; 4],
+    records: [usize; 5],
     /// Exact serialized size of the result and evidence tables.
     result_bytes: usize,
     /// Per population output: members, periods, activity coverage and the
