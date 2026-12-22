@@ -6,7 +6,7 @@ mod workbook_support;
 use invoice::*;
 use iresiphi::{
     model::*,
-    validation::{validate, validate_bound},
+    validation::{DataChecks, validate, validate_bound},
 };
 use serde_json::json;
 
@@ -198,7 +198,7 @@ fn adapter_type_failures_name_their_source_and_check() {
 fn bound_validation_inspects_source_schemas_without_scanning_data() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, mut bindings, policy) = fixture(root.path());
-    let none = validate_bound(&recipe, &bindings, &policy, "none");
+    let none = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert!(none.valid, "{none:?}");
     let schema = check(&none, "source_schema");
     assert_eq!(schema.status.as_str(), "passed");
@@ -210,11 +210,11 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
         "a.json",
         &A_JSON.replace(r#""quantity":"2""#, r#""quantity":"two""#),
     );
-    assert!(validate_bound(&recipe, &bindings, &policy, "none").valid);
-    assert!(!validate_bound(&recipe, &bindings, &policy, "full").valid);
+    assert!(validate_bound(&recipe, &bindings, &policy, DataChecks::None).valid);
+    assert!(!validate_bound(&recipe, &bindings, &policy, DataChecks::Full).valid);
     write(root.path(), "a.json", A_JSON);
     let failing = |bindings: &Bindings| {
-        let report = validate_bound(&recipe, bindings, &policy, "none");
+        let report = validate_bound(&recipe, bindings, &policy, DataChecks::None);
         assert!(!report.valid, "{report:?}");
         let check = check(&report, "source_schema");
         assert_eq!(check.status.as_str(), "failed");
@@ -261,7 +261,7 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
         .get_mut("amount")
         .unwrap()
         .path = "total".into();
-    let report = validate_bound(&renamed, &bindings, &policy, "none");
+    let report = validate_bound(&renamed, &bindings, &policy, DataChecks::None);
     assert_eq!(check(&report, "source_schema").status.as_str(), "failed");
     assert_eq!(
         check(&report, "source_schema")
@@ -277,7 +277,7 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
 
 /// The source-schema diagnostic of bound validation.
 fn schema_fault(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Error {
-    let report = validate_bound(recipe, bindings, policy, "none");
+    let report = validate_bound(recipe, bindings, policy, DataChecks::None);
     let check = check(&report, "source_schema");
     assert_eq!(check.status.as_str(), "failed", "{report:?}");
     check.diagnostic.clone().unwrap()
@@ -362,7 +362,7 @@ fn a_renamed_csv_column_names_the_field_and_the_repair_in_validate_and_run() {
         .unwrap()
         .path = "price".into();
     assert_ne!(repaired.hash().unwrap(), recipe.hash().unwrap());
-    assert!(validate_bound(&repaired, &bindings, &policy, "full").valid);
+    assert!(validate_bound(&repaired, &bindings, &policy, DataChecks::Full).valid);
     assert_ne!(run(&repaired, &bindings, &policy).status.as_str(), "failed");
 }
 
@@ -443,7 +443,7 @@ fn an_absent_json_record_field_is_told_apart_from_an_explicit_null() {
         "b.json",
         &B_JSON.replace(r#""units""#, r#""qty""#),
     );
-    let none = validate_bound(&recipe, &bindings, &policy, "none");
+    let none = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert!(none.valid);
     assert!(
         check(&none, "source_schema")

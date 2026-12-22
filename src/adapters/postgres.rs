@@ -15,7 +15,7 @@ use super::{
     values::{ValueFailures, blank_row, projected_names, value_from_text},
 };
 use crate::model::*;
-use crate::placement::{Pushed, SqlValue};
+use crate::placement::{Pushed, ScanAt, SqlValue};
 use futures::{TryStreamExt, pin_mut};
 use rustls::{
     ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
@@ -1522,7 +1522,7 @@ pub(super) fn read(
         let placement = pushed.map(|p| {
             serde_json::json!({
                 "operation": p.stage,
-                "scan": "source",
+                "scan": ScanAt::Source,
                 "total_rows": total_rows,
                 "scanned_rows": scanned_count,
                 "adapter": "postgres",

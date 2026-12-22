@@ -185,17 +185,17 @@ fn snowflake_contents(
     let columns = schema
         .into_iter()
         .map(|column| {
-            let types: &[&str] = match column.type_ {
-                SnowflakeType::Boolean => &["boolean"],
-                SnowflakeType::Text => &["string"],
-                SnowflakeType::Date => &["date"],
+            let types: &[Type] = match column.type_ {
+                SnowflakeType::Boolean => &[Type::Boolean],
+                SnowflakeType::Text => &[Type::String],
+                SnowflakeType::Date => &[Type::Date],
                 SnowflakeType::Fixed
                     if column.scale == Some(0)
                         && column.precision.is_some_and(|precision| precision <= 18) =>
                 {
-                    &["int64", "decimal"]
+                    &[Type::Int64, Type::Decimal]
                 }
-                SnowflakeType::Fixed => &["decimal"],
+                SnowflakeType::Fixed => &[Type::Decimal],
                 _ => &[],
             };
             ColumnContents {
@@ -203,7 +203,7 @@ fn snowflake_contents(
                 reads_as: types
                     .iter()
                     .map(|data_type| Reading {
-                        data_type,
+                        data_type: data_type.clone(),
                         settings: BTreeMap::new(),
                     })
                     .collect(),

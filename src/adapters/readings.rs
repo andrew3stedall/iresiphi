@@ -46,11 +46,19 @@ pub(super) struct Cell<'a> {
 /// A type that reads every value of a column, with the settings its binding then needs.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Reading {
-    #[serde(rename = "type")]
-    pub data_type: &'static str,
+    #[serde(rename = "type", serialize_with = "type_word")]
+    pub data_type: Type,
     /// Settings of the binding, each as it is written for one field.
     #[serde(flatten)]
     pub settings: BTreeMap<&'static str, Json>,
+}
+
+/// A report names a type by its word alone, where a recipe writes an object.
+fn type_word<S: serde::Serializer>(
+    data_type: &Type,
+    to: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    to.serialize_str(data_type.word())
 }
 
 /// The reading that fits most values of a column, when none but text fits all of them.
@@ -462,7 +470,7 @@ impl Readings {
     /// Every way that is left, the likeliest first, with the values it does not fit.
     fn ways(&self) -> Vec<(Reading, &Misses)> {
         let count = |stored| self.stored.get(&stored).copied().unwrap_or(0);
-        let reading = |data_type: &'static str, settings: &[(&'static str, Json)]| Reading {
+        let reading = |data_type: Type, settings: &[(&'static str, Json)]| Reading {
             data_type,
             settings: settings.iter().cloned().collect(),
         };
@@ -480,7 +488,7 @@ impl Readings {
             _ => &[],
         };
         let mut ways = Vec::new();
-        let boolean = plain(Type::Boolean).map(|(_, misses)| (reading("boolean", &[]), misses));
+        let boolean = plain(Type::Boolean).map(|(_, misses)| (reading(Type::Boolean, &[]), misses));
         // SQLite has no true or false, and a column of 0 and 1 may be a count.
         let (first, last) = match self.adapter {
             Adapter::Sqlite => (None, boolean),
@@ -490,10 +498,10 @@ impl Readings {
 
         let without_format = plain(Type::Date);
         if let Some((_, misses)) = without_format {
-            ways.push((reading("date", date_cells), misses));
+            ways.push((reading(Type::Date, date_cells), misses));
         }
         if let Some((_, misses)) = plain(Type::Timestamp) {
-            ways.push((reading("timestamp", &[]), misses));
+            ways.push((reading(Type::Timestamp, &[]), misses));
         }
         // Date cells need no format, so only text or digits can show one.
         let has_text = count(Stored::Text) > 0 || count(Stored::Number) > 0;
@@ -518,18 +526,18 @@ impl Readings {
                 if seen.insert(&format.pattern) {
                     let mut settings = vec![(DATE_FORMAT, Json::from(format.pattern.as_str()))];
                     settings.extend_from_slice(date_cells);
-                    ways.push((reading("date", &settings), misses));
+                    ways.push((reading(Type::Date, &settings), misses));
                 }
             }
         }
 
         if !self.leading_zero {
             if let Some((_, misses)) = plain(Type::Int64) {
-                ways.push((reading("int64", &[]), misses));
+                ways.push((reading(Type::Int64, &[]), misses));
             }
             let without_format = plain(Type::Decimal);
             if let Some((_, misses)) = without_format {
-                ways.push((reading("decimal", number_cells), misses));
+                ways.push((reading(Type::Decimal, number_cells), misses));
             }
             let mut seen = Vec::new();
             for way in self.numbers.found() {
@@ -542,16 +550,16 @@ impl Readings {
                 }
                 let format = [(NUMBER_FORMAT, setting.clone())];
                 if way.whole {
-                    ways.push((reading("int64", &format), &way.misses));
+                    ways.push((reading(Type::Int64, &format), &way.misses));
                 }
                 let settings = [&format, number_cells].concat();
-                ways.push((reading("decimal", &settings), &way.misses));
+                ways.push((reading(Type::Decimal, &settings), &way.misses));
                 seen.push(setting);
             }
         }
         ways.extend(last);
         if let Some((_, misses)) = plain(Type::String) {
-            ways.push((reading("string", &[]), misses));
+            ways.push((reading(Type::String, &[]), misses));
         }
         ways
     }
@@ -571,10 +579,10 @@ impl Readings {
         let nearly = ways
             .into_iter()
             .filter(|(reading, misses)| {
-                reading.data_type != "string" && misses.are_few(self.values)
+                reading.data_type != Type::String && misses.are_few(self.values)
             })
             .min_by_key(|(_, misses)| misses.count)
-            .filter(|_| fit.iter().all(|reading| reading.data_type == "string"))
+            .filter(|_| fit.iter().all(|reading| reading.data_type == Type::String))
             .map(|(reading, misses)| Nearly {
                 reading,
                 others: misses.count,
@@ -638,14 +646,7 @@ impl Reader {
         let setting = |name| reading.settings.get(name);
         Self {
             adapter,
-            data_type: match reading.data_type {
-                "boolean" => Type::Boolean,
-                "date" => Type::Date,
-                "timestamp" => Type::Timestamp,
-                "int64" => Type::Int64,
-                "decimal" => Type::Decimal,
-                _ => Type::String,
-            },
+            data_type: reading.data_type.clone(),
             date: setting(DATE_FORMAT).and_then(|f| DateFormat::from_json(f).ok()),
             number: setting(NUMBER_FORMAT).and_then(|f| NumberFormat::from_json(f).ok()),
         }

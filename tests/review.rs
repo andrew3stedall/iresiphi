@@ -8,7 +8,7 @@ use invoice::*;
 use iresiphi::{
     ExecutionContext,
     model::*,
-    validation::{validate, validate_bound},
+    validation::{DataChecks, validate, validate_bound},
 };
 use serde_json::{Value as Json, json};
 use std::sync::atomic::AtomicBool;
@@ -237,7 +237,7 @@ fn invalid_and_empty_intervals_fail_the_run_and_full_validation() {
         assert_eq!(d.check.as_deref(), Some("data.rate_validity"), "{label}");
         assert_eq!(d.affected_count, Some(1), "{label}");
         assert_eq!(d.samples[0].location, "record:4", "{label}");
-        let full = validate_bound(&recipe, &bindings, &policy, "full");
+        let full = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
         assert!(!full.valid, "{label}");
         assert_eq!(
             check(&full, "data.rate_validity").status.as_str(),
@@ -688,7 +688,7 @@ fn evidence_budget_fails_rather_than_truncating() {
 fn full_validation_is_evidence_and_runs_recheck_changed_inputs() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, bindings, policy) = fixture(root.path());
-    let full = validate_bound(&recipe, &bindings, &policy, "full");
+    let full = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
     assert!(full.valid, "{full:?}");
     for id in [
         "data.types",

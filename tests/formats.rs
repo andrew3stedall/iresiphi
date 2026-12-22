@@ -7,7 +7,7 @@ use iresiphi::{
     adapters::read_sources,
     draw,
     model::*,
-    validation::{explain_bound, validate_bound},
+    validation::{DataChecks, explain_bound, validate_bound},
 };
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
@@ -329,7 +329,12 @@ fn a_declaration_that_does_not_fit_is_refused_before_any_record_is_read() {
         let error = one.error();
         assert_eq!(error.code, "INVALID_BINDING");
         assert!(error.message.starts_with(message), "{}", error.message);
-        let report = validate_bound(&one.recipe, &one.bindings, &policy(one.dir.path()), "none");
+        let report = validate_bound(
+            &one.recipe,
+            &one.bindings,
+            &policy(one.dir.path()),
+            DataChecks::None,
+        );
         assert!(!report.valid, "{message}");
     }
     // A database compares the dates it holds itself, so it has no format here.

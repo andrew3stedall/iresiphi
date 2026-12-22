@@ -8,9 +8,25 @@
 //! that can filter still keeps a predicate it cannot evaluate with the recipe's
 //! semantics in the local executor.
 use crate::model::*;
+use crate::names::names;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
+
+names! {
+    /// Where the scan of a planned predicate ran, as its placement says.
+    pub(crate) enum ScanAt {
+        /// The source evaluated the predicate.
+        Source = "source",
+        /// The source's checks did not allow it, so the executor did.
+        Local = "local",
+    }
+}
+
+/// Where the scan of `placement` ran.
+pub(crate) fn scan_at(placement: &serde_json::Value) -> Option<ScanAt> {
+    placement["scan"].as_str().and_then(ScanAt::named)
+}
 
 /// A result whose error is the reason a predicate stays in the local executor.
 type Reasoned<T> = std::result::Result<T, String>;

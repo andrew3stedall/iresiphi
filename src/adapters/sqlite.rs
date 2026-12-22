@@ -18,7 +18,7 @@ use super::{
     values::{ValueFailures, misfit, value_from_text},
 };
 use crate::model::*;
-use crate::placement::{Pushed, SqlValue, column, quoted};
+use crate::placement::{Pushed, ScanAt, SqlValue, column, quoted};
 use rusqlite::{Connection, config::DbConfig, types::ValueRef};
 use std::collections::BTreeSet;
 use std::ops::Deref;
@@ -764,7 +764,7 @@ pub(super) fn read(
     failures.finish(policy)?;
     let placement = pushed.map(|p| match fallback {
         None => serde_json::json!({
-            "scan": "source",
+            "scan": ScanAt::Source,
             "operation": p.stage,
             "checks": {
                 "identity": "full: every record, at the source",
@@ -777,7 +777,7 @@ pub(super) fn read(
             },
         }),
         Some(reason) => serde_json::json!({
-            "scan": "local",
+            "scan": ScanAt::Local,
             "operation": p.stage,
             "reason": reason.reason(),
         }),

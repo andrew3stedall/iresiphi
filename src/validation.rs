@@ -30,7 +30,7 @@ mod ownership;
 mod schema;
 mod values;
 
-pub use bound::{explain_bound, validate_bound, validate_bound_with_cancel};
+pub use bound::{DataChecks, explain_bound, validate_bound, validate_bound_with_cancel};
 pub use explain::explain;
 pub use expressions::expression_type;
 pub use identity::{canonical_json, hex};

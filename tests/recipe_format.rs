@@ -3,7 +3,7 @@
 use iresiphi::{
     ExecutionContext,
     model::*,
-    validation::{Report, explain, validate, validate_bound},
+    validation::{DataChecks, Report, explain, validate, validate_bound},
 };
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
@@ -449,7 +449,7 @@ fn missing_bindings_fail_only_at_bound_validation_and_run() {
         spill_directory: None,
         ..Policy::default()
     };
-    let bound = validate_bound(&recipe, &Bindings::new(), &policy, "none");
+    let bound = validate_bound(&recipe, &Bindings::new(), &policy, DataChecks::None);
     assert_eq!(first_error(&bound).as_deref(), Some("MISSING_BINDING"));
     let run = ExecutionContext::default().run(
         &recipe,
@@ -881,24 +881,30 @@ fn schema_only_json_checks_escaped_headers_and_nested_array_pointers() {
     )
     .unwrap();
     let recipe = load(&doc).unwrap();
-    assert!(validate_bound(&recipe, &bindings, &policy, "none").valid);
-    assert!(validate_bound(&recipe, &bindings, &policy, "full").valid);
+    assert!(validate_bound(&recipe, &bindings, &policy, DataChecks::None).valid);
+    assert!(validate_bound(&recipe, &bindings, &policy, DataChecks::Full).valid);
     doc["sources"][0]["projection"]["array"] = json!("/payload/00/a~1b");
     assert_eq!(
         first_error(&validate_bound(
             &load(&doc).unwrap(),
             &bindings,
             &policy,
-            "none"
+            DataChecks::None
         ))
         .as_deref(),
         Some("INVALID_VALUE")
     );
     std::fs::write(&path, r#"{"head/er":null,"payload":[{"a/b":[]}]}"#).unwrap();
-    assert!(!validate_bound(&recipe, &bindings, &policy, "none").valid);
+    assert!(!validate_bound(&recipe, &bindings, &policy, DataChecks::None).valid);
     std::fs::write(&path, r#"{"head/er":"scalar","payload":[{"a/b":[]}]}"#).unwrap();
     assert_eq!(
-        first_error(&validate_bound(&recipe, &bindings, &policy, "none")).as_deref(),
+        first_error(&validate_bound(
+            &recipe,
+            &bindings,
+            &policy,
+            DataChecks::None
+        ))
+        .as_deref(),
         Some("INVALID_VALUE")
     );
 }
@@ -906,7 +912,7 @@ fn schema_only_json_checks_escaped_headers_and_nested_array_pointers() {
 #[test]
 fn bound_validation_distinguishes_none_and_full_coverage() {
     let (dir, recipe, bindings, policy) = bound_fixture();
-    let none = validate_bound(&recipe, &bindings, &policy, "none");
+    let none = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert!(none.valid, "{none:?}");
     assert_eq!(check(&none, "access").status.as_str(), "passed");
     assert_eq!(check(&none, "data").status.as_str(), "not-run");
@@ -918,7 +924,7 @@ fn bound_validation_distinguishes_none_and_full_coverage() {
         assert_eq!(read["capabilities"]["pushdown"], false);
         assert_eq!(read["capabilities"]["streaming"], false);
     }
-    let full = validate_bound(&recipe, &bindings, &policy, "full");
+    let full = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
     assert!(full.valid, "{full:?}");
     let run = iresiphi::ExecutionContext::default().run(
         &recipe,
@@ -961,24 +967,13 @@ fn bound_validation_distinguishes_none_and_full_coverage() {
     )
     .unwrap();
     assert!(validate(&recipe).valid);
-    assert!(validate_bound(&recipe, &bindings, &policy, "none").valid);
-    let full = validate_bound(&recipe, &bindings, &policy, "full");
+    assert!(validate_bound(&recipe, &bindings, &policy, DataChecks::None).valid);
+    let full = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
     assert!(!full.valid);
     assert_eq!(check(&full, "data.identity").status.as_str(), "failed");
     assert_eq!(
         check(&full, "data.rate_validity").status.as_str(),
         "not-run"
-    );
-    assert_eq!(
-        validate_bound(&recipe, &bindings, &policy, "sample")
-            .checks
-            .last()
-            .unwrap()
-            .diagnostic
-            .as_ref()
-            .unwrap()
-            .code,
-        "UNSUPPORTED_OPERATION"
     );
 }
 
@@ -988,7 +983,7 @@ fn policy_blocked_sources_are_infeasible_and_runs_refuse_before_access() {
     let outside = tempfile::tempdir().unwrap();
     // The file does not exist: a refusal must come from policy, not from access.
     bindings.get_mut("rates").unwrap().path = outside.path().join("rates.csv").into();
-    let report = validate_bound(&recipe, &bindings, &policy, "none");
+    let report = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert_eq!(first_error(&report).as_deref(), Some("POLICY_DENIED"));
     let explained = iresiphi::validation::explain_bound(&recipe, &bindings, &policy);
     assert_eq!(explained["bound"]["feasible"], false);
@@ -1243,7 +1238,8 @@ fn full_validation_honours_a_cancellation_token() {
     use iresiphi::{CancellationToken, RunPhase, validation::validate_bound_with_cancel};
     let (_dir, recipe, bindings, policy) = bound_fixture();
     let cancelled = |token: &CancellationToken| {
-        let report = validate_bound_with_cancel(&recipe, &bindings, &policy, "full", token);
+        let report =
+            validate_bound_with_cancel(&recipe, &bindings, &policy, DataChecks::Full, token);
         assert!(!report.valid, "{report:?}");
         let data = check(&report, "data");
         assert_eq!(data.status.as_str(), "cancelled", "{report:?}");
@@ -1268,12 +1264,12 @@ fn full_validation_honours_a_cancellation_token() {
     armed.cancel_at(RunPhase::Parse);
     cancelled(&armed);
     // Modes that do not execute ignore the token.
-    let none = validate_bound_with_cancel(&recipe, &bindings, &policy, "none", &token);
+    let none = validate_bound_with_cancel(&recipe, &bindings, &policy, DataChecks::None, &token);
     assert!(none.valid, "{none:?}");
     assert_eq!(check(&none, "data").status.as_str(), "not-run");
     // An untouched token behaves like validate_bound.
     let fresh = CancellationToken::new();
-    let full = validate_bound_with_cancel(&recipe, &bindings, &policy, "full", &fresh);
+    let full = validate_bound_with_cancel(&recipe, &bindings, &policy, DataChecks::Full, &fresh);
     assert!(full.valid, "{full:?}");
     assert_eq!(check(&full, "data").status.as_str(), "passed");
 }

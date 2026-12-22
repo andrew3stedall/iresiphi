@@ -262,6 +262,7 @@ recipe.validate(
 - **`data_checks`** *(optional, default `"none"`)*: Controls source-data inspection during bound validation:
   - `"none"`: Checks access policy, adapter settings, and source schemas without scanning data rows.
   - `"full"`: Also reads sources (on a dedicated Rust worker thread with the Python GIL released, interruptible via Ctrl-C) to validate data types, identities, uniqueness, and intervals.
+  - Any other word raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`UNSUPPORTED_OPERATION`), with or without `bindings`. There is no sampled mode.
 
 #### Returns
 
@@ -270,7 +271,7 @@ A structured validation report `dict` with keys including `valid` (`bool`), `che
 #### Usage Notes
 
 - Supplying `policy` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_ARGUMENT`).
-- Supplying `data_checks != "none"` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`MISSING_BINDING`).
+- Supplying `data_checks="full"` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`MISSING_BINDING`).
 - With `data_checks="full"`, Ctrl-C raises [`RunInterrupted`](../exceptions/run-interrupted.md).
 - Also callable via the top-level shortcut [`iresiphi.validate`](../functions/README.md#validate).
 

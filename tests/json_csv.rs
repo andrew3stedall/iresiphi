@@ -1,5 +1,10 @@
 //! Public contract tests for the local JSON and CSV source adapters.
-use iresiphi::{ExecutionContext, adapters::read_sources, model::*, validation::validate_bound};
+use iresiphi::{
+    ExecutionContext,
+    adapters::read_sources,
+    model::*,
+    validation::{DataChecks, validate_bound},
+};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -685,7 +690,7 @@ fn a_missing_file_is_an_access_problem_that_names_no_path() {
         bindings.get_mut("lines").unwrap().path = one.dir.path().join(missing).into();
         let read = read_sources(&one.recipe, &bindings, &one.policy, &go()).unwrap_err();
         let run = ExecutionContext::default().run(&one.recipe, &bindings, &one.policy, &go());
-        let report = validate_bound(&one.recipe, &bindings, &one.policy, "none");
+        let report = validate_bound(&one.recipe, &bindings, &one.policy, DataChecks::None);
         let access = report.checks.iter().find(|c| c.id == "access").unwrap();
         for error in [
             &read,

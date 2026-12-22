@@ -5,7 +5,11 @@
 //! require_source).
 //!
 //! Regression coverage for placement safety and its disclosed validation scope.
-use iresiphi::{ExecutionContext, RunReport, model::*, validation::validate_bound};
+use iresiphi::{
+    ExecutionContext, RunReport,
+    model::*,
+    validation::{DataChecks, validate_bound},
+};
 use serde_json::{Value as Json, json};
 use std::{path::Path, sync::atomic::AtomicBool};
 
@@ -270,7 +274,7 @@ fn utf8_checks_cover_scanned_text_as_disclosed() {
             .unwrap()
             .contains("UTF-8")
     );
-    let validation = validate_bound(&f.recipe(), &f.bindings, &f.policy, "full");
+    let validation = validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::Full);
     assert!(validation.valid);
     assert!(
         validation
@@ -364,10 +368,10 @@ fn full_bound_validation_does_not_claim_every_row_under_source_placement() {
             "INSERT INTO orders VALUES (5,'A','05/01/2026','1.00',0,NULL)",
         ],
     );
-    let local = validate_bound(&f.recipe(), &f.bindings, &f.policy, "full");
+    let local = validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::Full);
     assert!(!local.valid, "the closed order's date is not ISO");
     f.policy.placement = Placement::PreferSource;
-    let source = validate_bound(&f.recipe(), &f.bindings, &f.policy, "full");
+    let source = validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::Full);
     let claims_every_row = source
         .checks
         .iter()
@@ -391,7 +395,7 @@ fn bound_validation_reports_an_infeasible_encoding_under_require_source() {
     f.policy.placement = Placement::RequireSource;
     let run = f.run_with(Placement::RequireSource);
     assert_eq!(run.diagnostics[0].code, "PLACEMENT_INFEASIBLE");
-    let report = validate_bound(&f.recipe(), &f.bindings, &f.policy, "none");
+    let report = validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::None);
     assert!(
         !report.valid,
         "validation said valid for a run that fails: {:?}",

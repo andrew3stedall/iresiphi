@@ -26,6 +26,7 @@ use super::{
 };
 use crate::held::HeldRows;
 use crate::model::*;
+use crate::placement::{ScanAt, scan_at};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -441,7 +442,7 @@ impl SourceReader<'_> {
         let mut placement = pg.placement;
         if let Some(sent) = transfer.and_then(|t| t.sent)
             && let Some(placement) = &mut placement
-            && placement["scan"] == "source"
+            && scan_at(placement) == Some(ScanAt::Source)
         {
             placement["reduction"] = serde_json::json!("transferred_keys");
             placement["transfer"] = sent;
@@ -709,7 +710,7 @@ impl SourceReader<'_> {
         let mut placement = read.placement;
         if let Some(sent) = transfer.and_then(|t| t.sent)
             && let Some(placement) = &mut placement
-            && placement["scan"] == "source"
+            && scan_at(placement) == Some(ScanAt::Source)
         {
             placement["reduction"] = serde_json::json!("transferred_keys");
             placement["transfer"] = sent;

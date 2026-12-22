@@ -36,7 +36,7 @@ Binding paths, policy roots and the bundle directory must be absolute. A relativ
 use iresiphi::{
     Binding, Bindings, ExecutionContext, Policy, Recipe, RunStatus,
     model::Adapter,
-    validation::{explain_bound, validate, validate_bound},
+    validation::{DataChecks, explain_bound, validate, validate_bound},
 };
 use std::{
     collections::BTreeMap,
@@ -69,7 +69,7 @@ fn run_saved_recipe(recipe_path: &Path, data_dir: &Path, bundle_dir: &Path)
         ..Policy::default()
     };
 
-    let bound = validate_bound(&recipe, &bindings, &policy, "none");
+    let bound = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     if !bound.valid {
         return Err(format!("bound validation failed: {:?}", bound.checks).into());
     }
