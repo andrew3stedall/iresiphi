@@ -680,6 +680,153 @@ fn aggregate_input_predicates_apply_before_grouping_and_final_filters_after() {
     assert_eq!(static_code(&l.recipe()), "GRAIN_VIOLATION");
 }
 
+/// Two lines of one group. The second has a quantity of zero, and a code that no
+/// rate has.
+fn quotients(measures: Vec<Json>) -> Ledger {
+    let mut l = ledger();
+    l.write("lines", "id,g,code,amt,qty\n1,a,R1,10,2\n2,a,R9,5,0\n");
+    l.write("customers", "id,rate\nR1,1\n");
+    let rates = l.bindings.remove("customers").unwrap();
+    l.bindings.insert("rates".into(), rates);
+    l.bindings
+        .retain(|id, _| ["lines", "rates"].contains(&id.as_str()));
+    l.doc = json!({
+        "format_version":"0.1",
+        "name":"quotients",
+        "sources":[
+            {"id":"lines","identity":["id"],"grain":["id"],"projection":{"fields":{
+                "id":column("id",string()),"g":column("g",string()),"code":column("code",string()),
+                "amt":column("amt",decimal()),"qty":column("qty",decimal())}}},
+            {"id":"rates","identity":["id"],"grain":["id"],"projection":{"fields":{
+                "id":column("id",string()),"rate":column("rate",decimal())}}},
+        ],
+        "relationships":[
+            {"id":"rate","from":"lines","to":"rates","from_keys":["code"],"to_keys":["id"],"cardinality":"many_to_one"},
+        ],
+        "outputs":[{"id":"s","anchor":"lines","columns":[named("g",field("lines","g"))],
+            "group_by":["g"],"aggregates":measures}],
+    });
+    l
+}
+fn quotient() -> Json {
+    json!({"op":"divide","left":field("lines","amt"),"right":field("lines","qty"),"scale":2})
+}
+fn is_zero(expr: Json) -> Json {
+    json!({"op":"equal","left":expr,"right":dec("0")})
+}
+fn has_quantity() -> Json {
+    json!({"op":"not","expr":is_zero(field("lines","qty"))})
+}
+fn filtered(mut measure: Json, filter: Json) -> Json {
+    measure["filter"] = filter;
+    measure
+}
+
+#[test]
+fn a_filter_keeps_a_left_out_input_from_failing() {
+    let per = |input: Json| measure("per", "sum", input);
+    let report = quotients(vec![filtered(per(quotient()), has_quantity())]).succeeded();
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["g"]), "a");
+    assert_eq!(text(&group["per"]), "5.00");
+    assert_eq!(text(&group["_status"]), "matched");
+
+    // The filter leaves the line out of its own measure only.
+    let lines = measure("n", "count_records", field("lines", "amt"));
+    let report = quotients(vec![filtered(per(quotient()), has_quantity()), lines]).succeeded();
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["per"]), "5.00");
+    assert_eq!(text(&group["n"]), "2");
+
+    let input_fails = "per: a divisor is zero (lines record 3)";
+    let filter_fails = "per filter: a divisor is zero (lines record 3)";
+    let amt = || field("lines", "amt");
+    for (failing, message) in [
+        (per(quotient()), input_fails),
+        (
+            filtered(per(quotient()), is_zero(field("lines", "qty"))),
+            input_fails,
+        ),
+        (filtered(per(amt()), is_zero(quotient())), filter_fails),
+        (filtered(per(quotient()), is_zero(quotient())), filter_fails),
+    ] {
+        let report = quotients(vec![failing.clone()]).run();
+        assert_eq!(failure(&report), "DIVISION_BY_ZERO", "{failing}");
+        let error = &report.diagnostics[0];
+        assert_eq!(error.subject.as_deref(), Some("output:s/aggregate:per"));
+        assert_eq!(error.message, message, "{failing}");
+    }
+}
+
+#[test]
+fn the_first_declared_measure_that_fails_names_the_error() {
+    let first = filtered(
+        measure("first", "sum", field("lines", "amt")),
+        is_zero(quotient()),
+    );
+    let second = measure("second", "sum", quotient());
+    for (measures, subject) in [
+        (
+            vec![first.clone(), second.clone()],
+            "output:s/aggregate:first",
+        ),
+        (vec![second, first], "output:s/aggregate:second"),
+    ] {
+        let report = quotients(measures).run();
+        assert_eq!(failure(&report), "DIVISION_BY_ZERO");
+        assert_eq!(report.diagnostics[0].subject.as_deref(), Some(subject));
+    }
+}
+
+#[test]
+fn a_left_out_input_still_reports_the_lookups_it_read() {
+    let rate = || via("rates", "rate", &["rate"]);
+    let run = |left: Json, right: Json| {
+        let sum = json!({"op":"add","left":left,"right":right});
+        // A looked-up value is not added up; it may be the one value of its group.
+        let mut per = filtered(measure("per", "max", sum), has_quantity());
+        per["context"] = json!(true);
+        quotients(vec![per]).succeeded()
+    };
+    // The division fails before the rate is read.
+    let report = run(quotient(), rate());
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["per"]), "6.00");
+    assert_eq!(text(&group["_status"]), "matched");
+
+    let report = run(rate(), quotient());
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["per"]), "6.00");
+    assert_eq!(text(&group["_status"]), "unresolved");
+    let reason = text(&group["_reason"]);
+    assert!(
+        reason.starts_with("1 of 2 rows: rate unmatched: "),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_final_filter_that_fails_is_named() {
+    // Of the rows of a listing, and of the groups of a summary.
+    let mut listing = quotients(vec![]);
+    listing.output()["group_by"] = json!([]);
+    listing.output()["filter"] = is_zero(quotient());
+    let mut grouped = quotients(vec![measure("low", "min", field("lines", "qty"))]);
+    let own = |name: &str| field("s", name);
+    grouped.output()["filter"] =
+        is_zero(json!({"op":"divide","left":own("low"),"right":own("low"),"scale":2}));
+    for (l, message) in [
+        (listing, "filter: a divisor is zero (lines record 3)"),
+        (grouped, "filter: a divisor is zero"),
+    ] {
+        let report = l.run();
+        assert_eq!(failure(&report), "DIVISION_BY_ZERO");
+        let error = &report.diagnostics[0];
+        assert_eq!(error.subject.as_deref(), Some("output:s/filter"));
+        assert_eq!(error.message, message);
+    }
+}
+
 /// A name in a measure's input and input filter is the line column; in the final
 /// filter it is the measure.
 #[test]
