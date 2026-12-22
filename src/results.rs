@@ -162,13 +162,13 @@ impl Rows for Bundled<'_> {
         self.staged.begin(table, &self.schema)
     }
     fn row(&mut self, table: &str, row: BTreeMap<String, Value>) -> Result<()> {
-        self.staged.row(table, &row)
+        self.staged.tables.row(table, &row)
     }
     fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()> {
-        if self.staged.format != crate::sink::BundleFormat::Csv {
+        if self.staged.tables.format != crate::sink::BundleFormat::Csv {
             self.staged.begin_evidence(kind.table())?;
             let value = serde_json::to_string(&record).map_err(encoding_error)?;
-            return self.staged.row(
+            return self.staged.tables.row(
                 kind.table(),
                 &BTreeMap::from([(
                     "record_json".into(),
@@ -185,20 +185,20 @@ impl Rows for Bundled<'_> {
         self.evidence_rows(kind, &row)
     }
     fn columns(&self, table: &str) -> Option<Vec<String>> {
-        self.staged.columns(table).map(<[String]>::to_vec)
+        self.staged.tables.columns(table).map(<[String]>::to_vec)
     }
     fn row_text<'t>(
         &mut self,
         table: &str,
         fields: &mut dyn Iterator<Item = &'t str>,
     ) -> Result<()> {
-        self.staged.row_text(table, fields)
+        self.staged.tables.row_text(table, fields)
     }
     fn charge_evidence_bytes(&mut self, bytes: usize) -> Result<()> {
-        self.staged.charge_evidence_bytes(bytes)
+        self.staged.tables.charge_evidence_bytes(bytes)
     }
     fn evidence_rows(&mut self, kind: Record, rows: &[u8]) -> Result<()> {
-        self.staged.evidence_rows(kind.table(), rows)
+        self.staged.tables.evidence_rows(kind.table(), rows)
     }
 }
 

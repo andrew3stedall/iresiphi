@@ -237,7 +237,7 @@ pub fn publish_bundle(
         for (table, rows) in tables {
             staged.begin(table, schema)?;
             for row in rows {
-                staged.row(table, row)?;
+                staged.tables.row(table, row)?;
             }
         }
         Ok(())

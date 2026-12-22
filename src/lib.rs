@@ -25,6 +25,7 @@ pub mod record;
 mod results;
 pub mod scalar;
 mod spill;
+mod staged_tables;
 mod text;
 pub mod validation;
 pub use drawing::{Counts, draw};
