@@ -199,6 +199,7 @@ Compact, key-sorted canonical JSON `str`.
 #### Usage Notes
 
 - Key order and formatting are normalized so semantically identical recipes produce byte-identical canonical JSON across Python and Rust.
+- Sorted: sources, relationships, features, outputs and populations by ID; required capabilities and an output's `complete` relationships as sets; a child array's `inherit` fields. Every other list keeps its order, because its order is part of the result.
 
 #### Example
 

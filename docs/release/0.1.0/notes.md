@@ -32,6 +32,11 @@ run each stage yourself or keep intermediate datasets.
 - Review: `explain` and the saved document's diff show what a recipe change affects.
 - Admission limits on every run, set by its policy.
 
+## Changed since the release candidate
+
+- Recipe hashes change for recipes that list populations, complete relationships or
+  inherited fields out of order.
+
 ## Experimental
 
 These are implemented but not released as supported. The TypeScript/Node binding,

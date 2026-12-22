@@ -219,7 +219,7 @@ pub(super) fn materialize_populations(
     let mut populations = Populations::default();
     let mut total = 0usize;
     let retained = retained_bytes(recipe, sources, cancel)?;
-    for p in &recipe.populations {
+    for p in recipe.populations_by_id() {
         check(cancel)?;
         let recipients = &sources[&p.recipients];
         let eligible = eligible_recipients(recipe, p, recipients, streams)?;
