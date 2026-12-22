@@ -96,7 +96,7 @@ Each gives null when either of its values is null.
 | `max` | `expr.max({where?} = {})` | `Expr<K>` | Largest value over detail rows or summary group rows. |
 | `average` | `expr.average({scale, rounding?, where?})` | `Expr<'decimal'>` | *(Numeric only)* Mean over detail rows or summary group rows with `scale` decimal places. The recipe holds it as the sum divided by the count of values, with `onZero: 'null'`, so no values give `null`. |
 | `countDistinct` | `expr.countDistinct({where?} = {})` | `Expr<'integer'>` | How many different non-null values there are. Decimals that differ only in trailing zeros, such as `10.5` and `10.50`, are one value. Works on a looked-up value too. |
-| `single` | `expr.single()` | `Expr<K>` | *(Summary groups only)* Read the one value shared by every row in the group; fails with `CONTEXT_NOT_CONSTANT` if rows differ. |
+| `single` | `expr.single()` | `Expr<K>` | *(Summary groups only)* Read the one value shared by every row in the group; fails with `CONTEXT_NOT_CONSTANT` if rows differ. Values that are equal as numbers, such as 10.5 and 10.50, are the same value. |
 
 ### Formatting & Primitive Trap
 

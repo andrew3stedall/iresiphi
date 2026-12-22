@@ -336,7 +336,7 @@ expr.single() -> Expr
 
 #### Returns
 
-An [`Expr`](expr.md) in the summary group scope. At run time, if two rows in the same group have different non-null values, the run fails with `CONTEXT_NOT_CONSTANT`.
+An [`Expr`](expr.md) in the summary group scope. At run time, if two rows in the same group have different non-null values, the run fails with `CONTEXT_NOT_CONSTANT`. Values that are equal as numbers, such as 10.5 and 10.50, are the same value.
 
 #### Usage Notes
 
