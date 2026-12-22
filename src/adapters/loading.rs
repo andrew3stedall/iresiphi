@@ -546,13 +546,15 @@ impl SourceReader<'_> {
             let message = format!("missing binding {}", transfer.from);
             err("MISSING_BINDING", message)
         })?;
-        let keys = transfer.keys(from).map_err(|e| tag_source(e, &source.id))?;
-        let values = keys.len().saturating_mul(transfer.from_keys.len());
         let limits = &self.policy.limits;
         let allowed = limits
             .transfer_keys
             .min(crate::placement::TRANSFER_PARAMETERS);
-        if values <= allowed {
+        let keys = transfer
+            .keys(from, allowed, self.cancel)
+            .map_err(|e| tag_source(e, &source.id))?;
+        if let Some(keys) = keys {
+            let values = keys.len().saturating_mul(transfer.from_keys.len());
             return Ok(Some(KeyTransfer {
                 sent: Some(serde_json::json!({
                     "id": transfer.id,
@@ -566,7 +568,7 @@ impl SourceReader<'_> {
             }));
         }
         let reason = format!(
-            "the transfer {} would send {values} key values, above limits.transfer_keys ({allowed})",
+            "the transfer {} would send more than limits.transfer_keys ({allowed}) key values",
             transfer.id
         );
         if self.policy.placement == Placement::RequireSource {

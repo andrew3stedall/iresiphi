@@ -411,11 +411,9 @@ fn a_transfer_above_the_key_limit_stays_local_or_is_infeasible() {
     assert_same_results(&report, &local);
     let placed = &report.manifest["sources"]["customers"]["placement"];
     assert_eq!(placed["scan"], "local", "{placed}");
-    assert!(
-        placed["reason"]
-            .as_str()
-            .unwrap()
-            .contains("limits.transfer_keys (4)")
+    assert_eq!(
+        placed["reason"],
+        "the transfer relationship:customer/keys would send more than limits.transfer_keys (4) key values"
     );
     assert_eq!(placed["transfer"], Json::Null);
     assert_eq!(report.manifest["sources"]["customers"]["scanned_rows"], 5);
