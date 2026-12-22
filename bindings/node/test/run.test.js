@@ -169,7 +169,7 @@ test('records that clash on a unique key are recorded once as a group', async ()
       }],
       outputs: [{id: 'review', anchor: 'lines', columns: [{name: 'id', expr: {op: 'field', source: 'lines', field: 'id'}}]}],
     }));
-    const run = await api.run(clashing, {lines: {path: file, adapter: 'csv', settings: {}}}, {allowed_read_roots: [dir]});
+    const run = await api.run(clashing, {lines: {path: file, adapter: 'csv', settings: {}}}, {allowed_read_roots: [dir], allowed_output_roots: []});
     const [group, ...others] = normalize(run.evidence('duplicate'));
     assert.deepEqual(others, []);
     assert.deepEqual(group.key, {shipment: 'S2'});

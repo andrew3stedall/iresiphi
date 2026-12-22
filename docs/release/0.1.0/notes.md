@@ -36,6 +36,10 @@ run each stage yourself or keep intermediate datasets.
 
 - Recipe hashes change for recipes that list populations, complete relationships or
   inherited fields out of order.
+- Records that clash on a `unique` key are recorded once per group, in the new
+  `duplicate` evidence kind (`_duplicate_evidence` in a bundle). A primary record's
+  `duplicates` entries give the `group` number and no longer have `keys` or
+  `other_records`. No output can be named `_duplicate_evidence`.
 
 ## Experimental
 
