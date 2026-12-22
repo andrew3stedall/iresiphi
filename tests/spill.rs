@@ -1356,3 +1356,177 @@ fn a_missing_spill_directory_fails_bound_validation() {
     let message = &access.diagnostic.as_ref().unwrap().message;
     assert!(message.contains("spill_directory"), "{message}");
 }
+
+/// Limit under which the 60,000 rates spill.
+const RATES_BUDGET: usize = 1_000_000;
+
+/// Long enough that a file can pass a sixteenth of the budget while its decoded records,
+/// which each carry their names and reference too, stay under the whole of it.
+fn description(item: usize) -> String {
+    format!("the rate of item {item} as it was agreed for this year")
+}
+
+/// `lines` look up `rates` by item, and `rates` is read from one file for each of the
+/// ranges, holding the items in it. Item `n` has rate `n.50`.
+fn rates_in_files(ranges: &[std::ops::Range<usize>]) -> (tempfile::TempDir, Json, Bindings) {
+    let dir = tempfile::tempdir().unwrap();
+    let header = "item,rate,descr\n";
+    let paths: Vec<_> = (ranges.iter().enumerate())
+        .map(|(n, items)| {
+            let mut text = header.to_owned();
+            for item in items.clone() {
+                text += &format!("{item},{item}.50,{}\n", description(item));
+            }
+            let path = dir.path().join(format!("rates-{n}.csv"));
+            std::fs::write(&path, text).unwrap();
+            path
+        })
+        .collect();
+    // Lines that reach the start, the middle and the end of every file.
+    let mut lines = "id,item\n".to_owned();
+    for items in ranges {
+        let edge = |n: usize| n - items.start < 10 || n + 1 == items.end;
+        for item in (items.clone()).filter(|n| n % 97 == 0 || edge(*n)) {
+            lines += &format!("L{item},{item}\n");
+        }
+    }
+    let lines_path = dir.path().join("lines.csv");
+    std::fs::write(&lines_path, lines).unwrap();
+    let bindings = serde_json::from_value(json!({
+        "lines": {"path": lines_path, "adapter": "csv"},
+        "rates": {"path": paths, "adapter": "csv"}}))
+    .unwrap();
+    let column = |path: &str, kind: &str| json!({"path": path, "data_type": {"kind": kind}});
+    let doc = json!({
+        "format_version": "0.1", "name": "rates in files",
+        "sources": [
+            {"id": "lines", "identity": ["id"], "grain": ["id"], "projection": {"fields": {
+                "id": column("id", "string"), "item": column("item", "string")}}},
+            {"id": "rates", "identity": ["item"], "grain": ["item"], "projection": {"fields": {
+                "item": column("item", "string"), "rate": column("rate", "decimal"),
+                "descr": column("descr", "string")}}}],
+        "relationships": [{"id": "rate", "from": "lines", "to": "rates", "from_keys": ["item"],
+            "to_keys": ["item"], "cardinality": "many_to_one"}],
+        "outputs": [{"id": "review", "anchor": "lines", "columns": [
+            named("item", field("lines", "item")),
+            named("rate", customer_month::via("rates", "rate", &["rate"]))]}]});
+    (dir, doc, bindings)
+}
+
+/// Run `doc` with `rates` in the files given, and again with the same records in one
+/// file. Both have to succeed with the same rows. Gives the first report.
+fn same_as_one_file(
+    dir: &tempfile::TempDir,
+    doc: &Json,
+    bindings: &Bindings,
+    spills: bool,
+) -> RunReport {
+    let recipe: Recipe = serde_json::from_value(doc.clone()).unwrap();
+    let mut policy = local_policy(dir.path());
+    policy.evidence = Default::default();
+    policy.limits.target_bytes = RATES_BUDGET;
+    let run = |bindings: &Bindings| {
+        let cancel = AtomicBool::new(false);
+        let report = ExecutionContext::default().run(&recipe, bindings, &policy, &cancel);
+        let status = report.status.as_str();
+        assert_eq!(status, "succeeded", "{:?}", report.diagnostics);
+        let spilled = report.manifest["sources"]["rates"].get("spilled");
+        assert_eq!(spilled.is_some(), spills, "{spilled:?}");
+        report
+    };
+    let report = run(bindings);
+
+    let files = serde_json::to_value(&bindings["rates"]).unwrap();
+    let mut joined = String::new();
+    for path in files["path"].as_array().unwrap() {
+        let text = std::fs::read_to_string(path.as_str().unwrap()).unwrap();
+        let records = text.split_once('\n').unwrap();
+        if joined.is_empty() {
+            joined = format!("{}\n", records.0);
+        }
+        joined += records.1;
+    }
+    let path = dir.path().join("rates-joined.csv");
+    std::fs::write(&path, joined).unwrap();
+    let mut one = bindings.clone();
+    one.get_mut("rates").unwrap().path = path.into();
+    assert_eq!(report.tables, run(&one).tables);
+    report
+}
+
+/// Every row's rate is its item number followed by `.50`.
+fn assert_rates(rows: &iresiphi::engine::Table) {
+    assert!(!rows.is_empty());
+    for row in rows {
+        let item = invoice::text(&row["item"]);
+        assert_eq!(invoice::text(&row["rate"]), format!("{item}.50"));
+    }
+}
+
+/// A file large enough to be decoded on several threads changes how the records are
+/// held. Records of small files before it keep their place, whether or not the source
+/// then spills.
+#[test]
+fn a_lookup_source_of_several_files_spills_in_read_order() {
+    let (small, large, last) = (0..10, 10..60_000, 60_000..60_010);
+    for (files, spills) in [
+        (vec![small.clone(), large.clone()], true),
+        (vec![large.clone(), small.clone()], true),
+        (vec![small.clone(), large, last], true),
+        (vec![small, 10..1_210], false),
+    ] {
+        let (dir, doc, bindings) = rates_in_files(&files);
+        let largest = (0..files.len())
+            .map(|n| std::fs::metadata(dir.path().join(format!("rates-{n}.csv"))).unwrap())
+            .map(|file| file.len() as usize)
+            .max();
+        assert!(largest > Some(RATES_BUDGET / 16), "decoded in advance");
+        let report = same_as_one_file(&dir, &doc, &bindings, spills);
+        assert_rates(&report.tables["review"]);
+    }
+}
+
+/// A population's filter reads whole records, so its recipient source takes them as well
+/// as their encodings. The members are those of one file.
+#[test]
+fn recipients_of_several_files_spill_in_read_order() {
+    let (dir, mut doc, bindings) = rates_in_files(&[0..10, 10..60_000]);
+    doc["required_capabilities"] = json!(["population"]);
+    doc["populations"] = json!([{"id": "item_month", "recipients": "rates",
+        "period": {"field": "month", "calendar": "month", "values": ["2026-01"]},
+        "filter": not(equal(field("rates", "descr"), string_literal(&description(3))))}]);
+    doc["outputs"].as_array_mut().unwrap().push(json!({
+        "id": "members", "anchor": "item_month", "columns": [
+            named("item", field("item_month", "item")),
+            named("month", field("item_month", "month")),
+            named("rate", field("item_month", "rate"))]}));
+    let report = same_as_one_file(&dir, &doc, &bindings, true);
+    let members = &report.tables["members"];
+    assert_eq!(members.len(), 59_999, "the filter drops item 3");
+    assert_rates(members);
+}
+
+/// A detail output reads the records of a one-to-many relationship back in the order
+/// of their files.
+#[test]
+fn a_detail_source_of_several_files_spills_in_read_order() {
+    let (dir, mut doc, bindings) = rates_in_files(&[0..10, 10..60_000]);
+    // Every rate needs a line, or it is reported as an orphan.
+    let lines: String = (0..60_000)
+        .map(|item| format!("L{item},{item}\n"))
+        .collect();
+    std::fs::write(dir.path().join("lines.csv"), format!("id,item\n{lines}")).unwrap();
+    doc["relationships"][0]["cardinality"] = json!("one_to_many");
+    doc["outputs"] = json!([
+        {"id": "review", "anchor": "lines", "columns": [
+            named("item", field("lines", "item")),
+            named("rate", aggregate("rate", "sum", Some("rate")))]},
+        {"id": "rates_detail", "anchor": "rates", "detail": true, "columns": [
+            named("item", field("rates", "item")),
+            named("rate", field("rates", "rate"))]}]);
+    let report = same_as_one_file(&dir, &doc, &bindings, true);
+    assert_rates(&report.tables["review"]);
+    let details = &report.tables["rates_detail"];
+    assert_eq!(details.len(), 60_000);
+    assert_rates(details);
+}
