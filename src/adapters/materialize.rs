@@ -59,7 +59,7 @@ pub(super) fn materialize_sources(
     check_sizes(recipe, bindings, policy, cancel)?;
     let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut used.input, cancel)?;
     let json = nested_snapshots(recipe, bindings, policy, &mut used.input, cancel)?;
-    let fallbacks = local_groups(recipe, bindings, policy, &plan, &snapshots, cancel)?;
+    let checked = local_groups(recipe, bindings, policy, &plan, &snapshots, cancel)?;
     let reader = SourceReader {
         recipe,
         bindings,
@@ -67,7 +67,7 @@ pub(super) fn materialize_sources(
         plan: &plan,
         snapshots: &snapshots,
         json: &json,
-        fallbacks: &fallbacks,
+        checked: &checked,
         retention,
         cancel,
     };
@@ -164,9 +164,10 @@ fn check_sizes(
     Ok(())
 }
 
-/// The SQLite sources that cannot be reduced at the source after all, and why. Sources
-/// whose reductions depend on each other are decided together: every one of them is
-/// checked before any record is delivered, also one that planning kept local.
+/// What the source-side checks of every source of a reduced group found. Sources whose
+/// reductions depend on each other are decided together: every one of them is checked
+/// before any record is delivered, also one that planning kept local, and one failure
+/// keeps them all from being reduced at the source.
 fn local_groups(
     recipe: &Recipe,
     bindings: &Bindings,
@@ -174,8 +175,8 @@ fn local_groups(
     plan: &crate::placement::Plan,
     snapshots: &BTreeMap<Vec<u8>, SqliteSnapshot>,
     cancel: &AtomicBool,
-) -> Result<BTreeMap<String, sqlite::Fallback>> {
-    let mut fallbacks = BTreeMap::new();
+) -> Result<BTreeMap<String, sqlite::Checked>> {
+    let mut checked = BTreeMap::new();
     for group in connected(plan.candidates.clone()) {
         let mut reduced = group.iter().filter(|id| plan.reductions.contains_key(*id));
         if reduced.clone().next().is_none() {
@@ -206,11 +207,10 @@ fn local_groups(
             }
             fallback.get_or_insert(reason);
         }
-        if let Some(reason) = fallback {
-            fallbacks.extend(group.into_iter().map(|id| (id, reason.clone())));
-        }
+        let outcome = sqlite::Checked::from(fallback);
+        checked.extend(group.into_iter().map(|id| (id, outcome.clone())));
     }
-    Ok(fallbacks)
+    Ok(checked)
 }
 
 /// The groups of names that `pairs` connect, directly or through other names.
@@ -307,7 +307,7 @@ impl Kept {
                     files: load.files,
                     admission: load.admission,
                     pushed: reader.plan.pushed.get(&source.id).cloned(),
-                    fallback: reader.fallbacks.get(&source.id).cloned(),
+                    checked: load.checked,
                     rows: rows.len(),
                 };
                 self.streams.sources.insert(id(), deferred);

@@ -28,6 +28,9 @@ pub(super) struct Scan {
     pub total_rows: usize,
     /// Placement record for the manifest, when a predicate was planned for this source.
     pub placement: Option<serde_json::Value>,
+    /// What the source-side checks found, for a later read of the same image. None
+    /// when nothing asked for them.
+    pub checked: Option<Checked>,
 }
 
 fn sql_error(e: rusqlite::Error) -> Error {
@@ -299,9 +302,7 @@ fn storage_classes(field: &Field) -> Vec<&'static str> {
     classes
 }
 
-/// Checks a pushed scan would otherwise skip for the records it does not read:
-/// identity presence and uniqueness, nullability and storage classes, over
-/// every record of the table. Returns why the scan must stay local, if it must.
+/// Why a scan must stay local.
 #[derive(Clone)]
 pub(super) enum Fallback {
     Encoding(String),
@@ -323,6 +324,30 @@ impl std::fmt::Display for Fallback {
     }
 }
 
+/// What the source-side checks of one source found. The image they ran on never
+/// changes, so one outcome holds for every read of the run.
+#[derive(Clone)]
+pub(super) enum Checked {
+    Passed,
+    Fallback(Fallback),
+}
+impl Checked {
+    fn fallback(&self) -> Option<&Fallback> {
+        match self {
+            Self::Passed => None,
+            Self::Fallback(reason) => Some(reason),
+        }
+    }
+}
+impl From<Option<Fallback>> for Checked {
+    fn from(found: Option<Fallback>) -> Self {
+        found.map_or(Self::Passed, Self::Fallback)
+    }
+}
+
+/// Checks a pushed scan would otherwise skip for the records it does not read:
+/// identity presence and uniqueness, nullability and storage classes, over
+/// every record of the table. Returns why the scan must stay local, if it must.
 fn source_checks(
     conn: &Connection,
     source: &Source,
@@ -605,6 +630,7 @@ pub(super) fn fetch(
 /// Read the bound table as typed, referenced records in ascending rowid order.
 /// With `pushed`, SQLite evaluates the predicate and only passing records cross
 /// into the executor, provided the source-side checks pass over every record.
+/// `checked` is what they found before, and they run here only without it.
 pub(super) fn read(
     source: &Source,
     binding: &Binding,
@@ -613,22 +639,23 @@ pub(super) fn read(
     policy: &Policy,
     cancel: &AtomicBool,
     pushed: Option<&Pushed>,
-    group_fallback: Option<&Fallback>,
+    checked: Option<&Checked>,
     rows: &mut dyn RowSink,
 ) -> Result<Scan> {
     let _cancellation = QueryCancellation::install(conn, cancel);
     let table = table(&conn, source, binding)?;
     let formats = Formats::from_binding(source, binding)?;
     let name = quoted(&table.name);
-    let fallback = match group_fallback {
-        Some(reason) => Some(reason.clone()),
-        None => match pushed {
-            Some(_) => source_checks(&conn, source, &table, &policy.limits, cancel)?,
-            None => None,
-        },
+    let checked = match (checked, pushed) {
+        (Some(checked), _) => Some(checked.clone()),
+        (None, Some(_)) => {
+            Some(source_checks(conn, source, &table, &policy.limits, cancel)?.into())
+        }
+        (None, None) => None,
     };
+    let fallback = checked.as_ref().and_then(Checked::fallback);
     if let (Some(reason), Placement::RequireSource, Some(pushed)) =
-        (&fallback, policy.placement, pushed)
+        (fallback, policy.placement, pushed)
     {
         // Check failures are diagnosed by the local read below; an encoding the
         // source cannot compare in is a placement the policy forbids.
@@ -692,7 +719,7 @@ pub(super) fn read(
         }
     }
     failures.finish(policy)?;
-    let placement = pushed.map(|p| match &fallback {
+    let placement = pushed.map(|p| match fallback {
         None => serde_json::json!({
             "scan": "source",
             "operation": p.stage,
@@ -715,6 +742,7 @@ pub(super) fn read(
     Ok(Scan {
         total_rows: usize::try_from(total_rows).unwrap_or(usize::MAX),
         placement,
+        checked,
     })
 }
 
@@ -783,5 +811,62 @@ mod tests {
             Err(error) => assert_eq!(error.code, "CANCELLED"),
             Ok(_) => panic!("decimal identity scan ignored cancellation"),
         }
+    }
+
+    #[test]
+    fn a_passed_preflight_is_not_checked_again() {
+        let conn = Connection::open_in_memory().unwrap();
+        // A REAL is not a storage class an int64 field may hold.
+        conn.execute_batch("CREATE TABLE items (id TEXT, n); INSERT INTO items VALUES ('a', 1.5)")
+            .unwrap();
+        let source: Source = serde_json::from_value(serde_json::json!({
+            "id":"items", "identity":["id"], "grain":["id"],
+            "projection":{"fields":{
+                "id":{"path":"id","data_type":{"kind":"string"}},
+                "n":{"path":"n","data_type":{"kind":"int64"}}}}
+        }))
+        .unwrap();
+        let binding: Binding = serde_json::from_value(serde_json::json!({
+            "adapter":"sqlite", "path":"unused.sqlite", "settings":{"table":"items"}
+        }))
+        .unwrap();
+        // The condition drops the record, so only the checks can notice its value.
+        let pushed = Pushed {
+            stage: "output:items/eligibility".into(),
+            sql: "\"id\" = 'b'".into(),
+            parameters: vec![],
+        };
+        let reference = SourceReference {
+            source: "items".into(),
+            binding: "unused".into(),
+            fingerprint: "0".repeat(64).into(),
+            location: String::new(),
+        };
+        let read = |checked: Option<&Checked>| {
+            let mut each = |_: usize, _: Vec<Row>| Ok(());
+            let mut rows = crate::adapters::rows::Batches {
+                rows: Vec::new(),
+                size: 1,
+                first: 0,
+                each: &mut each,
+            };
+            read(
+                &source,
+                &binding,
+                &conn,
+                &reference,
+                &Policy::default(),
+                &AtomicBool::new(false),
+                Some(&pushed),
+                checked,
+                &mut rows,
+            )
+        };
+        let scan = read(Some(&Checked::Passed)).unwrap();
+        assert_eq!(scan.placement.unwrap()["scan"], "source");
+        assert!(matches!(scan.checked, Some(Checked::Passed)));
+        // Without an outcome the checks run, and the local read reports the value.
+        let error = read(None).err().unwrap();
+        assert_eq!(error.code, "INVALID_VALUE", "{error:?}");
     }
 }

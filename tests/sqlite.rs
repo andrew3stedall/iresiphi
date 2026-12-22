@@ -1418,3 +1418,98 @@ fn reduction_materializes_keys_and_preserves_unfiltered_lookup_coverage() {
         }
     }
 }
+
+/// Counts the whole-table check queries SQLite runs, by the column they name.
+///
+/// Every connection this test binary opens reports the statements it starts, so the
+/// count comes from SQLite itself and the library needs no counter. Tests run at the
+/// same time: count a column name that no other test uses.
+mod check_queries {
+    use rusqlite::ffi;
+    use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+    use std::sync::{Mutex, Once};
+
+    static STARTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn started(
+        _: c_uint,
+        _: *mut c_void,
+        _: *mut c_void,
+        sql: *mut c_void,
+    ) -> c_int {
+        // SAFETY: for SQLITE_TRACE_STMT the last argument is the statement's text.
+        let sql = unsafe { CStr::from_ptr(sql.cast::<c_char>()) }.to_string_lossy();
+        if sql.starts_with("SELECT count(*)") && sql.contains("typeof(") {
+            STARTED.lock().unwrap().push(sql.into_owned());
+        }
+        0
+    }
+
+    unsafe extern "C" fn opened(
+        db: *mut ffi::sqlite3,
+        _: *mut *mut c_char,
+        _: *const ffi::sqlite3_api_routines,
+    ) -> c_int {
+        // SAFETY: SQLite passes the connection it is opening.
+        unsafe {
+            ffi::sqlite3_trace_v2(
+                db,
+                ffi::SQLITE_TRACE_STMT as c_uint,
+                Some(started),
+                std::ptr::null_mut(),
+            )
+        }
+    }
+
+    /// Watch every connection opened from now on.
+    pub fn watch() {
+        static ONCE: Once = Once::new();
+        // SAFETY: `opened` has the signature SQLite calls an extension with.
+        ONCE.call_once(|| unsafe {
+            assert_eq!(ffi::sqlite3_auto_extension(Some(opened)), ffi::SQLITE_OK);
+        });
+    }
+
+    pub fn of(column: &str) -> usize {
+        let named = format!("typeof(\"{column}\")");
+        let started = STARTED.lock().unwrap();
+        started.iter().filter(|sql| sql.contains(&named)).count()
+    }
+}
+
+/// Give the column `from` of source `source`'s table a name only this test uses.
+fn rename_column(f: &mut Fixture, source: usize, table: &str, from: &str, to: &str) {
+    database(
+        &f.bindings["orders"].path.first(),
+        &[&format!("ALTER TABLE {table} RENAME COLUMN {from} TO {to}")],
+    );
+    f.doc["sources"][source]["projection"]["fields"][from]["path"] = json!(to);
+}
+
+#[test]
+fn a_streamed_anchor_read_again_is_not_checked_again() {
+    check_queries::watch();
+    let mut f = fixture().placed(Placement::PreferSource);
+    rename_column(&mut f, 0, "orders", "net", "net_streamed_once");
+    let run = f.succeeded();
+    let read = &run.manifest["sources"]["orders"];
+    assert_eq!(read["placement"]["scan"], "source", "{read}");
+    assert_eq!(read["streamed"]["reads"], 2, "{read}");
+    assert_eq!(rows(&run).len(), 4);
+    assert_eq!(check_queries::of("net_streamed_once"), 1);
+}
+
+#[test]
+fn a_reduced_group_is_checked_once_for_each_source() {
+    check_queries::watch();
+    let mut f = colocated_fixture().placed(Placement::PreferSource);
+    rename_column(&mut f, 0, "orders", "net", "net_group_once");
+    rename_column(&mut f, 1, "customers", "SalesArea", "area_group_once");
+    let run = f.succeeded();
+    for source in ["orders", "customers"] {
+        let read = &run.manifest["sources"][source];
+        assert_eq!(read["placement"]["scan"], "source", "{read}");
+    }
+    assert_eq!(check_queries::of("net_group_once"), 1);
+    assert_eq!(check_queries::of("area_group_once"), 1);
+}
