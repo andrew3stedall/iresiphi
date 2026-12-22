@@ -258,17 +258,22 @@ mod tests {
             reason: reason.map(String::from),
             inherited,
             agreed_duplicates: false,
+            carried: Default::default(),
         };
         let matched = outcome(RowStatus::Matched, None, false);
         let unmatched = outcome(RowStatus::Unmatched, Some("no key"), false);
         // Equal but for one field.
         let inherited = outcome(RowStatus::Unmatched, Some("no key"), true);
+        let carrying = Outcome {
+            carried: [unmatched.clone()].into(),
+            ..matched.clone()
+        };
         let wanted = [
-            &matched, &matched, &unmatched, &inherited, &unmatched, &matched,
+            &matched, &matched, &carrying, &unmatched, &inherited, &unmatched, &carrying, &matched,
         ];
         let held: Outcomes = wanted.into_iter().cloned().collect();
         assert_eq!(held.len(), wanted.len());
-        assert_eq!(held.different.len(), 3);
+        assert_eq!(held.different.len(), 4);
         for (i, outcome) in wanted.into_iter().enumerate() {
             assert_eq!(&held[i], outcome);
         }

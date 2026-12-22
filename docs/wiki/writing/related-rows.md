@@ -183,6 +183,10 @@ also those of rows it looked up. It cannot read a total. A key that comes out nu
 nothing, and one that cannot be calculated fails the run and names the record. The row's
 `_reason`, `explain` and the drawing show the calculation, such as `upper(trim(raw_lines.item))`.
 
+A key may read a lookup that did not resolve and still match through a fallback such as
+`coalesce`. The row keeps that match, and its `_status` and `_reason` name the lookup that
+did not resolve, as a column that read it would.
+
 A key must read at least one field: `on={"carrier": "Y"}` is refused, because a fixed
 value reads nothing. To match a value that a file leaves out, such as the carrier of a
 file that holds one carrier's lines, put it into a calculated key on both sides:

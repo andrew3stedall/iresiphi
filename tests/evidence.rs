@@ -277,3 +277,68 @@ fn compact_full_evidence_resolves_candidates_to_one_payload() {
     assert!(resolved > 0);
     assert_eq!(expanded, full.evidence);
 }
+
+#[test]
+fn a_line_that_fell_back_past_a_lookup_records_both_lookups() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, "lines.csv", "id,raw\nL1,a\nL2,X\n");
+    write(&root, "mapping.csv", "id,raw,item\nm1,a,X\n");
+    write(&root, "rates.csv", "id,item,rate\nr1,X,1.5\n");
+    let source = |id: &str, fields: &[&str]| {
+        let kind = |name: &str| if name == "rate" { "decimal" } else { "string" };
+        let fields: serde_json::Map<String, Json> = fields
+            .iter()
+            .map(|&name| {
+                let field = json!({"path":name,"data_type":{"kind":kind(name)}});
+                (name.to_owned(), field)
+            })
+            .collect();
+        json!({"id":id,"identity":["id"],"grain":["id"],"projection":{"fields":fields}})
+    };
+    let mapped = json!({"op":"field","source":"mapping","field":"item","path":["map"]});
+    let raw = json!({"op":"field","source":"lines","field":"raw","path":[]});
+    let recipe = json!({"format_version":"0.1","name":"fallback","sources":[
+        source("lines", &["id", "raw"]),
+        source("mapping", &["id", "raw", "item"]),
+        source("rates", &["id", "item", "rate"]),
+    ],"relationships":[
+        {"id":"map","from":"lines","to":"mapping","from_keys":["raw"],"to_keys":["raw"],"cardinality":"many_to_one"},
+        {"id":"rate","from":"lines","to":"rates","from_keys":[{"op":"coalesce","values":[mapped,raw]}],
+            "to_keys":["item"],"cardinality":"many_to_one"},
+    ],"outputs":[{"id":"review","anchor":"lines","columns":[
+        {"name":"rate","expr":{"op":"field","source":"rates","field":"rate","path":["rate"]}},
+    ]}]});
+    let recipe = Recipe::from_json(&recipe.to_string()).unwrap();
+    let bindings: Bindings = ["lines", "mapping", "rates"]
+        .map(|id| {
+            let binding = Binding {
+                path: root.join(format!("{id}.csv")).into(),
+                adapter: Adapter::Csv,
+                settings: Default::default(),
+            };
+            (id.to_owned(), binding)
+        })
+        .into();
+    for (evidence, recorded) in [(Evidence::Problems, 1), (Evidence::Full, 2)] {
+        let policy = Policy {
+            allowed_read_roots: vec![root.clone()],
+            evidence,
+            ..Policy::default()
+        };
+        let report = run(&recipe, &bindings, &policy);
+        assert_eq!(report.evidence.len(), recorded, "{:?}", report.diagnostics);
+        let line = &report.evidence[recorded - 1];
+        let reason = "map unmatched: no candidate with an equal key";
+        assert_eq!(line["status"], "unmatched");
+        assert_eq!(line["reason"]["value"], reason);
+        let lookups = line["relationships"].as_array().unwrap();
+        let lookup = |id: &str| lookups.iter().find(|l| l["relationship"] == id).unwrap();
+        assert_eq!(lookups.len(), 2);
+        assert_eq!(lookup("rate")["status"], "matched");
+        assert_eq!(lookup("rate")["reason"], Json::Null);
+        assert_eq!(lookup("rate")["selected"]["source"], "rates");
+        assert_eq!(lookup("map")["status"], "unmatched");
+        assert_eq!(lookup("map")["reason"], reason);
+    }
+}
