@@ -192,7 +192,8 @@ the finished directory into place in one step.
   `AggregateFunction`, `Phase` or `RunStatus`. Add one to the enum, and the compiler
   lists every `match` that has to handle it.
 - **A saved recipe keeps its hash.** A new field in `model.rs` is left out of the
-  canonical JSON while it is unused.
+  canonical JSON while it is unused. The hash changes only to correct a fault in which
+  recipes count as the same, and the release notes then say which recipes it changes for.
 - **No Python code runs while a Python handle is locked.** `python.rs` keeps each
   handle's value in a `Guarded`, and builds errors and Python objects after it returns.
   An iterator claims its next records under the lock and copies them afterwards.
