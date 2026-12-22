@@ -6,7 +6,7 @@ use iresiphi::{
     Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, explain,
     model::{Placement, Transfers, Value},
     validate,
-    validation::{explain_bound, validate_bound},
+    validation::{DataChecks, explain_bound, validate_bound},
 };
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, fs, path::Path, sync::atomic::AtomicBool};
@@ -817,7 +817,7 @@ fn invalid_and_empty_range_intervals_fail_run_and_full_validation() {
         assert_eq!(d.affected_count, Some(1), "{label}");
         assert_eq!(d.samples[0].location, "record:3", "{label}");
 
-        let full = validate_bound(&recipe, &bindings, &policy, "full");
+        let full = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
         assert!(!full.valid, "{label}");
         let rv = full
             .checks

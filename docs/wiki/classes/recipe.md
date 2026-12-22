@@ -199,6 +199,7 @@ Compact, key-sorted canonical JSON `str`.
 #### Usage Notes
 
 - Key order and formatting are normalized so semantically identical recipes produce byte-identical canonical JSON across Python and Rust.
+- Sorted: sources, relationships, features, outputs and populations by ID; required capabilities and an output's `complete` relationships as sets; a child array's `inherit` fields. Every other list keeps its order, because its order is part of the result.
 
 #### Example
 
@@ -261,6 +262,7 @@ recipe.validate(
 - **`data_checks`** *(optional, default `"none"`)*: Controls source-data inspection during bound validation:
   - `"none"`: Checks access policy, adapter settings, and source schemas without scanning data rows.
   - `"full"`: Also reads sources (on a dedicated Rust worker thread with the Python GIL released, interruptible via Ctrl-C) to validate data types, identities, uniqueness, and intervals.
+  - Any other word raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`UNSUPPORTED_OPERATION`), with or without `bindings`. There is no sampled mode.
 
 #### Returns
 
@@ -269,7 +271,7 @@ A structured validation report `dict` with keys including `valid` (`bool`), `che
 #### Usage Notes
 
 - Supplying `policy` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_ARGUMENT`).
-- Supplying `data_checks != "none"` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`MISSING_BINDING`).
+- Supplying `data_checks="full"` without `bindings` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`MISSING_BINDING`).
 - With `data_checks="full"`, Ctrl-C raises [`RunInterrupted`](../exceptions/run-interrupted.md).
 - Also callable via the top-level shortcut [`iresiphi.validate`](../functions/README.md#validate).
 
@@ -306,7 +308,7 @@ recipe.explain(
 
 #### Returns
 
-An explanation `dict` containing logical `nodes`, lineage metadata, and (when bound) a `bound` section with `feasible`, `placement`, `transfers`, and source capabilities.
+An explanation `dict` containing logical `nodes`, lineage metadata, and (when bound) a `bound` section with `feasible`, `placement`, `transfers`, and source capabilities. Each output node has `depends_on`: the declarations it depends on, sorted and written as `source:<id>`, `relationship:<id>`, `population:<id>`, `feature:<id>` or `output:<id>`. A problem in one of them lists the output in `affected_outputs`.
 
 #### Usage Notes
 

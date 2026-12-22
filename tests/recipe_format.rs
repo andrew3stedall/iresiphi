@@ -3,7 +3,7 @@
 use iresiphi::{
     ExecutionContext,
     model::*,
-    validation::{Report, explain, validate, validate_bound},
+    validation::{DataChecks, Report, explain, validate, validate_bound},
 };
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
@@ -203,6 +203,7 @@ fn internal_bundle_table_names_are_rejected_before_execution() {
         "_evidence",
         "_candidate_evidence",
         "_detail_evidence",
+        "_duplicate_evidence",
         "_reconciliation",
     ] {
         let mut doc = document();
@@ -449,7 +450,7 @@ fn missing_bindings_fail_only_at_bound_validation_and_run() {
         spill_directory: None,
         ..Policy::default()
     };
-    let bound = validate_bound(&recipe, &Bindings::new(), &policy, "none");
+    let bound = validate_bound(&recipe, &Bindings::new(), &policy, DataChecks::None);
     assert_eq!(first_error(&bound).as_deref(), Some("MISSING_BINDING"));
     let run = ExecutionContext::default().run(
         &recipe,
@@ -881,24 +882,30 @@ fn schema_only_json_checks_escaped_headers_and_nested_array_pointers() {
     )
     .unwrap();
     let recipe = load(&doc).unwrap();
-    assert!(validate_bound(&recipe, &bindings, &policy, "none").valid);
-    assert!(validate_bound(&recipe, &bindings, &policy, "full").valid);
+    assert!(validate_bound(&recipe, &bindings, &policy, DataChecks::None).valid);
+    assert!(validate_bound(&recipe, &bindings, &policy, DataChecks::Full).valid);
     doc["sources"][0]["projection"]["array"] = json!("/payload/00/a~1b");
     assert_eq!(
         first_error(&validate_bound(
             &load(&doc).unwrap(),
             &bindings,
             &policy,
-            "none"
+            DataChecks::None
         ))
         .as_deref(),
         Some("INVALID_VALUE")
     );
     std::fs::write(&path, r#"{"head/er":null,"payload":[{"a/b":[]}]}"#).unwrap();
-    assert!(!validate_bound(&recipe, &bindings, &policy, "none").valid);
+    assert!(!validate_bound(&recipe, &bindings, &policy, DataChecks::None).valid);
     std::fs::write(&path, r#"{"head/er":"scalar","payload":[{"a/b":[]}]}"#).unwrap();
     assert_eq!(
-        first_error(&validate_bound(&recipe, &bindings, &policy, "none")).as_deref(),
+        first_error(&validate_bound(
+            &recipe,
+            &bindings,
+            &policy,
+            DataChecks::None
+        ))
+        .as_deref(),
         Some("INVALID_VALUE")
     );
 }
@@ -906,7 +913,7 @@ fn schema_only_json_checks_escaped_headers_and_nested_array_pointers() {
 #[test]
 fn bound_validation_distinguishes_none_and_full_coverage() {
     let (dir, recipe, bindings, policy) = bound_fixture();
-    let none = validate_bound(&recipe, &bindings, &policy, "none");
+    let none = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert!(none.valid, "{none:?}");
     assert_eq!(check(&none, "access").status.as_str(), "passed");
     assert_eq!(check(&none, "data").status.as_str(), "not-run");
@@ -918,7 +925,7 @@ fn bound_validation_distinguishes_none_and_full_coverage() {
         assert_eq!(read["capabilities"]["pushdown"], false);
         assert_eq!(read["capabilities"]["streaming"], false);
     }
-    let full = validate_bound(&recipe, &bindings, &policy, "full");
+    let full = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
     assert!(full.valid, "{full:?}");
     let run = iresiphi::ExecutionContext::default().run(
         &recipe,
@@ -961,24 +968,13 @@ fn bound_validation_distinguishes_none_and_full_coverage() {
     )
     .unwrap();
     assert!(validate(&recipe).valid);
-    assert!(validate_bound(&recipe, &bindings, &policy, "none").valid);
-    let full = validate_bound(&recipe, &bindings, &policy, "full");
+    assert!(validate_bound(&recipe, &bindings, &policy, DataChecks::None).valid);
+    let full = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
     assert!(!full.valid);
     assert_eq!(check(&full, "data.identity").status.as_str(), "failed");
     assert_eq!(
         check(&full, "data.rate_validity").status.as_str(),
         "not-run"
-    );
-    assert_eq!(
-        validate_bound(&recipe, &bindings, &policy, "sample")
-            .checks
-            .last()
-            .unwrap()
-            .diagnostic
-            .as_ref()
-            .unwrap()
-            .code,
-        "UNSUPPORTED_OPERATION"
     );
 }
 
@@ -988,7 +984,7 @@ fn policy_blocked_sources_are_infeasible_and_runs_refuse_before_access() {
     let outside = tempfile::tempdir().unwrap();
     // The file does not exist: a refusal must come from policy, not from access.
     bindings.get_mut("rates").unwrap().path = outside.path().join("rates.csv").into();
-    let report = validate_bound(&recipe, &bindings, &policy, "none");
+    let report = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert_eq!(first_error(&report).as_deref(), Some("POLICY_DENIED"));
     let explained = iresiphi::validation::explain_bound(&recipe, &bindings, &policy);
     assert_eq!(explained["bound"]["feasible"], false);
@@ -1081,6 +1077,107 @@ fn hash_is_independent_of_declaration_order_and_literal_spelling() {
     );
 }
 
+/// Two populations with two complete relationships, a child array that inherits two
+/// fields, and an output for each kind of list whose order shows in its rows.
+fn lists() -> Json {
+    let text = |path: &str| json!({"path":path,"data_type":{"kind":"string"}});
+    let population = |id: &str| {
+        json!({"id":id,"recipients":"customers",
+            "period":{"field":"month","calendar":"month","values":["2026-01","2026-02"]}})
+    };
+    let activity = |id: &str| {
+        json!({"id":id,"from":"first","to":"sales","from_keys":["customer"],"to_keys":["customer"],
+            "cardinality":"one_to_many",
+            "period":{"key":"month","date":id,"calendar":"month"}})
+    };
+    let columns = |source: &str, names: &[&str]| {
+        let column =
+            |name: &&str| json!({"name":name,"expr":{"op":"field","source":source,"field":name}});
+        Json::from(names.iter().map(column).collect::<Vec<_>>())
+    };
+    let names = ["customer", "area"];
+    json!({
+        "format_version":"0.1",
+        "name":"lists",
+        "required_capabilities":["population"],
+        "sources":[
+            {"id":"customers","identity":["customer"],"grain":["customer"],
+                "unique":[{"id":"by_area","keys":["area"]},{"id":"by_code","keys":["code"]}],
+                "projection":{"fields":{"customer":text("customer"),"area":text("area"),"code":text("code")}}},
+            {"id":"sales","identity":["sale"],"grain":["sale"],"projection":{"fields":{
+                "sale":text("sale"),"customer":text("customer"),
+                "ordered":{"path":"ordered","data_type":{"kind":"date"}},
+                "shipped":{"path":"shipped","data_type":{"kind":"date"}}}}},
+            {"id":"lines","identity":["invoice","date","line"],"grain":["invoice","date","line"],
+                "projection":{"array":"","each":[{"path":"/lines","inherit":["date","invoice"]}],
+                "fields":{"invoice":text("/id"),"date":text("/date"),"line":text("/id")}}}
+        ],
+        "populations":[population("first"),population("second")],
+        "relationships":[activity("ordered"),activity("shipped")],
+        "outputs":[
+            {"id":"activity","anchor":"first","complete":["ordered","shipped"],"columns":[
+                {"name":"customer","expr":{"op":"field","source":"first","field":"customer"}},
+                {"name":"month","expr":{"op":"field","source":"first","field":"month"}},
+                {"name":"ordered","expr":{"op":"aggregate","relationship":"ordered","function":"count_records"}},
+                {"name":"shipped","expr":{"op":"aggregate","relationship":"shipped","function":"count_records"}}]},
+            {"id":"part_a","anchor":"customers","columns":columns("customers", &names)},
+            {"id":"part_b","anchor":"customers","columns":columns("customers", &names)},
+            {"id":"part_c","anchor":"customers","columns":columns("customers", &names)},
+            {"id":"stacked","anchor":"part_a","stack":["part_b","part_c"],"columns":columns("part_a", &names)},
+            {"id":"grouped","anchor":"part_a","group_by":["area","customer"],"columns":columns("part_a", &names),
+                "aggregates":[{"name":"rows","function":"count_records",
+                    "expr":{"op":"field","source":"part_a","field":"customer"}}]}
+        ]
+    })
+}
+fn hash_with(pointer: &str, change: impl Fn(&mut Vec<Json>)) -> String {
+    let mut doc = lists();
+    change(doc.pointer_mut(pointer).unwrap().as_array_mut().unwrap());
+    load(&doc)
+        .unwrap_or_else(|e| panic!("{pointer}: {e:?}"))
+        .hash()
+        .unwrap()
+}
+
+#[test]
+fn populations_complete_and_inherit_are_sets_in_the_hash() {
+    let base = load(&lists()).unwrap().hash().unwrap();
+    let inherit = "/sources/2/projection/each/0/inherit";
+    for pointer in ["/populations", "/outputs/0/complete", inherit] {
+        assert_eq!(hash_with(pointer, |l| l.reverse()), base, "{pointer}");
+    }
+    let complete = "/outputs/0/complete";
+    assert_eq!(hash_with(complete, |l| l.push(json!("ordered"))), base);
+    // Leaving one out does change the recipe.
+    for pointer in ["/populations", complete] {
+        assert_ne!(hash_with(pointer, |l| l.truncate(1)), base, "{pointer}");
+    }
+    // The saved document keeps each list as it was written.
+    let mut doc = lists();
+    doc["populations"].as_array_mut().unwrap().reverse();
+    doc["outputs"][0]["complete"] = json!(["shipped", "ordered", "shipped"]);
+    *doc.pointer_mut(inherit).unwrap() = json!(["invoice", "date"]);
+    let saved: Json = serde_json::from_str(&load(&doc).unwrap().to_json().unwrap()).unwrap();
+    assert_eq!(saved["populations"][0]["id"], "second");
+    for pointer in [complete, inherit] {
+        assert_eq!(saved.pointer(pointer), doc.pointer(pointer), "{pointer}");
+    }
+}
+
+#[test]
+fn ordered_lists_keep_their_order_in_the_hash() {
+    let base = load(&lists()).unwrap().hash().unwrap();
+    for pointer in [
+        "/sources/0/unique",
+        "/populations/0/period/values",
+        "/outputs/1/columns",
+        "/outputs/4/stack",
+        "/outputs/5/group_by",
+    ] {
+        assert_ne!(hash_with(pointer, |l| l.reverse()), base, "{pointer}");
+    }
+}
+
 #[test]
 fn mixed_scale_decimal_branches_report_decimal_type_and_preserve_canonical_hash() {
     let mut matching = document();
@@ -1142,7 +1239,8 @@ fn full_validation_honours_a_cancellation_token() {
     use iresiphi::{CancellationToken, RunPhase, validation::validate_bound_with_cancel};
     let (_dir, recipe, bindings, policy) = bound_fixture();
     let cancelled = |token: &CancellationToken| {
-        let report = validate_bound_with_cancel(&recipe, &bindings, &policy, "full", token);
+        let report =
+            validate_bound_with_cancel(&recipe, &bindings, &policy, DataChecks::Full, token);
         assert!(!report.valid, "{report:?}");
         let data = check(&report, "data");
         assert_eq!(data.status.as_str(), "cancelled", "{report:?}");
@@ -1167,12 +1265,12 @@ fn full_validation_honours_a_cancellation_token() {
     armed.cancel_at(RunPhase::Parse);
     cancelled(&armed);
     // Modes that do not execute ignore the token.
-    let none = validate_bound_with_cancel(&recipe, &bindings, &policy, "none", &token);
+    let none = validate_bound_with_cancel(&recipe, &bindings, &policy, DataChecks::None, &token);
     assert!(none.valid, "{none:?}");
     assert_eq!(check(&none, "data").status.as_str(), "not-run");
     // An untouched token behaves like validate_bound.
     let fresh = CancellationToken::new();
-    let full = validate_bound_with_cancel(&recipe, &bindings, &policy, "full", &fresh);
+    let full = validate_bound_with_cancel(&recipe, &bindings, &policy, DataChecks::Full, &fresh);
     assert!(full.valid, "{full:?}");
     assert_eq!(check(&full, "data").status.as_str(), "passed");
 }

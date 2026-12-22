@@ -50,7 +50,7 @@ use populations::materialize_populations;
 use progress::Progress;
 use reading::{read_sources, report_reading};
 use records::Records;
-pub(crate) use report::finalize;
+pub(crate) use report::{finalize, finalize_one};
 use report::{finish_failed, success_manifest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -99,6 +99,10 @@ pub struct RunReport {
     /// weight sum, assigned sum, residual and policy. Absent when nothing allocates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allocation_evidence: Vec<serde_json::Value>,
+    /// One record per group of records that share a key of a `unique` check, with every
+    /// record of the group. Absent when nothing clashes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicate_evidence: Vec<serde_json::Value>,
     pub diagnostics: Vec<Error>,
     pub manifest: serde_json::Value,
 }
@@ -109,8 +113,8 @@ impl RunReport {
             .get(name)
             .ok_or_else(|| missing_table(name, &self.manifest))
     }
-    /// The evidence records of one kind: `primary`, `candidate`, `detail` or
-    /// `allocation`.
+    /// The evidence records of one kind: `primary`, `candidate`, `detail`,
+    /// `allocation` or `duplicate`.
     pub fn evidence_of(&self, kind: &str) -> Result<&[serde_json::Value]> {
         check_evidence(kind, &self.manifest)?;
         Ok(self.records(evidence_kind(kind)?))
@@ -126,26 +130,30 @@ impl RunReport {
             Record::Candidate => &self.candidate_evidence,
             Record::Detail => &self.detail_evidence,
             Record::Allocation => &self.allocation_evidence,
+            Record::Duplicate => &self.duplicate_evidence,
         }
     }
 }
 
 fn evidence_kind(kind: &str) -> Result<Record> {
-    let known = Record::ALL.into_iter().find(|record| record.kind() == kind);
+    let known = Record::named(kind);
     known.ok_or_else(|| {
         Error::new(
             "INVALID_ARGUMENT",
             Phase::Result,
-            format!("evidence kind {kind:?} is not primary, candidate, detail or allocation"),
+            format!(
+                "evidence kind {kind:?} is not primary, candidate, detail, allocation or duplicate"
+            ),
         )
     })
 }
 
 /// How many records of this kind are in the run's destination. `None` when they are in
-/// the result, and for allocation evidence of a recipe that allocates nothing.
+/// the result, for allocation evidence of a recipe that allocates nothing, and for
+/// duplicate evidence of a recipe that declares no `unique` check.
 fn written_evidence(record: Record, manifest: &serde_json::Value) -> Option<usize> {
     let written = manifest["delivery"]["committed"] == true;
-    let rows = &manifest["evidence"][format!("{}_rows", record.kind())];
+    let rows = &manifest["evidence"][format!("{}_rows", record.as_str())];
     rows.as_u64().filter(|_| written).map(|rows| rows as usize)
 }
 
@@ -228,12 +236,13 @@ impl ExecutionContext {
         let mut retained = Retained::default();
         let mut report = self.run_admitted(recipe, bindings, policy, &control, &mut retained);
         if report.status.finished() {
-            let [evidence, candidates, details, allocations] = retained.records;
+            let [evidence, candidates, details, allocations, duplicates] = retained.records;
             report.tables = retained.tables;
             report.evidence = evidence;
             report.candidate_evidence = candidates;
             report.detail_evidence = details;
             report.allocation_evidence = allocations;
+            report.duplicate_evidence = duplicates;
         }
         control.record(&mut report, recipe, policy);
         report
@@ -307,6 +316,7 @@ impl ExecutionContext {
                     candidate_evidence: vec![],
                     detail_evidence: vec![],
                     allocation_evidence: vec![],
+                    duplicate_evidence: vec![],
                     diagnostics: finalize(run.diagnostics, recipe),
                     manifest,
                 }
@@ -344,23 +354,44 @@ fn tag_expr(mut e: Error, subject: String, label: &str) -> Error {
     }
     e
 }
-/// Name the record whose values an expression failed on, unless the error already
-/// names one. A failure that no record caused, such as a spent budget, is left
-/// as it is.
-fn at_record(mut e: Error, reference: &SourceReference) -> Error {
-    let caused = matches!(
-        e.code.as_str(),
+/// Say that `e` came from calculating a measure of `output`.
+fn tag_measure(e: Error, output: &Output, measure: &GroupAggregate) -> Error {
+    tag_expr(e, measure_subject(output, measure), &measure.name)
+}
+/// Say that `e` came from the filter of a measure of `output`.
+fn tag_measure_filter(e: Error, output: &Output, measure: &GroupAggregate) -> Error {
+    let label = format!("{} filter", measure.name);
+    tag_expr(e, measure_subject(output, measure), &label)
+}
+fn measure_subject(output: &Output, measure: &GroupAggregate) -> String {
+    format!("output:{}/aggregate:{}", output.id, measure.name)
+}
+/// Say that `e` came from the final filter of `output`.
+fn tag_filter(e: Error, output: &Output) -> Error {
+    tag_expr(e, format!("output:{}/filter", output.id), "filter")
+}
+/// Whether an error with this code comes from the values an expression read, and not
+/// from the recipe or the run itself.
+pub(super) fn caused_by_record(code: &str) -> bool {
+    matches!(
+        code,
         "DIVISION_BY_ZERO"
             | "ARITHMETIC_OVERFLOW"
             | "PRECISION_OVERFLOW"
             | "INVALID_CAST"
             | "INVALID_VALUE"
             | "INVALID_INTERVAL"
+            | "INVALID_TIMESTAMP"
             | "TEXT_TOO_LONG"
             | "DATE_OUT_OF_RANGE"
-    );
+    )
+}
+/// Name the record whose values an expression failed on, unless the error already
+/// names one. A failure that no record caused, such as a spent budget, is left
+/// as it is.
+fn at_record(mut e: Error, reference: &SourceReference) -> Error {
     let place = reference.place();
-    if caused && e.samples.is_empty() && !place.is_empty() {
+    if caused_by_record(&e.code) && e.samples.is_empty() && !place.is_empty() {
         e.message += &format!(" ({} {place})", reference.source);
         e.samples.push(reference.clone());
     }
@@ -369,7 +400,7 @@ fn at_record(mut e: Error, reference: &SourceReference) -> Error {
 
 struct Execution {
     /// Records per evidence table, in [`crate::results::Record`] order.
-    records: [usize; 4],
+    records: [usize; crate::results::Record::COUNT],
     /// Exact serialized size of the result and evidence tables.
     result_bytes: usize,
     /// Per population output: members, periods, activity coverage and the
@@ -538,7 +569,7 @@ impl ExecutionContext {
                 return report;
             }
         };
-        staged.format = format;
+        staged.tables.format = format;
         let schema = serde_json::Value::Object(crate::admission::output_schema(recipe));
         let mut bundled = crate::results::Bundled::new(staged, schema);
         let mut report = self.run_admitted(recipe, bindings, policy, &control, &mut bundled);
@@ -559,5 +590,42 @@ impl ExecutionContext {
         }
         crate::admission::deliver(&mut report, recipe, bundled, destination, &control);
         report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::caused_by_record;
+
+    #[test]
+    fn only_errors_in_values_are_caused_by_a_record() {
+        for code in [
+            "DIVISION_BY_ZERO",
+            "ARITHMETIC_OVERFLOW",
+            "PRECISION_OVERFLOW",
+            "INVALID_CAST",
+            "INVALID_VALUE",
+            "INVALID_INTERVAL",
+            "INVALID_TIMESTAMP",
+            "TEXT_TOO_LONG",
+            "DATE_OUT_OF_RANGE",
+        ] {
+            assert!(caused_by_record(code), "{code}");
+        }
+        for code in [
+            "CANCELLED",
+            "RESOURCE_LIMIT",
+            "INTERNAL_ERROR",
+            "EXECUTION_ERROR",
+            "DETAIL_MULTIPLE_PARENTS",
+            "INVALID_PATH",
+            "MISSING_REFERENCE",
+            "UNSUPPORTED_OPERATION",
+            "TYPE_MISMATCH",
+            "INVALID_REGEX",
+            "INVALID_TIMEZONE",
+        ] {
+            assert!(!caused_by_record(code), "{code}");
+        }
     }
 }

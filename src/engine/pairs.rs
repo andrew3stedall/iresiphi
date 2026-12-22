@@ -4,7 +4,7 @@ use super::{
     batches::LINE_CHUNK,
     calculated_keys::{self, CalculatedKeys},
     check, engine_join, evidence_budget,
-    key_index::KeyIndex,
+    key_index::{Built, KeyIndex},
     lookups::DerivedKey,
     matched::MatchLists,
     qualify::qualified,
@@ -14,7 +14,7 @@ use crate::admission::{MemoryReservation, RunControl};
 use crate::held::{Fields, HeldView, Values};
 use crate::model::*;
 use crate::parallel;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 /// Left records below which matching them on several threads is not worth it.
@@ -125,15 +125,50 @@ type Target<'a> = (&'a str, Vec<&'a str>);
 struct HeldIndex {
     index: KeyIndex,
     reservation: MemoryReservation,
+    /// Memory the index counts as.
+    bytes: usize,
+    /// Whether an index built on one thread has to replace this one before a lack of
+    /// memory may change how the run goes on.
+    stands_in: bool,
 }
 
 impl HeldIndex {
-    /// Build the index. Nothing is reserved for it yet.
-    fn build(sides: &Sides<'_>, cancel: &RunControl<'_>) -> Result<Self> {
-        Ok(Self {
-            index: KeyIndex::build(sides, cancel)?,
-            reservation: cancel.memory_pool().reserve("local relationship index"),
+    /// Build the index on up to `threads` threads, reserving its memory on the way. Gives
+    /// none when the run's pool cannot hold what the build needs, and then holds nothing
+    /// in the pool.
+    fn build(sides: &Sides<'_>, threads: usize, cancel: &RunControl<'_>) -> Result<Option<Self>> {
+        let reservation = cancel.memory_pool().reserve("local relationship index");
+        let built = KeyIndex::build(sides, threads, &reservation, cancel)?;
+        Ok(match built {
+            Built::Index(index) => Some(Self {
+                bytes: index.bytes(),
+                index,
+                reservation,
+                stands_in: false,
+            }),
+            Built::Unfit => None,
         })
+    }
+
+    /// Build an index as [`HeldIndex::build`] does, for a target whose lookups must fit in
+    /// memory or not whatever the machine. What a build on several threads needs varies,
+    /// so it is used only where a build on one thread is sure to fit too, and it counts as
+    /// no less than that one would.
+    fn build_steady(
+        sides: &Sides<'_>,
+        threads: usize,
+        cancel: &RunControl<'_>,
+    ) -> Result<Option<Self>> {
+        let records = sides.right.len();
+        if cancel.memory_pool().available() < KeyIndex::most_build_bytes(records) {
+            return Self::build(sides, 1, cancel);
+        }
+        let mut held = Self::build(sides, threads, cancel)?;
+        if let Some(held) = held.as_mut().filter(|held| held.index.is_sharded()) {
+            held.bytes = held.bytes.max(held.index.bytes_in_one_shard(records));
+            held.stands_in = true;
+        }
+        Ok(held)
     }
 }
 
@@ -147,6 +182,11 @@ pub(super) struct PairFinder<'a> {
     /// Indexes that a later relationship will use. They give way to a relationship
     /// that needs their memory, and are then built again.
     kept: BTreeMap<Target<'a>, HeldIndex>,
+    /// Targets that a relationship with dates or ranges looks in. It fails when its
+    /// index does not fit, so that must not depend on the machine.
+    steady: BTreeSet<Target<'a>>,
+    /// Most threads that build an index.
+    threads: usize,
 }
 
 impl<'a> PairFinder<'a> {
@@ -157,10 +197,13 @@ impl<'a> PairFinder<'a> {
         for rel in order.iter().filter(|rel| rel.period.is_none()) {
             *waiting.entry(target(rel)).or_default() += 1;
         }
+        let fails_without_index = order.iter().filter(|rel| has_dates_or_ranges(rel));
         Self {
             total: 0,
+            steady: fails_without_index.map(|rel| target(rel)).collect(),
             waiting,
             kept: BTreeMap::new(),
+            threads: parallel::workers(),
         }
     }
 
@@ -169,9 +212,10 @@ impl<'a> PairFinder<'a> {
     /// can the index be shared.
     ///
     /// Every way of matching gives the same pairs. Long histories of dated records are
-    /// swept in date order. Otherwise an index of the right side finds them, when it
-    /// and the pairs fit in the run's memory budget. When they may not, the disk-backed
-    /// sort-merge join finds them within `limits.engine_bytes`.
+    /// swept in date order. Otherwise an index of the right side finds them, when
+    /// building it and the pairs fit in the run's memory budget. When they may not, the
+    /// disk-backed sort-merge join finds them within `limits.engine_bytes`. Only a
+    /// relationship with dates or ranges whose index cannot be built fails.
     pub(super) fn find(
         &mut self,
         _recipe: &Recipe,
@@ -191,16 +235,13 @@ impl<'a> PairFinder<'a> {
                 ));
             }
         }
-        if !lasting {
-            let index = HeldIndex::build(sides, cancel)?;
-            return Ok(self.through(index, sides, policy, cancel)?.0);
-        }
         let target = target(declared);
-        let index = match self.kept.remove(&target) {
-            Some(kept) => kept,
-            None => HeldIndex::build(sides, cancel)?,
-        };
-        let (pairs, index) = self.through(index, sides, policy, cancel)?;
+        let steady = self.steady.contains(&target);
+        if !lasting {
+            return Ok(self.matched(None, steady, sides, policy, cancel)?.0);
+        }
+        let kept = self.kept.remove(&target);
+        let (pairs, index) = self.matched(kept, steady, sides, policy, cancel)?;
         let waiting = self.waiting.entry(target.clone()).or_default();
         *waiting = waiting.saturating_sub(1);
         if let Some(index) = index.filter(|_| *waiting > 0) {
@@ -209,17 +250,71 @@ impl<'a> PairFinder<'a> {
         Ok(pairs)
     }
 
-    /// Match through an index, and give the index back if it fits in memory.
+    /// Match through `kept`, or else through a new index. When there is no memory to
+    /// build one, the disk join matches instead, unless dates or ranges have to be
+    /// checked: their errors are found in source order, which needs the index.
+    ///
+    /// For a `steady` target, only a build on one thread with nothing kept beside it
+    /// decides that there is no memory. What that build needs depends on the records
+    /// alone.
+    fn matched(
+        &mut self,
+        kept: Option<HeldIndex>,
+        steady: bool,
+        sides: &Sides<'_>,
+        policy: &Policy,
+        cancel: &RunControl<'_>,
+    ) -> Result<(Pairs, Option<HeldIndex>)> {
+        let first = match kept {
+            Some(kept) => Some(kept),
+            None if steady => HeldIndex::build_steady(sides, self.threads, cancel)?,
+            None => HeldIndex::build(sides, self.threads, cancel)?,
+        };
+        if let Some(index) = first
+            && let Some(matched) = self.through(index, sides, policy, cancel)?
+        {
+            return Ok(matched);
+        }
+        self.kept.clear();
+        let threads = if steady { 1 } else { self.threads };
+        if let Some(index) = HeldIndex::build(sides, threads, cancel)? {
+            let matched = self.through(index, sides, policy, cancel)?;
+            return Ok(matched.expect("nothing replaces this index"));
+        }
+        if has_dates_or_ranges(sides.rel) {
+            return Err(index_over_budget(sides, policy));
+        }
+        Ok((self.join(sides, policy, cancel)?, None))
+    }
+
+    /// Match with the disk join, which needs no index.
+    fn join(
+        &mut self,
+        sides: &Sides<'_>,
+        policy: &Policy,
+        cancel: &RunControl<'_>,
+    ) -> Result<Pairs> {
+        let remaining = policy.limits.candidate_pairs.saturating_sub(self.total);
+        let (found, equal_keys, count) = engine_join::join(sides, remaining, policy, cancel)?;
+        self.total += count;
+        Ok(Pairs { found, equal_keys })
+    }
+
+    /// Match through an index, and give the index back if it fits in memory. Gives none
+    /// when an index that [stands in](HeldIndex::stands_in) for another has to be
+    /// replaced.
     fn through(
         &mut self,
         held: HeldIndex,
         sides: &Sides<'_>,
         policy: &Policy,
         cancel: &RunControl<'_>,
-    ) -> Result<(Pairs, Option<HeldIndex>)> {
-        let HeldIndex { index, reservation } = &held;
+    ) -> Result<Option<(Pairs, Option<HeldIndex>)>> {
+        let HeldIndex {
+            index, reservation, ..
+        } = &held;
         let Sides { rel, left, .. } = *sides;
-        let bytes = index.bytes().saturating_add(sides.calculated_bytes());
+        let bytes = held.bytes.saturating_add(sides.calculated_bytes());
         let remaining = policy.limits.candidate_pairs.saturating_sub(self.total);
         let long_history = index.largest >= temporal::MIN_HISTORY
             && left.len() >= temporal::MIN_HISTORY
@@ -252,7 +347,7 @@ impl<'a> PairFinder<'a> {
                             found: swept.pairs,
                             equal_keys: swept.key_counts,
                         };
-                        return Ok((pairs, Some(held)));
+                        return Ok(Some((pairs, Some(held))));
                     }
                 }
                 reservation.free();
@@ -282,36 +377,39 @@ impl<'a> PairFinder<'a> {
             let pairs = scan_in_parallel(sides, index, &mut self.total, cancel)?;
             check(cancel)?;
             reservation.resize(bytes);
-            return Ok((pairs, Some(held)));
+            return Ok(Some((pairs, Some(held))));
         }
         if keep {
             let (found, equal_keys) = scan(sides, index, true, &mut self.total, policy, cancel)?;
             check(cancel)?;
             reservation.resize(bytes);
-            return Ok((
-                Pairs {
-                    found: found.expect("keep is true"),
-                    equal_keys,
-                },
-                Some(held),
-            ));
+            let pairs = Pairs {
+                found: found.expect("keep is true"),
+                equal_keys,
+            };
+            return Ok(Some((pairs, Some(held))));
+        }
+        if held.stands_in {
+            return Ok(None);
         }
         // Check fallible date and range predicates in source order, as the
         // in-memory path does. The merge visits the same candidates in key order.
-        if rel.validity.is_some() || !rel.range_keys.is_empty() {
+        if has_dates_or_ranges(rel) {
             let mut checked = self.total;
             scan(sides, index, false, &mut checked, policy, cancel)?;
         }
         // The join needs the memory more than a later relationship does.
         drop(held);
-        let (found, equal_keys, count) = engine_join::join(sides, remaining, policy, cancel)?;
-        self.total += count;
-        Ok((Pairs { found, equal_keys }, None))
+        Ok(Some((self.join(sides, policy, cancel)?, None)))
     }
 }
 
 fn target(rel: &Relationship) -> Target<'_> {
     (&rel.to, names(&rel.to_keys).collect())
+}
+
+fn has_dates_or_ranges(rel: &Relationship) -> bool {
+    rel.validity.is_some() || !rel.range_keys.is_empty()
 }
 
 fn names(keys: &[Key]) -> impl ExactSizeIterator<Item = &str> + Clone {
@@ -324,6 +422,21 @@ pub(super) fn over_pair_limit(rel: &Relationship, policy: &Policy) -> Error {
         policy.limits.candidate_pairs
     ))
     .with_subject(format!("relationship:{}", rel.id))
+}
+
+fn index_over_budget(sides: &Sides<'_>, policy: &Policy) -> Error {
+    let Relationship { id, to, .. } = sides.rel;
+    Error::new(
+        "RESOURCE_LIMIT",
+        Phase::Lookup,
+        format!(
+            "relationship {id} needs more than limits.engine_bytes ({}) to index {} {to} records",
+            policy.limits.engine_bytes,
+            sides.right.len()
+        ),
+    )
+    .with_subject(format!("relationship:{id}"))
+    .with_loosening("Raise limits.engine_bytes explicitly.")
 }
 
 /// Match through the index on worker threads. The caller has established that the
@@ -451,6 +564,14 @@ mod tests {
                         } else if pattern == "dec" {
                             Value::Decimal {
                                 value: ["1.5", "1.50", "2.0"][i % 3].into(),
+                            }
+                        } else if pattern == "row" {
+                            Value::String {
+                                value: format!("row_{i}").into(),
+                            }
+                        } else if pattern.starts_with("2026-") {
+                            Value::Date {
+                                value: pattern.into(),
                             }
                         } else {
                             Value::String {
@@ -659,6 +780,250 @@ mod tests {
         assert_eq!(actual.equal_keys, expected.equal_keys);
     }
 
+    const UNIQUE_RIGHT: usize = 20_000;
+
+    /// Fifty records looked up by key in [`UNIQUE_RIGHT`] records of one key each.
+    fn unique_sides(
+        validity: bool,
+        test: impl FnOnce(&Recipe, &Relationship, &Sides<'_>, &AtomicBool),
+    ) {
+        let mut rel = rel_json("r", "a", "b", false);
+        if validity {
+            rel["validity"] =
+                serde_json::json!({"date": "dt", "valid_from": "start", "valid_to": "end"});
+        }
+        let recipe = test_recipe(serde_json::json!([rel_json("r", "a", "b", false)]));
+        let rel: Relationship = serde_json::from_value(rel).unwrap();
+        let left = HeldView::Owned(test_rows("a", 50, &[("k", "row"), ("dt", "2026-01-15")]));
+        let right = HeldView::Owned(test_rows(
+            "b",
+            UNIQUE_RIGHT,
+            &[("k", "row"), ("start", "2026-01-01"), ("end", "2026-02-01")],
+        ));
+        let sides = Sides::new(
+            &rel,
+            (&left, &right),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        );
+        test(&recipe, &rel, &sides, &AtomicBool::new(false));
+    }
+
+    /// `limits.engine_bytes` that holds the finished index of `sides` and its matches,
+    /// but not what building the index needs besides.
+    fn finished_index_bytes(sides: &Sides<'_>, cancel: &AtomicBool) -> usize {
+        KeyIndex::build_unlimited(sides, cancel).bytes()
+            + sides.left.len() * (MatchLists::RECORD_BYTES + 4 * size_of::<u32>())
+    }
+
+    #[test]
+    fn building_an_index_counts_against_engine_bytes() {
+        unique_sides(false, |recipe, rel, sides, cancel| {
+            let policy = test_policy(Limits::default().engine_bytes, 1_000_000);
+            let control = RunControl::new(cancel, &policy);
+            let pairs = PairFinder::new(&[rel])
+                .find(recipe, rel, sides, false, &policy, &control)
+                .unwrap();
+            assert_eq!(pairs.equal_keys, [1; 50]);
+            let peak = control.memory_pool().peak_reserved();
+            // A build needs more than the finished index, whichever way it goes.
+            assert!(peak > finished_index_bytes(sides, cancel), "{peak}");
+            if parallel::workers() > 1 {
+                assert!(peak >= 16 * UNIQUE_RIGHT, "{peak}");
+            }
+        });
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_built_gives_way_to_the_disk_join() {
+        unique_sides(false, |recipe, rel, sides, cancel| {
+            let policy = test_policy(finished_index_bytes(sides, cancel), 1_000_000);
+            for lasting in [false, true] {
+                let control = RunControl::new(cancel, &policy);
+                let mut finder = PairFinder::new(&[rel]);
+                let pairs = finder
+                    .find(recipe, rel, sides, lasting, &policy, &control)
+                    .unwrap();
+                let expected: Vec<Vec<u32>> = (0..50).map(|i| vec![i]).collect();
+                assert_eq!(match_vecs(&pairs.found), expected);
+                assert_eq!(pairs.equal_keys, [1; 50]);
+                assert_eq!(finder.total, 50);
+                assert_eq!(finder.waiting[&("b", vec!["k"])], usize::from(!lasting));
+                let pool = control.memory_pool();
+                assert!(pool.spilled());
+                assert!(pool.peak_reserved() <= pool.limit());
+                assert_eq!(pool.available(), pool.limit());
+            }
+        });
+    }
+
+    #[test]
+    fn an_index_with_validity_that_cannot_be_built_stops_with_resource_limit() {
+        unique_sides(true, |recipe, rel, sides, cancel| {
+            let limit = finished_index_bytes(sides, cancel);
+            let policy = test_policy(limit, 1_000_000);
+            let control = RunControl::new(cancel, &policy);
+            let err = PairFinder::new(&[rel])
+                .find(recipe, rel, sides, false, &policy, &control)
+                .err()
+                .expect("an index that cannot be built must fail");
+            assert_eq!(err.code, "RESOURCE_LIMIT");
+            assert_eq!(err.phase, Phase::Lookup);
+            assert_eq!(err.subject.as_deref(), Some("relationship:r"));
+            assert_eq!(
+                err.message,
+                format!(
+                    "relationship r needs more than limits.engine_bytes ({limit}) \
+                     to index 20000 b records"
+                )
+            );
+            assert_eq!(
+                err.loosens.as_deref(),
+                Some("Raise limits.engine_bytes explicitly.")
+            );
+        });
+    }
+
+    /// `r` from "a" to "b" with validity dates.
+    fn dated_rel() -> Relationship {
+        let mut rel = rel_json("r", "a", "b", false);
+        rel["validity"] =
+            serde_json::json!({"date": "dt", "valid_from": "start", "valid_to": "end"});
+        serde_json::from_value(rel).unwrap()
+    }
+
+    /// Match `sides` with several thread counts, alone and after a lookup without dates
+    /// into the same records. Gives how many runs fit in `engine_bytes`, of how many.
+    fn dated_runs_that_fit(sides: &Sides<'_>, engine_bytes: usize) -> (usize, usize) {
+        let recipe = test_recipe(serde_json::json!([rel_json("u", "a", "b", false)]));
+        let undated = &recipe.relationships[0];
+        let none = || (BTreeMap::new(), CalculatedKeys::new());
+        let few = HeldView::Owned(test_rows("a", 1, &[("k", "row")]));
+        let undated_sides = Sides::new(undated, (&few, sides.right), none().0, none().1, false);
+        let policy = test_policy(engine_bytes, 1_000_000);
+        let cancel = AtomicBool::new(false);
+        let (mut fit, mut runs) = (0, 0);
+        for (threads, after_undated) in [1, 2, 6, 6, 6]
+            .into_iter()
+            .flat_map(|n| [(n, false), (n, true)])
+        {
+            let control = RunControl::new(&cancel, &policy);
+            let mut finder = PairFinder::new(&[undated, sides.rel]);
+            finder.threads = threads;
+            if after_undated {
+                finder
+                    .find(&recipe, undated, &undated_sides, true, &policy, &control)
+                    .unwrap();
+            }
+            runs += 1;
+            match finder.find(&recipe, sides.rel, sides, true, &policy, &control) {
+                Ok(_) => fit += 1,
+                Err(err) => assert_eq!(err.code, "RESOURCE_LIMIT", "{}", err.message),
+            }
+        }
+        (fit, runs)
+    }
+
+    #[test]
+    fn whether_a_dated_lookup_fits_does_not_depend_on_threads_or_an_earlier_lookup() {
+        let rel = dated_rel();
+        // Records of one key each, where one thread needs the most, and of nineteen keys,
+        // where several threads do.
+        for key in ["row", "k"] {
+            let left = HeldView::Owned(test_rows("a", 1, &[("k", key), ("dt", "2026-03-15")]));
+            let fields = [("k", key), ("start", "2026-01-01"), ("end", "2026-02-01")];
+            let right = HeldView::Owned(test_rows("b", UNIQUE_RIGHT, &fields));
+            let (derived, calculated) = (BTreeMap::new(), BTreeMap::new());
+            let sides = Sides::new(&rel, (&left, &right), derived, calculated, false);
+            let pool = std::sync::Arc::new(crate::admission::MemoryPool::new(usize::MAX));
+            let cancel = AtomicBool::new(false);
+            KeyIndex::build(&sides, 1, &pool.reserve("test index"), &cancel).unwrap();
+            let needed = pool.peak_reserved();
+            // The last two are where a build on several threads fits only sometimes.
+            for limit in [needed, needed - 1, needed / 4 * 3, needed / 10 * 7] {
+                let (fit, runs) = dated_runs_that_fit(&sides, limit);
+                let expected = if limit >= needed { runs } else { 0 };
+                assert_eq!(fit, expected, "of {runs}: {key} in {limit}");
+            }
+        }
+    }
+
+    #[test]
+    fn whether_a_dated_lookup_can_hold_its_matches_does_not_depend_on_threads() {
+        // The disk join cannot hold a key this long, so a lookup that turns to it fails.
+        let long = "x".repeat(2 << 20);
+        let with_long_key = |count: usize| {
+            let dates = [
+                ("dt", "2026-01-15"),
+                ("start", "2026-01-01"),
+                ("end", "2026-02-01"),
+            ];
+            let fields = [("k", "row"), dates[0], dates[1], dates[2]];
+            let HeldRows::Whole(mut rows) = test_rows("s", count, &fields) else {
+                unreachable!("test rows are whole");
+            };
+            let value = long.as_str().into();
+            rows[0].fields.insert("k".into(), Value::String { value });
+            HeldView::Owned(HeldRows::Whole(rows))
+        };
+        let rel = dated_rel();
+        let (left, right) = (with_long_key(20_000), with_long_key(UNIQUE_RIGHT));
+        let (derived, calculated) = (BTreeMap::new(), BTreeMap::new());
+        let sides = Sides::new(&rel, (&left, &right), derived, calculated, false);
+        let cancel = AtomicBool::new(false);
+        let pool = std::sync::Arc::new(crate::admission::MemoryPool::new(usize::MAX));
+        let reservation = pool.reserve("test index");
+        let built = KeyIndex::build(&sides, 1, &reservation, &cancel).unwrap();
+        let Built::Index(index) = built else {
+            panic!("an unlimited pool holds every index");
+        };
+        let needed = index.bytes() + left.len() * (MatchLists::RECORD_BYTES + 4 * size_of::<u32>());
+        assert!(needed > pool.peak_reserved());
+        for limit in [needed - 20_000, needed - 1, needed, needed + 20_000] {
+            let (fit, runs) = dated_runs_that_fit(&sides, limit);
+            let expected = if limit >= needed { runs } else { 0 };
+            assert_eq!(fit, expected, "of {runs}: {limit} for {needed}");
+        }
+    }
+
+    #[test]
+    fn a_kept_index_gives_way_to_one_that_needs_its_memory_to_be_built() {
+        let recipe = test_recipe(serde_json::json!([
+            rel_json("first", "a", "c", false),
+            rel_json("later", "a", "c", false),
+        ]));
+        let refs: Vec<&Relationship> = recipe.relationships.iter().collect();
+        unique_sides(true, |_, rel, sides, cancel| {
+            let kept_right = HeldView::Owned(test_rows("c", 100_000, &[("k", "k")]));
+            let kept_sides = Sides::new(
+                refs[0],
+                (sides.left, &kept_right),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                false,
+            );
+            let policy = test_policy(32 << 20, 1_000_000);
+            let control = RunControl::new(cancel, &policy);
+            let mut finder = PairFinder::new(&refs);
+            finder
+                .find(&recipe, refs[0], &kept_sides, true, &policy, &control)
+                .unwrap();
+            assert_eq!(finder.kept.len(), 1);
+            // Leave too little beside the kept index to build another.
+            let pool = control.memory_pool();
+            let other = pool.reserve("another consumer");
+            other
+                .try_grow(pool.available() - finished_index_bytes(sides, cancel))
+                .unwrap();
+            let pairs = finder
+                .find(&recipe, rel, sides, false, &policy, &control)
+                .unwrap();
+            assert_eq!(pairs.equal_keys, [1; 50]);
+            assert!(finder.kept.is_empty());
+        });
+    }
+
     #[test]
     fn scan_in_parallel_matches_single_threaded_scan() {
         let recipe = test_recipe(serde_json::json!([rel_json("r", "a", "b", false)]));
@@ -677,7 +1042,7 @@ mod tests {
             false,
         );
         let cancel = AtomicBool::new(false);
-        let index = KeyIndex::build(&sides, &cancel).unwrap();
+        let index = KeyIndex::build_unlimited(&sides, &cancel);
         let policy = test_policy(Limits::default().engine_bytes, 1_000_000);
 
         let mut total_parallel = 0;

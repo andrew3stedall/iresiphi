@@ -81,7 +81,8 @@ pub(super) struct TargetCollector<'a> {
     /// Position of the next record.
     pub(super) position: usize,
     pub(super) at_source: bool,
-    /// The records held until spilling begins.
+    /// The records held decoded until spilling begins. Empty while records are held
+    /// encoded, so that all the held records are in one form, in read order.
     pub(super) rows: Vec<Row>,
     /// The key records of the spilled records, and of those in `held`.
     pub(super) keys: KeyRows,
@@ -150,8 +151,20 @@ impl<'a> TargetCollector<'a> {
     pub(super) fn peak(&self) -> usize {
         self.held_peak.max(self.bytes)
     }
+    /// Encode the records held decoded, as those that follow them are held. Their key
+    /// records then come before those of the records that follow. Their bytes were
+    /// counted when they arrived.
+    fn encode_rows(&mut self) -> Result<()> {
+        for row in std::mem::take(&mut self.rows) {
+            crate::spill::encode(&mut self.held, &row);
+            self.held_ends.push(self.held.len());
+            self.held_keys_bytes += self.keys.push(Some(&row), None)?;
+        }
+        Ok(())
+    }
     /// Switch to spilling: every record held so far is spilled in order.
     pub(super) fn begin(&mut self) -> Result<()> {
+        debug_assert!(self.rows.is_empty() || self.held_ends.is_empty());
         self.spilling = true;
         if !self.at_source {
             self.file = Some(std::io::BufWriter::with_capacity(
@@ -228,6 +241,7 @@ impl<'a> TargetCollector<'a> {
             .map(|(p, eligible)| (p.id.clone(), eligible))
             .collect();
         if !self.spilling {
+            debug_assert!(self.rows.is_empty() || self.held_ends.is_empty());
             let mut start = 0;
             let keys = HeldRows::Keys(self.keys.table);
             let mut shared: Option<(&SourceReference, SourceReference)> = None;
@@ -282,6 +296,9 @@ impl RowSink for TargetCollector<'_> {
             self.position < self.policy.limits.lookup_rows,
             "source row count",
         )?;
+        if self.encoded && !self.spilling && !self.rows.is_empty() {
+            self.encode_rows()?;
+        }
         let position = self.position;
         self.position += 1;
         for (population, eligible) in &mut self.populations {
@@ -346,4 +363,84 @@ pub(super) struct Target {
     pub(super) binding: Binding,
     pub(super) admission: Policy,
     pub(super) store: Store,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{key_records::Kept, values::blank_row};
+    use super::*;
+    use std::io::{Read, Seek};
+
+    /// Records held decoded before the collector switched to encodings are spilled in
+    /// the order of their key records.
+    #[test]
+    fn records_held_before_the_switch_to_encodings_keep_their_order() {
+        let recipe: Recipe = serde_json::from_value(serde_json::json!({
+            "format_version": "0.1", "name": "rates", "relationships": [], "outputs": [],
+            "sources": [{"id": "rates", "identity": ["item"], "grain": ["item"],
+                "projection": {"fields": {
+                    "item": {"path": "item", "data_type": {"kind": "string"}}}}}]}))
+        .unwrap();
+        let policy = Policy::default();
+        let mut target = TargetCollector::new(&recipe, &recipe.sources[0], &policy, false);
+        let names = target.names.clone();
+        let file = SourceReference {
+            source: "rates".into(),
+            binding: "b".into(),
+            fingerprint: "f".into(),
+            location: String::new(),
+        };
+        let places = ["file:1 a", "file:1 b", "file:2 a", "file:2 b", "file:2 c"];
+        let record = |place: &str| {
+            let mut row = blank_row(&names, &file);
+            row.reference.location = place.into();
+            let value = Value::String {
+                value: place.into(),
+            };
+            row.fields.insert("item".into(), value);
+            row.raw.insert("item".into(), place.into());
+            row
+        };
+        for place in &places[..2] {
+            target.push(record(place)).unwrap();
+        }
+        target.encoded = true;
+        for place in &places[2..] {
+            let row = record(place);
+            let (mut text, mut key) = (Vec::new(), Vec::new());
+            crate::spill::encode(&mut text, &row);
+            crate::spill::encode_key(&mut key, &row, target.keys.table.names());
+            let ready = Ready {
+                row: None,
+                size: Some(crate::admission::row_json_size(&row)),
+                kept: Some(Kept {
+                    encoded: &key,
+                    file: &file,
+                }),
+                text: Some(&text),
+            };
+            target.push_ready(ready).unwrap();
+        }
+        target.begin().unwrap();
+
+        let (keys, store, _) = target.finish().unwrap();
+        let Some(Store::File {
+            file: mut spill,
+            offsets,
+        }) = store
+        else {
+            panic!("the records are in a spill file");
+        };
+        let mut bytes = Vec::new();
+        spill.rewind().unwrap();
+        spill.read_to_end(&mut bytes).unwrap();
+        let spilled: Vec<_> = (offsets.windows(2))
+            .map(|at| &bytes[at[0] as usize..at[1] as usize])
+            .map(|text| crate::spill::decode(text, &names, &file, None).unwrap())
+            .map(|row| row.reference.location)
+            .collect();
+        let kept: Vec<_> = keys.iter().map(|key| key.location().to_owned()).collect();
+        assert_eq!(spilled, places);
+        assert_eq!(kept, places);
+    }
 }

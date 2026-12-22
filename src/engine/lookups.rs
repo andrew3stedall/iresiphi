@@ -19,6 +19,7 @@ use crate::cancel::RunPhase;
 use crate::held::{HeldRows, HeldView};
 use crate::model::*;
 use crate::validation::{key_path, key_reads, relationship_reads};
+use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -84,6 +85,9 @@ pub(super) struct Outcome {
     /// Matched through more than one qualified candidate that agreed on every
     /// field the recipe reads from the relationship.
     pub(super) agreed_duplicates: bool,
+    /// How the earlier lookups that the key read, and that did not resolve, ended.
+    /// They carry none themselves. Empty for most records.
+    pub(super) carried: Arc<[Outcome]>,
 }
 
 impl Outcome {
@@ -93,6 +97,88 @@ impl Outcome {
             reason: detail.map(|d| format!("{} {status}: {d}", rel.id)),
             inherited: false,
             agreed_duplicates: false,
+            carried: Arc::default(),
+        }
+    }
+
+    /// This outcome alone, then those it carries.
+    fn each(&self) -> impl Iterator<Item = Outcome> {
+        let own = Self {
+            carried: Arc::default(),
+            ..self.clone()
+        };
+        std::iter::once(own).chain(self.carried.iter().cloned())
+    }
+}
+
+/// An earlier lookup that did not resolve.
+#[derive(Clone)]
+struct Unresolved<'a> {
+    outcome: Outcome,
+    dependency: &'a str,
+}
+
+impl Unresolved<'_> {
+    /// The outcome of a lookup of `rel` that found nothing because of this one.
+    fn inherited(self, rel: &Relationship) -> Outcome {
+        let Outcome { status, reason, .. } = self.outcome;
+        let reason = reason.as_deref().unwrap_or(status.as_str());
+        Outcome {
+            status,
+            reason: Some(format!(
+                "{} {status}: requires {} ({reason})",
+                rel.id, self.dependency
+            )),
+            inherited: true,
+            agreed_duplicates: false,
+            carried: Arc::default(),
+        }
+    }
+}
+
+/// What the key of one record met in the earlier lookups it read.
+#[derive(Clone, Default)]
+pub(super) struct KeyReads<'a> {
+    /// The first that did not resolve.
+    blocked: Option<Unresolved<'a>>,
+    /// The outcome of every one that did not, and those that the lookups on the way
+    /// carry, first read first and each once.
+    carried: SmallVec<[Outcome; 1]>,
+}
+
+/// The reads of each record, `None` where every lookup resolved and carried nothing.
+/// Empty when that holds for all of them.
+pub(super) type EachReads<'a> = Vec<Option<Box<KeyReads<'a>>>>;
+
+impl<'a> KeyReads<'a> {
+    fn carry(&mut self, outcomes: impl Iterator<Item = Outcome>) {
+        for outcome in outcomes {
+            if !self.carried.contains(&outcome) {
+                self.carried.push(outcome);
+            }
+        }
+    }
+
+    /// Add what was read after this.
+    pub(super) fn add(&mut self, later: &Self) {
+        if self.blocked.is_none() {
+            self.blocked.clone_from(&later.blocked);
+        }
+        self.carry(later.carried.iter().cloned());
+    }
+}
+
+/// Add the reads of one key to those of the keys before it.
+fn add_reads<'a>(all: &mut EachReads<'a>, key: EachReads<'a>) {
+    if all.is_empty() {
+        *all = key;
+        return;
+    }
+    for (all, key) in all.iter_mut().zip(key) {
+        match (all, key) {
+            (_, None) => {}
+            (Some(all), Some(key)) => all.add(&key),
+            (all, key) => *all = key,
         }
     }
 }
@@ -261,7 +347,7 @@ impl<'a> Matcher<'a, '_> {
         let mut left = records.every(&rel.from);
         let DerivedKeys {
             mut by_key,
-            mut blocked,
+            mut reads,
         } = derive_keys(records, &self.matches, rel, &left, self.cancel)?;
         // Range evaluation also needs these keys in the row itself.
         if !by_key.is_empty() && !rel.range_keys.is_empty() {
@@ -301,8 +387,8 @@ impl<'a> Matcher<'a, '_> {
         )?;
         let outcomes: Outcomes = (0..sides.left.len())
             .map(|l| {
-                let blocked = blocked.get_mut(l).and_then(Option::take);
-                outcome(&sides, &pairs, l, claims.shared[l], agreed[l], blocked)
+                let reads = reads.get_mut(l).and_then(Option::take);
+                outcome(&sides, &pairs, l, claims.shared[l], agreed[l], reads)
             })
             .collect();
         if rel.cardinality != Cardinality::OneToMany {
@@ -424,9 +510,8 @@ impl<'a> Matcher<'a, '_> {
 /// The keys of a relationship that are read through earlier lookups or calculated.
 struct DerivedKeys<'a> {
     by_key: BTreeMap<&'a str, DerivedKey<'a>>,
-    /// For each left record, the earlier lookup that did not resolve, as the
-    /// outcome of this one. Empty when they all did.
-    blocked: Vec<Option<Outcome>>,
+    /// For each left record, the earlier lookups its keys read that did not resolve.
+    reads: EachReads<'a>,
 }
 
 /// Follow the keys of `rel` that are read through earlier lookups from each of its
@@ -440,7 +525,7 @@ fn derive_keys<'a>(
 ) -> Result<DerivedKeys<'a>> {
     let recipe = records.recipe;
     let mut by_key = BTreeMap::new();
-    let mut blocked = Vec::new();
+    let mut reads = EachReads::new();
     // In the order they are declared, so the first that did not resolve is named.
     for key in &rel.from_keys {
         if by_key.contains_key(key.name.as_str()) {
@@ -450,36 +535,33 @@ fn derive_keys<'a>(
         let mut bridges = Vec::new();
         for (path, field) in key_reads(recipe, &rel.from, key) {
             if !path.is_empty() {
-                let bridge = follow(
-                    records,
-                    matches,
-                    rel,
-                    (&path, field),
-                    &mut blocked,
-                    left,
-                    cancel,
-                )?;
-                bridges.push((path, field, bridge));
+                let (bridge, met) = follow(records, matches, (&path, field), left, cancel)?;
+                bridges.push((path, field, bridge, met));
             }
         }
         let derived = match &key.calculation {
             Some(calculation) => {
                 let read = |i: usize, name: &str, path: &[String]| {
-                    let value = if path.is_empty() {
-                        Some(left.at(i).value(name))
-                    } else {
-                        bridges
-                            .iter()
-                            .find(|(by, field, _)| *field == name && by.iter().eq(path))
-                            .map(|(_, _, bridge)| bridge.value(i))
-                    };
-                    value.map_or(Value::Null, ValueRef::to_value)
+                    if path.is_empty() {
+                        return (left.at(i).value(name).to_value(), None);
+                    }
+                    let through = bridges
+                        .iter()
+                        .find(|(by, field, ..)| *field == name && by.iter().eq(path));
+                    through.map_or((Value::Null, None), |(_, _, bridge, met)| {
+                        let met = met.get(i).and_then(Option::as_deref);
+                        (bridge.value(i).to_value(), met)
+                    })
                 };
-                let values = calculate(recipe, rel, calculation, left, read, cancel)?;
+                let (values, met) = calculate(recipe, rel, calculation, left, read, cancel)?;
+                add_reads(&mut reads, met);
                 DerivedKey::Calculated(values)
             }
             None => match bridges.pop() {
-                Some((_, _, bridge)) => DerivedKey::Bridged(bridge),
+                Some((_, _, bridge, met)) => {
+                    add_reads(&mut reads, met);
+                    DerivedKey::Bridged(bridge)
+                }
                 None => continue,
             },
         };
@@ -489,72 +571,64 @@ fn derive_keys<'a>(
         let name = range.value.as_str();
         let (path, field) = key_path(recipe, &rel.from, name);
         if !path.is_empty() && !by_key.contains_key(name) {
-            let bridge = follow(
-                records,
-                matches,
-                rel,
-                (&path, field),
-                &mut blocked,
-                left,
-                cancel,
-            )?;
+            let (bridge, met) = follow(records, matches, (&path, field), left, cancel)?;
+            add_reads(&mut reads, met);
             by_key.insert(name, DerivedKey::Bridged(bridge));
         }
     }
-    Ok(DerivedKeys { by_key, blocked })
+    Ok(DerivedKeys { by_key, reads })
 }
 
-/// Follow `path` from each of the `left` records of `rel` to the record whose `field`
-/// is read. Where an earlier lookup did not resolve, `blocked` says so.
+/// Follow `path` from each of the `left` records to the record whose `field` is read,
+/// and say what each met on the way.
 fn follow<'a>(
     records: Records<'a>,
     matches: &Matches,
-    rel: &Relationship,
-    (path, field): (&[&str], &'a str),
-    blocked: &mut Vec<Option<Outcome>>,
+    (path, field): (&[&'a str], &'a str),
     left: &HeldView<'_>,
     cancel: &AtomicBool,
-) -> Result<Bridge<'a>> {
+) -> Result<(Bridge<'a>, EachReads<'a>)> {
     let count = left.len();
     let lookups: Vec<_> = path
         .iter()
         .map(|&id| (&matches.outcomes[id], &matches.candidates[id], id))
         .collect();
     let mut positions = Vec::with_capacity(count);
+    let mut reads = EachReads::new();
     for i in 0..count {
         if i % LINE_CHUNK == 0 {
             check(cancel)?;
         }
         let mut position = i;
+        let mut met = KeyReads::default();
         for &(outcomes, candidates, dependency) in &lookups {
             let outcome = &outcomes[position];
             if outcome.status != RowStatus::Matched {
-                blocked.resize(count, None);
-                blocked[i].get_or_insert_with(|| Outcome {
-                    status: outcome.status,
-                    reason: Some(format!(
-                        "{} {}: requires {dependency} ({})",
-                        rel.id,
-                        outcome.status,
-                        outcome.reason.as_deref().unwrap_or(outcome.status.as_str())
-                    )),
-                    inherited: true,
-                    agreed_duplicates: false,
+                met.carry(outcome.each());
+                met.blocked = Some(Unresolved {
+                    outcome: outcome.clone(),
+                    dependency,
                 });
                 position = UNRESOLVED;
                 break;
             }
+            met.carry(outcome.carried.iter().cloned());
             position = candidates[position][0] as usize;
         }
         positions.push(position);
+        if !met.carried.is_empty() {
+            reads.resize(count, None);
+            reads[i] = Some(Box::new(met));
+        }
     }
     let last = path.last().expect("non-empty path");
     let reached = relationship(records.recipe, last);
-    Ok(Bridge {
+    let bridge = Bridge {
         targets: records.every(&reached.to),
         field,
         positions,
-    })
+    };
+    Ok((bridge, reads))
 }
 
 /// The left records with only the keys and the date of `rel`, the derived ones included.
@@ -632,15 +706,34 @@ impl Claims {
 }
 
 /// How the lookup of left record `l` resolved. Every qualified candidate has been
-/// counted, so only a single one, or several that agree, selects a value.
+/// counted, so only a single one, or several that agree, selects a value. A key may
+/// match although an earlier lookup it read did not resolve, by a fallback: the
+/// outcome then carries that lookup's.
 fn outcome(
     sides: &Sides<'_>,
     pairs: &Pairs,
     l: usize,
     shared: bool,
     agreed: bool,
-    blocked: Option<Outcome>,
+    reads: Option<Box<KeyReads<'_>>>,
 ) -> Outcome {
+    let KeyReads { blocked, carried } = reads.map(|reads| *reads).unwrap_or_default();
+    let to_one = sides.rel.cardinality != Cardinality::OneToMany;
+    if let Some(unresolved) = blocked
+        && to_one
+        && pairs.found[l].is_empty()
+    {
+        return unresolved.inherited(sides.rel);
+    }
+    let mut outcome = own_outcome(sides, pairs, l, shared, agreed);
+    if !carried.is_empty() {
+        outcome.carried = carried.into_iter().collect();
+    }
+    outcome
+}
+
+/// How the lookup of left record `l` resolved, whatever its key read.
+fn own_outcome(sides: &Sides<'_>, pairs: &Pairs, l: usize, shared: bool, agreed: bool) -> Outcome {
     let rel = sides.rel;
     let found = pairs.found[l].len();
     if rel.cardinality == Cardinality::OneToMany {
@@ -659,16 +752,17 @@ fn outcome(
         return Outcome::new(rel, RowStatus::Ambiguous, Some(reason.into()));
     }
     match found {
-        0 => blocked.unwrap_or_else(|| {
+        0 => {
             let reason = why_unmatched(sides, l, pairs.equal_keys[l]);
             Outcome::new(rel, RowStatus::Unmatched, Some(reason))
-        }),
+        }
         1 => Outcome::new(rel, RowStatus::Matched, None),
         n if agreed => Outcome {
             status: RowStatus::Matched,
             reason: Some(format!("{} matched: {n} agreeing candidates", rel.id)),
             inherited: false,
             agreed_duplicates: true,
+            carried: Arc::default(),
         },
         n => Outcome::new(
             rel,
@@ -776,7 +870,8 @@ fn collect_upstream_agreed(
 }
 
 /// Value of `source.field` reached from anchor record `row` along the named
-/// to-one `path`. An unresolved lookup yields null and records its outcome.
+/// to-one `path`. An unresolved lookup yields null and records its outcome. Those that
+/// a lookup carries are recorded after its own, whether or not it resolved.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_path(
     recipe: &Recipe,
@@ -802,12 +897,13 @@ pub(super) fn resolve_path(
         let outcome = &matches.outcomes[&rel.id][position];
         if outcome.status != RowStatus::Matched || matches.candidates[&rel.id][position].is_empty()
         {
-            reasons.push(outcome.clone());
+            reasons.extend(outcome.each());
             return Ok(Value::Null);
         }
         if outcome.agreed_duplicates {
             reasons.push(outcome.clone());
         }
+        reasons.extend(outcome.carried.iter().cloned());
         if matches.has_agreements {
             collect_upstream_agreed(recipe, matches, rel, position, reasons);
         }

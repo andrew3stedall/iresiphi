@@ -90,6 +90,8 @@ workloads noted where they differ.
    evidence).** For each output row and column that is not a plain field or
    literal, `engine::prepare` converts the expression to `serde_json::Value`,
    walks it, and deserializes it back into an `Expr`.
+   Columns, measures and filters no longer do this: see
+   [grouped outputs with many measures](summary-measures.md).
 
 6. **Keys are JSON strings (3 % at 100k, 9 % at 400k).** `canonical_key` builds
    every lookup, identity and group key by serializing a `Vec<Value>` to a JSON

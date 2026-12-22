@@ -67,6 +67,7 @@ Structured error hierarchy carrying Rust diagnostic records and (for run failure
 - **Use-after-close protection**: Calling any method or reading any property (except `.closed`, and `batch_row_limit`/`repr` on `RunResult`) on a closed handle raises [`HandleClosedError`](../exceptions/handle-closed-error.md) (`code == "HANDLE_CLOSED"`).
 - **Independent Python copies**: Any Python dicts, lists, scalars, manifests, or diagnostics already returned before `.close()` remain valid and independent.
 - **Snapshot isolation**: Executing a [`Recipe`](recipe.md) snapshots its Rust value at start, so closing a handle while another thread is running does not corrupt the in-flight run.
+- **Thread safety**: Handles may be used from several threads. Closing one makes later calls raise [`HandleClosedError`](../exceptions/handle-closed-error.md); a call already copying keeps its values. See [Threads](../../support.md#threads).
 
 ---
 

@@ -204,8 +204,8 @@ pub(crate) struct Assignment {
     pub value: Value,
     /// Reason the row is unresolved (a recipient whose partition has no quantity).
     pub unresolved: Option<String>,
+    pub recipient: bool,
     status: MemberStatus,
-    recipient: bool,
     partition: Option<u32>,
     weight: Value,
 }
@@ -292,6 +292,35 @@ fn plain(row: &Row, keys: &[String]) -> Json {
     )
 }
 
+/// The error for a partition whose assigned sum plus residual is not its quantity.
+/// The amounts come from the data, so they go in the error's values, which the
+/// policy must allow, and never in its message.
+fn conservation_error(
+    name: &str,
+    sum: &BigInt,
+    residual: &BigInt,
+    units: &BigInt,
+    scale: u8,
+    diagnostic_values: bool,
+) -> Error {
+    Error::new(
+        "ALLOCATION_CONSERVATION",
+        Phase::Allocation,
+        format!(
+            "allocation {name} does not conserve its quantity in one partition: the assigned sum plus the residual differs from the quantity"
+        ),
+    )
+    .with_check("allocation.conservation")
+    .with_values(
+        diagnostic_values,
+        vec![json!({
+            "assigned": render(sum, scale),
+            "residual": render(residual, scale),
+            "quantity": render(units, scale),
+        })],
+    )
+}
+
 /// Allocate `allocation` of `output` over `members`. `quantities` are the
 /// records of the quantity source, each one partition.
 pub(crate) fn allocate(
@@ -299,6 +328,7 @@ pub(crate) fn allocate(
     allocation: &Allocation,
     quantities: &[Row],
     members: &[Member],
+    diagnostic_values: bool,
     cancel: &AtomicBool,
 ) -> Result<Outcome> {
     let subject = format!("output:{}/allocation:{}", output.id, allocation.name);
@@ -306,7 +336,6 @@ pub(crate) fn allocate(
         Error::new(code, Phase::Allocation, message)
             .with_subject(subject.clone())
             .with_check(check)
-            .with_outputs(vec![output.id.clone()])
             .with_affected(affected.len(), affected)
     };
     let scale = allocation.scale;
@@ -499,18 +528,16 @@ pub(crate) fn allocate(
         let conserved = &sum + &result.residual == units
             && (allocation.residual == ResidualPolicy::Report || result.residual.is_zero());
         if !conserved {
-            return Err(fail(
-                "ALLOCATION_CONSERVATION",
-                "allocation.conservation",
-                format!(
-                    "allocation {} does not conserve its quantity in one partition: assigned {} plus residual {} differs from {}",
-                    allocation.name,
-                    render(&sum, scale),
-                    render(&result.residual, scale),
-                    render(&units, scale)
-                ),
-                vec![&row.reference],
-            ));
+            return Err(conservation_error(
+                &allocation.name,
+                &sum,
+                &result.residual,
+                &units,
+                scale,
+                diagnostic_values,
+            )
+            .with_subject(subject.clone())
+            .with_affected(1, [&row.reference]));
         }
         let limit = ten(u32::from(crate::scalar::MAX_PRECISION));
         for (k, &i) in recipients.iter().enumerate() {
@@ -594,7 +621,6 @@ pub(crate) fn allocate(
             .warning()
             .with_subject(subject.clone())
             .with_check("allocation.coverage")
-            .with_outputs(vec![output.id.clone()])
             .with_affected(missing.len(), missing),
         );
     }
@@ -734,6 +760,31 @@ mod tests {
     }
 
     #[test]
+    fn a_conservation_error_shows_amounts_only_when_the_policy_allows_values() {
+        let amounts = json!({"assigned": "9.99", "residual": "0.00", "quantity": "10.00"});
+        for (diagnostic_values, values) in [(false, None), (true, Some(vec![amounts]))] {
+            let error = conservation_error(
+                "share",
+                &BigInt::from(999),
+                &BigInt::zero(),
+                &BigInt::from(1000),
+                2,
+                diagnostic_values,
+            );
+            assert_eq!(error.code, "ALLOCATION_CONSERVATION");
+            assert_eq!(error.check.as_deref(), Some("allocation.conservation"));
+            assert_eq!(
+                error.message,
+                "allocation share does not conserve its quantity in one partition: the assigned sum plus the residual differs from the quantity"
+            );
+            for amount in ["9.99", "0.00", "10.00"] {
+                assert!(!error.message.contains(amount), "{amount}");
+            }
+            assert_eq!(error.values, values);
+        }
+    }
+
+    #[test]
     fn outcome_evidence_is_built_on_demand_for_every_member_status() {
         let output: Output = serde_json::from_value(json!({
             "id": "out",
@@ -809,6 +860,7 @@ mod tests {
             &allocation,
             &quantities,
             &members,
+            false,
             &AtomicBool::new(false),
         )
         .unwrap();

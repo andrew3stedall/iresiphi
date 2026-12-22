@@ -15,12 +15,19 @@
 //! the run's shared [`CancellationToken`], waits for the worker to finish and
 //! raises `iresiphi.errors.RunInterrupted` (a `KeyboardInterrupt` subclass)
 //! carrying the run report.
+//!
+//! No Python code runs while a handle's mutex is held: a thread that held it while
+//! the interpreter switched threads would freeze every other user of the handle.
+//! `Recipe`, `Catalog` and `RunResult` keep their value in a [`guarded::Guarded`], and
+//! the iterators their position, which enforces this. Errors and Python objects are
+//! built after it returns. So an iterator first claims its next records under the lock
+//! ([`PyRun::claim`]) and then copies them, and each record goes to one caller.
 use crate::{
     Cancellation, CancellationToken, Error, ExecutionContext, Policy, Recipe, RunPhase, RunReport,
     RunStatus,
     access::Access,
     model::{Catalog, Phase, Severity, Value},
-    validation::CheckStatus,
+    validation::{CheckStatus, DataChecks},
 };
 use pyo3::{
     exceptions::{PyKeyboardInterrupt, PyRuntimeError, PyUnicodeEncodeError},
@@ -30,9 +37,11 @@ use pyo3::{
 };
 use serde_json::Value as Json;
 use std::{
+    collections::BTreeMap,
     io::Write,
+    ops::Range,
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -45,6 +54,42 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 const SIGNAL_CHECK: Duration = Duration::from_millis(50);
 /// Hard cap on rows copied into Python per batch.
 const MAX_BATCH_ROWS: usize = 8192;
+
+mod guarded {
+    use pyo3::{Python, sync::MutexExt};
+    use std::sync::Mutex;
+
+    /// The Rust value behind a Python handle. No Python code may run while its lock
+    /// is held: no Python API call, no `PyErr`, no import, and no creation or drop
+    /// of a Python object.
+    ///
+    /// Python code can switch threads. The next thread could then wait for this lock
+    /// while it holds the interpreter, which the lock's holder needs to go on, and
+    /// the process would freeze. So [`Guarded::with`] is the only way to the value,
+    /// and its closure must be `Send`: one that captures `Python<'_>` or
+    /// `Bound<'_, _>` does not compile. Return a Rust value or error from the
+    /// closure, and convert it to Python afterwards.
+    ///
+    /// Never put a `Py<T>` in here. It is `Send`, so the compiler allows it, but
+    /// dropping one can run Python code.
+    pub(super) struct Guarded<T>(Mutex<T>);
+
+    impl<T> Guarded<T> {
+        pub(super) fn new(value: T) -> Self {
+            Self(Mutex::new(value))
+        }
+        /// Run `f` on the value under the lock. The interpreter is released while
+        /// this waits for another thread. A poisoned lock is used as it is.
+        pub(super) fn with<R>(&self, py: Python<'_>, f: impl FnOnce(&mut T) -> R + Send) -> R {
+            let mut guard = self
+                .0
+                .lock_py_attached(py)
+                .unwrap_or_else(|e| e.into_inner());
+            f(&mut guard)
+        }
+    }
+}
+use guarded::Guarded;
 
 // ---------------------------------------------------------------------------
 // Errors: every failure is an `iresiphi.errors` exception carrying a full record.
@@ -60,7 +105,7 @@ fn raise(py: Python<'_>, class: &str, error: &Error, report: Option<Py<PyRun>>) 
         let classes = py.import("iresiphi.errors")?;
         let mut value = serde_json::to_value(error)
             .map_err(|e| PyRuntimeError::new_err(format!("INTERNAL_ERROR: {e}")))?;
-        let report_id = report.as_ref().and_then(|r| r.get().run_id_unchecked());
+        let report_id = report.as_ref().and_then(|r| r.get().run_id_unchecked(py));
         value["report_id"] = report_id.clone().map(Json::String).unwrap_or(Json::Null);
         let record = json_to_py(py, &value)?;
         let instance = classes.getattr(class)?.call1((record, report, report_id))?;
@@ -322,25 +367,28 @@ fn to_py<T: serde::Serialize>(py: Python<'_>, value: &T) -> PyResult<Py<PyAny>> 
 /// A validated, Rust-owned `.iresiphi` recipe.
 #[pyclass(name = "Recipe", module = "iresiphi._native", frozen)]
 struct PyRecipe {
-    inner: Mutex<Option<Recipe>>,
+    inner: Guarded<Option<Recipe>>,
 }
 impl PyRecipe {
     fn owned(recipe: Recipe) -> Self {
         Self {
-            inner: Mutex::new(Some(recipe)),
+            inner: Guarded::new(Some(recipe)),
         }
     }
     /// A copy of the recipe; the copy is what runs, so closing a handle never
     /// affects work already started.
     fn snapshot(&self, py: Python<'_>) -> PyResult<Recipe> {
-        self.with(py, |r| Ok(r.clone()))
+        self.recipe(py, |r| r.clone())
     }
-    fn with<T>(&self, py: Python<'_>, f: impl FnOnce(&mut Recipe) -> PyResult<T>) -> PyResult<T> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.as_mut() {
-            Some(recipe) => f(recipe),
-            None => Err(closed_error(py, "Recipe")),
-        }
+    /// Run `f` on the recipe under its lock; the closed error is built after.
+    fn recipe<R: Send>(
+        &self,
+        py: Python<'_>,
+        f: impl FnOnce(&mut Recipe) -> R + Send,
+    ) -> PyResult<R> {
+        self.inner
+            .with(py, |slot| slot.as_mut().map(f))
+            .ok_or_else(|| closed_error(py, "Recipe"))
     }
 }
 #[pymethods]
@@ -359,34 +407,30 @@ impl PyRecipe {
         Ok(Self::owned(recipe))
     }
     fn to_json(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| {
-            r.to_json().map_err(|e| iresiphi_error(py, &e.completed()))
-        })
+        self.recipe(py, |r| r.to_json())?
+            .map_err(|e| iresiphi_error(py, &e.completed()))
     }
     fn canonical_json(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| {
-            r.canonical_json()
-                .map_err(|e| iresiphi_error(py, &e.completed()))
-        })
+        self.recipe(py, |r| r.canonical_json())?
+            .map_err(|e| iresiphi_error(py, &e.completed()))
     }
     /// SHA-256 of the canonical JSON: the recipe's semantic identity.
     #[getter]
     fn hash(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| {
-            r.hash().map_err(|e| iresiphi_error(py, &e.completed()))
-        })
+        self.recipe(py, |r| r.hash())?
+            .map_err(|e| iresiphi_error(py, &e.completed()))
     }
     #[getter]
     fn name(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| Ok(r.name.clone()))
+        self.recipe(py, |r| r.name.clone())
     }
     #[getter]
     fn format_version(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| Ok(r.format_version.clone()))
+        self.recipe(py, |r| r.format_version.clone())
     }
     /// The recipe as plain portable data (tagged literals stay tagged strings).
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.with(py, |r| to_py(py, &*r))
+        to_py(py, &self.snapshot(py)?)
     }
     /// `validate(recipe)` or, with bindings and policy, bound validation with
     /// `data_checks` `"none"` (default) or `"full"`.
@@ -399,9 +443,11 @@ impl PyRecipe {
         data_checks: &str,
     ) -> PyResult<Py<PyAny>> {
         let recipe = self.snapshot(py)?;
+        let data_checks = DataChecks::parse(data_checks)
+            .map_err(|error| iresiphi_error(py, &error.completed()))?;
         let report = match (bindings, policy) {
             (None, None) => {
-                if data_checks != "none" {
+                if data_checks != DataChecks::None {
                     return Err(iresiphi_error(
                         py,
                         &record(
@@ -413,7 +459,7 @@ impl PyRecipe {
                 }
                 crate::validate(&recipe)
             }
-            (Some(bindings), policy) if data_checks == "full" => {
+            (Some(bindings), policy) if data_checks == DataChecks::Full => {
                 let Access {
                     bindings, policy, ..
                 } = arguments(py, bindings, policy, None)?;
@@ -427,7 +473,7 @@ impl PyRecipe {
                             &recipe,
                             &bindings,
                             &policy,
-                            "full",
+                            data_checks,
                             &worker_token,
                         )
                     })?;
@@ -462,10 +508,9 @@ impl PyRecipe {
                 let Access {
                     bindings, policy, ..
                 } = arguments(py, bindings, policy, None)?;
-                let data_checks = data_checks.to_owned();
-                // Full data checks read sources: do that work detached.
+                // Checking the schemas opens the sources: do that work detached.
                 py.detach(move || {
-                    crate::validation::validate_bound(&recipe, &bindings, &policy, &data_checks)
+                    crate::validation::validate_bound(&recipe, &bindings, &policy, data_checks)
                 })
             }
             _ => {
@@ -541,14 +586,13 @@ impl PyRecipe {
         alias: Option<&str>,
     ) -> PyResult<()> {
         let catalog = catalog.snapshot(py)?;
-        self.with(py, |r| {
+        self.recipe(py, |r| {
             let mut updated = r.clone();
-            updated
-                .bundle_from(&catalog, id, alias)
-                .map_err(|e| iresiphi_error(py, &e.completed()))?;
+            updated.bundle_from(&catalog, id, alias)?;
             *r = updated;
             Ok(())
-        })
+        })?
+        .map_err(|e: Error| iresiphi_error(py, &e.completed()))
     }
     #[pyo3(signature = (id, provenance=None))]
     fn bundle_definition(
@@ -557,22 +601,20 @@ impl PyRecipe {
         id: &str,
         provenance: Option<String>,
     ) -> PyResult<()> {
-        self.with(py, |r| {
+        self.recipe(py, |r| {
             let mut updated = r.clone();
-            updated
-                .bundle_definition(id, provenance)
-                .map_err(|e| iresiphi_error(py, &e.completed()))?;
+            updated.bundle_definition(id, provenance)?;
             *r = updated;
             Ok(())
-        })
+        })?
+        .map_err(|e: Error| iresiphi_error(py, &e.completed()))
     }
     /// Write this recipe as a new, readable `.iresiphi` file with the same hash. An
     /// existing file is never replaced.
     fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
-        let text = self.with(py, |r| {
-            r.to_readable_json()
-                .map_err(|e| iresiphi_error(py, &e.completed()))
-        })?;
+        let text = self
+            .recipe(py, |r| r.to_readable_json())?
+            .map_err(|e| iresiphi_error(py, &e.completed()))?;
         let mut file = std::fs::File::create_new(path)?;
         Ok(file.write_all(text.as_bytes())?)
     }
@@ -581,26 +623,26 @@ impl PyRecipe {
         Ok(Self::owned(self.snapshot(py)?))
     }
     /// Release the Rust recipe. Repeated close is harmless.
-    fn close(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+    fn close(&self, py: Python<'_>) {
+        // Taken under the lock, freed after it.
+        let taken = self.inner.with(py, |slot| slot.take());
+        drop(taken);
     }
     #[getter]
-    fn closed(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_none()
+    fn closed(&self, py: Python<'_>) -> bool {
+        self.inner.with(py, |slot| slot.is_none())
     }
     fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
     fn __exit__(
         &self,
+        py: Python<'_>,
         _kind: &Bound<'_, PyAny>,
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> bool {
-        self.close();
+        self.close(py);
         false
     }
 }
@@ -624,14 +666,12 @@ fn arguments(
 /// An in-memory catalog of reusable declarations.
 #[pyclass(name = "Catalog", module = "iresiphi._native", frozen)]
 struct PyCatalog {
-    inner: Mutex<Option<Catalog>>,
+    inner: Guarded<Option<Catalog>>,
 }
 impl PyCatalog {
     fn snapshot(&self, py: Python<'_>) -> PyResult<Catalog> {
         self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .with(py, |slot| slot.clone())
             .ok_or_else(|| closed_error(py, "Catalog"))
     }
 }
@@ -642,29 +682,29 @@ impl PyCatalog {
         let catalog: Catalog = parse_argument(document, "INVALID_CATALOG", Phase::Catalog)
             .map_err(|e| iresiphi_error(py, &e))?;
         Ok(Self {
-            inner: Mutex::new(Some(catalog)),
+            inner: Guarded::new(Some(catalog)),
         })
     }
-    fn close(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+    fn close(&self, py: Python<'_>) {
+        // Taken under the lock, freed after it.
+        let taken = self.inner.with(py, |slot| slot.take());
+        drop(taken);
     }
     #[getter]
-    fn closed(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_none()
+    fn closed(&self, py: Python<'_>) -> bool {
+        self.inner.with(py, |slot| slot.is_none())
     }
     fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
     fn __exit__(
         &self,
+        py: Python<'_>,
         _kind: &Bound<'_, PyAny>,
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> bool {
-        self.close();
+        self.close(py);
         false
     }
 }
@@ -695,22 +735,16 @@ impl PyToken {
     /// Cancel as soon as a run using this token enters `phase`
     /// (`"parse"`, `"join"`, `"write"` or `"committed"`).
     fn cancel_at(&self, py: Python<'_>, phase: &str) -> PyResult<()> {
-        let phase = match phase {
-            "parse" => RunPhase::Parse,
-            "join" => RunPhase::Join,
-            "write" => RunPhase::Write,
-            "committed" => RunPhase::Committed,
-            other => {
-                return Err(iresiphi_error(
-                    py,
-                    &record(
-                        "INVALID_ARGUMENT",
-                        Phase::Cancellation,
-                        format!("unknown run phase {other:?}"),
-                    ),
-                ));
-            }
-        };
+        let phase = RunPhase::named(phase).ok_or_else(|| {
+            iresiphi_error(
+                py,
+                &record(
+                    "INVALID_ARGUMENT",
+                    Phase::Cancellation,
+                    format!("unknown run phase {phase:?}"),
+                ),
+            )
+        })?;
         self.inner.cancel_at(phase);
         Ok(())
     }
@@ -723,7 +757,7 @@ impl PyToken {
 /// tables and evidence, owned by Rust until `close()`.
 #[pyclass(name = "RunResult", module = "iresiphi._native", frozen)]
 struct PyRun {
-    inner: Mutex<Option<Arc<RunReport>>>,
+    inner: Guarded<Option<Arc<RunReport>>>,
     batch_rows: usize,
     batch_bytes: usize,
 }
@@ -735,17 +769,13 @@ enum Records {
 impl PyRun {
     fn report(&self, py: Python<'_>) -> PyResult<Arc<RunReport>> {
         self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .with(py, |slot| slot.clone())
             .ok_or_else(|| closed_error(py, "RunResult"))
     }
-    fn run_id_unchecked(&self) -> Option<String> {
+    /// The run id, or `None` once closed. [`raise`] calls this, so it must not raise.
+    fn run_id_unchecked(&self, py: Python<'_>) -> Option<String> {
         self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|r| r.run_id.clone())
+            .with(py, |slot| slot.as_ref().map(|r| r.run_id.clone()))
     }
     fn limit(&self, py: Python<'_>, rows: Option<usize>) -> PyResult<usize> {
         let cap = self.batch_rows;
@@ -780,28 +810,17 @@ impl PyRun {
             .table(name)
             .map_err(|error| iresiphi_error(py, &error.completed()))
     }
-    fn evidence_of<'a>(
-        py: Python<'_>,
-        report: &'a RunReport,
-        kind: &str,
-    ) -> PyResult<&'a [serde_json::Value]> {
-        report
-            .evidence_of(kind)
-            .map_err(|error| iresiphi_error(py, &error.completed()))
-    }
-    fn columns(report: &RunReport, name: &str) -> Option<Vec<String>> {
+    /// The columns of a table in declared order.
+    fn columns(report: &RunReport, name: &str) -> Vec<String> {
         report.manifest["schema"][name]["columns"]
             .as_array()
-            .map(|columns| {
-                columns
-                    .iter()
-                    .filter_map(|c| c["name"].as_str().map(str::to_owned))
-                    .collect()
-            })
+            .into_iter()
+            .flatten()
+            .filter_map(|column| column["name"].as_str().map(str::to_owned))
+            .collect()
     }
     /// Copy at most `rows` records starting at `offset`, stopping before the
     /// batch's decoded size would exceed the policy's per-batch byte budget.
-    /// Returns the copied records and the next offset (`None` at the end).
     fn copy_batch<'py>(
         &self,
         py: Python<'py>,
@@ -809,86 +828,149 @@ impl PyRun {
         name: &str,
         offset: usize,
         rows: Option<usize>,
-    ) -> PyResult<(Bound<'py, PyList>, Option<usize>)> {
+    ) -> PyResult<Bound<'py, PyList>> {
         let rows = self.limit(py, rows)?;
         let report = self.report(py)?;
-        let list = PyList::empty(py);
-        let mut bytes = 0usize;
-        let over = |py: Python<'_>, size: usize| {
-            iresiphi_error(
-                py,
-                &record(
-                    "RESOURCE_LIMIT",
-                    Phase::Python,
-                    format!(
-                        "one record of {size} decoded bytes exceeds the batch byte limit {}",
-                        self.batch_bytes
-                    ),
-                )
-                .with_check("budget".to_string()),
-            )
-        };
-        let total;
-        let mut index = offset;
-        match records {
-            Records::Table => {
-                let table = Self::table(py, &report, name)?;
-                total = table.len();
-                let order = Self::columns(&report, name);
-                while index < total && index - offset < rows {
-                    let row = &table[index];
-                    let size: usize = row.iter().map(|(k, v)| k.len() + 16 + value_bytes(v)).sum();
-                    if size > self.batch_bytes {
-                        return Err(over(py, size));
-                    }
-                    if bytes + size > self.batch_bytes {
-                        break;
-                    }
-                    bytes += size;
-                    let dict = PyDict::new(py);
-                    match &order {
-                        Some(order) => {
-                            for column in order {
-                                if let Some(value) = row.get(column) {
-                                    dict.set_item(column, value_to_py(py, value)?)?;
-                                }
-                            }
-                            for (column, value) in row {
-                                if !order.contains(column) {
-                                    dict.set_item(column, value_to_py(py, value)?)?;
-                                }
-                            }
-                        }
-                        None => {
-                            for (column, value) in row {
-                                dict.set_item(column, value_to_py(py, value)?)?;
-                            }
-                        }
-                    }
-                    list.append(dict)?;
-                    index += 1;
-                }
+        let range = plan_batch(&report, records, name, offset, rows, self.batch_bytes)
+            .map_err(|error| iresiphi_error(py, &error))?;
+        copy_range(py, &report, records, name, range)
+    }
+    /// Claim the next records for one caller of a shared iterator. `None` is the end.
+    ///
+    /// The cursor moves under its lock, before anything is copied, so no two callers
+    /// get the same record. An error leaves the cursor where it is, so every later
+    /// call meets it again. The caller copies from the returned report, which a
+    /// `close` in the meantime does not take away.
+    fn claim(
+        &self,
+        py: Python<'_>,
+        records: Records,
+        name: &str,
+        next: &Guarded<Option<usize>>,
+        rows: usize,
+    ) -> PyResult<Option<(Arc<RunReport>, Range<usize>)>> {
+        let report = self.report(py)?;
+        let claimed = next.with(py, |next| {
+            let Some(offset) = *next else {
+                return Ok(None);
+            };
+            let range = plan_batch(&report, records, name, offset, rows, self.batch_bytes)?;
+            if range.is_empty() {
+                *next = None;
+                return Ok(None);
             }
-            Records::Evidence => {
-                let evidence = Self::evidence_of(py, &report, name)?;
-                total = evidence.len();
-                while index < total && index - offset < rows {
-                    let size = crate::admission::evidence_size(&evidence[index])
-                        .map_err(|error| iresiphi_error(py, &error.completed()))?;
-                    if size > self.batch_bytes {
-                        return Err(over(py, size));
-                    }
-                    if bytes + size > self.batch_bytes {
-                        break;
-                    }
-                    bytes += size;
-                    list.append(json_to_py(py, &evidence[index])?)?;
-                    index += 1;
-                }
+            *next = Some(range.end);
+            Ok(Some(range))
+        });
+        claimed
+            .map(|range| range.map(|range| (report, range)))
+            .map_err(|error| iresiphi_error(py, &error))
+    }
+}
+/// The records of one batch: at most `rows` from `offset` on, and no more than
+/// `batch_bytes` decoded bytes. Empty at the end. A record that is larger than
+/// `batch_bytes` by itself is an error. Runs under a cursor's lock, so no Python here.
+fn plan_batch(
+    report: &RunReport,
+    records: Records,
+    name: &str,
+    offset: usize,
+    rows: usize,
+    batch_bytes: usize,
+) -> Result<Range<usize>, Error> {
+    match records {
+        Records::Table => {
+            let table = report.table(name).map_err(|error| error.completed())?;
+            plan(table, offset, rows, batch_bytes, |row| {
+                Ok(row.iter().map(|(k, v)| k.len() + 16 + value_bytes(v)).sum())
+            })
+        }
+        Records::Evidence => {
+            let evidence = report
+                .evidence_of(name)
+                .map_err(|error| error.completed())?;
+            plan(evidence, offset, rows, batch_bytes, |item| {
+                crate::admission::evidence_size(item).map_err(|error| error.completed())
+            })
+        }
+    }
+}
+/// [`plan_batch`] over the records themselves, each measured by `size`.
+fn plan<T>(
+    records: &[T],
+    offset: usize,
+    rows: usize,
+    batch_bytes: usize,
+    size: impl Fn(&T) -> Result<usize, Error>,
+) -> Result<Range<usize>, Error> {
+    let start = offset.min(records.len());
+    let mut end = start;
+    let mut bytes = 0usize;
+    for item in records[start..].iter().take(rows) {
+        let size = size(item)?;
+        if size > batch_bytes {
+            return Err(record(
+                "RESOURCE_LIMIT",
+                Phase::Python,
+                format!(
+                    "one record of {size} decoded bytes exceeds the batch byte limit {batch_bytes}"
+                ),
+            )
+            .with_check("budget".to_string()));
+        }
+        if bytes + size > batch_bytes {
+            break;
+        }
+        bytes += size;
+        end += 1;
+    }
+    Ok(start..end)
+}
+/// Copy one row into Python: the columns in `order`, then any others.
+fn copy_row<'py>(
+    py: Python<'py>,
+    order: &[String],
+    row: &BTreeMap<String, Value>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    for column in order {
+        if let Some(value) = row.get(column) {
+            dict.set_item(column, value_to_py(py, value)?)?;
+        }
+    }
+    for (column, value) in row {
+        if !order.contains(column) {
+            dict.set_item(column, value_to_py(py, value)?)?;
+        }
+    }
+    Ok(dict)
+}
+/// Copy the records of a range from [`plan_batch`] into Python.
+fn copy_range<'py>(
+    py: Python<'py>,
+    report: &RunReport,
+    records: Records,
+    name: &str,
+    range: Range<usize>,
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    match records {
+        Records::Table => {
+            let order = PyRun::columns(report, name);
+            for row in &PyRun::table(py, report, name)?[range] {
+                list.append(copy_row(py, &order, row)?)?;
             }
         }
-        Ok((list, (index < total).then_some(index)))
+        Records::Evidence => {
+            let evidence = report
+                .evidence_of(name)
+                .map_err(|error| iresiphi_error(py, &error.completed()))?;
+            for item in &evidence[range] {
+                list.append(json_to_py(py, item)?)?;
+            }
+        }
     }
+    Ok(list)
 }
 fn value_bytes(value: &Value) -> usize {
     match value {
@@ -958,7 +1040,7 @@ impl PyRun {
         offset: usize,
         rows: Option<usize>,
     ) -> PyResult<Bound<'py, PyList>> {
-        Ok(self.copy_batch(py, Records::Table, table, offset, rows)?.0)
+        self.copy_batch(py, Records::Table, table, offset, rows)
     }
     /// Iterate over copied batches of `table`; each step copies one batch.
     #[pyo3(signature = (table, rows=None))]
@@ -968,29 +1050,30 @@ impl PyRun {
         table: &str,
         rows: Option<usize>,
     ) -> PyResult<PyBatches> {
-        {
-            let this = slf.get();
-            this.limit(py, rows)?;
-            let report = this.report(py)?;
-            Self::table(py, &report, table)?;
-        }
+        let this = slf.get();
+        let rows = this.limit(py, rows)?;
+        Self::table(py, &*this.report(py)?, table)?;
         Ok(PyBatches {
             run: slf,
             records: Records::Table,
             name: table.to_owned(),
             rows,
-            next: Mutex::new(Some(0)),
+            next: Guarded::new(Some(0)),
         })
     }
-    /// Iterate over every row of `table`, copying one batch at a time.
+    /// Iterate over every row of `table`; each step copies one row.
     fn rows(slf: Py<Self>, py: Python<'_>, table: &str) -> PyResult<PyRows> {
+        let report = slf.get().report(py)?;
+        Self::table(py, &report, table)?;
         Ok(PyRows {
-            batches: Self::batches(slf, py, table, None)?,
-            current: Mutex::new(None),
+            run: slf,
+            order: Self::columns(&report, table),
+            name: table.to_owned(),
+            next: Guarded::new(Some(0)),
         })
     }
-    /// Copy one batch of evidence records (`primary`, `candidate`, `detail` or
-    /// `allocation`).
+    /// Copy one batch of evidence records (`primary`, `candidate`, `detail`,
+    /// `allocation` or `duplicate`).
     /// Records are plain JSON; scalar values stay tagged exact text.
     #[pyo3(signature = (kind="primary", offset=0, rows=None))]
     fn evidence<'py>(
@@ -1000,9 +1083,7 @@ impl PyRun {
         offset: usize,
         rows: Option<usize>,
     ) -> PyResult<Bound<'py, PyList>> {
-        Ok(self
-            .copy_batch(py, Records::Evidence, kind, offset, rows)?
-            .0)
+        self.copy_batch(py, Records::Evidence, kind, offset, rows)
     }
     #[pyo3(signature = (kind="primary", rows=None))]
     fn evidence_batches(
@@ -1011,64 +1092,59 @@ impl PyRun {
         kind: &str,
         rows: Option<usize>,
     ) -> PyResult<PyBatches> {
-        {
-            let this = slf.get();
-            this.limit(py, rows)?;
-            Self::evidence_of(py, &*this.report(py)?, kind)?;
-        }
+        let this = slf.get();
+        let rows = this.limit(py, rows)?;
+        this.report(py)?
+            .evidence_of(kind)
+            .map_err(|error| iresiphi_error(py, &error.completed()))?;
         Ok(PyBatches {
             run: slf,
             records: Records::Evidence,
             name: kind.to_owned(),
             rows,
-            next: Mutex::new(Some(0)),
+            next: Guarded::new(Some(0)),
         })
     }
     /// Release retained tables, evidence and the report. Values already copied
     /// into Python stay valid. Repeated close is harmless.
-    fn close(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+    fn close(&self, py: Python<'_>) {
+        // Taken under the lock, freed after it.
+        let taken = self.inner.with(py, |slot| slot.take());
+        drop(taken);
     }
     #[getter]
-    fn closed(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_none()
+    fn closed(&self, py: Python<'_>) -> bool {
+        self.inner.with(py, |slot| slot.is_none())
     }
     fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
     fn __exit__(
         &self,
+        py: Python<'_>,
         _kind: &Bound<'_, PyAny>,
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> bool {
-        self.close();
+        self.close(py);
         false
     }
-    fn __repr__(&self) -> String {
-        match self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
+    fn __repr__(&self, py: Python<'_>) -> String {
+        self.inner.with(py, |slot| match slot {
             Some(r) => format!("<iresiphi.RunResult {} {}>", r.run_id, r.status),
             None => "<iresiphi.RunResult closed>".into(),
-        }
+        })
     }
 }
 
-/// Bounded iteration: each `next()` copies exactly one batch.
+/// Bounded iteration: each `next()` copies exactly one batch, which no other caller gets.
 #[pyclass(name = "BatchIterator", module = "iresiphi._native", frozen)]
 struct PyBatches {
     run: Py<PyRun>,
     records: Records,
     name: String,
-    rows: Option<usize>,
-    next: Mutex<Option<usize>>,
+    rows: usize,
+    next: Guarded<Option<usize>>,
 }
 #[pymethods]
 impl PyBatches {
@@ -1076,49 +1152,35 @@ impl PyBatches {
         slf
     }
     fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyList>>> {
-        let Some(offset) = *self.next.lock().unwrap_or_else(|e| e.into_inner()) else {
-            return Ok(None);
-        };
-        let (batch, next) =
-            self.run
-                .get()
-                .copy_batch(py, self.records, &self.name, offset, self.rows)?;
-        if batch.is_empty() {
-            *self.next.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            return Ok(None);
-        }
-        *self.next.lock().unwrap_or_else(|e| e.into_inner()) = next;
-        Ok(Some(batch))
+        let run = self.run.get();
+        run.claim(py, self.records, &self.name, &self.next, self.rows)?
+            .map(|(report, range)| copy_range(py, &report, self.records, &self.name, range))
+            .transpose()
     }
 }
 
-/// Every row of a table in turn, over a [`PyBatches`].
+/// Every row of a table in turn: each `next()` copies one row, which no other caller gets.
 #[pyclass(name = "RowIterator", module = "iresiphi._native", frozen)]
 struct PyRows {
-    batches: PyBatches,
-    current: Mutex<Option<(Py<PyList>, usize)>>,
+    run: Py<PyRun>,
+    /// Kept, since looking it up again for each row is slow.
+    order: Vec<String>,
+    name: String,
+    next: Guarded<Option<usize>>,
 }
 #[pymethods]
 impl PyRows {
     fn __iter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
-    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        loop {
-            let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((batch, next)) = current.as_mut() {
-                let batch = batch.bind(py);
-                if *next < batch.len() {
-                    *next += 1;
-                    return Ok(Some(batch.get_item(*next - 1)?));
-                }
-            }
-            let Some(batch) = self.batches.__next__(py)? else {
-                *current = None;
-                return Ok(None);
-            };
-            *current = Some((batch.unbind(), 0));
-        }
+    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let run = self.run.get();
+        run.claim(py, Records::Table, &self.name, &self.next, 1)?
+            .map(|(report, range)| {
+                let row = &PyRun::table(py, &report, &self.name)?[range.start];
+                copy_row(py, &self.order, row)
+            })
+            .transpose()
     }
 }
 
@@ -1198,7 +1260,7 @@ impl PyContext {
         let handle = Py::new(
             py,
             PyRun {
-                inner: Mutex::new(Some(Arc::new(report))),
+                inner: Guarded::new(Some(Arc::new(report))),
                 batch_rows,
                 batch_bytes,
             },
@@ -1506,7 +1568,7 @@ fn from_tagged(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> 
     Ok(value_to_py(py, &tagged)?.unbind())
 }
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyRecipe>()?;
     module.add_class::<PyCatalog>()?;

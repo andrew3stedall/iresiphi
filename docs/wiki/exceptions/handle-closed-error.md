@@ -53,7 +53,7 @@ except rsp.HandleClosedError as err:
   - `handle.close()` (idempotent no-op)
   - `result.batch_row_limit` and `repr(result)` on `RunResult`
   - Any Python values already copied out (`rows`, `manifest`, `diagnostics`, `to_dict()`, `to_json()`)
-- **Iterators after close**: A [`RowIterator`](../classes/row-iterator.md) buffers one batch at a time, so closing `RunResult` inside a `for row in result.rows(...)` loop may still yield the remaining rows of the current buffered batch before raising `HandleClosedError` on the next refill. Always finish iterating inside the `with` block.
+- **Iterators after close**: Closing `RunResult` inside a `for row in result.rows(...)` loop makes the next step raise `HandleClosedError`. A call in another thread that had already claimed its row or batch still returns it. Always finish iterating inside the `with` block.
 - **Snapshots survive close**: A [`Pipeline`](../classes/pipeline.md) or an in-flight `run()` snapshots its `Recipe` up front, so closing the original `Recipe` afterward never triggers `HandleClosedError` in that pipeline or run.
 
 ---

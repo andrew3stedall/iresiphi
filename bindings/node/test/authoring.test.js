@@ -671,6 +671,26 @@ describe('a mistake the compiler cannot see fails on the line that holds it', ()
   fails('read through one lookup', () => rsp.allocate(calendar.size, {by: calendar.size, scale: 2, residual: 'report'}));
 });
 
+test('lookups that each read two fields of the one before build in linear time', () => {
+  const length = 28, Link = rsp.record({a: rsp.text(), b: rsp.text()}, {identity: 'a'});
+  const sources = Array.from({length: length + 1}, (_, i) => rsp.source(`s${i}`, Link)), rows = sources[0];
+  const chain = () => {
+    let last = rows.lookup(sources[1], {on: {a: rows.a}, name: 'r1'});
+    for (let i = 2; i <= length; i++) last = rows.lookup(sources[i], {on: {a: last.a, b: last.b}, name: `r${i}`});
+    return last;
+  };
+  const builds = columns => {
+    // Processor time, which does not count waiting for a busy machine.
+    const start = process.cpuUsage(), recipe = oneOutput(rows, columns), took = process.cpuUsage(start).user / 1000;
+    assert.ok(took < 1000, `took ${took} ms`);
+    assert.deepEqual(JSON.parse(recipe.toJson()).relationships.map(found => found.id).sort(),
+      Array.from({length}, (_, i) => `r${i + 1}`).sort());
+  };
+  builds({v: chain().a});
+  // Two equal chains built separately are compared with each other.
+  builds({v: chain().a, w: chain().b});
+});
+
 test('values, rows and outputs print as they were written', async () => {
   assert.equal(util.inspect(lines.quantity.times(priced().price).round(2)), 'lines.quantity.times(lines_prices.price).round(2)');
   assert.equal(util.inspect(lines), '<rows of lines: id, sku, quantity, sold>');

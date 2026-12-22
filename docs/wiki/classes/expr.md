@@ -260,7 +260,7 @@ expr.max(where: Expr | None = None) -> Expr
 
 #### Arguments
 
-- **`where`** *(optional, default `None`)*: Boolean `Expr` in the same detail/output scope picking which rows participate in this total only.
+- **`where`** *(optional, default `None`)*: Boolean `Expr` in the same detail/output scope picking which rows participate in this total only. The filter decides first: a line it leaves out cannot fail the measure, even when its value cannot be calculated. What the line read still counts toward its status.
 
 #### Returns
 
@@ -336,7 +336,7 @@ expr.single() -> Expr
 
 #### Returns
 
-An [`Expr`](expr.md) in the summary group scope. At run time, if two rows in the same group have different non-null values, the run fails with `CONTEXT_NOT_CONSTANT`.
+An [`Expr`](expr.md) in the summary group scope. At run time, if two rows in the same group have different non-null values, the run fails with `CONTEXT_NOT_CONSTANT`. Values that are equal as numbers, such as 10.5 and 10.50, are the same value.
 
 #### Usage Notes
 

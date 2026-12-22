@@ -1,5 +1,8 @@
 //! Text-only transport delegates all recipe semantics to the core.
-use iresiphi::{CancellationToken, ExecutionContext, Recipe, access::Access, model::Phase};
+use iresiphi::{
+    CancellationToken, ExecutionContext, Recipe, access::Access, model::Phase,
+    validation::DataChecks,
+};
 use napi::{Env, JsString, Task, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
 use serde_json::{Value, json};
@@ -46,6 +49,10 @@ pub fn inspect_recipe(
 ) -> String {
     envelope((|| {
         let recipe = Recipe::from_json(&text)?;
+        let data_checks = match data_checks {
+            Some(word) => DataChecks::parse(&word)?,
+            None => DataChecks::None,
+        };
         let bound = match (bindings, policy) {
             (None, None) => None,
             (Some(b), p) => Some(access(&b, p.as_deref(), None)?),
@@ -67,10 +74,10 @@ pub fn inspect_recipe(
                     &recipe,
                     &a.bindings,
                     &a.policy,
-                    data_checks.as_deref().unwrap_or("none")
+                    data_checks
                 )),
                 None => {
-                    if data_checks.as_deref().unwrap_or("none") != "none" {
+                    if data_checks != DataChecks::None {
                         return Err(iresiphi::Error::new(
                             "MISSING_BINDING",
                             Phase::Validation,

@@ -6,7 +6,7 @@ mod workbook_support;
 use invoice::*;
 use iresiphi::{
     model::*,
-    validation::{validate, validate_bound},
+    validation::{DataChecks, validate, validate_bound},
 };
 use serde_json::json;
 
@@ -198,7 +198,7 @@ fn adapter_type_failures_name_their_source_and_check() {
 fn bound_validation_inspects_source_schemas_without_scanning_data() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, mut bindings, policy) = fixture(root.path());
-    let none = validate_bound(&recipe, &bindings, &policy, "none");
+    let none = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert!(none.valid, "{none:?}");
     let schema = check(&none, "source_schema");
     assert_eq!(schema.status.as_str(), "passed");
@@ -210,11 +210,11 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
         "a.json",
         &A_JSON.replace(r#""quantity":"2""#, r#""quantity":"two""#),
     );
-    assert!(validate_bound(&recipe, &bindings, &policy, "none").valid);
-    assert!(!validate_bound(&recipe, &bindings, &policy, "full").valid);
+    assert!(validate_bound(&recipe, &bindings, &policy, DataChecks::None).valid);
+    assert!(!validate_bound(&recipe, &bindings, &policy, DataChecks::Full).valid);
     write(root.path(), "a.json", A_JSON);
     let failing = |bindings: &Bindings| {
-        let report = validate_bound(&recipe, bindings, &policy, "none");
+        let report = validate_bound(&recipe, bindings, &policy, DataChecks::None);
         assert!(!report.valid, "{report:?}");
         let check = check(&report, "source_schema");
         assert_eq!(check.status.as_str(), "failed");
@@ -261,7 +261,7 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
         .get_mut("amount")
         .unwrap()
         .path = "total".into();
-    let report = validate_bound(&renamed, &bindings, &policy, "none");
+    let report = validate_bound(&renamed, &bindings, &policy, DataChecks::None);
     assert_eq!(check(&report, "source_schema").status.as_str(), "failed");
     assert_eq!(
         check(&report, "source_schema")
@@ -277,7 +277,7 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
 
 /// The source-schema diagnostic of bound validation.
 fn schema_fault(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Error {
-    let report = validate_bound(recipe, bindings, policy, "none");
+    let report = validate_bound(recipe, bindings, policy, DataChecks::None);
     let check = check(&report, "source_schema");
     assert_eq!(check.status.as_str(), "failed", "{report:?}");
     check.diagnostic.clone().unwrap()
@@ -362,7 +362,7 @@ fn a_renamed_csv_column_names_the_field_and_the_repair_in_validate_and_run() {
         .unwrap()
         .path = "price".into();
     assert_ne!(repaired.hash().unwrap(), recipe.hash().unwrap());
-    assert!(validate_bound(&repaired, &bindings, &policy, "full").valid);
+    assert!(validate_bound(&repaired, &bindings, &policy, DataChecks::Full).valid);
     assert_ne!(run(&repaired, &bindings, &policy).status.as_str(), "failed");
 }
 
@@ -443,7 +443,7 @@ fn an_absent_json_record_field_is_told_apart_from_an_explicit_null() {
         "b.json",
         &B_JSON.replace(r#""units""#, r#""qty""#),
     );
-    let none = validate_bound(&recipe, &bindings, &policy, "none");
+    let none = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert!(none.valid);
     assert!(
         check(&none, "source_schema")
@@ -559,4 +559,320 @@ fn a_whole_document_record_fails_the_same_way_in_validate_and_run() {
         validated.remediation.as_deref(),
         Some("Supply the value in the file.")
     );
+}
+
+// --- Affected outputs -----------------------------------------------------------
+
+/// A source read from `<id>.csv`. Its first field is its identity.
+fn table(id: &str, fields: &[(&str, &str)]) -> serde_json::Value {
+    let declared: serde_json::Map<_, _> = fields
+        .iter()
+        .map(|(name, kind)| {
+            let field = json!({"path":name,"data_type":{"kind":kind}});
+            ((*name).to_owned(), field)
+        })
+        .collect();
+    let identity = [fields[0].0];
+    json!({"id":id,"identity":identity,"grain":identity,"projection":{"fields":declared}})
+}
+
+fn lookup(id: &str, from: &str, key: serde_json::Value, to: &str) -> serde_json::Value {
+    json!({"id":id,"from":from,"to":to,"from_keys":[key],"to_keys":["id"],
+        "cardinality":"many_to_one"})
+}
+
+/// `per_member` totals each member's sales and `total` summarises it. `plain` reads
+/// only the sales, and no output reads the lookup `region_of`.
+fn members() -> serde_json::Value {
+    json!({"format_version":"0.1","name":"members","required_capabilities":["population"],
+    "sources":[
+        table("customers", &[("id","string"),("region","string")]),
+        table("sales", &[("id","string"),("customer","string"),("date","date"),("amount","decimal")]),
+        table("regions", &[("id","string"),("name","string")]),
+    ],
+    "populations":[{"id":"cm","recipients":"customers",
+        "period":{"field":"month","calendar":"month","values":["2026-01"]}}],
+    "relationships":[
+        {"id":"sales_of","from":"cm","to":"sales","from_keys":["id"],"to_keys":["customer"],
+            "cardinality":"one_to_many","period":{"key":"month","date":"date","calendar":"month"}},
+        lookup("region_of", "cm", json!("region"), "regions"),
+    ],
+    "outputs":[
+        {"id":"per_member","anchor":"cm","columns":[
+            {"name":"region","expr":field("cm","region",&[])},
+            {"name":"sales","expr":{"op":"aggregate","relationship":"sales_of","function":"sum","field":"amount"}}]},
+        {"id":"total","anchor":"per_member","group_by":["region"],
+            "columns":[{"name":"region","expr":field("per_member","region",&[])}],
+            "aggregates":[{"name":"rows","function":"count_records","expr":field("per_member","region",&[])}]},
+        {"id":"plain","anchor":"sales","columns":[{"name":"amount","expr":field("sales","amount",&[])}]},
+    ]})
+}
+
+const CUSTOMERS: (&str, &str) = ("customers", "id,region\nc1,north\nc2,south\n");
+const SALES: (&str, &str) = (
+    "sales",
+    "id,customer,date,amount\ns1,c1,2026-01-05,10\ns2,c2,2026-01-06,20\n",
+);
+const REGIONS: (&str, &str) = ("regions", "id,name\nnorth,North\nsouth,South\n");
+
+/// The subject and affected outputs of the diagnostic `code` from a run of `doc`, with
+/// a CSV file for each source.
+fn affected(
+    doc: &serde_json::Value,
+    files: &[(&str, &str)],
+    code: &str,
+    edit: impl Fn(&mut Policy),
+) -> (String, Vec<String>) {
+    let root = tempfile::tempdir().unwrap();
+    let bindings: Bindings = files
+        .iter()
+        .map(|(id, content)| {
+            write(root.path(), &format!("{id}.csv"), content);
+            let binding = Binding {
+                path: root.path().join(format!("{id}.csv")).into(),
+                adapter: Adapter::Csv,
+                settings: Default::default(),
+            };
+            ((*id).to_owned(), binding)
+        })
+        .collect();
+    let mut policy = Policy {
+        allowed_read_roots: vec![root.path().into()],
+        ..Policy::default()
+    };
+    edit(&mut policy);
+    let recipe = Recipe::from_json(&doc.to_string()).unwrap();
+    let report = run(&recipe, &bindings, &policy);
+    let found = report.diagnostics.iter().find(|d| d.code == code);
+    let found = found.unwrap_or_else(|| panic!("no {code} in {:?}", report.diagnostics));
+    (
+        found.subject.clone().unwrap_or_default(),
+        found.affected_outputs.clone(),
+    )
+}
+
+fn names(subject: &str, outputs: &[&str]) -> (String, Vec<String>) {
+    let outputs = outputs.iter().map(|id| (*id).to_owned()).collect();
+    (subject.to_owned(), outputs)
+}
+
+#[test]
+fn affected_outputs_follow_what_each_output_reads() {
+    let doc = members();
+    let as_is = |_: &mut Policy| {};
+    let of_members = ["per_member", "total"];
+
+    // The recipients of a population.
+    let twice = ("customers", "id,region\nc1,north\nc1,south\n");
+    assert_eq!(
+        affected(&doc, &[twice, SALES, REGIONS], "DUPLICATE_IDENTITY", as_is),
+        names("source:customers", &of_members)
+    );
+    // A total's records, which another output is anchored at.
+    let twice = (
+        "sales",
+        "id,customer,date,amount\ns1,c1,2026-01-05,10\ns1,c2,2026-01-06,20\n",
+    );
+    assert_eq!(
+        affected(
+            &doc,
+            &[CUSTOMERS, twice, REGIONS],
+            "DUPLICATE_IDENTITY",
+            as_is
+        ),
+        names("source:sales", &["per_member", "total", "plain"])
+    );
+    // A lookup that no output reads.
+    let north = ("regions", "id,name\nnorth,North\n");
+    assert_eq!(
+        affected(&doc, &[CUSTOMERS, SALES, north], "LOOKUP_UNMATCHED", as_is),
+        names("relationship:region_of", &[])
+    );
+    let march = ("sales", "id,customer,date,amount\ns1,c1,2026-03-05,10\n");
+    assert_eq!(
+        affected(
+            &doc,
+            &[CUSTOMERS, march, REGIONS],
+            "POPULATION_UNMATCHED",
+            as_is
+        ),
+        names("source:sales", &["per_member", "total", "plain"])
+    );
+    // The population itself.
+    let one = ("sales", "id,customer,date,amount\ns1,c1,2026-01-05,10\n");
+    assert_eq!(
+        affected(
+            &doc,
+            &[CUSTOMERS, one, REGIONS],
+            "RESOURCE_LIMIT",
+            |policy| policy.limits.anchor_rows = 1
+        ),
+        names("population:cm", &of_members)
+    );
+
+    // An error in an output's column reaches the summary of that output.
+    let mut divided = members();
+    let sales = divided["outputs"][0]["columns"][1]["expr"].take();
+    divided["outputs"][0]["columns"][1]["expr"] = json!({"op":"divide","left":sales,
+        "right":{"op":"subtract","left":sales,"right":sales},"scale":2,"rounding":"half_even"});
+    assert_eq!(
+        affected(
+            &divided,
+            &[CUSTOMERS, SALES, REGIONS],
+            "DIVISION_BY_ZERO",
+            as_is
+        ),
+        names("output:per_member/column:sales", &of_members)
+    );
+
+    // So does a context that differs within a group. A population output has no groups,
+    // so here `per_member` groups the sales.
+    let mut context = members();
+    context["outputs"][0] = json!({"id":"per_member","anchor":"sales","group_by":["region"],
+        "columns":[{"name":"region","expr":field("customers","region",&["customer_of"])}],
+        "aggregates":[{"name":"id","function":"max","context":true,
+            "expr":field("customers","id",&["customer_of"])}]});
+    context["relationships"]
+        .as_array_mut()
+        .unwrap()
+        .push(lookup(
+            "customer_of",
+            "sales",
+            json!("customer"),
+            "customers",
+        ));
+    let same = ("customers", "id,region\nc1,north\nc2,north\n");
+    assert_eq!(
+        affected(
+            &context,
+            &[same, SALES, REGIONS],
+            "CONTEXT_NOT_CONSTANT",
+            as_is
+        ),
+        names("output:per_member/aggregate:id", &of_members)
+    );
+
+    // The source of a population's periods.
+    let mut calendar = members();
+    calendar["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(table("calendar", &[("month", "string")]));
+    calendar["populations"][0]["period"] =
+        json!({"field":"month","calendar":"month","from":{"source":"calendar","field":"month"}});
+    assert_eq!(
+        affected(
+            &calendar,
+            &[CUSTOMERS, SALES, REGIONS, ("calendar", "month\n2026-1\n")],
+            "INVALID_PERIOD",
+            as_is
+        ),
+        names("source:calendar", &of_members)
+    );
+
+    // The quantity that an allocation shares out.
+    let mut shared = members();
+    shared["required_capabilities"] = json!(["population", "allocation"]);
+    shared["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(table("targets", &[("id", "string"), ("goal", "decimal")]));
+    shared["relationships"].as_array_mut().unwrap().push(lookup(
+        "target_of",
+        "cm",
+        json!("region"),
+        "targets",
+    ));
+    shared["outputs"][0]["allocations"] = json!([{"name":"share",
+        "quantity":{"source":"targets","field":"goal"},"partition":["id"],"via":"target_of",
+        "weight":{"op":"literal","value":{"kind":"int64","value":"1"}},
+        "scale":2,"residual":"largest_remainder"}]);
+    let targets = ("targets", "id,goal\nnorth,1\nnorth,2\n");
+    assert_eq!(
+        affected(
+            &shared,
+            &[CUSTOMERS, SALES, REGIONS, targets],
+            "DUPLICATE_IDENTITY",
+            as_is
+        ),
+        names("source:targets", &of_members)
+    );
+
+    // The parents of a detail output.
+    let parts = json!({"format_version":"0.1","name":"parts",
+        "sources":[
+            table("lines", &[("id","string")]),
+            table("components", &[("id","string"),("line","string")]),
+        ],
+        "relationships":[{"id":"parts_of","from":"lines","to":"components",
+            "from_keys":["id"],"to_keys":["line"],"cardinality":"one_to_many"}],
+        "outputs":[{"id":"parts","anchor":"components","detail":true,
+            "columns":[{"name":"id","expr":field("components","id",&[])}]}]});
+    assert_eq!(
+        affected(
+            &parts,
+            &[
+                ("lines", "id\nl1\nl1\n"),
+                ("components", "id,line\np1,l1\n")
+            ],
+            "DUPLICATE_IDENTITY",
+            as_is
+        ),
+        names("source:lines", &["parts"])
+    );
+
+    // A lookup that only the calculated key of another lookup reads.
+    let review = json!({"format_version":"0.1","name":"review",
+        "sources":[
+            table("lines", &[("id","string"),("raw","string")]),
+            table("map", &[("id","string"),("item","string")]),
+            table("rates", &[("id","string"),("rate","decimal")]),
+        ],
+        "relationships":[
+            lookup("item_of", "lines", json!("raw"), "map"),
+            lookup("rate", "lines", json!({"op":"upper","expr":field("map","item",&["item_of"])}), "rates"),
+        ],
+        "outputs":[{"id":"review","anchor":"lines",
+            "columns":[{"name":"rate","expr":field("rates","rate",&["rate"])}]}]});
+    let files = [
+        ("lines", "id,raw\nl1,a\nl2,b\n"),
+        ("map", "id,item\na,x\n"),
+        ("rates", "id,rate\nX,5\n"),
+    ];
+    assert_eq!(
+        affected(&review, &files, "LOOKUP_UNMATCHED", as_is),
+        names("relationship:item_of", &["review"])
+    );
+}
+
+#[test]
+fn explain_lists_what_each_output_depends_on() {
+    let recipe = Recipe::from_json(&members().to_string()).unwrap();
+    let explanation = iresiphi::explain(&recipe);
+    assert_eq!(explanation["validation"]["valid"], true);
+    let depends_on = |id: &str| {
+        let nodes = explanation["nodes"].as_array().unwrap();
+        let node = nodes.iter().find(|n| n["id"] == format!("output:{id}"));
+        node.unwrap()["depends_on"].clone()
+    };
+    assert_eq!(
+        depends_on("per_member"),
+        json!([
+            "population:cm",
+            "relationship:sales_of",
+            "source:customers",
+            "source:sales"
+        ])
+    );
+    assert_eq!(
+        depends_on("total"),
+        json!([
+            "output:per_member",
+            "population:cm",
+            "relationship:sales_of",
+            "source:customers",
+            "source:sales"
+        ])
+    );
+    assert_eq!(depends_on("plain"), json!(["source:sales"]));
 }

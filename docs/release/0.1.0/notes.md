@@ -32,6 +32,20 @@ run each stage yourself or keep intermediate datasets.
 - Review: `explain` and the saved document's diff show what a recipe change affects.
 - Admission limits on every run, set by its policy.
 
+## Changed since the release candidate
+
+- Recipe hashes change for recipes that list populations, complete relationships or
+  inherited fields out of order, or list a complete relationship more than once.
+- `validate` in Python and TypeScript refuses a `data_checks` (`dataChecks`) word other
+  than `none` or `full` with `UNSUPPORTED_OPERATION`. It used to return a report with a
+  failed `data_mode` check, or `MISSING_BINDING` without bindings.
+- In Rust, `validate_bound` and `validate_bound_with_cancel` take a `DataChecks`
+  (`DataChecks::None` or `DataChecks::Full`) instead of a word.
+- Records that clash on a `unique` key are recorded once per group, in the new
+  `duplicate` evidence kind (`_duplicate_evidence` in a bundle). A primary record's
+  `duplicates` entries give the `group` number and no longer have `keys` or
+  `other_records`. No output can be named `_duplicate_evidence`.
+
 ## Experimental
 
 These are implemented but not released as supported. The TypeScript/Node binding,

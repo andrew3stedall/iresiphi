@@ -680,6 +680,266 @@ fn aggregate_input_predicates_apply_before_grouping_and_final_filters_after() {
     assert_eq!(static_code(&l.recipe()), "GRAIN_VIOLATION");
 }
 
+/// Two lines of one group. The second has a quantity of zero, and a code that no
+/// rate has.
+fn quotients(measures: Vec<Json>) -> Ledger {
+    let mut l = ledger();
+    l.write("lines", "id,g,code,amt,qty\n1,a,R1,10,2\n2,a,R9,5,0\n");
+    l.write("customers", "id,rate\nR1,1\n");
+    let rates = l.bindings.remove("customers").unwrap();
+    l.bindings.insert("rates".into(), rates);
+    l.bindings
+        .retain(|id, _| ["lines", "rates"].contains(&id.as_str()));
+    l.doc = json!({
+        "format_version":"0.1",
+        "name":"quotients",
+        "sources":[
+            {"id":"lines","identity":["id"],"grain":["id"],"projection":{"fields":{
+                "id":column("id",string()),"g":column("g",string()),"code":column("code",string()),
+                "amt":column("amt",decimal()),"qty":column("qty",decimal())}}},
+            {"id":"rates","identity":["id"],"grain":["id"],"projection":{"fields":{
+                "id":column("id",string()),"rate":column("rate",decimal())}}},
+        ],
+        "relationships":[
+            {"id":"rate","from":"lines","to":"rates","from_keys":["code"],"to_keys":["id"],"cardinality":"many_to_one"},
+        ],
+        "outputs":[{"id":"s","anchor":"lines","columns":[named("g",field("lines","g"))],
+            "group_by":["g"],"aggregates":measures}],
+    });
+    l
+}
+fn quotient() -> Json {
+    json!({"op":"divide","left":field("lines","amt"),"right":field("lines","qty"),"scale":2})
+}
+fn is_zero(expr: Json) -> Json {
+    json!({"op":"equal","left":expr,"right":dec("0")})
+}
+fn has_quantity() -> Json {
+    json!({"op":"not","expr":is_zero(field("lines","qty"))})
+}
+fn filtered(mut measure: Json, filter: Json) -> Json {
+    measure["filter"] = filter;
+    measure
+}
+
+#[test]
+fn a_filter_keeps_a_left_out_input_from_failing() {
+    let per = |input: Json| measure("per", "sum", input);
+    let report = quotients(vec![filtered(per(quotient()), has_quantity())]).succeeded();
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["g"]), "a");
+    assert_eq!(text(&group["per"]), "5.00");
+    assert_eq!(text(&group["_status"]), "matched");
+
+    // The filter leaves the line out of its own measure only.
+    let lines = measure("n", "count_records", field("lines", "amt"));
+    let report = quotients(vec![filtered(per(quotient()), has_quantity()), lines]).succeeded();
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["per"]), "5.00");
+    assert_eq!(text(&group["n"]), "2");
+
+    let input_fails = "per: a divisor is zero (lines record 3)";
+    let filter_fails = "per filter: a divisor is zero (lines record 3)";
+    let amt = || field("lines", "amt");
+    for (failing, message) in [
+        (per(quotient()), input_fails),
+        (
+            filtered(per(quotient()), is_zero(field("lines", "qty"))),
+            input_fails,
+        ),
+        (filtered(per(amt()), is_zero(quotient())), filter_fails),
+        (filtered(per(quotient()), is_zero(quotient())), filter_fails),
+    ] {
+        let report = quotients(vec![failing.clone()]).run();
+        assert_eq!(failure(&report), "DIVISION_BY_ZERO", "{failing}");
+        let error = &report.diagnostics[0];
+        assert_eq!(error.subject.as_deref(), Some("output:s/aggregate:per"));
+        assert_eq!(error.message, message, "{failing}");
+    }
+}
+
+#[test]
+fn the_first_declared_measure_that_fails_names_the_error() {
+    let first = filtered(
+        measure("first", "sum", field("lines", "amt")),
+        is_zero(quotient()),
+    );
+    let second = measure("second", "sum", quotient());
+    for (measures, subject) in [
+        (
+            vec![first.clone(), second.clone()],
+            "output:s/aggregate:first",
+        ),
+        (vec![second, first], "output:s/aggregate:second"),
+    ] {
+        let report = quotients(measures).run();
+        assert_eq!(failure(&report), "DIVISION_BY_ZERO");
+        assert_eq!(report.diagnostics[0].subject.as_deref(), Some(subject));
+    }
+}
+
+#[test]
+fn a_left_out_input_still_reports_the_lookups_it_read() {
+    let rate = || via("rates", "rate", &["rate"]);
+    let run = |left: Json, right: Json| {
+        let sum = json!({"op":"add","left":left,"right":right});
+        // A looked-up value is not added up; it may be the one value of its group.
+        let mut per = filtered(measure("per", "max", sum), has_quantity());
+        per["context"] = json!(true);
+        quotients(vec![per]).succeeded()
+    };
+    // The division fails before the rate is read.
+    let report = run(quotient(), rate());
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["per"]), "6.00");
+    assert_eq!(text(&group["_status"]), "matched");
+
+    let report = run(rate(), quotient());
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["per"]), "6.00");
+    assert_eq!(text(&group["_status"]), "unresolved");
+    let reason = text(&group["_reason"]);
+    assert!(
+        reason.starts_with("1 of 2 rows: rate unmatched: "),
+        "{reason}"
+    );
+}
+
+#[test]
+fn measures_read_the_line_columns_they_name() {
+    let own = |name: &str| field("s", name);
+    let looked_up = |filter: Option<Json>| {
+        // A looked-up value is not added up; it may be the one value of its group.
+        let mut rate = measure("rate", "max", own("c"));
+        rate["context"] = json!(true);
+        if let Some(filter) = filter {
+            rate = filtered(rate, filter);
+        }
+        let mut l = quotients(vec![rate, measure("total", "sum", own("a"))]);
+        l.add_column("c", via("rates", "rate", &["rate"]));
+        l.add_column("a", field("lines", "amt"));
+        l.succeeded()
+    };
+    // The column and the measure read the same lookup, which is one cause.
+    let assert_cause = |reason: &Value| {
+        let causes: Vec<_> = text(reason).split("; ").collect();
+        let cause = "1 of 2 rows: rate unmatched: no candidate with an equal key";
+        assert_eq!(causes[0], cause);
+        assert!(!causes[1..].iter().any(|c| c.contains("unmatched")));
+    };
+    let report = looked_up(None);
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["rate"]), "1");
+    assert_eq!(text(&group["total"]), "15");
+    assert_eq!(text(&group["_status"]), "unresolved");
+    assert_cause(&group["_reason"]);
+
+    // A filter reads the status that the line settled on.
+    let status = |word: &str| {
+        let is = json!({"op":"equal","left":own("_status"),"right":text_literal(word)});
+        let report = looked_up(Some(is));
+        let group = report.tables["s"][0].clone();
+        assert_cause(&group["_reason"]);
+        group["rate"].clone()
+    };
+    assert_eq!(text(&status("matched")), "1");
+    assert_eq!(status("unmatched"), Value::Null);
+}
+
+/// Each of a line's expressions may need totals over details that the others do not,
+/// and an input that fails leaves the totals after it uncounted.
+#[test]
+fn measures_and_filters_find_their_own_detail_totals() {
+    let mut l = ledger();
+    let amount = |function: &str| detail("line_components", function, Some("amount"));
+    let count = || detail("line_components", "count_records", None);
+    let int = |value: &str| json!({"op":"literal","value":{"kind":"int64","value":value}});
+    let has_components = || json!({"op":"less","left":int("0"),"right":count()});
+    // L4 has no components, so its share fails unless the filter leaves it out.
+    let share = json!({"op":"divide","left":count(),"right":count(),"scale":2});
+    l.group(
+        &["currency"],
+        vec![
+            filtered(measure("share", "sum", share), has_components()),
+            filtered(measure("total", "sum", amount("sum")), has_components()),
+            measure("largest", "max", amount("max")),
+            measure("lines", "sum", count()),
+        ],
+    );
+    let report = l.succeeded();
+    let table = &report.tables["review"];
+    let aud = row(table, &[("currency", "AUD")]);
+    assert_eq!(text(&aud["share"]), "3.00");
+    assert_eq!(text(&aud["total"]), "120");
+    assert_eq!(text(&aud["largest"]), "50");
+    assert_eq!(text(&aud["lines"]), "7");
+    let usd = row(table, &[("currency", "USD")]);
+    assert_eq!(usd["share"], Value::Null);
+    assert_eq!(usd["total"], Value::Null);
+    assert_eq!(usd["largest"], Value::Null);
+    assert_eq!(text(&usd["lines"]), "0");
+}
+
+/// The operands of an expression are checked in the order of their names, whether a
+/// column or a measure holds it.
+#[test]
+fn the_first_detail_total_that_fails_is_the_same_in_a_column_and_a_measure() {
+    let date = json!({"op":"aggregate","relationship":"line_components","function":"max",
+        "expr":{"op":"cast","expr":field("components","d"),"data_type":{"kind":"date"}}});
+    let days = detail("line_components", "sum", Some("n"));
+    let today = json!({"op":"literal","value":{"kind":"date","value":"2026-01-01"}});
+    let later = json!({"op":"add_days","expr":date,"days":days});
+    // The end overflows and the start is not a date.
+    let between = json!({"op":"days_between","start":date,
+        "end":{"op":"add_days","expr":today,"days":days}});
+    for (expr, function) in [(later, "max"), (between, "sum")] {
+        for grouped in [false, true] {
+            let mut l = ledger();
+            l.doc["sources"][2]["projection"]["fields"] = json!({
+                "id":column("id",string()),"line":column("line",string()),
+                "d":column("d",string()),"n":column("n",json!({"kind":"int64"}))});
+            l.write(
+                "components",
+                &format!("id,line,d,n\nk1,L1,not-a-date,{MAX}\nk2,L1,2026-01-01,1\n"),
+            );
+            let subject = if grouped {
+                l.group(&["currency"], vec![measure("due", function, expr.clone())]);
+                "output:review/aggregate:due"
+            } else {
+                l.add_column("due", expr.clone());
+                "output:review/column:due"
+            };
+            assert_int_overflow(
+                &l.run(),
+                subject,
+                "due: sum of int64 values is outside the int64 range (lines record 2)",
+            );
+        }
+    }
+}
+
+#[test]
+fn a_final_filter_that_fails_is_named() {
+    // Of the rows of a listing, and of the groups of a summary.
+    let mut listing = quotients(vec![]);
+    listing.output()["group_by"] = json!([]);
+    listing.output()["filter"] = is_zero(quotient());
+    let mut grouped = quotients(vec![measure("low", "min", field("lines", "qty"))]);
+    let own = |name: &str| field("s", name);
+    grouped.output()["filter"] =
+        is_zero(json!({"op":"divide","left":own("low"),"right":own("low"),"scale":2}));
+    for (l, message) in [
+        (listing, "filter: a divisor is zero (lines record 3)"),
+        (grouped, "filter: a divisor is zero"),
+    ] {
+        let report = l.run();
+        assert_eq!(failure(&report), "DIVISION_BY_ZERO");
+        let error = &report.diagnostics[0];
+        assert_eq!(error.subject.as_deref(), Some("output:s/filter"));
+        assert_eq!(error.message, message);
+    }
+}
+
 /// A name in a measure's input and input filter is the line column; in the final
 /// filter it is the measure.
 #[test]
@@ -1082,18 +1342,124 @@ fn decimal_sum_overflow_and_integer_overflow_fail_the_run() {
     let report = l.succeeded();
     assert_eq!(text(&report.tables["review"][0]["total"]), nines);
 
-    // Checked Int64 accumulation: count-derived integers overflow loudly.
+    // Only the total has to fit an int64, whatever the order of the records.
+    let sum_of = |values: &[&str], expr: Json| {
+        let mut l = ledger();
+        l.doc["sources"][0]["projection"]["fields"]["units"] =
+            column("units", json!({"kind":"int64"}));
+        l.write("lines", &unit_lines(values));
+        l.group(&["currency"], vec![measure("total", "sum", expr)]);
+        l.run()
+    };
+    let units = field("lines", "units");
+    for (values, total) in [
+        ([MAX, "1", "-1"], MAX),
+        ([MAX, "-1", "1"], MAX),
+        ([MIN, MAX, "1"], "0"),
+    ] {
+        let report = sum_of(&values, units.clone());
+        assert_succeeded(&report);
+        assert_eq!(
+            report.tables["review"][0]["total"],
+            Value::Int64 {
+                value: total.into()
+            }
+        );
+    }
+    for values in [[MAX, "1"], [MIN, "-1"]] {
+        let report = sum_of(&values, units.clone());
+        assert_int_overflow(
+            &report,
+            "output:review/aggregate:total",
+            "total: sum of int64 values is outside the int64 range",
+        );
+    }
+    // The way out that the remediation names.
+    let report = sum_of(
+        &[MAX, "1"],
+        json!({"op":"cast","expr":units,"data_type":decimal()}),
+    );
+    assert_succeeded(&report);
+    assert_eq!(
+        report.tables["review"][0]["total"],
+        Value::Decimal {
+            value: "9223372036854775808".into()
+        }
+    );
+}
+
+fn assert_succeeded(report: &RunReport) {
+    assert!(
+        report.status.as_str().starts_with("succeeded"),
+        "{:?}",
+        report.diagnostics
+    );
+}
+
+const MAX: &str = "9223372036854775807";
+const MIN: &str = "-9223372036854775808";
+
+/// Invoice lines L1, L2 and so on, of one currency, with these `units`.
+fn unit_lines(units: &[&str]) -> String {
+    let mut content = "id,customer,currency,month,billed,quantity,units\n".to_owned();
+    for (index, units) in units.iter().enumerate() {
+        content += &format!("L{},C1,AUD,2026-01,1,1,{units}\n", index + 1);
+    }
+    content
+}
+
+fn assert_int_overflow(report: &RunReport, subject: &str, message: &str) {
+    assert_eq!(failure(report), "ARITHMETIC_OVERFLOW");
+    let diagnostic = &report.diagnostics[0];
+    assert_eq!(diagnostic.phase, Phase::Aggregate);
+    assert_eq!(diagnostic.check.as_deref(), Some("data.types"));
+    assert_eq!(diagnostic.subject.as_deref(), Some(subject));
+    assert_eq!(diagnostic.message, message);
+    assert_eq!(
+        diagnostic.remediation.as_deref(),
+        Some(
+            "The exact total does not fit a 64-bit integer (-9223372036854775808 to 9223372036854775807). Cast the input to decimal before summing it, which allows 38 digits, or group more finely."
+        )
+    );
+    assert_eq!(diagnostic.loosens, None);
+}
+
+#[test]
+fn a_manifest_total_of_integers_has_no_int64_limit() {
     let mut l = ledger();
     l.doc["sources"][0]["projection"]["fields"]["units"] = column("units", json!({"kind":"int64"}));
-    l.write(
-        "lines",
-        "id,customer,currency,month,billed,quantity,units\nL1,C1,AUD,2026-01,1,1,9223372036854775807\nL2,C1,AUD,2026-01,1,1,1\n",
+    l.write("lines", &unit_lines(&[MAX, "1"]));
+    l.add_column("units", field("lines", "units"));
+    let report = l.succeeded();
+    let totals = &report.manifest["totals"]["by_output"]["review"]["columns"];
+    assert_eq!(totals["units"]["population"], "9223372036854775808");
+}
+
+#[test]
+fn a_detail_total_of_integers_must_fit_only_at_the_end() {
+    let run = |amounts: &[&str]| {
+        let mut l = ledger();
+        l.doc["sources"][2]["projection"]["fields"]["amount"] =
+            column("amount", json!({"kind":"int64"}));
+        let mut content = "id,line,amount\n".to_owned();
+        for (index, amount) in amounts.iter().enumerate() {
+            content += &format!("k{index},L1,{amount}\n");
+        }
+        l.write("components", &content);
+        l.add_column("t", detail("line_components", "sum", Some("amount")));
+        l.run()
+    };
+    let report = run(&[MAX, "1", "-1"]);
+    assert_succeeded(&report);
+    assert_eq!(
+        text(&row(&report.tables["review"], &[("id", "L1")])["t"]),
+        MAX
     );
-    l.group(
-        &["currency"],
-        vec![measure("units", "sum", field("lines", "units"))],
+    assert_int_overflow(
+        &run(&[MAX, "1"]),
+        "output:review/column:t",
+        "sum of int64 values is outside the int64 range (lines record 2)",
     );
-    assert_eq!(failure(&l.run()), "ARITHMETIC_OVERFLOW");
 }
 
 #[test]
@@ -1229,6 +1595,76 @@ fn named_context_reduction_requires_equal_values_in_every_group() {
     summed["function"] = json!("sum");
     l.group(&["customer", "currency"], vec![summed]);
     assert_eq!(static_code(&l.recipe()), "UNSUPPORTED_OPERATION");
+}
+
+/// One group with a line for each of `budgets`, reduced to the budget its customers share.
+fn one_context(budgets: impl IntoIterator<Item = String>) -> Ledger {
+    let mut l = ledger();
+    let mut lines = String::from("id,customer,currency,month,billed,quantity\n");
+    let mut customers = String::from("id,budget\n");
+    for (i, budget) in budgets.into_iter().enumerate() {
+        lines.push_str(&format!("L{i},C{i},AUD,2026-01,1,1\n"));
+        customers.push_str(&format!("C{i},{budget}\n"));
+    }
+    l.write("lines", &lines);
+    l.write("customers", &customers);
+    l.doc["sources"][1]["projection"]["fields"]["budget"]["nullable"] = json!(true);
+    let mut context = measure("budget", "max", via("customers", "budget", &["customer"]));
+    context["context"] = json!(true);
+    l.group(&["currency"], vec![context]);
+    l
+}
+
+#[test]
+fn context_values_that_are_equal_are_one_value_however_they_are_written() {
+    let shared = |budgets: &[&str], kind: &str| {
+        let mut l = one_context(budgets.iter().map(|b| b.to_string()));
+        l.doc["sources"][1]["projection"]["fields"]["budget"]["data_type"] = json!({"kind":kind});
+        let report = l.succeeded();
+        let table = &report.tables["review"];
+        assert_eq!(table.len(), 1);
+        let aud = row(table, &[("currency", "AUD")]);
+        let budget = serde_json::to_value(&aud["budget"]).unwrap()["value"].clone();
+        (budget, aud["_status"].clone())
+    };
+    let (budget, status) = shared(&["10.5", "10.50", "10.500"], "decimal");
+    assert_eq!(budget, "10.5");
+    assert_eq!(text(&status), "matched");
+    assert_eq!(shared(&["5", "", "5"], "decimal").0, "5");
+    let instants = ["2026-01-01T10:00:00+10:00", "2026-01-01T00:00:00Z"];
+    assert_eq!(shared(&instants, "timestamp").0, "2026-01-01T00:00:00Z");
+}
+
+#[test]
+fn a_large_group_reports_exactly_how_many_context_values_it_has() {
+    let mut l = one_context((0..20_000).map(|i| i.to_string()));
+    l.policy.diagnostic_values = true;
+    let report = l.run();
+    assert_eq!(failure(&report), "CONTEXT_NOT_CONSTANT");
+    let diagnostic = &report.diagnostics[0];
+    assert_eq!(
+        diagnostic.message,
+        "context reduction budget of output review found 20000 different values in one group of 20000 lines; broadcast context is not additive and has no single value here"
+    );
+    assert_eq!(diagnostic.affected_count, Some(20_000));
+    // The first different values, in the order of the lines.
+    let first: Vec<Json> = (0..20).map(|i| json!(i.to_string())).collect();
+    assert_eq!(json!(diagnostic.values), json!(first));
+
+    // Two spellings of a value count once, and only the lines are counted twice.
+    let budgets = (0..60).map(|i| format!("{}{}", i / 2, if i % 2 == 0 { "" } else { ".0" }));
+    let mut l = one_context(budgets);
+    l.policy.diagnostic_values = true;
+    let report = l.run();
+    let diagnostic = &report.diagnostics[0];
+    assert!(
+        diagnostic
+            .message
+            .contains("found 30 different values in one group of 60 lines"),
+        "{}",
+        diagnostic.message
+    );
+    assert_eq!(json!(diagnostic.values), json!(first));
 }
 
 #[test]
@@ -1646,6 +2082,45 @@ fn windows_order_partitions_without_reordering_outputs_or_allowing_resums() {
         "aggregates":[{"name":"wrong","function":"sum","expr":field("ranked","sum")}]
     }));
     assert_eq!(static_code(&f.recipe()), "GRAIN_VIOLATION");
+}
+
+#[test]
+fn a_running_sum_of_integers_must_fit_at_every_row() {
+    let run = |units: &[&str]| {
+        let mut l = ledger();
+        l.doc["sources"][0]["projection"]["fields"]["units"] =
+            json!({"path":"units","data_type":{"kind":"int64"},"nullable":true});
+        l.write("lines", &unit_lines(units));
+        l.add_column("units", field("lines", "units"));
+        l.doc["outputs"].as_array_mut().unwrap().push(json!({
+            "id":"ranked","anchor":"review",
+            "columns":[named("id",field("review","id")),named("units",field("review","units"))],
+            "windows":[{"name":"so_far","function":"running_sum","value":"units",
+                "partition_by":[],"order_by":[{"field":"id"}]}]
+        }));
+        l.run()
+    };
+    // Every row's total is a result, so a later record cannot bring one back in range.
+    assert_int_overflow(
+        &run(&[MAX, "1", "-1"]),
+        "output:ranked/window:so_far",
+        "so_far: running sum of int64 values is outside the int64 range",
+    );
+    // A null adds nothing: the total before the first value is null.
+    let report = run(&["\\N", MAX, "-1", "\\N", "1"]);
+    assert_succeeded(&report);
+    let totals: Vec<_> = report.tables["ranked"]
+        .iter()
+        .map(|row| row["so_far"].clone())
+        .collect();
+    let int = |value: &str| Value::Int64 {
+        value: value.into(),
+    };
+    let less = int("9223372036854775806");
+    assert_eq!(
+        totals,
+        [Value::Null, int(MAX), less.clone(), less, int(MAX)]
+    );
 }
 
 #[test]

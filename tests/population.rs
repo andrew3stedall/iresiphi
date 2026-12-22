@@ -173,6 +173,21 @@ fn unmatched_finer_records_are_counted_with_samples_and_never_widen_the_populati
 }
 
 #[test]
+fn a_repeated_recipient_affects_the_population_output_and_its_summary() {
+    let mut f = sales_fixture();
+    let summary = json!({"id":"by_month","anchor":"customer_sales","group_by":["month"],
+        "columns":[named("month", field("customer_sales","month"))],
+        "aggregates":[{"name":"sales","function":"sum","expr":field("customer_sales","sales")}]});
+    f.doc["outputs"].as_array_mut().unwrap().push(summary);
+    f.write("customers", &format!("{CUSTOMERS}A,South,1\n"));
+    let report = f.run();
+    let fault = failure(&report);
+    assert_eq!(fault.code, "DUPLICATE_IDENTITY");
+    assert_eq!(fault.subject.as_deref(), Some("source:customers"));
+    assert_eq!(fault.affected_outputs, ["customer_sales", "by_month"]);
+}
+
+#[test]
 fn calendar_month_derivation_uses_business_local_dates_without_conversion() {
     let f = sales_fixture();
     f.write(
@@ -512,4 +527,78 @@ fn custom_calendar_reads_half_open_intervals_and_refuses_overlaps() {
     );
     let failed = f.run();
     assert_eq!(failed.diagnostics[0].code, "INVALID_PERIOD");
+}
+
+/// The sales fixture with a second population and an output of it, its populations listed
+/// in the order of their IDs, and the same with that list reversed.
+fn two_populations() -> [Fixture; 2] {
+    [false, true].map(|reversed| {
+        let mut f = sales_fixture();
+        let mut other = population();
+        other["id"] = json!("area_month");
+        f.doc["populations"] = json!([other, population()]);
+        f.doc["outputs"].as_array_mut().unwrap().push(json!({
+            "id":"areas","anchor":"area_month","columns":[
+                named("CustNo", field("area_month", "CustNo")),
+                named("month", field("area_month", "month")),
+                named("area", field("area_month", "SalesArea"))]}));
+        if reversed {
+            f.doc["populations"].as_array_mut().unwrap().reverse();
+        }
+        f
+    })
+}
+
+#[test]
+fn the_order_of_populations_changes_neither_the_rows_nor_the_first_error() {
+    let [listed, reversed] = two_populations().map(|f| f.succeeded());
+    assert_eq!(listed.tables["areas"].len(), 6);
+    assert_eq!(
+        serde_json::to_value(&listed.tables).unwrap(),
+        serde_json::to_value(&reversed.tables).unwrap()
+    );
+    assert_eq!(
+        listed.manifest["recipe_hash"],
+        reversed.manifest["recipe_hash"]
+    );
+
+    // Both populations have more members than the limit.
+    for mut f in two_populations() {
+        f.policy.limits.anchor_rows = 5;
+        let report = f.run();
+        let error = failure(&report);
+        assert_eq!(error.code, "RESOURCE_LIMIT");
+        assert_eq!(error.subject.as_deref(), Some("population:area_month"));
+    }
+
+    // Both are refused before a run, by a check of the declaration and by the check that
+    // comes before all others.
+    let mut deep = equal(field("customers", "CustNo"), text("A"));
+    for _ in 0..200 {
+        deep = not(deep);
+    }
+    for (key, value, code) in [
+        ("recipients", json!("nowhere"), "MISSING_REFERENCE"),
+        (
+            "period",
+            json!({"field":"Share","calendar":"month","values":["2026-01"]}),
+            "INVALID_POPULATION",
+        ),
+        ("filter", deep, "EXPRESSION_DEPTH"),
+    ] {
+        for mut f in two_populations() {
+            for population in f.doc["populations"].as_array_mut().unwrap() {
+                population[key] = value.clone();
+            }
+            let report = iresiphi::validate(&f.recipe());
+            let mut faults = report.checks.iter().filter_map(|c| c.diagnostic.as_ref());
+            let first = faults.next().unwrap();
+            assert_eq!(first.code, code, "{key}");
+            assert_eq!(
+                first.subject.as_deref(),
+                Some("population:area_month"),
+                "{key}"
+            );
+        }
+    }
 }

@@ -6,7 +6,7 @@ use super::{
     groups::{GroupRow, Grouping, Member, group, group_key},
     reasons::{Causes, text_bytes},
     status::{RowStatus, Standing},
-    tag_expr,
+    tag_expr, tag_measure, tag_measure_filter,
 };
 use crate::{
     evidence,
@@ -237,7 +237,7 @@ pub(super) fn summarise<'a>(
         }
         members.push(member);
     }
-    let grouping = group(recipe, output, &members, policy)?;
+    let grouping = group(recipe, output, &members, policy, cancel)?;
     let tally = |standing| standings.get(&standing).copied().unwrap_or(0);
     let count = serde_json::json!({
         "source_rows": rows.len(),
@@ -447,18 +447,23 @@ fn member(
     values.insert("_reason", row.reason.clone());
     let mut inputs = Vec::with_capacity(output.aggregates.len());
     for aggregate in &output.aggregates {
-        let tagged = |e| {
-            let subject = format!("output:{}/aggregate:{}", output.id, aggregate.name);
-            tag_expr(e, subject, &aggregate.name)
-        };
+        // The filter decides first: an input it leaves out cannot fail the run.
         let counted = match &aggregate.filter {
             Some(filter) => {
-                evaluate(filter, &values).map_err(tagged)? == (Value::Boolean { value: true })
+                let selected = evaluate(filter, &values)
+                    .map_err(|e| tag_measure_filter(e, output, aggregate))?;
+                selected == (Value::Boolean { value: true })
             }
             None => true,
         };
-        let input = evaluate(&aggregate.expr, &values).map_err(tagged)?;
-        inputs.push(counted.then_some(input));
+        inputs.push(if counted {
+            Some(
+                evaluate(&aggregate.expr, &values)
+                    .map_err(|e| tag_measure(e, output, aggregate))?,
+            )
+        } else {
+            None
+        });
     }
     let keys: BTreeMap<String, Value> = output
         .group_by

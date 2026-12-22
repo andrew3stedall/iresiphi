@@ -55,6 +55,19 @@ pub fn canonical_json(value: &Json) -> String {
     serde_json::to_string(&sort(value)).expect("JSON values serialize")
 }
 
+/// The items of a list, or none when the document leaves it out.
+fn items_mut(list: Option<&mut Json>) -> impl Iterator<Item = &mut Json> {
+    list.and_then(Json::as_array_mut).into_iter().flatten()
+}
+
+/// Sort a list of texts that stands for a set, and remove its repeats.
+fn sort_texts(list: Option<&mut Json>) {
+    if let Some(Json::Array(items)) = list {
+        items.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        items.dedup();
+    }
+}
+
 fn sha256_hex(text: &str) -> String {
     hex(&Sha256::digest(text.as_bytes()))
 }
@@ -66,24 +79,40 @@ pub(super) fn content_hash(value: &Json) -> String {
 }
 
 impl Recipe {
-    /// Canonical semantic content: annotations removed, ID-keyed declaration
-    /// lists ordered by ID (their order is not significant), capabilities as a
-    /// sorted set, and numeric literals in canonical tagged text. All other
-    /// arrays keep their order.
+    /// Canonical semantic content: annotations removed, literals in canonical tagged
+    /// text, and each list whose order is not significant sorted:
+    ///
+    /// - `sources`, `populations`, `relationships`, `features` and `outputs`, by ID;
+    /// - `required_capabilities` and each output's `complete`, by text and without
+    ///   repeats;
+    /// - `inherit` of each step of a source's `projection.each`, by text.
+    ///
+    /// Every other array keeps its order, because its order is part of the result.
     pub fn canonical_json(&self) -> Result<String> {
         static_checks(self)?;
         let mut value =
             serde_json::to_value(self).map_err(|e| error("INVALID_RECIPE", e.to_string()))?;
         let root = value.as_object_mut().expect("recipe is an object");
         root.remove("annotations");
-        for key in ["sources", "relationships", "features", "outputs"] {
+        for key in [
+            "sources",
+            "populations",
+            "relationships",
+            "features",
+            "outputs",
+        ] {
             if let Some(Json::Array(items)) = root.get_mut(key) {
                 items.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
             }
         }
-        if let Some(Json::Array(items)) = root.get_mut("required_capabilities") {
-            items.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
-            items.dedup();
+        sort_texts(root.get_mut("required_capabilities"));
+        for output in items_mut(root.get_mut("outputs")) {
+            sort_texts(output.get_mut("complete"));
+        }
+        for source in items_mut(root.get_mut("sources")) {
+            for step in items_mut(source.pointer_mut("/projection/each")) {
+                sort_texts(step.get_mut("inherit"));
+            }
         }
         normalize_literals(&mut value);
         Ok(canonical_json(&value))

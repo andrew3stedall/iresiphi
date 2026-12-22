@@ -1,5 +1,7 @@
 //! Access when a policy names no roots: the files in the call, and nothing else.
-use iresiphi::{CancellationToken, ExecutionContext, Recipe, access::resolve};
+use iresiphi::{
+    CancellationToken, ExecutionContext, Recipe, access::resolve, validation::DataChecks,
+};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -94,7 +96,7 @@ fn a_file_for_a_source_the_recipe_does_not_have_is_refused() {
             format!("UNKNOWN_SOURCE: {message}")
         );
         let access = resolve(named(name), None, None).unwrap();
-        for data_checks in ["none", "full"] {
+        for data_checks in [DataChecks::None, DataChecks::Full] {
             let report = iresiphi::validation::validate_bound(
                 &recipe(),
                 &access.bindings,

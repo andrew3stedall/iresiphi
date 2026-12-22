@@ -728,3 +728,67 @@ fn csv_json_ndjson_with_timezone_and_timestamp_format() {
         }
     );
 }
+
+#[test]
+fn a_filter_keeps_a_left_out_text_from_failing_as_a_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.csv");
+    let field = |name: &str| json!({"op":"field","source":"events","field":name});
+    let run = |lines: &str, filter: Option<Json>| {
+        std::fs::write(&path, format!("id,at,use\n{lines}")).unwrap();
+        let mut latest = json!({"name":"latest","function":"max","expr":
+            {"op":"to_timestamp","expr":field("at"),"timezone":"America/New_York"}});
+        if let Some(filter) = filter {
+            latest["filter"] = filter;
+        }
+        let of = |name: &str| json!({"path":name,"data_type":{"kind":"string"}});
+        let recipe = json!({
+            "format_version": "0.1",
+            "name": "latest",
+            "sources": [{"id":"events","identity":["id"],"grain":["id"],"projection":{"fields":
+                {"id":of("id"),"at":of("at"),"use":of("use")}}}],
+            "outputs": [{"id":"out","anchor":"events","columns":[],"group_by":[],
+                "aggregates":[latest]}],
+        });
+        let binding = Binding {
+            path: (&path).into(),
+            adapter: Adapter::Csv,
+            settings: BTreeMap::new(),
+        };
+        ExecutionContext::default().run(
+            &Recipe::from_json(&recipe.to_string()).unwrap(),
+            &Bindings::from([("events".into(), binding)]),
+            &policy_for(dir.path()),
+            &AtomicBool::new(false),
+        )
+    };
+    let good = "1,2026-03-07T12:00:00,y\n";
+    let bad_text = "2,soon,n\n";
+    // Clocks went from 02:00 to 03:00 that night.
+    let in_the_gap = "3,2026-03-08T02:30:00,n\n";
+    let used = json!({"op":"equal","left":field("use"),"right":lit("string", "y")});
+    let report = run(&format!("{good}{bad_text}{in_the_gap}"), Some(used));
+    assert_eq!(
+        report.status,
+        RunStatus::Succeeded,
+        "{:?}",
+        report.diagnostics
+    );
+    assert_eq!(
+        as_text(&report.tables["out"][0]["latest"]),
+        Some("2026-03-07T17:00:00Z")
+    );
+
+    for line in [bad_text, in_the_gap] {
+        let report = run(&format!("{good}{line}"), None);
+        assert_eq!(report.status, RunStatus::Failed);
+        let error = &report.diagnostics[0];
+        assert_eq!(error.code, "INVALID_TIMESTAMP");
+        assert!(
+            error.message.ends_with("(events record 3)"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.samples.len(), 1);
+    }
+}

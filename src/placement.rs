@@ -8,8 +8,25 @@
 //! that can filter still keeps a predicate it cannot evaluate with the recipe's
 //! semantics in the local executor.
 use crate::model::*;
+use crate::names::names;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+
+names! {
+    /// Where the scan of a planned predicate ran, as its placement says.
+    pub(crate) enum ScanAt {
+        /// The source evaluated the predicate.
+        Source = "source",
+        /// The source's checks did not allow it, so the executor did.
+        Local = "local",
+    }
+}
+
+/// Where the scan of `placement` ran.
+pub(crate) fn scan_at(placement: &serde_json::Value) -> Option<ScanAt> {
+    placement["scan"].as_str().and_then(ScanAt::named)
+}
 
 /// A result whose error is the reason a predicate stays in the local executor.
 type Reasoned<T> = std::result::Result<T, String>;
@@ -68,14 +85,33 @@ pub struct Transfer {
 /// whatever `limits.transfer_keys` says.
 pub const TRANSFER_PARAMETERS: usize = 32_766;
 
+/// Records whose keys are collected between two looks at the cancel flag.
+const CANCEL_ROWS: usize = 1024;
+
 impl Transfer {
-    /// Distinct keys of `rows` with no null component, in key order.
+    /// Distinct keys of `rows` with no null component, in key order. `None` when they
+    /// hold more than `allowed` values: collecting stops at the first key above it, so
+    /// that the set never grows with the source.
     pub(crate) fn keys(
         &self,
         rows: &crate::held::HeldRows,
-    ) -> Result<std::collections::BTreeSet<Vec<SqlValue>>> {
+        allowed: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Option<std::collections::BTreeSet<Vec<SqlValue>>>> {
+        self.keys_of(rows.iter(), allowed, cancel)
+    }
+
+    fn keys_of<'a>(
+        &self,
+        rows: impl Iterator<Item = crate::held::Held<'a>>,
+        allowed: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Option<std::collections::BTreeSet<Vec<SqlValue>>>> {
         let mut keys = std::collections::BTreeSet::new();
-        'rows: for row in rows.iter() {
+        'rows: for (index, row) in rows.enumerate() {
+            if index % CANCEL_ROWS == 0 {
+                crate::adapters::check_cancel(cancel)?;
+            }
             let mut key = Vec::with_capacity(self.from_keys.len());
             for field in &self.from_keys {
                 key.push(match row.value(field) {
@@ -100,8 +136,11 @@ impl Transfer {
                 });
             }
             keys.insert(key);
+            if keys.len().saturating_mul(self.from_keys.len()) > allowed {
+                return Ok(None);
+            }
         }
-        Ok(keys)
+        Ok(Some(keys))
     }
 
     /// The target condition selecting exactly the records whose key is in `keys`.
@@ -418,7 +457,7 @@ fn other_use(recipe: &Recipe, source: &str, output: &str) -> Option<String> {
             ));
         }
     }
-    for p in &recipe.populations {
+    for p in recipe.populations_by_id() {
         if p.recipients == source {
             return Some(format!("population {} takes its recipients from it", p.id));
         }
@@ -518,7 +557,6 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                         ),
                     )
                     .with_subject(stage.clone())
-                    .with_outputs(vec![output.id.clone()])
                     .with_remediation(
                         "Use placement prefer_source to run this predicate in the local executor, or local to place every operation there; the policy is not overridden.",
                     ));
@@ -799,4 +837,93 @@ pub(crate) fn colocated(a: &Binding, b: &Binding) -> bool {
     a.adapter == Adapter::Sqlite
         && b.adapter == Adapter::Sqlite
         && a.path.first().as_os_str() == b.path.first().as_os_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::held::HeldRows;
+    use std::sync::atomic::Ordering;
+
+    fn transfer() -> Transfer {
+        Transfer {
+            stage: "relationship:customer/target".into(),
+            id: "relationship:customer/keys".into(),
+            adapter: Adapter::Sqlite,
+            from: "orders".into(),
+            from_keys: vec!["CustNo".into()],
+            target_keys: vec!["CustNo".into()],
+        }
+    }
+
+    fn orders(keys: &[&str]) -> HeldRows {
+        let row = |key: &&str| {
+            let mut fields = crate::record::FieldMap::new();
+            fields.insert(
+                "CustNo".to_string(),
+                Value::Int64 {
+                    value: (*key).into(),
+                },
+            );
+            Row {
+                fields,
+                raw: Default::default(),
+                reference: SourceReference {
+                    source: "orders".into(),
+                    binding: "b".into(),
+                    fingerprint: "f".into(),
+                    location: "record:1".into(),
+                },
+            }
+        };
+        HeldRows::Whole(keys.iter().map(row).collect())
+    }
+
+    #[test]
+    fn collecting_keys_stops_when_the_run_is_cancelled() {
+        // Reading the record would fail with another code.
+        let rows = orders(&["not a number"]);
+        let error = transfer()
+            .keys(&rows, 4, &AtomicBool::new(true))
+            .unwrap_err();
+        assert_eq!(error.code, "CANCELLED");
+    }
+
+    #[test]
+    fn collecting_keys_stops_when_the_run_is_cancelled_partway() {
+        let rows = orders(&["1"; 3 * CANCEL_ROWS]);
+        let cancel = AtomicBool::new(false);
+        let cancelled_at = CANCEL_ROWS + 10;
+        let mut read = 0;
+        let rows = rows.iter().inspect(|_| {
+            read += 1;
+            if read == cancelled_at {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        let error = transfer().keys_of(rows, 4, &cancel).unwrap_err();
+        assert_eq!(error.code, "CANCELLED");
+        assert!(read - cancelled_at <= CANCEL_ROWS, "{read}");
+    }
+
+    #[test]
+    fn collecting_keys_stops_at_the_first_key_above_the_limit() {
+        // Reading the record after the fifth distinct key would fail.
+        let rows = orders(&["1", "2", "2", "3", "4", "5", "not a number"]);
+        let keys = transfer().keys(&rows, 4, &AtomicBool::new(false)).unwrap();
+        assert!(keys.is_none());
+    }
+
+    #[test]
+    fn the_limit_counts_distinct_keys_times_key_columns() {
+        let rows = orders(&["1", "2", "2", "3", "4", "4"]);
+        let running = AtomicBool::new(false);
+        let keys = transfer().keys(&rows, 4, &running).unwrap().unwrap();
+        assert_eq!(keys.len(), 4);
+
+        let mut compound = transfer();
+        compound.from_keys = vec!["CustNo".into(), "CustNo".into()];
+        assert!(compound.keys(&rows, 7, &running).unwrap().is_none());
+        assert_eq!(compound.keys(&rows, 8, &running).unwrap().unwrap().len(), 4);
+    }
 }

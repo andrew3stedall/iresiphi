@@ -92,7 +92,7 @@ Creates one row for every `each` row in every calendar month (`'YYYY-MM'`), even
 
 ## Relationship Conditions (`When`)
 
-Pass these in `when` on [`.lookup()`](../classes/row.md#lookup) or [`.details()`](../classes/row.md#details):
+Pass these in `when` on [`.lookup()`](../classes/row.md#lookup) or [`.details()`](../classes/row.md#details). A field read through a lookup that is unmatched or ambiguous is `null` and marks the row unresolved. This holds also when the field is read inside the calculated key of another lookup that the row reads, but not for totals over details.
 
 ### `validOn`
 
@@ -170,6 +170,8 @@ rsp.count(what: AnyRows | AnyOutput | Expr<Kind>, options?: {where?: Expr<'boole
 ```
 
 Pass `.details()` rows or an earlier [`Output`](../classes/output.md) to count rows (`count_records`), or pass one of their field/column `Expr` values to count non-null values (`count_non_null`).
+
+`where` picks the rows that count, here as in `.sum()` and the other totals. The filter decides first: a line it leaves out cannot fail the measure, even when its value cannot be calculated. What the line read still counts toward its status.
 
 ### `status`
 

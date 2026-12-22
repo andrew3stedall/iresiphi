@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::Write,
+    io::{BufWriter, Write},
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
@@ -143,6 +143,14 @@ pub(crate) fn writer_error(message: String) -> Error {
     fail(code, message)
 }
 
+/// Write `value` as JSON through a buffer, and flush it so that a failed write is reported.
+/// serde_json makes one write per token, and a dropped `BufWriter` ignores its error.
+pub(crate) fn write_json_file(file: BudgetWriter<'_>, value: &impl Serialize) -> Result<()> {
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
+    serde_json::to_writer(&mut writer, value).map_err(|e| writer_error(e.to_string()))?;
+    writer.flush().map_err(|e| writer_error(e.to_string()))
+}
+
 /// CSV text for one value: `\N` is null and a leading backslash on any non-null
 /// representation is doubled, so empty text and literal `\N` stay distinct.
 pub(crate) fn csv_text(value: &Value) -> String {
@@ -229,7 +237,7 @@ pub fn publish_bundle(
         for (table, rows) in tables {
             staged.begin(table, schema)?;
             for row in rows {
-                staged.row(table, row)?;
+                staged.tables.row(table, row)?;
             }
         }
         Ok(())
@@ -252,4 +260,71 @@ pub struct StagingCleanup {
     pub removed: Vec<PathBuf>,
     pub skipped: Vec<Skipped>,
     pub leftovers: Vec<Leftover>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(limit: usize, cancelled: bool, value: &Vec<String>) -> (Result<()>, Vec<u8>, usize) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let total = Arc::new(AtomicUsize::new(0));
+        let cancel = AtomicBool::new(cancelled);
+        let result = write_json_file(
+            BudgetWriter {
+                file: file.reopen().unwrap(),
+                total: total.clone(),
+                pending_evidence: Arc::new(AtomicUsize::new(0)),
+                limit,
+                cancel: &cancel,
+                evidence: false,
+            },
+            value,
+        );
+        let written = std::fs::read(file.path()).unwrap();
+        (result, written, total.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn a_json_file_holds_every_byte_and_reports_a_failed_write() {
+        let value: Vec<String> = (0..20_000).map(|n| format!("name {n}")).collect();
+        let expected = serde_json::to_vec(&value).unwrap();
+        assert!(expected.len() > 64 * 1024);
+
+        let (result, written, total) = write(expected.len(), false, &value);
+        result.unwrap();
+        assert!(written == expected, "the file is the value's JSON");
+        assert_eq!(total, expected.len());
+
+        // One byte short: only the last chunk, which the flush writes, crosses the limit.
+        let (result, _, total) = write(expected.len() - 1, false, &value);
+        assert_eq!(result.unwrap_err().code, "RESOURCE_LIMIT");
+        assert!(total < expected.len());
+
+        let (result, written, _) = write(expected.len(), true, &value);
+        assert_eq!(result.unwrap_err().code, "CANCELLED");
+        assert!(written.is_empty());
+    }
+
+    /// The write calls this thread has made.
+    #[cfg(target_os = "linux")]
+    fn write_calls() -> usize {
+        std::fs::read_to_string("/proc/thread-self/io")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("syscw: "))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_json_file_is_written_in_large_chunks() {
+        let value: Vec<String> = (0..20_000).map(|n| format!("name {n}")).collect();
+        let before = write_calls();
+        write(usize::MAX, false, &value).0.unwrap();
+        let calls = write_calls() - before;
+        assert!(calls < 20, "{calls} write calls for about 260 KB");
+    }
 }

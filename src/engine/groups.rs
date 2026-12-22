@@ -1,12 +1,17 @@
 //! Reduce the lines of a grouped output to one row per group.
 use super::{
+    check,
     expressions::reduce,
+    measure_subject,
     reasons::{Causes, group_reason},
     status::{RowStatus, Standing},
-    tag_expr,
+    tag_expr, tag_filter, tag_measure,
 };
-use crate::model::*;
-use std::collections::BTreeMap;
+use crate::{model::*, scalar::DistinctKey};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::atomic::AtomicBool,
+};
 
 pub(super) fn group_key<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<String> {
     crate::scalar::key_with_nulls(values)
@@ -48,6 +53,7 @@ pub(super) fn group(
     output: &Output,
     members: &[Member],
     policy: &Policy,
+    cancel: &AtomicBool,
 ) -> Result<Grouping> {
     let mut groups: BTreeMap<&str, Vec<&Member>> = BTreeMap::new();
     for member in members {
@@ -59,6 +65,7 @@ pub(super) fn group(
     let mut null_inputs = BTreeMap::new();
     let mut rows = vec![];
     for lines in groups.values() {
+        check(cancel)?;
         let mut result = lines[0].keys.clone();
         let mut skipped = vec![];
         for (i, aggregate) in output.aggregates.iter().enumerate() {
@@ -71,7 +78,7 @@ pub(super) fn group(
                 }
             }
             if aggregate.context {
-                check_context(output, aggregate, lines, i, &values, policy)?;
+                check_context(output, aggregate, lines, i, &values, policy, cancel)?;
             }
             result.insert(
                 aggregate.name.clone(),
@@ -80,13 +87,7 @@ pub(super) fn group(
                     aggregate.function,
                     aggregate.order_statistic.as_deref(),
                 )
-                .map_err(|e| {
-                    tag_expr(
-                        e,
-                        format!("output:{}/aggregate:{}", output.id, aggregate.name),
-                        &aggregate.name,
-                    )
-                })?,
+                .map_err(|e| tag_measure(e, output, aggregate))?,
             );
         }
         // A measure that skipped null inputs is never labelled complete.
@@ -129,7 +130,8 @@ pub(super) fn group(
             result.insert(column.name.clone(), value);
         }
         if let Some(predicate) = &output.filter {
-            if finished(predicate, &result)? != (Value::Boolean { value: true }) {
+            let selected = finished(predicate, &result).map_err(|e| tag_filter(e, output))?;
+            if selected != (Value::Boolean { value: true }) {
                 continue;
             }
         }
@@ -158,14 +160,21 @@ fn check_context(
     index: usize,
     values: &[Value],
     policy: &Policy,
+    cancel: &AtomicBool,
 ) -> Result<()> {
-    let present: Vec<&Value> = values.iter().filter(|v| **v != Value::Null).collect();
-    let mut distinct: Vec<&Value> = vec![];
-    for value in &present {
-        if !distinct.iter().any(|d| {
-            crate::eval::compare(d, value).ok().flatten() == Some(std::cmp::Ordering::Equal)
-        }) {
-            distinct.push(value);
+    // `count_distinct` counts by the same key, so the two agree on what is different.
+    let mut distinct: HashSet<DistinctKey, ahash::RandomState> = HashSet::default();
+    let mut samples: Vec<&Value> = vec![];
+    for (position, value) in values.iter().enumerate() {
+        if position % 1024 == 0 {
+            check(cancel)?;
+        }
+        if *value == Value::Null {
+            continue;
+        }
+        if distinct.insert(crate::scalar::distinct_key(value)?) && samples.len() < Error::SAMPLE_CAP
+        {
+            samples.push(value);
         }
     }
     if distinct.len() <= 1 {
@@ -187,15 +196,13 @@ fn check_context(
             affected.len()
         ),
     )
-    .with_subject(format!("output:{}/aggregate:{}", output.id, aggregate.name))
+    .with_subject(measure_subject(output, aggregate))
     .with_check("aggregate.context")
-    .with_outputs(vec![output.id.clone()])
     .with_affected(affected.len(), affected.iter().map(|m| &m.reference))
     .with_values(
         policy.diagnostic_values,
-        distinct
+        samples
             .iter()
-            .take(Error::SAMPLE_CAP)
             .map(|v| crate::adapters::plain_value(v))
             .collect(),
     ))

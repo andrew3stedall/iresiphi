@@ -55,7 +55,7 @@ iresiphi.IresiphiError(
 | `remediation` | `str \| None` | How to correct the problem. |
 | `loosens` | `str \| None` | How to accept the problem instead, if there is a way, such as raising a limit. It corrects nothing, so whoever reviews the recipe or policy should see it. |
 | `others` | `list[dict]` | Records of the further faults in the same recipe. See [Several mistakes at once](#several-mistakes-at-once). |
-| `record` | `dict` | Full Rust diagnostic record, including `affected_outputs`, `affected_count`, `count_status` (`"exact"` or `"unknown"`), `samples` (up to 20 source references), `samples_truncated`, `values` (only if `policy.diagnostic_values=True`), and `report_id`. |
+| `record` | `dict` | Full Rust diagnostic record, including `affected_outputs`, `affected_count`, `count_status` (`"exact"` or `"unknown"`), `samples` (up to 20 source references), `samples_truncated`, `values` (only if `policy.diagnostic_values=True`), and `report_id`. `affected_outputs`: Every output that depends on the declaration the diagnostic names: through its anchor, stacked outputs, the fields and totals it reads, the lookups those depend on, and a population's recipients and period source. It lists outputs that could be affected, worked out from the recipe; `affected_count` says how many records were. |
 | `report` | [`RunResult`](../classes/run-result.md) `\| None` | Owning [`RunResult`](../classes/run-result.md) handle for failed/cancelled runs. Retains `manifest` and `diagnostics`; close it when finished. |
 | `report_id` | `str \| None` | Run ID of the owning report, if any. |
 

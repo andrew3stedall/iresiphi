@@ -3,6 +3,7 @@ use super::progress::Progress;
 use crate::admission::RunControl;
 use crate::held::HeldRows;
 use crate::model::*;
+use crate::placement::{ScanAt, scan_at};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -112,7 +113,7 @@ fn pushed_scans(progress: &Progress) -> impl Iterator<Item = &serde_json::Value>
         .reads
         .values()
         .filter_map(|read| read.placement.as_ref())
-        .filter(|placement| placement["scan"] == "source")
+        .filter(|placement| scan_at(placement) == Some(ScanAt::Source))
 }
 
 /// Sources read only as the anchor of line or grouped outputs. The executor

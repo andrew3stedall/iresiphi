@@ -332,8 +332,8 @@ def unique_key(id, keys):
     """A declared business-key uniqueness check on a source.
 
     Every record sharing a non-null key tuple with another record of the same
-    source is flagged per line with status ``duplicate`` and evidence listing
-    the clashing siblings, without failing the run."""
+    source is flagged per line with status ``duplicate``, and the run records one
+    duplicate evidence record per clashing group, without failing."""
     return {"id": id, "keys": _list(keys)}
 
 

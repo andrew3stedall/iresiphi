@@ -14,6 +14,7 @@ mod check_outputs;
 mod check_populations;
 mod check_sources;
 mod declarations;
+mod dependencies;
 mod expand;
 mod explain;
 mod expressions;
@@ -29,7 +30,7 @@ mod ownership;
 mod schema;
 mod values;
 
-pub use bound::{explain_bound, validate_bound, validate_bound_with_cancel};
+pub use bound::{DataChecks, explain_bound, validate_bound, validate_bound_with_cancel};
 pub use explain::explain;
 pub use expressions::expression_type;
 pub use identity::{canonical_json, hex};
@@ -41,13 +42,13 @@ pub(crate) use {
         activity, completeness_rule, finished_columns, key_path, key_reads, population_output,
         relationship_reads,
     },
+    dependencies::output_dependencies,
     expand::expand,
-    expressions::{EXPRESSION_DEPTH, children, typed_null},
+    expressions::{EXPRESSION_DEPTH, children},
     faults::Broken,
     formula::{formula, measure_formula},
     known_names::known_names,
     levels::{level_of, levels},
-    output_scope::rewrite_output_refs,
     ownership::additive,
 };
 

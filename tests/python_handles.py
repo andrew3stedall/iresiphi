@@ -1,7 +1,10 @@
 """Handle ownership, bounded batches, close semantics and error records."""
 import datetime
+import json
 import os
 import pickle
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -33,6 +36,122 @@ def lines_recipe(columns=None):
         "id": b.field("/id", b.string_type()),
         "amount": b.field("/amount", b.decimal_type()),
     }, ["id"], array="/lines")], [b.output("lines_out", "lines", [b.column(n, e) for n, e in columns])])
+
+
+def run_isolated(script, timeout=60):
+    """Run `script` in a fresh interpreter and return the JSON counts it prints.
+
+    A frozen process cannot fail its own test, so the script runs in a child that
+    is killed after `timeout` seconds. The child switches threads as often as it
+    can, and exits without waiting for threads that are stuck.
+    """
+    script = "\n".join([
+        "import os, sys",
+        "sys.setswitchinterval(1e-6)",
+        script,
+        "sys.stdout.flush()",
+        "os._exit(0)",
+    ])
+    try:
+        child = subprocess.run([sys.executable, "-c", script], timeout=timeout, capture_output=True)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f"the child process froze: no exit in {timeout} s") from None
+    if child.returncode != 0:
+        raise AssertionError(f"the child exited with {child.returncode}: {child.stderr.decode()}")
+    return json.loads(child.stdout)
+
+
+# Two threads call each accessor of a closed handle. Counts the error codes seen.
+CLOSED_HANDLES_SCRIPT = """
+import collections, json, threading
+import iresiphi
+
+declaration, bindings, policy = json.loads({arguments!r})
+recipe = iresiphi.Recipe(declaration)
+target = recipe.copy()
+result = iresiphi.run(recipe, bindings, policy)
+catalog = iresiphi.Catalog({{"name": "shared", "sources": [declaration["sources"][0]]}})
+for handle in (recipe, result, catalog):
+    handle.close()
+
+accessors = {{
+    "recipe.hash": lambda: recipe.hash,
+    "result.status": lambda: result.status,
+    "result.manifest": lambda: result.manifest,
+    "bundle_from": lambda: target.bundle_from(catalog, "lines"),
+}}
+counts = {{}}
+for name, access in accessors.items():
+    seen = [collections.Counter(), collections.Counter()]
+
+    def work(codes):
+        for _ in range(2000):
+            try:
+                access()
+            except iresiphi.HandleClosedError as error:
+                codes[error.code] += 1
+
+    threads = [threading.Thread(target=work, args=(codes,), daemon=True) for codes in seen]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    counts[name] = seen[0] + seen[1]
+print(json.dumps(counts))
+"""
+
+# Four threads share one iterator of `rows` lines. With `close`, a fifth thread closes
+# the run while they iterate. Counts how often each record was received, each thread's
+# out-of-order records and how each thread ended.
+SHARED_ITERATOR_SCRIPT = """
+import collections, json, threading, time
+import iresiphi
+
+declaration, bindings, policy = json.loads({arguments!r})
+result = iresiphi.run(iresiphi.Recipe(declaration), bindings, policy)
+position = {{row["id"]: n for n, row in enumerate(result.rows("lines_out"))}}
+iterator = {iterator}
+closing = {close}
+started = threading.Barrier(5)
+seen = [[] for _ in range(4)]
+ends = [[] for _ in range(4)]
+
+def work(rows, end):
+    started.wait()
+    # Three calls after the first end show that the end is permanent.
+    while len(end) < 4:
+        try:
+            item = next(iterator)
+        except StopIteration:
+            end.append("StopIteration")
+        except iresiphi.IresiphiError as error:
+            end.append(error.code)
+        except BaseException as error:
+            end.append(repr(error))
+        else:
+            if end:
+                end.append("a record after the end")
+            rows.extend(item if isinstance(item, list) else [item])
+
+threads = [threading.Thread(target=work, args=pair, daemon=True) for pair in zip(seen, ends)]
+for thread in threads:
+    thread.start()
+started.wait()
+if closing:
+    time.sleep(0.001)
+    result.close()
+for thread in threads:
+    thread.join()
+
+ids = [[{key} for row in rows] for rows in seen]
+counts = collections.Counter(id for rows in ids for id in rows)
+print(json.dumps({{
+    "distinct": len(counts),
+    "repeated": sum(1 for count in counts.values() if count > 1),
+    "unordered": sum(position[a] >= position[b] for rows in ids for a, b in zip(rows, rows[1:])),
+    "ends": sorted(set(code for end in ends for code in end)),
+}}))
+"""
 
 
 class Handles(unittest.TestCase):
@@ -211,6 +330,89 @@ class Handles(unittest.TestCase):
         catalog.close()
         with self.assertRaises(iresiphi.HandleClosedError):
             target.bundle_from(catalog, "lines")
+
+    def test_closed_handles_from_two_threads_do_not_freeze(self):
+        root = str(self.root)
+        arguments = json.dumps([
+            lines_recipe(),
+            {"lines": b.binding(str(self.root / "lines.json"), "json")},
+            b.policy([root], [root]),
+        ])
+        counts = run_isolated(CLOSED_HANDLES_SCRIPT.format(arguments=arguments))
+        self.assertEqual(counts, {
+            "recipe.hash": {"HANDLE_CLOSED": 4000},
+            "result.status": {"HANDLE_CLOSED": 4000},
+            "result.manifest": {"HANDLE_CLOSED": 4000},
+            "bundle_from": {"HANDLE_CLOSED": 4000},
+        })
+
+    def share_iterator(self, iterator, rows, close=False, key='row["id"]'):
+        """Run `SHARED_ITERATOR_SCRIPT` over a file of `rows` lines."""
+        path = self.root / f"shared-{rows}.json"
+        if not path.exists():
+            records = ",".join(f'{{"id":"{i:06d}","amount":"{i}.25"}}' for i in range(rows))
+            path.write_text(f'{{"lines":[{records}]}}', encoding="utf-8")
+        root = str(self.root)
+        arguments = json.dumps([
+            lines_recipe(),
+            {"lines": b.binding(str(path), "json")},
+            b.policy([root], [root], evidence="full" if "evidence" in iterator else "problems"),
+        ])
+        return run_isolated(SHARED_ITERATOR_SCRIPT.format(
+            arguments=arguments, iterator=iterator, close=close, key=key))
+
+    def test_shared_iterators_return_each_row_once(self):
+        for iterator, key in {
+            'result.rows("lines_out")': 'row["id"]',
+            'result.batches("lines_out", rows=7)': 'row["id"]',
+            "result.evidence_batches(rows=7)": 'row["original"]["id"]',
+        }.items():
+            with self.subTest(iterator):
+                self.assertEqual(self.share_iterator(iterator, 20_000, key=key), {
+                    "distinct": 20_000, "repeated": 0, "unordered": 0, "ends": ["StopIteration"],
+                })
+
+    def test_an_oversized_record_stops_every_thread_that_shares_the_iterator(self):
+        # Ten copies of the note make record 20 too large only as an output row.
+        notes = ["x" * 400 if i == 20 else "x" for i in range(40)]
+        records = [{"id": f"{i:02d}", "note": note} for i, note in enumerate(notes)]
+        (self.root / "oversized.json").write_text(json.dumps({"lines": records}), encoding="utf-8")
+        note = b.ref("lines", "note")
+        recipe = iresiphi.Recipe(b.recipe(
+            "oversized",
+            [b.source("lines", {name: b.field(f"/{name}", b.string_type()) for name in ("id", "note")},
+                      ["id"], array="/lines")],
+            [b.output("lines_out", "lines", [
+                b.column("id", b.ref("lines", "id")),
+                *(b.column(f"note{n}", note) for n in range(10)),
+            ])]))
+        bindings = {"lines": b.binding(self.root / "oversized.json", "json")}
+        with iresiphi.run(recipe, bindings, self.policy(batch_rows=1, batch_bytes=3000)) as result:
+            for iterator in (result.rows("lines_out"), result.batches("lines_out", rows=1)):
+                seen, codes = [], [[], []]
+
+                def work(errors):
+                    while len(errors) < 3:
+                        try:
+                            item = next(iterator)
+                            seen.extend(item if isinstance(item, list) else [item])
+                        except iresiphi.IresiphiError as error:
+                            errors.append(error.code)
+
+                threads = [threading.Thread(target=work, args=(errors,)) for errors in codes]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+                self.assertEqual(codes, [["RESOURCE_LIMIT"] * 3] * 2)
+                self.assertEqual(sorted(row["id"] for row in seen), [f"{i:02d}" for i in range(20)])
+
+    def test_closing_a_run_while_threads_iterate(self):
+        for iterator in ('result.rows("lines_out")', 'result.batches("lines_out", rows=1)'):
+            with self.subTest(iterator):
+                outcome = self.share_iterator(iterator, 200_000, close=True)
+                self.assertLess(outcome.pop("distinct"), 200_000)
+                self.assertEqual(outcome, {"repeated": 0, "unordered": 0, "ends": ["HANDLE_CLOSED"]})
 
     def test_catalog_bundling(self):
         declaration = lines_recipe()

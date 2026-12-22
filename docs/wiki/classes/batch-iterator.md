@@ -66,9 +66,10 @@ with iresiphi.run(recipe, bindings, policy) as result:
 ## Edge Cases & Gotchas
 
 - **Bounded memory**: Each call to `next()` copies at most `rows` (or `result.batch_row_limit`, capped at [`MAX_BATCH_ROWS`](../functions/README.md#constants) = `8192`) records and stops before exceeding `policy.limits.batch_bytes` (so a batch may contain fewer than `rows` items).
-- **Single-record overflow**: If a single record's decoded size exceeds `policy.limits.batch_bytes`, `next()` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`RESOURCE_LIMIT`) without truncating the record.
-- **Owning handle lifetime**: `BatchIterator` borrows from its parent [`RunResult`](run-result.md). Calling `next()` after `result.close()` raises [`HandleClosedError`](../exceptions/handle-closed-error.md). Any batches already yielded before `close()` remain valid Python lists.
-- **Single-pass**: Once exhausted, subsequent `next()` calls raise `StopIteration`. Create a new iterator with `result.batches(...)` to iterate again.
+- **Single-record overflow**: If a single record's decoded size exceeds `policy.limits.batch_bytes`, `next()` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`RESOURCE_LIMIT`) without truncating the record. The iterator does not move: every later call, from any thread, raises the same error.
+- **Sharing between threads**: Each batch goes to exactly one caller, and all callers together receive every record once. Each thread sees its own records in increasing order. How batches are split between threads is not specified.
+- **Owning handle lifetime**: `BatchIterator` borrows from its parent [`RunResult`](run-result.md). A call that has already claimed its batch when `result` is closed still returns it. Every later call raises [`HandleClosedError`](../exceptions/handle-closed-error.md), also on an exhausted iterator. Any batches already yielded before `close()` remain valid Python lists.
+- **Single-pass**: Once exhausted, every `next()` call raises `StopIteration`. Create a new iterator with `result.batches(...)` to iterate again.
 
 ---
 

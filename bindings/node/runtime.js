@@ -1,4 +1,5 @@
 'use strict';
+// The recipe, run and result handles of the Node package, over the native addon. TypeScript authoring and file helpers are in `src/`.
 const native = require('./iresiphi.node');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -114,7 +115,7 @@ class Run {
   evidence(kind = 'primary') {
     const report = this.#get();
     unwrap(native.checkEvidence(String(kind), json.stringify(report.manifest)));
-    // A report leaves out the evidence of allocations when the recipe has none.
+    // A report leaves out allocation and duplicate evidence when there is none.
     return copy(report[kind === 'primary' ? 'evidence' : `${kind}_evidence`] ?? []);
   }
   close() { this.#report = null; }

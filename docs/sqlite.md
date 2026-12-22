@@ -17,7 +17,7 @@ In TypeScript, write `rsp.sqlite('/data/sales.db', {table: 'orders'})`. With the
 
 `settings.table` names one ordinary table, matched exactly. Views, virtual tables, `WITHOUT ROWID` tables and SQL text are rejected with `INVALID_BINDING`. A field's `path` is its column name. A missing column fails with `INVALID_PROJECTION`, and bound validation finds it without reading a record.
 
-The run reads the file once, under the same read roots and byte limits as any other source, and queries that copy read-only in memory. The fingerprint in the manifest is therefore the fingerprint of exactly what the query saw. A file that is not a database fails with `INVALID_SQLITE`. So does a database in WAL mode, which SQLite cannot open from a copy; switch it to a rollback journal first.
+The run reads the file once, under the same read roots and byte limits as any other source, and holds one image of it in memory. Every connection of the run queries that image read-only and in place, so SQLite keeps no copy of its own. The fingerprint in the manifest is therefore the fingerprint of exactly what the query saw. A file that is not a database fails with `INVALID_SQLITE`. So does a database in WAL mode, which SQLite cannot open from a copy; switch it to a rollback journal first.
 
 Each record's reference location is `rowid:<n>`, and records are read in ascending rowid order.
 
@@ -77,7 +77,8 @@ Static validation rejects expressions deeper than 18, including feature referenc
 ## Same-database lookup target reduction
 
 Bindings using `sqlite` with byte-for-byte equal declared path spellings share
-one immutable in-memory snapshot under every placement. Every binding is
+one immutable in-memory image under every placement, and every connection reads
+it in place. Every binding is
 independently admitted against its settings and read policy. The bytes are read,
 fingerprinted and charged to `input_bytes` once. Each manifest source reports the
 file's full `bytes_read`, the common fingerprint, and the other source IDs in
@@ -141,7 +142,7 @@ With `transfers="keys"` and a placement other than `local`, the target scan retu
 
 The relationship and its target must meet the same conditions as same-database reduction: many-to-one with no validity or period qualification, direct `from` fields as keys, `int64`, `string`, `date` or `boolean` keys, a target with no other use and no decimal identity. Same-file bindings use same-database reduction instead and need no transfer permission.
 
-`limits.transfer_keys` (default 10,000, never more than 32,766) bounds the key values one transfer sends: distinct keys times key columns. Above it, `prefer_source` reads the target in full and records the reason; `require_source` fails with `PLACEMENT_INFEASIBLE`.
+`limits.transfer_keys` (default 10,000, never more than 32,766) bounds the key values one transfer sends: distinct keys times key columns. The run stops collecting keys as soon as they pass the limit. Then `prefer_source` reads the target in full and records the reason; `require_source` fails with `PLACEMENT_INFEASIBLE`.
 
 A transfer changes no output row, lookup outcome, diagnostic or evidence record. `tests/transfer.rs` compares each case with the local run. It changes what a reduced scan always changes: the target's `scanned_rows`, the records its row limits count, and the coverage of date text, decimal text and valid UTF-8 checks, which apply to scanned records only. Whole-table checks run first; a failure reads the target in full locally and gives the local diagnostic. A transfer target is read after every other source, so when two sources each have a fault, the one reported can differ from a run without a transfer.
 

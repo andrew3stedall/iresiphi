@@ -18,7 +18,7 @@
 //! POLICY. Each bundle is published atomically and never overwritten.
 use iresiphi::{
     Bindings, ExecutionContext, Policy, Recipe, RunReport,
-    validation::{explain_bound, validate, validate_bound},
+    validation::{DataChecks, explain_bound, validate, validate_bound},
 };
 use std::{path::Path, sync::atomic::AtomicBool};
 
@@ -57,7 +57,10 @@ fn main() -> Result<(), Failure> {
     // 2. Validate: static, then bound (access and schemas only).
     for (label, report) in [
         ("static", validate(&recipe)),
-        ("bound", validate_bound(&recipe, &bindings, &policy, "none")),
+        (
+            "bound",
+            validate_bound(&recipe, &bindings, &policy, DataChecks::None),
+        ),
     ] {
         let failed: Vec<_> = report
             .checks

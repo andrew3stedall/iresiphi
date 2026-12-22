@@ -161,7 +161,7 @@ iresiphi.validate(
 - **`recipe`** *(required)*: An open [`Recipe`](../classes/recipe.md).
 - **`bindings`** *(optional)*: Source bindings dict (from `csv`, `json`, etc., or `build.binding`).
 - **`policy`** *(optional)*: Runtime policy dict. Omit it (or pass one without roots) to allow the files named in `bindings` and nothing else. Cannot be passed without `bindings`.
-- **`data_checks`** *(optional, default `"none"`)*: `"none"` (access and schema checks only) or `"full"` (also reads and checks source data; interruptible via Ctrl-C).
+- **`data_checks`** *(optional, default `"none"`)*: `"none"` (access and schema checks only) or `"full"` (also reads and checks source data; interruptible via Ctrl-C). Any other word raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`UNSUPPORTED_OPERATION`).
 
 ### Returns
 

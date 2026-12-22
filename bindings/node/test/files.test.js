@@ -108,6 +108,16 @@ test('a relative path is taken from where it was named', () => {
   assert.deepEqual(rsp.json(['a.json', 'b.json']).path, [path.resolve('a.json'), path.resolve('b.json')]);
 });
 
+test('data checks are none or full', t => {
+  const {root, files} = temporary(t);
+  for (const bound of [[files, {allowed_read_roots: [root], allowed_output_roots: []}], [files, undefined], [undefined, undefined]]) {
+    assert.throws(() => recipe.validate(...bound, 'sample'), {
+      code: 'UNSUPPORTED_OPERATION', phase: 'validation', message: /data_checks accepts none or full; there is no sampled mode/,
+    });
+  }
+  assert.throws(() => recipe.validate(undefined, undefined, 'full'), {code: 'MISSING_BINDING', message: /data checks require bindings/});
+});
+
 test('every entry point needs no policy', async t => {
   const {root, files} = temporary(t);
   const roots = {allowed_read_roots: [root], allowed_output_roots: []};

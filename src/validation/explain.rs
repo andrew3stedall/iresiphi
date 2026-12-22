@@ -3,6 +3,7 @@ use super::{
     declarations::{
         activity, completeness_rule, key_path, key_reads, population_output, relationship_reads,
     },
+    dependencies::{Dependencies, output_dependencies},
     expand::expand,
     expressions::too_deep,
     formula::{formula, measure_formula},
@@ -15,6 +16,7 @@ use super::{
     validate,
 };
 use crate::model::*;
+use crate::names::names;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 
@@ -52,8 +54,9 @@ pub fn explain(declared: &Recipe) -> Json {
             r,
         ));
     }
+    let dependencies = output_dependencies(r);
     for out in sorted(&r.outputs, |o| &o.id) {
-        output_nodes(r, out, &mut nodes);
+        output_nodes(r, out, &dependencies, &mut nodes);
     }
     json!({
         "recipe": {"name": r.name, "format_version": r.format_version, "hash": declared.hash().ok()},
@@ -190,7 +193,7 @@ fn range_predicate(range: &RangeKey) -> String {
 
 /// The nodes of one output: its predicates, columns, measures, computed columns and
 /// allocations, then the output itself, which names them.
-fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>) {
+fn output_nodes(r: &Recipe, out: &Output, dependencies: &Dependencies, nodes: &mut Vec<Json>) {
     let base = format!("output:{}", out.id);
     let anchor_grain = r
         .source(&out.anchor)
@@ -241,6 +244,7 @@ fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>) {
     let mut node = json!({
         "id": base,
         "kind": "output",
+        "depends_on": dependencies.subjects(&out.id),
         "anchor": anchor_node(r, &out.anchor),
         "anchor_grain": anchor_grain,
         "grain": if grouped { &out.group_by } else { &anchor_grain },
@@ -267,26 +271,62 @@ fn output_nodes(r: &Recipe, out: &Output, nodes: &mut Vec<Json>) {
     nodes.push(node);
 }
 
+names! {
+    /// When a predicate or a column of an output applies.
+    enum Applies {
+        PopulationEligibility = "population_eligibility",
+        BeforeGrouping = "before_grouping",
+        AfterGrouping = "after_grouping",
+        AfterAllocation = "after_allocation",
+        FinalSelection = "final_selection",
+    }
+}
+impl Applies {
+    /// What an output predicate that applies here keeps.
+    fn retains(self) -> &'static str {
+        match self {
+            Self::AfterAllocation => {
+                "population members where the predicate is true; it runs after allocation and never changes shares or the recipients in any denominator"
+            }
+            Self::AfterGrouping => {
+                "group rows where the predicate is true; it changes no measure and no group population"
+            }
+            Self::PopulationEligibility | Self::BeforeGrouping | Self::FinalSelection => {
+                "rows where the predicate is true; false and unknown are excluded"
+            }
+        }
+    }
+}
+
 /// The predicates of an output, each with when it applies and what it keeps.
 fn predicate_nodes(r: &Recipe, out: &Output) -> Vec<Json> {
     let grouped = !out.aggregates.is_empty();
     let mut nodes = vec![];
     if let Some(p) = &out.eligibility {
         let applies = if grouped {
-            "before_grouping"
+            Applies::BeforeGrouping
         } else {
-            "population_eligibility"
+            Applies::PopulationEligibility
         };
         nodes.push(("eligibility", p, p.clone(), applies));
     }
     if let Some(p) = &out.filter {
         // Lineage of output-column references is the lineage of their values.
         let (lineage, applies) = if grouped {
-            (group_scope(p, r, out, Purpose::Lineage), "after_grouping")
+            (
+                group_scope(p, r, out, Purpose::Lineage),
+                Applies::AfterGrouping,
+            )
         } else if population_output(r, out) {
-            (line_scope(p, out, Purpose::Lineage), "after_allocation")
+            (
+                line_scope(p, out, Purpose::Lineage),
+                Applies::AfterAllocation,
+            )
         } else {
-            (line_scope(p, out, Purpose::Lineage), "final_selection")
+            (
+                line_scope(p, out, Purpose::Lineage),
+                Applies::FinalSelection,
+            )
         };
         nodes.push(("filter", p, lineage.unwrap_or_else(|_| p.clone()), applies));
     }
@@ -297,13 +337,7 @@ fn predicate_nodes(r: &Recipe, out: &Output) -> Vec<Json> {
             let mut node = expression_node(id, "population_stage", &lineage, r);
             node["formula"] = json!(formula(declared));
             node["applies"] = json!(applies);
-            node["retains"] = json!(match applies {
-                "after_allocation" =>
-                    "population members where the predicate is true; it runs after allocation and never changes shares or the recipients in any denominator",
-                "after_grouping" =>
-                    "group rows where the predicate is true; it changes no measure and no group population",
-                _ => "rows where the predicate is true; false and unknown are excluded",
-            });
+            node["retains"] = json!(applies.retains());
             node
         })
         .collect()
@@ -334,7 +368,7 @@ fn measure_node(r: &Recipe, out: &Output, a: &GroupAggregate, anchor_grain: &[St
             r,
         );
         filter["formula"] = json!(formula(p));
-        filter["applies"] = json!("before_grouping");
+        filter["applies"] = json!(Applies::BeforeGrouping);
         filter["retains"] = json!(
             "lines where the predicate is true contribute to this measure only; the group population is unchanged"
         );
@@ -353,7 +387,7 @@ fn computed_node(r: &Recipe, out: &Output, c: &Column) -> Json {
     );
     node["type"] = json!(computed_type(&c.expr, &c.name, r, out).ok().flatten());
     node["formula"] = json!(formula(&c.expr));
-    node["applies"] = json!("after_grouping");
+    node["applies"] = json!(Applies::AfterGrouping);
     node["grain"] = json!(out.group_by);
     node
 }

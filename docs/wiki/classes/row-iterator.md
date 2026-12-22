@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Classes](README.md) · **`RowIterator`**
 
-A Rust-backed lazy iterator that yields one exact Python row `dict` at a time from an open [`RunResult`](run-result.md), internally fetching bounded batches via a [`BatchIterator`](batch-iterator.md).
+A Rust-backed lazy iterator that yields one exact Python row `dict` at a time from an open [`RunResult`](run-result.md).
 
 You do not construct `RowIterator` directly; obtain one from [`RunResult.rows(table)`](run-result.md#rows).
 
@@ -55,9 +55,10 @@ with rsp.run(recipe, files) as result:
 
 ## Edge Cases & Gotchas
 
-- **Bounded per-batch copying**: Internally wraps a [`BatchIterator`](batch-iterator.md) using `result.batch_row_limit` (capped at [`MAX_BATCH_ROWS`](../functions/README.md#constants) = `8192`) and `policy.limits.batch_bytes`. Each refill copies one bounded batch from Rust into Python.
-- **Owning handle lifetime**: `RowIterator` borrows from its parent [`RunResult`](run-result.md). Closing `result` before the iterator finishes causes the next batch refill to raise [`HandleClosedError`](../exceptions/handle-closed-error.md) (`HANDLE_CLOSED`). Note that rows already buffered in the current in-memory batch may still be yielded before the next refill hits the closed handle, so always exhaust the iterator inside the `with` block.
-- **Single-row byte overflow**: If a single row's decoded size exceeds `policy.limits.batch_bytes`, advancing the iterator raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`RESOURCE_LIMIT`) rather than truncating the row.
+- **One row per step**: Each `next()` copies one row from Rust into Python. The iterator holds no other copied rows.
+- **Sharing between threads**: Each row goes to exactly one caller, and all callers together receive every row once. Each thread sees its own rows in increasing order. How rows are split between threads is not specified. After the last row, every call raises `StopIteration`.
+- **Owning handle lifetime**: `RowIterator` borrows from its parent [`RunResult`](run-result.md). A call that has already claimed its row when `result` is closed still returns it. Every later call raises [`HandleClosedError`](../exceptions/handle-closed-error.md) (`HANDLE_CLOSED`), also on an exhausted iterator, so finish iterating inside the `with` block.
+- **Single-row byte overflow**: If a single row's decoded size exceeds `policy.limits.batch_bytes`, advancing the iterator raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`RESOURCE_LIMIT`) rather than truncating the row. The iterator does not move past that row: every later call, from any thread, raises the same error.
 - **Bundle runs (`destination=...`)**: Calling `result.rows(table)` on a bundle run fails eagerly with [`IresiphiError`](../exceptions/iresiphi-error.md) (`OUTPUT_WRITTEN`); read bundle rows with [`iresiphi.read_bundle()`](../functions/README.md#read_bundle).
 - **Single-pass**: Like any Python iterator, a `RowIterator` cannot be rewound; call `result.rows(table)` again to start from row 0.
 

@@ -5,6 +5,7 @@
 //! counts what passes: rows per table, evidence records per kind, and the exact
 //! serialized size the memory result has, so budgets and the manifest are the same
 //! whichever destination a run has.
+use crate::names::names;
 use crate::{
     admission::serialized_size,
     engine::Table,
@@ -14,39 +15,30 @@ use crate::{
 use serde_json::json;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-/// The evidence tables, in the order of the memory result's evidence fields.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Record {
-    Primary,
-    Candidate,
-    Detail,
-    Allocation,
+names! {
+    /// The evidence tables, in the order of the memory result's evidence fields. A caller
+    /// asks for this evidence by its word.
+    pub(crate) enum Record {
+        Primary = "primary",
+        Candidate = "candidate",
+        Detail = "detail",
+        Allocation = "allocation",
+        Duplicate = "duplicate",
+    }
 }
 impl Record {
-    pub(crate) const ALL: [Record; 4] = [
-        Record::Primary,
-        Record::Candidate,
-        Record::Detail,
-        Record::Allocation,
-    ];
+    pub(crate) const COUNT: usize = Self::ALL.len();
     pub(crate) fn table(self) -> &'static str {
         match self {
             Record::Primary => "_evidence",
             Record::Candidate => "_candidate_evidence",
             Record::Detail => "_detail_evidence",
             Record::Allocation => "_allocation_evidence",
+            Record::Duplicate => "_duplicate_evidence",
         }
     }
-    /// What a caller asks for this evidence by.
-    pub(crate) fn kind(self) -> &'static str {
-        match self {
-            Record::Primary => "primary",
-            Record::Candidate => "candidate",
-            Record::Detail => "detail",
-            Record::Allocation => "allocation",
-        }
-    }
-    fn index(self) -> usize {
+    /// Its place in an array of [`Record::COUNT`] items.
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 }
@@ -103,7 +95,7 @@ pub(crate) trait Rows {
 #[derive(Default)]
 pub(crate) struct Retained {
     pub(crate) tables: BTreeMap<String, Table>,
-    pub(crate) records: [Vec<serde_json::Value>; 4],
+    pub(crate) records: [Vec<serde_json::Value>; Record::COUNT],
 }
 impl Rows for Retained {
     fn retains(&self) -> bool {
@@ -148,7 +140,7 @@ impl Rows for Bundled<'_> {
     fn start(&mut self) -> Result<()> {
         self.staged.start()?;
         // Primary, candidate and detail evidence tables are always in a bundle;
-        // allocation evidence only when a record exists.
+        // allocation and duplicate evidence only when a record exists.
         for kind in [Record::Primary, Record::Candidate, Record::Detail] {
             self.staged.begin_evidence(kind.table())?;
         }
@@ -158,13 +150,13 @@ impl Rows for Bundled<'_> {
         self.staged.begin(table, &self.schema)
     }
     fn row(&mut self, table: &str, row: BTreeMap<String, Value>) -> Result<()> {
-        self.staged.row(table, &row)
+        self.staged.tables.row(table, &row)
     }
     fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()> {
-        if self.staged.format != crate::sink::BundleFormat::Csv {
+        if self.staged.tables.format != crate::sink::BundleFormat::Csv {
             self.staged.begin_evidence(kind.table())?;
             let value = serde_json::to_string(&record).map_err(encoding_error)?;
-            return self.staged.row(
+            return self.staged.tables.row(
                 kind.table(),
                 &BTreeMap::from([(
                     "record_json".into(),
@@ -181,20 +173,20 @@ impl Rows for Bundled<'_> {
         self.evidence_rows(kind, &row)
     }
     fn columns(&self, table: &str) -> Option<Vec<String>> {
-        self.staged.columns(table).map(<[String]>::to_vec)
+        self.staged.tables.columns(table).map(<[String]>::to_vec)
     }
     fn row_text<'t>(
         &mut self,
         table: &str,
         fields: &mut dyn Iterator<Item = &'t str>,
     ) -> Result<()> {
-        self.staged.row_text(table, fields)
+        self.staged.tables.row_text(table, fields)
     }
     fn charge_evidence_bytes(&mut self, bytes: usize) -> Result<()> {
-        self.staged.charge_evidence_bytes(bytes)
+        self.staged.tables.charge_evidence_bytes(bytes)
     }
     fn evidence_rows(&mut self, kind: Record, rows: &[u8]) -> Result<()> {
-        self.staged.evidence_rows(kind.table(), rows)
+        self.staged.tables.evidence_rows(kind.table(), rows)
     }
 }
 
@@ -243,13 +235,13 @@ pub(crate) struct Encoder {
     columns: Option<Arc<[String]>>,
     text: Vec<u8>,
     ends: Vec<usize>,
-    evidence: [Vec<u8>; 4],
+    evidence: [Vec<u8>; Record::COUNT],
 }
-fn encoding_error(e: serde_json::Error) -> Error {
+pub(crate) fn encoding_error(e: serde_json::Error) -> Error {
     Error::new("INTERNAL_ERROR", Phase::Execution, e.to_string())
 }
 
-fn size(value: &impl serde::Serialize) -> Result<usize> {
+pub(crate) fn size(value: &impl serde::Serialize) -> Result<usize> {
     serialized_size(value).map_err(encoding_error)
 }
 impl Encoder {
@@ -357,7 +349,7 @@ impl Items {
 pub(crate) struct Results<'r> {
     rows: &'r mut dyn Rows,
     tables: BTreeMap<String, Items>,
-    records: [Items; 4],
+    records: [Items; Record::COUNT],
     /// Serialized bytes of every item so far; the exact total adds only structure.
     items: usize,
     limit: usize,
@@ -373,7 +365,7 @@ impl<'r> Results<'r> {
         Self {
             rows,
             tables: BTreeMap::new(),
-            records: [Items::default(); 4],
+            records: [Items::default(); Record::COUNT],
             items: 0,
             limit,
             candidate_pairs: policy.limits.candidate_pairs,
@@ -388,7 +380,12 @@ impl<'r> Results<'r> {
     }
     fn add(&mut self, bytes: usize) -> Result<()> {
         self.items += bytes;
-        if self.items > self.limit {
+        self.room_for(0)
+    }
+    /// Fail if `bytes` more of rows or records would exceed the budget, so that a large
+    /// record can stop before it is whole.
+    pub(crate) fn room_for(&self, bytes: usize) -> Result<()> {
+        if self.items.saturating_add(bytes) > self.limit {
             return Err(self.over(format!("more than {}", self.limit)));
         }
         Ok(())
@@ -439,7 +436,7 @@ impl<'r> Results<'r> {
         for item in items {
             self.encoded(table, item?, encoder)?;
         }
-        for kind in Record::ALL {
+        for &kind in Record::ALL {
             let rows = &encoder.evidence[kind.index()];
             if !rows.is_empty() {
                 self.rows.evidence_rows(kind, rows)?;
@@ -517,8 +514,8 @@ impl<'r> Results<'r> {
         self.tables.get(table).map_or(0, |items| items.count)
     }
     /// Exact serialized size of the memory result: the tables and the primary,
-    /// candidate and detail evidence as one JSON array, plus allocation evidence
-    /// when there is any.
+    /// candidate and detail evidence as one JSON array, plus allocation and
+    /// duplicate evidence when there is any.
     pub(crate) fn bytes(&self) -> usize {
         let tables = 2
             + self.tables.len().saturating_sub(1)
@@ -536,9 +533,11 @@ impl<'r> Results<'r> {
                 .iter()
                 .map(|kind| self.records[kind.index()].array())
                 .sum::<usize>();
-        let allocation = self.records[Record::Allocation.index()];
-        if allocation.count > 0 {
-            bytes += allocation.array();
+        for kind in [Record::Allocation, Record::Duplicate] {
+            let records = self.records[kind.index()];
+            if records.count > 0 {
+                bytes += records.array();
+            }
         }
         bytes
     }

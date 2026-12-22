@@ -5,8 +5,9 @@ use super::{
     allocation_entries::{AllocationMembers, allocation_members},
     batches::{BatchErrors, LINE_CHUNK, Part},
     check,
-    checks::check_population,
+    checks::{ClashGroup, check_population},
     groups::{Member, group},
+    key_values,
     lines::{Allocated, Decoder, Inputs, LineJob, LinePlan, Lines},
     populations::{Materialized, population_activity},
     progress::Progress,
@@ -16,9 +17,10 @@ use super::{
     totals::ReviewTotals,
     unwritten::Unwritten,
 };
+use crate::evidence::{DuplicateGroup, DuplicateMember, Reference};
 use crate::model::*;
 use crate::parallel;
-use crate::results::{Record, Results, Rows};
+use crate::results::{Record, Results, Rows, encoding_error, size};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -88,6 +90,7 @@ pub(super) fn write_outputs(
 ) -> Result<Execution> {
     let started = Instant::now();
     let mut written = Written::new(inputs, populations.retained, rows, diagnostics)?;
+    written.record_duplicate_groups()?;
     std::thread::scope(|scope| {
         let mut decoders = Decoders {
             scope,
@@ -142,6 +145,51 @@ impl<'a, 'r> Written<'a, 'r> {
             other_evidence: 0,
             evidence_time: Duration::ZERO,
         })
+    }
+
+    /// Record every group of clashing records, whether or not an output reads its source.
+    /// Lines refer to the groups by number.
+    fn record_duplicate_groups(&mut self) -> Result<()> {
+        let started = Instant::now();
+        for source in &self.inputs.declared.sources {
+            if let Some(clashes) = self.inputs.uniqueness.get(&source.id) {
+                for group in &clashes.groups {
+                    self.record_duplicate_group(source, group)?;
+                }
+            }
+        }
+        self.evidence_time += started.elapsed();
+        Ok(())
+    }
+
+    fn record_duplicate_group(&mut self, source: &Source, group: &ClashGroup) -> Result<()> {
+        let rows = &self.inputs.records.sources[&source.id];
+        let mut records = Vec::new();
+        let mut bytes = 0;
+        for (nth, &index) in group.members.iter().enumerate() {
+            if nth % 1024 == 0 {
+                check(self.inputs.cancel)?;
+                self.results.room_for(bytes)?;
+            }
+            let row = rows.at(index);
+            let member = DuplicateMember {
+                identity: key_values(row, &source.identity),
+                reference: Reference::stored(row),
+            };
+            bytes += size(&member)?;
+            records.push(member);
+        }
+        let record = DuplicateGroup {
+            check: &group.check_id,
+            group: group.number,
+            group_size: group.members.len(),
+            key: key_values(rows.at(group.members[0]), &group.keys),
+            keys: &group.keys,
+            records,
+            source: &source.id,
+        };
+        let record = serde_json::to_value(record).map_err(encoding_error)?;
+        self.results.record(Record::Duplicate, record)
     }
 
     /// Write an output that summarises the rows of another.
@@ -254,8 +302,14 @@ impl<'a, 'r> Written<'a, 'r> {
                 cancel,
             )?;
             let quantities = records.sources[&declared.quantity.source].whole();
-            let mut outcome =
-                crate::allocation::allocate(output, declared, quantities, &members, cancel)?;
+            let mut outcome = crate::allocation::allocate(
+                output,
+                declared,
+                quantities,
+                &members,
+                policy.diagnostic_values,
+                cancel,
+            )?;
             outcome.summary["entries"] = members.len().into();
             outcome.summary["entry_bytes"] = bytes.into();
             self.diagnostics.append(&mut outcome.warnings);
@@ -377,7 +431,13 @@ impl<'a, 'r> Written<'a, 'r> {
         source_rows: usize,
     ) -> Result<serde_json::Value> {
         let recipe = self.inputs.records.recipe;
-        let grouping = group(recipe, output, &tally.members, self.inputs.policy)?;
+        let grouping = group(
+            recipe,
+            output,
+            &tally.members,
+            self.inputs.policy,
+            self.inputs.cancel,
+        )?;
         let matched = tally.status(RowStatus::Matched);
         let count = serde_json::json!({
             "source_rows": source_rows,
@@ -447,7 +507,7 @@ impl<'a, 'r> Written<'a, 'r> {
         progress.pass("evidence", evidence_coverage);
         let lines = || self.resolved.values().flatten().flatten();
         Ok(Execution {
-            records: Record::ALL.map(|kind| self.results.count(kind)),
+            records: std::array::from_fn(|i| self.results.count(Record::ALL[i])),
             result_bytes,
             resolved: lines().filter(|&&matched| matched).count(),
             unresolved: lines().filter(|&&matched| !matched).count(),

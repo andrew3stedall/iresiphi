@@ -1,7 +1,7 @@
 //! Invoice review from files to results: lookups, details, grouping and validation.
 #[path = "support/workbook.rs"]
 mod workbook_support;
-use iresiphi::{ExecutionContext, model::*};
+use iresiphi::{ExecutionContext, model::*, validation::DataChecks};
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 fn string(path: &str) -> Json {
@@ -233,7 +233,8 @@ fn bound_validation_reports_coverage_without_implicitly_scanning() {
         text.replace(r#""quantity":"2""#, r#""quantity":"two""#),
     )
     .unwrap();
-    let report = iresiphi::validation::validate_bound(&recipe, &bindings, &policy, "none");
+    let report =
+        iresiphi::validation::validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert!(report.valid);
     assert!(
         report
@@ -247,7 +248,8 @@ fn bound_validation_reports_coverage_without_implicitly_scanning() {
             .iter()
             .any(|c| c.id == "source_schema" && c.status.as_str() == "passed")
     );
-    let report = iresiphi::validation::validate_bound(&recipe, &bindings, &policy, "full");
+    let report =
+        iresiphi::validation::validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
     assert!(!report.valid);
     assert!(
         report

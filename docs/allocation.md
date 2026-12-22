@@ -149,7 +149,7 @@ For each recipient in a partition, the exact share is `quantity × weight ÷ sum
 
 Three recipients of equal weight sharing 2.00 at scale 2 get 0.67, 0.67 and 0.66 under `largest_remainder` (A and B win the tie). Under `report` each gets 0.67, and the residual is -0.01. The library splits a negative quantity by magnitude and gives every share its sign.
 
-After every run, the library checks each partition: assigned sum plus residual must equal the quantity exactly. A violation fails the run with `ALLOCATION_CONSERVATION`. The manifest records the check under `allocations.<output>.<name>.check`, and `check_results` lists `allocation.conservation`.
+After every run, the library checks each partition: assigned sum plus residual must equal the quantity exactly. A violation fails the run with `ALLOCATION_CONSERVATION`. The message names the allocation only; the amounts are in the error's values when the policy allows `diagnostic_values`. The manifest records the check under `allocations.<output>.<name>.check`, and `check_results` lists `allocation.conservation`.
 
 ### Edge cases
 

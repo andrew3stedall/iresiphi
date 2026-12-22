@@ -27,8 +27,23 @@ calculation and file access is in Rust, so a rule changed there changes for both
 | What a drawing of a recipe shows | `src/drawing.rs`. `src/drawing.html` places it on the page |
 | What happens in a run | `src/engine.rs` and `src/engine/` |
 | How a file type is read | `src/adapters/` |
-| How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs`, over `src/bundle.rs` and `src/bundle_columnar.rs` |
+| How a result directory is written | `src/staged_tables.rs` writes the tables, and `src/sink.rs` (Linux) and `src/sink_windows.rs` stage and publish the directory. All are over `src/bundle.rs` and `src/bundle_columnar.rs` |
 | How a result directory is read | `src/bundle_reader.rs` |
+
+The modules of the bindings themselves:
+
+| Module | For |
+| --- | --- |
+| `python/iresiphi/__init__.py` | The package's functions and handles over the Rust core |
+| `python/iresiphi/authoring.py` | Writing a recipe as records, lookups and expressions |
+| `python/iresiphi/build.py` | Builders for plain recipe declarations |
+| `python/iresiphi/files.py` | Naming the file each source is read from |
+| `python/iresiphi/errors.py` | The exceptions, each carrying the Rust diagnostic |
+| `python/iresiphi/_native.pyi` | Types of the compiled module |
+| `bindings/node/src/authoring.ts`, `files.ts` | The same as `authoring.py` and `files.py`, in TypeScript |
+| `bindings/node/runtime.js` | The recipe, run and result handles over the native addon |
+| `bindings/node/index.js` | What the package exports |
+| `src/python.rs`, `bindings/node/src/lib.rs` | The native side of each binding |
 
 ## One run, step by step
 
@@ -65,6 +80,7 @@ then reads the sources, independent files at the same time:
 
 - `loading.rs` reads one source, file after file, and `files.rs` opens each.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
+  A SQLite file is held once and shared by every connection.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection.
   `columnar.rs` decodes Parquet and Arrow IPC into the same typed records.
   `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates.
@@ -83,7 +99,8 @@ their keys, which are packed one after another in shared buffers.
 
 **4. Check the data.** `adapters/identities.rs` has already refused a source in which
 two records share an identity. `engine/checks.rs` checks declared unique keys and
-validity dates.
+validity dates. It numbers each group of records that share a unique key, and
+`engine/outputs.rs` records the groups as evidence before the first output.
 
 **5. Build the populations.** `engine/populations.rs` combines every recipient with
 every period.
@@ -94,7 +111,12 @@ one match, none or several.
 
 - `pairs.rs` finds the matches with an index of the keys, which `key_index.rs` builds.
   Relationships that look in the same records by the same keys share one index. `engine_join.rs` finds them with a
-  disk-backed sort-merge join when the matches might not fit in the memory the index may use.
+  disk-backed sort-merge join when building the index or holding the matches might not fit in
+  `limits.engine_bytes`. A relationship with dates or ranges needs the index and fails without
+  it. An index of the records it looks in is built on several threads only when the free memory
+  is at least the most that a build on one thread can need. Otherwise, and when such a build or
+  its matches do not fit after all, one thread builds it with no other index kept. So whether
+  the lookup fits depends on the records and the limit, not on the machine.
 - `matched.rs` holds what the lookups found, in a few bytes for each record.
 - `calculated_keys.rs` calculates the keys that a recipe writes as expressions, before
   the records are compared.
@@ -106,8 +128,9 @@ the recipe gives.
 
 - `lines.rs` hands parts of the anchor's records to worker threads. `line.rs`
   calculates one line: filter, columns, status.
-- `expressions.rs` prepares the expressions of an output, and `eval.rs` calculates
-  them, with `scalar.rs` for decimals, `text.rs` for text and `dates.rs` for dates.
+- `expressions.rs` prepares every expression of an output once (columns, measures,
+  filters, allocation weights), and `eval.rs` calculates them for each line, with
+  `scalar.rs` for decimals, `text.rs` for text and `dates.rs` for dates.
 - `records.rs` gives a line the records it reads, fetching them from disk if needed.
 - `tiers.rs` evaluates marginal charges against a looked-up schedule.
 - `line_evidence.rs` records where the line's values came from.
@@ -132,6 +155,7 @@ the finished directory into place in one step.
 | `validation/bundling.rs` | Copying a catalog's declarations into a recipe |
 | `validation/bound.rs` | `validate` and `explain` with the files a recipe is bound to |
 | `validation/formula.rs`, `levels.rs` | Writing an expression for a person to read, and the level of a nested file each field is read from |
+| `validation/dependencies.rs` | Which declarations each output depends on, for `affected_outputs` and `explain` |
 | `validation/declarations.rs`, `values.rs`, `known_names.rs` | Finding a declaration by its ID, checking one value, and suggesting a name |
 | `cancel.rs` | Stopping a run when its caller asks |
 | `record.rs` | How one whole record is held in memory |
@@ -153,7 +177,10 @@ the finished directory into place in one step.
 
 ## Rules that hold everywhere
 
-- **Decimals are exact.** No value passes through a float, in any language.
+- **Decimals are exact.** No value passes through a float, in any language. The one
+  exception is an XLSX number cell, which the workbook itself stores as a binary double:
+  it is read to its shortest decimal text and rounded to the scale its binding declares
+  ([preview](preview.md)).
 - **Order does not depend on threads.** `parallel.rs` returns work in the order it was
   handed out, so a run gives the same rows and the same first error on any machine.
 - **A line whose lookup fails is not dropped.** It stays in the output with a status
@@ -165,7 +192,11 @@ the finished directory into place in one step.
   `AggregateFunction`, `Phase` or `RunStatus`. Add one to the enum, and the compiler
   lists every `match` that has to handle it.
 - **A saved recipe keeps its hash.** A new field in `model.rs` is left out of the
-  canonical JSON while it is unused.
+  canonical JSON while it is unused. The hash changes only to correct a fault in which
+  recipes count as the same, and the release notes then say which recipes it changes for.
+- **No Python code runs while a Python handle is locked.** `python.rs` keeps each
+  handle's value in a `Guarded`, and builds errors and Python objects after it returns.
+  An iterator claims its next records under the lock and copies them afterwards.
 
 The [Snowflake customer/month example](../examples/snowflake_customer_month.py) reads synthetic transactions through a named Snowflake CLI profile and compares the local run with the existing CSV fixture. Run it with `python examples/snowflake_customer_month.py --connection PROFILE`.
 

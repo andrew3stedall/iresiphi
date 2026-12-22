@@ -125,21 +125,32 @@ fn check_intervals(rel: &Relationship, rows: &HeldView<'_>, policy: &Policy) -> 
     Ok(())
 }
 
-/// One clashing uniqueness check that a source record participates in.
-#[derive(Clone)]
-pub(super) struct DuplicateClash {
+/// Records of one source that share a non-null key of one uniqueness check.
+pub(super) struct ClashGroup {
+    /// Names the group in evidence. Groups are numbered once per run, from 1.
+    pub(super) number: usize,
     pub(super) check_id: String,
     pub(super) keys: Vec<String>,
-    /// All record positions in the clashing group, in source read order (`len >= 2`).
-    pub(super) group: Arc<Vec<usize>>,
+    /// Positions of the records, in source read order (`len >= 2`).
+    pub(super) members: Vec<usize>,
 }
 
-pub(super) type Uniqueness = BTreeMap<String, Vec<Vec<DuplicateClash>>>;
+/// The clashing groups of one source.
+pub(super) struct Clashes {
+    /// For each record, the groups it is in, in check declaration order.
+    pub(super) per_row: Vec<Vec<Arc<ClashGroup>>>,
+    /// Every group, in number order.
+    pub(super) groups: Vec<Arc<ClashGroup>>,
+}
+
+/// The clashes of each source that declares a uniqueness check.
+pub(super) type Uniqueness = BTreeMap<String, Clashes>;
 
 /// Check every declared business-key uniqueness rule on every source. Records
 /// sharing a non-null key tuple are collected into clashing groups and reported
 /// as warnings without failing the run; records with any null key component do
-/// not clash.
+/// not clash. Groups are numbered by source and check in declaration order, then by
+/// their first record.
 pub(super) fn check_uniqueness(
     declared: &Recipe,
     sources: &BTreeMap<String, HeldRows>,
@@ -152,10 +163,12 @@ pub(super) fn check_uniqueness(
     let mut total_checks = 0usize;
     let mut checked_rows = 0usize;
     let mut clashing_records = 0usize;
+    let mut numbered = 0usize;
     for source in declared.sources.iter().filter(|s| !s.unique.is_empty()) {
         let rows = &sources[&source.id];
         checked_rows += rows.len();
-        let mut per_row: Vec<Vec<DuplicateClash>> = vec![vec![]; rows.len()];
+        let mut per_row: Vec<Vec<Arc<ClashGroup>>> = vec![vec![]; rows.len()];
+        let mut source_groups = vec![];
         let mut source_clashed = vec![false; rows.len()];
         for u in &source.unique {
             total_checks += 1;
@@ -170,20 +183,26 @@ pub(super) fn check_uniqueness(
                 }
             }
             let mut affected_flags = vec![false; rows.len()];
-            for indices in groups.into_values() {
-                if indices.len() <= 1 {
-                    continue;
-                }
-                let group = Arc::new(indices);
-                for &idx in group.iter() {
+            // A hash map gives its groups in any order.
+            let mut clashing: Vec<Vec<usize>> = groups
+                .into_values()
+                .filter(|members| members.len() > 1)
+                .collect();
+            clashing.sort_unstable_by_key(|members| members[0]);
+            for members in clashing {
+                numbered += 1;
+                let group = Arc::new(ClashGroup {
+                    number: numbered,
+                    check_id: u.id.clone(),
+                    keys: u.keys.clone(),
+                    members,
+                });
+                for &idx in &group.members {
                     affected_flags[idx] = true;
                     source_clashed[idx] = true;
-                    per_row[idx].push(DuplicateClash {
-                        check_id: u.id.clone(),
-                        keys: u.keys.clone(),
-                        group: group.clone(),
-                    });
+                    per_row[idx].push(group.clone());
                 }
+                source_groups.push(group);
             }
             let affected: Vec<usize> = affected_flags
                 .iter()
@@ -217,7 +236,13 @@ pub(super) fn check_uniqueness(
             }
         }
         clashing_records += source_clashed.into_iter().filter(|&b| b).count();
-        uniqueness.insert(source.id.clone(), per_row);
+        uniqueness.insert(
+            source.id.clone(),
+            Clashes {
+                per_row,
+                groups: source_groups,
+            },
+        );
     }
     if total_checks > 0 {
         progress.pass(

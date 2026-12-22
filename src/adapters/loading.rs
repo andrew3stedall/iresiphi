@@ -26,6 +26,7 @@ use super::{
 };
 use crate::held::HeldRows;
 use crate::model::*;
+use crate::placement::{ScanAt, scan_at};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -42,6 +43,8 @@ pub(super) struct Load {
     pub(super) admission: Policy,
     /// What a streamed anchor is read again from.
     pub(super) files: Vec<ReadFile>,
+    /// What the source-side checks of a SQLite source found, when they ran.
+    pub(super) checked: Option<sqlite::Checked>,
     /// What a read made alone used of the aggregate budgets.
     pub(super) used: Used,
 }
@@ -54,7 +57,8 @@ pub(super) struct SourceReader<'a> {
     pub(super) plan: &'a crate::placement::Plan,
     pub(super) snapshots: &'a BTreeMap<Vec<u8>, SqliteSnapshot>,
     pub(super) json: &'a BTreeMap<DocumentKey, JsonSnapshot>,
-    pub(super) fallbacks: &'a BTreeMap<String, sqlite::Fallback>,
+    /// What the source-side checks of each reduced group found, by source.
+    pub(super) checked: &'a BTreeMap<String, sqlite::Checked>,
     pub(super) retention: &'a Retention,
     pub(super) cancel: &'a AtomicBool,
 }
@@ -77,7 +81,7 @@ struct Opened<'a> {
 impl Opened<'_> {
     fn bytes(&self) -> &[u8] {
         match self.database {
-            Some(database) => &database.bytes,
+            Some(database) => &database.bytes[..],
             None => &self.file,
         }
     }
@@ -102,6 +106,8 @@ struct KeyTransfer {
 struct Scanned {
     total_rows: usize,
     placement: Option<serde_json::Value>,
+    /// What the source-side checks found, when they ran.
+    checked: Option<sqlite::Checked>,
 }
 
 /// What every file of one source is read with.
@@ -228,7 +234,8 @@ impl SourceReader<'_> {
         let document = reads.iter().any(|read| read.document);
         let sum = |of: fn(&OneRead) -> u64| reads.iter().map(of).sum::<u64>();
         let (access_us, parse_us) = (sum(|read| read.access_us), sum(|read| read.parse_us));
-        let scanned = reads.iter_mut().find_map(|read| read.scanned.take());
+        let mut scanned = reads.iter_mut().find_map(|read| read.scanned.take());
+        let checked = scanned.as_mut().and_then(|scan| scan.checked.take());
         let objects: Vec<_> = reads.iter().enumerate().filter_map(|(index, read)| {
             read.object_version.as_ref().map(|version| {
                 serde_json::json!({"file": index + 1, "etag": version["etag"], "version": version["version"]})
@@ -271,6 +278,7 @@ impl SourceReader<'_> {
             eligible,
             periods,
             files: again,
+            checked,
             admission,
             used: Used::default(),
         })
@@ -434,7 +442,7 @@ impl SourceReader<'_> {
         let mut placement = pg.placement;
         if let Some(sent) = transfer.and_then(|t| t.sent)
             && let Some(placement) = &mut placement
-            && placement["scan"] == "source"
+            && scan_at(placement) == Some(ScanAt::Source)
         {
             placement["reduction"] = serde_json::json!("transferred_keys");
             placement["transfer"] = sent;
@@ -442,6 +450,7 @@ impl SourceReader<'_> {
         let scanned = placement.map(|p| Scanned {
             total_rows: pg.total_rows,
             placement: Some(p),
+            checked: None,
         });
         Ok(OneRead {
             file: FileRead {
@@ -538,13 +547,15 @@ impl SourceReader<'_> {
             let message = format!("missing binding {}", transfer.from);
             err("MISSING_BINDING", message)
         })?;
-        let keys = transfer.keys(from).map_err(|e| tag_source(e, &source.id))?;
-        let values = keys.len().saturating_mul(transfer.from_keys.len());
         let limits = &self.policy.limits;
         let allowed = limits
             .transfer_keys
             .min(crate::placement::TRANSFER_PARAMETERS);
-        if values <= allowed {
+        let keys = transfer
+            .keys(from, allowed, self.cancel)
+            .map_err(|e| tag_source(e, &source.id))?;
+        if let Some(keys) = keys {
+            let values = keys.len().saturating_mul(transfer.from_keys.len());
             return Ok(Some(KeyTransfer {
                 sent: Some(serde_json::json!({
                     "id": transfer.id,
@@ -558,7 +569,7 @@ impl SourceReader<'_> {
             }));
         }
         let reason = format!(
-            "the transfer {} would send {values} key values, above limits.transfer_keys ({allowed})",
+            "the transfer {} would send more than limits.transfer_keys ({allowed}) key values",
             transfer.id
         );
         if self.policy.placement == Placement::RequireSource {
@@ -683,7 +694,8 @@ impl SourceReader<'_> {
         rows: &mut dyn RowSink,
     ) -> Result<Scanned> {
         let pushed = transfer.as_ref().map(|t| &t.pushed);
-        let fallback = transfer.as_ref().and_then(|t| t.fallback.as_ref());
+        let fallback = transfer.as_ref().and_then(|t| t.fallback.clone());
+        let fallback = fallback.map(sqlite::Checked::Fallback);
         let read = sqlite::read(
             source,
             binding,
@@ -692,13 +704,13 @@ impl SourceReader<'_> {
             admission,
             self.cancel,
             pushed.or(self.plan.pushed.get(&source.id)),
-            fallback.or(self.fallbacks.get(&source.id)),
+            fallback.as_ref().or(self.checked.get(&source.id)),
             rows,
         )?;
         let mut placement = read.placement;
         if let Some(sent) = transfer.and_then(|t| t.sent)
             && let Some(placement) = &mut placement
-            && placement["scan"] == "source"
+            && scan_at(placement) == Some(ScanAt::Source)
         {
             placement["reduction"] = serde_json::json!("transferred_keys");
             placement["transfer"] = sent;
@@ -706,6 +718,7 @@ impl SourceReader<'_> {
         Ok(Scanned {
             total_rows: read.total_rows,
             placement,
+            checked: read.checked,
         })
     }
 

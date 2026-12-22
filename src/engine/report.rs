@@ -1,6 +1,7 @@
 //! The run report and its manifest, from what a run produced or how it failed.
 use super::{Execution, RunReport, RunStatus, progress::Progress};
 use crate::model::*;
+use crate::results::Record;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -18,70 +19,28 @@ pub(crate) fn failed(id: String, error: Error, started: Instant) -> RunReport {
         candidate_evidence: vec![],
         detail_evidence: vec![],
         allocation_evidence: vec![],
+        duplicate_evidence: vec![],
         diagnostics: vec![error],
         manifest: serde_json::json!({"run_id":id,"complete":false,"checks":{"data":"incomplete"},"elapsed_ms":started.elapsed().as_millis()}),
     }
 }
 
-/// Outputs that read a source: anchored at it or reaching it through relationships.
-fn outputs_reading(recipe: &Recipe, source: &str) -> Vec<String> {
-    recipe
-        .outputs
-        .iter()
-        .filter(|output| {
-            // An output of other outputs, its anchor and those it stacks, reads what
-            // they read.
-            let mut anchors = std::collections::BTreeSet::new();
-            let mut reading: Vec<&Output> = vec![output];
-            while let Some(out) = reading.pop() {
-                for id in std::iter::once(&out.anchor).chain(&out.stack) {
-                    match recipe.output(id) {
-                        Some(read) => reading.push(read),
-                        None => {
-                            anchors.insert(id.as_str());
-                        }
-                    }
-                }
-            }
-            let mut seen = anchors.clone();
-            let mut frontier: Vec<&str> = anchors.into_iter().collect();
-            while let Some(current) = frontier.pop() {
-                for rel in recipe.relationships.iter().filter(|r| r.from == current) {
-                    if seen.insert(rel.to.as_str()) {
-                        frontier.push(rel.to.as_str());
-                    }
-                }
-            }
-            seen.contains(source)
-        })
-        .map(|o| o.id.clone())
-        .collect()
+/// [`finalize`] for one diagnostic.
+pub(crate) fn finalize_one(diagnostic: Error, recipe: &Recipe) -> Error {
+    finalize(vec![diagnostic], recipe).remove(0)
 }
 
 /// Complete every published diagnostic: affected outputs from its subject, check
-/// ID and remediation from its code.
+/// ID and remediation from its code. `recipe` is the declared one.
 pub(crate) fn finalize(diagnostics: Vec<Error>, recipe: &Recipe) -> Vec<Error> {
+    let dependencies = crate::validation::output_dependencies(recipe);
     diagnostics
         .into_iter()
         .map(|mut d| {
-            if d.affected_outputs.is_empty() {
-                d.affected_outputs = match d.subject.as_deref().and_then(|s| s.split_once(':')) {
-                    Some(("source", id)) => {
-                        outputs_reading(recipe, id.split('/').next().unwrap_or(id))
-                    }
-                    Some(("relationship", id)) => recipe
-                        .relationship(id)
-                        .map(|r| outputs_reading(recipe, &r.from))
-                        .unwrap_or_default(),
-                    Some(("output", id)) => vec![id.split('/').next().unwrap_or(id).to_owned()],
-                    Some(("population", id)) => recipe
-                        .outputs
-                        .iter()
-                        .filter(|o| o.anchor == id)
-                        .map(|o| o.id.clone())
-                        .collect(),
-                    _ => vec![],
-                };
+            if d.affected_outputs.is_empty()
+                && let Some(subject) = &d.subject
+            {
+                d.affected_outputs = dependencies.affected(subject);
             }
             d.completed()
         })
@@ -165,9 +124,9 @@ pub(super) fn success_manifest(
         "output_schema": crate::validation::output_schema(recipe),
         "evidence": {
             "level": policy.evidence,
-            "primary_rows": run.records[0],
-            "candidate_rows": run.records[1],
-            "detail_rows": run.records[2],
+            "primary_rows": run.records[Record::Primary.index()],
+            "candidate_rows": run.records[Record::Candidate.index()],
+            "detail_rows": run.records[Record::Detail.index()],
             "complete": true,
             "bounds": {"candidate_pairs": policy.limits.candidate_pairs, "output_bytes": policy.limits.output_bytes},
         },
@@ -179,14 +138,17 @@ pub(super) fn success_manifest(
     if let (Some(target), serde_json::Value::Object(fields)) = (manifest.as_object_mut(), fields) {
         target.extend(fields);
     }
-    // Sections for populations, completeness and allocation appear only in runs
-    // of recipes that declare them.
+    // Sections for populations, completeness, allocation and unique keys appear only
+    // in runs of recipes that declare them.
     if !run.populations.is_empty() {
         manifest["populations"] = serde_json::json!(run.populations);
     }
     if !run.allocations.is_empty() {
         manifest["allocations"] = serde_json::json!(run.allocations);
-        manifest["evidence"]["allocation_rows"] = run.records[3].into();
+        manifest["evidence"]["allocation_rows"] = run.records[Record::Allocation.index()].into();
+    }
+    if recipe.sources.iter().any(|s| !s.unique.is_empty()) {
+        manifest["evidence"]["duplicate_rows"] = run.records[Record::Duplicate.index()].into();
     }
     manifest
 }
@@ -199,7 +161,7 @@ pub(super) fn finish_failed(
     policy: &Policy,
     progress: &Progress,
 ) -> RunReport {
-    let error = finalize(vec![error], recipe).remove(0);
+    let error = finalize_one(error, recipe);
     let mut manifest = manifest_base(&id, recipe, policy, progress, started);
     let fields = serde_json::json!({
         "source_rows": "incomplete",
