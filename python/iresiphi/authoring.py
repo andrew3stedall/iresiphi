@@ -1010,7 +1010,8 @@ class Record:
             else:
                 declared[condition.key] = part
         # Lookups this row itself was reached through belong to the rows, not to the keys.
-        uses = tuple(step for step in uses if step not in self._path)
+        # Each is kept once: repeats would double the work of comparing two chains at every step.
+        uses = tuple({id(step): step for step in uses if step not in self._path}.values())
         return _Relationship(declared, ours, theirs, uses, complete)
 
     def _key(self, value: Expr, what: str) -> str | dict[str, Any]:
@@ -1523,13 +1524,14 @@ def _all_relationships(uses: Iterable[_Relationship]) -> dict[str, _Relationship
     found: dict[str, _Relationship] = {}
 
     def follow(step: _Relationship) -> None:
-        known = found.setdefault(step.id, step)
-        if known != step:
-            raise ValueError(f"two different relationships are called {step.id!r}; "
-                             "give one of them another name with name=")
-        if known is step:
+        known = found.get(step.id)
+        if known is None:
+            found[step.id] = step
             for used in step.uses:
                 follow(used)
+        elif known is not step and known != step:
+            raise ValueError(f"two different relationships are called {step.id!r}; "
+                             "give one of them another name with name=")
     for step in uses:
         follow(step)
     return found
