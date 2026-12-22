@@ -303,7 +303,7 @@ fn access_check(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Check 
         coverage: "declared bindings and local file metadata; file contents not scanned".into(),
         diagnostic: feasibility
             .err()
-            .map(|e| e.with_check("access").completed()),
+            .and_then(|e| crate::engine::finalize(vec![e.with_check("access")], recipe).pop()),
     }
 }
 
@@ -417,6 +417,10 @@ fn checks_of_run(run: crate::engine::RunReport) -> Vec<Check> {
 pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Json {
     let mut explanation = explain(recipe);
     let feasibility = bound_feasibility(recipe, bindings, policy, false);
+    let feasible = feasibility.is_ok();
+    let diagnostic = feasibility
+        .err()
+        .and_then(|e| crate::engine::finalize(vec![e], recipe).pop());
     // With a lenient copy of the policy the plan always resolves, so explain can
     // still show each placement and reason when the real policy is infeasible.
     let mut lenient = policy.clone();
@@ -459,8 +463,8 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
         })
         .collect();
     explanation["bound"] = json!({
-        "feasible": feasibility.is_ok(),
-        "diagnostic": feasibility.err(),
+        "feasible": feasible,
+        "diagnostic": diagnostic,
         "budgets": policy.limits,
         "reads": reads,
         "transfers": plan.transfer_records,

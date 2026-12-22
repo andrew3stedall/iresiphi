@@ -23,65 +23,17 @@ pub(crate) fn failed(id: String, error: Error, started: Instant) -> RunReport {
     }
 }
 
-/// Outputs that read a source: anchored at it or reaching it through relationships.
-fn outputs_reading(recipe: &Recipe, source: &str) -> Vec<String> {
-    recipe
-        .outputs
-        .iter()
-        .filter(|output| {
-            // An output of other outputs, its anchor and those it stacks, reads what
-            // they read.
-            let mut anchors = std::collections::BTreeSet::new();
-            let mut reading: Vec<&Output> = vec![output];
-            while let Some(out) = reading.pop() {
-                for id in std::iter::once(&out.anchor).chain(&out.stack) {
-                    match recipe.output(id) {
-                        Some(read) => reading.push(read),
-                        None => {
-                            anchors.insert(id.as_str());
-                        }
-                    }
-                }
-            }
-            let mut seen = anchors.clone();
-            let mut frontier: Vec<&str> = anchors.into_iter().collect();
-            while let Some(current) = frontier.pop() {
-                for rel in recipe.relationships.iter().filter(|r| r.from == current) {
-                    if seen.insert(rel.to.as_str()) {
-                        frontier.push(rel.to.as_str());
-                    }
-                }
-            }
-            seen.contains(source)
-        })
-        .map(|o| o.id.clone())
-        .collect()
-}
-
 /// Complete every published diagnostic: affected outputs from its subject, check
-/// ID and remediation from its code.
+/// ID and remediation from its code. `recipe` is the declared one.
 pub(crate) fn finalize(diagnostics: Vec<Error>, recipe: &Recipe) -> Vec<Error> {
+    let dependencies = crate::validation::output_dependencies(recipe);
     diagnostics
         .into_iter()
         .map(|mut d| {
-            if d.affected_outputs.is_empty() {
-                d.affected_outputs = match d.subject.as_deref().and_then(|s| s.split_once(':')) {
-                    Some(("source", id)) => {
-                        outputs_reading(recipe, id.split('/').next().unwrap_or(id))
-                    }
-                    Some(("relationship", id)) => recipe
-                        .relationship(id)
-                        .map(|r| outputs_reading(recipe, &r.from))
-                        .unwrap_or_default(),
-                    Some(("output", id)) => vec![id.split('/').next().unwrap_or(id).to_owned()],
-                    Some(("population", id)) => recipe
-                        .outputs
-                        .iter()
-                        .filter(|o| o.anchor == id)
-                        .map(|o| o.id.clone())
-                        .collect(),
-                    _ => vec![],
-                };
+            if d.affected_outputs.is_empty()
+                && let Some(subject) = &d.subject
+            {
+                d.affected_outputs = dependencies.affected(subject);
             }
             d.completed()
         })

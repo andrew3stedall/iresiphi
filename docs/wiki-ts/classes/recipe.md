@@ -140,7 +140,7 @@ recipe.explain(
 
 #### Returns
 
-Explanation object (`RecordData`, with integer metadata as `bigint`).
+Explanation object (`RecordData`, with integer metadata as `bigint`). Each output node has `depends_on`: the declarations it depends on, sorted and written as `source:<id>`, `relationship:<id>`, `population:<id>`, `feature:<id>` or `output:<id>`. A problem in one of them lists the output in `affected_outputs`.
 
 ---
 
