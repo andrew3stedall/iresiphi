@@ -15,6 +15,11 @@
 //! the run's shared [`CancellationToken`], waits for the worker to finish and
 //! raises `iresiphi.errors.RunInterrupted` (a `KeyboardInterrupt` subclass)
 //! carrying the run report.
+//!
+//! No Python code runs while a handle's mutex is held: a thread that held it while
+//! the interpreter switched threads would freeze every other user of the handle.
+//! `Recipe`, `Catalog` and `RunResult` keep their value in a [`guarded::Guarded`],
+//! which enforces this. Errors and Python objects are built after it returns.
 use crate::{
     Cancellation, CancellationToken, Error, ExecutionContext, Policy, Recipe, RunPhase, RunReport,
     RunStatus,
@@ -46,6 +51,42 @@ const SIGNAL_CHECK: Duration = Duration::from_millis(50);
 /// Hard cap on rows copied into Python per batch.
 const MAX_BATCH_ROWS: usize = 8192;
 
+mod guarded {
+    use pyo3::{Python, sync::MutexExt};
+    use std::sync::Mutex;
+
+    /// The Rust value behind a Python handle. No Python code may run while its lock
+    /// is held: no Python API call, no `PyErr`, no import, and no creation or drop
+    /// of a Python object.
+    ///
+    /// Python code can switch threads. The next thread could then wait for this lock
+    /// while it holds the interpreter, which the lock's holder needs to go on, and
+    /// the process would freeze. So [`Guarded::with`] is the only way to the value,
+    /// and its closure must be `Send`: one that captures `Python<'_>` or
+    /// `Bound<'_, _>` does not compile. Return a Rust value or error from the
+    /// closure, and convert it to Python afterwards.
+    ///
+    /// Never put a `Py<T>` in here. It is `Send`, so the compiler allows it, but
+    /// dropping one can run Python code.
+    pub(super) struct Guarded<T>(Mutex<T>);
+
+    impl<T> Guarded<T> {
+        pub(super) fn new(value: T) -> Self {
+            Self(Mutex::new(value))
+        }
+        /// Run `f` on the value under the lock. The interpreter is released while
+        /// this waits for another thread. A poisoned lock is used as it is.
+        pub(super) fn with<R>(&self, py: Python<'_>, f: impl FnOnce(&mut T) -> R + Send) -> R {
+            let mut guard = self
+                .0
+                .lock_py_attached(py)
+                .unwrap_or_else(|e| e.into_inner());
+            f(&mut guard)
+        }
+    }
+}
+use guarded::Guarded;
+
 // ---------------------------------------------------------------------------
 // Errors: every failure is an `iresiphi.errors` exception carrying a full record.
 
@@ -60,7 +101,7 @@ fn raise(py: Python<'_>, class: &str, error: &Error, report: Option<Py<PyRun>>) 
         let classes = py.import("iresiphi.errors")?;
         let mut value = serde_json::to_value(error)
             .map_err(|e| PyRuntimeError::new_err(format!("INTERNAL_ERROR: {e}")))?;
-        let report_id = report.as_ref().and_then(|r| r.get().run_id_unchecked());
+        let report_id = report.as_ref().and_then(|r| r.get().run_id_unchecked(py));
         value["report_id"] = report_id.clone().map(Json::String).unwrap_or(Json::Null);
         let record = json_to_py(py, &value)?;
         let instance = classes.getattr(class)?.call1((record, report, report_id))?;
@@ -322,25 +363,28 @@ fn to_py<T: serde::Serialize>(py: Python<'_>, value: &T) -> PyResult<Py<PyAny>> 
 /// A validated, Rust-owned `.iresiphi` recipe.
 #[pyclass(name = "Recipe", module = "iresiphi._native", frozen)]
 struct PyRecipe {
-    inner: Mutex<Option<Recipe>>,
+    inner: Guarded<Option<Recipe>>,
 }
 impl PyRecipe {
     fn owned(recipe: Recipe) -> Self {
         Self {
-            inner: Mutex::new(Some(recipe)),
+            inner: Guarded::new(Some(recipe)),
         }
     }
     /// A copy of the recipe; the copy is what runs, so closing a handle never
     /// affects work already started.
     fn snapshot(&self, py: Python<'_>) -> PyResult<Recipe> {
-        self.with(py, |r| Ok(r.clone()))
+        self.recipe(py, |r| r.clone())
     }
-    fn with<T>(&self, py: Python<'_>, f: impl FnOnce(&mut Recipe) -> PyResult<T>) -> PyResult<T> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.as_mut() {
-            Some(recipe) => f(recipe),
-            None => Err(closed_error(py, "Recipe")),
-        }
+    /// Run `f` on the recipe under its lock; the closed error is built after.
+    fn recipe<R: Send>(
+        &self,
+        py: Python<'_>,
+        f: impl FnOnce(&mut Recipe) -> R + Send,
+    ) -> PyResult<R> {
+        self.inner
+            .with(py, |slot| slot.as_mut().map(f))
+            .ok_or_else(|| closed_error(py, "Recipe"))
     }
 }
 #[pymethods]
@@ -359,34 +403,30 @@ impl PyRecipe {
         Ok(Self::owned(recipe))
     }
     fn to_json(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| {
-            r.to_json().map_err(|e| iresiphi_error(py, &e.completed()))
-        })
+        self.recipe(py, |r| r.to_json())?
+            .map_err(|e| iresiphi_error(py, &e.completed()))
     }
     fn canonical_json(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| {
-            r.canonical_json()
-                .map_err(|e| iresiphi_error(py, &e.completed()))
-        })
+        self.recipe(py, |r| r.canonical_json())?
+            .map_err(|e| iresiphi_error(py, &e.completed()))
     }
     /// SHA-256 of the canonical JSON: the recipe's semantic identity.
     #[getter]
     fn hash(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| {
-            r.hash().map_err(|e| iresiphi_error(py, &e.completed()))
-        })
+        self.recipe(py, |r| r.hash())?
+            .map_err(|e| iresiphi_error(py, &e.completed()))
     }
     #[getter]
     fn name(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| Ok(r.name.clone()))
+        self.recipe(py, |r| r.name.clone())
     }
     #[getter]
     fn format_version(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |r| Ok(r.format_version.clone()))
+        self.recipe(py, |r| r.format_version.clone())
     }
     /// The recipe as plain portable data (tagged literals stay tagged strings).
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.with(py, |r| to_py(py, &*r))
+        to_py(py, &self.snapshot(py)?)
     }
     /// `validate(recipe)` or, with bindings and policy, bound validation with
     /// `data_checks` `"none"` (default) or `"full"`.
@@ -541,14 +581,13 @@ impl PyRecipe {
         alias: Option<&str>,
     ) -> PyResult<()> {
         let catalog = catalog.snapshot(py)?;
-        self.with(py, |r| {
+        self.recipe(py, |r| {
             let mut updated = r.clone();
-            updated
-                .bundle_from(&catalog, id, alias)
-                .map_err(|e| iresiphi_error(py, &e.completed()))?;
+            updated.bundle_from(&catalog, id, alias)?;
             *r = updated;
             Ok(())
-        })
+        })?
+        .map_err(|e: Error| iresiphi_error(py, &e.completed()))
     }
     #[pyo3(signature = (id, provenance=None))]
     fn bundle_definition(
@@ -557,22 +596,20 @@ impl PyRecipe {
         id: &str,
         provenance: Option<String>,
     ) -> PyResult<()> {
-        self.with(py, |r| {
+        self.recipe(py, |r| {
             let mut updated = r.clone();
-            updated
-                .bundle_definition(id, provenance)
-                .map_err(|e| iresiphi_error(py, &e.completed()))?;
+            updated.bundle_definition(id, provenance)?;
             *r = updated;
             Ok(())
-        })
+        })?
+        .map_err(|e: Error| iresiphi_error(py, &e.completed()))
     }
     /// Write this recipe as a new, readable `.iresiphi` file with the same hash. An
     /// existing file is never replaced.
     fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
-        let text = self.with(py, |r| {
-            r.to_readable_json()
-                .map_err(|e| iresiphi_error(py, &e.completed()))
-        })?;
+        let text = self
+            .recipe(py, |r| r.to_readable_json())?
+            .map_err(|e| iresiphi_error(py, &e.completed()))?;
         let mut file = std::fs::File::create_new(path)?;
         Ok(file.write_all(text.as_bytes())?)
     }
@@ -581,26 +618,26 @@ impl PyRecipe {
         Ok(Self::owned(self.snapshot(py)?))
     }
     /// Release the Rust recipe. Repeated close is harmless.
-    fn close(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+    fn close(&self, py: Python<'_>) {
+        // Taken under the lock, freed after it.
+        let taken = self.inner.with(py, |slot| slot.take());
+        drop(taken);
     }
     #[getter]
-    fn closed(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_none()
+    fn closed(&self, py: Python<'_>) -> bool {
+        self.inner.with(py, |slot| slot.is_none())
     }
     fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
     fn __exit__(
         &self,
+        py: Python<'_>,
         _kind: &Bound<'_, PyAny>,
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> bool {
-        self.close();
+        self.close(py);
         false
     }
 }
@@ -624,14 +661,12 @@ fn arguments(
 /// An in-memory catalog of reusable declarations.
 #[pyclass(name = "Catalog", module = "iresiphi._native", frozen)]
 struct PyCatalog {
-    inner: Mutex<Option<Catalog>>,
+    inner: Guarded<Option<Catalog>>,
 }
 impl PyCatalog {
     fn snapshot(&self, py: Python<'_>) -> PyResult<Catalog> {
         self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .with(py, |slot| slot.clone())
             .ok_or_else(|| closed_error(py, "Catalog"))
     }
 }
@@ -642,29 +677,29 @@ impl PyCatalog {
         let catalog: Catalog = parse_argument(document, "INVALID_CATALOG", Phase::Catalog)
             .map_err(|e| iresiphi_error(py, &e))?;
         Ok(Self {
-            inner: Mutex::new(Some(catalog)),
+            inner: Guarded::new(Some(catalog)),
         })
     }
-    fn close(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+    fn close(&self, py: Python<'_>) {
+        // Taken under the lock, freed after it.
+        let taken = self.inner.with(py, |slot| slot.take());
+        drop(taken);
     }
     #[getter]
-    fn closed(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_none()
+    fn closed(&self, py: Python<'_>) -> bool {
+        self.inner.with(py, |slot| slot.is_none())
     }
     fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
     fn __exit__(
         &self,
+        py: Python<'_>,
         _kind: &Bound<'_, PyAny>,
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> bool {
-        self.close();
+        self.close(py);
         false
     }
 }
@@ -723,7 +758,7 @@ impl PyToken {
 /// tables and evidence, owned by Rust until `close()`.
 #[pyclass(name = "RunResult", module = "iresiphi._native", frozen)]
 struct PyRun {
-    inner: Mutex<Option<Arc<RunReport>>>,
+    inner: Guarded<Option<Arc<RunReport>>>,
     batch_rows: usize,
     batch_bytes: usize,
 }
@@ -735,17 +770,13 @@ enum Records {
 impl PyRun {
     fn report(&self, py: Python<'_>) -> PyResult<Arc<RunReport>> {
         self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .with(py, |slot| slot.clone())
             .ok_or_else(|| closed_error(py, "RunResult"))
     }
-    fn run_id_unchecked(&self) -> Option<String> {
+    /// The run id, or `None` once closed. [`raise`] calls this, so it must not raise.
+    fn run_id_unchecked(&self, py: Python<'_>) -> Option<String> {
         self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|r| r.run_id.clone())
+            .with(py, |slot| slot.as_ref().map(|r| r.run_id.clone()))
     }
     fn limit(&self, py: Python<'_>, rows: Option<usize>) -> PyResult<usize> {
         let cap = self.batch_rows;
@@ -1026,38 +1057,33 @@ impl PyRun {
     }
     /// Release retained tables, evidence and the report. Values already copied
     /// into Python stay valid. Repeated close is harmless.
-    fn close(&self) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+    fn close(&self, py: Python<'_>) {
+        // Taken under the lock, freed after it.
+        let taken = self.inner.with(py, |slot| slot.take());
+        drop(taken);
     }
     #[getter]
-    fn closed(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_none()
+    fn closed(&self, py: Python<'_>) -> bool {
+        self.inner.with(py, |slot| slot.is_none())
     }
     fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
     fn __exit__(
         &self,
+        py: Python<'_>,
         _kind: &Bound<'_, PyAny>,
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> bool {
-        self.close();
+        self.close(py);
         false
     }
-    fn __repr__(&self) -> String {
-        match self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
+    fn __repr__(&self, py: Python<'_>) -> String {
+        self.inner.with(py, |slot| match slot {
             Some(r) => format!("<iresiphi.RunResult {} {}>", r.run_id, r.status),
             None => "<iresiphi.RunResult closed>".into(),
-        }
+        })
     }
 }
 
@@ -1198,7 +1224,7 @@ impl PyContext {
         let handle = Py::new(
             py,
             PyRun {
-                inner: Mutex::new(Some(Arc::new(report))),
+                inner: Guarded::new(Some(Arc::new(report))),
                 batch_rows,
                 batch_bytes,
             },
@@ -1506,7 +1532,7 @@ fn from_tagged(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> 
     Ok(value_to_py(py, &tagged)?.unbind())
 }
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyRecipe>()?;
     module.add_class::<PyCatalog>()?;
