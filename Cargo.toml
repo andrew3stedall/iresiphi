@@ -61,7 +61,8 @@ url = "=2.5.8"
 base64 = "=0.22.1"
 percent-encoding = "=2.3.2"
 tiberius = { version = "=0.13.0", default-features = false, features = ["tds73", "tds80", "rustls", "chrono"] }
-arrow-array = { version = "=59.3.2", default-features = false }
+# `chrono-tz` reads timestamps whose zone has a name, such as `UTC`.
+arrow-array = { version = "=59.3.2", default-features = false, features = ["chrono-tz"] }
 arrow-cast = { version = "=59.3.2", default-features = false }
 arrow-ipc = { version = "=59.3.2", default-features = false, features = ["lz4", "zstd"] }
 arrow-schema = { version = "=59.3.2", default-features = false }

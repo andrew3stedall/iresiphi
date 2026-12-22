@@ -4,7 +4,7 @@
 use crate::{
     model::*,
     scalar::Decimal,
-    validation::{canonical_value, expression_type, value_type},
+    validation::{canonical_value, children, expression_type, value_type},
 };
 use smol_str::{SmolStr, StrExt, ToSmolStr};
 use std::cmp::Ordering;
@@ -272,16 +272,64 @@ where
             path,
         } => resolver(source, field, path),
         Feature { id } => next(feature(id).ok_or_else(|| fail("MISSING_REFERENCE", id))?),
-        Add { left, right } | Subtract { left, right } | Multiply { left, right } => {
-            let a = next(left)?;
-            let b = next(right)?;
-            if a == Value::Null || b == Value::Null {
+        Coalesce { values } => {
+            for e in values {
+                let value = next(e)?;
+                if value != Value::Null {
+                    return Ok(value);
+                }
+            }
+            Ok(Value::Null)
+        }
+        Case {
+            condition,
+            then,
+            otherwise,
+        } => {
+            if truth(&next(condition)?)? == Some(true) {
+                next(then)
+            } else {
+                next(otherwise)
+            }
+        }
+        Aggregate { .. } => aggregate(expr),
+        // The commonest operations, without a list of their operands.
+        Add { left, right }
+        | Subtract { left, right }
+        | Multiply { left, right }
+        | Equal { left, right }
+        | Less { left, right }
+        | LessEqual { left, right }
+        | And { left, right }
+        | Or { left, right } => {
+            let left = next(left)?;
+            let right = next(right)?;
+            of_two(expr, &left, &right)
+        }
+        _ => {
+            let mut values = Operands::new();
+            for operand in children(expr) {
+                values.push(next(operand)?);
+            }
+            operation(expr, values)
+        }
+    }
+}
+
+/// Apply arithmetic, a comparison or `and` and `or`. Like [`operation`], it stays out of
+/// `evaluate`.
+#[inline(never)]
+fn of_two(expr: &Expr, a: &Value, b: &Value) -> Result<Value> {
+    use Expr::*;
+    match expr {
+        Add { .. } | Subtract { .. } | Multiply { .. } => {
+            if *a == Value::Null || *b == Value::Null {
                 return Ok(Value::Null);
             }
-            match (&a, &b) {
+            match (a, b) {
                 (Value::Int64 { .. }, Value::Int64 { .. }) => {
-                    let a = integer(&a)?;
-                    let b = integer(&b)?;
+                    let a = integer(a)?;
+                    let b = integer(b)?;
                     let n = match expr {
                         Add { .. } => a.checked_add(b),
                         Subtract { .. } => a.checked_sub(b),
@@ -293,8 +341,8 @@ where
                     })
                 }
                 (Value::Decimal { .. }, Value::Decimal { .. }) => {
-                    let a = decimal(&a)?;
-                    let b = decimal(&b)?;
+                    let a = decimal(a)?;
+                    let b = decimal(b)?;
                     let result = match expr {
                         Add { .. } => a.checked_add(b),
                         Subtract { .. } => a.checked_sub(b),
@@ -306,19 +354,17 @@ where
                 _ => Err(fail("TYPE_MISMATCH", "numeric arithmetic")),
             }
         }
-        Equal { left, right } | Less { left, right } | LessEqual { left, right } => {
-            let a = next(left)?;
-            let b = next(right)?;
-            let order = compare(&a, &b)?;
+        Equal { .. } | Less { .. } | LessEqual { .. } => {
+            let order = compare(a, b)?;
             Ok(bv(order.map(|x| match expr {
                 Equal { .. } => x == Ordering::Equal,
                 Less { .. } => x == Ordering::Less,
                 _ => x != Ordering::Greater,
             })))
         }
-        And { left, right } | Or { left, right } => {
-            let a = truth(&next(left)?)?;
-            let b = truth(&next(right)?)?;
+        And { .. } | Or { .. } => {
+            let a = truth(a)?;
+            let b = truth(b)?;
             Ok(bv(if matches!(expr, And { .. }) {
                 match (a, b) {
                     (Some(false), _) | (_, Some(false)) => Some(false),
@@ -333,18 +379,30 @@ where
                 }
             }))
         }
-        Not { expr } => Ok(bv(truth(&next(expr)?)?.map(|x| !x))),
-        IsNull { expr } => Ok(Value::Boolean {
-            value: next(expr)? == Value::Null,
+        _ => unreachable!("`evaluate` sends no other operation here"),
+    }
+}
+
+/// The values of an operation's operands, in the order [`children`] lists them.
+type Operands = smallvec::SmallVec<[Value; 3]>;
+
+/// Apply an operation that needs the value of every operand. It stays out of
+/// `evaluate`, which calls itself: whatever stack this takes would otherwise be taken
+/// again for each level of an expression.
+#[inline(never)]
+fn operation(expr: &Expr, values: Operands) -> Result<Value> {
+    let mut values = values.into_iter();
+    let mut next = || values.next().expect("a value for each operand");
+    use Expr::*;
+    match expr {
+        Not { .. } => Ok(bv(truth(&next())?.map(|x| !x))),
+        IsNull { .. } => Ok(Value::Boolean {
+            value: next() == Value::Null,
         }),
-        ValidOn {
-            date,
-            valid_from,
-            valid_to,
-        } => {
-            let date = next(date)?;
-            let start = next(valid_from)?;
-            let end = next(valid_to)?;
+        ValidOn { .. } => {
+            let date = next();
+            let start = next();
+            let end = next();
             match (&date, &start) {
                 (Value::Date { value: date }, Value::Date { value: start }) => match &end {
                     Value::Null => Ok(bv(Some(start <= date))),
@@ -383,14 +441,13 @@ where
             }
         }
         Divide {
-            left,
-            right,
             scale,
             rounding,
             on_zero,
+            ..
         } => {
-            let a = next(left)?;
-            let b = next(right)?;
+            let a = next();
+            let b = next();
             // A missing number gives null before the divisor is looked at.
             if a == Value::Null || b == Value::Null {
                 return Ok(Value::Null);
@@ -412,33 +469,11 @@ where
                 .divide(b, *scale, *rounding)
                 .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?))
         }
-        Coalesce { values } => {
-            for e in values {
-                let value = next(e)?;
-                if value != Value::Null {
-                    return Ok(value);
-                }
-            }
-            Ok(Value::Null)
-        }
-        Case {
-            condition,
-            then,
-            otherwise,
-        } => {
-            if truth(&next(condition)?)? == Some(true) {
-                next(then)
-            } else {
-                next(otherwise)
-            }
-        }
-        Cast { expr, data_type } => cast(next(expr)?, data_type),
+        Cast { data_type, .. } => cast(next(), data_type),
         Quantize {
-            expr,
-            scale,
-            rounding,
+            scale, rounding, ..
         } => {
-            let value = next(expr)?;
+            let value = next();
             if value == Value::Null {
                 return Ok(value);
             }
@@ -446,16 +481,16 @@ where
                 .quantize(*scale, *rounding)
                 .map_err(|e| fail("ARITHMETIC_OVERFLOW", e.to_string()))?))
         }
-        Trim { expr } => on_text(next(expr)?, |t| Ok(t.trim().into())),
-        Upper { expr } => on_text(next(expr)?, |t| Ok(t.to_uppercase_smolstr())),
+        Trim { .. } => on_text(next(), |t| Ok(t.trim().into())),
+        Upper { .. } => on_text(next(), |t| Ok(t.to_uppercase_smolstr())),
         // Not smol_str's own, which gives a Greek sigma the wrong form at the end of a word.
-        Lower { expr } => on_text(next(expr)?, |t| Ok(t.to_lowercase().into())),
-        JoinText { values, separator } => {
+        Lower { .. } => on_text(next(), |t| Ok(t.to_lowercase().into())),
+        JoinText { separator, .. } => {
             let mut parts = smallvec::SmallVec::<[SmolStr; 4]>::new();
             let mut missing = false;
             // Each is calculated, so that a null does not hide a later failure.
-            for e in values {
-                match next(e)? {
+            for value in values.by_ref() {
+                match value {
                     Value::Null => missing = true,
                     value => parts.push(text(&value)?.clone()),
                 }
@@ -466,34 +501,28 @@ where
             let value = crate::text::join(&parts, separator)?;
             Ok(Value::String { value })
         }
-        Slice { expr, start, end } => on_text(next(expr)?, |t| {
-            Ok(crate::text::slice(t, *start, *end).into())
-        }),
+        Slice { start, end, .. } => {
+            on_text(next(), |t| Ok(crate::text::slice(t, *start, *end).into()))
+        }
         Part {
-            expr,
-            separator,
-            index,
+            separator, index, ..
         } => {
-            let value = next(expr)?;
+            let value = next();
             if value == Value::Null {
                 return Ok(value);
             }
             let part = crate::text::part(text(&value)?, separator, *index);
             Ok(part.map_or(Value::Null, |part| Value::String { value: part.into() }))
         }
-        Replace { expr, old, new } => on_text(next(expr)?, |t| crate::text::replace(t, old, new)),
-        RegexMatch { expr, pattern } => match next(expr)? {
+        Replace { old, new, .. } => on_text(next(), |t| crate::text::replace(t, old, new)),
+        RegexMatch { pattern, .. } => match next() {
             Value::Null => Ok(Value::Null),
             Value::String { value } => Ok(Value::Boolean {
                 value: pattern.regex(Phase::Execution)?.is_match(&value),
             }),
             _ => Err(fail("TYPE_MISMATCH", "regex_match requires text")),
         },
-        RegexExtract {
-            expr,
-            pattern,
-            group,
-        } => match next(expr)? {
+        RegexExtract { pattern, group, .. } => match next() {
             Value::Null => Ok(Value::Null),
             Value::String { value } => Ok(pattern
                 .regex(Phase::Execution)?
@@ -505,25 +534,22 @@ where
             _ => Err(fail("TYPE_MISMATCH", "regex_extract requires text")),
         },
         RegexReplace {
-            expr,
             pattern,
             replacement,
-        } => on_text(next(expr)?, |text| {
+            ..
+        } => on_text(next(), |text| {
             crate::text::regex_replace(text, pattern.regex(Phase::Execution)?, replacement)
         }),
         Pad {
-            expr,
-            length,
-            fill,
-            side,
-        } => on_text(next(expr)?, |t| {
+            length, fill, side, ..
+        } => on_text(next(), |t| {
             Ok(crate::text::pad(t, *length, fill, *side == PadSide::Start))
         }),
-        AddDays { expr, days } => moved(next(expr)?, next(days)?, crate::dates::add_days),
-        AddMonths { expr, months } => moved(next(expr)?, next(months)?, crate::dates::add_months),
-        DaysBetween { start, end } => {
-            let start = next(start)?;
-            let end = next(end)?;
+        AddDays { .. } => moved(next(), next(), crate::dates::add_days),
+        AddMonths { .. } => moved(next(), next(), crate::dates::add_months),
+        DaysBetween { .. } => {
+            let start = next();
+            let end = next();
             if start == Value::Null || end == Value::Null {
                 return Ok(Value::Null);
             }
@@ -532,8 +558,8 @@ where
                 value: days.to_smolstr(),
             })
         }
-        ToDate { expr, timezone } => {
-            let value = next(expr)?;
+        ToDate { timezone, .. } => {
+            let value = next();
             if value == Value::Null {
                 return Ok(Value::Null);
             }
@@ -541,8 +567,8 @@ where
                 value: crate::dates::timestamp_to_date(timestamp(&value)?, timezone)?,
             })
         }
-        ToTimestamp { expr, timezone } => {
-            let value = next(expr)?;
+        ToTimestamp { timezone, .. } => {
+            let value = next();
             match value {
                 Value::Null => Ok(Value::Null),
                 Value::Date { value } => Ok(Value::Timestamp {
@@ -557,47 +583,29 @@ where
                 )),
             }
         }
-        Year { expr, timezone } => date_part(
-            next(expr)?,
-            crate::dates::DatePart::Year,
-            timezone.as_deref(),
-        ),
-        Quarter { expr, timezone } => date_part(
-            next(expr)?,
-            crate::dates::DatePart::Quarter,
-            timezone.as_deref(),
-        ),
-        Month { expr, timezone } => date_part(
-            next(expr)?,
-            crate::dates::DatePart::Month,
-            timezone.as_deref(),
-        ),
-        Week { expr, timezone } => date_part(
-            next(expr)?,
-            crate::dates::DatePart::Week,
-            timezone.as_deref(),
-        ),
-        Day { expr, timezone } => date_part(
-            next(expr)?,
-            crate::dates::DatePart::Day,
-            timezone.as_deref(),
-        ),
-        DayOfWeek { expr, timezone } => date_part(
-            next(expr)?,
+        Year { timezone, .. } => {
+            date_part(next(), crate::dates::DatePart::Year, timezone.as_deref())
+        }
+        Quarter { timezone, .. } => {
+            date_part(next(), crate::dates::DatePart::Quarter, timezone.as_deref())
+        }
+        Month { timezone, .. } => {
+            date_part(next(), crate::dates::DatePart::Month, timezone.as_deref())
+        }
+        Week { timezone, .. } => {
+            date_part(next(), crate::dates::DatePart::Week, timezone.as_deref())
+        }
+        Day { timezone, .. } => date_part(next(), crate::dates::DatePart::Day, timezone.as_deref()),
+        DayOfWeek { timezone, .. } => date_part(
+            next(),
             crate::dates::DatePart::DayOfWeek,
             timezone.as_deref(),
         ),
-        Hour { expr, timezone } => date_part(
-            next(expr)?,
-            crate::dates::DatePart::Hour,
-            timezone.as_deref(),
-        ),
-        Truncate {
-            expr,
-            unit,
-            timezone,
-        } => {
-            let value = next(expr)?;
+        Hour { timezone, .. } => {
+            date_part(next(), crate::dates::DatePart::Hour, timezone.as_deref())
+        }
+        Truncate { unit, timezone, .. } => {
+            let value = next();
             match value {
                 Value::Null => Ok(Value::Null),
                 Value::Date { value } => {
@@ -617,9 +625,9 @@ where
                 _ => Err(fail("TYPE_MISMATCH", "truncate requires date or timestamp")),
             }
         }
-        AddSeconds { expr, seconds } => {
-            let from = next(expr)?;
-            let count = next(seconds)?;
+        AddSeconds { .. } => {
+            let from = next();
+            let count = next();
             if from == Value::Null || count == Value::Null {
                 return Ok(Value::Null);
             }
@@ -627,9 +635,9 @@ where
                 value: crate::dates::add_seconds(timestamp(&from)?, integer(&count)?)?,
             })
         }
-        SecondsBetween { start, end } => {
-            let start = next(start)?;
-            let end = next(end)?;
+        SecondsBetween { .. } => {
+            let start = next();
+            let end = next();
             if start == Value::Null || end == Value::Null {
                 return Ok(Value::Null);
             }
@@ -638,6 +646,19 @@ where
                 value: seconds.to_smolstr(),
             })
         }
-        Aggregate { .. } => aggregate(expr),
+        Literal { .. }
+        | Add { .. }
+        | Subtract { .. }
+        | Multiply { .. }
+        | Equal { .. }
+        | Less { .. }
+        | LessEqual { .. }
+        | And { .. }
+        | Or { .. }
+        | Field { .. }
+        | Feature { .. }
+        | Coalesce { .. }
+        | Case { .. }
+        | Aggregate { .. } => unreachable!("`evaluate` handles these itself"),
     }
 }
