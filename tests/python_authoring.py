@@ -8,6 +8,7 @@ import importlib
 import json
 import sys
 import tempfile
+import time
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -841,6 +842,39 @@ class Stacks(unittest.TestCase):
             "id": items.id, "sku": items.sku})])
         with self.assertRaisesRegex(ValueError, "all summarises the rows of first, which the recipe does not make"):
             rsp.recipe("r", [stacked])
+
+
+class ChainedLookups(unittest.TestCase):
+    """Lookups whose keys each read two fields of the lookup before."""
+
+    LENGTH = 28
+
+    class Link(rsp.Record, identity="a"):
+        a = rsp.text()
+        b = rsp.text()
+
+    def setUp(self):
+        self.sources = [rsp.source(f"s{i}", self.Link) for i in range(self.LENGTH + 1)]
+
+    def chain(self):
+        rows = self.sources[0]
+        last = rows.lookup(self.sources[1], on={"a": rows.a}, name="r1")
+        for i in range(2, self.LENGTH + 1):
+            last = rows.lookup(self.sources[i], on={"a": last.a, "b": last.b}, name=f"r{i}")
+        return last
+
+    def builds(self, columns):
+        start = time.perf_counter()
+        recipe = rsp.recipe("x", rsp.output("o", one_row_per=self.sources[0], columns=columns))
+        self.assertLess(time.perf_counter() - start, 1)
+        self.assertEqual(sorted(found["id"] for found in json.loads(recipe.to_json())["relationships"]),
+                         sorted(f"r{i}" for i in range(1, self.LENGTH + 1)))
+
+    def test_chained_lookups_build_in_linear_time(self):
+        self.builds({"v": self.chain().a})
+
+    def test_equal_chains_built_separately_compare_in_linear_time(self):
+        self.builds({"v": self.chain().a, "w": self.chain().b})
 
 
 class Mistakes(unittest.TestCase):

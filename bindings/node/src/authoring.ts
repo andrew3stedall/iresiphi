@@ -911,8 +911,9 @@ function relate(ours: Place, target: AnyRows, {on = {}, when = [], name, strict,
     else declared[slot] = part;
   }
   // Lookups this row itself was reached through belong to the rows, not to the keys.
+  // Each is kept once: repeats would double the work of comparing two chains at every step.
   return {id: declared.id, declared, origin: ours.source, target: theirs.source, complete,
-    uses: uses.filter(use => !ours.path.some(step => sameStep(step, use)))};
+    uses: [...new Set(uses)].filter(use => !ours.path.some(step => sameStep(step, use)))};
 }
 
 /** A condition besides equality on which rows match: see `validOn`, `inRange` and `inMonth`. */
