@@ -413,3 +413,278 @@ fn a_key_reads_one_record_of_its_own_side() {
         assert!(error.message.contains(message), "{}", error.message);
     }
 }
+
+fn coalesce(values: &[Json]) -> Json {
+    json!({"op":"coalesce","values":values})
+}
+
+/// A key that reads the mapping only for a line whose `raw` is `zz`.
+fn mapped_only_for_zz() -> Json {
+    let zz = json!({"op":"literal","value":{"kind":"string","value":"zz"}});
+    let is_zz = json!({"op":"equal","left":field("lines", "raw", &[]),"right":zz});
+    json!({"op":"case","condition":is_zz,"then":field("mapping", "item", &["map"]),
+        "otherwise":field("lines", "raw", &[])})
+}
+
+/// Each line looks up its rate by the item its mapping gives, or by its own `raw`.
+fn fallback_recipe(key: Json) -> Json {
+    let mut mapping = source(
+        "mapping",
+        &[("id", "string"), ("raw", "string"), ("item", "string")],
+    );
+    mapping["projection"]["fields"]["item"]["nullable"] = json!(true);
+    json!({"format_version":"0.1","name":"fallback","sources":[
+        source("lines", &[("id","string"),("raw","string")]),
+        mapping,
+        source("rates", &[("id","string"),("item","string"),("rate","decimal")]),
+    ],"relationships":[
+        {"id":"map","from":"lines","to":"mapping","from_keys":["raw"],"to_keys":["raw"],"cardinality":"many_to_one"},
+        {"id":"rate","from":"lines","to":"rates","from_keys":[key],"to_keys":["item"],"cardinality":"many_to_one"},
+    ],"outputs":[{"id":"review","anchor":"lines","columns":[
+        {"name":"id","expr":field("lines","id",&[])},
+        {"name":"rate","expr":field("rates","rate",&["rate"])},
+    ]}]})
+}
+
+fn mapped_or_raw() -> Json {
+    coalesce(&[
+        field("mapping", "item", &["map"]),
+        field("lines", "raw", &[]),
+    ])
+}
+
+/// Run `recipe` over sources given as the rows of a CSV file after its header.
+fn run_rows(recipe: &Json, files: &[(&str, &str)]) -> RunReport {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for (name, text) in files {
+        std::fs::write(root.join(format!("{name}.csv")), text).unwrap();
+    }
+    run(recipe, &root, Limits::default())
+}
+
+fn run_fallback(recipe: &Json, line: &str, mapping: &str, rates: &str) -> RunReport {
+    run_rows(
+        recipe,
+        &[
+            ("lines", &format!("id,raw\n{line}\n")),
+            ("mapping", &format!("id,raw,item\n{mapping}")),
+            ("rates", &format!("id,item,rate\n{rates}")),
+        ],
+    )
+}
+
+/// `column`, `_status` and `_reason` of the only row.
+fn only_row<'a>(report: &'a RunReport, column: &str) -> [Option<&'a str>; 3] {
+    assert!(
+        report.status.as_str().starts_with("succeeded"),
+        "{:?}",
+        report.diagnostics
+    );
+    let [row] = report.tables["review"].as_slice() else {
+        panic!("one row expected");
+    };
+    [column, "_status", "_reason"].map(|name| match &row[name] {
+        Value::Null => None,
+        Value::String { value } | Value::Decimal { value } => Some(value.as_str()),
+        other => panic!("{other:?}"),
+    })
+}
+
+/// The code and subject of each warning.
+fn warnings(report: &RunReport) -> Vec<(&str, &str)> {
+    let warnings = report.diagnostics.iter();
+    warnings
+        .map(|d| (d.code.as_str(), d.subject.as_deref().unwrap_or_default()))
+        .collect()
+}
+
+const MAP_UNMATCHED: &str = "map unmatched: no candidate with an equal key";
+const MAP_AMBIGUOUS: &str = "map ambiguous: 2 qualified candidates";
+
+#[test]
+fn a_fallback_key_keeps_its_match_and_reports_the_lookup() {
+    let recipe = fallback_recipe(mapped_or_raw());
+    // The mapping resolved, whether or not its item is null.
+    for (line, mapping, rates, rate) in [
+        ("L1,a", "m1,a,X\n", "r1,X,1.5\n", "1.5"),
+        ("L4,c", "m1,c,\\N\n", "r1,c,3\n", "3"),
+    ] {
+        let report = run_fallback(&recipe, line, mapping, rates);
+        assert_eq!(
+            only_row(&report, "rate"),
+            [Some(rate), Some("matched"), None]
+        );
+        assert_eq!(report.status.as_str(), "succeeded");
+    }
+
+    let unresolved = |report: &RunReport| {
+        assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
+        assert_eq!(warnings(report), [("LOOKUP_UNMATCHED", "relationship:map")]);
+        assert_eq!(report.manifest["counts"]["review"]["resolved_rows"], 0);
+        assert_eq!(report.manifest["counts"]["review"]["unresolved_rows"], 1);
+    };
+    let report = run_fallback(&recipe, "L2,X", "", "r1,X,1.5\n");
+    let expected = [Some("1.5"), Some("unmatched"), Some(MAP_UNMATCHED)];
+    assert_eq!(only_row(&report, "rate"), expected);
+    unresolved(&report);
+
+    // A column that reads the same lookup gives the same reason, said once.
+    let mut with_column = recipe.clone();
+    let columns = with_column["outputs"][0]["columns"].as_array_mut().unwrap();
+    columns.push(json!({"name":"mapped","expr":field("mapping","item",&["map"])}));
+    let report = run_fallback(&with_column, "L2,X", "", "r1,X,1.5\n");
+    assert_eq!(only_row(&report, "rate"), expected);
+    assert_eq!(
+        only_row(&report, "mapped"),
+        [None, Some("unmatched"), Some(MAP_UNMATCHED)]
+    );
+    unresolved(&report);
+
+    // A key that never reads the mapping does not report it.
+    let raw_first = coalesce(&[
+        field("lines", "raw", &[]),
+        field("mapping", "item", &["map"]),
+    ]);
+    for key in [raw_first, mapped_only_for_zz()] {
+        let recipe = fallback_recipe(key);
+        let report = run_fallback(&recipe, "L2,X", "", "r1,X,1.5\n");
+        assert_eq!(
+            only_row(&report, "rate"),
+            [Some("1.5"), Some("matched"), None]
+        );
+        assert_eq!(report.status.as_str(), "succeeded");
+        let report = run_fallback(&recipe, "L2,X", "", "r1,other,1.5\n");
+        assert_eq!(
+            only_row(&report, "rate"),
+            [
+                None,
+                Some("unmatched"),
+                Some("rate unmatched: no candidate with an equal key")
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_fallback_key_reports_an_ambiguous_lookup() {
+    let recipe = fallback_recipe(mapped_or_raw());
+    let two = "m1,b,Y\nm2,b,Z\n";
+    let report = run_fallback(&recipe, "L3,b", two, "r1,b,7\n");
+    assert_eq!(
+        only_row(&report, "rate"),
+        [Some("7"), Some("ambiguous"), Some(MAP_AMBIGUOUS)]
+    );
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
+    assert_eq!(
+        warnings(&report),
+        [("LOOKUP_AMBIGUOUS", "relationship:map")]
+    );
+
+    let report = run_fallback(&recipe, "L3,b", two, "r1,other,7\n");
+    let inherited = format!("rate ambiguous: requires map ({MAP_AMBIGUOUS})");
+    assert_eq!(
+        only_row(&report, "rate"),
+        [None, Some("ambiguous"), Some(inherited.as_str())]
+    );
+
+    // The later lookup is ambiguous itself, and says so first.
+    let report = run_fallback(&recipe, "L2,X", "", "r1,X,1.5\nr2,X,2.5\n");
+    let both = format!("rate ambiguous: 2 qualified candidates; {MAP_UNMATCHED}");
+    assert_eq!(
+        only_row(&report, "rate"),
+        [None, Some("ambiguous"), Some(both.as_str())]
+    );
+}
+
+#[test]
+fn a_fallback_key_passes_its_lookup_on_to_a_later_key() {
+    let own = field("lines", "raw", &[]);
+    let through_rate = field("rates", "item", &["rate"]);
+    // The later key reads the rate as a plain key, as a calculated one, and past a
+    // rate that is ambiguous itself.
+    for (key, rates, reason) in [
+        (json!("rate.item"), "r1,X,1.5\n", MAP_UNMATCHED.to_owned()),
+        (
+            coalesce(&[through_rate.clone(), own.clone()]),
+            "r1,X,1.5\n",
+            MAP_UNMATCHED.to_owned(),
+        ),
+        (
+            coalesce(&[through_rate, own]),
+            "r1,X,1.5\nr2,X,2.5\n",
+            format!("rate ambiguous: 2 qualified candidates; {MAP_UNMATCHED}"),
+        ),
+    ] {
+        let mut recipe = fallback_recipe(mapped_or_raw());
+        let sources = recipe["sources"].as_array_mut().unwrap();
+        sources.push(source(
+            "zones",
+            &[("id", "string"), ("item", "string"), ("zone", "string")],
+        ));
+        let relationships = recipe["relationships"].as_array_mut().unwrap();
+        relationships.push(
+            json!({"id":"zone","from":"lines","to":"zones","from_keys":[key],
+            "to_keys":["item"],"cardinality":"many_to_one"}),
+        );
+        recipe["outputs"][0]["columns"][1] =
+            json!({"name":"zone","expr":field("zones","zone",&["zone"])});
+        // Two rates disagree only on a field that the recipe reads somewhere.
+        let outputs = recipe["outputs"].as_array_mut().unwrap();
+        outputs.push(json!({"id":"rates_read","anchor":"lines","columns":[
+            {"name":"rate","expr":field("rates","rate",&["rate"])}]}));
+        let report = run_rows(
+            &recipe,
+            &[
+                ("lines", "id,raw\nL2,X\n"),
+                ("mapping", "id,raw,item\n"),
+                ("rates", &format!("id,item,rate\n{rates}")),
+                ("zones", "id,item,zone\nz1,X,north\n"),
+            ],
+        );
+        let status = reason.split(' ').nth(1).unwrap().trim_end_matches(':');
+        assert_eq!(
+            only_row(&report, "zone"),
+            [Some("north"), Some(status), Some(reason.as_str())]
+        );
+    }
+}
+
+/// Every line keeps its own outcome when the keys are calculated in parallel.
+#[test]
+fn many_fallback_keys_each_report_their_own_lookup() {
+    let recipe = fallback_recipe(mapped_or_raw());
+    // Keys are calculated on one thread for fewer than 8192 records.
+    let count = 9_000;
+    let mut lines = String::from("id,raw\n");
+    let mut mapping = String::from("id,raw,item\n");
+    for i in 0..count {
+        lines += &format!("L{i},k{i}\n");
+        // One in three is mapped, one has two mappings and one none.
+        for n in 0..i % 3 {
+            mapping += &format!("m{i}-{n},k{i},Y{n}\n");
+        }
+    }
+    let mut rates = String::from("id,item,rate\nY0,Y0,1\n");
+    for i in 0..count {
+        rates += &format!("r{i},k{i},2\n");
+    }
+    let files = [
+        ("lines", lines.as_str()),
+        ("mapping", mapping.as_str()),
+        ("rates", rates.as_str()),
+    ];
+    let report = run_rows(&recipe, &files);
+    let rows = &report.tables["review"];
+    assert_eq!(rows.len(), count, "{:?}", report.diagnostics);
+    for (i, row) in rows.iter().enumerate() {
+        let status = ["unmatched", "matched", "ambiguous"][i % 3];
+        assert_eq!(
+            row["_status"],
+            Value::String {
+                value: status.into()
+            },
+            "{i}"
+        );
+    }
+}
