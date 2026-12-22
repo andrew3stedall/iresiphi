@@ -3,7 +3,11 @@
 //!
 //! Large tables are split into independent hash shards so several threads can hash
 //! keys and fill the hash tables without locking per key while preserving source order.
+//!
+//! What a build allocates for the records is reserved first, so a build that the run's
+//! memory limit cannot hold stops before it takes the memory.
 use super::{batches::LINE_CHUNK, check, pairs::Sides};
+use crate::admission::MemoryReservation;
 use crate::model::*;
 use std::sync::{
     Mutex, PoisonError,
@@ -24,6 +28,58 @@ pub(super) struct KeyIndex {
     shards: Vec<Shard>,
     /// Most records that share one key.
     pub(super) largest: usize,
+}
+
+/// What building an index came to.
+pub(super) enum Built {
+    Index(KeyIndex),
+    /// The memory pool cannot hold what the build needs.
+    Unfit,
+}
+
+/// Why a build stopped early.
+enum Stop {
+    Unfit,
+    Failed(Box<Error>),
+}
+
+impl From<Error> for Stop {
+    fn from(err: Error) -> Self {
+        Self::Failed(Box::new(err))
+    }
+}
+
+type Building<T> = std::result::Result<T, Stop>;
+
+/// An empty vector with room for `capacity` items, reserved before it is allocated.
+fn counted_vec<T>(reservation: &MemoryReservation, capacity: usize) -> Building<Vec<T>> {
+    reserve_items::<T>(reservation, capacity)?;
+    Ok(Vec::with_capacity(capacity))
+}
+
+/// Push to a vector of [`counted_vec`]. A full one doubles, reserving the added room
+/// first.
+fn counted_push<T>(reservation: &MemoryReservation, items: &mut Vec<T>, item: T) -> Building<()> {
+    if items.len() == items.capacity() {
+        let added = items.capacity().max(4);
+        reserve_items::<T>(reservation, added)?;
+        items.reserve_exact(added);
+    }
+    items.push(item);
+    Ok(())
+}
+
+fn reserve_items<T>(reservation: &MemoryReservation, count: usize) -> Building<()> {
+    reservation
+        .try_grow(count.saturating_mul(size_of::<T>()))
+        .map_err(|_| Stop::Unfit)
+}
+
+/// Drop a vector of [`counted_vec`] and give its memory back.
+fn release<T>(reservation: &MemoryReservation, items: Vec<T>) {
+    let bytes = items.capacity() * size_of::<T>();
+    drop(items);
+    reservation.shrink(bytes);
 }
 
 struct Shard {
@@ -64,23 +120,44 @@ const EMPTY: Slot = Slot {
 impl KeyIndex {
     /// Index the right side of `sides` by its keys. A record with a null key is left
     /// out, because nothing matches it.
-    pub(super) fn build(sides: &Sides<'_>, cancel: &AtomicBool) -> Result<Self> {
-        Self::build_with_threads(sides, crate::parallel::workers(), cancel)
+    ///
+    /// `reservation` starts empty and grows before each allocation. It ends at
+    /// [`KeyIndex::bytes`]. After any other outcome the caller frees it.
+    pub(super) fn build(
+        sides: &Sides<'_>,
+        reservation: &MemoryReservation,
+        cancel: &AtomicBool,
+    ) -> Result<Built> {
+        Self::build_with_threads(sides, crate::parallel::workers(), reservation, cancel)
     }
 
-    fn build_with_threads(sides: &Sides<'_>, threads: usize, cancel: &AtomicBool) -> Result<Self> {
-        let records = sides.right.len();
+    fn build_with_threads(
+        sides: &Sides<'_>,
+        threads: usize,
+        reservation: &MemoryReservation,
+        cancel: &AtomicBool,
+    ) -> Result<Built> {
         let hashing = ahash::RandomState::new();
-        if threads < 2 || records < PARALLEL_BUILD {
-            let shard = build_single(sides, &hashing, cancel)?;
-            return Ok(Self {
-                hashing,
-                shard_mask: 0,
-                largest: shard.largest,
-                shards: vec![shard],
-            });
+        let built = if threads < 2 || sides.right.len() < PARALLEL_BUILD {
+            build_single(sides, hashing, reservation, cancel)
+        } else {
+            build_sharded(sides, hashing, threads, reservation, cancel)
+        };
+        match built {
+            Ok(index) => Ok(Built::Index(index)),
+            Err(Stop::Unfit) => Ok(Built::Unfit),
+            Err(Stop::Failed(err)) => Err(*err),
         }
-        build_sharded(sides, hashing, threads, cancel)
+    }
+
+    /// The index of `sides`, for a test in which memory does not matter.
+    #[cfg(test)]
+    pub(super) fn build_unlimited(sides: &Sides<'_>, cancel: &AtomicBool) -> Self {
+        let pool = std::sync::Arc::new(crate::admission::MemoryPool::new(usize::MAX));
+        match Self::build(sides, &pool.reserve("test index"), cancel).unwrap() {
+            Built::Index(index) => index,
+            Built::Unfit => panic!("an unlimited pool holds every index"),
+        }
     }
 
     /// The right records whose key equals that of left record `i`, if any. `sides` has
@@ -129,18 +206,39 @@ fn shard_of(hash: u64, mask: usize) -> usize {
 
 fn build_single(
     sides: &Sides<'_>,
-    hashing: &ahash::RandomState,
+    hashing: ahash::RandomState,
+    reservation: &MemoryReservation,
     cancel: &AtomicBool,
-) -> Result<Shard> {
+) -> Building<KeyIndex> {
+    let mut shards = counted_vec(reservation, 1)?;
+    shards.push(build_whole(sides, &hashing, reservation, cancel)?);
+    Ok(KeyIndex {
+        hashing,
+        shard_mask: 0,
+        largest: shards[0].largest,
+        shards,
+    })
+}
+
+/// Index every record in one shard.
+fn build_whole(
+    sides: &Sides<'_>,
+    hashing: &ahash::RandomState,
+    reservation: &MemoryReservation,
+    cancel: &AtomicBool,
+) -> Building<Shard> {
     let records = sides.right.len();
     if records == 0 {
         return Ok(Shard::empty());
     }
-    let mut slots = vec![EMPTY; (records + records / 2 + 1).next_power_of_two()];
+    let slot_count = (records + records / 2 + 1).next_power_of_two();
+    let mut slots = counted_vec(reservation, slot_count)?;
+    slots.resize(slot_count, EMPTY);
     // The first record of each key, and how many have it.
-    let mut keys: Vec<(u32, u32)> = Vec::new();
+    let mut keys: Vec<(u32, u32)> = counted_vec(reservation, 0)?;
     // The key of each record.
-    let mut key_of = vec![EMPTY.key; records];
+    let mut key_of = counted_vec(reservation, records)?;
+    key_of.resize(records, EMPTY.key);
     for (i, key_of) in key_of.iter_mut().enumerate() {
         if i % LINE_CHUNK == 0 {
             check(cancel)?;
@@ -163,12 +261,12 @@ fn build_single(
                     tag: tag(hash),
                     key,
                 };
-                keys.push((i as u32, 1));
+                counted_push(reservation, &mut keys, (i as u32, 1))?;
                 key
             }
         };
     }
-    let mut starts = Vec::with_capacity(keys.len() + 1);
+    let mut starts = counted_vec(reservation, keys.len() + 1)?;
     let mut end = 0;
     starts.push(0);
     for &(_, count) in &keys {
@@ -177,9 +275,11 @@ fn build_single(
     }
     let largest = keys.iter().map(|(_, count)| *count).max().unwrap_or(0) as usize;
     // Where the next position of each key goes.
-    let mut next: Vec<u32> = starts[..keys.len()].to_vec();
-    drop(keys);
-    let mut positions = vec![0; end as usize];
+    let mut next: Vec<u32> = counted_vec(reservation, keys.len())?;
+    next.extend_from_slice(&starts[..keys.len()]);
+    release(reservation, keys);
+    let mut positions = counted_vec(reservation, end as usize)?;
+    positions.resize(end as usize, 0);
     for (i, &key) in key_of
         .iter()
         .enumerate()
@@ -189,6 +289,8 @@ fn build_single(
         positions[*next as usize] = i as u32;
         *next += 1;
     }
+    release(reservation, next);
+    release(reservation, key_of);
     Ok(Shard {
         slots,
         starts,
@@ -201,16 +303,23 @@ type ShardBuckets = [Vec<(u32, u64)>; SHARDS];
 
 /// Hash every right record in `range` and partition non-null entries into shard
 /// buckets in source order. Records the earliest failing index in `failed_at` so
-/// later chunks can stop instead of outrunning an earlier error.
+/// later chunks can stop instead of outrunning an earlier error. A chunk without memory
+/// to go on fails at the record it reached.
 fn hash_range(
     sides: &Sides<'_>,
     hashing: &ahash::RandomState,
     range: std::ops::Range<usize>,
     failed_at: &AtomicUsize,
+    reservation: &MemoryReservation,
     cancel: &AtomicBool,
-) -> Result<ShardBuckets> {
+) -> Building<ShardBuckets> {
     let per_bucket = range.len() / SHARDS + 16;
-    let mut buckets: ShardBuckets = std::array::from_fn(|_| Vec::with_capacity(per_bucket));
+    let mut buckets = ShardBuckets::default();
+    for bucket in &mut buckets {
+        *bucket = counted_vec(reservation, per_bucket).inspect_err(|_| {
+            failed_at.fetch_min(range.start, Ordering::Relaxed);
+        })?;
+    }
     for i in range {
         if i % LINE_CHUNK == 0 {
             if i >= failed_at.load(Ordering::Relaxed) {
@@ -224,10 +333,13 @@ fn hash_range(
             Ok(None) => continue,
             Err(err) => {
                 failed_at.fetch_min(i, Ordering::Relaxed);
-                return Err(err);
+                return Err(err.into());
             }
         };
-        buckets[(hash >> SHARD_SHIFT) as usize].push((i as u32, hash));
+        let bucket = &mut buckets[(hash >> SHARD_SHIFT) as usize];
+        counted_push(reservation, bucket, (i as u32, hash)).inspect_err(|_| {
+            failed_at.fetch_min(i, Ordering::Relaxed);
+        })?;
     }
     Ok(buckets)
 }
@@ -235,15 +347,18 @@ fn hash_range(
 fn build_shard(
     sides: &Sides<'_>,
     buckets: Vec<Vec<(u32, u64)>>,
+    reservation: &MemoryReservation,
     cancel: &AtomicBool,
-) -> Result<Shard> {
+) -> Building<Shard> {
     let records: usize = buckets.iter().map(Vec::len).sum();
     if records == 0 {
         return Ok(Shard::empty());
     }
-    let mut slots = vec![EMPTY; (records + records / 2 + 1).next_power_of_two()];
-    let mut keys: Vec<(u32, u32)> = Vec::new();
-    let mut key_of = Vec::with_capacity(records);
+    let slot_count = (records + records / 2 + 1).next_power_of_two();
+    let mut slots = counted_vec(reservation, slot_count)?;
+    slots.resize(slot_count, EMPTY);
+    let mut keys: Vec<(u32, u32)> = counted_vec(reservation, 0)?;
+    let mut key_of = counted_vec(reservation, records)?;
     let mut seen = 0usize;
     for bucket in &buckets {
         for &(row, hash) in bucket {
@@ -267,14 +382,14 @@ fn build_shard(
                         tag: tag(hash),
                         key,
                     };
-                    keys.push((row, 1));
+                    counted_push(reservation, &mut keys, (row, 1))?;
                     key
                 }
             };
             key_of.push(key);
         }
     }
-    let mut starts = Vec::with_capacity(keys.len() + 1);
+    let mut starts = counted_vec(reservation, keys.len() + 1)?;
     let mut end = 0u32;
     starts.push(0);
     for &(_, count) in &keys {
@@ -282,19 +397,24 @@ fn build_shard(
         starts.push(end);
     }
     let largest = keys.iter().map(|(_, count)| *count).max().unwrap_or(0) as usize;
-    let mut next: Vec<u32> = starts[..keys.len()].to_vec();
-    drop(keys);
-    let mut positions = vec![0; end as usize];
+    let mut next: Vec<u32> = counted_vec(reservation, keys.len())?;
+    next.extend_from_slice(&starts[..keys.len()]);
+    release(reservation, keys);
+    let mut positions = counted_vec(reservation, end as usize)?;
+    positions.resize(end as usize, 0);
     let mut idx = 0usize;
     for bucket in buckets {
-        for (row, _) in bucket {
+        for &(row, _) in &bucket {
             let key = key_of[idx] as usize;
             idx += 1;
             let slot = &mut next[key];
             positions[*slot as usize] = row;
             *slot += 1;
         }
+        release(reservation, bucket);
     }
+    release(reservation, next);
+    release(reservation, key_of);
     Ok(Shard {
         slots,
         starts,
@@ -307,16 +427,12 @@ fn build_sharded(
     sides: &Sides<'_>,
     hashing: ahash::RandomState,
     threads: usize,
+    reservation: &MemoryReservation,
     cancel: &AtomicBool,
-) -> Result<KeyIndex> {
+) -> Building<KeyIndex> {
     let records = sides.right.len();
     if records == 0 {
-        return Ok(KeyIndex {
-            hashing,
-            shard_mask: 0,
-            shards: vec![Shard::empty()],
-            largest: 0,
-        });
+        return build_single(sides, hashing, reservation, cancel);
     }
     let chunks = threads.min(records).max(1);
     let chunk_size = records.div_ceil(chunks);
@@ -331,7 +447,7 @@ fn build_sharded(
             let hashing_ref = &hashing;
             let failed_ref = &failed_at;
             match crate::parallel::spawn(scope, move || {
-                hash_range(sides, hashing_ref, range, failed_ref, cancel)
+                hash_range(sides, hashing_ref, range, failed_ref, reservation, cancel)
             }) {
                 Some(handle) => handles.push(Some(handle)),
                 None => {
@@ -340,12 +456,13 @@ fn build_sharded(
                 }
             }
         }
-        let mut results: Vec<Option<Result<ShardBuckets>>> = (0..chunks).map(|_| None).collect();
+        let mut results: Vec<Option<Building<ShardBuckets>>> = (0..chunks).map(|_| None).collect();
         results[0] = Some(hash_range(
             sides,
             &hashing,
             chunk_range(0),
             &failed_at,
+            reservation,
             cancel,
         ));
         for c in unspawned {
@@ -354,6 +471,7 @@ fn build_sharded(
                 &hashing,
                 chunk_range(c),
                 &failed_at,
+                reservation,
                 cancel,
             ));
         }
@@ -366,11 +484,12 @@ fn build_sharded(
                 results[c] = Some(res);
             }
         }
+        // The first chunk that stopped decides, as every chunk before it is complete.
         let mut per_chunk = Vec::with_capacity(chunks);
         for res in results {
             per_chunk.push(res.expect("every chunk ran")?);
         }
-        Ok(per_chunk)
+        Ok::<_, Stop>(per_chunk)
     })?;
 
     let mut shard_inputs: Vec<(usize, Vec<Vec<(u32, u64)>>)> = (0..SHARDS)
@@ -378,7 +497,9 @@ fn build_sharded(
         .collect();
     for buckets in per_chunk {
         for (shard, bucket) in buckets.into_iter().enumerate() {
-            if !bucket.is_empty() {
+            if bucket.is_empty() {
+                release(reservation, bucket);
+            } else {
                 shard_inputs[shard].1.push(bucket);
             }
         }
@@ -388,7 +509,7 @@ fn build_sharded(
         .sort_by_key(|(_, buckets)| std::cmp::Reverse(buckets.iter().map(Vec::len).sum::<usize>()));
     let queue = Mutex::new(shard_inputs.into_iter());
     let stop = AtomicBool::new(false);
-    let worker = || -> Result<Vec<(usize, Shard)>> {
+    let worker = || -> Building<Vec<(usize, Shard)>> {
         let mut built = Vec::new();
         loop {
             if stop.load(Ordering::Relaxed) {
@@ -396,17 +517,17 @@ fn build_sharded(
             }
             if let Err(err) = check(cancel) {
                 stop.store(true, Ordering::Relaxed);
-                return Err(err);
+                return Err(err.into());
             }
             let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
             let Some((shard_id, buckets)) = next else {
                 break;
             };
-            match build_shard(sides, buckets, cancel) {
+            match build_shard(sides, buckets, reservation, cancel) {
                 Ok(shard) => built.push((shard_id, shard)),
-                Err(err) => {
+                Err(stopped) => {
                     stop.store(true, Ordering::Relaxed);
-                    return Err(err);
+                    return Err(stopped);
                 }
             }
         }
@@ -429,7 +550,8 @@ fn build_sharded(
         all
     });
 
-    let mut shards: Vec<Shard> = (0..SHARDS).map(|_| Shard::empty()).collect();
+    let mut shards: Vec<Shard> = counted_vec(reservation, SHARDS)?;
+    shards.resize_with(SHARDS, Shard::empty);
     for res in worker_results {
         for (shard_id, shard) in res? {
             shards[shard_id] = shard;
@@ -468,9 +590,21 @@ fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::admission::MemoryPool;
     use crate::held::{HeldRows, HeldView, KeyTable};
     use std::collections::BTreeMap;
     use std::sync::Arc;
+
+    fn unlimited() -> MemoryReservation {
+        Arc::new(MemoryPool::new(usize::MAX)).reserve("test index")
+    }
+
+    fn index(built: Result<Built>) -> KeyIndex {
+        match built.unwrap() {
+            Built::Index(index) => index,
+            Built::Unfit => panic!("the pool should hold the index"),
+        }
+    }
 
     /// Records with three keys of few values each, so that many share a key. Some have
     /// a null key, and equal decimals are written in different ways.
@@ -543,7 +677,7 @@ mod tests {
         for (a, b) in [&whole, &(packed(&left), packed(&right))] {
             let (a, b) = (HeldView::Borrowed(a), HeldView::Borrowed(b));
             let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
-            let index = KeyIndex::build(&sides, &cancel).unwrap();
+            let index = KeyIndex::build_unlimited(&sides, &cancel);
             let largest = expected.values().map(Vec::len).max().unwrap();
             assert_eq!(index.largest, largest);
             for (i, row) in left.iter().enumerate() {
@@ -572,10 +706,20 @@ mod tests {
         for (a, b) in [&whole, &packed_pair] {
             let (a, b) = (HeldView::Borrowed(a), HeldView::Borrowed(b));
             let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
-            let baseline = KeyIndex::build_with_threads(&sides, 1, &cancel).unwrap();
+            let baseline = index(KeyIndex::build_with_threads(
+                &sides,
+                1,
+                &unlimited(),
+                &cancel,
+            ));
             assert_eq!(baseline.shards.len(), 1);
             for threads in [4, 6] {
-                let index = KeyIndex::build_with_threads(&sides, threads, &cancel).unwrap();
+                let index = index(KeyIndex::build_with_threads(
+                    &sides,
+                    threads,
+                    &unlimited(),
+                    &cancel,
+                ));
                 assert_eq!(index.shards.len(), SHARDS);
                 assert_eq!(index.largest, baseline.largest);
                 assert!(index.bytes() > 0);
@@ -586,6 +730,44 @@ mod tests {
                         "threads={threads} record={i}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_build_reserves_what_it_allocates_and_stops_when_the_pool_is_too_small() {
+        let rel: Relationship = serde_json::from_value(serde_json::json!({
+            "id": "r", "from": "a", "to": "b", "cardinality": "many_to_one",
+            "from_keys": ["number"], "to_keys": ["line"],
+        }))
+        .unwrap();
+        let records = PARALLEL_BUILD + 500;
+        let left = HeldRows::Whole(rows(1, ["code", "amount", "number"]));
+        let right = HeldRows::Whole(rows(records, ["to_code", "price", "line"]));
+        let (a, b) = (HeldView::Borrowed(&left), HeldView::Borrowed(&right));
+        let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
+        let cancel = AtomicBool::new(false);
+        for (threads, transient) in [(1, 4 * records), (4, 16 * records)] {
+            let pool = Arc::new(MemoryPool::new(1 << 30));
+            let reservation = pool.reserve("test index");
+            let built = index(KeyIndex::build_with_threads(
+                &sides,
+                threads,
+                &reservation,
+                &cancel,
+            ));
+            assert!(pool.peak_reserved() >= transient, "threads={threads}");
+            assert!(pool.peak_reserved() > built.bytes(), "threads={threads}");
+            // Everything but the finished index was given back.
+            assert_eq!(pool.limit() - pool.available(), built.bytes());
+
+            for limit in [0, transient - 1, built.bytes()] {
+                let pool = Arc::new(MemoryPool::new(limit));
+                let reservation = pool.reserve("test index");
+                let built =
+                    KeyIndex::build_with_threads(&sides, threads, &reservation, &cancel).unwrap();
+                assert!(matches!(built, Built::Unfit), "threads={threads} {limit}");
+                assert!(pool.peak_reserved() <= limit);
             }
         }
     }
@@ -623,7 +805,9 @@ mod tests {
         let (a, b) = (HeldView::Borrowed(&left), HeldView::Borrowed(&right));
         let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
         let cancel = AtomicBool::new(false);
-        let index = build_sharded(&sides, ahash::RandomState::new(), 4, &cancel).unwrap();
+        let index = build_sharded(&sides, ahash::RandomState::new(), 4, &unlimited(), &cancel)
+            .ok()
+            .expect("an unlimited pool holds the index");
         assert_eq!(index.largest, 500);
         let expected: Vec<u32> = (0..500).collect();
         assert_eq!(index.equal(&sides, 0).unwrap(), Some(expected.as_slice()));
@@ -680,18 +864,19 @@ mod tests {
         let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
 
         let cancel = AtomicBool::new(false);
-        let single_err = KeyIndex::build_with_threads(&sides, 1, &cancel)
+        let single_err = KeyIndex::build_with_threads(&sides, 1, &unlimited(), &cancel)
             .err()
             .expect("single-threaded build fails on bad decimal");
-        let parallel_err = KeyIndex::build_with_threads(&sides, 4, &cancel)
+        let parallel_err = KeyIndex::build_with_threads(&sides, 4, &unlimited(), &cancel)
             .err()
             .expect("parallel build fails on bad decimal");
         assert_eq!(parallel_err.code, single_err.code);
         assert_eq!(parallel_err.message, single_err.message);
 
-        let cancelled = KeyIndex::build_with_threads(&sides, 4, &AtomicBool::new(true))
-            .err()
-            .expect("cancelled build fails");
+        let cancelled =
+            KeyIndex::build_with_threads(&sides, 4, &unlimited(), &AtomicBool::new(true))
+                .err()
+                .expect("cancelled build fails");
         assert_eq!(cancelled.code, "CANCELLED");
     }
 }

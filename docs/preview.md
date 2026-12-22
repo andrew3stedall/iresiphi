@@ -140,7 +140,7 @@ The policy sets allowed read and output roots and these limits. The values below
 
 | Limit (`policy.limits`) | Default | What it bounds |
 | --- | --- | --- |
-| `engine_bytes` | 256 MiB | Memory for the lookup joins; no spill |
+| `engine_bytes` | 256 MiB | Memory for the lookup joins; no spill. It also counts building a lookup's key index. |
 | `file_bytes` | 256 MiB | One input file, counted while reading |
 | `input_bytes` | 256 MiB | All encoded input of a run |
 | `xlsx_bytes` | 256 MiB | Actual decompressed bytes of all XLSX parts |

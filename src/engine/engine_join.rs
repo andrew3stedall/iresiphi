@@ -1022,7 +1022,7 @@ mod tests {
 
     fn reference_join(sides: &Sides<'_>) -> (Vec<Vec<u32>>, Vec<u32>) {
         let cancel = AtomicBool::new(false);
-        let index = KeyIndex::build(sides, &cancel).unwrap();
+        let index = KeyIndex::build_unlimited(sides, &cancel);
         let mut found = Vec::with_capacity(sides.left.len());
         let mut equal_keys = Vec::with_capacity(sides.left.len());
         for i in 0..sides.left.len() {
