@@ -288,7 +288,8 @@ struct Stage {
 impl Stage {
     fn create(parent: &Path) -> Result<Self> {
         let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|error| io_error(std::io::Error::other(error)))?;
+        getrandom::fill(&mut random)
+            .map_err(|error| io_error(std::io::Error::other(error.to_string())))?;
         let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let path = parent.join(format!("{STAGE_PREFIX}{suffix}"));
         create_private_directory(&path)?;
