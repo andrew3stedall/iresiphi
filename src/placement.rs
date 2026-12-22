@@ -448,7 +448,7 @@ fn other_use(recipe: &Recipe, source: &str, output: &str) -> Option<String> {
             ));
         }
     }
-    for p in &recipe.populations {
+    for p in recipe.populations_by_id() {
         if p.recipients == source {
             return Some(format!("population {} takes its recipients from it", p.id));
         }
