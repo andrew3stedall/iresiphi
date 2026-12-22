@@ -4,7 +4,7 @@ use super::{
     batches::{Failure, LINE_CHUNK, Part},
     checks::Uniqueness,
     evidence_budget,
-    expressions::OutputExpression,
+    expressions::{OutputExpression, features, share_totals},
     groups::Member,
     lookups::{Matches, Outcome, detail_parents},
     matched::MatchLists,
@@ -79,6 +79,10 @@ pub(super) struct LinePlan<'a> {
     /// Features by name.
     pub(super) features: BTreeMap<&'a str, &'a Expr>,
     pub(super) expressions: Vec<OutputExpression<'a>>,
+    /// The input and the filter of each measure of a grouped output.
+    pub(super) measures: Vec<(OutputExpression<'a>, Option<OutputExpression<'a>>)>,
+    /// What selects lines. The filter of a grouped output selects groups instead.
+    pub(super) filter: Option<OutputExpression<'a>>,
     /// The fields the calculation reads back from disk, when that is not all.
     projections: Option<CalculationReads<'a>>,
     /// The table's columns when its destination takes encoded rows.
@@ -112,17 +116,29 @@ impl<'a> LinePlan<'a> {
             records, matches, ..
         } = inputs;
         let recipe = records.recipe;
-        let features = recipe
-            .features
+        let features = features(recipe);
+        let new = |expr| OutputExpression::new(expr, recipe, output, &features);
+        let mut expressions: Vec<_> = output.columns.iter().map(|c| new(&c.expr)).collect();
+        let mut measures: Vec<_> = output
+            .aggregates
             .iter()
-            .map(|feature| (feature.id.as_str(), &feature.expr))
+            .map(|measure| (new(&measure.expr), measure.filter.as_ref().map(new)))
             .collect();
-        let mut expressions: Vec<_> = output
-            .columns
-            .iter()
-            .map(|column| OutputExpression::new(&column.expr, recipe, output, &features))
-            .collect();
-        share_totals(&mut expressions);
+        let mut filter = output
+            .filter
+            .as_ref()
+            .filter(|_| measures.is_empty())
+            .map(new);
+        share_totals(
+            expressions
+                .iter_mut()
+                .chain(
+                    measures
+                        .iter_mut()
+                        .flat_map(|(input, filter)| std::iter::once(input).chain(filter)),
+                )
+                .chain(&mut filter),
+        );
         let written = output.columns.iter().map(|c| c.name.as_str());
         let ordered = output.aggregates.is_empty()
             && kept_names.is_none()
@@ -133,6 +149,10 @@ impl<'a> LinePlan<'a> {
                 let names = names.iter().map(String::as_str);
                 names.eq(written.chain(["_status", "_reason"]))
             });
+        debug_assert!(
+            !ordered || (measures.is_empty() && filter.is_none()),
+            "measures and filters read a line's values by name"
+        );
         Self {
             inputs,
             output,
@@ -147,6 +167,8 @@ impl<'a> LinePlan<'a> {
             allocations,
             features,
             expressions,
+            measures,
+            filter,
             projections: calculation_reads(inputs, output),
             numeric_slots: kinds
                 .iter()
@@ -247,28 +269,6 @@ impl<'a> LinePlan<'a> {
             }
         }
         out
-    }
-}
-
-/// The totals a column shows and its variance reads are often the same. Give equal
-/// ones of an output one slot, in evaluation order, so that each is added up once.
-fn share_totals(expressions: &mut [OutputExpression<'_>]) {
-    let mut slots = BTreeMap::new();
-    let mut next = 0;
-    let mut take = || {
-        next += 1;
-        next - 1
-    };
-    for (_, total, slot) in expressions.iter_mut().flat_map(|e| &mut e.aggregates) {
-        let simple = total.filter.is_none()
-            && total.calculation.is_none()
-            && total.order_statistic.is_none();
-        *slot = if simple {
-            let key = (&total.rel.id, total.function, total.field);
-            *slots.entry(key).or_insert_with(&mut take)
-        } else {
-            take()
-        };
     }
 }
 

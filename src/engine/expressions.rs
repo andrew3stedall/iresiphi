@@ -12,42 +12,6 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-/// Bind an output's own column references to this line's values, then resolve
-/// per-line detail aggregates and features.
-pub(super) fn bind_line(
-    expr: &Expr,
-    recipe: &Recipe,
-    sources: &View<'_>,
-    matches: &Matches,
-    output: &Output,
-    row_index: usize,
-    values: &BTreeMap<String, Value>,
-) -> Result<Expr> {
-    let bound = crate::validation::rewrite_output_refs(expr, &output.id, &mut |name| {
-        if let Some(column) = output.columns.iter().find(|column| column.name == name) {
-            return Ok(column.expr.clone());
-        }
-        let value = values.get(name).cloned().unwrap_or(Value::Null);
-        if value == Value::Null
-            && (output.allocations.iter().any(|a| a.name == name)
-                || output.graduated.iter().any(|tier| tier.name == name))
-        {
-            return Ok(crate::validation::typed_null(Some(Type::Decimal)));
-        }
-        Ok(Expr::Literal { value })
-    })?;
-    prepare(
-        Cow::Owned(bound),
-        recipe,
-        sources,
-        matches,
-        &output.anchor,
-        row_index,
-        &output.complete,
-    )
-    .map(Cow::into_owned)
-}
-
 /// Reduce the values of the records an aggregate counts. Only `count_records`
 /// counts a null.
 pub(super) fn reduce<'a>(
@@ -186,96 +150,6 @@ fn sum<'a>(values: impl Iterator<Item = &'a Value>) -> Result<Value> {
     }
 }
 
-pub(super) fn prepare<'a>(
-    expr: Cow<'a, Expr>,
-    recipe: &Recipe,
-    sources: &View<'_>,
-    matches: &Matches,
-    anchor: &str,
-    row_index: usize,
-    complete: &[String],
-) -> Result<Cow<'a, Expr>> {
-    if matches!(expr.as_ref(), Expr::Field { .. } | Expr::Literal { .. }) {
-        return Ok(expr);
-    }
-    let mut value = serde_json::to_value(expr.as_ref()).map_err(engine_error)?;
-    fn visit(
-        value: &mut serde_json::Value,
-        recipe: &Recipe,
-        sources: &View<'_>,
-        matches: &Matches,
-        anchor: &str,
-        row_index: usize,
-        complete: &[String],
-    ) -> Result<()> {
-        if value.get("op").and_then(|x| x.as_str()) == Some("aggregate") {
-            let expr: Expr = serde_json::from_value(value.clone()).map_err(engine_error)?;
-            if let Expr::Aggregate {
-                relationship,
-                function,
-                order_statistic,
-                field,
-                expr: calculation,
-                filter,
-            } = &expr
-            {
-                let rel = recipe.relationship(relationship).unwrap();
-                if rel.from != anchor {
-                    return Err(Error::new(
-                        "INVALID_PATH",
-                        Phase::Aggregate,
-                        "aggregate must start at anchor",
-                    ));
-                }
-                let reduced = DetailAggregate::new(
-                    recipe,
-                    rel,
-                    (*function, order_statistic.as_deref()),
-                    (field.as_deref(), calculation.as_deref()),
-                    filter.as_deref(),
-                    complete,
-                )
-                .evaluate(recipe, sources, matches, row_index)?;
-                let replacement = if reduced == Value::Null {
-                    crate::validation::typed_null(crate::validation::expression_type(
-                        &expr, recipe,
-                    )?)
-                } else {
-                    Expr::Literal { value: reduced }
-                };
-                *value = serde_json::to_value(replacement).map_err(engine_error)?;
-                return Ok(());
-            }
-        }
-        if value.get("op").and_then(|x| x.as_str()) == Some("feature") {
-            let id = value["id"].as_str().unwrap();
-            let feature = recipe.feature(id).unwrap();
-            *value = serde_json::to_value(&feature.expr).map_err(engine_error)?;
-            return visit(value, recipe, sources, matches, anchor, row_index, complete);
-        }
-        match value {
-            serde_json::Value::Object(map) => {
-                for child in map.values_mut() {
-                    visit(child, recipe, sources, matches, anchor, row_index, complete)?;
-                }
-            }
-            serde_json::Value::Array(array) => {
-                for child in array {
-                    visit(child, recipe, sources, matches, anchor, row_index, complete)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    visit(
-        &mut value, recipe, sources, matches, anchor, row_index, complete,
-    )?;
-    serde_json::from_value(value)
-        .map(Cow::Owned)
-        .map_err(engine_error)
-}
-
 pub(super) struct DetailAggregate<'a> {
     pub(super) rel: &'a Relationship,
     pub(super) function: AggregateFunction,
@@ -395,7 +269,21 @@ impl<'a> DetailAggregate<'a> {
     }
 }
 
-/// The detail aggregates a column needs, in the order preparation checks them.
+/// The features of `recipe` by name.
+pub(super) fn features(recipe: &Recipe) -> BTreeMap<&str, &Expr> {
+    recipe
+        .features
+        .iter()
+        .map(|feature| (feature.id.as_str(), &feature.expr))
+        .collect()
+}
+
+/// The totals over details of one line that were needed so far, by slot.
+#[derive(Default)]
+pub(super) struct LineTotals(Vec<Option<Value>>);
+
+/// An expression of an output, with the detail aggregates it needs in the order they
+/// are checked. [`share_totals`] gives each its slot.
 pub(super) struct OutputExpression<'a> {
     pub(super) expr: &'a Expr,
     pub(super) aggregates: Vec<(&'a Expr, DetailAggregate<'a>, usize)>,
@@ -455,18 +343,23 @@ impl<'a> OutputExpression<'a> {
                 );
                 self.aggregates.push((expr, aggregate, 0));
             }
-            Expr::Case {
-                condition,
-                then,
-                otherwise,
-            } => {
-                // Preparation used sorted JSON object keys to order competing failures.
-                for child in [condition, otherwise, then] {
-                    self.collect_aggregates(child, recipe, output, features, seen_features);
-                }
-            }
             _ => {
-                for child in crate::validation::children(expr) {
+                // Operands go in the order of their sorted JSON keys, which decides the
+                // failure that is reported when several of them fail. The other
+                // operators already list their children in that order.
+                let children = match expr {
+                    Expr::Case {
+                        condition,
+                        then,
+                        otherwise,
+                    } => vec![&**condition, otherwise, then],
+                    Expr::AddDays { expr, days } => vec![&**days, expr],
+                    Expr::DaysBetween { start, end } | Expr::SecondsBetween { start, end } => {
+                        vec![&**end, start]
+                    }
+                    _ => crate::validation::children(expr),
+                };
+                for child in children {
                     self.collect_aggregates(child, recipe, output, features, seen_features);
                 }
             }
@@ -478,13 +371,16 @@ impl<'a> OutputExpression<'a> {
         recipe: &Recipe,
         features: &BTreeMap<&str, &Expr>,
         (sources, matches, row_index): (&View<'_>, &Matches, usize),
-        values: &mut Vec<Value>,
+        LineTotals(totals): &mut LineTotals,
         resolver: &mut impl FnMut(&str, &str, &[String]) -> Result<Value>,
     ) -> Result<Value> {
         // Check reductions even in branches CASE and COALESCE might skip.
         for (_, aggregate, slot) in &self.aggregates {
-            if *slot == values.len() {
-                values.push(aggregate.evaluate(recipe, sources, matches, row_index)?);
+            if totals.len() <= *slot {
+                totals.resize(*slot + 1, None);
+            }
+            if totals[*slot].is_none() {
+                totals[*slot] = Some(aggregate.evaluate(recipe, sources, matches, row_index)?);
             }
         }
         crate::eval::eval_bound(
@@ -497,9 +393,33 @@ impl<'a> OutputExpression<'a> {
                     .iter()
                     .find(|(node, _, _)| std::ptr::eq(*node, expr))
                     .expect("every aggregate evaluated by this expression has a slot");
-                Ok(values[*slot].clone())
+                Ok(totals[*slot].clone().expect("totals are evaluated first"))
             },
         )
+    }
+}
+
+/// The totals a column shows and its variance reads are often the same. Give equal
+/// ones of a line's expressions one slot, so that each is added up once.
+pub(super) fn share_totals<'e, 'a: 'e>(
+    expressions: impl IntoIterator<Item = &'e mut OutputExpression<'a>>,
+) {
+    let mut slots = BTreeMap::new();
+    let mut next = 0;
+    let mut take = || {
+        next += 1;
+        next - 1
+    };
+    for (_, total, slot) in expressions.into_iter().flat_map(|e| &mut e.aggregates) {
+        let simple = total.filter.is_none()
+            && total.calculation.is_none()
+            && total.order_statistic.is_none();
+        *slot = if simple {
+            let key = (&total.rel.id, total.function, total.field);
+            *slots.entry(key).or_insert_with(&mut take)
+        } else {
+            take()
+        };
     }
 }
 

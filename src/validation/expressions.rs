@@ -596,7 +596,7 @@ fn detail_input(
 }
 
 /// A null that has the type `t`.
-pub(crate) fn typed_null(t: Option<Type>) -> Expr {
+pub(super) fn typed_null(t: Option<Type>) -> Expr {
     let null = Expr::Literal { value: Value::Null };
     match t {
         Some(data_type) => Expr::Cast {

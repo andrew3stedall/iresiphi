@@ -44,12 +44,11 @@ pub(crate) use {
     },
     dependencies::output_dependencies,
     expand::expand,
-    expressions::{EXPRESSION_DEPTH, children, typed_null},
+    expressions::{EXPRESSION_DEPTH, children},
     faults::Broken,
     formula::{formula, measure_formula},
     known_names::known_names,
     levels::{level_of, levels},
-    output_scope::rewrite_output_refs,
     ownership::additive,
 };
 

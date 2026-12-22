@@ -806,6 +806,119 @@ fn a_left_out_input_still_reports_the_lookups_it_read() {
 }
 
 #[test]
+fn measures_read_the_line_columns_they_name() {
+    let own = |name: &str| field("s", name);
+    let looked_up = |filter: Option<Json>| {
+        // A looked-up value is not added up; it may be the one value of its group.
+        let mut rate = measure("rate", "max", own("c"));
+        rate["context"] = json!(true);
+        if let Some(filter) = filter {
+            rate = filtered(rate, filter);
+        }
+        let mut l = quotients(vec![rate, measure("total", "sum", own("a"))]);
+        l.add_column("c", via("rates", "rate", &["rate"]));
+        l.add_column("a", field("lines", "amt"));
+        l.succeeded()
+    };
+    // The column and the measure read the same lookup, which is one cause.
+    let assert_cause = |reason: &Value| {
+        let causes: Vec<_> = text(reason).split("; ").collect();
+        let cause = "1 of 2 rows: rate unmatched: no candidate with an equal key";
+        assert_eq!(causes[0], cause);
+        assert!(!causes[1..].iter().any(|c| c.contains("unmatched")));
+    };
+    let report = looked_up(None);
+    let group = &report.tables["s"][0];
+    assert_eq!(text(&group["rate"]), "1");
+    assert_eq!(text(&group["total"]), "15");
+    assert_eq!(text(&group["_status"]), "unresolved");
+    assert_cause(&group["_reason"]);
+
+    // A filter reads the status that the line settled on.
+    let status = |word: &str| {
+        let is = json!({"op":"equal","left":own("_status"),"right":text_literal(word)});
+        let report = looked_up(Some(is));
+        let group = report.tables["s"][0].clone();
+        assert_cause(&group["_reason"]);
+        group["rate"].clone()
+    };
+    assert_eq!(text(&status("matched")), "1");
+    assert_eq!(status("unmatched"), Value::Null);
+}
+
+/// Each of a line's expressions may need totals over details that the others do not,
+/// and an input that fails leaves the totals after it uncounted.
+#[test]
+fn measures_and_filters_find_their_own_detail_totals() {
+    let mut l = ledger();
+    let amount = |function: &str| detail("line_components", function, Some("amount"));
+    let count = || detail("line_components", "count_records", None);
+    let int = |value: &str| json!({"op":"literal","value":{"kind":"int64","value":value}});
+    let has_components = || json!({"op":"less","left":int("0"),"right":count()});
+    // L4 has no components, so its share fails unless the filter leaves it out.
+    let share = json!({"op":"divide","left":count(),"right":count(),"scale":2});
+    l.group(
+        &["currency"],
+        vec![
+            filtered(measure("share", "sum", share), has_components()),
+            filtered(measure("total", "sum", amount("sum")), has_components()),
+            measure("largest", "max", amount("max")),
+            measure("lines", "sum", count()),
+        ],
+    );
+    let report = l.succeeded();
+    let table = &report.tables["review"];
+    let aud = row(table, &[("currency", "AUD")]);
+    assert_eq!(text(&aud["share"]), "3.00");
+    assert_eq!(text(&aud["total"]), "120");
+    assert_eq!(text(&aud["largest"]), "50");
+    assert_eq!(text(&aud["lines"]), "7");
+    let usd = row(table, &[("currency", "USD")]);
+    assert_eq!(usd["share"], Value::Null);
+    assert_eq!(usd["total"], Value::Null);
+    assert_eq!(usd["largest"], Value::Null);
+    assert_eq!(text(&usd["lines"]), "0");
+}
+
+/// The operands of an expression are checked in the order of their names, whether a
+/// column or a measure holds it.
+#[test]
+fn the_first_detail_total_that_fails_is_the_same_in_a_column_and_a_measure() {
+    let date = json!({"op":"aggregate","relationship":"line_components","function":"max",
+        "expr":{"op":"cast","expr":field("components","d"),"data_type":{"kind":"date"}}});
+    let days = detail("line_components", "sum", Some("n"));
+    let today = json!({"op":"literal","value":{"kind":"date","value":"2026-01-01"}});
+    let later = json!({"op":"add_days","expr":date,"days":days});
+    // The end overflows and the start is not a date.
+    let between = json!({"op":"days_between","start":date,
+        "end":{"op":"add_days","expr":today,"days":days}});
+    for (expr, function) in [(later, "max"), (between, "sum")] {
+        for grouped in [false, true] {
+            let mut l = ledger();
+            l.doc["sources"][2]["projection"]["fields"] = json!({
+                "id":column("id",string()),"line":column("line",string()),
+                "d":column("d",string()),"n":column("n",json!({"kind":"int64"}))});
+            l.write(
+                "components",
+                &format!("id,line,d,n\nk1,L1,not-a-date,{MAX}\nk2,L1,2026-01-01,1\n"),
+            );
+            let subject = if grouped {
+                l.group(&["currency"], vec![measure("due", function, expr.clone())]);
+                "output:review/aggregate:due"
+            } else {
+                l.add_column("due", expr.clone());
+                "output:review/column:due"
+            };
+            assert_int_overflow(
+                &l.run(),
+                subject,
+                "due: sum of int64 values is outside the int64 range (lines record 2)",
+            );
+        }
+    }
+}
+
+#[test]
 fn a_final_filter_that_fails_is_named() {
     // Of the rows of a listing, and of the groups of a summary.
     let mut listing = quotients(vec![]);
