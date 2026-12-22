@@ -106,8 +106,9 @@ the recipe gives.
 
 - `lines.rs` hands parts of the anchor's records to worker threads. `line.rs`
   calculates one line: filter, columns, status.
-- `expressions.rs` prepares the expressions of an output, and `eval.rs` calculates
-  them, with `scalar.rs` for decimals, `text.rs` for text and `dates.rs` for dates.
+- `expressions.rs` prepares every expression of an output once (columns, measures,
+  filters, allocation weights), and `eval.rs` calculates them for each line, with
+  `scalar.rs` for decimals, `text.rs` for text and `dates.rs` for dates.
 - `records.rs` gives a line the records it reads, fetching them from disk if needed.
 - `tiers.rs` evaluates marginal charges against a looked-up schedule.
 - `line_evidence.rs` records where the line's values came from.

@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 /// Rewrite every reference to an output's own columns
 /// (`{"op":"field","source":<output id>,"field":<name>}`) with `resolve(name)`.
 /// Aggregate input predicates are detail-scoped and left untouched.
-pub(crate) fn rewrite_output_refs(
+pub(super) fn rewrite_output_refs(
     e: &Expr,
     output: &str,
     resolve: &mut dyn FnMut(&str) -> Result<Expr>,

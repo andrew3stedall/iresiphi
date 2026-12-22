@@ -3,7 +3,7 @@
 use super::{
     caused_by_record, check,
     checks::DuplicateClash,
-    expressions::bind_line,
+    expressions::{LineTotals, OutputExpression},
     groups::{Member, group_key},
     key_values,
     line_evidence::{GroupInputs, LineRecord},
@@ -75,9 +75,9 @@ impl<'a> LinePlan<'a> {
             return Ok(());
         }
         out.eligible += 1;
-        let mut values = line.columns()?;
+        let (mut values, mut totals) = line.columns()?;
         line.graduated(&mut values.named)?;
-        let inputs = line.measure_inputs(&values.named)?;
+        let inputs = line.measure_inputs(&values.named, &mut totals)?;
         let parent = line.parent(&mut values.named);
         line.allocated(&mut values.named);
         let clashes = line.clashes();
@@ -89,16 +89,16 @@ impl<'a> LinePlan<'a> {
         };
         values.settle(&settled, self.ordered);
 
-        let inputs = line.kept_inputs(inputs, &values.named)?;
+        let inputs = line.kept_inputs(inputs, &values.named, &mut totals)?;
         let resolved = settled.status == RowStatus::Matched;
         let full_evidence = self.inputs.full_evidence();
         // A summary of the selected lines does not show the others, so one that
         // did not resolve is still counted and recorded.
-        let excluded = match &output.filter {
-            Some(predicate) if !self.grouped() => !line
-                .selects(predicate, &values.named)
+        let excluded = match &self.filter {
+            Some(predicate) => !line
+                .selects(predicate, &values.named, &mut totals)
                 .map_err(|e| tag_expr(e, format!("output:{}/filter", output.id), "filter"))?,
-            _ => false,
+            None => false,
         };
         if excluded {
             if !self.kept() || (resolved && !full_evidence) {
@@ -230,6 +230,17 @@ impl LineValues<'_> {
     }
 }
 
+/// The value a line already has for a field that names one of the output's own
+/// columns: null when it has none yet. `None` for a field of any other source.
+fn own_value(
+    output: &Output,
+    values: &BTreeMap<String, Value>,
+    (source, field, path): (&str, &str, &[String]),
+) -> Option<Value> {
+    (source == output.id && path.is_empty())
+        .then(|| values.get(field).cloned().unwrap_or(Value::Null))
+}
+
 impl<'p> Line<'p, '_> {
     /// Whether the line takes part: what its eligibility reads counts toward its
     /// status.
@@ -263,14 +274,15 @@ impl<'p> Line<'p, '_> {
         )
     }
 
-    fn columns(&mut self) -> Result<LineValues<'p>> {
+    /// The values of the line's columns, and the totals over details they needed.
+    fn columns(&mut self) -> Result<(LineValues<'p>, LineTotals)> {
         let plan = self.plan;
         let (output, inputs) = (plan.output, &plan.inputs);
         let mut values = LineValues {
             named: BTreeMap::new(),
             ordered: smallvec::SmallVec::new(),
         };
-        let mut totals = Vec::new();
+        let mut totals = LineTotals::default();
         for (column, expression) in output.columns.iter().zip(&plan.expressions) {
             if plan.ordered
                 && let Expr::Field {
@@ -305,36 +317,45 @@ impl<'p> Line<'p, '_> {
                 values.named.insert(column.name.clone(), value);
             }
         }
-        Ok(values)
+        Ok((values, totals))
     }
 
     /// The value each measure of a grouped output takes from this line. The lookups
     /// they read are part of the line's status, also when the measure's filter leaves
     /// the line out. The filter may read that status, so it is applied later, by
     /// [`Self::kept_inputs`].
-    fn measure_inputs(&mut self, values: &BTreeMap<String, Value>) -> Result<Vec<Input>> {
-        let output = self.plan.output;
-        let mut inputs = Vec::with_capacity(output.aggregates.len());
-        for aggregate in &output.aggregates {
-            let value = self
-                .bind(&aggregate.expr, values)
-                .and_then(|bound| {
-                    let recipe = self.plan.inputs.records.recipe;
-                    crate::eval::eval(&bound, recipe, &mut |s: &str, f: &str, p: &[String]| {
-                        self.resolve((s, f, p))
-                    })
-                })
+    fn measure_inputs(
+        &mut self,
+        values: &BTreeMap<String, Value>,
+        totals: &mut LineTotals,
+    ) -> Result<Vec<Input>> {
+        let plan = self.plan;
+        let (output, inputs) = (plan.output, &plan.inputs);
+        let (recipe, view, index) = (inputs.records.recipe, self.view, self.index);
+        let mut found = Vec::with_capacity(output.aggregates.len());
+        for (aggregate, (input, _)) in output.aggregates.iter().zip(&plan.measures) {
+            let value = input
+                .evaluate(
+                    recipe,
+                    &plan.features,
+                    (&view, inputs.matches, index),
+                    totals,
+                    &mut |s, f, p| match own_value(output, values, (s, f, p)) {
+                        Some(value) => Ok(value),
+                        None => self.resolve((s, f, p)),
+                    },
+                )
                 .map_err(|e| {
                     let subject = format!("output:{}/aggregate:{}", output.id, aggregate.name);
                     tag_expr(e, subject, &aggregate.name)
                 });
-            inputs.push(match value {
+            found.push(match value {
                 Ok(value) => Input::Value(value),
                 Err(error) if caused_by_record(&error.code) => Input::Held(error),
                 Err(error) => return Err(error),
             });
         }
-        Ok(inputs)
+        Ok(found)
     }
 
     /// The inputs that the measures' filters keep, before lines are grouped. A filter
@@ -343,12 +364,14 @@ impl<'p> Line<'p, '_> {
         &self,
         inputs: Vec<Input>,
         values: &BTreeMap<String, Value>,
+        totals: &mut LineTotals,
     ) -> Result<Vec<Option<Value>>> {
         let output = self.plan.output;
         let mut kept = Vec::with_capacity(inputs.len());
-        for (input, aggregate) in inputs.into_iter().zip(&output.aggregates) {
-            if let Some(predicate) = &aggregate.filter {
-                let selected = self.selects(predicate, values).map_err(|e| {
+        let measures = output.aggregates.iter().zip(&self.plan.measures);
+        for (input, (aggregate, (_, filter))) in inputs.into_iter().zip(measures) {
+            if let Some(predicate) = filter {
+                let selected = self.selects(predicate, values, totals).map_err(|e| {
                     let subject = format!("output:{}/aggregate:{}", output.id, aggregate.name);
                     tag_expr(e, subject, &format!("{} filter", aggregate.name))
                 })?;
@@ -365,39 +388,33 @@ impl<'p> Line<'p, '_> {
         Ok(kept)
     }
 
-    /// `expr` with the output's own columns replaced by this line's values.
-    fn bind(&self, expr: &Expr, values: &BTreeMap<String, Value>) -> Result<Expr> {
-        let inputs = &self.plan.inputs;
-        bind_line(
-            expr,
-            inputs.records.recipe,
-            &self.view,
-            inputs.matches,
-            self.plan.output,
-            self.index,
-            values,
-        )
-    }
-
     /// Whether `predicate` is true of the line. A selection reads lookups without
     /// changing the line's status.
-    fn selects(&self, predicate: &Expr, values: &BTreeMap<String, Value>) -> Result<bool> {
-        let inputs = &self.plan.inputs;
-        let bound = self.bind(predicate, values)?;
+    fn selects(
+        &self,
+        predicate: &OutputExpression<'_>,
+        values: &BTreeMap<String, Value>,
+        totals: &mut LineTotals,
+    ) -> Result<bool> {
+        let plan = self.plan;
+        let (recipe, matches) = (plan.inputs.records.recipe, plan.inputs.matches);
         let (mut reasons, mut hops) = (vec![], vec![]);
-        let value = crate::eval::eval(
-            &bound,
-            inputs.records.recipe,
-            &mut |s: &str, f: &str, p: &[String]| {
-                resolve_path(
-                    inputs.records.recipe,
+        let value = predicate.evaluate(
+            recipe,
+            &plan.features,
+            (&self.view, matches, self.index),
+            totals,
+            &mut |s, f, p| match own_value(plan.output, values, (s, f, p)) {
+                Some(value) => Ok(value),
+                None => resolve_path(
+                    recipe,
                     &self.view,
-                    inputs.matches,
-                    (&self.plan.output.anchor, self.index),
+                    matches,
+                    (&plan.output.anchor, self.index),
                     &mut reasons,
                     &mut hops,
                     (s, f, p),
-                )
+                ),
             },
         )?;
         Ok(value == (Value::Boolean { value: true }))
