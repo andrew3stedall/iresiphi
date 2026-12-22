@@ -8,7 +8,6 @@ import importlib
 import json
 import sys
 import tempfile
-import time
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -847,34 +846,52 @@ class Stacks(unittest.TestCase):
 class ChainedLookups(unittest.TestCase):
     """Lookups whose keys each read two fields of the lookup before."""
 
-    LENGTH = 28
+    LENGTH = 14
 
     class Link(rsp.Record, identity="a"):
         a = rsp.text()
         b = rsp.text()
 
     def setUp(self):
-        self.sources = [rsp.source(f"s{i}", self.Link) for i in range(self.LENGTH + 1)]
+        self.sources = [rsp.source(f"s{i}", self.Link) for i in range(2 * self.LENGTH + 1)]
 
-    def chain(self):
+    def chain(self, length):
         rows = self.sources[0]
         last = rows.lookup(self.sources[1], on={"a": rows.a}, name="r1")
-        for i in range(2, self.LENGTH + 1):
+        for i in range(2, length + 1):
             last = rows.lookup(self.sources[i], on={"a": last.a, "b": last.b}, name=f"r{i}")
         return last
 
-    def builds(self, columns):
-        start = time.perf_counter()
-        recipe = rsp.recipe("x", rsp.output("o", one_row_per=self.sources[0], columns=columns))
-        self.assertLess(time.perf_counter() - start, 1)
+    def calls(self, length, columns, limit=float("inf")):
+        """Function calls that building a recipe of `length` lookups makes, at most `limit`.
+        Unlike the time it takes, they do not depend on what else the machine does."""
+        calls = 0
+
+        def count(_frame, event, _arg):
+            nonlocal calls
+            calls += event in ("call", "c_call")
+            if calls > limit:
+                raise AssertionError(f"{length} lookups take more than {limit} calls")
+
+        before = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            recipe = rsp.recipe("x", rsp.output("o", one_row_per=self.sources[0], columns=columns))
+        finally:
+            sys.setprofile(before)
         self.assertEqual(sorted(found["id"] for found in json.loads(recipe.to_json())["relationships"]),
-                         sorted(f"r{i}" for i in range(1, self.LENGTH + 1)))
+                         sorted(f"r{i}" for i in range(1, length + 1)))
+        return calls
+
+    def builds_in_linear_time(self, columns):
+        once = self.calls(self.LENGTH, columns(self.LENGTH))
+        self.calls(2 * self.LENGTH, columns(2 * self.LENGTH), limit=5 * once // 2)
 
     def test_chained_lookups_build_in_linear_time(self):
-        self.builds({"v": self.chain().a})
+        self.builds_in_linear_time(lambda length: {"v": self.chain(length).a})
 
     def test_equal_chains_built_separately_compare_in_linear_time(self):
-        self.builds({"v": self.chain().a, "w": self.chain().b})
+        self.builds_in_linear_time(lambda length: {"v": self.chain(length).a, "w": self.chain(length).b})
 
 
 class Mistakes(unittest.TestCase):

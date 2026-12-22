@@ -680,7 +680,8 @@ test('lookups that each read two fields of the one before build in linear time',
     return last;
   };
   const builds = columns => {
-    const start = performance.now(), recipe = oneOutput(rows, columns), took = performance.now() - start;
+    // Processor time, which does not count waiting for a busy machine.
+    const start = process.cpuUsage(), recipe = oneOutput(rows, columns), took = process.cpuUsage(start).user / 1000;
     assert.ok(took < 1000, `took ${took} ms`);
     assert.deepEqual(JSON.parse(recipe.toJson()).relationships.map(found => found.id).sort(),
       Array.from({length}, (_, i) => `r${i + 1}`).sort());
