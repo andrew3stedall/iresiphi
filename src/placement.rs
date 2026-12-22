@@ -194,13 +194,17 @@ fn mssql_quoted(name: &str) -> String {
     format!("[{}]", name.replace(']', "]]"))
 }
 
-/// The column a declared field reads, as the SQLite reader resolves it.
-pub(crate) fn column(field: &Field) -> &str {
-    field.path.strip_prefix('/').unwrap_or(&field.path)
+/// The column a declared field reads, as the reader of `adapter` resolves it. SQLite
+/// takes the path as it is written: a slash can start a column's name.
+pub(crate) fn column(adapter: Adapter, field: &Field) -> &str {
+    match adapter {
+        Adapter::Sqlite => &field.path,
+        _ => field.path.strip_prefix('/').unwrap_or(&field.path),
+    }
 }
 
 fn target_key_expr(adapter: Adapter, field: &Field) -> String {
-    let col = column(field);
+    let col = column(adapter, field);
     match adapter {
         Adapter::Sqlite => format!("+iresiphi_target.{} COLLATE BINARY", quoted(col)),
         Adapter::Postgres => match field.data_type {
@@ -256,7 +260,7 @@ impl Translator<'_> {
                     .get(field)
                     .ok_or_else(|| format!("unknown field {field}"))?;
                 let kind = kind(&declared.data_type, self.adapter)?;
-                let col = column(declared);
+                let col = column(self.adapter, declared);
                 let sql = match self.adapter {
                     Adapter::Sqlite => {
                         // Unary plus removes the column's declared affinity and COLLATE
@@ -627,7 +631,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                 .map(|f| {
                     format!(
                         "+iresiphi_from.{} COLLATE BINARY",
-                        quoted(column(&from.projection.fields[&f.name]))
+                        quoted(column(Adapter::Sqlite, &from.projection.fields[&f.name]))
                     )
                 })
                 .collect::<Vec<_>>()
@@ -638,7 +642,7 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                 .map(|t| {
                     format!(
                         "+iresiphi_target.{} COLLATE BINARY",
-                        quoted(column(&to.projection.fields[&t.name]))
+                        quoted(column(Adapter::Sqlite, &to.projection.fields[&t.name]))
                     )
                 })
                 .collect::<Vec<_>>()

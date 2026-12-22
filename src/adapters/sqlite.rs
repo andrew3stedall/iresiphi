@@ -184,7 +184,7 @@ fn table<'a>(conn: &Connection, source: &'a Source, binding: &Binding) -> Result
         .fields
         .iter()
         .map(|(field, declared)| {
-            let column = column(declared);
+            let column = column(Adapter::Sqlite, declared);
             if present.iter().any(|name| name == column) {
                 Ok((field, declared, column))
             } else {
@@ -457,7 +457,7 @@ fn source_checks(
         let selected = source
             .identity
             .iter()
-            .map(|id| quoted(column(&source.projection.fields[id])))
+            .map(|id| quoted(column(Adapter::Sqlite, &source.projection.fields[id])))
             .collect::<Vec<_>>()
             .join(", ");
         let mut statement = conn

@@ -6,6 +6,7 @@ use super::{
     values::value_type,
 };
 use crate::{model::*, text::LONGEST_PAD};
+use smallvec::{SmallVec, smallvec};
 use std::collections::BTreeSet;
 
 pub(super) fn check_scale(scale: u8) -> Result<()> {
@@ -608,7 +609,7 @@ pub(super) fn typed_null(t: Option<Type>) -> Expr {
 }
 
 /// The expressions directly inside `e`.
-pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(e: &Expr) -> SmallVec<[&Expr; 3]> {
     use Expr::*;
     match e {
         Add { left, right }
@@ -619,7 +620,7 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         | Less { left, right }
         | LessEqual { left, right }
         | And { left, right }
-        | Or { left, right } => vec![left, right],
+        | Or { left, right } => smallvec![&**left, &**right],
         Not { expr }
         | IsNull { expr }
         | Cast { expr, .. }
@@ -643,7 +644,7 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         | Day { expr, .. }
         | DayOfWeek { expr, .. }
         | Hour { expr, .. }
-        | Truncate { expr, .. } => vec![expr],
+        | Truncate { expr, .. } => smallvec![&**expr],
         AddDays { expr, days: count }
         | AddMonths {
             expr,
@@ -652,21 +653,23 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         | AddSeconds {
             expr,
             seconds: count,
-        } => vec![expr, count],
-        DaysBetween { start, end } | SecondsBetween { start, end } => vec![start, end],
+        } => smallvec![&**expr, &**count],
+        DaysBetween { start, end } | SecondsBetween { start, end } => {
+            smallvec![&**start, &**end]
+        }
         ValidOn {
             date,
             valid_from,
             valid_to,
-        } => vec![date, valid_from, valid_to],
+        } => smallvec![&**date, &**valid_from, &**valid_to],
         Coalesce { values } | JoinText { values, .. } => values.iter().collect(),
         Case {
             condition,
             then,
             otherwise,
-        } => vec![condition, then, otherwise],
+        } => smallvec![&**condition, &**then, &**otherwise],
         Aggregate { expr, filter, .. } => expr.iter().chain(filter).map(|e| &**e).collect(),
-        Literal { .. } | Field { .. } | Feature { .. } => vec![],
+        Literal { .. } | Field { .. } | Feature { .. } => smallvec![],
     }
 }
 

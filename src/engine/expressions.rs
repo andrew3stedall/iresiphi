@@ -7,6 +7,7 @@ use super::{
     totals::{Sum, add_decimal},
 };
 use crate::model::*;
+use smallvec::smallvec;
 use smol_str::ToSmolStr;
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -352,10 +353,10 @@ impl<'a> OutputExpression<'a> {
                         condition,
                         then,
                         otherwise,
-                    } => vec![&**condition, otherwise, then],
-                    Expr::AddDays { expr, days } => vec![&**days, expr],
+                    } => smallvec![&**condition, &**otherwise, &**then],
+                    Expr::AddDays { expr, days } => smallvec![&**days, &**expr],
                     Expr::DaysBetween { start, end } | Expr::SecondsBetween { start, end } => {
-                        vec![&**end, start]
+                        smallvec![&**end, &**start]
                     }
                     _ => crate::validation::children(expr),
                 };

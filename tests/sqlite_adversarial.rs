@@ -863,6 +863,37 @@ fn the_static_depth_boundary_is_safe_on_a_two_mib_stack() {
 }
 
 #[test]
+fn an_expression_of_the_greatest_depth_runs_on_a_two_mib_stack() {
+    let day = |expr: Json| json!({"op":"add_days","expr":expr,"days":literal("int64", json!("0"))});
+    let cases: [(Json, &dyn Fn(Json) -> Json); 3] = [
+        (field("open"), &|expr| op("and", expr, field("open"))),
+        (field("cust"), &|expr| json!({"op":"trim","expr":expr})),
+        (field("booked"), &day),
+    ];
+    for (start, wrap) in cases {
+        let deepest = (0..18).fold(start, |expr, _| wrap(expr));
+        let mut doc = recipe_doc(field("open"), "many_to_one");
+        doc["outputs"][0]["columns"]
+            .as_array_mut()
+            .unwrap()
+            .push(named("deep", deepest));
+        let mut f = fixture_doc(doc, &[ORDERS_DDL, ORDERS]);
+        let report = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || f.run_with(Placement::Local))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(
+            report.status.as_str().starts_with("succeeded"),
+            "{:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.tables["open_orders"].len(), 2);
+    }
+}
+
+#[test]
 fn feature_references_cannot_bypass_the_static_depth_guard() {
     let mut doc = recipe_doc(json!({"op":"feature","id":"f0"}), "many_to_one");
     doc["features"] =

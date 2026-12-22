@@ -110,6 +110,7 @@ dependencies = [
  "arrow-data 59.3.2",
  "arrow-schema 59.3.2",
  "chrono",
+ "chrono-tz",
  "half",
  "hashbrown",
  "num-complex",
