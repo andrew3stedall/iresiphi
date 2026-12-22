@@ -18,18 +18,19 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// One admitted immutable SQLite image for each exact declared path spelling.
+/// One admitted immutable SQLite image for each exact declared path spelling. It is
+/// held once: `conn` and the connections of later reads all read `bytes` in place.
 pub(super) struct SqliteSnapshot {
     pub(super) owner: String,
     pub(super) access_us: u64,
-    pub(super) bytes: Vec<u8>,
+    pub(super) bytes: Arc<Vec<u8>>,
     pub(super) fingerprint: String,
     /// Queried by one thread at a time.
-    pub(super) conn: Mutex<rusqlite::Connection>,
+    pub(super) conn: Mutex<sqlite::ImageConnection>,
 }
 
 impl SqliteSnapshot {
-    pub(super) fn conn(&self) -> MutexGuard<'_, rusqlite::Connection> {
+    pub(super) fn conn(&self) -> MutexGuard<'_, sqlite::ImageConnection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -66,6 +67,7 @@ pub(super) fn sqlite_snapshots(
             let bytes = read_bytes(path, policy, total, None, cancel)
                 .map_err(|e| tag_source(e, &source.id))?;
             let fingerprint = crate::validation::hex(&Sha256::digest(&bytes));
+            let bytes = Arc::new(bytes);
             let conn = sqlite::open(&bytes).map_err(|e| tag_source(e, &source.id))?;
             snapshots.insert(
                 key,
