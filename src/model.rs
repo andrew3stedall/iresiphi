@@ -21,6 +21,19 @@ pub enum Type {
     Date,
     Timestamp,
 }
+impl Type {
+    /// The word this type is written as.
+    pub const fn word(&self) -> &'static str {
+        match self {
+            Type::Boolean => "boolean",
+            Type::Int64 => "int64",
+            Type::String => "string",
+            Type::Decimal => "decimal",
+            Type::Date => "date",
+            Type::Timestamp => "timestamp",
+        }
+    }
+}
 impl<'de> Deserialize<'de> for Type {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,

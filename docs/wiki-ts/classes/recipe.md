@@ -220,6 +220,7 @@ try {
 - **Synchronous `validate()` and `explain()`**: Unlike `rsp.run()`, both `validate()` and `explain()` are synchronous calls (including `dataChecks: 'full'`).
 - **Passing `policy` without `bindings`**: Throws [`IresiphiError`](iresiphi-error.md) (`INVALID_ARGUMENT`). Passing `bindings` without `policy` is valid.
 - **Passing `dataChecks: 'full'` without `bindings`**: Throws [`IresiphiError`](iresiphi-error.md) (`MISSING_BINDING`).
+- **Passing any other word as `dataChecks`**: Throws [`IresiphiError`](iresiphi-error.md) (`UNSUPPORTED_OPERATION`), with or without `bindings`. There is no sampled mode.
 - **Use after `close()`**: Accessing `hash` or calling any method other than `close()` throws [`IresiphiError`](iresiphi-error.md) with `code === 'HANDLE_CLOSED'`.
 - **Snapshot isolation**: Starting `rsp.run(recipe, ...)` or `new Pipeline(recipe, ...)` snapshots `recipe.toJson()` immediately, so closing `recipe` afterward never affects an in-flight run or pipeline.
 - **Metadata integers are `bigint`**: Counts returned inside `validate()` and `explain()` reports are parsed losslessly as `bigint`.

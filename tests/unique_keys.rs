@@ -6,7 +6,7 @@ use iresiphi::{
     Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, explain,
     model::{Evidence, Placement, Transfers, Value},
     validate,
-    validation::{explain_bound, validate_bound},
+    validation::{DataChecks, explain_bound, validate_bound},
 };
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, fs, path::Path, sync::atomic::AtomicBool};
@@ -803,7 +803,7 @@ fn output_filter_grouped_output_bundle_and_bound_validation_handle_duplicates() 
     let cancel = AtomicBool::new(false);
 
     // Full bound validation succeeds because duplicate business keys are per-line flags, not failures.
-    let bound = validate_bound(&recipe, &bindings, &policy, "full");
+    let bound = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
     assert!(bound.valid, "bound validation should succeed: {bound:?}");
 
     // Memory run: verify filtered and grouped outputs.

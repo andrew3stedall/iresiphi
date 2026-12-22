@@ -4,7 +4,7 @@
 use iresiphi::{
     ExecutionContext, RunReport,
     model::*,
-    validation::{explain_bound, validate_bound},
+    validation::{DataChecks, explain_bound, validate_bound},
 };
 use serde_json::{Value as Json, json};
 use std::{path::Path, sync::atomic::AtomicBool};
@@ -761,7 +761,7 @@ fn a_utf16_target_is_local_when_preferred_and_infeasible_when_required() {
         Some("relationship:customer/target")
     );
     // Bound validation reports the same infeasibility once it opens the snapshot.
-    let report = validate_bound(&f.recipe(), &f.bindings, &f.policy, "none");
+    let report = validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::None);
     assert!(!report.valid);
     let diagnostic = report
         .checks
@@ -774,7 +774,7 @@ fn a_utf16_target_is_local_when_preferred_and_infeasible_when_required() {
 #[test]
 fn full_bound_validation_reports_the_runs_coverage() {
     let f = fixture().placed(Placement::PreferSource).keys();
-    let report = validate_bound(&f.recipe(), &f.bindings, &f.policy, "full");
+    let report = validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::Full);
     assert!(report.valid, "{:?}", report.checks);
     let types = report.checks.iter().find(|c| c.id == "data.types").unwrap();
     assert!(

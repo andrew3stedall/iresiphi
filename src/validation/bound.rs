@@ -6,6 +6,7 @@ use crate::adapters::declared_format;
 use crate::cancel::Cancellation;
 use crate::engine::RunStatus;
 use crate::model::*;
+use crate::names::names;
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -221,20 +222,30 @@ const DATA_CHECKS: [(&str, &[&str]); 4] = [
     ("data.rate_validity", &["INVALID_INTERVAL"]),
 ];
 
-/// `validate(recipe, bindings, policy)`. With `data_checks = "none"` (the
-/// default) it adds binding/access feasibility without reading file contents;
-/// `"full"` scans every selected source population. There is no sampled mode.
+names! {
+    /// How much source data bound validation reads. There is no sampled mode.
+    pub enum DataChecks {
+        /// Binding, access and schema feasibility only.
+        None = "none",
+        /// Every record of every selected source population.
+        Full = "full",
+    }
+}
+
+/// `validate(recipe, bindings, policy)`. With [`DataChecks::None`] it adds
+/// binding/access feasibility without reading file contents; [`DataChecks::Full`]
+/// scans every selected source population.
 pub fn validate_bound(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
-    data_checks: &str,
+    data_checks: DataChecks,
 ) -> Report {
     let never = AtomicBool::new(false);
     validate_bound_with_cancel(recipe, bindings, policy, data_checks, &never)
 }
 
-/// [`validate_bound`] whose `"full"` data checks run under `cancel`. A
+/// [`validate_bound`] whose [`DataChecks::Full`] checks run under `cancel`. A
 /// cancelled run leaves the report invalid: the `data` check is `"cancelled"`
 /// with the run's `CANCELLED` diagnostic and every `data.*` check is
 /// `"not-run"`. Modes that do not execute never read `cancel`.
@@ -242,24 +253,11 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
-    data_checks: &str,
+    data_checks: DataChecks,
     cancel: &C,
 ) -> Report {
     let mut report = validate(recipe);
     if !report.valid {
-        return report;
-    }
-    if !["none", "full"].contains(&data_checks) {
-        report.valid = false;
-        report.checks.push(Check {
-            id: "data_mode".into(),
-            status: CheckStatus::Failed,
-            coverage: "requested mode".into(),
-            diagnostic: Some(error(
-                "UNSUPPORTED_OPERATION",
-                "data_checks accepts none or full; there is no sampled mode",
-            )),
-        });
         return report;
     }
     let access = access_check(recipe, bindings, policy);
@@ -270,7 +268,7 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
     }
     // Only a full check honours the token: the other modes never execute.
     let never = AtomicBool::new(false);
-    let schema_cancel = if data_checks == "full" {
+    let schema_cancel = if data_checks == DataChecks::Full {
         cancel.flag()
     } else {
         &never
@@ -281,7 +279,7 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
     // before reading any source and reports the data checks as cancelled.
     let go_on = schema.status != CheckStatus::Failed;
     report.checks.push(schema);
-    if go_on && data_checks == "full" {
+    if go_on && data_checks == DataChecks::Full {
         let run = crate::engine::ExecutionContext::default().run(recipe, bindings, policy, cancel);
         let checks = checks_of_run(run);
         report.valid = checks.iter().all(|c| c.status == CheckStatus::Passed);

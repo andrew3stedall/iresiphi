@@ -9,7 +9,7 @@ mod invoice;
 #[path = "support/workbook.rs"]
 mod workbook_support;
 use customer_month::{equal, field, named, not, text as string_literal};
-use iresiphi::{ExecutionContext, RunReport, model::*};
+use iresiphi::{ExecutionContext, RunReport, model::*, validation::DataChecks};
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
 
@@ -1324,7 +1324,8 @@ fn a_spill_directory_outside_the_output_roots_is_denied() {
         "spill".into(),
     ] {
         policy.spill_directory = Some(directory.clone());
-        let report = iresiphi::validation::validate_bound(&recipe, &bindings, &policy, "none");
+        let report =
+            iresiphi::validation::validate_bound(&recipe, &bindings, &policy, DataChecks::None);
         assert!(!report.valid, "{directory:?}");
         let access = report.checks.iter().find(|c| c.id == "access").unwrap();
         let diagnostic = access.diagnostic.as_ref().unwrap();
@@ -1350,7 +1351,8 @@ fn a_missing_spill_directory_fails_bound_validation() {
     let root = tempfile::tempdir().unwrap();
     let (recipe, bindings, mut policy) = invoice::fixture(root.path());
     policy.spill_directory = Some(root.path().join("missing"));
-    let report = iresiphi::validation::validate_bound(&recipe, &bindings, &policy, "none");
+    let report =
+        iresiphi::validation::validate_bound(&recipe, &bindings, &policy, DataChecks::None);
     assert!(!report.valid);
     let access = report.checks.iter().find(|c| c.id == "access").unwrap();
     let message = &access.diagnostic.as_ref().unwrap().message;

@@ -4,7 +4,7 @@
 use iresiphi::{
     ExecutionContext, RunReport,
     model::*,
-    validation::{explain_bound, validate_bound},
+    validation::{DataChecks, explain_bound, validate_bound},
 };
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
@@ -420,7 +420,7 @@ fn a_decimal_comparison_is_never_pushed() {
             .contains("prefer_source"),
         "the alternative is named"
     );
-    let validation = validate_bound(&f.recipe(), &f.bindings, &f.policy, "none");
+    let validation = validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::None);
     assert!(!validation.valid);
     assert!(validation.checks.iter().any(|c| {
         c.diagnostic.as_ref().is_some_and(|d| {
@@ -700,7 +700,7 @@ fn a_binding_names_one_ordinary_table_with_the_declared_columns() {
             .insert("orders".into(), binding(&path, "sqlite", settings.clone()));
         assert_eq!(f.failure().code, code, "{settings}");
         // Schema inspection finds the same problem without reading a record.
-        let report = validate_bound(&f.recipe(), &f.bindings, &f.policy, "none");
+        let report = validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::None);
         let diagnostic = report
             .checks
             .iter()
@@ -709,8 +709,8 @@ fn a_binding_names_one_ordinary_table_with_the_declared_columns() {
         assert_eq!(diagnostic.code, code, "{settings}");
     }
     let f = fixture();
-    assert!(validate_bound(&f.recipe(), &f.bindings, &f.policy, "none").valid);
-    assert!(validate_bound(&f.recipe(), &f.bindings, &f.policy, "full").valid);
+    assert!(validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::None).valid);
+    assert!(validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::Full).valid);
 }
 
 #[test]
@@ -961,7 +961,7 @@ fn shared_snapshot_acceptance_and_reversed_declarations() {
         );
         for placement in [Placement::PreferSource, Placement::RequireSource] {
             f.policy.placement = placement;
-            assert!(validate_bound(&f.recipe(), &f.bindings, &f.policy, "full").valid);
+            assert!(validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::Full).valid);
             let run = f.succeeded();
             assert_eq!(run.tables, local.tables);
             assert_eq!(run.evidence, local.evidence);
@@ -1229,7 +1229,7 @@ fn reduction_encoding_utf8_coverage_and_independent_binding_admission() {
         Some("relationship:order_customer/target")
     );
     assert!(error.message.contains("UTF-16"));
-    assert!(!validate_bound(&f.recipe(), &f.bindings, &f.policy, "none").valid);
+    assert!(!validate_bound(&f.recipe(), &f.bindings, &f.policy, DataChecks::None).valid);
 }
 
 #[test]

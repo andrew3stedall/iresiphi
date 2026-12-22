@@ -269,6 +269,14 @@ class Files(unittest.TestCase):
             self.assertEqual(len(rsp.read_bundle(self.root / "bundle")["out"]), 2)
         self.refused("INVALID_ARGUMENT", recipe.validate, None, rsp.policy())
 
+    def test_data_checks_takes_none_or_full(self):
+        for files, policy in ((self.files, rsp.policy([self.root])), (self.files, None), (None, None)):
+            with self.assertRaises(rsp.IresiphiError) as raised:
+                recipe.validate(files, policy, data_checks="sample")
+            self.assertEqual((raised.exception.code, raised.exception.phase), ("UNSUPPORTED_OPERATION", "validation"))
+            self.assertIn("data_checks accepts none or full; there is no sampled mode", str(raised.exception))
+        self.assertIn("data checks require bindings", self.refused("MISSING_BINDING", recipe.validate, data_checks="full"))
+
     def test_without_roots_a_run_uses_what_it_names_and_nothing_else(self):
         policy = rsp.policy(limits={"batch_rows": 1})
         with rsp.run(recipe, self.files, policy, destination=self.root / "bundle") as result:

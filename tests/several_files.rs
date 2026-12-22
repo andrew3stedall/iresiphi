@@ -6,7 +6,7 @@ mod workbook_support;
 use iresiphi::{
     Counts, ExecutionContext, RunReport, draw,
     model::*,
-    validation::{explain_bound, validate_bound},
+    validation::{DataChecks, explain_bound, validate_bound},
 };
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
@@ -99,7 +99,12 @@ impl Sales {
     }
     /// The error found without reading any record.
     fn schema_error(&self) -> Option<Error> {
-        let report = validate_bound(&self.recipe(), &self.bindings, &self.policy, "none");
+        let report = validate_bound(
+            &self.recipe(),
+            &self.bindings,
+            &self.policy,
+            DataChecks::None,
+        );
         report.checks.into_iter().find_map(|check| check.diagnostic)
     }
 }

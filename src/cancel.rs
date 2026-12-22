@@ -4,24 +4,24 @@
 //! output writes. Cancellation is a request: blocking adapter or operator work may
 //! delay it, and no bounded latency is promised. Once a bundle is committed the
 //! run cannot be revoked.
-use serde::{Deserialize, Serialize};
+use crate::names::names;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
-/// Observable points in a run where cooperative work begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunPhase {
-    /// Source access and parsing is about to start.
-    Parse,
-    /// An engine join over admitted sources is about to execute.
-    Join,
-    /// Run-owned bundle staging exists and output files are about to be written.
-    Write,
-    /// The bundle has been atomically renamed into place; the run is committed.
-    Committed,
+names! {
+    /// Observable points in a run where cooperative work begins.
+    pub enum RunPhase {
+        /// Source access and parsing is about to start.
+        Parse = "parse",
+        /// An engine join over admitted sources is about to execute.
+        Join = "join",
+        /// Run-owned bundle staging exists and output files are about to be written.
+        Write = "write",
+        /// The bundle has been atomically renamed into place; the run is committed.
+        Committed = "committed",
+    }
 }
 
 /// A source of cancellation requests for one run.

@@ -27,7 +27,7 @@ use crate::{
     RunStatus,
     access::Access,
     model::{Catalog, Phase, Severity, Value},
-    validation::CheckStatus,
+    validation::{CheckStatus, DataChecks},
 };
 use pyo3::{
     exceptions::{PyKeyboardInterrupt, PyRuntimeError, PyUnicodeEncodeError},
@@ -443,9 +443,19 @@ impl PyRecipe {
         data_checks: &str,
     ) -> PyResult<Py<PyAny>> {
         let recipe = self.snapshot(py)?;
+        let data_checks = DataChecks::named(data_checks).ok_or_else(|| {
+            iresiphi_error(
+                py,
+                &record(
+                    "UNSUPPORTED_OPERATION",
+                    Phase::Validation,
+                    "data_checks accepts none or full; there is no sampled mode",
+                ),
+            )
+        })?;
         let report = match (bindings, policy) {
             (None, None) => {
-                if data_checks != "none" {
+                if data_checks != DataChecks::None {
                     return Err(iresiphi_error(
                         py,
                         &record(
@@ -457,7 +467,7 @@ impl PyRecipe {
                 }
                 crate::validate(&recipe)
             }
-            (Some(bindings), policy) if data_checks == "full" => {
+            (Some(bindings), policy) if data_checks == DataChecks::Full => {
                 let Access {
                     bindings, policy, ..
                 } = arguments(py, bindings, policy, None)?;
@@ -471,7 +481,7 @@ impl PyRecipe {
                             &recipe,
                             &bindings,
                             &policy,
-                            "full",
+                            data_checks,
                             &worker_token,
                         )
                     })?;
@@ -506,10 +516,9 @@ impl PyRecipe {
                 let Access {
                     bindings, policy, ..
                 } = arguments(py, bindings, policy, None)?;
-                let data_checks = data_checks.to_owned();
-                // Full data checks read sources: do that work detached.
+                // Checking the schemas opens the sources: do that work detached.
                 py.detach(move || {
-                    crate::validation::validate_bound(&recipe, &bindings, &policy, &data_checks)
+                    crate::validation::validate_bound(&recipe, &bindings, &policy, data_checks)
                 })
             }
             _ => {
@@ -734,22 +743,16 @@ impl PyToken {
     /// Cancel as soon as a run using this token enters `phase`
     /// (`"parse"`, `"join"`, `"write"` or `"committed"`).
     fn cancel_at(&self, py: Python<'_>, phase: &str) -> PyResult<()> {
-        let phase = match phase {
-            "parse" => RunPhase::Parse,
-            "join" => RunPhase::Join,
-            "write" => RunPhase::Write,
-            "committed" => RunPhase::Committed,
-            other => {
-                return Err(iresiphi_error(
-                    py,
-                    &record(
-                        "INVALID_ARGUMENT",
-                        Phase::Cancellation,
-                        format!("unknown run phase {other:?}"),
-                    ),
-                ));
-            }
-        };
+        let phase = RunPhase::named(phase).ok_or_else(|| {
+            iresiphi_error(
+                py,
+                &record(
+                    "INVALID_ARGUMENT",
+                    Phase::Cancellation,
+                    format!("unknown run phase {phase:?}"),
+                ),
+            )
+        })?;
         self.inner.cancel_at(phase);
         Ok(())
     }
