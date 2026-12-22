@@ -68,7 +68,7 @@ use std::{
 fn err(code: &str, message: impl Into<String>) -> Error {
     Error::new(code, Phase::Source, message)
 }
-fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(err("CANCELLED", "source read cancelled"))
     } else {
