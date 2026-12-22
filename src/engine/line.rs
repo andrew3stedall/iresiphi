@@ -466,7 +466,8 @@ impl<'p> Line<'p, '_> {
         reference
     }
 
-    /// Add what each allocation assigned to the line.
+    /// Add what each allocation assigned to the line. A recipient read the quantity
+    /// through a lookup, so it also reports the outcomes which that lookup carries.
     fn allocated(&mut self, values: &mut BTreeMap<String, Value>) {
         for allocated in &self.plan.allocations {
             let assignment = &allocated.outcome.members[self.index];
@@ -481,6 +482,11 @@ impl<'p> Line<'p, '_> {
                     agreed_duplicates: false,
                     carried: Default::default(),
                 });
+            }
+            if assignment.recipient {
+                let outcomes = &self.plan.inputs.matches.outcomes[&allocated.declared.via];
+                self.reasons
+                    .extend(outcomes[self.index].carried.iter().cloned());
             }
         }
     }

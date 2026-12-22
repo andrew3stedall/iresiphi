@@ -542,6 +542,61 @@ fn a_missing_target_leaves_the_recipient_null_and_unresolved_never_zero() {
     assert_eq!(column["allocation"]["assigned_total"], "2000.00");
 }
 
+/// The quantity is looked up by an area that a mapping gives, or else by the member's own.
+fn mapped_area_fixture() -> Fixture {
+    let mut f = fixture();
+    f.output()["columns"].as_array_mut().unwrap().pop();
+    f.doc["sources"].as_array_mut().unwrap().push(json!(
+        {"id":"mapping","identity":["id"],"grain":["id"],"projection":{"fields":{
+            "id":column("id",string()),"cust":column("cust",string()),"area":column("area",string())}}}
+    ));
+    let relationships = f.doc["relationships"].as_array_mut().unwrap();
+    relationships[1]["from_keys"][0] = json!({"op":"coalesce","values":[
+        via("mapping", "area", &["map"]), field("customer_month", "SalesArea")]});
+    relationships.push(json!({"id":"map","from":"customer_month","to":"mapping",
+        "from_keys":["CustNo"],"to_keys":["cust"],"cardinality":"many_to_one"}));
+    let mapping = f.dir.path().join("mapping.csv");
+    std::fs::write(&mapping, "id,cust,area\nm1,B,North\nm2,C,South\n").unwrap();
+    let mut binding = f.bindings["targets"].clone();
+    binding.path = mapping.into();
+    f.bindings.insert("mapping".into(), binding);
+    f
+}
+
+#[test]
+fn an_allocation_reports_the_lookup_its_quantity_was_found_without() {
+    const MAP: &str = "map unmatched: no candidate with an equal key";
+    let mut f = mapped_area_fixture();
+    let report = f.succeeded();
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
+    let table = &report.tables["customer_targets"];
+    let status = |customer, name| cell(table, customer, "2026-01", name);
+    assert_eq!(allocated(table, "A", "2026-01"), Some("225.00"));
+    assert_eq!(status("A", "_status"), Some("unmatched"));
+    assert_eq!(status("A", "_reason"), Some(MAP));
+    assert_eq!(allocated(table, "B", "2026-01"), Some("675.00"));
+    assert_eq!(status("B", "_status"), Some("matched"));
+    assert_eq!(status("B", "_reason"), None);
+
+    // The allocation's own reason comes before the lookup's carried ones.
+    let targets = customer_month::TARGETS.replace("North,2026-01,900", "North,2026-01,\\N");
+    f.write("targets", &targets);
+    let report = f.succeeded();
+    let table = &report.tables["customer_targets"];
+    assert_eq!(allocated(table, "A", "2026-01"), None);
+    let reason = cell(table, "A", "2026-01", "_reason").unwrap();
+    assert!(reason.starts_with("allocated_target unmatched"), "{reason}");
+    assert!(reason.ends_with(&format!("; {MAP}")), "{reason}");
+
+    // A member that is no recipient reads nothing through the lookup.
+    f.write("targets", customer_month::TARGETS);
+    f.allocation()["recipient_filter"] = not(equal(field("customer_month", "CustNo"), text("A")));
+    let report = f.succeeded();
+    assert_eq!(report.status.as_str(), "succeeded");
+    let table = &report.tables["customer_targets"];
+    assert_eq!(cell(table, "A", "2026-01", "_reason"), None);
+}
+
 #[test]
 fn duplicate_partition_keys_are_an_identity_violation() {
     let mut f = fixture();

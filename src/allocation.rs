@@ -204,8 +204,8 @@ pub(crate) struct Assignment {
     pub value: Value,
     /// Reason the row is unresolved (a recipient whose partition has no quantity).
     pub unresolved: Option<String>,
+    pub recipient: bool,
     status: MemberStatus,
-    recipient: bool,
     partition: Option<u32>,
     weight: Value,
 }
