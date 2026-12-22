@@ -2,7 +2,7 @@
 //! the output selects it, and where its values go.
 use super::{
     caused_by_record, check,
-    checks::DuplicateClash,
+    checks::ClashGroup,
     expressions::{LineTotals, OutputExpression},
     groups::{Member, group_key},
     key_values,
@@ -19,6 +19,7 @@ use crate::held::Held;
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// One line while it is being calculated.
@@ -494,22 +495,22 @@ impl<'p> Line<'p, '_> {
         }
     }
 
-    /// The records that share a business key with the line's.
-    fn clashes(&mut self) -> &'p [DuplicateClash] {
+    /// The groups of records that share a business key with the line's.
+    fn clashes(&mut self) -> &'p [Arc<ClashGroup>] {
         let inputs = &self.plan.inputs;
         let source = inputs.checked_source(&self.plan.output.anchor);
         let Some(clashes) = inputs.uniqueness.get(source) else {
             return &[];
         };
-        let clashes = clashes[self.checked_record()].as_slice();
-        for clash in clashes {
-            let others = clash.group.len() - 1;
+        let clashes = clashes.per_row[self.checked_record()].as_slice();
+        for group in clashes {
+            let others = group.members.len() - 1;
             let word = if others == 1 { "record" } else { "records" };
             self.reasons.push(Outcome {
                 status: RowStatus::Duplicate,
                 reason: Some(format!(
                     "{} duplicate: shares key with {others} other {word}",
-                    clash.check_id
+                    group.check_id
                 )),
                 inherited: false,
                 agreed_duplicates: false,

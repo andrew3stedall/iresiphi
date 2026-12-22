@@ -309,6 +309,7 @@ result.evidence_count(kind: str = "primary") -> int
   - `"candidate"` — lookup candidate records (ambiguities, duplicate agreeing candidates).
   - `"detail"` — one-to-many detail linkage evidence.
   - `"allocation"` — per-partition and per-recipient allocation conservation evidence.
+  - `"duplicate"` — one record per group of records that clash on a `unique` key, with every record of the group. A primary record's `duplicates` entries name it by `group`.
 
 #### Returns
 
@@ -345,7 +346,7 @@ result.evidence(
 
 #### Arguments
 
-- **`kind`** *(optional, default `"primary"`)*: `"primary"`, `"candidate"`, `"detail"`, or `"allocation"`.
+- **`kind`** *(optional, default `"primary"`)*: `"primary"`, `"candidate"`, `"detail"`, `"allocation"`, or `"duplicate"`.
 - **`offset`** *(optional, default `0`)*: Zero-based starting record index.
 - **`rows`** *(optional, default `None`)*: Maximum records to copy (`1..=result.batch_row_limit`).
 
@@ -357,7 +358,7 @@ result.evidence(
 
 - Unlike table rows from [`batch()`](#batch), scalar values inside evidence records stay in exact tagged JSON form (`{"kind": ..., "value": ...}`); decode them with [`iresiphi.from_tagged`](../functions/README.md#from_tagged) if needed.
 - Subject to the same `batch_rows` and `batch_bytes` limits as [`batch()`](#batch).
-- Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`OUTPUT_WRITTEN`) after a run with a `destination`, also when there are no such records. The error names the table that has them, such as `_evidence`; read it with [`iresiphi.read_bundle`](../functions/README.md#read_bundle). For a recipe that allocates nothing, `"allocation"` gives none instead.
+- Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`OUTPUT_WRITTEN`) after a run with a `destination`, also when there are no such records. The error names the table that has them, such as `_evidence`; read it with [`iresiphi.read_bundle`](../functions/README.md#read_bundle). For a recipe that allocates nothing, `"allocation"` gives none instead, and so does `"duplicate"` for a recipe without a `unique` check.
 
 #### Example
 
@@ -386,7 +387,7 @@ result.evidence_batches(
 
 #### Arguments
 
-- **`kind`** *(optional, default `"primary"`)*: `"primary"`, `"candidate"`, `"detail"`, or `"allocation"`.
+- **`kind`** *(optional, default `"primary"`)*: `"primary"`, `"candidate"`, `"detail"`, `"allocation"`, or `"duplicate"`.
 - **`rows`** *(optional, default `None`)*: Maximum records per batch (`1..=result.batch_row_limit`).
 
 #### Returns
@@ -395,7 +396,7 @@ A [`BatchIterator`](batch-iterator.md) yielding `list[dict]`.
 
 #### Usage Notes
 
-- Like [`evidence`](#evidence), raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`OUTPUT_WRITTEN`) after a run with a `destination`, also when there are no such records. The error names the table that has them, such as `_evidence`; read it with [`iresiphi.read_bundle`](../functions/README.md#read_bundle). For a recipe that allocates nothing, `"allocation"` gives none instead.
+- Like [`evidence`](#evidence), raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`OUTPUT_WRITTEN`) after a run with a `destination`, also when there are no such records. The error names the table that has them, such as `_evidence`; read it with [`iresiphi.read_bundle`](../functions/README.md#read_bundle). For a recipe that allocates nothing, `"allocation"` gives none instead, and so does `"duplicate"` for a recipe without a `unique` check.
 
 #### Example
 

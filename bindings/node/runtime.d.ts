@@ -55,7 +55,7 @@ export class Run {
   batch(table: string, offset?: number, rows?: number): {[column: string]: Scalar}[];
   batches(table: string, rows?: number): Generator<{[column: string]: Scalar}[]>;
   /** The evidence records of one kind. After a run with a `destination`, `readBundle` has them, and this fails with `OUTPUT_WRITTEN`. */
-  evidence(kind?: 'primary' | 'candidate' | 'detail' | 'allocation'): RecordData[];
+  evidence(kind?: 'primary' | 'candidate' | 'detail' | 'allocation' | 'duplicate'): RecordData[];
   close(): void;
 }
 /** A workbook whose sheet, or a database whose table, is not named. Only `inspect` takes one. */

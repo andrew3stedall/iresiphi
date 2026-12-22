@@ -340,7 +340,7 @@ rsp.readBundle(directory: string): Promise<{[table: string]: {[column: string]: 
 
 Asynchronously reads every table of a committed bundle directory written by `run(..., {destination})` or `pipeline.run(destination)`.
 
-- Returns an object mapping each output table name—plus system tables prefixed with `_` (such as `_reconciliation`, `_evidence`, `_candidate_evidence`, `_detail_evidence`, `_allocation_evidence`)—to an array of exact row objects matching [`Run.rows()`](../classes/run.md#rows).
+- Returns an object mapping each output table name—plus system tables prefixed with `_` (such as `_reconciliation`, `_evidence`, `_candidate_evidence`, `_detail_evidence`, `_allocation_evidence`, `_duplicate_evidence`)—to an array of exact row objects matching [`Run.rows()`](../classes/run.md#rows).
 - **Edge cases**: Holds all rows of all tables in memory. Passing a non-string argument throws [`IresiphiError`](../classes/iresiphi-error.md) (`INVALID_ARGUMENT`); missing, uncommitted, or corrupt bundles reject with `IresiphiError`.
 
 ---

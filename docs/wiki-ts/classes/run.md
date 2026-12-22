@@ -89,7 +89,7 @@ Returns the names of in-memory result tables. Empty (`[]`) when the run wrote to
 | [`rows`](#rows) | `result.rows(table)` | Generator yielding every row `{[column: string]: Scalar}` of `table` in order. |
 | [`batch`](#batch) | `result.batch(table, offset = 0, rows = 8192)` | Return one bounded slice of rows from `table`. |
 | [`batches`](#batches) | `result.batches(table, rows = 8192)` | Generator yielding bounded row arrays (`rows` per step, max `8192`). |
-| [`evidence`](#evidence) | `result.evidence(kind = 'primary')` | Return copied evidence records of `kind` (`'primary'`, `'candidate'`, `'detail'`, or `'allocation'`). |
+| [`evidence`](#evidence) | `result.evidence(kind = 'primary')` | Return copied evidence records of `kind` (`'primary'`, `'candidate'`, `'detail'`, `'allocation'`, or `'duplicate'`). |
 | [`close`](#close) | `result.close()` | Release the retained report, tables, and evidence (idempotent). |
 
 ---
@@ -167,7 +167,7 @@ Generator yielding non-empty arrays of up to `rows` (default/max `8192`) copied 
 
 ```ts
 result.evidence(
-  kind: 'primary' | 'candidate' | 'detail' | 'allocation' = 'primary',
+  kind: 'primary' | 'candidate' | 'detail' | 'allocation' | 'duplicate' = 'primary',
 ): RecordData[]
 ```
 
@@ -178,11 +178,12 @@ result.evidence(
   - `'candidate'` — lookup candidate records (ambiguities, agreeing duplicates).
   - `'detail'` — one-to-many detail linkage evidence.
   - `'allocation'` — per-partition and per-recipient allocation conservation evidence.
+  - `'duplicate'` — one record per group of records that clash on a `unique` key, with every record of the group. A primary record's `duplicates` entries name it by `group`.
 
 #### Usage Notes
 
 - Unlike `rows()` / `batch()`, scalar values inside evidence records remain in tagged JSON form (`{kind, value}`).
-- By default (`policy.evidence: 'problems'`), only unresolved lines (`_status !== 'matched'`) produce primary/candidate/detail evidence; set `policy.evidence: 'full'` to record evidence for every selected line.
+- By default (`policy.evidence: 'problems'`), only unresolved lines (`_status !== 'matched'`) produce primary/candidate/detail evidence; set `policy.evidence: 'full'` to record evidence for every selected line. Allocation and duplicate evidence do not depend on it.
 - For a bundle run (`destination` provided), throws [`IresiphiError`](iresiphi-error.md) (`OUTPUT_WRITTEN`) naming the bundle table (e.g. `_evidence`) to read via [`rsp.readBundle()`](../functions/README.md#readbundle).
 
 ---

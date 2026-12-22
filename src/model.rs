@@ -155,8 +155,8 @@ impl Recipe {
 }
 /// A declared business-key uniqueness check on a [`Source`]. Every record
 /// sharing a non-null key tuple with another record of the same source is
-/// flagged per line with status `duplicate` and evidence listing the clashing
-/// siblings, without failing the run.
+/// flagged per line with status `duplicate`, and each clashing group is recorded
+/// once as evidence, without failing the run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct UniqueKey {

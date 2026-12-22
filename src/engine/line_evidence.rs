@@ -1,7 +1,7 @@
 //! The evidence of one line: the records it was calculated from, every candidate its
 //! lookups found, and why it has its status.
 use super::{
-    checks::DuplicateClash,
+    checks::ClashGroup,
     key_values,
     line::{Line, Settled},
     lines::{Inputs, Lines},
@@ -14,6 +14,7 @@ use crate::held::Held;
 use crate::model::*;
 use crate::results::Record;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 type Lookups<'a> = smallvec::SmallVec<[evidence::Lookup<'a>; 4]>;
 
@@ -50,7 +51,7 @@ pub(super) struct LineRecord<'e> {
     pub(super) lookups: Lookups<'e>,
     pub(super) grouping: Option<GroupInputs<'e>>,
     pub(super) parent: Option<&'e SourceReference>,
-    pub(super) clashes: &'e [DuplicateClash],
+    pub(super) clashes: &'e [Arc<ClashGroup>],
     pub(super) excluded: bool,
 }
 
@@ -203,7 +204,15 @@ impl<'p> Line<'p, '_> {
             evidence::Primary {
                 aggregate_inputs,
                 allocations,
-                duplicates: self.duplicates(record.clashes),
+                duplicates: record
+                    .clashes
+                    .iter()
+                    .map(|group| evidence::DuplicateLink {
+                        check: &group.check_id,
+                        group: group.number,
+                        group_size: group.members.len(),
+                    })
+                    .collect(),
                 excluded: record.excluded.then_some(true),
                 group,
                 member: member.map(|identity| key_values(Held::Whole(row), identity)),
@@ -217,39 +226,5 @@ impl<'p> Line<'p, '_> {
                 tiers: self.tier_evidence.clone(),
             },
         )
-    }
-
-    /// The other records that share a business key with the line's.
-    fn duplicates(&self, clashes: &[DuplicateClash]) -> Vec<serde_json::Value> {
-        if clashes.is_empty() {
-            return vec![];
-        }
-        let Inputs {
-            declared, records, ..
-        } = &self.plan.inputs;
-        let id = self.plan.inputs.checked_source(&self.plan.output.anchor);
-        let source = declared.source(id);
-        let rows = &records.sources[id];
-        let own = self.checked_record();
-        let other = |&index: &usize| {
-            let sibling = rows.at(index);
-            let identity = source.map(|s| key_values(sibling, &s.identity));
-            serde_json::json!({
-                "reference": sibling.reference(),
-                "identity": identity.unwrap_or(serde_json::Value::Null),
-            })
-        };
-        clashes
-            .iter()
-            .map(|clash| {
-                let others = clash.group.iter().filter(|&&index| index != own);
-                serde_json::json!({
-                    "check": clash.check_id,
-                    "keys": clash.keys,
-                    "group_size": clash.group.len(),
-                    "other_records": others.map(other).collect::<Vec<_>>(),
-                })
-            })
-            .collect()
     }
 }

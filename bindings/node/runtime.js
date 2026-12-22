@@ -114,7 +114,7 @@ class Run {
   evidence(kind = 'primary') {
     const report = this.#get();
     unwrap(native.checkEvidence(String(kind), json.stringify(report.manifest)));
-    // A report leaves out the evidence of allocations when the recipe has none.
+    // A report leaves out allocation and duplicate evidence when there is none.
     return copy(report[kind === 'primary' ? 'evidence' : `${kind}_evidence`] ?? []);
   }
   close() { this.#report = null; }
