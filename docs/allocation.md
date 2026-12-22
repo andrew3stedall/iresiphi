@@ -29,17 +29,16 @@ excluded from totals: target_context
 
 North's January goal of 900 splits 1:3 between A and B. C is the only South recipient and gets all 300. The target context column repeats each region's goal on every row. Its six-row sum would be 4100, which is not a target total, so the run leaves that column out of the totals and lists it under `excluded`.
 
-From Python, load the same file and bind the CSV files:
+From Python, load the same file and bind the CSV files (to author the same recipe directly in Python or TypeScript instead of loading JSON, see [examples/authoring/customer_month.py](../examples/authoring/customer_month.py) and [bindings/node/examples/customer_month.ts](../bindings/node/examples/customer_month.ts)):
 
 ```python
-import iresiphi
-from iresiphi import build as b
+import iresiphi as rsp
 
-recipe = iresiphi.load("examples/customer_month.iresiphi")
+recipe = rsp.load("examples/customer_month.iresiphi")
 root = "/tmp/iresiphi-customer-month"
-bindings = {id: b.binding(f"{root}/{id}.csv", "csv") for id in ["customers", "transactions", "targets"]}
-with iresiphi.run(recipe, bindings, b.policy([root])) as result:
-    for row in result.batch("customer_targets"):
+bindings = {name: rsp.csv(f"{root}/{name}.csv") for name in ("customers", "transactions", "targets")}
+with rsp.run(recipe, bindings) as result:
+    for row in result.rows("customer_targets"):
         print(row["CustNo"], row["month"], row["sales"], row["allocated_target"])
 ```
 

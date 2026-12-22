@@ -54,13 +54,13 @@ export type RecordData = {[key: string]: unknown};
 ```ts
 export interface Binding {
   path: string | readonly string[];
-  adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite';
+  adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'arrow' | 'parquet' | 'postgres' | 'snowflake';
   settings?: {[key: string]: Data};
 }
 export type Bindings = {[source: string]: Binding};
 ```
 
-Prefer the helpers [`csv`](../functions/README.md#csv), [`json`](../functions/README.md#json), [`ndjson`](../functions/README.md#ndjson), [`xlsx`](../functions/README.md#xlsx), and [`sqlite`](../functions/README.md#sqlite) which resolve relative paths and map camelCase options to the exact Rust setting keys.
+Prefer the helpers [`csv`](../functions/README.md#csv), [`json`](../functions/README.md#json), [`ndjson`](../functions/README.md#ndjson), [`xlsx`](../functions/README.md#xlsx), and [`sqlite`](../functions/README.md#sqlite) (plus experimental [`parquet`](../functions/README.md#parquet), [`arrow`](../functions/README.md#arrow), [`postgres`](../functions/README.md#postgres), and [`snowflake`](../functions/README.md#snowflake)), which resolve relative paths and map camelCase options to the exact Rust setting keys.
 
 ### `Policy` and `PolicyOptions`
 
@@ -112,6 +112,11 @@ export interface Diagnostic extends RecordData {
 
 ---
 
+### File Binding & Inspection Types
+
+- File helper options: `Files` (`string | readonly string[]`), `Formats`, `NumberFormat`, `LeaveOut`, and `Unnamed` (workbook without `sheet` or SQLite database without `table`, accepted only by `inspect()`).
+- `inspect()` report types: `Contents`, `TableContents`, `ColumnContents`, `Reading`, `Note`, and `StoredAs`.
+
 ## Authoring Helper Types
 
 | Type | Definition / Purpose |
@@ -147,9 +152,9 @@ Use these types when inspecting a saved `.iresiphi` JSON file or constructing a 
 | `Rounding` | `'half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero'` |
 | `RangeBounds` | `'half_open' \| 'inclusive' \| 'upper_inclusive' \| 'exclusive'` |
 | `AggregateFunction` | `'sum' \| 'min' \| 'max' \| 'count_records' \| 'count_non_null' \| 'count_distinct'` |
-| `Expression` | Discriminated union of all `.iresiphi` expression AST nodes (`literal`, `field`, `feature`, `add`, `subtract`, `multiply`, `divide`, `equal`, `less`, `less_equal`, `and`, `or`, `not`, `is_null`, `valid_on`, `coalesce`, `case`, `cast`, `quantize`, `aggregate`). |
+| `Expression` | Discriminated union of all `.iresiphi` expression AST nodes (`literal`, `field`, `feature`, `add`, `subtract`, `multiply`, `divide`, `equal`, `less`, `less_equal`, `and`, `or`, `not`, `is_null`, `valid_on`, `coalesce`, `case`, `cast`, `quantize`, `trim`, `upper`, `lower`, `join_text`, `slice`, `part`, `replace`, `pad`, `regex_match`, `regex_extract`, `regex_replace`, `add_days`, `add_months`, `days_between`, `to_date`, `to_timestamp`, `year`, `quarter`, `month`, `week`, `day`, `day_of_week`, `hour`, `truncate`, `add_seconds`, `seconds_between`, `aggregate`). |
 | `SourceDeclaration` | Source ID, `identity`, `grain`, `projection` (`array`, `each`, `fields`), and optional `unique` checks. |
 | `RelationshipDeclaration` | Relationship ID, `from`, `to`, `from_keys`, `to_keys`, `cardinality`, `validity`, `strict`, `period`, `range_keys`. |
 | `PopulationDeclaration` | Population ID, `recipients`, optional `filter`, and `period` (`field`, `calendar: 'month'`, `values` or `from`). |
 | `AllocationDeclaration` | Allocation `name`, `quantity`, `partition`, `via`, `weight`, `scale`, `residual`, `recipient_filter`, `null_weight`, `unallocated`. |
-| `OutputDeclaration` | Output `id`, `anchor`, `columns`, `eligibility`, `filter`, `detail`, `group_by`, `aggregates`, `computed`, `complete`, `allocations`. |
+| `OutputDeclaration` | Output `id`, `anchor`, `columns`, `eligibility`, `filter`, `detail`, `group_by`, `aggregates`, `computed`, `complete`, `allocations`, `stack`, `windows`, `graduated`. |

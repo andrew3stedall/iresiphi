@@ -5,14 +5,15 @@ A source can be a table in a SQLite database file, and an output's eligibility p
 ## Binding a table
 
 ```python
-import iresiphi
-from iresiphi import build as b
+import iresiphi as rsp
 
 bindings = {
-    "orders": b.binding("/data/sales.db", "sqlite", table="orders"),
-    "customers": b.binding("/data/customers.csv", "csv"),
+    "orders": rsp.sqlite("/data/sales.db", table="orders"),
+    "customers": rsp.csv("/data/customers.csv"),
 }
 ```
+
+In TypeScript, write `rsp.sqlite('/data/sales.db', {table: 'orders'})`. With the low-level dictionary builders, write `iresiphi.build.binding("/data/sales.db", "sqlite", table="orders")`.
 
 `settings.table` names one ordinary table, matched exactly. Views, virtual tables, `WITHOUT ROWID` tables and SQL text are rejected with `INVALID_BINDING`. A field's `path` is its column name. A missing column fails with `INVALID_PROJECTION`, and bound validation finds it without reading a record.
 
@@ -45,7 +46,7 @@ The policy's `placement` says where operations may run.
 | `require_source` | An eligibility predicate on a source that can filter must run there. Recipe/binding infeasibility fails with `PLACEMENT_INFEASIBLE` before opening sources. Encoding infeasibility is detected when bound validation or run opens the database; explain opens nothing. |
 
 ```python
-policy = b.policy(["/data"], placement="prefer_source")
+policy = rsp.policy(["/data"], placement="prefer_source")
 print(recipe.explain(bindings, policy)["bound"]["placement"])
 ```
 
@@ -128,7 +129,7 @@ Placement does not alter canonical recipe JSON or its hash.
 When a many-to-one lookup's target is a SQLite table and its other end is somewhere else (a CSV, JSON or XLSX file, or a table in a different SQLite file), the two sides do not share a source. The executor can still reduce the target scan by sending it the keys of the records it holds. That is a transfer, and it is off unless the policy permits it:
 
 ```python
-policy = b.policy(["/data"], placement="prefer_source", transfers="keys")
+policy = rsp.policy(["/data"], placement="prefer_source", transfers="keys")
 ```
 
 | `transfers` | Meaning |

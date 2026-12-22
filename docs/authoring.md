@@ -89,12 +89,13 @@ Bo 1 None
 Line 3 has no price. It stays in the review with null values and the status
 `unmatched`, and the summary leaves it out of the variance.
 
-[examples/authoring](../examples/authoring) has five larger recipes: an
+[examples/authoring](../examples/authoring) has six larger recipes: an
 [invoice review](../examples/authoring/invoice_review.py), a
 [summary of it](../examples/authoring/supplier_summary.py),
 [order totals summarised twice](../examples/authoring/order_totals.py),
 [sales and targets by customer and month](../examples/authoring/customer_month.py),
-and [nested JSON invoices](../examples/authoring/nested_invoices.py).
+[nested JSON invoices](../examples/authoring/nested_invoices.py), and
+[stacked freight layouts](../examples/authoring/stacked_freight.py).
 
 ## Records and sources
 
@@ -372,7 +373,15 @@ that the recipe does not have is an error:
 | `rsp.json(path)` | A JSON file. The source's `array` says where its rows are. |
 | `rsp.ndjson(path)` | An NDJSON file: one JSON value on each line, and each line is a row. The source needs no `array`. |
 | `rsp.xlsx(path, sheet="Review")` | One sheet. The column names are in row 1 unless you pass `header_row`. |
-| `rsp.sqlite(path, table="orders")` | One table or view. |
+| `rsp.sqlite(path, table="orders")` | One ordinary rowid table (views, virtual tables and `WITHOUT ROWID` tables are rejected). |
+
+Experimental bindings are also available for Parquet (`rsp.parquet(path)`), Arrow
+IPC (`rsp.arrow(path)`), PyArrow/pandas/Polars tables (`with rsp.arrow_table(frame) as source:`),
+PostgreSQL tables over TCP or a local Unix socket
+(`rsp.postgres(address, database=..., user=..., table=...)`), and Snowflake tables
+([`rsp.snowflake(config, profile=..., database=..., table=...)`](snowflake.md)).
+See the [support matrix](support.md#sources) and [preview guide](preview.md#parquet-and-arrow-sources)
+for their limits and requirements.
 
 Dates are read as `2026-12-31` and numbers as `-1234.50`. Say so when a file writes them
 another way:

@@ -27,6 +27,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | Symbol | Category | Summary |
 | --- | --- | --- |
 | [`allocate`](writing/README.md#allocate) | Authoring | Share a looked-up decimal quantity across population rows with exact conservation. |
+| [`arrow`](functions/README.md#arrow) | File Binding | *(Experimental)* Bind an Arrow IPC file or stream. |
 | [`boolean`](writing/README.md#field-helpers) | Authoring | Declare a boolean `Field<'boolean'>`. |
 | [`case`](writing/README.md#case) | Authoring | Conditional expression (`then` where `when` is true, else `otherwise`). |
 | [`coalesce`](writing/README.md#coalesce) | Authoring | First non-null value among expressions/constants of one type. |
@@ -45,14 +46,17 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`month`](writing/README.md#field-helpers) | Authoring | Declare the `'YYYY-MM'` month field of a population record. |
 | [`ndjson`](functions/README.md#ndjson) | File Binding | Bind a newline-delimited JSON file. |
 | [`output`](writing/README.md#output) | Authoring | Declare a result table or grouped summary `Output`. |
+| [`parquet`](functions/README.md#parquet) | File Binding | *(Experimental)* Bind a Parquet file. |
 | [`plan`](functions/README.md#plan) | Runtime | Create a deferred `Pipeline` without opening files. |
 | [`population`](writing/README.md#population) | Authoring | Declare an explicit recipient × month population `Row`. |
+| [`postgres`](functions/README.md#postgres) | File Binding | *(Experimental)* Bind one PostgreSQL table or view over TCP or a Unix socket. |
 | [`readBundle`](functions/README.md#readbundle) | Runtime | Asynchronously read all tables from a committed output bundle directory. |
 | [`recipe`](writing/README.md#recipe) | Authoring | Compile one or more `Output`s into a validated `Recipe`. |
 | [`record`](writing/README.md#record) | Authoring | Declare a `RecordType` schema (`fields`, `identity`, `grain`). |
 | [`run`](functions/README.md#run) | Runtime | Asynchronously execute a `Recipe` on a napi-rs worker thread. |
+| [`snowflake`](functions/README.md#snowflake) | File Binding | *(Experimental)* Bind one Snowflake table through a connection profile. |
 | [`source`](writing/README.md#source) | Authoring | Declare a named input `Row` handle with optional JSON/uniqueness layout. |
-| [`sqlite`](functions/README.md#sqlite) | File Binding | Bind one table or view of a SQLite database. |
+| [`sqlite`](functions/README.md#sqlite) | File Binding | Bind one ordinary rowid table of a SQLite database. |
 | [`stack`](writing/README.md#stack) | Authoring | One table of the rows of earlier outputs with the same columns, such as two layouts of the same records. |
 | [`status`](writing/README.md#status) | Authoring | Read a row's resolution status (`'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'`, `'unresolved'`). |
 | [`text`](writing/README.md#field-helpers) | Authoring | Declare a UTF-8 text `Field<'text'>`. |
@@ -82,6 +86,6 @@ Complete alphabetical index of every public class, handle type, function, method
 See [Types & Document Schema](types/README.md) for definitions of:
 
 - **Scalars & Data**: `Scalar`, `Kind`, `Constant`, `Operand`, `Data`, `RecordData`
-- **Runtime**: `Binding`, `Bindings`, `Policy`, `PolicyOptions`, `RunSettings`, `Diagnostic`
+- **Runtime & Inspection**: `Binding`, `Bindings`, `Policy`, `PolicyOptions`, `RunSettings`, `Diagnostic`, `Files`, `Formats`, `NumberFormat`, `LeaveOut`, `Unnamed`, `Contents`, `TableContents`, `ColumnContents`, `Reading`, `Note`, `StoredAs`
 - **Authoring**: `FieldOptions`, `Fields`, `Places`, `Layout`, `AnyRows`, `RowOf`, `Matching`, `When`, `Where`, `Division`, `Columns`, `Column`, `AnyOutput`, `KeyColumns`
 - **Document (`document.d.ts`)**: `DataType`, `TaggedValue`, `Rounding`, `RangeBounds`, `AggregateFunction`, `Expression`, `SourceDeclaration`, `RelationshipDeclaration`, `PopulationDeclaration`, `AllocationDeclaration`, `OutputDeclaration`, `RecipeDocument`

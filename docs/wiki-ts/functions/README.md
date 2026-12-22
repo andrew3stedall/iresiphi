@@ -14,7 +14,11 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 | [`json`](#json) | `json(path, {dateFormat?, numberFormat?}?)` | Bind a JSON file (array path declared on `source()`). |
 | [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
 | [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, numberFormat?})` | Bind one sheet of an Excel workbook. |
-| [`sqlite`](#sqlite) | `sqlite(path, {table})` | Bind one table or view of a SQLite database. |
+| [`sqlite`](#sqlite) | `sqlite(path, {table})` | Bind one ordinary rowid table of a SQLite database. |
+| [`parquet`](#parquet) | `parquet(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind a Parquet file. |
+| [`arrow`](#arrow) | `arrow(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind an Arrow IPC file or stream. |
+| [`postgres`](#postgres) | `postgres(socket, {database, user, table, schema?, timezone?, sslmode?, passwordEnv?})` | *(Experimental)* Bind one PostgreSQL table or view over TCP or a Unix socket. |
+| [`snowflake`](#snowflake) | `snowflake(config, {profile, database, table, schema?})` | *(Experimental)* Bind one Snowflake table through a connection profile. |
 | [`inspect`](#inspect) | `await inspect(file, {key?, policy?}?)` | Say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`load`](#load) | `load(path)` | Open and validate a saved `.iresiphi` file into a [`Recipe`](../classes/recipe.md). |
 | [`plan`](#plan) | `plan(recipe, bindings, policy?)` | Create a deferred [`Pipeline`](../classes/pipeline.md) without opening files. |
@@ -155,9 +159,57 @@ rsp.xlsx(
 rsp.sqlite(path: string, options: {table: string}): Binding
 ```
 
-- Reads one table from a local SQLite database. Without `table` it names the whole database, which only [`inspect`](#inspect) takes.
+- Reads one ordinary rowid table from a local SQLite database (views, virtual tables, and `WITHOUT ROWID` tables are rejected with `INVALID_BINDING`). Without `table` it names the whole database, which only [`inspect`](#inspect) takes.
 - Supports source-side eligibility pushdown (`policy.placement: 'prefer_source' | 'require_source'`) and lookup key transfers (`policy.transfers: 'keys'`).
 - Multiple sources bound to the same SQLite file share one immutable read snapshot.
+
+### `parquet`
+
+```ts
+rsp.parquet(path: Files, formats?: Formats): Binding
+```
+
+- *(Experimental)* Reads Parquet file(s) with flat column projections matched by name.
+- `dateFormat`, `timestampFormat` and `numberFormat` apply to fields stored as text. `timezone` is required for a timestamp column stored without one. Nested values and floating-point columns cannot be projected.
+- Holds the whole file in memory, twice while decoding. See the [support matrix](../../support.md#parquet-and-arrow-limits).
+
+### `arrow`
+
+```ts
+rsp.arrow(path: Files, formats?: Formats): Binding
+```
+
+- *(Experimental)* Reads Arrow IPC file(s) or streams with flat column projections matched by name.
+- Formats and column limits are the same as for [`parquet`](#parquet). Holds the whole file in memory. See the [support matrix](../../support.md#parquet-and-arrow-limits).
+
+### `postgres`
+
+```ts
+rsp.postgres(
+  socket: string,
+  options: {
+    database: string; user: string; table: string; schema?: string;
+    timezone?: string | {[field: string]: string};
+    sslmode?: 'verify-full' | 'verify-ca' | 'require' | 'disable'; passwordEnv?: string;
+  },
+): Binding
+```
+
+- *(Experimental)* Reads one PostgreSQL table or view. `socket` is a `postgresql://` URI for TCP, or on Linux the path of a Unix socket. `schema` defaults to `'public'`.
+- TCP needs an `allowed_database_targets` entry in the policy. `sslmode` defaults to `'verify-full'` over TCP. A URI must not hold a password; `passwordEnv` names the environment variable that does.
+- [`inspect`](#inspect) reads tables and views. See the [support matrix](../../support.md#postgresql-limits).
+
+### `snowflake`
+
+```ts
+rsp.snowflake(
+  config: string,
+  options: {profile: string; database: string; table: string; schema?: string},
+): Binding
+```
+
+- *(Experimental)* Reads one Snowflake table through a named profile in a Snowflake CLI TOML file. `schema` defaults to `'PUBLIC'`.
+- The TOML file and any key or token file it names must be under an allowed read root. See [Snowflake sources](../../snowflake.md).
 
 ---
 

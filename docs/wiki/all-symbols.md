@@ -85,6 +85,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`inspect`](functions/README.md#inspect) | Function | Say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`load`](functions/README.md#load) | Function | Read and validate a `.iresiphi` JSON file from disk into a [`Recipe`](classes/recipe.md). |
 | [`MAX_BATCH_ROWS`](functions/README.md#constants) | Constant | Hard ceiling on rows copied per batch (`8192`). |
+| [`arrow`, `arrow_table`, `parquet`, `postgres`, `snowflake`](builders/runtime-bindings-policy.md#experimental-sources-parquet-arrow-arrow_table-postgres-and-snowflake) | Function | Experimental source bindings for Parquet, Arrow IPC, Python dataframes, PostgreSQL, and Snowflake. |
 | [`csv`, `json`, `ndjson`, `sqlite`, `xlsx`](builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) | Function | Name the file a source is read from. |
 | [`plan`](functions/README.md#plan) | Function | Create a deferred [`Pipeline`](classes/pipeline.md) without touching sources. |
 | [`policy`](builders/runtime-bindings-policy.md#policy) | Function | Set what a run may read and write, and its limits. |

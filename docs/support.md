@@ -27,7 +27,7 @@ did. It does not qualify a later candidate.
 | Python | CPython 3.12 and 3.13 (the ordinary GIL builds), from the `cp312` and `cp313` manylinux_2_28 x86_64 wheels | CPython 3.14 and local abi3 wheels | free-threaded CPython, PyPy |
 | Operating system | Linux x86_64 with glibc 2.28 or later | Windows x86_64 ([windows.md](windows.md)), Linux ARM64, and macOS Apple Silicon source builds pending native qualification | musl |
 | Node.js | | Node 22 and 24 on Linux glibc x86_64, built from source ([node.md](node.md)); not published | Browsers, Deno, Bun |
-| Rust | | The `iresiphi` crate, built from source with Rust 1.94.0; not published | |
+| Rust | | The `iresiphi` crate, built from source with Rust 1.94.0 ([rust.md](rust.md)); not published | |
 
 The wheels have no Python dependencies. The release checks also build a source
 distribution, but only as a build input: it is not a release artifact, and building it
@@ -72,11 +72,14 @@ remains open on Linux ARM64, macOS Apple Silicon and Windows x86_64.
 | PyArrow tables, pandas and Polars dataframes (`arrow_table`) | Experimental | No: needs PyArrow |
 | PostgreSQL tables and views over TCP or a local Unix socket | Experimental | No, requires a live server |
 | Azure Blob, ADLS Gen2, S3 and GCS file sources | Experimental | No, requires a cloud store or emulator |
+| Snowflake tables through a named connection profile ([snowflake.md](snowflake.md)) | Experimental | No, requires a live Snowflake account |
 
 Cloud file bindings use the existing file helpers. For example,
 `rsp.csv("s3://sales-bucket/monthly/")` expands the prefix and reads its objects in key
 order. Pass an explicit `allowed_read_uris` entry for the prefix, and configure credentials
 in the runtime environment. A URI without a trailing slash names one object by default.
+
+The supported sources are all local files. SQL text and other database servers are not supported.
 
 ### Parquet and Arrow limits
 
@@ -90,8 +93,8 @@ declared sizes and the limits suggest. Before it decodes Arrow IPC input, the ad
 checks each message's body length, the buffer sizes each record batch declares across
 all columns (the declared uncompressed length when a buffer is compressed), and the
 running total of dictionary bytes against `limits.engine_bytes`, and refuses the input
-with `RESOURCE_LIMIT` when one is over. Nested values, timestamps and
-floating-point columns cannot be projected.
+with `RESOURCE_LIMIT` when one is over. Nested values and floating-point
+columns cannot be projected.
 
 ### PostgreSQL limits
 

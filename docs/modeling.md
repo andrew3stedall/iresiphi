@@ -148,6 +148,8 @@ If the contract also prices by weight, add a numeric `range_keys` predicate to t
 
 Order `O1` has payments of 40.00 and 60.00 and three shipments of 1, 2, and 1 units. Pairing each payment with each shipment would generate six combinations. The recipe aggregates each detail collection independently at order grain. `O1` gets one row with 100.00 paid and 4 units shipped.
 
+The example below uses `iresiphi.build` to show the underlying document structure; for the shorter authoring API in Python or TypeScript, see [Write a recipe in Python](authoring.md) and [examples/authoring/order_totals.py](../examples/authoring/order_totals.py).
+
 Run this Python example with the Iresiphi package installed. It creates the inputs, declares the recipe, and prints the result.
 
 ```python

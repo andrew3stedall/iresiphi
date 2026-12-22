@@ -47,12 +47,13 @@ def main():
     parser.add_argument("--allow-aggregate-transfer", action="store_true",
                         help="Permit transferring grouped sales from Snowflake to the local executor")
     parser.add_argument("--compare-semantic-view", action="store_true",
-                        help="Compare native semantic-view sales, population, and allocation")
+                        help="Compare native semantic-view sales, the explicit population, and allocation")
     args = parser.parse_args()
     if args.compare_semantic_view:
         if args.native_config is None or args.compare_placement or args.allow_aggregate_transfer:
             parser.error("--compare-semantic-view requires --native-config and runs on its own")
-        native_example(args.connection, args.native_config.resolve(strict=True), compare_semantic_view=True)
+        native_example(args.connection, args.native_config.resolve(strict=True),
+                       comparison="semantic_view")
         return
     if args.allow_aggregate_transfer and not args.compare_placement:
         parser.error("--allow-aggregate-transfer requires --compare-placement")
@@ -61,7 +62,7 @@ def main():
             parser.error("--compare-placement requires --native-config")
         if not args.allow_aggregate_transfer:
             parser.error("the Snowflake plan requires --allow-aggregate-transfer")
-        native_example(args.connection, args.native_config.resolve(strict=True), compare_placement=True)
+        native_example(args.connection, args.native_config.resolve(strict=True), comparison="placement")
         return
     if args.native_config is not None:
         native_example(args.connection, args.native_config.resolve(strict=True))
@@ -104,7 +105,7 @@ def main():
         print("Snowflake SQL also matched the four observed customer/month sales groups.")
 
 
-def native_example(connection, config, *, compare_placement=False, compare_semantic_view=False):
+def native_example(connection, config, *, comparison=None):
     # The sessions used by the CLI and Rust adapter need a shared fixture.
     database = f"IRESIPHI_FIXTURE_{uuid4().hex.upper()}"
     try:
@@ -116,7 +117,7 @@ def native_example(connection, config, *, compare_placement=False, compare_seman
                    booked_at AS "booked_at", gross AS "gross"
             FROM ({TRANSACTIONS})
         """)
-        if compare_placement:
+        if comparison == "placement":
             # The population retains Jan/Feb. Undated and out-of-period sales
             # must not enter any customer/month aggregate.
             query(connection, f"""
@@ -139,12 +140,12 @@ def native_example(connection, config, *, compare_placement=False, compare_seman
             remote = subprocess.check_output(
                 command + [work / "snowflake", "--binding", binding], cwd=ROOT, text=True
             )
-            if compare_placement:
-                compare_hybrid(connection, database, table, work, command, binding, remote)
-            if compare_semantic_view:
-                compare_semantic_sales(connection, database, table, work / "snowflake/customer-targets.json")
             if local != remote:
                 raise SystemExit("The native Snowflake result differs from the local fixture")
+            if comparison == "placement":
+                compare_hybrid(connection, database, table, work, command, binding, remote)
+            elif comparison == "semantic_view":
+                compare_semantic_sales(connection, database, table, work / "snowflake")
             print(remote, end="")
     finally:
         query(connection, f"DROP DATABASE IF EXISTS {database}")
@@ -217,13 +218,25 @@ def compare_hybrid(connection, database, table, work, command, binding, baseline
     print(json.dumps(plan.evidence(raw, grouped), indent=2))
 
 
-def compare_semantic_sales(connection, database, transactions, local_rows):
+def sql_values(path, number):
+    """The rows of a fixture CSV as SQL VALUES, with column ``number`` unquoted."""
+    with path.open(encoding="utf-8", newline="") as stream:
+        return ", ".join(
+            "(" + ", ".join(value if name == number else f"'{value}'" for name, value in row.items()) + ")"
+            for row in csv.DictReader(stream)
+        )
+
+
+def compare_semantic_sales(connection, database, transactions, run_directory):
+    # The run wrote these inputs, so both sides use the same customers and targets.
+    customer_values = sql_values(run_directory / "customers.csv", "Share")
+    target_values = sql_values(run_directory / "targets.csv", "Goal")
     customers = f"{database}.PUBLIC.CUSTOMERS"
     view = f"{database}.PUBLIC.CUSTOMER_SALES"
     query(connection, f"""
         CREATE TRANSIENT TABLE {customers} AS
         SELECT column1 AS "CustNo", column2 AS "SalesArea", column3 AS "Share"
-        FROM VALUES ('A', 'North', 1), ('B', 'North', 3), ('C', 'South', 1)
+        FROM VALUES {customer_values}
     """)
     query(connection, f"""
         CREATE SEMANTIC VIEW {view}
@@ -268,8 +281,7 @@ def compare_semantic_sales(connection, database, transactions, local_rows):
             SELECT column1 AS month FROM VALUES ('2026-01'), ('2026-02')
         ), targets AS (
             SELECT column1 AS region, column2 AS month, column3 AS goal
-            FROM VALUES ('North', '2026-01', 900), ('South', '2026-01', 300),
-                        ('North', '2026-02', 800), ('South', '2026-02', 400)
+            FROM VALUES {target_values}
         ), population AS (
             SELECT "CustNo" AS customer_id, "SalesArea" AS region, month,
                    "Share" AS weight,
@@ -284,7 +296,7 @@ def compare_semantic_sales(connection, database, transactions, local_rows):
         LEFT JOIN observed o ON p.customer_id = o.customer_id AND p.month = TO_CHAR(o.month, 'YYYY-MM')
         JOIN targets t ON p.region = t.region AND p.month = t.month
     """)
-    rows = json.loads(local_rows.read_text(encoding="utf-8"))
+    rows = json.loads((run_directory / "customer-targets.json").read_text(encoding="utf-8"))
     local = sorted(
         (row["CustNo"]["value"], row["month"]["value"], Decimal(row["sales"]["value"]),
          int(row["transactions"]["value"]), Decimal(row["target_context"]["value"]),
