@@ -406,20 +406,20 @@ pub(crate) fn canonical_key<'a>(
 }
 
 /// What makes a value that is not null different from others when they are counted.
-/// Decimals count by their canonical text, and any other value by itself.
+/// Decimals count by their [`decimal_key_parts`], and any other value by itself.
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) enum DistinctKey<'a> {
     Value(&'a Value),
-    Decimal(String),
+    Decimal((bool, &'a str, &'a str)),
 }
 
 pub(crate) fn distinct_key(value: &Value) -> Result<DistinctKey<'_>, crate::model::Error> {
     let Value::Decimal { value: text } = value else {
         return Ok(DistinctKey::Value(value));
     };
-    let mut canonical = String::new();
-    push_decimal_key_text(&mut canonical, text).map_err(invalid_component)?;
-    Ok(DistinctKey::Decimal(canonical))
+    decimal_key_parts(text)
+        .map(DistinctKey::Decimal)
+        .map_err(invalid_component)
 }
 
 /// Key text in which nulls are ordinary components, as in group keys.
@@ -502,9 +502,9 @@ pub(crate) fn key_hash(
                 text.hash(&mut hasher);
             }
             ValueRef::Decimal(text) => {
-                let mut canonical = String::new();
-                push_decimal_key_text(&mut canonical, text).map_err(invalid_component)?;
-                canonical.hash(&mut hasher);
+                decimal_key_parts(text)
+                    .map_err(invalid_component)?
+                    .hash(&mut hasher);
             }
         }
     }
@@ -531,12 +531,8 @@ fn same_key_value(a: ValueRef<'_>, b: ValueRef<'_>) -> Result<bool, crate::model
     if a_text == b_text {
         return Ok(true);
     }
-    let canonical = |text| {
-        let mut canonical = String::new();
-        push_decimal_key_text(&mut canonical, text).map_err(invalid_component)?;
-        Ok(canonical)
-    };
-    Ok(canonical(a_text)? == canonical(b_text)?)
+    let parts = |text| decimal_key_parts(text).map_err(invalid_component);
+    Ok(parts(a_text)? == parts(b_text)?)
 }
 
 /// Append a JSON object whose prefix includes the string value's opening quote.
@@ -546,21 +542,28 @@ fn push_text(key: &mut String, prefix: &str, text: &str) {
     key.push_str(r#""}"#);
 }
 
+/// The parts of a decimal's canonical key text, borrowed from `text`: whether it is
+/// negative, its integer digits ("0" when it has none) and its fraction digits without
+/// trailing zeros. Zero is never negative.
+fn decimal_key_parts(text: &str) -> Result<(bool, &str, &str), ScalarError> {
+    let (negative, integer, fraction) = fixed_parts(text)?;
+    let fraction = fraction.trim_end_matches('0');
+    if integer.is_empty() {
+        return Ok((negative && !fraction.is_empty(), "0", fraction));
+    }
+    Ok((negative, integer, fraction))
+}
+
 /// Append the text [`Decimal::canonical_key_text`] gives for the decimal
 /// `text` parses to, taken from the validated digits without building the
 /// coefficient: no sign for zero, no leading integer zeros, and no trailing
 /// fractional zeros.
 fn push_decimal_key_text(key: &mut String, text: &str) -> Result<(), ScalarError> {
-    let (negative, integer, fraction) = fixed_parts(text)?;
-    let fraction = fraction.trim_end_matches('0');
-    if integer.is_empty() && fraction.is_empty() {
-        key.push('0');
-        return Ok(());
-    }
+    let (negative, integer, fraction) = decimal_key_parts(text)?;
     if negative {
         key.push('-');
     }
-    key.push_str(if integer.is_empty() { "0" } else { integer });
+    key.push_str(integer);
     if !fraction.is_empty() {
         key.push('.');
         key.push_str(fraction);
@@ -604,7 +607,7 @@ pub(crate) fn write_decimal(
 #[cfg(test)]
 mod canonical_key_tests {
     use super::canonical_key;
-    use crate::model::Value;
+    use crate::model::{Value, ValueRef};
 
     fn decimal(text: &str) -> Value {
         Value::Decimal { value: text.into() }
@@ -660,6 +663,20 @@ mod canonical_key_tests {
             let shown = format!("{error:?}");
             assert!(bad.is_empty() || !shown.contains(bad), "{shown}");
             assert!(canonical_key([&Value::String { value: "x".into() }, &decimal(bad)]).is_err());
+            let key = [ValueRef::Decimal(bad)];
+            let hashing = ahash::RandomState::new();
+            for error in [
+                super::key_hash(&hashing, &key).err(),
+                super::same_key(&key, &[ValueRef::Decimal("1")]).err(),
+                super::distinct_key(&decimal(bad)).err(),
+            ] {
+                let error = error.expect("an unparseable decimal must not become a key");
+                assert_eq!(error.code, "INTERNAL_ERROR");
+                assert_eq!(
+                    error.message,
+                    "invalid decimal key component: malformed decimal"
+                );
+            }
         }
     }
 
@@ -674,6 +691,65 @@ mod canonical_key_tests {
             canonical_key([&decimal("1.5"), &Value::Null]).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn decimals_are_one_key_when_their_canonical_parts_are_equal() {
+        // The parts and the canonical text of each group of equal decimals.
+        type Parts = (bool, &'static str, &'static str);
+        let groups: [(&[&str], Parts, &str); 9] = [
+            (
+                &["10.5", "10.50", "+10.500", "010.5"],
+                (false, "10", "5"),
+                "10.5",
+            ),
+            (&["0", "-0", "0.00", "-0.00", "+0"], (false, "0", ""), "0"),
+            (&["10.05"], (false, "10", "05"), "10.05"),
+            (&["1"], (false, "1", ""), "1"),
+            (&["-1"], (true, "1", ""), "-1"),
+            (&["0.5"], (false, "0", "5"), "0.5"),
+            (&["-0.5"], (true, "0", "5"), "-0.5"),
+            (&["12", "12.0"], (false, "12", ""), "12"),
+            (&["120"], (false, "120", ""), "120"),
+        ];
+        let hashing = ahash::RandomState::new();
+        let hash = |text| {
+            super::key_hash(&hashing, &[ValueRef::Decimal(text)])
+                .unwrap()
+                .expect("a decimal is not null")
+        };
+        let written = || {
+            groups
+                .iter()
+                .enumerate()
+                .flat_map(|(group, (texts, ..))| texts.iter().map(move |text| (group, *text)))
+        };
+        for (group, a) in written() {
+            let (_, parts, canonical) = groups[group];
+            assert_eq!(super::decimal_key_parts(a).unwrap(), parts, "{a}");
+            assert_eq!(
+                canonical_key([&decimal(a)]).unwrap().unwrap(),
+                format!(r#"[{{"kind":"decimal","value":"{canonical}"}}]"#),
+                "{a}"
+            );
+            for (other, b) in written() {
+                let equal = group == other;
+                assert_eq!(
+                    super::same_key(&[ValueRef::Decimal(a)], &[ValueRef::Decimal(b)]).unwrap(),
+                    equal,
+                    "{a} and {b}"
+                );
+                assert_eq!(
+                    super::distinct_key(&decimal(a)).unwrap()
+                        == super::distinct_key(&decimal(b)).unwrap(),
+                    equal,
+                    "{a} and {b}"
+                );
+                if equal {
+                    assert_eq!(hash(a), hash(b), "{a} and {b}");
+                }
+            }
+        }
     }
 
     /// A change to `Value`'s serde layout must fail here, not silently change keys.
