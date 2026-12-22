@@ -85,7 +85,8 @@ impl<'a> Collector<'a> {
             matches!(self, Self::RecordsOrKeys(_)) && bytes > policy.limits.target_bytes / 16;
         let keys = matches!(self, Self::Keys(_));
         if let Self::RecordsOrKeys(target) = self {
-            // Records stay encoded for the files that follow, so that they keep their order.
+            // Records stay encoded for the files that follow, and those held decoded before
+            // the switch are encoded at the switch, so that all keep their order.
             target.encoded |= spills && !at_source;
         }
         Prepare {
