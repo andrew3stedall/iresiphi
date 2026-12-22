@@ -112,7 +112,11 @@ one match, none or several.
 - `pairs.rs` finds the matches with an index of the keys, which `key_index.rs` builds.
   Relationships that look in the same records by the same keys share one index. `engine_join.rs` finds them with a
   disk-backed sort-merge join when building the index or holding the matches might not fit in
-  `limits.engine_bytes`.
+  `limits.engine_bytes`. A relationship with dates or ranges needs the index and fails without
+  it. An index of the records it looks in is built on several threads only when the free memory
+  is at least the most that a build on one thread can need. Otherwise, and when such a build or
+  its matches do not fit after all, one thread builds it with no other index kept. So whether
+  the lookup fits depends on the records and the limit, not on the machine.
 - `matched.rs` holds what the lookups found, in a few bytes for each record.
 - `calculated_keys.rs` calculates the keys that a recipe writes as expressions, before
   the records are compared.
