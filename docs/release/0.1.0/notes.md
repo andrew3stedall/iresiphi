@@ -41,6 +41,10 @@ run each stage yourself or keep intermediate datasets.
   failed `data_mode` check, or `MISSING_BINDING` without bindings.
 - In Rust, `validate_bound` and `validate_bound_with_cancel` take a `DataChecks`
   (`DataChecks::None` or `DataChecks::Full`) instead of a word.
+- Records that clash on a `unique` key are recorded once per group, in the new
+  `duplicate` evidence kind (`_duplicate_evidence` in a bundle). A primary record's
+  `duplicates` entries give the `group` number and no longer have `keys` or
+  `other_records`. No output can be named `_duplicate_evidence`.
 
 ## Experimental
 

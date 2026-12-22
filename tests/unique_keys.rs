@@ -330,28 +330,27 @@ fn duplicate_shipment_flags_clashing_lines_with_evidence_without_failing_run() {
         "clean L1 omitted under problems evidence"
     );
 
-    // L2 (record:3) lists L3 (record:4) as its clashing sibling.
-    let l2_dups = ev_by_loc["record:3"]["duplicates"].as_array().unwrap();
-    assert_eq!(l2_dups.len(), 1);
-    assert_eq!(l2_dups[0]["check"], "shipment_once");
-    assert_eq!(l2_dups[0]["keys"], json!(["shipment_id"]));
-    assert_eq!(l2_dups[0]["group_size"], 2);
-    let l2_others = l2_dups[0]["other_records"].as_array().unwrap();
-    assert_eq!(l2_others.len(), 1);
-    assert_eq!(l2_others[0]["reference"]["location"], "record:4");
-    assert_eq!(l2_others[0]["identity"], json!({"line_id": "L3"}));
-
-    // L3 (record:4) lists L2 (record:3) as its clashing sibling.
-    let l3_dups = ev_by_loc["record:4"]["duplicates"].as_array().unwrap();
-    assert_eq!(l3_dups.len(), 1);
+    // Each clashing line links the group, which is recorded once with its records.
+    let link = json!([{"check": "shipment_once", "group": 1, "group_size": 2}]);
+    assert_eq!(ev_by_loc["record:3"]["duplicates"], link);
+    assert_eq!(ev_by_loc["record:4"]["duplicates"], link);
     assert_eq!(
-        l3_dups[0]["other_records"][0]["reference"]["location"],
-        "record:3"
+        report.evidence_of("duplicate").unwrap(),
+        [json!({
+            "check": "shipment_once",
+            "group": 1,
+            "group_size": 2,
+            "key": {"shipment_id": "SHP-2"},
+            "keys": ["shipment_id"],
+            "records": [
+                {"identity": {"line_id": "L2"}, "reference": ev_by_loc["record:3"]["source"]},
+                {"identity": {"line_id": "L3"}, "reference": ev_by_loc["record:4"]["source"]},
+            ],
+            "source": "invoice",
+        })]
     );
-    assert_eq!(
-        l3_dups[0]["other_records"][0]["identity"],
-        json!({"line_id": "L2"})
-    );
+    assert_eq!(report.manifest["evidence"]["duplicate_rows"], 1);
+    assert_eq!(report.evidence_count("duplicate").unwrap(), 1);
 
     // L4 (record:5) has no duplicates section.
     assert!(ev_by_loc["record:5"].get("duplicates").is_none());
@@ -463,7 +462,7 @@ fn clean_invoice_with_declared_unique_key_succeeds_with_zero_duplicates() {
 // bundles, and full bound validation.
 
 #[test]
-fn group_of_three_lists_both_siblings_with_plural_reason_and_read_order() {
+fn group_of_three_is_recorded_once_with_plural_reason_and_read_order() {
     let dir = tempfile::tempdir().unwrap();
     let inv_path = dir.path().join("invoice.csv");
     let rates_path = dir.path().join("rates.csv");
@@ -501,17 +500,16 @@ fn group_of_three_lists_both_siblings_with_plural_reason_and_read_order() {
         );
     }
 
-    let ev_l2 = report
-        .evidence
-        .iter()
-        .find(|e| e["source"]["location"] == "record:3")
-        .unwrap();
-    let dup = &ev_l2["duplicates"][0];
-    assert_eq!(dup["group_size"], 3);
-    let others = dup["other_records"].as_array().unwrap();
-    assert_eq!(others.len(), 2);
-    assert_eq!(others[0]["identity"], json!({"line_id": "L1"}));
-    assert_eq!(others[1]["identity"], json!({"line_id": "L3"}));
+    for record in &report.evidence {
+        assert_eq!(
+            record["duplicates"],
+            json!([{"check": "shipment_once", "group": 1, "group_size": 3}])
+        );
+    }
+    let groups = report.evidence_of("duplicate").unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["group_size"], 3);
+    assert_eq!(members(&groups[0]), ["L1", "L2", "L3"]);
 }
 
 #[test]
@@ -626,6 +624,14 @@ fn decimal_and_int64_unique_keys_normalize_canonical_values() {
     assert_eq!(str_val(rows["L1"], "_status"), Some("duplicate"));
     assert_eq!(str_val(rows["L2"], "_status"), Some("duplicate"));
     assert_eq!(str_val(rows["L3"], "_status"), Some("matched"));
+
+    // The key is as the group's first record has it, written as an identity is.
+    let groups = report.evidence_of("duplicate").unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(
+        groups[0]["key"],
+        json!({"ref_no": "7", "weight_key": "10.5"})
+    );
 }
 
 #[test]
@@ -685,9 +691,19 @@ fn multiple_unique_checks_and_combined_lookup_failure_report_all_reasons_and_evi
         .find(|e| e["source"]["location"] == "record:2")
         .unwrap();
     let dups = ev_l1["duplicates"].as_array().unwrap();
-    assert_eq!(dups.len(), 2);
-    assert_eq!(dups[0]["check"], "shipment_once");
-    assert_eq!(dups[1]["check"], "waybill_once");
+    assert_eq!(
+        dups,
+        &[
+            json!({"check": "shipment_once", "group": 1, "group_size": 2}),
+            json!({"check": "waybill_once", "group": 2, "group_size": 3}),
+        ]
+    );
+    let groups = report.evidence_of("duplicate").unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["check"], "shipment_once");
+    assert_eq!(members(&groups[0]), ["L1", "L2"]);
+    assert_eq!(groups[1]["check"], "waybill_once");
+    assert_eq!(members(&groups[1]), ["L1", "L2", "L3"]);
     assert!(!ev_l1["relationships"].as_array().unwrap().is_empty());
 
     // Two separate DUPLICATE_BUSINESS_KEY warnings, one per declared check.
@@ -825,11 +841,23 @@ fn output_filter_grouped_output_bundle_and_bound_validation_handle_duplicates() 
         .collect();
     assert_eq!(dup_ev_records.len(), 2);
     assert!(dup_ev_records.iter().all(|e| e["status"] == "duplicate"));
-    assert!(
-        dup_ev_records
-            .iter()
-            .all(|e| e["duplicates"][0]["group_size"] == 2)
-    );
+    assert!(dup_ev_records.iter().all(
+        |e| e["duplicates"] == json!([{"check": "shipment_once", "group": 1, "group_size": 2}])
+    ));
+
+    // Three outputs read the source, and the group is written once.
+    let groups = report.evidence_of("duplicate").unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(members(&groups[0]), ["L2", "L3"]);
+    let written: Vec<Json> = loaded["_duplicate_evidence"]
+        .iter()
+        .map(|r| serde_json::from_str(str_val(r, "record_json").unwrap()).unwrap())
+        .collect();
+    assert_eq!(written, groups);
+    assert_eq!(b_report.manifest["evidence"]["duplicate_rows"], 1);
+    let error = b_report.evidence_of("duplicate").unwrap_err();
+    assert_eq!(error.code, "OUTPUT_WRITTEN");
+    assert_eq!(error.subject.as_deref(), Some("output:_duplicate_evidence"));
 }
 
 // ---------------------------------------------------------------------------
@@ -912,6 +940,21 @@ fn streamed_anchor_and_spilled_target_retain_unique_keys() {
             "source:rates/unique:rate_once"
         ]
     );
+
+    // No output is anchored on rates; its group is recorded too, after invoice's.
+    let groups = report.evidence_of("duplicate").unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["source"], "invoice");
+    assert_eq!(members(&groups[0]), ["L2", "L3"]);
+    assert_eq!(groups[1]["source"], "rates");
+    assert_eq!(groups[1]["group"], 2);
+    let codes: Vec<&Json> = groups[1]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| &record["identity"]["code"])
+        .collect();
+    assert_eq!(codes, ["R2", "R3"]);
 }
 
 #[test]
@@ -1025,6 +1068,258 @@ fn population_recipient_and_period_source_unique_checks_run() {
             "source:periods/unique:month_once"
         ]
     );
+}
+
+#[test]
+fn every_member_line_of_a_recipient_links_the_recipient_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let customers = dir.path().join("customers.csv");
+    fs::write(&customers, "id,tax_id\nC1,TAX-1\nC2,TAX-2\nC3,TAX-2\n").unwrap();
+    let recipe = recipe_from(json!({
+        "format_version": "0.1",
+        "name": "pop-unique-months",
+        "required_capabilities": ["population"],
+        "sources": [{
+            "id": "customers",
+            "projection": {"fields": {
+                "id": {"path": "id", "data_type": {"kind": "string"}},
+                "tax_id": {"path": "tax_id", "data_type": {"kind": "string"}}
+            }},
+            "identity": ["id"],
+            "grain": ["id"],
+            "unique": [{"id": "tax_once", "keys": ["tax_id"]}]
+        }],
+        "populations": [{
+            "id": "customer_month",
+            "recipients": "customers",
+            "period": {"field": "month", "calendar": "month", "values": ["2026-01", "2026-02"]}
+        }],
+        "relationships": [],
+        "features": [],
+        "outputs": [{
+            "id": "members",
+            "anchor": "customer_month",
+            "columns": [
+                {"name": "id", "expr": {"op": "field", "source": "customer_month", "field": "id"}}
+            ]
+        }]
+    }));
+    let bindings = Bindings::from([("customers".into(), csv_binding(&customers))]);
+    let report = ExecutionContext::default().run(
+        &recipe,
+        &bindings,
+        &default_policy(dir.path()),
+        &AtomicBool::new(false),
+    );
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
+    let groups = report.evidence_of("duplicate").unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["source"], "customers");
+    assert_eq!(groups[0]["group_size"], 2);
+    assert_eq!(groups[0]["records"][0]["identity"], json!({"id": "C2"}));
+    assert_eq!(groups[0]["records"][1]["identity"], json!({"id": "C3"}));
+    assert_eq!(report.evidence.len(), 4);
+    for record in &report.evidence {
+        assert_eq!(
+            record["duplicates"],
+            json!([{"check": "tax_once", "group": 1, "group_size": 2}])
+        );
+    }
+}
+
+/// The line IDs of a duplicate evidence record's members, in order.
+fn members(group: &Json) -> Vec<&str> {
+    let records = group["records"].as_array().unwrap();
+    records
+        .iter()
+        .map(|record| record["identity"]["line_id"].as_str().unwrap())
+        .collect()
+}
+
+/// The invoice recipe over `lines` (`line_id,shipment_id` pairs), each with a rate.
+struct Invoice {
+    dir: tempfile::TempDir,
+    recipe: Recipe,
+    bindings: Bindings,
+}
+
+impl Invoice {
+    fn new<'l>(unique: Json, lines: impl IntoIterator<Item = (String, &'l str)>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let invoice = dir.path().join("invoice.csv");
+        let rates = dir.path().join("rates.csv");
+        let mut text = "line_id,shipment_id,charge_type,rate_code,billed,currency\n".to_owned();
+        for (line, shipment) in lines {
+            text += &format!("{line},{shipment},FREIGHT,R1,10.00,AUD\n");
+        }
+        fs::write(&invoice, text).unwrap();
+        fs::write(&rates, "code,rate,currency\nR1,10.00,AUD\n").unwrap();
+        Self {
+            recipe: recipe_from(invoice_unique_recipe(unique)),
+            bindings: Bindings::from([
+                ("invoice".into(), csv_binding(&invoice)),
+                ("rates".into(), csv_binding(&rates)),
+            ]),
+            dir,
+        }
+    }
+
+    fn run(&self, policy: &Policy) -> iresiphi::RunReport {
+        ExecutionContext::default().run(
+            &self.recipe,
+            &self.bindings,
+            policy,
+            &AtomicBool::new(false),
+        )
+    }
+
+    fn policy(&self) -> Policy {
+        default_policy(self.dir.path())
+    }
+}
+
+fn shipment_once() -> Json {
+    json!([{"id": "shipment_once", "keys": ["shipment_id"]}])
+}
+
+fn lines<const N: usize>(shipments: [&str; N]) -> impl Iterator<Item = (String, &str)> {
+    let numbered = shipments.into_iter().enumerate();
+    numbered.map(|(i, shipment)| (format!("L{}", i + 1), shipment))
+}
+
+#[test]
+fn two_thousand_clashing_lines_succeed_under_default_limits() {
+    let clashing = (1..=2000).map(|i| (format!("L{i}"), "TBC"));
+    let mut invoice = Invoice::new(shipment_once(), clashing);
+    // Only the check is measured, so nothing is looked up.
+    let mut document: Json = serde_json::from_str(&invoice.recipe.to_json().unwrap()).unwrap();
+    document["sources"].as_array_mut().unwrap().truncate(1);
+    document["relationships"] = json!([]);
+    document["outputs"][0]["columns"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    let fields = document["sources"][0]["projection"]["fields"]
+        .as_object_mut()
+        .unwrap();
+    fields.retain(|name, _| name == "line_id" || name == "shipment_id");
+    invoice.recipe = recipe_from(document);
+    invoice.bindings.remove("rates");
+    let report = invoice.run(&invoice.policy());
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded_with_unresolved",
+        "{:?}",
+        report.diagnostics
+    );
+    let groups = report.evidence_of("duplicate").unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["group_size"], 2000);
+    assert_eq!(members(&groups[0]).len(), 2000);
+    assert_eq!(report.evidence.len(), 2000);
+    let retained = report.manifest["retained_result_bytes"].as_u64().unwrap();
+    assert!(retained < 3_000_000, "{retained} bytes");
+}
+
+#[test]
+fn groups_are_numbered_by_their_first_record() {
+    let shipments = lines(["SHP-9", "SHP-2", "SHP-2", "SHP-1", "SHP-9"]);
+    let invoice = Invoice::new(shipment_once(), shipments);
+    let report = invoice.run(&invoice.policy());
+    let groups = report.evidence_of("duplicate").unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["group"], 1);
+    assert_eq!(groups[0]["key"], json!({"shipment_id": "SHP-9"}));
+    assert_eq!(members(&groups[0]), ["L1", "L5"]);
+    assert_eq!(groups[1]["group"], 2);
+    assert_eq!(groups[1]["key"], json!({"shipment_id": "SHP-2"}));
+    assert_eq!(members(&groups[1]), ["L2", "L3"]);
+}
+
+#[test]
+fn every_evidence_level_records_the_same_groups() {
+    let invoice = Invoice::new(shipment_once(), lines(["SHP-1", "SHP-2", "SHP-2"]));
+    let groups = [Evidence::Problems, Evidence::Full, Evidence::FullCompact].map(|evidence| {
+        let policy = Policy {
+            evidence,
+            ..invoice.policy()
+        };
+        let report = invoice.run(&policy);
+        report.evidence_of("duplicate").unwrap().to_vec()
+    });
+    assert_eq!(groups[0].len(), 1);
+    assert_eq!(groups[0], groups[1]);
+    assert_eq!(groups[0], groups[2]);
+}
+
+#[test]
+fn without_a_clash_there_is_no_group_and_no_table() {
+    let invoice = Invoice::new(shipment_once(), lines(["SHP-1", "SHP-2"]));
+    let policy = invoice.policy();
+    let report = invoice.run(&policy);
+    assert!(report.evidence_of("duplicate").unwrap().is_empty());
+    assert_eq!(report.manifest["evidence"]["duplicate_rows"], 0);
+
+    let bundle = invoice.dir.path().join("bundle");
+    let cancel = AtomicBool::new(false);
+    let context = ExecutionContext::default();
+    let report = context.run_bundle(
+        &invoice.recipe,
+        &invoice.bindings,
+        &policy,
+        &bundle,
+        &cancel,
+    );
+    assert_eq!(report.manifest["evidence"]["duplicate_rows"], 0);
+    let tables = iresiphi::sink::read_bundle(&bundle).unwrap();
+    assert!(!tables.contains_key("_duplicate_evidence"));
+}
+
+#[test]
+fn without_a_unique_check_the_manifest_does_not_count_groups() {
+    let invoice = Invoice::new(json!([]), lines(["SHP-1", "SHP-1"]));
+    let report = invoice.run(&invoice.policy());
+    assert!(report.evidence_of("duplicate").unwrap().is_empty());
+    let evidence = report.manifest["evidence"].as_object().unwrap();
+    assert!(!evidence.contains_key("duplicate_rows"));
+    let error = report.evidence_of("bogus").unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGUMENT");
+    assert!(
+        error
+            .message
+            .contains("primary, candidate, detail, allocation or duplicate"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_group_counts_toward_the_byte_budget_and_not_toward_candidate_pairs() {
+    let clashing = (1..=2000).map(|i| (format!("L{i}"), "TBC"));
+    let invoice = Invoice::new(shipment_once(), clashing);
+    let bundle = invoice.dir.path().join("bundle");
+    let mut policy = invoice.policy();
+    policy.limits.output_bytes = 100_000;
+    let cancel = AtomicBool::new(false);
+    let context = ExecutionContext::default();
+    let report = context.run_bundle(
+        &invoice.recipe,
+        &invoice.bindings,
+        &policy,
+        &bundle,
+        &cancel,
+    );
+    assert_eq!(report.status.as_str(), "failed");
+    assert_eq!(report.diagnostics[0].code, "RESOURCE_LIMIT");
+    assert!(!bundle.exists());
+
+    // Two lines with a candidate each use up the limit; the group adds nothing to it.
+    let invoice = Invoice::new(shipment_once(), lines(["TBC", "TBC"]));
+    let mut policy = invoice.policy();
+    policy.limits.candidate_pairs = 2;
+    let report = invoice.run(&policy);
+    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
+    assert_eq!(report.evidence_of("duplicate").unwrap().len(), 1);
 }
 
 #[test]

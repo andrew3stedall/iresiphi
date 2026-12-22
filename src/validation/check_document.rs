@@ -82,12 +82,13 @@ pub(super) fn check_capabilities(r: &Recipe, faults: &mut Faults) {
 }
 
 /// Names that a result directory uses for its own files.
-const RESERVED_OUTPUTS: [&str; 5] = [
+const RESERVED_OUTPUTS: [&str; 6] = [
     "_evidence",
     "_candidate_evidence",
     "_detail_evidence",
     "_reconciliation",
     "_allocation_evidence",
+    "_duplicate_evidence",
 ];
 
 pub(super) fn check_identifiers(r: &Recipe, faults: &mut Faults) {

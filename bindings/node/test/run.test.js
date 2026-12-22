@@ -155,6 +155,33 @@ test('default evidence level keeps results and records only unresolved lines', a
   full.close(); result.close();
   await assert.rejects(api.run(recipe(), bindings, {...unstated, evidence: 'none'}), {code:'INVALID_POLICY', phase:'policy'});
 });
+test('records that clash on a unique key are recorded once as a group', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-unique-'));
+  try {
+    const file = path.join(dir, 'lines.csv');
+    fs.writeFileSync(file, 'id,shipment\nL1,S1\nL2,S2\nL3,S2\n');
+    const text = {kind: 'string'};
+    const clashing = new api.Recipe(JSON.stringify({
+      format_version: '0.1', name: 'unique',
+      sources: [{
+        id: 'lines', identity: ['id'], grain: ['id'], unique: [{id: 'once', keys: ['shipment']}],
+        projection: {fields: {id: {path: 'id', data_type: text}, shipment: {path: 'shipment', data_type: text}}},
+      }],
+      outputs: [{id: 'review', anchor: 'lines', columns: [{name: 'id', expr: {op: 'field', source: 'lines', field: 'id'}}]}],
+    }));
+    const run = await api.run(clashing, {lines: {path: file, adapter: 'csv', settings: {}}}, {allowed_read_roots: [dir], allowed_output_roots: []});
+    const [group, ...others] = normalize(run.evidence('duplicate'));
+    assert.deepEqual(others, []);
+    assert.deepEqual(group.key, {shipment: 'S2'});
+    assert.deepEqual(group.records.map(record => record.identity), [{id: 'L2'}, {id: 'L3'}]);
+    for (const line of normalize(run.evidence('primary'))) {
+      assert.deepEqual(line.duplicates, [{check: 'once', group: group.group, group_size: 2}]);
+    }
+    run.close();
+  } finally {
+    fs.rmSync(dir, {recursive: true});
+  }
+});
 test('argument diagnostics retain Python-compatible codes and phases', async () => {
   await assert.rejects(api.run(recipe(), {}, {allowed_read_roots: []}), {code:'INVALID_POLICY', phase:'policy'});
   await assert.rejects(api.run(recipe(), {a:{}}, policy), {code:'INVALID_BINDING', phase:'binding'});

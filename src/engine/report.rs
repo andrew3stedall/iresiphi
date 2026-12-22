@@ -18,6 +18,7 @@ pub(crate) fn failed(id: String, error: Error, started: Instant) -> RunReport {
         candidate_evidence: vec![],
         detail_evidence: vec![],
         allocation_evidence: vec![],
+        duplicate_evidence: vec![],
         diagnostics: vec![error],
         manifest: serde_json::json!({"run_id":id,"complete":false,"checks":{"data":"incomplete"},"elapsed_ms":started.elapsed().as_millis()}),
     }
@@ -131,14 +132,17 @@ pub(super) fn success_manifest(
     if let (Some(target), serde_json::Value::Object(fields)) = (manifest.as_object_mut(), fields) {
         target.extend(fields);
     }
-    // Sections for populations, completeness and allocation appear only in runs
-    // of recipes that declare them.
+    // Sections for populations, completeness, allocation and unique keys appear only
+    // in runs of recipes that declare them.
     if !run.populations.is_empty() {
         manifest["populations"] = serde_json::json!(run.populations);
     }
     if !run.allocations.is_empty() {
         manifest["allocations"] = serde_json::json!(run.allocations);
         manifest["evidence"]["allocation_rows"] = run.records[3].into();
+    }
+    if recipe.sources.iter().any(|s| !s.unique.is_empty()) {
+        manifest["evidence"]["duplicate_rows"] = run.records[4].into();
     }
     manifest
 }
