@@ -40,12 +40,12 @@ pub(super) enum Built {
 /// Why a build stopped early.
 enum Stop {
     Unfit,
-    Failed(Error),
+    Failed(Box<Error>),
 }
 
 impl From<Error> for Stop {
     fn from(err: Error) -> Self {
-        Self::Failed(err)
+        Self::Failed(Box::new(err))
     }
 }
 
@@ -146,7 +146,7 @@ impl KeyIndex {
         match built {
             Ok(index) => Ok(Built::Index(index)),
             Err(Stop::Unfit) => Ok(Built::Unfit),
-            Err(Stop::Failed(err)) => Err(err),
+            Err(Stop::Failed(err)) => Err(*err),
         }
     }
 
