@@ -36,7 +36,8 @@ pub(super) struct Deferred {
     pub(super) files: Vec<ReadFile>,
     pub(super) admission: Policy,
     pub(super) pushed: Option<crate::placement::Pushed>,
-    pub(super) fallback: Option<sqlite::Fallback>,
+    /// What the first read's source-side checks found, so that no later read runs them.
+    pub(super) checked: Option<sqlite::Checked>,
     pub(super) rows: usize,
 }
 
@@ -274,7 +275,7 @@ impl Streams {
                     policy,
                     cancel,
                     deferred.pushed.as_ref(),
-                    deferred.fallback.as_ref(),
+                    deferred.checked.as_ref(),
                     &mut batches,
                 )
                 .map(|_| ())
