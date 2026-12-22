@@ -169,6 +169,7 @@ the finished directory into place in one step.
   canonical JSON while it is unused.
 - **No Python code runs while a Python handle is locked.** `python.rs` keeps each
   handle's value in a `Guarded`, and builds errors and Python objects after it returns.
+  An iterator claims its next records under the lock and copies them afterwards.
 
 The [Snowflake customer/month example](../examples/snowflake_customer_month.py) reads synthetic transactions through a named Snowflake CLI profile and compares the local run with the existing CSV fixture. Run it with `python examples/snowflake_customer_month.py --connection PROFILE`.
 
