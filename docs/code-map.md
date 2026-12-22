@@ -84,7 +84,8 @@ their keys, which are packed one after another in shared buffers.
 
 **4. Check the data.** `adapters/identities.rs` has already refused a source in which
 two records share an identity. `engine/checks.rs` checks declared unique keys and
-validity dates.
+validity dates. It numbers each group of records that share a unique key, and
+`engine/outputs.rs` records the groups as evidence before the first output.
 
 **5. Build the populations.** `engine/populations.rs` combines every recipient with
 every period.
