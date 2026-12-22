@@ -344,23 +344,28 @@ fn tag_expr(mut e: Error, subject: String, label: &str) -> Error {
     }
     e
 }
-/// Name the record whose values an expression failed on, unless the error already
-/// names one. A failure that no record caused, such as a spent budget, is left
-/// as it is.
-fn at_record(mut e: Error, reference: &SourceReference) -> Error {
-    let caused = matches!(
-        e.code.as_str(),
+/// Whether an error with this code comes from the values an expression read, and not
+/// from the recipe or the run itself.
+pub(super) fn caused_by_record(code: &str) -> bool {
+    matches!(
+        code,
         "DIVISION_BY_ZERO"
             | "ARITHMETIC_OVERFLOW"
             | "PRECISION_OVERFLOW"
             | "INVALID_CAST"
             | "INVALID_VALUE"
             | "INVALID_INTERVAL"
+            | "INVALID_TIMESTAMP"
             | "TEXT_TOO_LONG"
             | "DATE_OUT_OF_RANGE"
-    );
+    )
+}
+/// Name the record whose values an expression failed on, unless the error already
+/// names one. A failure that no record caused, such as a spent budget, is left
+/// as it is.
+fn at_record(mut e: Error, reference: &SourceReference) -> Error {
     let place = reference.place();
-    if caused && e.samples.is_empty() && !place.is_empty() {
+    if caused_by_record(&e.code) && e.samples.is_empty() && !place.is_empty() {
         e.message += &format!(" ({} {place})", reference.source);
         e.samples.push(reference.clone());
     }
@@ -559,5 +564,42 @@ impl ExecutionContext {
         }
         crate::admission::deliver(&mut report, recipe, bundled, destination, &control);
         report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::caused_by_record;
+
+    #[test]
+    fn only_errors_in_values_are_caused_by_a_record() {
+        for code in [
+            "DIVISION_BY_ZERO",
+            "ARITHMETIC_OVERFLOW",
+            "PRECISION_OVERFLOW",
+            "INVALID_CAST",
+            "INVALID_VALUE",
+            "INVALID_INTERVAL",
+            "INVALID_TIMESTAMP",
+            "TEXT_TOO_LONG",
+            "DATE_OUT_OF_RANGE",
+        ] {
+            assert!(caused_by_record(code), "{code}");
+        }
+        for code in [
+            "CANCELLED",
+            "RESOURCE_LIMIT",
+            "INTERNAL_ERROR",
+            "EXECUTION_ERROR",
+            "DETAIL_MULTIPLE_PARENTS",
+            "INVALID_PATH",
+            "MISSING_REFERENCE",
+            "UNSUPPORTED_OPERATION",
+            "TYPE_MISMATCH",
+            "INVALID_REGEX",
+            "INVALID_TIMEZONE",
+        ] {
+            assert!(!caused_by_record(code), "{code}");
+        }
     }
 }

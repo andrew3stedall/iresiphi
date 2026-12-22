@@ -1,7 +1,7 @@
 //! Calculate one line of an output: its columns, how its lookups came out, whether
 //! the output selects it, and where its values go.
 use super::{
-    check,
+    caused_by_record, check,
     checks::DuplicateClash,
     expressions::bind_line,
     groups::{Member, group_key},
@@ -41,6 +41,14 @@ struct LineValues<'p> {
     ordered: smallvec::SmallVec<[Cow<'p, Value>; 16]>,
 }
 
+/// What a measure's input came to on one line.
+enum Input {
+    Value(Value),
+    /// The line's values made it fail, which matters only if the measure's filter
+    /// keeps the line.
+    Held(Error),
+}
+
 /// The status of a line, which is the worst of what was found.
 pub(super) struct Settled {
     pub(super) status: RowStatus,
@@ -69,7 +77,7 @@ impl<'a> LinePlan<'a> {
         out.eligible += 1;
         let mut values = line.columns()?;
         line.graduated(&mut values.named)?;
-        let mut inputs = line.measure_inputs(&values.named)?;
+        let inputs = line.measure_inputs(&values.named)?;
         let parent = line.parent(&mut values.named);
         line.allocated(&mut values.named);
         let clashes = line.clashes();
@@ -81,20 +89,15 @@ impl<'a> LinePlan<'a> {
         };
         values.settle(&settled, self.ordered);
 
-        // Conditions on a measure apply to its input, before lines are grouped.
-        for (input, aggregate) in inputs.iter_mut().zip(&output.aggregates) {
-            if let Some(predicate) = &aggregate.filter
-                && !line.selects(predicate, &values.named)?
-            {
-                *input = None;
-            }
-        }
+        let inputs = line.kept_inputs(inputs, &values.named)?;
         let resolved = settled.status == RowStatus::Matched;
         let full_evidence = self.inputs.full_evidence();
         // A summary of the selected lines does not show the others, so one that
         // did not resolve is still counted and recorded.
         let excluded = match &output.filter {
-            Some(predicate) if !self.grouped() => !line.selects(predicate, &values.named)?,
+            Some(predicate) if !self.grouped() => !line
+                .selects(predicate, &values.named)
+                .map_err(|e| tag_expr(e, format!("output:{}/filter", output.id), "filter"))?,
             _ => false,
         };
         if excluded {
@@ -306,8 +309,10 @@ impl<'p> Line<'p, '_> {
     }
 
     /// The value each measure of a grouped output takes from this line. The lookups
-    /// they read are part of the line's status.
-    fn measure_inputs(&mut self, values: &BTreeMap<String, Value>) -> Result<Vec<Option<Value>>> {
+    /// they read are part of the line's status, also when the measure's filter leaves
+    /// the line out. The filter may read that status, so it is applied later, by
+    /// [`Self::kept_inputs`].
+    fn measure_inputs(&mut self, values: &BTreeMap<String, Value>) -> Result<Vec<Input>> {
         let output = self.plan.output;
         let mut inputs = Vec::with_capacity(output.aggregates.len());
         for aggregate in &output.aggregates {
@@ -322,10 +327,42 @@ impl<'p> Line<'p, '_> {
                 .map_err(|e| {
                     let subject = format!("output:{}/aggregate:{}", output.id, aggregate.name);
                     tag_expr(e, subject, &aggregate.name)
-                })?;
-            inputs.push(Some(value));
+                });
+            inputs.push(match value {
+                Ok(value) => Input::Value(value),
+                Err(error) if caused_by_record(&error.code) => Input::Held(error),
+                Err(error) => return Err(error),
+            });
         }
         Ok(inputs)
+    }
+
+    /// The inputs that the measures' filters keep, before lines are grouped. A filter
+    /// decides first: an input it leaves out cannot fail the run.
+    fn kept_inputs(
+        &self,
+        inputs: Vec<Input>,
+        values: &BTreeMap<String, Value>,
+    ) -> Result<Vec<Option<Value>>> {
+        let output = self.plan.output;
+        let mut kept = Vec::with_capacity(inputs.len());
+        for (input, aggregate) in inputs.into_iter().zip(&output.aggregates) {
+            if let Some(predicate) = &aggregate.filter {
+                let selected = self.selects(predicate, values).map_err(|e| {
+                    let subject = format!("output:{}/aggregate:{}", output.id, aggregate.name);
+                    tag_expr(e, subject, &format!("{} filter", aggregate.name))
+                })?;
+                if !selected {
+                    kept.push(None);
+                    continue;
+                }
+            }
+            kept.push(match input {
+                Input::Value(value) => Some(value),
+                Input::Held(error) => return Err(error),
+            });
+        }
+        Ok(kept)
     }
 
     /// `expr` with the output's own columns replaced by this line's values.
