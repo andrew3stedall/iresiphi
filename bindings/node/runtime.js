@@ -1,4 +1,5 @@
 'use strict';
+// The recipe, run and result handles of the Node package, over the native addon. TypeScript authoring and file helpers are in `src/`.
 const native = require('./iresiphi.node');
 const fs = require('node:fs');
 const path = require('node:path');

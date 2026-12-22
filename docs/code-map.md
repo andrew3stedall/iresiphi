@@ -30,6 +30,21 @@ calculation and file access is in Rust, so a rule changed there changes for both
 | How a result directory is written | `src/sink.rs` (Linux) and `src/sink_windows.rs`, over `src/bundle.rs` and `src/bundle_columnar.rs` |
 | How a result directory is read | `src/bundle_reader.rs` |
 
+The modules of the bindings themselves:
+
+| Module | For |
+| --- | --- |
+| `python/iresiphi/__init__.py` | The package's functions and handles over the Rust core |
+| `python/iresiphi/authoring.py` | Writing a recipe as records, lookups and expressions |
+| `python/iresiphi/build.py` | Builders for plain recipe declarations |
+| `python/iresiphi/files.py` | Naming the file each source is read from |
+| `python/iresiphi/errors.py` | The exceptions, each carrying the Rust diagnostic |
+| `python/iresiphi/_native.pyi` | Types of the compiled module |
+| `bindings/node/src/authoring.ts`, `files.ts` | The same as `authoring.py` and `files.py`, in TypeScript |
+| `bindings/node/runtime.js` | The recipe, run and result handles over the native addon |
+| `bindings/node/index.js` | What the package exports |
+| `src/python.rs`, `bindings/node/src/lib.rs` | The native side of each binding |
+
 ## One run, step by step
 
 `rsp.run(recipe, files)` reaches `ExecutionContext::run` in `src/engine.rs`. With a
@@ -157,7 +172,10 @@ the finished directory into place in one step.
 
 ## Rules that hold everywhere
 
-- **Decimals are exact.** No value passes through a float, in any language.
+- **Decimals are exact.** No value passes through a float, in any language. The one
+  exception is an XLSX number cell, which the workbook itself stores as a binary double:
+  it is read to its shortest decimal text and rounded to the scale its binding declares
+  ([preview](preview.md)).
 - **Order does not depend on threads.** `parallel.rs` returns work in the order it was
   handed out, so a run gives the same rows and the same first error on any machine.
 - **A line whose lookup fails is not dropped.** It stays in the output with a status
