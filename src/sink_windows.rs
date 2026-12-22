@@ -12,7 +12,7 @@ pub use crate::bundle_reader::{read_bundle, visit_bundle_rows};
 use crate::{
     bundle::{
         BudgetWriter, MANIFEST_FILE, SCHEMA_FILE, bundle_file_name, csv_text, fail, io_error,
-        lexical, schema_columns, under_output_root, writer_error,
+        lexical, schema_columns, under_output_root, write_json_file, writer_error,
     },
     bundle_columnar::{ColumnarWriter, TableSchema},
     cancel::{Cancellation, RunPhase},
@@ -601,7 +601,7 @@ impl<'a> Staged<'a> {
             cancel: self.cancel.flag(),
             evidence: false,
         };
-        serde_json::to_writer(writer, value).map_err(|e| writer_error(e.to_string()))
+        write_json_file(writer, value)
     }
     fn publish(
         &mut self,
