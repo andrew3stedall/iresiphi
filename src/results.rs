@@ -5,6 +5,7 @@
 //! counts what passes: rows per table, evidence records per kind, and the exact
 //! serialized size the memory result has, so budgets and the manifest are the same
 //! whichever destination a run has.
+use crate::names::names;
 use crate::{
     admission::serialized_size,
     engine::Table,
@@ -14,23 +15,19 @@ use crate::{
 use serde_json::json;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-/// The evidence tables, in the order of the memory result's evidence fields.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Record {
-    Primary,
-    Candidate,
-    Detail,
-    Allocation,
-    Duplicate,
+names! {
+    /// The evidence tables, in the order of the memory result's evidence fields. A caller
+    /// asks for this evidence by its word.
+    pub(crate) enum Record {
+        Primary = "primary",
+        Candidate = "candidate",
+        Detail = "detail",
+        Allocation = "allocation",
+        Duplicate = "duplicate",
+    }
 }
 impl Record {
-    pub(crate) const ALL: [Record; 5] = [
-        Record::Primary,
-        Record::Candidate,
-        Record::Detail,
-        Record::Allocation,
-        Record::Duplicate,
-    ];
+    pub(crate) const COUNT: usize = Self::ALL.len();
     pub(crate) fn table(self) -> &'static str {
         match self {
             Record::Primary => "_evidence",
@@ -40,17 +37,8 @@ impl Record {
             Record::Duplicate => "_duplicate_evidence",
         }
     }
-    /// What a caller asks for this evidence by.
-    pub(crate) fn kind(self) -> &'static str {
-        match self {
-            Record::Primary => "primary",
-            Record::Candidate => "candidate",
-            Record::Detail => "detail",
-            Record::Allocation => "allocation",
-            Record::Duplicate => "duplicate",
-        }
-    }
-    fn index(self) -> usize {
+    /// Its place in an array of [`Record::COUNT`] items.
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 }
@@ -107,7 +95,7 @@ pub(crate) trait Rows {
 #[derive(Default)]
 pub(crate) struct Retained {
     pub(crate) tables: BTreeMap<String, Table>,
-    pub(crate) records: [Vec<serde_json::Value>; 5],
+    pub(crate) records: [Vec<serde_json::Value>; Record::COUNT],
 }
 impl Rows for Retained {
     fn retains(&self) -> bool {
@@ -247,7 +235,7 @@ pub(crate) struct Encoder {
     columns: Option<Arc<[String]>>,
     text: Vec<u8>,
     ends: Vec<usize>,
-    evidence: [Vec<u8>; 5],
+    evidence: [Vec<u8>; Record::COUNT],
 }
 pub(crate) fn encoding_error(e: serde_json::Error) -> Error {
     Error::new("INTERNAL_ERROR", Phase::Execution, e.to_string())
@@ -361,7 +349,7 @@ impl Items {
 pub(crate) struct Results<'r> {
     rows: &'r mut dyn Rows,
     tables: BTreeMap<String, Items>,
-    records: [Items; 5],
+    records: [Items; Record::COUNT],
     /// Serialized bytes of every item so far; the exact total adds only structure.
     items: usize,
     limit: usize,
@@ -377,7 +365,7 @@ impl<'r> Results<'r> {
         Self {
             rows,
             tables: BTreeMap::new(),
-            records: [Items::default(); 5],
+            records: [Items::default(); Record::COUNT],
             items: 0,
             limit,
             candidate_pairs: policy.limits.candidate_pairs,
@@ -448,7 +436,7 @@ impl<'r> Results<'r> {
         for item in items {
             self.encoded(table, item?, encoder)?;
         }
-        for kind in Record::ALL {
+        for &kind in Record::ALL {
             let rows = &encoder.evidence[kind.index()];
             if !rows.is_empty() {
                 self.rows.evidence_rows(kind, rows)?;

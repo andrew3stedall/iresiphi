@@ -2,9 +2,10 @@
 use super::{
     check,
     expressions::reduce,
+    measure_subject,
     reasons::{Causes, group_reason},
     status::{RowStatus, Standing},
-    tag_expr,
+    tag_expr, tag_filter, tag_measure,
 };
 use crate::{model::*, scalar::DistinctKey};
 use std::{
@@ -86,13 +87,7 @@ pub(super) fn group(
                     aggregate.function,
                     aggregate.order_statistic.as_deref(),
                 )
-                .map_err(|e| {
-                    tag_expr(
-                        e,
-                        format!("output:{}/aggregate:{}", output.id, aggregate.name),
-                        &aggregate.name,
-                    )
-                })?,
+                .map_err(|e| tag_measure(e, output, aggregate))?,
             );
         }
         // A measure that skipped null inputs is never labelled complete.
@@ -135,8 +130,7 @@ pub(super) fn group(
             result.insert(column.name.clone(), value);
         }
         if let Some(predicate) = &output.filter {
-            let selected = finished(predicate, &result)
-                .map_err(|e| tag_expr(e, format!("output:{}/filter", output.id), "filter"))?;
+            let selected = finished(predicate, &result).map_err(|e| tag_filter(e, output))?;
             if selected != (Value::Boolean { value: true }) {
                 continue;
             }
@@ -202,7 +196,7 @@ fn check_context(
             affected.len()
         ),
     )
-    .with_subject(format!("output:{}/aggregate:{}", output.id, aggregate.name))
+    .with_subject(measure_subject(output, aggregate))
     .with_check("aggregate.context")
     .with_affected(affected.len(), affected.iter().map(|m| &m.reference))
     .with_values(

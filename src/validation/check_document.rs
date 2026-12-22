@@ -7,6 +7,7 @@ use super::{
     loading::machine_paths,
 };
 use crate::model::*;
+use crate::results::Record;
 use std::collections::BTreeSet;
 
 /// The version of the document format that this build reads.
@@ -81,15 +82,10 @@ pub(super) fn check_capabilities(r: &Recipe, faults: &mut Faults) {
     }
 }
 
-/// Names that a result directory uses for its own files.
-const RESERVED_OUTPUTS: [&str; 6] = [
-    "_evidence",
-    "_candidate_evidence",
-    "_detail_evidence",
-    "_reconciliation",
-    "_allocation_evidence",
-    "_duplicate_evidence",
-];
+/// Whether a result directory uses the name `id` for a table of its own.
+fn is_reserved_output(id: &str) -> bool {
+    id == "_reconciliation" || Record::ALL.iter().any(|record| record.table() == id)
+}
 
 pub(super) fn check_identifiers(r: &Recipe, faults: &mut Faults) {
     check_declaration_ids(r, faults);
@@ -148,7 +144,7 @@ fn check_declaration_ids(r: &Recipe, faults: &mut Faults) {
 /// An output and its columns have names that a result can use.
 fn check_output_names(out: &Output, faults: &mut Faults) {
     let subject = format!("output:{}", out.id);
-    if RESERVED_OUTPUTS.contains(&out.id.as_str()) {
+    if is_reserved_output(&out.id) {
         let message = format!("output {} is reserved for bundle metadata", out.id);
         faults.fail(&subject, error("DUPLICATE_ID", message));
     }

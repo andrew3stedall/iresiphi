@@ -443,16 +443,8 @@ impl PyRecipe {
         data_checks: &str,
     ) -> PyResult<Py<PyAny>> {
         let recipe = self.snapshot(py)?;
-        let data_checks = DataChecks::named(data_checks).ok_or_else(|| {
-            iresiphi_error(
-                py,
-                &record(
-                    "UNSUPPORTED_OPERATION",
-                    Phase::Validation,
-                    "data_checks accepts none or full; there is no sampled mode",
-                ),
-            )
-        })?;
+        let data_checks = DataChecks::parse(data_checks)
+            .map_err(|error| iresiphi_error(py, &error.completed()))?;
         let report = match (bindings, policy) {
             (None, None) => {
                 if data_checks != DataChecks::None {
@@ -1076,7 +1068,6 @@ impl PyRun {
         Ok(PyRows {
             run: slf,
             order: Self::columns(&report, table),
-            records: Records::Table,
             name: table.to_owned(),
             next: Guarded::new(Some(0)),
         })
@@ -1174,7 +1165,6 @@ struct PyRows {
     run: Py<PyRun>,
     /// Kept, since looking it up again for each row is slow.
     order: Vec<String>,
-    records: Records,
     name: String,
     next: Guarded<Option<usize>>,
 }
@@ -1185,7 +1175,7 @@ impl PyRows {
     }
     fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let run = self.run.get();
-        run.claim(py, self.records, &self.name, &self.next, 1)?
+        run.claim(py, Records::Table, &self.name, &self.next, 1)?
             .map(|(report, range)| {
                 let row = &PyRun::table(py, &report, &self.name)?[range.start];
                 copy_row(py, &self.order, row)

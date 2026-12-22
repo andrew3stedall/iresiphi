@@ -232,6 +232,19 @@ names! {
     }
 }
 
+impl DataChecks {
+    /// [`DataChecks::named`], or the error for any other word.
+    pub fn parse(word: &str) -> Result<Self> {
+        Self::named(word).ok_or_else(|| {
+            Error::new(
+                "UNSUPPORTED_OPERATION",
+                Phase::Validation,
+                "data_checks accepts none or full; there is no sampled mode",
+            )
+        })
+    }
+}
+
 /// `validate(recipe, bindings, policy)`. With [`DataChecks::None`] it adds
 /// binding/access feasibility without reading file contents; [`DataChecks::Full`]
 /// scans every selected source population.
@@ -301,7 +314,7 @@ fn access_check(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Check 
         coverage: "declared bindings and local file metadata; file contents not scanned".into(),
         diagnostic: feasibility
             .err()
-            .and_then(|e| crate::engine::finalize(vec![e.with_check("access")], recipe).pop()),
+            .map(|e| crate::engine::finalize_one(e.with_check("access"), recipe)),
     }
 }
 
@@ -335,9 +348,7 @@ fn schema_check(
         id: "source_schema".into(),
         status,
         coverage,
-        diagnostic: schema
-            .err()
-            .and_then(|e| crate::engine::finalize(vec![e], recipe).pop()),
+        diagnostic: schema.err().map(|e| crate::engine::finalize_one(e, recipe)),
     }
 }
 
@@ -418,7 +429,7 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
     let feasible = feasibility.is_ok();
     let diagnostic = feasibility
         .err()
-        .and_then(|e| crate::engine::finalize(vec![e], recipe).pop());
+        .map(|e| crate::engine::finalize_one(e, recipe));
     // With a lenient copy of the policy the plan always resolves, so explain can
     // still show each placement and reason when the real policy is infeasible.
     let mut lenient = policy.clone();

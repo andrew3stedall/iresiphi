@@ -1,6 +1,7 @@
 //! The run report and its manifest, from what a run produced or how it failed.
 use super::{Execution, RunReport, RunStatus, progress::Progress};
 use crate::model::*;
+use crate::results::Record;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -22,6 +23,11 @@ pub(crate) fn failed(id: String, error: Error, started: Instant) -> RunReport {
         diagnostics: vec![error],
         manifest: serde_json::json!({"run_id":id,"complete":false,"checks":{"data":"incomplete"},"elapsed_ms":started.elapsed().as_millis()}),
     }
+}
+
+/// [`finalize`] for one diagnostic.
+pub(crate) fn finalize_one(diagnostic: Error, recipe: &Recipe) -> Error {
+    finalize(vec![diagnostic], recipe).remove(0)
 }
 
 /// Complete every published diagnostic: affected outputs from its subject, check
@@ -118,9 +124,9 @@ pub(super) fn success_manifest(
         "output_schema": crate::validation::output_schema(recipe),
         "evidence": {
             "level": policy.evidence,
-            "primary_rows": run.records[0],
-            "candidate_rows": run.records[1],
-            "detail_rows": run.records[2],
+            "primary_rows": run.records[Record::Primary.index()],
+            "candidate_rows": run.records[Record::Candidate.index()],
+            "detail_rows": run.records[Record::Detail.index()],
             "complete": true,
             "bounds": {"candidate_pairs": policy.limits.candidate_pairs, "output_bytes": policy.limits.output_bytes},
         },
@@ -139,10 +145,10 @@ pub(super) fn success_manifest(
     }
     if !run.allocations.is_empty() {
         manifest["allocations"] = serde_json::json!(run.allocations);
-        manifest["evidence"]["allocation_rows"] = run.records[3].into();
+        manifest["evidence"]["allocation_rows"] = run.records[Record::Allocation.index()].into();
     }
     if recipe.sources.iter().any(|s| !s.unique.is_empty()) {
-        manifest["evidence"]["duplicate_rows"] = run.records[4].into();
+        manifest["evidence"]["duplicate_rows"] = run.records[Record::Duplicate.index()].into();
     }
     manifest
 }
@@ -155,7 +161,7 @@ pub(super) fn finish_failed(
     policy: &Policy,
     progress: &Progress,
 ) -> RunReport {
-    let error = finalize(vec![error], recipe).remove(0);
+    let error = finalize_one(error, recipe);
     let mut manifest = manifest_base(&id, recipe, policy, progress, started);
     let fields = serde_json::json!({
         "source_rows": "incomplete",

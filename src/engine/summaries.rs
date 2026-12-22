@@ -6,7 +6,7 @@ use super::{
     groups::{GroupRow, Grouping, Member, group, group_key},
     reasons::{Causes, text_bytes},
     status::{RowStatus, Standing},
-    tag_expr,
+    tag_expr, tag_measure, tag_measure_filter,
 };
 use crate::{
     evidence,
@@ -447,21 +447,20 @@ fn member(
     values.insert("_reason", row.reason.clone());
     let mut inputs = Vec::with_capacity(output.aggregates.len());
     for aggregate in &output.aggregates {
-        let tagged = |e, label: &str| {
-            let subject = format!("output:{}/aggregate:{}", output.id, aggregate.name);
-            tag_expr(e, subject, label)
-        };
         // The filter decides first: an input it leaves out cannot fail the run.
         let counted = match &aggregate.filter {
             Some(filter) => {
                 let selected = evaluate(filter, &values)
-                    .map_err(|e| tagged(e, &format!("{} filter", aggregate.name)))?;
+                    .map_err(|e| tag_measure_filter(e, output, aggregate))?;
                 selected == (Value::Boolean { value: true })
             }
             None => true,
         };
         inputs.push(if counted {
-            Some(evaluate(&aggregate.expr, &values).map_err(|e| tagged(e, &aggregate.name))?)
+            Some(
+                evaluate(&aggregate.expr, &values)
+                    .map_err(|e| tag_measure(e, output, aggregate))?,
+            )
         } else {
             None
         });

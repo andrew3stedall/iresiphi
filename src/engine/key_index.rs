@@ -191,7 +191,7 @@ impl KeyIndex {
 
     /// Most memory that building an index of `records` records on one thread reserves at
     /// any moment, whatever their keys. The shard and the slots are held throughout, and
-    /// so are `key_of` and, once made, `starts` and `next`. Beside those, [`build_whole`]
+    /// so are `key_of` and, once made, `starts` and `next`. Beside those, [`places`]
     /// holds `keys` and later `positions`, never both. `keys` has room for at most as many
     /// items as the next power of two, of eight bytes each, and `positions` for one of
     /// four bytes per record, so counting `keys` covers both. Each is largest when every
@@ -262,6 +262,42 @@ fn build_single(
     })
 }
 
+/// Where the positions of the records of each key go.
+struct Places {
+    /// As in [`Shard`].
+    starts: Vec<u32>,
+    /// Where the next position of each key goes.
+    next: Vec<u32>,
+    /// Room for every position.
+    positions: Vec<u32>,
+    /// Most records that share one key.
+    largest: usize,
+}
+
+/// Lay out the positions of `keys`, which are the first record of each key and how many
+/// have it.
+fn places(keys: Vec<(u32, u32)>, reservation: &MemoryReservation) -> Building<Places> {
+    let mut starts = counted_vec(reservation, keys.len() + 1)?;
+    let mut end = 0;
+    starts.push(0);
+    for &(_, count) in &keys {
+        end += count;
+        starts.push(end);
+    }
+    let largest = keys.iter().map(|(_, count)| *count).max().unwrap_or(0) as usize;
+    let mut next: Vec<u32> = counted_vec(reservation, keys.len())?;
+    next.extend_from_slice(&starts[..keys.len()]);
+    release(reservation, keys);
+    let mut positions = counted_vec(reservation, end as usize)?;
+    positions.resize(end as usize, 0);
+    Ok(Places {
+        starts,
+        next,
+        positions,
+        largest,
+    })
+}
+
 /// Index every record in one shard.
 fn build_whole(
     sides: &Sides<'_>,
@@ -308,20 +344,12 @@ fn build_whole(
             }
         };
     }
-    let mut starts = counted_vec(reservation, keys.len() + 1)?;
-    let mut end = 0;
-    starts.push(0);
-    for &(_, count) in &keys {
-        end += count;
-        starts.push(end);
-    }
-    let largest = keys.iter().map(|(_, count)| *count).max().unwrap_or(0) as usize;
-    // Where the next position of each key goes.
-    let mut next: Vec<u32> = counted_vec(reservation, keys.len())?;
-    next.extend_from_slice(&starts[..keys.len()]);
-    release(reservation, keys);
-    let mut positions = counted_vec(reservation, end as usize)?;
-    positions.resize(end as usize, 0);
+    let Places {
+        starts,
+        mut next,
+        mut positions,
+        largest,
+    } = places(keys, reservation)?;
     for (i, &key) in key_of
         .iter()
         .enumerate()
@@ -431,19 +459,12 @@ fn build_shard(
             key_of.push(key);
         }
     }
-    let mut starts = counted_vec(reservation, keys.len() + 1)?;
-    let mut end = 0u32;
-    starts.push(0);
-    for &(_, count) in &keys {
-        end += count;
-        starts.push(end);
-    }
-    let largest = keys.iter().map(|(_, count)| *count).max().unwrap_or(0) as usize;
-    let mut next: Vec<u32> = counted_vec(reservation, keys.len())?;
-    next.extend_from_slice(&starts[..keys.len()]);
-    release(reservation, keys);
-    let mut positions = counted_vec(reservation, end as usize)?;
-    positions.resize(end as usize, 0);
+    let Places {
+        starts,
+        mut next,
+        mut positions,
+        largest,
+    } = places(keys, reservation)?;
     let mut idx = 0usize;
     for bucket in buckets {
         for &(row, _) in &bucket {
