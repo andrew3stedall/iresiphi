@@ -1,0 +1,74 @@
+{
+ "about": "Invented responses in the shape of the FPL API, and results worked out from them by hand. Totals are player, team, games, points, average, best. Rolling is player, gameweek, points, average of three, status.",
+ "hash": "e719eb6496af9e59cfa410eae8b11f0fcd687aeac28400b25f3793f74e27b801",
+ "responses": {
+  "bootstrap-static": {"events": [
+    {"id": 1, "name": "Gameweek 1", "finished": true},
+    {"id": 2, "name": "Gameweek 2", "finished": true},
+    {"id": 3, "name": "Gameweek 3", "finished": true},
+    {"id": 4, "name": "Gameweek 4", "finished": true},
+    {"id": 5, "name": "Gameweek 5", "finished": false}],
+   "teams": [
+    {"id": 1, "name": "Alder", "short_name": "ALD"},
+    {"id": 2, "name": "Birch", "short_name": "BIR"},
+    {"id": 3, "name": "Cedar", "short_name": "CED"},
+    {"id": 4, "name": "Dune", "short_name": "DUN"}],
+   "total_players": 5,
+   "elements": [
+    {"id": 1, "web_name": "Ash", "team": 1, "form": "0.0", "news": ""},
+    {"id": 2, "web_name": "Brook", "team": 2, "form": "0.0", "news": ""},
+    {"id": 3, "web_name": "Cole", "team": 3, "form": "0.0", "news": ""},
+    {"id": 4, "web_name": "Drew", "team": 4, "form": "0.0", "news": ""},
+    {"id": 5, "web_name": "Ely", "team": 1, "form": "0.0", "news": ""}]},
+  "fixtures": [
+   {"id": 1, "event": 1, "finished": true, "kickoff_time": "2026-08-17T14:00:00Z", "team_h": 1, "team_a": 2},
+   {"id": 2, "event": 1, "finished": true, "kickoff_time": "2026-08-17T14:00:00Z", "team_h": 3, "team_a": 4},
+   {"id": 3, "event": 2, "finished": true, "kickoff_time": "2026-08-24T14:00:00Z", "team_h": 1, "team_a": 3},
+   {"id": 4, "event": 2, "finished": true, "kickoff_time": "2026-08-24T14:00:00Z", "team_h": 2, "team_a": 4},
+   {"id": 5, "event": 3, "finished": true, "kickoff_time": "2026-09-07T14:00:00Z", "team_h": 1, "team_a": 4},
+   {"id": 6, "event": 3, "finished": true, "kickoff_time": "2026-09-07T14:00:00Z", "team_h": 3, "team_a": 1},
+   {"id": 10, "event": 3, "finished": true, "kickoff_time": "2026-09-07T14:00:00Z", "team_h": 2, "team_a": 3},
+   {"id": 7, "event": 4, "finished": true, "kickoff_time": "2026-09-14T14:00:00Z", "team_h": 2, "team_a": 1},
+   {"id": 8, "event": 4, "finished": true, "kickoff_time": "2026-09-14T14:00:00Z", "team_h": 4, "team_a": 3},
+   {"id": 9, "event": null, "finished": false, "kickoff_time": null, "team_h": 4, "team_a": 2},
+   {"id": 11, "event": 5, "finished": false, "kickoff_time": "2026-09-21T14:00:00Z", "team_h": 1, "team_a": 4}],
+  "event/1/live": {"elements": [
+    {"id": 1, "stats": {"minutes": 90, "total_points": 9}, "explain": [{"fixture": 1, "stats": [{"identifier": "minutes", "points": 2, "value": 90, "points_modification": 0}, {"identifier": "goals_scored", "points": 4, "value": 1, "points_modification": 0}, {"identifier": "bonus", "points": 3, "value": 3, "points_modification": 0}]}], "modified": false},
+    {"id": 2, "stats": {"minutes": 90, "total_points": 2}, "explain": [{"fixture": 1, "stats": [{"identifier": "minutes", "points": 2, "value": 90, "points_modification": 0}]}], "modified": false},
+    {"id": 3, "stats": {"minutes": 0, "total_points": 0}, "explain": [{"fixture": 2, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}], "modified": false},
+    {"id": 4, "stats": {"minutes": 0, "total_points": 0}, "explain": [{"fixture": 2, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}], "modified": false}]},
+  "event/2/live": {"elements": [
+    {"id": 1, "stats": {"minutes": 60, "total_points": 2}, "explain": [{"fixture": 3, "stats": [{"identifier": "minutes", "points": 2, "value": 60, "points_modification": 0}]}], "modified": false},
+    {"id": 2, "stats": {"minutes": 0, "total_points": 0}, "explain": [{"fixture": 4, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}], "modified": false},
+    {"id": 3, "stats": {"minutes": 0, "total_points": 0}, "explain": [{"fixture": 3, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}], "modified": false},
+    {"id": 4, "stats": {"minutes": 90, "total_points": 0}, "explain": [{"fixture": 4, "stats": [{"identifier": "minutes", "points": 2, "value": 90, "points_modification": 0}, {"identifier": "own_goals", "points": -2, "value": 1, "points_modification": 0}]}], "modified": false}]},
+  "event/3/live": {"elements": [
+    {"id": 1, "stats": {"minutes": 120, "total_points": 5}, "explain": [{"fixture": 5, "stats": [{"identifier": "minutes", "points": 2, "value": 90, "points_modification": 0}, {"identifier": "assists", "points": 3, "value": 1, "points_modification": 0}]}, {"fixture": 6, "stats": [{"identifier": "minutes", "points": 1, "value": 30, "points_modification": 0}, {"identifier": "yellow_cards", "points": -1, "value": 1, "points_modification": 0}]}], "modified": false},
+    {"id": 2, "stats": {"minutes": 90, "total_points": 6}, "explain": [{"fixture": 10, "stats": [{"identifier": "minutes", "points": 2, "value": 90, "points_modification": 0}, {"identifier": "clean_sheets", "points": 4, "value": 1, "points_modification": 0}]}], "modified": false},
+    {"id": 3, "stats": {"minutes": 0, "total_points": 0}, "explain": [{"fixture": 6, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}, {"fixture": 10, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}], "modified": false},
+    {"id": 4, "stats": {"minutes": 0, "total_points": 0}, "explain": [{"fixture": 5, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}], "modified": false},
+    {"id": 5, "stats": {"minutes": 0, "total_points": 0}, "explain": [{"fixture": 5, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}, {"fixture": 6, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}], "modified": false}]},
+  "event/4/live": {"elements": [
+    {"id": 1, "stats": {"minutes": 90, "total_points": 12}, "explain": [{"fixture": 7, "stats": [{"identifier": "minutes", "points": 2, "value": 90, "points_modification": 0}, {"identifier": "goals_scored", "points": 8, "value": 2, "points_modification": 0}, {"identifier": "bonus", "points": 2, "value": 2, "points_modification": 0}]}], "modified": false},
+    {"id": 2, "stats": {"minutes": 80, "total_points": 6}, "explain": [{"fixture": 7, "stats": [{"identifier": "minutes", "points": 2, "value": 80, "points_modification": 0}, {"identifier": "goals_scored", "points": 4, "value": 1, "points_modification": 0}]}], "modified": false},
+    {"id": 3, "stats": {"minutes": 0, "total_points": 0}, "explain": [{"fixture": 8, "stats": [{"identifier": "minutes", "points": 0, "value": 0, "points_modification": 0}]}], "modified": false},
+    {"id": 4, "stats": {"minutes": 10, "total_points": -2}, "explain": [{"fixture": 8, "stats": [{"identifier": "minutes", "points": 1, "value": 10, "points_modification": 0}, {"identifier": "red_cards", "points": -3, "value": 1, "points_modification": 0}]}], "modified": false},
+    {"id": 5, "stats": {"minutes": 5, "total_points": 1}, "explain": [{"fixture": 7, "stats": [{"identifier": "minutes", "points": 1, "value": 5, "points_modification": 0}]}], "modified": false}]}},
+ "expected": {
+  "totals": [
+   ["Ash", "Alder", 4, 28, "7.00", 12],
+   ["Brook", "Birch", 3, 14, "4.67", 6],
+   ["Ely", "Alder", 1, 1, "1.00", 1],
+   ["Drew", "Dune", 2, -2, "-1.00", 0]],
+  "rolling": [
+   ["Ash", 1, 9, null, "incomplete"],
+   ["Ash", 2, 2, null, "incomplete"],
+   ["Ash", 3, 5, "5.33", "matched"],
+   ["Ash", 4, 12, "6.33", "matched"],
+   ["Brook", 1, 2, null, "incomplete"],
+   ["Brook", 3, 6, null, "incomplete"],
+   ["Brook", 4, 6, "4.67", "matched"],
+   ["Drew", 2, 0, null, "incomplete"],
+   ["Drew", 4, -2, null, "incomplete"],
+   ["Ely", 4, 1, null, "incomplete"]]}
+}

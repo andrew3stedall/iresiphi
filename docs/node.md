@@ -88,7 +88,7 @@ in camel case, and options go in an object. These differ:
 Join conditions with `.and()`, never `&&`. JavaScript gives `a && b` the value
 of `b` alone, and neither the compiler nor the library can see that.
 
-[bindings/node/examples](../bindings/node/examples) has six recipes: an invoice review, a
+[bindings/node/examples](../bindings/node/examples) has seven recipes: player form from the live FPL API ([the quickstart](quickstart.md)), an invoice review, a
 summary of it, order totals summarised twice, sales and targets by customer and
 month, nested JSON invoices, and stacked freight layouts. Each compiles to the same recipe,
 with the same hash, as the Python example of that name.

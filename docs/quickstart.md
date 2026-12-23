@@ -1,19 +1,26 @@
-# Quickstart: one recipe, every month's files
+# Quickstart: from an API to finished tables
 
-Install the wheel into an empty directory, save a recipe, and run it on two monthly
-deliveries without changing it. Then trace what did not resolve, recover from a bad
-file, and repair the recipe when a source changes shape.
+One script fetches raw responses from the Fantasy Premier League (FPL) API and turns them
+into season totals and a rolling average for each player. It needs no account, no other
+package and no input files. The whole script is
+[`examples/quickstart/fpl.py`](../examples/quickstart/fpl.py), and
+[`bindings/node/examples/fpl.ts`](../bindings/node/examples/fpl.ts) is the same recipe in
+TypeScript, with the same hash.
 
-Every step is in [`examples/quickstart/quickstart.py`](../examples/quickstart/quickstart.py).
-It writes its own synthetic files, prints what each step finds and checks it. The
-release checks run it against each installed wheel, so the output below is what the
-release prints.
+FPL gives each footballer points for what they do in a match. The API answers in three
+shapes, and no single one has the answer:
+
+| Response | What it holds |
+| --- | --- |
+| `event/1/live`, one for each gameweek | Every points line, nested three levels deep: player, match, reason |
+| `fixtures` | The gameweek of each match |
+| `bootstrap-static` | The names of players and teams, and which gameweeks have finished |
 
 ## Install
 
 You need Linux x86_64 with glibc 2.28 or later and CPython 3.12 or 3.13. A source
-checkout also builds for CPython 3.14. See the
-[support matrix](support.md) for everything else.
+checkout also builds for CPython 3.14. See the [support matrix](support.md) for everything
+else.
 
 ### From a source checkout
 
@@ -23,249 +30,190 @@ To install from a clone of this repository, you also need Rust 1.94.0 (pinned in
 ```sh
 python3.12 -m venv .venv
 .venv/bin/pip install .
-.venv/bin/python examples/quickstart/quickstart.py work
+.venv/bin/python examples/quickstart/fpl.py
 ```
 
-Use `python3.13` or `python3.14` for those versions. `pip` invokes the pinned `maturin` build backend in
-`pyproject.toml` to compile the Rust extension; the first source build takes several
-minutes.
+Use `python3.13` or `python3.14` for those versions. `pip` invokes the pinned `maturin`
+build backend in `pyproject.toml` to compile the Rust extension; the first source build
+takes several minutes.
 
 ### From a release wheel
 
 Take the wheel for your Python and the release's `SHA256SUMS` file from the release
-record, and copy [`examples/quickstart/quickstart.py`](../examples/quickstart/quickstart.py)
-from the release's source into the same directory:
+record, and copy [`examples/quickstart/fpl.py`](../examples/quickstart/fpl.py) from the
+release's source into the same directory:
 
 ```sh
-mkdir invoice-review && cd invoice-review
+mkdir fpl && cd fpl
 python3.12 -m venv .venv
 grep cp312 SHA256SUMS | sed 's|ci-artifacts/dist/||' | sha256sum -c
 .venv/bin/pip install iresiphi-0.1.0-cp312-cp312-manylinux_2_28_x86_64.whl
-.venv/bin/python quickstart.py work
+.venv/bin/python fpl.py
 ```
 
 `SHA256SUMS` lists every file of the release under `ci-artifacts/dist/`, where the
 release checks built them; the `sed` drops that directory so `sha256sum` checks the
 wheel in the current directory. It must print `OK`.
 
-In either setup, the installed package has no Python dependencies. The script creates
-`work` and writes everything there. If `git` is installed, the script also keeps the
-saved recipe in a Git repository, so you can see how a change looks in review.
+In either setup, the installed package has no Python dependencies.
 
-## The files
+## 1. Describe the raw JSON
 
-A supplier sends one invoice a month as JSON, and the contract team sends an item
-mapping and dated rates as CSV:
-
-```
-work/deliveries/2026-11/invoices.json   invoice A-1101: 4 lines
-work/deliveries/2026-11/mapping.csv     supplier item text -> contract item
-work/deliveries/2026-11/rates.csv       contract rates with start and end dates
-work/deliveries/2026-12/...             the next month's files
-```
-
-Two November rates for fuel overlap, and November's mapping has no entry for
-`pallet fee`.
-
-## 1. Save the recipe
-
-The recipe says what one record of each file is, how they relate and what to
-calculate. It names no files.
+A `Record` says what one record is and what makes it unique. The first is one points line:
+player 1 earned 4 points in match 7 for `goals_scored`.
 
 ```python
-line = rsp.source("lines", InvoiceLine, array="/lines",
-                  header={"supplier": "/supplier", "invoice": "/invoice", "date": "/date"})
-mappings = rsp.source("mapping", ItemMapping)
-rates = rsp.source("rates", Rate)
+class Score(rsp.Record, identity=["player_id", "fixture_id", "reason"]):
+    player_id = rsp.integer()
+    fixture_id = rsp.integer()
+    reason = rsp.text()      # "minutes", "goals_scored", "bonus", ...
+    value = rsp.integer()    # such as 90 minutes or 2 goals
+    points = rsp.integer()   # the points earned for it
+```
 
-mapping = line.lookup(mappings, on={"supplier": line.supplier, "raw": line.item})
-rate = line.lookup(rates, on={"supplier": line.supplier, "item": mapping.item},
-                   when=rsp.valid_on(line.date, rates.start, rates.end))
-expected = (line.quantity * rate.rate).round(2)
+A source says where the records are. `nested` goes down one array at a time and says which
+fields to pick up at each level, so the JSON stays as the API sent it:
 
-review = rsp.output("review", one_row_per=line, columns={
-    "invoice": line.invoice, "id": line.id, "item": line.item,
-    "billed": line.billed, "expected": expected, "variance": line.billed - expected,
+```python
+scores = rsp.source("scores", Score, nested=[
+    ("/elements", {"player_id": "/id"}),
+    ("/explain", {"fixture_id": "/fixture"}),
+    ("/stats", {"reason": "/identifier", "value": "/value", "points": "/points"}),
+])
+fixtures = rsp.source("fixtures", Fixture, array="")
+players = rsp.source("players", Player, array="/elements")
+teams = rsp.source("teams", Team, array="/teams")
+```
+
+`array=""` means that the response is itself the list of records. The recipe names no URL
+and no file. `players` and `teams` are two sources in the same response.
+
+## 2. Join
+
+A lookup finds the one record that matches. The points lines do not say which gameweek
+they belong to, so that comes from the match, and the names come from the players and teams:
+
+```python
+fixture = scores.lookup(fixtures, on={"id": scores.fixture_id})
+player = scores.lookup(players, on={"id": scores.player_id})
+team = player.lookup(teams, on={"id": player.team})
+lines = rsp.output("lines", one_row_per=scores, columns={
+    "player_id": scores.player_id, "player": player.web_name, "team": team.name, "gw": fixture.event,
+    "reason": scores.reason, "value": scores.value, "points": scores.points,
 })
-by_invoice = rsp.output("by_invoice", one_row_per=review.invoice, columns={
-    "lines": rsp.count(review), "billed": review.billed.sum(), "variance": review.variance.sum(),
+```
+
+`team` is the player's current club, because that is all the API says. It is also shown for
+games played before a transfer.
+
+## 3. Aggregate
+
+Points lines become games, and games become totals. An output can read the output before it:
+
+```python
+minutes = lines.value.sum(where=lines.reason == "minutes")
+games = rsp.output("games", one_row_per=[lines.player_id, lines.player, lines.team, lines.gw], columns={
+    "minutes": minutes,
+    "points": lines.points.sum(),
+}, filter=minutes > 0)
+totals = rsp.output("totals", one_row_per=[games.player_id, games.player, games.team], columns={
+    "games": rsp.count(games),
+    "points": games.points.sum(),
+    "average": games.points.average(scale=2),
+    "best": games.points.max(),
 })
-rsp.recipe("Invoice review", [review, by_invoice]).save("work/review.iresiphi")
 ```
 
-`review.iresiphi` is indented JSON, written the same way each time, so a change to the
-recipe is a small diff. Its
-hash identifies what the recipe means, and does not change when it is saved or reopened.
+The filter drops the gameweeks in which a player was listed but did not play.
 
-```text
-== 1. Save the recipe and reopen it
-saved review.iresiphi hash c4006538aabc
-```
+`games` has one row per player and gameweek. When a team plays twice in one gameweek, the
+two matches count as one game. The example keeps this for simplicity. To separate them,
+put `scores.fixture_id` in the columns of `lines`, group `games` and `rolling` by it as well,
+and order the window of the next step by it after `gw`.
 
-## 2. Run the November delivery
+## 4. Roll
 
-Name each source's file when you run the recipe. A `destination` writes a bundle
-directory with one table for each output and the evidence tables.
+The rolling average reads the two rows before each row with `lag`:
 
 ```python
-november = {
-    "lines": rsp.json("work/deliveries/2026-11/invoices.json"),
-    "mapping": rsp.csv("work/deliveries/2026-11/mapping.csv"),
-    "rates": rsp.csv("work/deliveries/2026-11/rates.csv"),
-}
-recipe = rsp.load("work/review.iresiphi")
-result = rsp.run(recipe, november, destination="work/bundles/2026-11")
-tables = rsp.read_bundle("work/bundles/2026-11")
+by_player = {"value": "points", "partition_by": ["player_id"], "order_by": [{"field": "gw"}]}
+lagged = rsp.window("lagged", over=games, columns={
+    "prev1": {"function": "lag", "offset": 1, **by_player},
+    "prev2": {"function": "lag", "offset": 2, **by_player},
+})
+last3 = lagged.points.sum() + lagged.prev1.single() + lagged.prev2.single()
+rolling = rsp.output("rolling", one_row_per=[lagged.player_id, lagged.player, lagged.gw], columns={
+    "points": lagged.points.sum(),
+    "rolling_3": last3.to_decimal().divide(3, scale=2),
+})
 ```
 
-```text
-== 2. Run the November delivery
-status succeeded_with_unresolved
-  warning LOOKUP_UNMATCHED relationship:lines_mapping - 1 line(s)
-  warning LOOKUP_AMBIGUOUS relationship:lines_rates - 1 line(s)
-  line 1 service A  billed  110 expected 100.00 variance 10.00 matched
-  line 2 pallet fee billed   20 expected None variance None unmatched
-  line 3 fuel       billed   30 expected None variance None ambiguous
-  line 4 service A  billed   50 expected 50.00 variance 0.00 matched
-  invoice A-1101: 4 lines, billed 210, unresolved
-```
+It covers the last three games **the player appeared in**, not the last three gameweeks. A
+player who missed a month is averaged over the games on either side of it.
 
-Every line stays in `review`. A line that could not be priced keeps its billed amount, has
-no expected amount, and says why in `_status` and `_reason`. `by_invoice` reads `review`,
-and the run writes both. The invoice is `unresolved` because two of its lines are.
+The first two games have no average, because there are not three to average yet. Their
+`rolling_3` is `None` and their `_status` is `incomplete`. Nothing is dropped or guessed.
 
-## 3. Trace the unmapped line
+## 5. Fetch and run
 
-By default a run records evidence for each line that did not resolve. The record names
-the file, the place in it and the values read there:
+Fetching is plain Python. `rsp.json` takes the bytes of each response as they arrived, and a
+list of responses is read as one source:
 
 ```python
-unmapped = next(e for e in map(json.loads, (r["record_json"] for r in tables["_evidence"]))
-                if e["output"] == "review" and e["status"] == "unmatched")
+def fetch_all():
+    bootstrap = fetch("bootstrap-static")
+    finished = [event["id"] for event in json.loads(bootstrap)["events"] if event["finished"]]
+    if not finished:
+        sys.exit("No gameweek of this season has finished yet, so there are no points to add up.")
+    return {
+        "players": rsp.json(bootstrap),
+        "teams": rsp.json(bootstrap),
+        "fixtures": rsp.json(fetch("fixtures")),
+        "scores": rsp.json([fetch(f"event/{gw}/live") for gw in finished]),
+    }
 ```
-
-```text
-== 3. Trace the unmapped line (default evidence)
-  source lines at /lines/1
-  raw item 'pallet fee'
-  reason lines_rates unmatched: requires lines_mapping (lines_mapping unmatched: no candidate with an equal key)
-```
-
-The rate is unmatched because the mapping before it is. Add a mapping row for
-`pallet fee` to fix it.
-
-## 4. Find both overlapping rates
-
-A lookup with more than one candidate that disagree picks none of them.
-`_candidate_evidence` lists every candidate, with the line in the rates file each
-came from:
-
-```text
-== 4. Find both overlapping rate candidates
-  line at /lines/2 -> record:3 of rates: r2 rate 25 from 2026-01-01 to 2027-01-01 - ambiguous
-  line at /lines/2 -> record:4 of rates: r3 rate 28 from 2026-11-01 to open - ambiguous
-```
-
-`r2` should have ended when `r3` started. December's rates file corrects it.
-
-## 5. Explain the overcharge on line 1
-
-Line 1 matched, so default evidence does not record it. Run again with
-`rsp.policy(evidence="full")` to record every line, and read the records that line 1
-was priced from:
 
 ```python
-rsp.run(recipe, november, rsp.policy(evidence="full"), destination="work/bundles/2026-11-full")
+if __name__ == "__main__":
+    with rsp.run(recipe, fetch_all()) as result:
+        top = sorted(result.rows("totals"), key=lambda row: -row["points"])[:5]
+        for row in top:
+            print(row["player"], row["team"], row["games"], row["points"], row["average"])
+        print(f"{top[0]['player']}, game by game")
+        for row in sorted(result.rows("rolling"), key=lambda row: row["gw"]):
+            if row["player_id"] == top[0]["player_id"]:
+                print(row["gw"], row["points"], row["rolling_3"], row["_status"])
 ```
+
+On the invented responses that the tests use, it prints:
 
 ```text
-== 5. Explain the matched overcharge (full evidence)
-  line 1 quantity 2 billed 110 - matched
-   lines_mapping matched -> mapping record:2 {'id': 'm1', 'item': 'svc', 'raw': 'service A', 'supplier': 'A'}
-   lines_rates matched -> rates record:2 {'end': '', 'id': 'r1', 'item': 'svc', 'rate': '50', 'start': '2026-01-01', 'supplier': 'A'}
-  expected 2 x 50 = 100.00, so the line is 10.00 over
+Ash Alder 4 28 7.00
+Brook Birch 3 14 4.67
+Ely Alder 1 1 1.00
+Drew Dune 2 -2 -1.00
+Ash, game by game
+1 9 None incomplete
+2 2 None incomplete
+3 5 5.33 matched
+4 12 6.33 matched
 ```
 
-## 6. Run December's files with the saved recipe
+The columns of the first part are the player, team, games, points and average. Yours will
+show real players, and will change each week. Before the first gameweek of a season
+finishes, and when the API cannot be reached, the script says so and stops.
 
-December's files have the same structure, so the saved recipe runs on them unchanged,
-and the manifest records the same recipe hash:
+Ash played twice in gameweek 3, which is one row here. Brook missed gameweek 2, so Brook's
+one rolling average, 4.67, is of gameweeks 1, 3 and 4.
 
-```text
-== 6. Rebind the December delivery to the saved recipe
-status succeeded - recipe hash unchanged: True
-  line 1 service A  expected 150.00 matched
-  line 2 pallet fee expected 40.00 matched
-  line 3 fuel       expected 56.00 matched
-```
-
-## 7. Recover from a bad file
-
-January's invoice writes amounts with a decimal comma, such as `50,00`. The run stops
-before it writes anything, names the record and field, and says how to fix it:
-
-```text
-== 7. Recover from invalid input
-failed: INVALID_DECIMAL /lines/0, field billed: expected a decimal number such as 12.50; 2 records failed
-  fix: If the file writes its numbers another way, say how in its binding, such as number_format {"thousands": ",", "symbol": "$"} for CSV, JSON and XLSX files.
-  bundle written: False - staging left: []
-with number_format decimal=',': succeeded - recipe hash unchanged: True
-```
-
-The run created no bundle directory and left no staging directory. The fix belongs in
-the binding, `rsp.json(path, number_format={"decimal": ","})`, because it describes the
-file. The recipe and its hash stay the same.
-
-## 8. Repair the recipe when a source changes shape
-
-February's rates file renames the `rate` column to `unit_rate`. Bound validation reads
-only the files' headers and finds it before a run:
-
-```python
-report = rsp.validate(recipe, february)
-```
-
-```text
-== 8. Repair the recipe after a source changes shape
-valid False - INVALID_PROJECTION declared CSV column rate is not present in the source; the source has 1 column that no field reads
-  affects ['review', 'by_invoice']
-  fix: If the file now names the column differently, give the field that name as its path in the recipe, such as path="Rate" in Python or {path: 'Rate'} in TypeScript, and save it.
-```
-
-A binding cannot fix this, because the recipe reads a column that is not there. Before
-changing the recipe, `rsp.explain` shows which output columns read the rate, so a
-reviewer knows what the change can affect:
-
-```python
-schema = rsp.explain(recipe, february)["output_schema"]
-```
-
-```text
-  columns that read rates.rate: by_invoice.variance, review.expected, review.variance
-```
-
-Change the field to `rate = rsp.decimal(path="unit_rate")` and save the recipe again.
-`save` never overwrites a file, so save to a new name and move it into place. The saved
-recipe changes by one line:
-
-```text
-  saved recipe diff:
-    -            "path": "rate",
-    +            "path": "unit_rate",
-  new hash 5e157c25569e - was c4006538aabc
-status succeeded
-Done. The bundles are in work/bundles
-```
-
-The repaired recipe has a new hash, because it reads a different column. Runs record the
-hash of the recipe they ran, so the November and December bundles still name the
-revision that made them. To rerun one of them, check out that revision of
-`review.iresiphi` and run it on the same files.
+On 23 December 2026, a run of this recipe on the live API gave the official season points
+for all 469 players who had played.
 
 ## Next
 
+- [One recipe, every month's files](monthly-files.md) saves a recipe, runs it on new
+  deliveries, traces what did not resolve, and repairs it when a file changes shape.
 - [Write a recipe in Python](authoring.md) covers summaries, details, populations and stacks.
 - [Python developer reference](wiki/README.md) documents every class, function and expression.
 - [Node.js bindings](node.md) and [Use the Rust crate](rust.md) show how to run the same saved `.iresiphi` file from TypeScript or Rust.
-- [Trace a result back to its inputs](reconciliation.md) explains each evidence table.
 - The [support matrix](support.md) lists the supported sources, platforms and limits.

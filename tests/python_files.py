@@ -15,6 +15,7 @@ from pathlib import Path
 
 import iresiphi as rsp
 
+import python_fpl as fpl
 import python_support as support
 
 
@@ -474,16 +475,11 @@ class Files(unittest.TestCase):
 
 
 class Readme(unittest.TestCase):
-    def test_the_python_example_prints_what_the_readme_says(self):
-        text = (support.REPO / "README.md").read_text(encoding="utf-8")
-        program, = re.findall(r"^```python\n(.*?)^```", text, re.S | re.M)
-        expected, = re.findall(r"^```text\n(.*?)^```", text, re.S | re.M)
-        printed = io.StringIO()
-        with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
-            support.generated(os.path.join(folder, "invoice-demo"), 3)
-            with contextlib.redirect_stdout(printed):
-                exec(compile(program, "README.md", "exec"), {})
-        self.assertEqual(printed.getvalue(), expected)
+    def test_the_python_example_is_the_script_and_prints_what_the_readme_says(self):
+        program, = fpl.block("README.md", "python")
+        expected, = fpl.block("README.md", "text")
+        self.assertEqual(program, fpl.SCRIPT.read_text(encoding="utf-8"))
+        self.assertEqual(fpl.printed(lambda: exec(compile(program, "README.md", "exec"), {"__name__": "__main__"})), expected)
 
 
 if __name__ == "__main__":

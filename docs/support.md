@@ -56,7 +56,7 @@ Because `pyproject.toml` sets `features = ["python-abi3", "snowflake"]`, a local
 wheel built this way targets `cp312-abi3` (CPython 3.12 to 3.14) and includes the
 optional Snowflake adapter. Install the wheel from `target/wheels` in a fresh
 virtual environment for each of CPython 3.12, 3.13 and 3.14. Run the
-[quickstart](quickstart.md) and
+[monthly files guide](monthly-files.md) and
 `python -m unittest discover -s tests -p "python_*.py"` against the installed
 wheel. Run `cargo test --locked` and the [Node addon checks](node.md#build-and-package)
 on the same host to qualify the other entry points. These wheels are local build
@@ -134,7 +134,8 @@ process if you need a hard memory ceiling.
 
 ## Validation workflows
 
-The [quickstart](quickstart.md) is the release's clean-install check: it runs from an
-empty directory with only the wheel installed. Release qualification also runs two recipe
+The [monthly files guide](monthly-files.md) is the release's clean-install check: its script
+runs from an empty directory with only the wheel installed, and needs no network. The
+[quickstart](quickstart.md) reads a live API, so the checks run it on invented responses. Release qualification also runs two recipe
 workflows from public instructions, freight review and a non-freight operational report
 ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)).

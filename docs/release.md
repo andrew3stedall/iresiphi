@@ -33,7 +33,7 @@ The rehearsal publishes nothing. It writes its record to
    the description PyPI renders, and the contents scan finds no unexpected files, no
    home-directory paths, keys or credentials, and no relative links in the description.
 3. It builds a local package index from the upload set and installs from it offline into
-   fresh CPython 3.12 and 3.13 manylinux_2_28 containers, where the quickstart runs.
+   fresh CPython 3.12 and 3.13 manylinux_2_28 containers, where the [monthly files script](monthly-files.md) runs.
 4. CPython 3.11 and 3.14, free-threaded 3.14, PyPy 3.12 and musl must each find no
    matching distribution.
 
@@ -72,7 +72,7 @@ git push origin v<version>
 
 Upload the rehearsed files, which are the exact bytes that were qualified, to TestPyPI
 first. Then install from TestPyPI into a fresh supported container and run that
-version's quickstart:
+version's monthly files script:
 
 ```sh
 cd ci-artifacts/local/<sha>/release-rehearsal

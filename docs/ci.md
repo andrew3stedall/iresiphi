@@ -44,8 +44,8 @@ python3 scripts/ci/qualify.py ci-artifacts/local/<sha> > docs/release/<version>/
 
 `qualify.py` reads only that commit's evidence. It stops without writing a record
 if a job did not pass, a wheel's SHA-256 does not match `SHA256SUMS`, auditwheel does
-not report `manylinux_2_28_x86_64`, an installed-wheel suite failed, the quickstart
-failed, or a source the [support matrix](support.md) calls supported was skipped or
+not report `manylinux_2_28_x86_64`, an installed-wheel suite failed, the [monthly
+files script](monthly-files.md) failed, or a source the [support matrix](support.md) calls supported was skipped or
 failed on either wheel. The record lists each artifact's checksum, each job's
 outcome, each skipped or ignored test and why, the source checks on each wheel, and
 the workload outcomes. The wheels and checksums handed on are the ones named in the

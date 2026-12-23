@@ -338,7 +338,7 @@ test('inspect lists the sheets and tables that a run needs by name', async t => 
 
 describe('the README example', () => {
   const blocks = language => [...fs.readFileSync('../../README.md', 'utf8').matchAll(new RegExp(`^\`\`\`${language}\n(.*?)^\`\`\``, 'gms'))].map(match => match[1]);
-  test('compiles with type checking and prints what the README says', t => {
+  test('is the example file, compiles with type checking and prints what the README says', t => {
     const {root} = temporary(t);
     const modules = path.join(root, 'node_modules', '@iresiphi');
     fs.mkdirSync(modules, {recursive: true});
@@ -346,17 +346,11 @@ describe('the README example', () => {
     fs.symlinkSync(path.resolve('node_modules/@types'), path.join(root, 'node_modules', '@types'));
     const [program, ...others] = blocks('ts'), [expected] = blocks('text');
     assert.equal(others.length, 0);
-    fs.writeFileSync(path.join(root, 'review.ts'), program);
-    execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--strict', '--target', 'ES2022', '--module', 'node16', '--types', 'node', 'review.ts'],
+    assert.equal(program, fs.readFileSync('examples/fpl.ts', 'utf8'));
+    fs.writeFileSync(path.join(root, 'fpl.ts'), program);
+    execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--strict', '--target', 'ES2022', '--module', 'node16', '--types', 'node', 'fpl.ts'],
       {cwd: root, stdio: ['ignore', 'inherit', 'inherit']});
-    const data = path.join(root, 'invoice-demo');
-    fs.mkdirSync(data);
-    // What scripts/generate_fixture.py writes, without needing Python here.
-    fs.writeFileSync(path.join(data, 'a.json'), JSON.stringify({supplier: 'A', date: '2026-11-12', currency: 'AUD', lines: [
-      {invoice: 'A1', id: '1', item: 'service A', quantity: '2', billed: '110'},
-      {invoice: 'A1', id: '3', item: 'unknown', quantity: '1', billed: '20'}]}));
-    fs.writeFileSync(path.join(data, 'mapping.csv'), 'id,supplier,raw,item\nm1,A,service A,shared\nm2,B,service B,shared\n');
-    fs.writeFileSync(path.join(data, 'rates.csv'), 'id,supplier,item,rate,start,end\nr1,A,shared,50,2026-01-01,2030-01-01\nr2,B,shared,45,2026-01-01,2030-01-01\n');
-    assert.equal(execFileSync(process.execPath, ['review.js'], {cwd: root, encoding: 'utf8'}), expected.replaceAll('None', 'null'));
+    assert.equal(execFileSync(process.execPath, ['--require', path.resolve('test/fixtures/fpl_api.js'), 'fpl.js'], {cwd: root, encoding: 'utf8'}),
+      expected.replaceAll('None', 'null'));
   });
 });

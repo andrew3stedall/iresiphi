@@ -108,7 +108,8 @@ Keep these invariants in mind when writing or generating Iresiphi code:
 
 ## Guides and Deeper Reading
 
-- [Quickstart](../quickstart.md). Install, save a recipe, run monthly deliveries, trace failures, and repair schema changes.
+- [Quickstart](../quickstart.md). Install, and go from the raw responses of an API to finished tables.
+- [One recipe, every month's files](../monthly-files.md). Save a recipe, run monthly deliveries, trace failures, and repair schema changes.
 - [Write a recipe in Python](../authoring.md). End-to-end authoring guide in one page.
 - [Dataset modeling guide](../modeling.md). Worked multi-source scenarios (invoice reconciliation, order payments and shipments, grain changes).
 - [Trace a result back to its inputs](../reconciliation.md). Tracing invoice lines through mappings, rates, and evidence.
