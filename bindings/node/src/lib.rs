@@ -3,7 +3,10 @@ use iresiphi::{
     CancellationToken, ExecutionContext, Recipe, access::Access, model::Phase,
     validation::DataChecks,
 };
-use napi::{Env, JsString, Task, bindgen_prelude::AsyncTask};
+use napi::{
+    Env, JsString, Task,
+    bindgen_prelude::{AsyncTask, Uint8Array},
+};
 use napi_derive::napi;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -26,13 +29,20 @@ fn parse<T: serde::de::DeserializeOwned>(
 ) -> Result<T, iresiphi::Error> {
     serde_json::from_str(text).map_err(|e| iresiphi::Error::new(code, phase, e.to_string()))
 }
+/// What JavaScript holds in memory, copied so that a worker thread can read it.
+fn copied(contents: Option<Vec<Uint8Array>>) -> Vec<Vec<u8>> {
+    let contents = contents.unwrap_or_default();
+    contents.iter().map(|bytes| bytes.to_vec()).collect()
+}
 fn access(
     bindings: &str,
+    contents: Option<Vec<Uint8Array>>,
     policy: Option<&str>,
     destination: Option<&str>,
 ) -> Result<Access, iresiphi::Error> {
-    iresiphi::access::resolve(
+    iresiphi::access::resolve_with(
         parse(bindings, "INVALID_BINDING", Phase::Binding)?,
+        copied(contents),
         policy
             .map(|policy| parse(policy, "INVALID_POLICY", Phase::Policy))
             .transpose()?,
@@ -46,6 +56,7 @@ pub fn inspect_recipe(
     bindings: Option<String>,
     policy: Option<String>,
     data_checks: Option<String>,
+    contents: Option<Vec<Uint8Array>>,
 ) -> String {
     envelope((|| {
         let recipe = Recipe::from_json(&text)?;
@@ -55,7 +66,7 @@ pub fn inspect_recipe(
         };
         let bound = match (bindings, policy) {
             (None, None) => None,
-            (Some(b), p) => Some(access(&b, p.as_deref(), None)?),
+            (Some(b), p) => Some(access(&b, contents, p.as_deref(), None)?),
             (None, Some(_)) => {
                 return Err(iresiphi::Error::new(
                     "INVALID_ARGUMENT",
@@ -107,7 +118,12 @@ pub fn inspect_recipe(
 }
 /// A recipe drawn as one HTML page, with the files and the counts of a run if given.
 #[napi]
-pub fn draw_recipe(text: String, bindings: Option<String>, run: Option<String>) -> String {
+pub fn draw_recipe(
+    text: String,
+    bindings: Option<String>,
+    run: Option<String>,
+    contents: Option<Vec<Uint8Array>>,
+) -> String {
     #[derive(serde::Deserialize)]
     struct Finished {
         manifest: Value,
@@ -116,7 +132,7 @@ pub fn draw_recipe(text: String, bindings: Option<String>, run: Option<String>) 
     envelope((|| {
         let recipe = Recipe::from_json(&text)?;
         let bindings = match bindings {
-            Some(bindings) => Some(access(&bindings, None, None)?.bindings),
+            Some(bindings) => Some(access(&bindings, contents, None, None)?.bindings),
             None => None,
         };
         let run: Option<Finished> = match run {
@@ -205,6 +221,7 @@ pub fn execute(
     destination: Option<String>,
     cancel: &CancelToken,
     bundle_format: Option<String>,
+    contents: Option<Vec<Uint8Array>>,
 ) -> napi::Result<AsyncTask<RunTask>> {
     let prepare = || -> Result<RunTask, iresiphi::Error> {
         let format =
@@ -219,7 +236,12 @@ pub fn execute(
         Ok(RunTask {
             format,
             recipe: Recipe::from_json(&text)?,
-            access: access(&bindings, policy.as_deref(), destination.as_deref())?,
+            access: access(
+                &bindings,
+                contents,
+                policy.as_deref(),
+                destination.as_deref(),
+            )?,
             cancel: cancel.inner.clone(),
         })
     };
@@ -249,13 +271,14 @@ pub fn inspect_file(
     file: String,
     key: Vec<String>,
     policy: Option<String>,
+    contents: Option<Vec<Uint8Array>>,
 ) -> napi::Result<AsyncTask<InspectTask>> {
     let prepare = || -> Result<InspectTask, iresiphi::Error> {
         let policy = policy
             .map(|policy| parse(&policy, "INVALID_POLICY", Phase::Policy))
             .transpose()?;
         let file = parse(&file, "INVALID_BINDING", Phase::Binding)?;
-        let (file, policy) = iresiphi::access::resolve_file(file, policy)?;
+        let (file, policy) = iresiphi::access::resolve_file(file, copied(contents), policy)?;
         Ok(InspectTask { file, key, policy })
     };
     prepare()

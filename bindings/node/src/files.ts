@@ -8,12 +8,15 @@
  * `csv(['sales-01.csv', 'sales-02.csv'])`. Every option then applies to every file. Each
  * record's evidence says which file it is in.
  *
+ * `json` also takes JSON held in memory, as bytes or as a parsed value, so that an API
+ * response needs no file: `json(Buffer.from(await response.arrayBuffer()))`.
+ *
  * Dates are read as `2026-12-31` and numbers as `-1234.50`, unless `Formats` says that the
  * file writes them another way.
  */
 import {resolve} from 'node:path';
 import type {Rounding} from '../document';
-import type {Binding, Data, Unnamed} from '../runtime';
+import type {Binding, Data, InMemory, Unnamed} from '../runtime';
 
 /** What a file writes around the digits of a number. `negative` is how it marks one below zero, beside a minus in front. */
 export interface NumberFormat {
@@ -51,18 +54,83 @@ export type Files = string | readonly string[];
 
 const location = (path: string): string => /^(az|abfss|s3|gs|postgres|postgresql):\/\//i.test(path) ? path : resolve(path);
 
-const file = (path: Files, adapter: Binding['adapter'], settings: {[name: string]: unknown} = {}): Binding => ({
-  path: typeof path === 'string' ? location(path) : path.map(location), adapter,
+const file = (path: Files, adapter: Binding['adapter'], settings: {[name: string]: unknown} = {}): Binding =>
+  binding(typeof path === 'string' ? location(path) : path.map(location), adapter, settings);
+
+const binding = (path: Binding['path'], adapter: Binding['adapter'], settings: {[name: string]: unknown}): Binding => ({
+  path, adapter,
   settings: Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined)) as {[name: string]: Data}});
 
 const written = ({dateFormat, timestampFormat, timezone, numberFormat}: Formats) => ({
   date_format: dateFormat, timestamp_format: timestampFormat, timezone, number_format: numberFormat});
 
+/** One input of `json`: a path, the bytes of a document, or the value that `JSON.parse` or `response.json()` returns. */
+export type JsonInput = string | Uint8Array | null | boolean | number | bigint | object;
+
+/** Why a value cannot be written as JSON: what it holds, by type and never by value. */
+class Unwritable extends Error {}
+
+/** How deep a parsed value may go before it is taken to contain itself. The reader allows fewer levels. */
+const PARSED_DEPTH = 512;
+
+/** The digits of a finite number without an exponent, which the reader refuses. */
+function digits(value: number): string {
+  const text = JSON.stringify(value), [number, power] = text.split('e');
+  if (power === undefined) return text;
+  const sign = number!.startsWith('-') ? '-' : '', [whole, fraction = ''] = number!.replace('-', '').split('.');
+  const all = whole! + fraction, point = whole!.length + Number(power);
+  if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${all}`;
+  return sign + (point >= all.length ? all.padEnd(point, '0') : `${all.slice(0, point)}.${all.slice(point)}`);
+}
+
+/** A parsed value as JSON. `JSON.stringify` would leave out or change what JSON cannot hold. */
+function parsed(value: unknown, depth = 0): string {
+  if (depth > PARSED_DEPTH) throw new Unwritable('it is nested too deeply, or contains itself');
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Unwritable('it holds a number that is NaN or infinite, which JSON cannot hold');
+    return digits(value);
+  }
+  // From, not map, so that a hole in a list is refused and not left out.
+  if (Array.isArray(value)) return `[${Array.from(value, item => parsed(item, depth + 1)).join()}]`;
+  const kind = typeof value === 'object' ? Object.getPrototypeOf(value) : undefined;
+  if (kind === null || (kind !== undefined && Object.getPrototypeOf(kind) === null))
+    return `{${Object.entries(value as object).map(([key, item]) => `${JSON.stringify(key)}:${parsed(item, depth + 1)}`).join()}}`;
+  throw new Unwritable(`it holds a ${typeof value === 'object' ? kind.constructor?.name ?? 'object' : typeof value}, which JSON cannot hold`);
+}
+
+/** `listed` says that the input is from a list, which may have been meant as one document. */
+function input(each: unknown, listed: boolean): string | InMemory {
+  if (typeof each === 'string') return location(each);
+  // A copy, so that later changes do not reach the run.
+  if (each instanceof Uint8Array) return {memory: Uint8Array.from(each)};
+  try {
+    return {memory: new TextEncoder().encode(parsed(each)), listed: listed && !Array.isArray(each)};
+  } catch (error) {
+    // A binding does not know its source, so the refusal is raised where the binding is used.
+    if (error instanceof Unwritable) return {refused: `the value given is not parsed JSON: ${error.message}`};
+    throw error;
+  }
+}
+
 /**
- * A JSON file. The recipe's source says where its rows are. `numberFormat` is for numbers
- * held as text. A JSON number is always read as it is.
+ * A JSON file, or JSON held in memory. The recipe's source says where its rows are.
+ *
+ * `path` can be the bytes of a document, such as the body of a response, or what
+ * `JSON.parse` returns. A string is always a path: pass JSON text as `Buffer.from(text)`.
+ * What is given is copied, so changing it later does not change a run.
+ *
+ * A list always means several inputs, each a path, bytes or a parsed value. A parsed
+ * document that is itself a list is one input, so wrap it: `json([response])`.
+ *
+ * Bytes keep every digit. `JSON.parse` makes `1.10` the number `1.1`, and rounds integers
+ * past 2^53, before they get here. A number is read by its shortest decimal form.
+ *
+ * `numberFormat` is for numbers held as text. A JSON number is always read as it is.
  */
-export const json = (path: Files, formats: Formats = {}): Binding => file(path, 'json', written(formats));
+export const json = (path: JsonInput | readonly JsonInput[], formats: Formats = {}): Binding =>
+  binding(Array.isArray(path) ? path.map(each => input(each, true)) : input(path, false), 'json', written(formats));
 
 /** An NDJSON file: one JSON value on each line, and each line is a row. Formats apply as in `json`. */
 export const ndjson = (path: Files, formats: Formats = {}): Binding => file(path, 'ndjson', written(formats));

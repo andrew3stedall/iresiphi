@@ -53,10 +53,14 @@ fn bound_feasibility(
     }
     let needs_local_roots = recipe.sources.iter().any(|source| {
         let binding = &bindings[&source.id];
-        binding.path.iter().any(|path| {
-            !crate::adapters::cloud_auth::is_remote_uri(path)
-                && crate::access::database_target_of(binding).is_none()
-        })
+        binding
+            .path
+            .iter()
+            .filter_map(SourceFile::path)
+            .any(|path| {
+                !crate::adapters::cloud_auth::is_remote_uri(path)
+                    && crate::access::database_target_of(binding).is_none()
+            })
     });
     if needs_local_roots && policy.allowed_read_roots.is_empty() {
         return Err(error("POLICY_DENIED", "no allowed read roots"));
@@ -78,7 +82,14 @@ fn bound_feasibility(
             if crate::access::database_target_of(binding).is_some() {
                 continue;
             }
-            for path in binding.path.iter() {
+            for file in binding.path.iter() {
+                let path = match file {
+                    SourceFile::Path(path) => path,
+                    SourceFile::Document(document) => {
+                        check_size(document.bytes().len() as u64, policy)?;
+                        continue;
+                    }
+                };
                 if crate::adapters::cloud_auth::is_remote_uri(path) {
                     continue;
                 }
@@ -109,7 +120,8 @@ fn check_binding(binding: &Binding, policy: &Policy) -> Result<()> {
         )?;
         return Ok(());
     }
-    binding.path.iter().try_for_each(|path| {
+    let mut paths = binding.path.iter().filter_map(SourceFile::path);
+    paths.try_for_each(|path| {
         if crate::adapters::cloud_auth::is_cloud_uri(path) {
             let uri = path
                 .to_str()
@@ -172,7 +184,11 @@ fn check_file(source: &str, path: &Path, policy: &Policy, adapter: Adapter) -> R
     if !metadata.is_file() {
         return Err(error("SOURCE_ACCESS", "source must be a file"));
     }
-    if metadata.len() > policy.limits.file_bytes as u64 {
+    check_size(metadata.len(), policy)
+}
+
+fn check_size(bytes: u64, policy: &Policy) -> Result<()> {
+    if bytes > policy.limits.file_bytes as u64 {
         return Err(error(
             "RESOURCE_LIMIT",
             "encoded source exceeds file budget",
@@ -451,11 +467,12 @@ pub fn explain_bound(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> J
         .iter()
         .map(|source| {
             let binding = bindings.get(&source.id);
+            let in_memory = binding.is_some_and(|b| b.path.iter().all(|f| f.path().is_none()));
             let mut read = json!({
                 "source": format!("source:{}", source.id),
                 "adapter": binding.map(|b| b.adapter),
                 "capabilities": binding.map(capabilities),
-                "location": "local",
+                "location": if in_memory { "memory" } else { "local" },
                 "scan": scan_of(&plan, &source.id),
                 "rows": null,
                 "bytes": null,

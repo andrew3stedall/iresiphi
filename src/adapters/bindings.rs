@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 /// A stable, path-free identity for one binding: a digest of its adapter, supplied
 /// locations and declared settings. Rebinding the same bytes elsewhere yields a new identity.
 pub(super) fn binding_identity(binding: &Binding) -> Result<String> {
-    let bytes = |path: &std::path::PathBuf| path.as_os_str().as_encoded_bytes().to_vec();
+    let bytes = |file: &SourceFile| file.name().as_os_str().as_encoded_bytes().to_vec();
     let paths: Vec<_> = binding.path.iter().map(bytes).collect();
     let (adapter, settings) = (&binding.adapter, &binding.settings);
     let declared = match paths.as_slice() {
@@ -50,8 +50,20 @@ fn check_files(binding: &Binding) -> Result<()> {
             },
         ));
     }
+    if binding.adapter != Adapter::Json && binding.path.iter().any(|f| f.document().is_some()) {
+        return Err(err(
+            "INVALID_BINDING",
+            format!(
+                "only json reads contents held in memory, not {}",
+                binding.adapter
+            ),
+        )
+        .with_remediation("Write the contents to a file, and give its path."));
+    }
+    // Two responses can hold the same, such as two empty pages, so only paths are compared.
     let mut seen = BTreeMap::new();
-    for (number, path) in (1..).zip(binding.path.iter()) {
+    let paths = (1..).zip(binding.path.iter());
+    for (number, path) in paths.filter_map(|(number, file)| Some((number, file.path()?))) {
         if let Some(first) = seen.insert(path.as_os_str(), number) {
             return Err(err(
                 "INVALID_BINDING",
@@ -62,6 +74,8 @@ fn check_files(binding: &Binding) -> Result<()> {
     Ok(())
 }
 
+const WRAP_A_LIST: &str = "A list is read as several documents, one for each item. If the list is itself one parsed response, wrap it in a list: json([response]).";
+
 /// What `e` says, of file `number` of a source that has several.
 pub(super) fn in_file(mut e: Error, files: &SourceFiles, number: usize) -> Error {
     // An error about records has said where they are.
@@ -69,6 +83,13 @@ pub(super) fn in_file(mut e: Error, files: &SourceFiles, number: usize) -> Error
         let count = files.count();
         e.message
             .insert_str(0, &format!("file {number} of {count}: "));
+    }
+    let document = files.iter().nth(number - 1).and_then(SourceFile::document);
+    if document.is_some_and(Document::is_listed)
+        && e.code == "INVALID_PROJECTION"
+        && e.message.contains("JSON array")
+    {
+        return e.with_remediation(WRAP_A_LIST);
     }
     e
 }
@@ -267,11 +288,8 @@ pub(crate) fn declared_format_in_words(
 fn files_in_words(files: &SourceFiles) -> String {
     /// A year of months.
     const SHOWN: usize = 12;
-    let name = |path: &std::path::PathBuf| match path.file_name() {
-        Some(name) => name.to_string_lossy().into_owned(),
-        None => String::new(),
-    };
-    let names: Vec<_> = files.iter().take(SHOWN).map(name).collect();
+    let shown = files.iter().take(SHOWN);
+    let names: Vec<_> = shown.map(SourceFile::short_name).collect();
     match files.count().saturating_sub(SHOWN) {
         0 => names.join(", "),
         more => format!("{} and {more} more", names.join(", ")),

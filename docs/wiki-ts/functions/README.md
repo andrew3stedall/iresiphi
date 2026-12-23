@@ -11,7 +11,7 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 | Function | Signature | Purpose |
 | --- | --- | --- |
 | [`csv`](#csv) | `csv(path, {headerRow?, encoding?, delimiter?, quote?, nullTokens?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a CSV file. |
-| [`json`](#json) | `json(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a JSON file (array path declared on `source()`). |
+| [`json`](#json) | `json(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a JSON file, or JSON held in memory (array path declared on `source()`). |
 | [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
 | [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?})` | Bind one sheet of an Excel workbook. |
 | [`sqlite`](#sqlite) | `sqlite(path, {table, timezone?})` | Bind one ordinary rowid table of a SQLite database. |
@@ -117,10 +117,15 @@ rsp.csv(
 ### `json`
 
 ```ts
-rsp.json(path: Files, formats?: Formats): Binding
+rsp.json(path: JsonInput | readonly JsonInput[], formats?: Formats): Binding
 ```
 
-- Reads a JSON file; the recipe's `source(..., {array, header, nested})` declares where rows live.
+- `JsonInput` is a path, a `Uint8Array` or `Buffer` with the bytes of a document, or a parsed value such as `await response.json()` returns.
+- A string is always a path. Pass JSON text as `Buffer.from(text)`.
+- A list always means several inputs, read as one source. A parsed document that is itself a list is wrapped: `rsp.json([response])`.
+- Bytes keep every digit: `rsp.json(Buffer.from(await response.arrayBuffer()))`. `JSON.parse` turns `1.10` into `1.1` and rounds integers past 2^53. A number is then read by its shortest decimal form. NaN and infinity are refused.
+- The input is copied when it is bound. [More on JSON held in memory](../../wiki/builders/runtime-bindings-policy.md#json-held-in-memory).
+- Reads a JSON file or document; the recipe's `source(..., {array, header, nested})` declares where rows live.
 - Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`).
 - `numberFormat` is for numbers held as text. A JSON number is read as it is.
 

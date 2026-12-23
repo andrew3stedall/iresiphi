@@ -22,7 +22,7 @@ use crate::model::*;
 use calamine::{Reader, Xlsx};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
-use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// Bound validation's schema inspection (`data_checks = "none"`): open every bound
@@ -142,7 +142,7 @@ pub fn inspect_schemas_with_cancel(
 fn inspect_schema(
     source: &Source,
     binding: &Binding,
-    path: &Path,
+    path: &SourceFile,
     policy: &Policy,
     total: &mut usize,
     expanded: &mut usize,
@@ -154,7 +154,7 @@ fn inspect_schema(
     match binding.adapter {
         Adapter::Csv => {
             let dialect = CsvDialect::from_binding(binding)?;
-            let text = to_utf8(binding, read()?, policy, cancel)?;
+            let text = to_utf8(binding, Arc::unwrap_or_clone(read()?), policy, cancel)?;
             inspect_csv(source, &text, &dialect, policy, cancel)
         }
         Adapter::Xlsx => {

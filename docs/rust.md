@@ -92,6 +92,7 @@ fn run_saved_recipe(recipe_path: &Path, data_dir: &Path, bundle_dir: &Path)
 ### In-memory runs, pipelines and bundle reading
 
 - **In-memory run.** Call `context.run(&recipe, &bindings, &policy, &cancel)` to keep output tables and evidence on the returned `RunReport` (`report.tables`, `report.evidence`).
+- **JSON in memory.** `iresiphi::model::Document::new(bytes).into()` is the `path` of a JSON binding that reads those bytes instead of a file. A `Vec<SourceFile>` mixes documents and paths, with `try_into`. Documents need no read root.
 - **Bundle formats.** Call `context.run_bundle_with_format(&recipe, &bindings, &policy, bundle_dir, format, &cancel)` (with `iresiphi::sink::BundleFormat::Csv`, `Parquet`, or `Arrow`) to write a columnar bundle instead of the default CSV bundle.
 - **Deferred pipeline.** `iresiphi::Pipeline::new(recipe, bindings, policy)` stores the inputs without opening files until you call `.explain()`, `.collect(&context, &cancel)`, `.run_bundle(&context, destination, &cancel)`, or `.run_bundle_with_format(&context, destination, format, &cancel)`.
 - **Inspect an unknown file.** Call `iresiphi::inspect(&binding, &keys, &policy)` to see tables, column types, formats and key uniqueness before writing a recipe.

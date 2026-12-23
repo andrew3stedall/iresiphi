@@ -53,7 +53,7 @@ export type RecordData = {[key: string]: unknown};
 
 ```ts
 export interface Binding {
-  path: string | readonly string[];
+  path: string | InMemory | readonly (string | InMemory)[]; // InMemory is made by json()
   adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'arrow' | 'parquet' | 'postgres' | 'snowflake';
   settings?: {[key: string]: Data};
 }

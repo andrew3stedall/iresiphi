@@ -14,7 +14,7 @@ use super::{
     },
     err,
 };
-use crate::model::{Binding, Bindings, Error, Phase, Policy, Result};
+use crate::model::{Binding, Bindings, Error, Phase, Policy, Result, SourceFile};
 use futures::TryStreamExt;
 use object_store::{
     ClientOptions, GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload,
@@ -27,7 +27,7 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize},
@@ -507,8 +507,8 @@ pub(super) fn expand_binding<'a>(
             binding.adapter,
             crate::model::Adapter::Sqlite | crate::model::Adapter::Onelake
         )
-        || !binding.path.iter().any(|path| {
-            path.to_str().is_some_and(|uri| {
+        || !binding.path.iter().any(|file| {
+            file.path().and_then(Path::to_str).is_some_and(|uri| {
                 super::cloud_auth::is_cloud_uri_str(uri) && (prefix_mode || uri.ends_with('/'))
             })
         })
@@ -528,11 +528,11 @@ fn expand_cloud_paths(
     binding: &Binding,
     policy: &Policy,
     cancel: &AtomicBool,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<SourceFile>> {
     let prefix_mode = setting_bool(&binding.settings, "prefix");
     let mut expanded = Vec::new();
     for path in binding.path.iter() {
-        let Some(raw) = path.to_str() else {
+        let Some(raw) = path.path().and_then(Path::to_str) else {
             expanded.push(path.clone());
             continue;
         };
@@ -555,7 +555,7 @@ fn expand_cloud_paths(
         })?;
         for uri in uris {
             check_read_uri(&uri, policy)?;
-            expanded.push(PathBuf::from(uri));
+            expanded.push(PathBuf::from(uri).into());
         }
     }
     Ok(expanded)

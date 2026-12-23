@@ -13,6 +13,11 @@ A list of paths is read as one source, in the order given, as when each month ha
 
 Every option then applies to every file. Each record's evidence says which file it is in.
 
+``json`` also takes JSON held in memory, as bytes or as a parsed value, so that an API
+response needs no file::
+
+    rsp.run(recipe, {"fixtures": rsp.json(response.read())})
+
 Dates are read as ``2026-12-31`` and numbers as ``-1234.50``, unless the file is said to
 write them another way. JSON, NDJSON, CSV and Excel files take two options for that.
 
@@ -35,31 +40,53 @@ in the file. ``{"Invoice": {"starts_with": "Printed on"}}`` takes the start of a
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path as LocalPath
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from . import _native
 from . import build as b
 
 type Path = str | os.PathLike[str]
 type Files = Path | Sequence[Path]
+type Parsed = Mapping[str, Any] | Sequence[Any] | int | float | Decimal | None
+type Json = Path | bytes | bytearray | memoryview | Parsed
 type DateFormat = str | Mapping[str, str]
 type LeaveOut = Mapping[str, str | Sequence[str] | Mapping[str, str | Sequence[str]]]
 type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
 
 
-def _file(path: Files, adapter: str, **settings: Any) -> dict[str, Any]:
-    def location(each: Path) -> str:
-        name = os.fspath(each)
-        if name.lower().startswith(("az://", "abfss://", "s3://", "gs://", "postgres://", "postgresql://")):
-            return name
-        return os.path.abspath(name)
+def _location(path: Path) -> str:
+    name = os.fspath(path)
+    if name.lower().startswith(("az://", "abfss://", "s3://", "gs://", "postgres://", "postgresql://")):
+        return name
+    return os.path.abspath(name)
 
+
+def _document(each: Any, listed: bool) -> str | dict[str, Any]:
+    """A path, or JSON held in memory as bytes that later changes do not reach.
+
+    ``listed`` says that ``each`` is from a list, which may have been meant as one document."""
+    if isinstance(each, (str, os.PathLike)):
+        return _location(each)
+    if isinstance(each, (bytes, bytearray, memoryview)):
+        return {"memory": bytes(each)}
+    written = _native.json_document(each)
+    if isinstance(written, str):
+        return {"refused": written}
+    return {"memory": written, "listed": listed and not isinstance(each, (list, tuple))}
+
+
+def _binding(path: Any, adapter: str, settings: Mapping[str, Any]) -> dict[str, Any]:
+    return b.binding(path, adapter, **{name: value for name, value in settings.items() if value is not None})
+
+
+def _file(path: Files, adapter: str, **settings: Any) -> dict[str, Any]:
     one = isinstance(path, (str, os.PathLike))
-    return b.binding(location(path) if one else [location(each) for each in path], adapter,
-                     **{name: value for name, value in settings.items() if value is not None})
+    return _binding(_location(path) if one else [_location(each) for each in path], adapter, settings)
 
 
 def _leave_out(rows: LeaveOut | None) -> dict[str, Any] | None:
@@ -71,15 +98,28 @@ def _leave_out(rows: LeaveOut | None) -> dict[str, Any] | None:
     return None if rows is None else {column: plain(texts) for column, texts in rows.items()}
 
 
-def json(path: Files, *, date_format: DateFormat | None = None,
+def json(path: Json | Iterable[Json], *, date_format: DateFormat | None = None,
          timestamp_format: DateFormat | None = None,
          timezone: DateFormat | None = None,
          number_format: NumberFormat | None = None) -> dict[str, Any]:
-    """A JSON file. The recipe's source says where its rows are.
+    """A JSON file, or JSON held in memory. The recipe's source says where its rows are.
+
+    ``path`` can be the ``bytes`` of a document, such as the body of a response, or what
+    ``json.loads`` returns. A ``str`` is always a path: pass JSON text as ``text.encode()``.
+    What is given is copied, so changing it later does not change a run.
+
+    A list always means several inputs, each a path, bytes or a parsed value. A parsed
+    document that is itself a list is one input, so wrap it: ``rsp.json([response])``.
+
+    Bytes keep every digit. ``json.loads`` makes ``1.10`` the float ``1.1`` before it gets
+    here, and a float is read by its shortest decimal form. A ``Decimal``, from
+    ``parse_float=Decimal``, is read exactly.
 
     ``number_format`` is for numbers held as text. A JSON number is always read as it is."""
-    return _file(path, "json", date_format=date_format, timestamp_format=timestamp_format,
-                 timezone=timezone, number_format=number_format)
+    one = isinstance(path, (str, os.PathLike, bytes, bytearray, memoryview, Mapping)) or not isinstance(path, Iterable)
+    return _binding(_document(path, False) if one else [_document(each, True) for each in path], "json",
+                    {"date_format": date_format, "timestamp_format": timestamp_format,
+                     "timezone": timezone, "number_format": number_format})
 
 
 def ndjson(path: Files, *, date_format: DateFormat | None = None,

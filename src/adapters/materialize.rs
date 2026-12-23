@@ -143,7 +143,16 @@ fn check_sizes(
         let Some(binding) = bindings.get(&source.id) else {
             continue;
         };
-        for (number, path) in (1..).zip(binding.path.iter()) {
+        for (number, input) in (1..).zip(binding.path.iter()) {
+            let path = match input {
+                SourceFile::Path(path) => path,
+                SourceFile::Document(document) => {
+                    let size = document.bytes().len();
+                    limit(size <= policy.limits.file_bytes, "encoded file bytes")
+                        .map_err(|e| tag_source(in_file(e, &binding.path, number), &source.id))?;
+                    continue;
+                }
+            };
             let Ok(file) = open_permitted(path, &policy.allowed_read_roots) else {
                 continue;
             };

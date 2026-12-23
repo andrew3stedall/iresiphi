@@ -838,28 +838,130 @@ pub struct Binding {
 }
 pub type Bindings = BTreeMap<String, Binding>;
 
-/// The files one source is read from, in the order their records are taken. There is
-/// always a first. A document gives one path, or a list of them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "OneOrMore", into = "OneOrMore")]
-pub struct SourceFiles {
-    first: PathBuf,
-    rest: Vec<PathBuf>,
+/// JSON held in memory that a source is read from in place of a file. Clones share the
+/// bytes, which do not change after it is made.
+#[derive(Clone)]
+pub struct Document {
+    bytes: std::sync::Arc<Vec<u8>>,
+    fingerprint: std::sync::Arc<str>,
+    name: PathBuf,
+    listed: bool,
 }
-#[derive(Serialize, Deserialize)]
+impl Document {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        use sha2::Digest;
+        let fingerprint = crate::validation::hex(&sha2::Sha256::digest(&bytes));
+        Self {
+            name: format!("memory:{fingerprint}").into(),
+            fingerprint: fingerprint.into(),
+            bytes: std::sync::Arc::new(bytes),
+            listed: false,
+        }
+    }
+    /// Mark an element of a parsed list, given by itself. The list may have been meant as
+    /// one document, and an error about its shape then says so.
+    pub(crate) fn listed(self, listed: bool) -> Self {
+        Self { listed, ..self }
+    }
+    pub(crate) fn is_listed(&self) -> bool {
+        self.listed
+    }
+    pub(crate) fn bytes(&self) -> &std::sync::Arc<Vec<u8>> {
+        &self.bytes
+    }
+    /// SHA-256 of the bytes, as a file's fingerprint is.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+}
+/// Without the bytes, which are data.
+impl std::fmt::Debug for Document {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Document").field(&self.fingerprint).finish()
+    }
+}
+
+/// One of the inputs a source is read from.
+#[derive(Debug, Clone)]
+pub enum SourceFile {
+    /// A local path, or the URI of a remote object or database.
+    Path(PathBuf),
+    Document(Document),
+}
+impl SourceFile {
+    /// What tells this input apart from others: its path, or for a document in memory a
+    /// name made from its contents. That name cannot be opened.
+    pub fn name(&self) -> &PathBuf {
+        match self {
+            Self::Path(path) => path,
+            Self::Document(document) => &document.name,
+        }
+    }
+    /// The path to open, unless the input is held in memory.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Path(path) => Some(path),
+            Self::Document(_) => None,
+        }
+    }
+    /// What a person calls this input: a file's name without its folder.
+    pub(crate) fn short_name(&self) -> String {
+        match self {
+            Self::Path(path) => {
+                let name = path.file_name().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            }
+            Self::Document(_) => "JSON in memory".into(),
+        }
+    }
+    pub fn document(&self) -> Option<&Document> {
+        match self {
+            Self::Path(_) => None,
+            Self::Document(document) => Some(document),
+        }
+    }
+}
+impl PartialEq for SourceFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.path().is_some() == other.path().is_some() && self.name() == other.name()
+    }
+}
+impl Eq for SourceFile {}
+impl From<PathBuf> for SourceFile {
+    fn from(path: PathBuf) -> Self {
+        Self::Path(path)
+    }
+}
+impl From<Document> for SourceFile {
+    fn from(document: Document) -> Self {
+        Self::Document(document)
+    }
+}
+
+/// The files one source is read from, in the order their records are taken. There is
+/// always a first. A document gives one path, or a list of them. Contents held in memory
+/// are not part of the written form, so only paths can be serialized.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "OneOrMore")]
+pub struct SourceFiles {
+    first: SourceFile,
+    rest: Vec<SourceFile>,
+}
+#[derive(Deserialize)]
 #[serde(untagged, expecting = "path must be a file, or a list of files")]
 enum OneOrMore {
     One(PathBuf),
     More(Vec<PathBuf>),
 }
 impl SourceFiles {
+    /// The path of the first, or for a document in memory its [`SourceFile::name`].
     pub fn first(&self) -> &PathBuf {
-        &self.first
+        self.first.name()
     }
-    pub fn iter(&self) -> impl Iterator<Item = &PathBuf> {
+    pub fn iter(&self) -> impl Iterator<Item = &SourceFile> {
         std::iter::once(&self.first).chain(&self.rest)
     }
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut SourceFile> {
         std::iter::once(&mut self.first).chain(&mut self.rest)
     }
     /// How many files there are.
@@ -869,6 +971,16 @@ impl SourceFiles {
 }
 impl From<PathBuf> for SourceFiles {
     fn from(first: PathBuf) -> Self {
+        SourceFile::from(first).into()
+    }
+}
+impl From<Document> for SourceFiles {
+    fn from(first: Document) -> Self {
+        SourceFile::from(first).into()
+    }
+}
+impl From<SourceFile> for SourceFiles {
+    fn from(first: SourceFile) -> Self {
         let rest = Vec::new();
         Self { first, rest }
     }
@@ -878,9 +990,9 @@ impl<P: AsRef<std::path::Path> + ?Sized> From<&P> for SourceFiles {
         first.as_ref().to_owned().into()
     }
 }
-impl TryFrom<Vec<PathBuf>> for SourceFiles {
+impl TryFrom<Vec<SourceFile>> for SourceFiles {
     type Error = &'static str;
-    fn try_from(files: Vec<PathBuf>) -> std::result::Result<Self, Self::Error> {
+    fn try_from(files: Vec<SourceFile>) -> std::result::Result<Self, Self::Error> {
         let mut files = files.into_iter();
         match files.next() {
             Some(first) => Ok(Self {
@@ -889,6 +1001,13 @@ impl TryFrom<Vec<PathBuf>> for SourceFiles {
             }),
             None => Err("the list of files is empty"),
         }
+    }
+}
+impl TryFrom<Vec<PathBuf>> for SourceFiles {
+    type Error = &'static str;
+    fn try_from(files: Vec<PathBuf>) -> std::result::Result<Self, Self::Error> {
+        let files: Vec<SourceFile> = files.into_iter().map(SourceFile::from).collect();
+        files.try_into()
     }
 }
 impl TryFrom<OneOrMore> for SourceFiles {
@@ -900,11 +1019,22 @@ impl TryFrom<OneOrMore> for SourceFiles {
         }
     }
 }
-impl From<SourceFiles> for OneOrMore {
-    fn from(files: SourceFiles) -> Self {
-        match files.rest.is_empty() {
-            true => Self::One(files.first),
-            false => Self::More(files.iter().cloned().collect()),
+impl Serialize for SourceFiles {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let in_memory = "contents held in memory are not part of a written binding";
+        let paths = self
+            .iter()
+            .map(SourceFile::path)
+            .collect::<Option<Vec<_>>>();
+        match paths
+            .ok_or_else(|| serde::ser::Error::custom(in_memory))?
+            .as_slice()
+        {
+            [path] => path.serialize(serializer),
+            paths => paths.serialize(serializer),
         }
     }
 }
