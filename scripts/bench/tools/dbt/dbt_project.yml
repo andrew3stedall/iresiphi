@@ -1,3 +1,4 @@
+# Both workloads as dbt models: staging views over the raw files, and marts copied to CSV.
 name: tool_comparison
 version: "1.0"
 profile: tool_comparison

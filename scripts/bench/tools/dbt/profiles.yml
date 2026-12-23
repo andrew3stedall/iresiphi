@@ -1,3 +1,4 @@
+# An in-memory DuckDB database. THREADS sets both dbt's and DuckDB's threads.
 tool_comparison:
   target: local
   outputs:
