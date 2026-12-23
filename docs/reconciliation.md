@@ -1,8 +1,8 @@
-# Invoice reconciliation quickstart
+# Trace a result back to its inputs
 
 Run a local invoice review, then trace a charge from the supplier's raw line through its mapping and rate. The example generates a three-line fixture and runs on Iresiphi 0.1.0.
 
-You need Rust 1.94.0 (pinned in `rust-toolchain.toml`) to run the Rust example and `python3` to generate the fixture. The Python example and bundle reader run on CPython 3.12 or 3.13 with the `iresiphi` package installed (or with `PYTHONPATH=python` against an in-tree build).
+You need Rust 1.94.0 (pinned in `rust-toolchain.toml`) to run the Rust example and `python3` to generate the fixture. The Python example and bundle reader run on CPython 3.12 or 3.13 (and CPython 3.14 from a source build) with the `iresiphi` package installed, or with `PYTHONPATH=python` against an in-tree build.
 
 ## 1. Run the checked-in example
 
@@ -56,7 +56,7 @@ resolved lines total `160` billed and `145.00` expected, for a variance of
 `15.00`. The second run reports `149.00` expected and `11.00` variance.
 The unresolved line accounts for `20` billed on both runs.
 
-Run the same workflow from Python once `iresiphi` is installed on Python 3.12 or 3.13.
+Run the same workflow from Python once `iresiphi` is installed (CPython 3.12 to 3.14).
 
 ```sh
 python examples/run.py \
@@ -102,15 +102,15 @@ For NDJSON, CSV, XLSX, and SQLite sources, `projection.array` is omitted and eac
 
 A saved `.iresiphi` document holds zero file paths, data, or secrets. At run time you pass two separate JSON documents.
 
-- `bindings.json` associates each logical source ID with a `path`, an `adapter` (`json`, `ndjson`, `csv`, `xlsx`, or `sqlite`), and adapter `settings` (for example `{"sheet": "Review", "header_row": 1}` on `enrichment.xlsx`). Rebinding `rates` in the walkthrough swapped `rates.csv` for `rates-2027.csv` and kept the recipe hash identical.
-- `policy.json` restricts file access through `allowed_read_roots` and `allowed_output_roots`, selects `evidence` level (`"problems"` by default, or `"full"`), and configures resource `limits`.
+- `bindings.json` associates each logical source ID with a `path`, an `adapter` (`json`, `ndjson`, `csv`, `xlsx`, or `sqlite` in the supported preview; `parquet`, `arrow`, `postgres`, and `snowflake` experimentally), and adapter `settings` (for example `{"sheet": "Review", "header_row": 1}` on `enrichment.xlsx`). Rebinding `rates` in the walkthrough swapped `rates.csv` for `rates-2027.csv` and kept the recipe hash identical.
+- `policy.json` restricts file access through `allowed_read_roots` and `allowed_output_roots`, selects `evidence` level (`"problems"` by default, `"full"`, or `"full_compact"`), and configures resource `limits`.
 
 ### Value mappings, multi-hop keys, and validity windows
 
 Supplier A bills `"service A"` and supplier B bills `"service B"`. Both map to `"shared"` in `rates.csv`. The recipe bridges raw descriptions to rates in two declared relationships.
 
-1. `a_mapping` (`many_to_one` from `a` to `mapping`): matches `["supplier", "raw"]` against `["supplier", "raw"]` to select the canonical `item`.
-2. `a_rate` (`many_to_one` from `a` to `rates`): matches `["supplier", "a_mapping.item"]` against `["supplier", "item"]`. The dotted key `a_mapping.item` follows the `a_mapping` relationship from each invoice line and reads `item` from the selected mapping record.
+1. `a_mapping` (`many_to_one` from `a` to `mapping`) matches `["supplier", "raw"]` against `["supplier", "raw"]` to select the canonical `item`.
+2. `a_rate` (`many_to_one` from `a` to `rates`) matches `["supplier", "a_mapping.item"]` against `["supplier", "item"]`. The dotted key `a_mapping.item` follows the `a_mapping` relationship from each invoice line and reads `item` from the selected mapping record.
 
 `a_rate` also declares a `validity` window:
 
@@ -136,7 +136,7 @@ Each primary output (`a_review` and `b_review`) declares an `anchor` (`a` or `b`
 
 - Every eligible anchor line appears once in its output table. Lookups and detail tables never drop an unmatched line and never multiply a line into duplicates (`output.population` check).
 - Reading a field from a `many_to_one` or `one_to_one` target (such as `rates.rate` through `["a_rate"]`) broadcasts that lookup value onto the anchor line.
-- Combining finer `one_to_many` records (such as `components`) into an anchor output requires an explicit `aggregate` expression (`sum`, `count_records`, `count_non_null`, `count_distinct`, `min`, or `max`), or a separate output with `"detail": true`. This prevents fan-out double counting of parent invoice amounts.
+- Combining finer `one_to_many` records (such as `components`) into an anchor output requires an explicit `aggregate` expression (`sum`, `count_records`, `count_non_null`, `count_distinct`, `min`, `max`, `median`, or `percentile`), a `graduated` tier schedule, or a separate output with `"detail": true`. This prevents fan-out double counting of parent invoice amounts.
 - Adding `"unique": [{"id": "...", "keys": [...]}]` on a source checks business-key uniqueness across its records. Clashing lines keep their matched lookup values, receive `_status = "duplicate"`, stay excluded from comparable totals, and emit a `DUPLICATE_BUSINESS_KEY` warning. Each clashing group is recorded once in the `_duplicate_evidence` table.
 
 ## 4. Expected and actual charges
@@ -209,7 +209,7 @@ cargo run --example run -- \
   rates="$demo/rates-ambiguous.csv"
 ```
 
-In `ambiguous-rs/bundle-2`, line `A1 / 1` is quarantined as `ambiguous` with `_reason` `"a_rate ambiguous: 2 qualified candidates"`. Its `expected` and `variance` become `null`, comparable `billed` drops from `160` to `50` (supplier B alone), unresolved `billed` rises to `130`, and diagnostics report both warnings.
+In `ambiguous-rs/bundle-2`, the engine quarantines line `A1 / 1` as `ambiguous` with `_reason` `"a_rate ambiguous: 2 qualified candidates"`. Its `expected` and `variance` become `null`, comparable `billed` drops from `160` to `50` (supplier B alone), unresolved `billed` rises to `130`, and diagnostics report both warnings.
 
 ```text
   billed: full "180", comparable "50", unresolved "130"
@@ -243,10 +243,10 @@ The second run prints `2 resolved and 1 unresolved lines`, `expected` comparable
 A bundle run publishes a new directory atomically. The bundle contains these files and tables.
 
 - `manifest.json` records delivery, the `recipe_hash`, per-source byte counts and SHA-256 fingerprints, per-output row counts, `reconciliation` status (`complete`, `partial`, or `empty`), `totals` (`by_output` and `combined`), `check_results`, and `evidence` counts.
-- `schema.json` maps logical table names (`a_review`, `b_review`, `_reconciliation`, `_evidence`, `_candidate_evidence`, `_detail_evidence`) to numbered CSV files (`table-0.csv` through `table-5.csv`), defines column types and lineage (`origins`, `ownership`), and documents the CSV escaping rules (`\N` for null, doubled leading backslash for non-null text starting with `\`).
+- `schema.json` maps logical table names (`a_review`, `b_review`, `_reconciliation`, `_evidence`, `_candidate_evidence`, `_detail_evidence`, plus `_allocation_evidence` and `_duplicate_evidence` when used) to numbered table files (`table-0.csv` through `table-5.csv` in a CSV bundle, or `.parquet` / `.arrow` when requested). It also defines column types, lineage (`origins`, `ownership`), and CSV escaping rules (`\N` for null, doubled leading backslash for non-null text starting with `\`).
 - The output tables `a_review` and `b_review` include every declared column plus `_status` and `_reason`.
 - `_reconciliation` has one row per scope (`a_review`, `b_review`, `combined`) and numeric output column. Each row reports `population_rows`, `resolved_rows`, `unresolved_rows`, `null_rows`, `population_total`, `comparable_total`, and `unresolved_total`. Each total is null if a line in that total's scope has a null value.
-- The evidence tables `_evidence`, `_candidate_evidence`, and `_detail_evidence` store each record as a JSON object in the `record_json` column. Under the default policy (`"evidence": "problems"`), only unresolved lines and agreeing-duplicate lines appear in these tables. Set `"evidence": "full"` in `policy.json` to record evidence for every selected line.
+- The evidence tables `_evidence`, `_candidate_evidence`, and `_detail_evidence` store each record as a JSON object in the `record_json` column. Under the default policy (`"evidence": "problems"`), only unresolved lines and agreeing-duplicate lines appear in these tables. Set `"evidence": "full"` (full candidate snapshots) or `"evidence": "full_compact"` (candidate references) in `policy.json` to record evidence for every selected line.
 
 ### Inspecting `manifest.json` with Python's standard library
 

@@ -50,7 +50,7 @@ pipeline = iresiphi.plan(recipe, bindings, policy)
 | --- | --- | --- |
 | [`explain`](#explain) | `pipeline.explain()` | Return the bound execution explanation without reading rows. |
 | [`collect`](#collect) | `pipeline.collect(cancel=None)` | Execute and retain result tables in memory inside a [`RunResult`](run-result.md). |
-| [`run`](#run) | `pipeline.run(destination, cancel=None)` | Execute and stream results into a new directory bundle at `destination`. |
+| [`run`](#run) | `pipeline.run(destination, cancel=None, *, bundle_format="csv")` | Execute and stream results into a new directory bundle at `destination`. |
 
 ---
 
@@ -120,6 +120,8 @@ Execute the pipeline and write a committed directory bundle at a **new** `destin
 pipeline.run(
     destination: str | os.PathLike,
     cancel: CancellationToken | None = None,
+    *,
+    bundle_format: str = "csv",
 ) -> RunResult
 ```
 
@@ -127,6 +129,7 @@ pipeline.run(
 
 - **`destination`** *(required)*: Path to a **non-existent** directory inside an `output_roots` directory permitted by `policy`.
 - **`cancel`** *(optional)*: A [`CancellationToken`](cancellation-token.md) for cooperative cancellation.
+- **`bundle_format`** *(keyword-only, optional, default `"csv"`)*: Table format for the committed bundle: `"csv"`, `"parquet"`, or `"arrow"`. Any other value raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_BUNDLE_FORMAT`).
 
 #### Returns
 
@@ -156,7 +159,7 @@ print(tables["totals"])
 ## Edge Cases & Gotchas
 
 - **Closed recipe passed to constructor**: `Pipeline(recipe, bindings, policy)` snapshots `recipe` via `Recipe.from_json(recipe.to_json())` immediately; passing a closed `Recipe` raises [`HandleClosedError`](../exceptions/handle-closed-error.md) right away. Closing the original `recipe` *after* constructing the `Pipeline` is safe.
-- **Live files on re-run**: Calling `pipeline.collect()` or `pipeline.run(dest)` multiple times re-reads the current files on disk each time — it does not cache source data between runs.
+- **Live files on re-run**: Calling `pipeline.collect()` or `pipeline.run(dest)` multiple times re-reads the current files on disk each time; it does not cache source data between runs.
 - **Fresh `destination` per `run()`**: Because `destination` must not already exist, repeated calls to `pipeline.run(destination)` must use a new path each time.
 - **Memory model**: `collect()` retains output tables in memory inside the returned [`RunResult`](run-result.md); `run(destination)` streams output rows to the bundle on disk and retains none.
 
@@ -164,7 +167,7 @@ print(tables["totals"])
 
 ## See Also
 
-- [`iresiphi.plan`](../functions/README.md#plan) — factory function returning a `Pipeline`
-- [`ExecutionContext`](execution-context.md) — serialized execution engine
-- [`RunResult`](run-result.md) — inspecting collected or delivered results
-- [`iresiphi.read_bundle`](../functions/README.md#read_bundle) — reading a delivered directory bundle
+- [`iresiphi.plan`](../functions/README.md#plan). Factory function returning a `Pipeline`.
+- [`ExecutionContext`](execution-context.md). Serialized execution engine.
+- [`RunResult`](run-result.md). Inspecting collected or delivered results.
+- [`iresiphi.read_bundle`](../functions/README.md#read_bundle). Reading a delivered directory bundle.

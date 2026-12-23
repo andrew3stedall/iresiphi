@@ -4,7 +4,7 @@
 
 Descriptor interface representing one typed column or JSON pointer inside a [`RecordType`](record-type.md).
 
-Create `Field` objects with the six top-level helper functions: `rsp.text()`, `rsp.decimal()`, `rsp.integer()`, `rsp.boolean()`, `rsp.date()`, and `rsp.month()`.
+Create `Field` objects with the top-level helper functions: `rsp.text()`, `rsp.decimal()`, `rsp.integer()`, `rsp.boolean()`, `rsp.date()`, `rsp.timestamp()`, `rsp.month()`, and `rsp.period()`.
 
 ---
 
@@ -16,7 +16,9 @@ rsp.decimal(options?: FieldOptions): Field<'decimal'>
 rsp.integer(options?: FieldOptions): Field<'integer'>
 rsp.boolean(options?: FieldOptions): Field<'boolean'>
 rsp.date(options?: FieldOptions): Field<'date'>
+rsp.timestamp(options?: FieldOptions): Field<'timestamp'>
 rsp.month(): Field<'text'>
+rsp.period(): Field<'text'>
 ```
 
 ### `FieldOptions`
@@ -35,7 +37,9 @@ rsp.month(): Field<'text'>
 | `rsp.integer()` | `'integer'` | `'int64'` | `bigint` (or `null`) |
 | `rsp.boolean()` | `'boolean'` | `'boolean'` | `boolean` (or `null`) |
 | `rsp.date()` | `'date'` | `'date'` | `string` (`'YYYY-MM-DD'`, or `null`) |
+| `rsp.timestamp()` | `'timestamp'` | `'timestamp'` | `string` (UTC RFC 3339, or `null`) |
 | `rsp.month()` | `'text'` (`month: true`) | `'string'` | `string` (`'YYYY-MM'`) |
+| `rsp.period()` | `'text'` (`month: true`) | `'string'` | `string` (period key for any calendar) |
 
 ---
 
@@ -43,10 +47,10 @@ rsp.month(): Field<'text'>
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `kind` | `readonly K` | Logical field type: `'text' \| 'decimal' \| 'integer' \| 'date' \| 'boolean'`. |
+| `kind` | `readonly K` | Logical field type: `'text' \| 'decimal' \| 'integer' \| 'date' \| 'timestamp' \| 'boolean'`. |
 | `path` | `readonly string \| undefined` | Optional explicit column name or JSON pointer. |
 | `nullable` | `readonly boolean` | `true` if missing values are allowed; `false` otherwise. |
-| `month` | `readonly boolean` | `true` only for `rsp.month()` population period fields. |
+| `month` | `readonly boolean` | `true` for `rsp.month()` and `rsp.period()` population period fields. |
 
 ---
 
@@ -76,6 +80,6 @@ const InvoiceLine = rsp.record({
 
 ## See Also
 
-- [`RecordType<F>`](record-type.md) — grouping fields into a schema
-- [`Row<F>`](row.md) — reading fields as typed [`Expr`](expr.md) values
-- [Types & Document Schema](../types/README.md) — exact scalar domains
+- [`RecordType<F>`](record-type.md). Grouping fields into a schema.
+- [`Row<F>`](row.md). Reading fields as typed [`Expr`](expr.md) values.
+- [Types & Document Schema](../types/README.md). Exact scalar domains.

@@ -14,7 +14,7 @@ Because JavaScript does not support operator overloading, all arithmetic, compar
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `kind` | `readonly K` | Logical type of the expression: `'text' \| 'decimal' \| 'integer' \| 'date' \| 'boolean'`. |
+| `kind` | `readonly K` | Logical type of the expression: `'text' \| 'decimal' \| 'integer' \| 'date' \| 'timestamp' \| 'boolean'`. |
 
 ---
 
@@ -66,8 +66,11 @@ Each gives null for a null. Positions count characters from 0, or back from the 
 | `replace` | `expr.replace(old, by)` | `Expr<'text'>` | *Every* `old` replaced by `by`, unlike JavaScript's `replace`. `old` is text, not a pattern. |
 | `padStart` | `expr.padStart(length, fill)` | `Expr<'text'>` | Filled to `length` characters (`1..1000`) with one character before the text. A longer text is unchanged. |
 | `padEnd` | `expr.padEnd(length, fill)` | `Expr<'text'>` | The same, with the character after the text. |
+| `regexMatch` | `expr.regexMatch(pattern)` | `Expr<'boolean'>` | Whether the text matches the literal regular expression `pattern`. |
+| `regexExtract` | `expr.regexExtract(pattern, group = 0)` | `Expr<'text'>` | First match or capture group `group`, or `null` when unmatched. |
+| `regexReplace` | `expr.regexReplace(pattern, replacement)` | `Expr<'text'>` | Replace the first match of `pattern` with literal `replacement`. |
 
-### Dates (`Expr<'date'>` only)
+### Dates and Timestamps (`Expr<'date'>` / `Expr<'timestamp'>`)
 
 Each gives null when either of its values is null.
 
@@ -76,6 +79,10 @@ Each gives null when either of its values is null.
 | `addDays` | `expr.addDays(days)` | `Expr<'date'>` | The date `days` later, or earlier when negative. `days` is a whole number or an `Expr<'integer'>`, such as payment terms. |
 | `addMonths` | `expr.addMonths(months)` | `Expr<'date'>` | The same day of the month, `months` later or earlier. A month too short to have that day gives its last day, so a month after 31 January is 28 or 29 February. |
 | `daysSince` | `expr.daysSince(earlier)` | `Expr<'integer'>` | How many days this date is after `earlier`, which is an `Expr<'date'>` or text such as `'2026-01-31'`. Negative when it is before. |
+| `addSeconds` | `expr.addSeconds(seconds)` | `Expr<'timestamp'>` | Shift a timestamp by whole seconds (`number`, `bigint`, or `Expr<'integer'>`), preserving fractional seconds. |
+| `secondsSince` | `expr.secondsSince(earlier)` | `Expr<'integer'>` | Whole seconds this timestamp is after `earlier` (`Expr<'timestamp'>` or RFC 3339 string). |
+| `year`, `quarter`, `month`, `week`, `day`, `dayOfWeek`, `hour` | `expr.<part>(timezone?)` | `Expr<'integer'>` | Extract calendar or time parts. On timestamps, `timezone` is optional (defaults to UTC) and accepts an IANA zone or `±HH:MM`. `hour` requires a timestamp. |
+| `truncate` | `expr.truncate(unit, timezone?)` | `Expr<K>` | Truncate a date or timestamp to `'year'`, `'quarter'`, `'month'`, `'week'`, `'day'`, or (timestamps only) `'hour'`, `'minute'`, `'second'`. |
 
 ### Type Conversions (Any `K`)
 
@@ -84,7 +91,8 @@ Each gives null when either of its values is null.
 | `toText` | `expr.toText()` | `Expr<'text'>` | Convert to text. |
 | `toInteger` | `expr.toInteger()` | `Expr<'integer'>` | Convert to Int64 integer. |
 | `toDecimal` | `expr.toDecimal()` | `Expr<'decimal'>` | Convert to exact decimal. |
-| `toDate` | `expr.toDate()` | `Expr<'date'>` | Convert to calendar date. |
+| `toDate` | `expr.toDate()` / `expr.toDate(timezone)` | `Expr<'date'>` | Convert to calendar date (`timezone` required when converting `Expr<'timestamp'>`). |
+| `toTimestamp` | `expr.toTimestamp(timezone?)` | `Expr<'timestamp'>` | Convert to UTC timestamp (`timezone` required for `date` or offset-free `text`). |
 | `toBoolean` | `expr.toBoolean()` | `Expr<'boolean'>` | Convert to boolean. |
 
 ### Aggregations (On `.details()` Rows or Earlier `Output` Columns)
@@ -95,6 +103,8 @@ Each gives null when either of its values is null.
 | `min` | `expr.min({where?} = {})` | `Expr<K>` | Smallest value over detail rows or summary group rows. |
 | `max` | `expr.max({where?} = {})` | `Expr<K>` | Largest value over detail rows or summary group rows. |
 | `average` | `expr.average({scale, rounding?, where?})` | `Expr<'decimal'>` | *(Numeric only)* Mean over detail rows or summary group rows with `scale` decimal places. The recipe holds it as the sum divided by the count of values, with `onZero: 'null'`, so no values give `null`. |
+| `median` | `expr.median({scale, interpolation?, rounding?, where?})` | `Expr<'decimal'>` | *(Numeric only)* Median (50th percentile) over detail or group rows (`interpolation`: `'linear'`, `'lower'`, or `'higher'`). |
+| `percentile` | `expr.percentile(fraction, {scale, interpolation?, rounding?, where?})` | `Expr<'decimal'>` | *(Numeric only)* Exact rank `(n - 1) * fraction` percentile over detail or group rows. |
 | `countDistinct` | `expr.countDistinct({where?} = {})` | `Expr<'integer'>` | How many different non-null values there are. Decimals that differ only in trailing zeros, such as `10.5` and `10.50`, are one value. Works on a looked-up value too. |
 | `single` | `expr.single()` | `Expr<K>` | *(Summary groups only)* Read the one value shared by every row in the group; fails with `CONTEXT_NOT_CONSTANT` if rows differ. Values that are equal as numbers, such as 10.5 and 10.50, are the same value. |
 
@@ -115,6 +125,7 @@ When passing a plain JS constant as `other` to a method on `Expr<K>`, the consta
 | --- | --- | --- |
 | `'text'` | `string` | `line.sku.equals('A')` |
 | `'date'` | `'YYYY-MM-DD'` `string` | `line.sold.atLeast('2026-01-01')` |
+| `'timestamp'` | RFC 3339 `string` with `Z` or `±HH:MM` offset | `line.createdAt.atLeast('2026-01-01T00:00:00Z')` |
 | `'boolean'` | `boolean` | `line.active.equals(true)` |
 | `'integer'` | Safe integer `number` or `bigint` | `line.count.plus(1)` |
 | `'decimal'` | Exact decimal `string` (`'1.10'`), safe integer `number`, or `bigint` | `line.price.times('1.10')`, `line.price.plus(5)` |
@@ -137,6 +148,7 @@ const remaining = rsp.constant('decimal', 100).minus(share);
 | `rsp.case(when, then, otherwise)` | Conditional expression (`then` where `when` is true, else `otherwise`). |
 | `rsp.count(what, {where?} = {})` | Count detail rows, `Output` rows, or non-null values of an `Expr`. |
 | `rsp.status(rows?)` | Row resolution status (`'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'`, `'unresolved'`). |
+| `rsp.graduated(quantity, options)` | Evaluate marginal charges across bands of a looked-up `.details()` tier schedule. |
 | `rsp.allocate(quantity, options)` | Share a looked-up decimal quantity across population rows with exact conservation. |
 
 ---
@@ -156,6 +168,6 @@ const remaining = rsp.constant('decimal', 100).minus(share);
 
 ## See Also
 
-- [`Row<F>`](row.md) — row handles that expose fields as `Expr`
-- [`Output<C>`](output.md) — building tables and summaries from `Expr`
-- [Writing a Recipe](../writing/README.md) — `constant`, `coalesce`, `case`, `count`, `status`, `allocate`
+- [`Row<F>`](row.md). Row handles that expose fields as `Expr`.
+- [`Output<C>`](output.md). Building tables and summaries from `Expr`.
+- [Writing a Recipe](../writing/README.md). `constant`, `coalesce`, `case`, `count`, `status`, `graduated`, `allocate`.

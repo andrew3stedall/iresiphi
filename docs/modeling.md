@@ -14,7 +14,7 @@ Start with the question the output should answer. Write down what one result row
 
 An identity identifies a particular record. Grain describes its business meaning. A rate can have a single `rate_id` as its identity and one row per supplier, item, and effective date as its grain. The lookup key can use the supplier and item, then use the date to qualify a rate. Keep all three decisions visible in the recipe.
 
-The preview can bind local JSON, NDJSON, CSV, XLSX, and SQLite sources in the same recipe. Once the projections and relationships are declared, rebind a source to compare a different dataset with compatible fields.
+The supported preview binds local JSON, NDJSON, CSV, XLSX, and SQLite sources in the same recipe. Experimental adapters also bind Parquet, Arrow IPC, Python dataframes (`arrow_table`), cloud object storage, PostgreSQL, and Snowflake. Once you declare the projections and relationships, rebind a source to compare a different dataset with compatible fields.
 
 ### Nested JSON arrays
 
@@ -54,8 +54,8 @@ An inherited or `header` field has the same value on every row below its level.
 A row can show it, match on it, or multiply it by a value of its own. Adding it
 up would count it once per row, so a `sum` of it is refused with
 `GRAIN_VIOLATION`, as is a `sum` of a value read through a lookup. Sum it in a
-projection that ends at its own level: the invoice total in `invoices`, not in
-`sales_lines`.
+projection that ends at its own level, such as the invoice total in `invoices`
+rather than in `sales_lines`.
 
 End a separate projection at any parent or follow a different sibling array.
 Join by explicit keys. An empty array emits zero rows and leaves the parent
@@ -66,7 +66,7 @@ zero. Rate differences use the invoice date and the state of the sale's store.
 
 ### How relationships resolve
 
-In a relationship, `from_keys[i]` is compared with `to_keys[i]` for each key pair. The types must match. A key is the name of a field, or an expression over the record's fields such as a trimmed code, which is calculated before the keys are compared. A null equality key component yields no match. When supplied, date and numeric-range predicates further restrict those candidates. Date validity uses `start <= date < end`, with a null end meaning open-ended. A from-key such as `a_mapping.item` follows a named to-one relationship before reading the key value. Give distinct roles distinct paths, such as `shipping_region` and `billing_region` to the same region table.
+In a relationship, the engine compares `from_keys[i]` with `to_keys[i]` for each key pair. The types must match. A key is a field name or an expression over the record's fields (such as a trimmed code) evaluated before comparison. A null equality key component yields no match. When supplied, validity (`date` or `timestamp`) and range (`decimal`, `int64`, `date`, or `timestamp`) predicates further restrict candidates. Validity uses `start <= value < end`, with a null end meaning open-ended. A from-key such as `a_mapping.item` follows a named to-one relationship before reading the key value. Give distinct roles distinct paths, such as `shipping_region` and `billing_region` to the same region table.
 
 | Cardinality | What it means |
 | --- | --- |
@@ -74,7 +74,7 @@ In a relationship, `from_keys[i]` is compared with `to_keys[i]` for each key pai
 | `one_to_one` | Each starting record can resolve to one target, and that target is exclusive to it. |
 | `one_to_many` | Each starting record can have several details. Each detail belongs to one parent for that relationship. |
 
-For a to-one lookup, zero qualified candidates give an unmatched result. When several qualify, the lookup can resolve if they agree on every field the recipe reads from that lookup, including downstream keys. Iresiphi records the agreeing candidates. Disagreeing candidates are ambiguous. For `one_to_one`, two starting records claiming the same target are also ambiguous. A strict lookup fails on a cardinality violation. Otherwise, an unresolved lookup leaves the anchor record in the output and dependent values are null. [Lookup outcomes and evidence](preview.md#unresolved-comparisons)
+For a to-one lookup, zero qualified candidates give an unmatched result. When several qualify, the lookup can resolve if they agree on every field the recipe reads from that lookup, including downstream keys. Iresiphi records the agreeing candidates. Disagreeing candidates are ambiguous. For `one_to_one`, two starting records claiming the same target are also ambiguous. A strict lookup fails on a cardinality violation. Otherwise, an unresolved lookup leaves the anchor record in the output and dependent values are null. See [Lookup outcomes and evidence](preview.md#unresolved-comparisons) for details.
 
 Use separate rules for changing grain. A **broadcast** reads a value on each related row while retaining its original measure ownership. An **aggregation** summarises finer records at the requested grain. An **allocation** assigns shares of a coarse quantity to eligible recipients.
 
@@ -132,9 +132,9 @@ cargo run --locked --example run -- \
   rates="$invoice_demo/proposed-rates.csv"
 ```
 
-On the effective date, the old rate's window has closed and the new one qualifies. For the A line billed at 110 for two units, the expected charge changes from 100.00 to 104.00, leaving a variance of 6.00 in `review/bundle-2`. Supplier B still has an expected charge of 45.00. A's line with an unknown service stays in both bundles with its billed amount and a null expected charge. The run reports the same recipe hash for both bindings. [Invoice reconciliation quickstart](reconciliation.md)
+On the effective date, the old rate's window has closed and the new one qualifies. For the A line billed at 110 for two units, the expected charge changes from 100.00 to 104.00, leaving a variance of 6.00 in `review/bundle-2`. Supplier B still has an expected charge of 45.00. A's line with an unknown service stays in both bundles with its billed amount and a null expected charge. The run reports the same recipe hash for both bindings. See [Trace a result back to its inputs](reconciliation.md) for the full walkthrough.
 
-If the contract also prices by weight, add a numeric `range_keys` predicate to the same lookup. For weight bands `(0, 2]` and `(2, 5]`, use `upper_inclusive` so that exactly 2 kg matches the first band. [Relationship options](preview.md#support-and-deferral-matrix)
+If the contract also prices by weight, add a numeric `range_keys` predicate to the same lookup. For weight bands `(0, 2]` and `(2, 5]`, use `upper_inclusive` so that exactly 2 kg matches the first band. See [relationship options](preview.md#support-and-deferral-matrix) for every supported matching rule.
 
 ## Scenario 2. Combine payments and shipments at order grain
 
@@ -208,7 +208,7 @@ with TemporaryDirectory() as work:
         "shipments": b.binding(str(root / "shipments.csv"), "csv"),
     }
     with iresiphi.run(recipe, bindings, b.policy([work])) as result:
-        for row in result.batch("order_review"):
+        for row in result.rows("order_review"):
             print(row["order"], row["paid"], row["shipped_units"], row["shipment_count"])
 ```
 
@@ -217,7 +217,7 @@ with TemporaryDirectory() as work:
 | O1 | 100.00 | 4 | 3 |
 | O2 | 25.00 | null | 0 |
 
-`O2` has no shipment records. The observed count is zero and the sum is null. To report by customer, project a customer ID on the orders, declare it as the grouping key, and sum the per-order payment totals at that grain. [Supported grain operations](preview.md#support-and-deferral-matrix)
+`O2` has no shipment records. The observed count is zero and the sum is null. To report by customer, project a customer ID on the orders, declare it as the grouping key, and sum the per-order payment totals at that grain. Recipes also support `median`, `percentile`, `graduated` tier schedules, `window` outputs, and `stack` outputs; see [supported grain operations](preview.md#support-and-deferral-matrix).
 
 ## Scenario 3. Compare sales and targets by customer and month
 
@@ -262,10 +262,10 @@ target_demo="$(mktemp -d)"
 cargo run --locked --example customer_month -- "$target_demo/data"
 ```
 
-The example emits all six customer/month rows, including A and C in February with zero sales. It reports 470 total sales and assigns the full 2,400.00 of regional targets with zero residual. The checked-in recipe shows the period relationship, the context field, and the allocation declaration. [Customer/month recipe](../examples/customer_month.iresiphi) · [Population and allocation rules](allocation.md)
+The example emits all six customer/month rows, including A and C in February with zero sales. It reports 470 total sales and assigns the full 2,400.00 of regional targets with zero residual. Populations also support daily, weekly, quarterly, and custom period calendars. See the [customer/month recipe](../examples/customer_month.iresiphi) and [population and allocation rules](allocation.md) for the full contract.
 
 ## Validate the model before using the results
 
-Run static validation to check the recipe's structure and types. Bound validation can also check access and the source schemas. Explain shows which relationships and source fields each output uses. Run with representative data and inspect the row counts and evidence for missing mappings, overlapping rates, and unassigned quantities. These checks help distinguish a valid recipe from a run with unresolved records. [Validate, explain, and run](preview.md#walkthrough-save-reopen-rebind-validate-explain-and-run)
+Run static validation to check the recipe's structure and types. Bound validation can also check access and the source schemas. Explain shows which relationships and source fields each output uses. Run with representative data and inspect the row counts and evidence for missing mappings, overlapping rates, and unassigned quantities. These checks help distinguish a valid recipe from a run with unresolved records. See [Validate, explain, and run](preview.md#walkthrough-save-reopen-rebind-validate-explain-and-run) for an end-to-end example.
 
-The examples follow the modeling sequence used in Snowflake's semantic-view documentation. They identify the logical sources and relationships before asking for results at a chosen grain. Iresiphi expresses those decisions in a portable recipe and supplies concrete datasets through runtime bindings. [Snowflake's modeling guide](https://docs.snowflake.com/en/user-guide/views-semantic/best-practices-modeling)
+The examples follow the modeling sequence in [Snowflake's modeling guide](https://docs.snowflake.com/en/user-guide/views-semantic/best-practices-modeling). They identify the logical sources and relationships before asking for results at a chosen grain. Iresiphi expresses those decisions in a portable recipe and supplies concrete datasets through runtime bindings.

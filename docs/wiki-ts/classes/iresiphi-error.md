@@ -73,12 +73,12 @@ A recipe is checked as a whole, so one error lists every mistake found in it. Th
 
 | Category | Codes | Typical Cause |
 | --- | --- | --- |
-| **Portability & Recipe** | `NON_PORTABLE`, `INVALID_RECIPE`, `DUPLICATE_ID`, `DUPLICATE_JSON_KEY`, `MISSING_REFERENCE`, `FORWARD_REFERENCE`, `UNSUPPORTED_VERSION`, `UNSUPPORTED_OPERATION`, `UNDECLARED_CAPABILITY` | Fractional JS `number` or callback in document/bindings/policy, unknown field, duplicate JSON key, or missing capability. |
-| **Types & Expressions** | `TYPE_MISMATCH`, `INVALID_PATH`, `GRAIN_VIOLATION`, `INVALID_CAST`, `PRECISION_OVERFLOW`, `ARITHMETIC_OVERFLOW`, `DIVISION_BY_ZERO`, `CONTEXT_NOT_CONSTANT` | Type mismatch, summing a repeated lookup/outer value, exceeding 38 decimal digits, or dividing by zero. |
-| **Data & Source Integrity** | `INVALID_VALUE`, `INVALID_DECIMAL`, `INVALID_DATE`, `NULL_REQUIRED`, `NULL_IDENTITY`, `DUPLICATE_IDENTITY`, `DUPLICATE_BUSINESS_KEY`, `INVALID_INTERVAL`, `INVALID_CSV`, `INVALID_JSON`, `INVALID_XLSX`, `XLSX_CELL_ERROR`, `FORMULA_CACHE_MISSING`, `XLSX_QUANTIZATION_REQUIRED` | Corrupt input data, missing/duplicate identity, business-key duplicate (`unique`), bad date interval, or uncached XLSX formula. |
+| **Portability & Recipe** | `NON_PORTABLE`, `INVALID_RECIPE`, `DUPLICATE_ID`, `DUPLICATE_JSON_KEY`, `MISSING_REFERENCE`, `FORWARD_REFERENCE`, `DEPENDENCY_CYCLE`, `INVALID_GROUPING`, `INVALID_WINDOW`, `INVALID_TIERS`, `UNSUPPORTED_VERSION`, `UNSUPPORTED_OPERATION`, `UNDECLARED_CAPABILITY` | Fractional JS `number` or callback in document/bindings/policy, unknown field, duplicate JSON key, cycle, invalid grouping/window/tiers, or missing capability. |
+| **Types & Expressions** | `TYPE_MISMATCH`, `INVALID_PATH`, `GRAIN_VIOLATION`, `INVALID_CAST`, `INVALID_EXPRESSION`, `INVALID_REGEX`, `TEXT_TOO_LONG`, `DATE_OUT_OF_RANGE`, `PRECISION_OVERFLOW`, `ARITHMETIC_OVERFLOW`, `DIVISION_BY_ZERO`, `CONTEXT_NOT_CONSTANT` | Type mismatch, summing a repeated lookup/outer value, invalid regex, string/date bounds, exceeding 38 decimal digits, or dividing by zero. |
+| **Data & Source Integrity** | `INVALID_VALUE`, `INVALID_DECIMAL`, `INVALID_DATE`, `INVALID_TIMESTAMP`, `INVALID_TIMEZONE`, `NULL_REQUIRED`, `NULL_IDENTITY`, `DUPLICATE_IDENTITY`, `DUPLICATE_BUSINESS_KEY`, `INVALID_INTERVAL`, `INVALID_CSV`, `INVALID_JSON`, `INVALID_XLSX`, `XLSX_CELL_ERROR`, `FORMULA_CACHE_MISSING`, `XLSX_QUANTIZATION_REQUIRED` | Corrupt input data, missing/duplicate identity, business-key duplicate (`unique`), bad date/timestamp interval, or uncached XLSX formula. |
 | **Lookups & Details** | `CARDINALITY_VIOLATION`, `LOOKUP_AMBIGUOUS`, `LOOKUP_DUPLICATE_CANDIDATES`, `LOOKUP_UNMATCHED`, `ORPHAN_DETAIL`, `DETAIL_MULTIPLE_PARENTS` | Strict lookup failure, ambiguous candidates, or detail parent mismatch. |
-| **Populations & Allocations** | `INVALID_POPULATION`, `INVALID_PERIOD`, `INVALID_ALLOCATION`, `ALLOCATION_NULL_WEIGHT`, `ALLOCATION_NEGATIVE_WEIGHT`, `ALLOCATION_ZERO_WEIGHT`, `ALLOCATION_NO_RECIPIENTS`, `ALLOCATION_MISSING_QUANTITY`, `ALLOCATION_CONSERVATION` | Invalid `YYYY-MM` period, missing/negative/zero weights, or conservation failure. |
-| **Access, Runtime & Handles** | `INVALID_ARGUMENT`, `MISSING_BINDING`, `UNKNOWN_SOURCE`, `INVALID_BINDING`, `UNSUPPORTED_ADAPTER`, `INVALID_POLICY`, `POLICY_DENIED`, `SOURCE_ACCESS`, `SOURCE_CHANGED`, `RESOURCE_LIMIT`, `UNKNOWN_OUTPUT`, `OUTPUT_WRITTEN`, `HANDLE_CLOSED`, `CANCELLED` | Missing file (`SOURCE_ACCESS`), path outside policy roots or via symlink (`POLICY_DENIED`), budget exceeded (`RESOURCE_LIMIT`), reading rows from a bundle run (`OUTPUT_WRITTEN`), closed handle (`HANDLE_CLOSED`), or `AbortSignal` cancellation (`CANCELLED`). |
+| **Populations & Allocations** | `INVALID_POPULATION`, `INVALID_PERIOD`, `INVALID_ALLOCATION`, `ALLOCATION_NULL_WEIGHT`, `ALLOCATION_NEGATIVE_WEIGHT`, `ALLOCATION_ZERO_WEIGHT`, `ALLOCATION_NO_RECIPIENTS`, `ALLOCATION_MISSING_QUANTITY`, `ALLOCATION_CONSERVATION` | Invalid period key/boundaries, missing/negative/zero weights, or conservation failure. |
+| **Access, Runtime & Handles** | `INVALID_ARGUMENT`, `MISSING_BINDING`, `UNKNOWN_SOURCE`, `INVALID_BINDING`, `INVALID_BUNDLE_FORMAT`, `UNSUPPORTED_ADAPTER`, `INVALID_POLICY`, `POLICY_DENIED`, `SOURCE_ACCESS`, `SOURCE_CHANGED`, `RESOURCE_LIMIT`, `UNKNOWN_OUTPUT`, `OUTPUT_WRITTEN`, `HANDLE_CLOSED`, `CANCELLED` | Missing file (`SOURCE_ACCESS`), path outside policy roots or via symlink (`POLICY_DENIED`), invalid bundle format (`INVALID_BUNDLE_FORMAT`), budget exceeded (`RESOURCE_LIMIT`), reading rows from a bundle run (`OUTPUT_WRITTEN`), closed handle (`HANDLE_CLOSED`), or `AbortSignal` cancellation (`CANCELLED`). |
 
 ---
 
@@ -93,6 +93,6 @@ A recipe is checked as a whole, so one error lists every mistake found in it. Th
 
 ## See Also
 
-- [`Run`](run.md) — inspecting `error.report`
-- [`Policy`](../types/README.md#policy-and-policyoptions) — setting `diagnostic_values: true` and `limits`
-- [`rsp.run()`](../functions/README.md#run) — `AbortSignal` cancellation behavior
+- [`Run`](run.md). Inspecting `error.report`.
+- [`Policy`](../types/README.md#policy-and-policyoptions). Setting `diagnostic_values: true` and `limits`.
+- [`rsp.run()`](../functions/README.md#run). `AbortSignal` cancellation behavior.

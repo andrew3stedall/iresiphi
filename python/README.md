@@ -74,10 +74,12 @@ recovers from bad input, and reviews a change as a Git diff.
 ## What 0.1.0 supports
 
 - Sources: JSON (with nested arrays and header fields), NDJSON, CSV, XLSX, and one
-  table of a SQLite file. Parquet, Arrow, dataframes and PostgreSQL are
-  experimental.
-- Outputs: one row per source record or population, summaries, summaries of outputs,
-  and stacks of outputs from differently shaped sources.
+  table of a SQLite file. Parquet, Arrow IPC, dataframes (`arrow_table`), cloud
+  object storage, PostgreSQL, and Snowflake are experimental.
+- Outputs: one row per source record, detail rows, explicit populations, summaries,
+  summaries of outputs, allocations, graduated pricing, window outputs, and stacks
+  of outputs from differently shaped sources. Bundles write CSV (default), Parquet,
+  or Arrow IPC tables.
 - Authoring in Python. A TypeScript binding builds from source and compiles to the
   same recipes, but it is not published.
 

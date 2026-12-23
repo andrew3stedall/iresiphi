@@ -13,9 +13,9 @@ Used to declare schemas, build typed expressions, relate datasets, and define ou
 | Class | Context Manager | Purpose |
 | --- | --- | --- |
 | [`Record`](record.md) | No | Base class for row schemas (`identity`, `grain`) and handle type for `source()`, `population()`, `.lookup()`, and `.details()`. |
-| [`Field`](field.md) | No | Typed column/JSON-pointer descriptor declared on a `Record` via `text()`, `decimal()`, `integer()`, `boolean()`, `date()`, or `month()`. |
+| [`Field`](field.md) | No | Typed column/JSON-pointer descriptor declared on a `Record` via `text()`, `decimal()`, `integer()`, `boolean()`, `date()`, `timestamp()`, `month()`, or `period()`. |
 | [`Expr`](expr.md) | No | Declarative typed expression with exact arithmetic, comparisons, logic, conversions, and aggregations. |
-| [`Output`](output.md) | No | Declared output table returned by `rsp.output()`; exposes columns for downstream grouped summaries. |
+| [`Output`](output.md) | No | Declared output table returned by `rsp.output()`, `rsp.stack()`, or `rsp.window()`; exposes columns for downstream grouped summaries. |
 
 ---
 
@@ -73,7 +73,7 @@ Structured error hierarchy carrying Rust diagnostic records and (for run failure
 
 ## See Also
 
-- [Writing a Recipe](../writing/README.md) — step-by-step authoring reference
-- [Top-Level Functions & Constants](../functions/README.md) — `run`, `plan`, `validate`, `explain`, `load`, `save`, `read_bundle`, `cleanup_staging`, `from_tagged`
-- [Exceptions & Diagnostic Records](../exceptions/README.md) — exception hierarchy and stable error codes
-- [Document Builders (`iresiphi.build`)](../builders/README.md) — low-level portable dictionary builders
+- [Writing a Recipe](../writing/README.md). Step-by-step authoring reference.
+- [Top-Level Functions & Constants](../functions/README.md). `run`, `plan`, `validate`, `explain`, `load`, `save`, `read_bundle`, `cleanup_staging`, `from_tagged`.
+- [Exceptions & Diagnostic Records](../exceptions/README.md). Exception hierarchy and stable error codes.
+- [Document Builders (`iresiphi.build`)](../builders/README.md). Low-level portable dictionary builders.

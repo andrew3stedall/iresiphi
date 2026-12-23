@@ -10,11 +10,11 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 
 | Function | Signature | Purpose |
 | --- | --- | --- |
-| [`csv`](#csv) | `csv(path, {headerRow?, encoding?, delimiter?, quote?, nullTokens?, leaveOut?, dateFormat?, numberFormat?}?)` | Bind a CSV file. |
-| [`json`](#json) | `json(path, {dateFormat?, numberFormat?}?)` | Bind a JSON file (array path declared on `source()`). |
-| [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
-| [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, numberFormat?})` | Bind one sheet of an Excel workbook. |
-| [`sqlite`](#sqlite) | `sqlite(path, {table})` | Bind one ordinary rowid table of a SQLite database. |
+| [`csv`](#csv) | `csv(path, {headerRow?, encoding?, delimiter?, quote?, nullTokens?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a CSV file. |
+| [`json`](#json) | `json(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a JSON file (array path declared on `source()`). |
+| [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
+| [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?})` | Bind one sheet of an Excel workbook. |
+| [`sqlite`](#sqlite) | `sqlite(path, {table, timezone?})` | Bind one ordinary rowid table of a SQLite database. |
 | [`parquet`](#parquet) | `parquet(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind a Parquet file. |
 | [`arrow`](#arrow) | `arrow(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind an Arrow IPC file or stream. |
 | [`postgres`](#postgres) | `postgres(socket, {database, user, table, schema?, timezone?, sslmode?, passwordEnv?})` | *(Experimental)* Bind one PostgreSQL table or view over TCP or a Unix socket. |
@@ -51,6 +51,8 @@ rsp.csv(['sales-01.csv', 'sales-02.csv'], {headerRow: 3});
 ```ts
 interface Formats {
   dateFormat?: string | {[field: string]: string};
+  timestampFormat?: string | {[field: string]: string};
+  timezone?: string | {[field: string]: string};
   numberFormat?: NumberFormat | {[field: string]: NumberFormat};
 }
 interface NumberFormat {
@@ -156,7 +158,7 @@ rsp.xlsx(
 ### `sqlite`
 
 ```ts
-rsp.sqlite(path: string, options: {table: string}): Binding
+rsp.sqlite(path: string, options: {table: string; timezone?: string | {[field: string]: string}}): Binding
 ```
 
 - Reads one ordinary rowid table from a local SQLite database (views, virtual tables, and `WITHOUT ROWID` tables are rejected with `INVALID_BINDING`). Without `table` it names the whole database, which only [`inspect`](#inspect) takes.
@@ -275,6 +277,7 @@ rsp.run(
   settings?: {
     signal?: AbortSignal;
     destination?: string;
+    bundleFormat?: 'csv' | 'parquet' | 'arrow';
     policy?: Policy;
   },
 ): Promise<Run>
@@ -286,6 +289,7 @@ rsp.run(
   settings?: {
     signal?: AbortSignal;
     destination?: string;
+    bundleFormat?: 'csv' | 'parquet' | 'arrow';
   },
 ): Promise<Run>
 ```
@@ -297,6 +301,7 @@ rsp.run(
 - **`policy`** *(optional)*: [`Policy`](../types/README.md#policy-and-policyoptions) object (passed either inside `settings.policy` or as the 3rd positional argument). Without roots, the run may read only the files named in `bindings` and write only to `destination`.
 - **`signal`** *(optional)*: Standard Web/Node `AbortSignal` for cooperative cancellation.
 - **`destination`** *(optional)*: Path to a **new** directory for atomic bundle delivery. When omitted, results are kept in memory on the returned [`Run`](../classes/run.md).
+- **`bundleFormat`** *(optional, default `'csv'`)*: Table format when `destination` is provided: `'csv'`, `'parquet'`, or `'arrow'`. Setting a non-`'csv'` format without `destination` fails with `INVALID_BUNDLE_FORMAT`.
 
 #### Returns
 
@@ -305,7 +310,7 @@ rsp.run(
 #### Rejections & Edge Cases
 
 - When `status` is `'failed'` or `'cancelled'`, rejects with [`IresiphiError`](../classes/iresiphi-error.md) whose `error.report` holds the open [`Run`](../classes/run.md) (close it with `error.report?.close()`).
-- **Overload disambiguation**: When called with 3 arguments, `run()` treats the 3rd argument as `RunSettings` if any of `'signal'`, `'destination'`, or `'policy'` is present on it; otherwise it treats it as a `Policy` object.
+- **Overload disambiguation**: When called with 3 arguments, `run()` treats the 3rd argument as `RunSettings` if any of `'signal'`, `'destination'`, `'bundleFormat'`, or `'policy'` is present on it; otherwise it treats it as a `Policy` object.
 - **Pre-aborted signal**: If `signal.aborted` is already `true`, cancellation is requested immediately before execution starts.
 - **Always close handles**: Call `result.close()` in a `finally` block.
 
@@ -340,13 +345,13 @@ rsp.readBundle(directory: string): Promise<{[table: string]: {[column: string]: 
 
 Asynchronously reads every table of a committed bundle directory written by `run(..., {destination})` or `pipeline.run(destination)`.
 
-- Returns an object mapping each output table name—plus system tables prefixed with `_` (such as `_reconciliation`, `_evidence`, `_candidate_evidence`, `_detail_evidence`, `_allocation_evidence`, `_duplicate_evidence`)—to an array of exact row objects matching [`Run.rows()`](../classes/run.md#rows).
+- Returns an object mapping each output table name (plus system tables prefixed with `_`, such as `_reconciliation`, `_evidence`, `_candidate_evidence`, `_detail_evidence`, `_allocation_evidence`, `_duplicate_evidence`) to an array of exact row objects matching [`Run.rows()`](../classes/run.md#rows).
 - **Edge cases**: Holds all rows of all tables in memory. Passing a non-string argument throws [`IresiphiError`](../classes/iresiphi-error.md) (`INVALID_ARGUMENT`); missing, uncommitted, or corrupt bundles reject with `IresiphiError`.
 
 ---
 
 ## See Also
 
-- [`Run`](../classes/run.md) — reading in-memory rows, batches, schema, and evidence
-- [`Pipeline`](../classes/pipeline.md) — reusable deferred execution
-- [`Policy` & `Binding` types](../types/README.md) — policy limits, placement, transfers, and spill directory
+- [`Run`](../classes/run.md). Reading in-memory rows, batches, schema, and evidence.
+- [`Pipeline`](../classes/pipeline.md). Reusable deferred execution.
+- [`Policy` & `Binding` types](../types/README.md). Policy limits, placement, transfers, and spill directory.

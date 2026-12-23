@@ -60,6 +60,6 @@ except rsp.HandleClosedError as err:
 
 ## See Also
 
-- [`IresiphiError`](iresiphi-error.md) — base class and diagnostic record schema
+- [`IresiphiError`](iresiphi-error.md). Base class and diagnostic record schema.
 - [`Recipe`](../classes/recipe.md) · [`Catalog`](../classes/catalog.md) · [`RunResult`](../classes/run-result.md)
 - [`BatchIterator`](../classes/batch-iterator.md) · [`RowIterator`](../classes/row-iterator.md)

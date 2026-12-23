@@ -1,10 +1,11 @@
 # Windows source builds
 
-Native Windows x86_64 support is implemented for the Rust crate and Python
-binding. The Rust library, Python feature, and Rust test sources have been
-cross-checked for `x86_64-pc-windows-gnu` from Linux. This workspace has not run
-the code on Windows, so treat the first native build as experimental until the
-test commands below pass on a Windows machine. No Windows wheels are published.
+Native Windows x86_64 support is implemented for the Rust crate, Python
+binding, and Node.js addon. The Rust library, Python feature, and Rust test
+sources have been cross-checked for `x86_64-pc-windows-gnu` from Linux. This
+workspace has not run the code on Windows, so treat native Windows builds as
+experimental until the test commands below pass on a Windows machine. No Windows
+packages are published.
 
 ## Build and install
 

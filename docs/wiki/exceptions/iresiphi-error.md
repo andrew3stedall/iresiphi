@@ -86,7 +86,7 @@ except rsp.IresiphiError as err:
 
 ## See Also
 
-- [Exceptions & Common Error Codes](README.md) — full hierarchy and error code catalog
-- [`HandleClosedError`](handle-closed-error.md) — closed handle access
-- [`RunCancelled`](run-cancelled.md) — cooperative cancellation
-- [`RunInterrupted`](run-interrupted.md) — Ctrl-C / `KeyboardInterrupt`
+- [Exceptions & Common Error Codes](README.md). Full hierarchy and error code catalog.
+- [`HandleClosedError`](handle-closed-error.md). Closed handle access.
+- [`RunCancelled`](run-cancelled.md). Cooperative cancellation.
+- [`RunInterrupted`](run-interrupted.md). Ctrl-C / `KeyboardInterrupt`.

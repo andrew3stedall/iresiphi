@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Classes](README.md) · **`Output`**
 
-Typed handle for a declared result table returned by [`rsp.output()`](../writing/README.md#output).
+Typed handle for a declared result table returned by [`rsp.output()`](../writing/README.md#output), [`rsp.stack()`](../writing/README.md#stack), or [`rsp.window()`](../writing/README.md#window).
 
 Pass one or more `Output` handles to [`rsp.recipe()`](../writing/README.md#recipe) to compile a validated [`Recipe`](recipe.md). You can also read columns from an `Output` (`review.customer`, `review.billed`) to define a downstream grouped or grand-total summary `Output`.
 
@@ -90,19 +90,19 @@ const recipe = rsp.recipe('Customer billing', [review, byCustomer, grandTotal]);
 ## Edge Cases & Gotchas
 
 - **Dependency ordering in `rsp.recipe()`**:
-  - A summary of a **filtered**, **detail**, **population**, or **already-summarized** `Output` reads that earlier output's finished rows, so both outputs must be passed to `rsp.recipe(name, [...])` (otherwise `rsp.recipe()` throws `TypeError` telling you the exact array to pass).
+  - A summary of a **filtered**, **detail**, **population**, **graduated**, **stacked**, **window**, or **already-summarized** `Output` reads that earlier output's finished rows, so both outputs must be passed to `rsp.recipe(name, [...])` (otherwise `rsp.recipe()` throws `TypeError` telling you the exact array to pass).
   - When both are included, `rsp.recipe()` automatically orders dependent summaries after the outputs they read.
 - **Duplicate key column name**: Columns named in `oneRowPer` are automatically emitted first in a summary; repeating any of those names inside `columns` throws `TypeError`.
 - **`eligible` and `include` on summaries**: Passing `eligible` or `include` to a summary throws `TypeError`; put them on the upstream `Output`.
-- **Summary with no totals**: Every summary must contain at least one aggregate (`.sum()`, `.min()`, `.max()`, `.average()`, `.countDistinct()`, `.single()`, or `rsp.count()`), otherwise `output()` throws `TypeError`.
+- **Summary with no totals**: Every summary must contain at least one aggregate (`.sum()`, `.min()`, `.max()`, `.average()`, `.median()`, `.percentile()`, `.countDistinct()`, `.single()`, or `rsp.count()`), otherwise `output()` throws `TypeError`.
 - **Reading row status**: Do not read `out._status`; use `rsp.status(out)` inside `where` when summarizing `out`, or `rsp.status()` inside an output's own `filter` or summary columns.
-- **`allocate()` columns**: An `rsp.allocate(...)` expression must stand alone as a column value; only the output's `filter` may reference that same allocation expression.
-- **Standalone constants in `columns`**: A plain JS `string`, `boolean`, safe integer `number`, or `bigint` is accepted directly in `columns`; for a decimal or date constant, wrap it with `rsp.constant('decimal', '0.00')` or `rsp.constant('date', '2026-01-01')`.
+- **`allocate()` and `graduated()` columns**: An `rsp.allocate(...)` or `rsp.graduated(...)` expression must stand alone as a column value; only the output's `filter` may reference that same expression.
+- **Standalone constants in `columns`**: A plain JS `string`, `boolean`, safe integer `number`, or `bigint` is accepted directly in `columns`; for a decimal, date, or timestamp constant, wrap it with `rsp.constant('decimal', '0.00')`, `rsp.constant('date', '2026-01-01')`, or `rsp.constant('timestamp', '2026-01-01T00:00:00Z')`.
 
 ---
 
 ## See Also
 
-- [`Recipe`](recipe.md) — compiled recipe produced by `rsp.recipe()`
-- [`Expr<K>`](expr.md) — expressions and aggregations used in columns
-- [Writing a Recipe](../writing/README.md) — full `output()`, `status()`, and `recipe()` reference
+- [`Recipe`](recipe.md). Compiled recipe produced by `rsp.recipe()`.
+- [`Expr<K>`](expr.md). Expressions and aggregations used in columns.
+- [Writing a Recipe](../writing/README.md). Full `output()`, `stack()`, `window()`, `status()`, and `recipe()` reference.

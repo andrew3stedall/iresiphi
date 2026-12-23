@@ -4,14 +4,14 @@
 
 > These functions write the recipe document. To write a recipe by hand, see [Related rows](../writing/related-rows.md).
 
-Builders for declaring typed, directional joins between sources or populations, with optional effective-date windows, numeric range bands, and calendar-month period derivations.
+Builders for declaring typed, directional joins between sources or populations, with optional effective-date or timestamp windows, range bands, and period derivations.
 
 | Builder | Summary |
 | --- | --- |
 | [`relationship`](#relationship) | Declare a directional join (`many_to_one`, `one_to_one`, or `one_to_many`). |
-| [`validity`](#validity) | Qualify a relationship by a half-open effective-date window (`valid_from <= date < valid_to`). |
-| [`range_key`](#range_key) | Qualify a relationship by a numeric interval (e.g., weight breaks or price tiers). |
-| [`period_match`](#period_match) | Match a population's period key against the calendar month of a target date field. |
+| [`validity`](#validity) | Qualify a relationship by a half-open effective-date or timestamp window (`valid_from <= value < valid_to`). |
+| [`range_key`](#range_key) | Qualify a relationship by a numeric, date, or timestamp interval (such as weight breaks or price tiers). |
+| [`period_match`](#period_match) | Match a population's period key against a target date field under a calendar. |
 
 ---
 
@@ -44,9 +44,9 @@ iresiphi.build.relationship(
 - **`from_keys`** *(required)*: Sequence of key field names on `from_`. May follow an earlier to-one relationship path using dot notation (e.g., `"a_mapping.item"` or `"city_map.z_product.class"`). A key may also be an expression over the record's own fields and those of earlier to-one relationships, such as `build.trim(build.ref("lines", "code"))`.
 - **`to_keys`** *(required)*: Sequence of key field names on `to` matching `from_keys` position-by-position. Each paired `from_keys[i]` and `to_keys[i]` must have identical scalar types. A key may also be an expression over the target's own fields.
 - **`cardinality`** *(required)*: One of:
-  - `"many_to_one"` — each `from_` record resolves to at most one `to` target; multiple `from_` records may share a target.
-  - `"one_to_one"` — each `from_` record resolves to at most one exclusive `to` target; two `from_` records claiming the same target are ambiguous.
-  - `"one_to_many"` — each `from_` parent record matches zero or more `to` detail records; each detail belongs to at most one parent. Read via [`build.aggregate`](../expressions/aggregates.md#aggregate) or a `detail=True` [`output`](outputs-features-recipes.md#output).
+  - `"many_to_one"`: each `from_` record resolves to at most one `to` target; multiple `from_` records may share a target.
+  - `"one_to_one"`: each `from_` record resolves to at most one exclusive `to` target; two `from_` records claiming the same target are ambiguous.
+  - `"one_to_many"`: each `from_` parent record matches zero or more `to` detail records; each detail belongs to at most one parent. Read via [`build.aggregate`](../expressions/aggregates.md#aggregate) or a `detail=True` [`output`](outputs-features-recipes.md#output).
 - **`validity`** *(optional, default `None`)*: Date-window modifier built with [`validity()`](#validity). Cannot be combined with `period`.
 - **`strict`** *(optional, default `False`)*: If `True`, a cardinality violation (ambiguous match) **fails the run** with `CARDINALITY_VIOLATION`. If `False`, unresolved lines stay in the output with null dependent values and `_status` set to `"unmatched"` or `"ambiguous"`.
 - **`period`** *(optional, default `None`)*: Period-derived key built with [`period_match()`](#period_match). Valid only when `from_` is a [`population`](populations-and-allocation.md#population). Cannot be combined with `validity`.
@@ -110,7 +110,7 @@ a_components = b.relationship(
 
 ## `validity`
 
-Qualify a [`relationship`](#relationship) by a half-open effective-date interval (`valid_from <= date < valid_to`).
+Qualify a [`relationship`](#relationship) by a half-open effective-date or timestamp interval (`valid_from <= date < valid_to`).
 
 ### Syntax
 
@@ -124,9 +124,9 @@ iresiphi.build.validity(
 
 ### Arguments
 
-- **`date`** *(required)*: Name of a [`date_type`](../types/README.md#date_type) field on the `from_` source.
-- **`valid_from`** *(required)*: Name of a [`date_type`](../types/README.md#date_type) field on the `to` target (inclusive lower bound).
-- **`valid_to`** *(required)*: Name of a [`date_type`](../types/README.md#date_type) field on the `to` target (exclusive upper bound). May be `nullable=True`; a null `valid_to` means an open-ended upper bound (`valid_from <= date`).
+- **`date`** *(required)*: Name of a [`date_type`](../types/README.md#date_type) or [`timestamp_type`](../types/README.md#timestamp_type) field on the `from_` source.
+- **`valid_from`** *(required)*: Name of a matching-type field on the `to` target (inclusive lower bound).
+- **`valid_to`** *(required)*: Name of a matching-type field on the `to` target (exclusive upper bound). May be `nullable=True`; a null `valid_to` means an open-ended upper bound (`valid_from <= date`).
 
 ### Returns
 
@@ -164,7 +164,7 @@ rate_lookup = b.relationship(
 
 ## `range_key`
 
-Qualify a [`relationship`](#relationship) by matching a numeric value on `from_` against a `[lower, upper]` interval on `to` (such as freight weight breaks, mileage bands, or fuel-surcharge tiers).
+Qualify a [`relationship`](#relationship) by matching a value on `from_` against a `[lower, upper]` interval on `to` (such as freight weight breaks, mileage bands, date ranges, or timestamp intervals).
 
 ### Syntax
 
@@ -179,14 +179,14 @@ iresiphi.build.range_key(
 
 ### Arguments
 
-- **`value`** *(required)*: Numeric ([`decimal_type`](../types/README.md#decimal_type) or [`int64_type`](../types/README.md#int64_type)) field name on `from_`.
+- **`value`** *(required)*: Ordered ([`decimal_type`](../types/README.md#decimal_type), [`int64_type`](../types/README.md#int64_type), [`date_type`](../types/README.md#date_type), or [`timestamp_type`](../types/README.md#timestamp_type)) field name on `from_`.
 - **`lower`** *(required)*: Matching-type lower-bound field name on `to`.
 - **`upper`** *(required)*: Matching-type upper-bound field name on `to`.
 - **`bounds`** *(optional, default `"half_open"`)*: Interval inclusivity mode:
-  - `"half_open"` — `lower <= value < upper` *(default, matches [`validity`](#validity))*.
-  - `"inclusive"` — `lower <= value <= upper`.
-  - `"upper_inclusive"` — `lower < value <= upper` (common for weight bands like `(0, 2]`, `(2, 5]`).
-  - `"exclusive"` — `lower < value < upper`.
+  - `"half_open"`: `lower <= value < upper` *(default, matches [`validity`](#validity))*.
+  - `"inclusive"`: `lower <= value <= upper`.
+  - `"upper_inclusive"`: `lower < value <= upper` (common for weight bands like `(0, 2]`, `(2, 5]`).
+  - `"exclusive"`: `lower < value < upper`.
 
 ### Returns
 
@@ -229,7 +229,7 @@ parcel_band = b.range_key("weight_kg", "min_kg", "max_kg", bounds="upper_inclusi
 
 ## `period_match`
 
-Derive a calendar-month period join key on a [`relationship`](#relationship) starting from a [`population`](populations-and-allocation.md#population): matches when the population member's period field (`YYYY-MM`) equals the calendar month of a target [`date_type`](../types/README.md#date_type) field.
+Derive a period join key on a [`relationship`](#relationship) starting from a [`population`](populations-and-allocation.md#population): matches when the population member's period field equals the period derived from a target [`date_type`](../types/README.md#date_type) field under `calendar`.
 
 ### Syntax
 
@@ -237,17 +237,20 @@ Derive a calendar-month period join key on a [`relationship`](#relationship) sta
 iresiphi.build.period_match(
     key: str,
     date: str,
+    *,
+    calendar: str | Mapping[str, Any] = "month",
 ) -> dict
 ```
 
 ### Arguments
 
-- **`key`** *(required)*: Name of the period field declared on the `from_` [`population`](populations-and-allocation.md#population) (via [`months`](populations-and-allocation.md#months)).
+- **`key`** *(required)*: Name of the period field declared on the `from_` [`population`](populations-and-allocation.md#population) (via [`months`](populations-and-allocation.md#months) or [`period_set`](populations-and-allocation.md#period_set)).
 - **`date`** *(required)*: Name of a [`date_type`](../types/README.md#date_type) field on the `to` source.
+- **`calendar`** *(keyword-only, optional, default `"month"`)*: Calendar rule matching the population's calendar (`"month"`, `"day"`, `"quarter"`, `"custom"`, or `{"week": {"start": "monday"}}`).
 
 ### Returns
 
-`{"key": key, "date": date, "calendar": "month"}`.
+`{"key": key, "date": date, "calendar": calendar}`.
 
 ### Usage Notes
 

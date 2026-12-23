@@ -19,12 +19,12 @@ Create a literal scalar expression from an exact Python value.
 ### Syntax
 
 ```python
-iresiphi.build.lit(value: str | int | Decimal | datetime.date | bool | None) -> dict
+iresiphi.build.lit(value: str | int | Decimal | datetime.date | datetime.datetime | bool | None) -> dict
 ```
 
 ### Arguments
 
-- **`value`** *(required)*: Exact Python scalar (`str`, `int`, finite `decimal.Decimal`, `datetime.date`, `bool`, or `None`).
+- **`value`** *(required)*: Exact Python scalar (`str`, `int`, finite `decimal.Decimal`, `datetime.date`, offset-aware `datetime.datetime`, `bool`, or `None`).
 
 ### Returns
 
@@ -33,7 +33,7 @@ iresiphi.build.lit(value: str | int | Decimal | datetime.date | bool | None) -> 
 ### Usage Notes
 
 - Decimals preserve their exact written scale (e.g., `Decimal("10.50")` keeps `"10.50"`).
-- Binary `float`, `datetime.datetime`, non-finite `Decimal`, and callables raise [`IresiphiError`](../exceptions/README.md#iresiphierror) (`NON_PORTABLE`) immediately via [`build.tagged`](../types/README.md#tagged).
+- Binary `float`, naive `datetime.datetime` (without a `tzinfo` offset), non-finite `Decimal`, and callables raise [`IresiphiError`](../exceptions/README.md#iresiphierror) (`NON_PORTABLE`) immediately via [`build.tagged`](../types/README.md#tagged). Offset-aware `datetime.datetime` values encode as `{"kind": "timestamp", "value": "..."}`.
 
 ### Example
 

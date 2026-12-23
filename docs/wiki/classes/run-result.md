@@ -20,6 +20,7 @@ When [`batch()`](#batch) or [`batches()`](#batches) copies rows from Rust into P
 | [`int64_type`](../types/README.md#int64_type) | `int` |
 | [`decimal_type`](../types/README.md#decimal_type) | `decimal.Decimal` (preserving exact scale) |
 | [`date_type`](../types/README.md#date_type) | `datetime.date` |
+| [`timestamp_type`](../types/README.md#timestamp_type) | `str` (canonical UTC RFC 3339 text) |
 | [`boolean_type`](../types/README.md#boolean_type) | `bool` |
 | Null | `None` |
 
@@ -54,10 +55,10 @@ result.status -> str
 ```
 
 Returns one of:
-- `"succeeded"` — all rows resolved cleanly with no unresolved lines.
-- `"succeeded_with_unresolved"` — run completed and published results, with one or more unmatched, ambiguous, or duplicate lines recorded in outputs and evidence.
-- `"failed"` — run aborted with one or more error diagnostics (accessed via `error.report`).
-- `"cancelled"` — run stopped via a [`CancellationToken`](cancellation-token.md) or interrupt (accessed via `error.report`).
+- `"succeeded"`: all rows resolved cleanly with no unresolved lines.
+- `"succeeded_with_unresolved"`: run completed and published results, with one or more unmatched, ambiguous, or duplicate lines recorded in outputs and evidence.
+- `"failed"`: run aborted with one or more error diagnostics (accessed via `error.report`).
+- `"cancelled"`: run stopped via a [`CancellationToken`](cancellation-token.md) or interrupt (accessed via `error.report`).
 
 ### `manifest`
 
@@ -305,11 +306,11 @@ result.evidence_count(kind: str = "primary") -> int
 #### Arguments
 
 - **`kind`** *(optional, default `"primary"`)*: Evidence stream to inspect:
-  - `"primary"` — per-line primary resolution and status evidence.
-  - `"candidate"` — lookup candidate records (ambiguities, duplicate agreeing candidates).
-  - `"detail"` — one-to-many detail linkage evidence.
-  - `"allocation"` — per-partition and per-recipient allocation conservation evidence.
-  - `"duplicate"` — one record per group of records that clash on a `unique` key, with every record of the group. A primary record's `duplicates` entries name it by `group`.
+  - `"primary"`: per-line primary resolution and status evidence.
+  - `"candidate"`: lookup candidate records (ambiguities, duplicate agreeing candidates).
+  - `"detail"`: one-to-many detail linkage evidence.
+  - `"allocation"`: per-partition and per-recipient allocation conservation evidence.
+  - `"duplicate"`: one record per group of records that clash on a `unique` key, with every record of the group. A primary record's `duplicates` entries name it by `group`.
 
 #### Returns
 
@@ -319,7 +320,7 @@ Record count as `int`.
 
 - Passing an unknown `kind` raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`INVALID_ARGUMENT`).
 - After a run with a `destination` it counts the records in that directory, which [`evidence`](#evidence) cannot read.
-- By default (`policy.evidence == "problems"`), `"primary"`, `"candidate"`, and `"detail"` evidence records only unresolved lines; pass `evidence="full"` to [`build.policy`](../builders/runtime-bindings-policy.md#policy) to record evidence for every selected line.
+- By default (`policy.evidence == "problems"`), `"primary"`, `"candidate"`, and `"detail"` evidence records only unresolved lines (plus resolved lines matched through agreeing duplicate candidates). Pass `evidence="full"` (full candidate snapshots) or `evidence="full_compact"` (candidate references) to [`build.policy`](../builders/runtime-bindings-policy.md#policy) to record evidence for every selected line.
 
 #### Example
 
@@ -443,7 +444,7 @@ assert len(rows) >= 0  # already copied into Python
 ## Edge Cases & Gotchas
 
 - **Bundle runs (`destination=...`)**: `result.outputs` is `[]`, and calling `schema()`, `row_count()`, `batch()`, `rows()`, `batches()`, `evidence()`, or `evidence_batches()` raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`OUTPUT_WRITTEN`) naming the bundle table to read with [`iresiphi.read_bundle()`](../functions/README.md#read_bundle). `evidence_count()` still works and reports the count written to disk.
-- **Evidence values stay tagged**: Table rows from `batch()` / `rows()` / `batches()` decode scalars to native Python types (`Decimal`, `datetime.date`, etc.), whereas records from `evidence()` / `evidence_batches()` keep tagged JSON dicts (`{"kind": ..., "value": ...}`) — decode them with [`iresiphi.from_tagged()`](../functions/README.md#from_tagged).
+- **Evidence values stay tagged**: Table rows from `batch()` / `rows()` / `batches()` decode scalars to native Python types (`Decimal`, `datetime.date`, etc.), whereas records from `evidence()` / `evidence_batches()` keep tagged JSON dicts (`{"kind": ..., "value": ...}`); decode them with [`iresiphi.from_tagged()`](../functions/README.md#from_tagged).
 - **Single-row byte limit**: If one row or evidence record exceeds `policy.limits.batch_bytes`, `batch()`, `batches()`, `rows()`, `evidence()`, and `evidence_batches()` raise `RESOURCE_LIMIT` rather than truncating.
 - **Properties safe after close**: Only `result.closed`, `result.batch_row_limit`, `result.close()`, and `repr(result)` are safe after closing; every other property and method raises [`HandleClosedError`](../exceptions/handle-closed-error.md).
 - **Date range edge case**: A date outside Python's `datetime.date` range (`1..9999`) raises `VALUE_OUT_OF_RANGE` when materialized into Python; read it from a bundle or tagged evidence text instead.
@@ -452,9 +453,9 @@ assert len(rows) >= 0  # already copied into Python
 
 ## See Also
 
-- [`RowIterator`](row-iterator.md) — iterator returned by `rows()`
-- [`BatchIterator`](batch-iterator.md) — iterator returned by `batches()` and `evidence_batches()`
-- [`build.policy`](../builders/runtime-bindings-policy.md#policy) — configuring `evidence`, `batch_rows`, and `batch_bytes`
-- [`iresiphi.read_bundle`](../functions/README.md#read_bundle) — reading tables from a bundle run
-- [`iresiphi.from_tagged`](../functions/README.md#from_tagged) — decoding tagged scalar values inside evidence records
-- [`HandleClosedError`](../exceptions/handle-closed-error.md) — raised on closed handle access
+- [`RowIterator`](row-iterator.md). Iterator returned by `rows()`.
+- [`BatchIterator`](batch-iterator.md). Iterator returned by `batches()` and `evidence_batches()`.
+- [`build.policy`](../builders/runtime-bindings-policy.md#policy). Configuring `evidence`, `batch_rows`, and `batch_bytes`.
+- [`iresiphi.read_bundle`](../functions/README.md#read_bundle). Reading tables from a bundle run.
+- [`iresiphi.from_tagged`](../functions/README.md#from_tagged). Decoding tagged scalar values inside evidence records.
+- [`HandleClosedError`](../exceptions/handle-closed-error.md). Raised on closed handle access.

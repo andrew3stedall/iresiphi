@@ -4,11 +4,11 @@
 
 Everything used to write a recipe is exported from `@iresiphi/node`. Follow this page **top-down** in the order you write a recipe:
 
-1. Declare schemas and fields → [`record`](#record), [`text` / `decimal` / `integer` / `boolean` / `date` / `month`](#field-helpers)
-2. Name inputs and populations → [`source`](#source), [`population`](#population)
-3. Relate rows → [`.lookup()`](../classes/row.md#lookup), [`.details()`](../classes/row.md#details), [`validOn`](#validon), [`inRange`](#inrange), [`inMonth`](#inmonth)
-4. Compute values and shares → [`Expr`](../classes/expr.md), [`constant`](#constant), [`coalesce`](#coalesce), [`joinText`](#jointext), [`case`](#case), [`count`](#count), [`status`](#status), [`allocate`](#allocate)
-5. Assemble tables and compile → [`output`](#output), [`recipe`](#recipe)
+1. Declare schemas and fields: [`record`](#record), [`text` / `decimal` / `integer` / `boolean` / `date` / `timestamp` / `month` / `period`](#field-helpers).
+2. Name inputs and populations: [`source`](#source), [`population`](#population).
+3. Relate rows: [`.lookup()`](../classes/row.md#lookup), [`.details()`](../classes/row.md#details), [`validOn`](#validon), [`inRange`](#inrange), [`inMonth`](#inmonth), [`inPeriod`](#inperiod).
+4. Compute values, tiers, and shares: [`Expr`](../classes/expr.md), [`constant`](#constant), [`coalesce`](#coalesce), [`joinText`](#jointext), [`case`](#case), [`count`](#count), [`status`](#status), [`graduated`](#graduated), [`allocate`](#allocate).
+5. Assemble tables and compile: [`output`](#output), [`stack`](#stack), [`window`](#window), [`recipe`](#recipe).
 
 TypeScript catches misspelled fields, bad lookup keys, and mixed types at compile time; structural errors (such as combining values from unrelated rows) throw `TypeError` on the line that holds them; Rust validates the finished document inside `recipe()` and throws [`IresiphiError`](../classes/iresiphi-error.md).
 
@@ -35,7 +35,9 @@ rsp.decimal(options?: {path?: string; nullable?: boolean}): Field<'decimal'>
 rsp.integer(options?: {path?: string; nullable?: boolean}): Field<'integer'>
 rsp.boolean(options?: {path?: string; nullable?: boolean}): Field<'boolean'>
 rsp.date(options?: {path?: string; nullable?: boolean}): Field<'date'>
+rsp.timestamp(options?: {path?: string; nullable?: boolean}): Field<'timestamp'>
 rsp.month(): Field<'text'>
+rsp.period(): Field<'text'>
 ```
 
 Create typed [`Field<K>`](../classes/field.md) descriptors inside `record()`.
@@ -76,16 +78,19 @@ rsp.population<F extends Fields>(
   record: RecordType<F>,
   options: {
     each: AnyRows;
-    months: string | readonly string[] | Expr<'text'>;
     where?: Expr<'boolean'>;
-  },
+  } & (
+    | {months: string | readonly string[] | Expr<'text'>; periods?: never; calendar?: 'month'; boundaries?: never}
+    | {periods: string | readonly string[] | Expr<'text'>; months?: never; calendar: Calendar; boundaries?: {start: string; end: string}}
+  ),
 ): Row<F>
 ```
 
-Creates one row for every `each` row in every calendar month (`'YYYY-MM'`), even where no activity occurred.
+Creates one row for every `each` row in every declared period, even where no activity occurred.
 
-- `record` must be `each`'s record extended with exactly one `rsp.month()` field (e.g. `Store.with({month: rsp.month()})`).
-- `months` is an explicit list like `['2026-01', '2026-02']`, a single `'YYYY-MM'` string, or a field `Expr<'text'>` on a source holding the months.
+- `record` must be `each`'s record extended with exactly one `rsp.month()` or `rsp.period()` field (e.g. `Store.with({month: rsp.month()})`).
+- Pass `months` (shorthand for monthly calendars) or `periods` with `calendar` (`'month'`, `'day'`, `'quarter'`, `'custom'`, or `{week: {start: 'monday'}}`).
+- For `calendar: 'custom'`, `periods` must be a source field and `boundaries` names the `{start, end}` date fields on that source (`start <= date < end`).
 - `where` filters `each` rows before any lookup (cannot reference lookups).
 
 ---
@@ -97,15 +102,19 @@ Pass these in `when` on [`.lookup()`](../classes/row.md#lookup) or [`.details()`
 ### `validOn`
 
 ```ts
-rsp.validOn(date: Expr<'date'>, validFrom: Expr<'date'>, validTo: Expr<'date'>): When
+rsp.validOn<K extends 'date' | 'timestamp'>(
+  date: Expr<K>,
+  validFrom: Expr<NoInfer<K>>,
+  validTo: Expr<NoInfer<K>>,
+): When
 ```
 
-Matches target rows in effect on `date`: `validFrom <= date < validTo`. A `null` `validTo` is open-ended.
+Matches target rows in effect on `date` (date or timestamp): `validFrom <= date < validTo`. A `null` `validTo` is open-ended.
 
 ### `inRange`
 
 ```ts
-rsp.inRange<K extends 'decimal' | 'integer'>(
+rsp.inRange<K extends 'decimal' | 'integer' | 'date' | 'timestamp'>(
   value: Expr<K>,
   lower: Expr<NoInfer<K>>,
   upper: Expr<NoInfer<K>>,
@@ -122,6 +131,14 @@ rsp.inMonth(date: Expr<'date'>, month: Expr<'text'>): When
 ```
 
 Matches target rows whose calendar `date` falls within a population row's `month` (`'YYYY-MM'`).
+
+### `inPeriod`
+
+```ts
+rsp.inPeriod(date: Expr<'date'>, period: Expr<'text'>, calendar: Calendar): When
+```
+
+Matches target rows whose calendar `date` falls within a population row's `period` under the declared `calendar` (`'month'`, `'day'`, `'quarter'`, `'custom'`, or `{week: {start: ...}}`).
 
 ---
 
@@ -179,10 +196,28 @@ Pass `.details()` rows or an earlier [`Output`](../classes/output.md) to count r
 rsp.status(rows?: AnyOutput): Expr<'text'>
 ```
 
-- `rsp.status(lines)` — status of each row of output `lines`, for use in `where` when summarizing `lines`.
-- `rsp.status()` — status of the row being written, for use in an output's `filter` and in summary columns.
+- `rsp.status(lines)`: status of each row of output `lines`, for use in `where` when summarizing `lines`.
+- `rsp.status()`: status of the row being written, for use in an output's `filter` and in summary columns.
 
 Values: `'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'` (and `'unresolved'` / `'incomplete'` on grouped outputs).
+
+### `graduated`
+
+```ts
+rsp.graduated(
+  quantity: Expr<'decimal' | 'integer'>,
+  options: {
+    lower: Expr<'decimal' | 'integer'>;
+    upper: Expr<'decimal' | 'integer'>;
+    rate: Expr<'decimal' | 'integer'>;
+    bounds: RangeBounds;
+    scale: number;
+    rounding?: Rounding;
+  },
+): Expr<'decimal'>
+```
+
+Evaluates marginal charges across bands of a matched `.details()` tier schedule. Must stand alone as a column value in `output({columns})`; only the output's `filter` may reference it.
 
 ### `allocate`
 
@@ -243,6 +278,19 @@ const byCarrier = rsp.output('by_carrier', {oneRowPer: lines.carrier, columns: {
 
 ---
 
+## `window`
+
+```ts
+rsp.window<O extends AnyOutput, W extends {[name: string]: WindowSpec}>(
+  id: string,
+  options: {over: O; columns: W},
+): Output<...>
+```
+
+Computes partitioned ranking (`row_number`, `rank`, `dense_rank`), offset (`lag`, `lead`), and running aggregate (`running_sum`, `running_min`, `running_max`, `running_count`) columns over the finished rows of an earlier output `over`. Include `over` in `rsp.recipe(...)` before the window output.
+
+---
+
 ## `recipe`
 
 ```ts
@@ -259,5 +307,5 @@ Collects all sources, populations, relationships, and required capabilities (`'p
 
 ## See Also
 
-- [Classes & Handle Types](../classes/README.md) — dedicated pages for `RecordType`, `Field`, `Row`, `Expr`, `Output`, `Recipe`
-- [Functions & Files](../functions/README.md) — binding files and executing the compiled `Recipe`
+- [Classes & Handle Types](../classes/README.md). Dedicated pages for `RecordType`, `Field`, `Row`, `Expr`, `Output`, `Recipe`.
+- [Functions & Files](../functions/README.md). Binding files and executing the compiled `Recipe`.

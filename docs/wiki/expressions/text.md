@@ -13,6 +13,7 @@
 | [`replace`](#replace) | Every match replaced. |
 | [`pad`](#pad) | The text filled to a length. |
 | [`join_text`](#join_text) | Text values one after another. |
+| [`regex_match`, `regex_extract`, `regex_replace`](#regular-expressions) | Match, extract a capture group, or replace the first regular-expression match. |
 
 Every `expr` is a `string` expression. Any other type fails with `TYPE_MISMATCH`, so
 [`cast`](arithmetic-and-precision.md#cast) it first. The result is a `string`, and null
@@ -107,6 +108,21 @@ Returns `{"op": "join_text", "values": [...], "separator": separator}`.
 Null when any value is null. Wrap one that may be missing in
 [`coalesce`](comparison-and-logic.md#coalesce). A result over 1 MiB fails the run with
 `TEXT_TOO_LONG`.
+
+---
+
+## Regular expressions
+
+```python
+iresiphi.build.regex_match(expr: dict, pattern: str) -> dict
+iresiphi.build.regex_extract(expr: dict, pattern: str, group: int = 0) -> dict
+iresiphi.build.regex_replace(expr: dict, pattern: str, replacement: str) -> dict
+```
+
+- `pattern` and `replacement` are literal strings written in the recipe. Patterns are validated statically (`INVALID_REGEX` on syntax errors or patterns exceeding size limits).
+- `regex_match` returns `{"op": "regex_match", "expr": expr, "pattern": pattern}` (`boolean`).
+- `regex_extract` returns `{"op": "regex_extract", "expr": expr, "pattern": pattern, "group": group}` (`string`, or null when unmatched or when the capture group did not participate).
+- `regex_replace` returns `{"op": "regex_replace", "expr": expr, "pattern": pattern, "replacement": replacement}` (`string`), replacing only the first match with literal text.
 
 ---
 

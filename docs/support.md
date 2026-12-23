@@ -26,7 +26,7 @@ did. It does not qualify a later candidate.
 | --- | --- | --- | --- |
 | Python | CPython 3.12 and 3.13 (the ordinary GIL builds), from the `cp312` and `cp313` manylinux_2_28 x86_64 wheels | CPython 3.14 and local abi3 wheels | free-threaded CPython, PyPy |
 | Operating system | Linux x86_64 with glibc 2.28 or later | Windows x86_64 ([windows.md](windows.md)), Linux ARM64, and macOS Apple Silicon source builds pending native qualification | musl |
-| Node.js | | Node 22 and 24 on Linux glibc x86_64, built from source ([node.md](node.md)); not published | Browsers, Deno, Bun |
+| Node.js | | Node 22 and 24 built from source ([node.md](node.md)); Linux glibc x86_64 tested in local CI; Windows x86_64, Linux ARM64, and macOS Apple Silicon pending native qualification; not published | Browsers, Deno, Bun |
 | Rust | | The `iresiphi` crate, built from source with Rust 1.94.0 ([rust.md](rust.md)); not published | |
 
 The wheels have no Python dependencies. The release checks also build a source
@@ -52,20 +52,19 @@ maturin build --locked --release --interpreter python3.12
 ```
 
 On Windows, pass the path to the CPython 3.12 executable as the interpreter.
-Install the wheel from `target/wheels` in a fresh virtual environment for each
-of CPython 3.12, 3.13 and 3.14. Run the [quickstart](quickstart.md) and
+Because `pyproject.toml` sets `features = ["python-abi3", "snowflake"]`, a local
+wheel built this way targets `cp312-abi3` (CPython 3.12 to 3.14) and includes the
+optional Snowflake adapter. Install the wheel from `target/wheels` in a fresh
+virtual environment for each of CPython 3.12, 3.13 and 3.14. Run the
+[quickstart](quickstart.md) and
 `python -m unittest discover -s tests -p "python_*.py"` against the installed
 wheel. Run `cargo test --locked` and the [Node addon checks](node.md#build-and-package)
 on the same host to qualify the other entry points. These wheels are local build
-artifacts. The 0.1.0 release qualification script explicitly selects
-interpreter-specific tags for its historical wheel checks.
+artifacts; `scripts/ci/build-wheels.sh` builds the 0.1.0 release wheels with
+`--features python` and interpreter-specific `cp312`/`cp313` tags.
 
-The platform and engine foundation branch passed the clean-install quickstart
-and Python suite on Linux x86_64 with the same wheel on all three interpreters.
-The Python suite used the standard optional-source skips. A separate CPython
-3.14 run passed the PyArrow, pandas and Polars adapter check. The Node suites
-and type checks passed on Node 22 and 24 on the same host. Native validation
-remains open on Linux ARM64, macOS Apple Silicon and Windows x86_64.
+Native validation of source builds remains open on Linux ARM64, macOS Apple
+Silicon, and Windows x86_64.
 
 ## Sources
 
@@ -87,7 +86,7 @@ Cloud file bindings use the existing file helpers. For example,
 order. Pass an explicit `allowed_read_uris` entry for the prefix, and configure credentials
 in the runtime environment. A URI without a trailing slash names one object by default.
 
-The supported sources are all local files. SQL text and other database servers are not supported.
+The supported sources are all local files. SQL text, Azure SQL, MSSQL, OneLake (unwired `Adapter` stubs in `src/model.rs` that return `UNSUPPORTED_CAPABILITY`), and other database servers are not supported.
 
 ### Parquet and Arrow limits
 
@@ -107,10 +106,13 @@ columns cannot be projected.
 ### PostgreSQL limits
 
 TCP bindings require an explicit `allowed_database_targets` entry. Use a PostgreSQL URI
-for the host and port and keep passwords in a runtime secret source, such as the environment
-variable named by `password_env`. TCP supports TLS verification modes `verify-full` and
-`verify-ca`, as well as `require`. The adapter reads one source in a read-only
-repeatable-read transaction and supports `inspect` for tables and views.
+for the host and port and keep passwords in a runtime secret source, such as `password_env`,
+`password_file`, `pgpass_file`, AWS RDS IAM, or Azure Entra ID. TCP supports TLS modes
+`verify-full`, `verify-ca`, `require`, and `disable`. The adapter reads one source in a
+read-only repeatable-read transaction, supports `inspect` for tables and views, and
+supports anchor eligibility pushdown and lookup key transfers (`transfers: "keys"`). Default
+timeouts are 15 seconds to connect and 60 seconds per statement (`connect_timeout_secs` and
+`statement_timeout_secs` in `policy.limits`).
 
 ## Recipes and runs
 
@@ -118,9 +120,9 @@ repeatable-read transaction and supports `inspect` for tables and views.
 | --- | --- |
 | Authoring | Python and TypeScript authoring that compile to the same recipe hash; the `iresiphi.build` document builders |
 | Saved recipes | `.iresiphi` documents, format `0.1`, saved pretty-printed for review and reopened by either language with the same hash |
-| Outputs | One row per source, population or detail record; summaries; summaries of outputs; [stacks of outputs](authoring.md#sources-with-different-layouts); every declared output is written, including one that only feeds a summary |
-| Results | Typed results in memory, and bundle directories published in one rename; a run that fails publishes nothing |
-| Evidence | Evidence for lines that did not resolve by default, and for every line with `evidence: "full"` |
+| Outputs | One row per source, population or detail record; summaries; summaries of outputs; [stacks of outputs](authoring.md#sources-with-different-layouts); allocations; graduated pricing; window outputs; every declared output is written, including one that only feeds a summary |
+| Results | Typed results in memory, and atomic bundle directories in CSV (default), Parquet, or Arrow IPC format; a run that fails publishes nothing |
+| Evidence | Evidence for lines that did not resolve (plus agreeing duplicate candidates) by default (`"problems"`), and for every line with `"full"` or `"full_compact"` |
 
 ### Resource limits
 

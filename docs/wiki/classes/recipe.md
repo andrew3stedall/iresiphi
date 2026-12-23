@@ -62,7 +62,7 @@ with iresiphi.Recipe(doc) as recipe:
 | --- | --- | --- |
 | [`name`](#name) | `str` | Human-readable recipe name. |
 | [`format_version`](#format_version) | `str` | Recipe format version (currently `"0.1"`). |
-| [`hash`](#hash) | `str` | Hex-encoded SHA-256 of [`canonical_json()`](#canonical_json) — the recipe's semantic identity. |
+| [`hash`](#hash) | `str` | Hex-encoded SHA-256 of [`canonical_json()`](#canonical_json), giving the recipe's semantic identity. |
 | [`closed`](#closed) | `bool` | `True` after [`close()`](#close) has been called; `False` while open. |
 
 ### `name`
@@ -290,7 +290,7 @@ print("valid:", bound_report["valid"], "failed:", len(failed))
 
 ### `explain`
 
-Inspect the recipe's logical nodes, column lineage, and—when bindings are supplied—its bound execution plan, placement, transfers, and budgets.
+Inspect the recipe's logical nodes, column lineage, and (when bindings are supplied) its bound execution plan, placement, transfers, and budgets.
 
 #### Syntax
 
@@ -568,8 +568,8 @@ recipe.close()  # harmless
 
 ## See Also
 
-- [`Catalog`](catalog.md) — reusable declaration catalogs for [`bundle_from`](#bundle_from)
-- [`Pipeline`](pipeline.md) — deferred execution wrapper over a recipe
-- [`build.recipe`](../builders/outputs-features-recipes.md#recipe) — build a recipe declaration dict
-- [`iresiphi.load`](../functions/README.md#load) and [`iresiphi.save`](../functions/README.md#save) — disk persistence
-- [`HandleClosedError`](../exceptions/handle-closed-error.md) — error raised on closed handle access
+- [`Catalog`](catalog.md). Reusable declaration catalogs for [`bundle_from`](#bundle_from).
+- [`Pipeline`](pipeline.md). Deferred execution wrapper over a recipe.
+- [`build.recipe`](../builders/outputs-features-recipes.md#recipe). Build a recipe declaration dict.
+- [`iresiphi.load`](../functions/README.md#load) and [`iresiphi.save`](../functions/README.md#save). Disk persistence.
+- [`HandleClosedError`](../exceptions/handle-closed-error.md). Error raised on closed handle access.

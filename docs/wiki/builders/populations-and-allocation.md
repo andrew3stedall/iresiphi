@@ -4,11 +4,12 @@
 
 > These functions write the recipe document. To write a recipe by hand, see [Populations and shares](../writing/populations-and-shares.md).
 
-Builders for declaring explicit output populations (recipient × calendar-month grids) and conservation-checked allocation of coarse quantities onto population members.
+Builders for declaring explicit output populations (recipient × period grids) and conservation-checked allocation of coarse quantities onto population members.
 
 | Builder | Summary |
 | --- | --- |
 | [`months`](#months) | Declare a finite calendar-month (`YYYY-MM`) period set for a population. |
+| [`period_set`](#period_set) | Declare a finite period set for any supported calendar (`month`, `day`, `quarter`, `week`, or `custom`). |
 | [`population`](#population) | Declare an explicit recipient × period output population. |
 | [`allocation`](#allocation) | Allocate a coarse quantity onto population members with exact conservation. |
 
@@ -43,7 +44,7 @@ iresiphi.build.months(
 ### Usage Notes
 
 - Provide **exactly one** of `values` or `from_`. Nothing infers the period set from observed activity.
-- Format `0.1` supports `"month"` calendar periods only.
+- Shorthand for `period_set(field, values=values, from_=from_, calendar="month")`. For daily, weekly, quarterly, or custom calendars, use [`period_set`](#period_set).
 
 ### Example
 
@@ -59,7 +60,42 @@ target_months = b.months("month", from_=("targets", "Period"))
 
 ### See Also
 
-- [`population`](#population) · [`period_match`](relationships.md#period_match)
+- [`period_set`](#period_set) · [`population`](#population) · [`period_match`](relationships.md#period_match)
+
+---
+
+## `period_set`
+
+Declare a finite period set for a [`population`](#population) under any supported calendar.
+
+### Syntax
+
+```python
+iresiphi.build.period_set(
+    field: str,
+    values: Sequence[str] | None = None,
+    from_: tuple[str, str] | None = None,
+    *,
+    calendar: str | Mapping[str, Any] = "month",
+    boundaries: tuple[str, str] | None = None,
+) -> dict
+```
+
+### Arguments
+
+- **`field`** *(required)*: Name of the period field attached to each population member.
+- **`values`** *(mutually exclusive with `from_`)*: Non-empty sequence of distinct period keys for `calendar` (`YYYY-MM` for `"month"`, `YYYY-MM-DD` for `"day"` or `"week"`, `YYYY-Q[1-4]` for `"quarter"`).
+- **`from_`** *(mutually exclusive with `values`)*: A `(source_id, field_name)` 2-tuple taking distinct period keys from a declared source. Required for `calendar="custom"`.
+- **`calendar`** *(keyword-only, optional, default `"month"`)*: `"month"`, `"day"`, `"quarter"`, `"custom"`, or `{"week": {"start": "monday"}}` (any weekday).
+- **`boundaries`** *(keyword-only, optional, default `None`)*: Required for `calendar="custom"`: a `(start_field, end_field)` pair of date fields on the `from_` source defining half-open period intervals `[start, end)`.
+
+### Returns
+
+A period set `dict` ready for [`population`](#population).
+
+### See Also
+
+- [`months`](#months) · [`population`](#population) · [`period_match`](relationships.md#period_match)
 
 ---
 
@@ -82,7 +118,7 @@ iresiphi.build.population(
 
 - **`id`** *(required)*: Unique declaration identifier. Outputs anchor at `id`, relationships start at `id`, and expressions read member fields via `b.ref(id, "<field>")`.
 - **`recipients`** *(required)*: ID of the recipient [`source`](sources-and-schema.md#source).
-- **`period`** *(required)*: Finite period set built with [`months()`](#months).
+- **`period`** *(required)*: Finite period set built with [`months()`](#months) or [`period_set()`](#period_set).
 - **`filter`** *(optional, default `None`)*: Boolean expression evaluated against recipient fields only (no relationship paths or aggregates) *before* crossing with `period`. Only records where `filter` evaluates to `True` enter the population.
 
 ### Returns
@@ -143,19 +179,19 @@ iresiphi.build.allocation(
 - **`name`** *(required)*: Name of the output column added to the output table containing each member's assigned share.
 - **`quantity`** *(required)*: `(source_id, field_name)` 2-tuple identifying a [`decimal_type`](../types/README.md#decimal_type) field on the coarse source.
 - **`partition`** *(required)*: Sequence of field names matching the coarse source's `grain` keys (in any order). Each coarse record defines one allocation partition.
-- **`via`** *(required)*: ID of a `many_to_one` [`relationship`](relationships.md#relationship) from the output's population to the coarse source (without `validity` or `period`) whose `to_keys` are the `partition` keys.
+- **`via`** *(required)*: ID of a `many_to_one` [`relationship`](relationships.md#relationship) from the output's population to the coarse source (without `validity`, `period`, or `range_keys`) whose `to_keys` are the `partition` keys.
 - **`weight`** *(required)*: An [`int64_type`](../types/README.md#int64_type) or [`decimal_type`](../types/README.md#decimal_type) expression evaluated at member grain (may read member fields, to-one paths, or member aggregates). Negative weights fail with `ALLOCATION_NEGATIVE_WEIGHT`.
 - **`scale`** *(required)*: Integer decimal scale (`0` to `38`) for the allocated column. Any non-null source quantity with non-zero digits past `scale` fails with `INVALID_ALLOCATION`.
 - **`residual`** *(required)*: Rounding and remainder policy:
-  - `"largest_remainder"` — truncates shares toward zero, then distributes remaining last-place units one each in descending remainder order (ties broken by ascending member identity). Conservation holds with `residual == 0`.
-  - `"report"` — rounds each share half-even and records `quantity - sum(assigned)` as residual per partition.
+  - `"largest_remainder"`: truncates shares toward zero, then distributes remaining last-place units one each in descending remainder order (ties broken by ascending member identity). Conservation holds with `residual == 0`.
+  - `"report"`: rounds each share half-even and records `quantity - sum(assigned)` as residual per partition.
 - **`recipient_filter`** *(optional, default `None`)*: Boolean expression at member grain applied *before* weight normalization. Members where it is `False` or null are excluded from receiving a share (changing the remaining recipients' shares).
 - **`null_weight`** *(optional, default `None` / `"error"`)*: How null weights are handled:
-  - `None` or `"error"` — fails the run with `ALLOCATION_NULL_WEIGHT`.
-  - `"zero"` — treats null weights as `0`.
+  - `None` or `"error"`: fails the run with `ALLOCATION_NULL_WEIGHT`.
+  - `"zero"`: treats null weights as `0`.
 - **`unallocated`** *(optional, default `None` / `"error"`)*: How partitions with zero total weight or no eligible recipients are handled:
-  - `None` or `"error"` — fails the run with `ALLOCATION_ZERO_WEIGHT` or `ALLOCATION_NO_RECIPIENTS`.
-  - `"report"` — reports the partition's entire quantity as unallocated residual.
+  - `None` or `"error"`: fails the run with `ALLOCATION_ZERO_WEIGHT` or `ALLOCATION_NO_RECIPIENTS`.
+  - `"report"`: reports the partition's entire quantity as unallocated residual.
 
 ### Returns
 

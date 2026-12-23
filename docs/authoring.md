@@ -102,7 +102,7 @@ Line 3 has no price. It stays in the review with null values and the status
 | Write | Meaning |
 | --- | --- |
 | `class Rate(rsp.Record, identity="id")` | What one row holds. `identity` names the field, or list of fields, that identifies a record. Add `grain` when a record stands for something its identity does not say. |
-| `rsp.text()`, `decimal()`, `integer()`, `boolean()`, `date()` | A field. `nullable=True` allows missing values, and a first argument such as `rsp.text("Cust No")` gives the column name when it differs. |
+| `rsp.text()`, `decimal()`, `integer()`, `boolean()`, `date()`, `timestamp()` | A field. `nullable=True` allows missing values, and a first argument such as `rsp.text("Cust No")` gives the column name when it differs. |
 | `rsp.source("rates", Rate)` | Rows of `Rate`. The name is what a file is bound to when the recipe runs. |
 
 Two sources can share a record when their files store the same fields in
@@ -154,9 +154,10 @@ To list them instead, pass `one_row_per=refund`.
 
 | Write | Matches when |
 | --- | --- |
-| `rsp.valid_on(line.date, rates.start, rates.end)` | `start <= date < end`. A null `end` has not ended. |
-| `rsp.in_range(line.weight, bands.low, bands.high)` | `low <= weight < high`. `bounds="inclusive"` and others change which ends count. |
-| `rsp.in_month(sales.date, store_month.month)` | The date falls in the population row's month. |
+| `rsp.valid_on(line.date, rates.start, rates.end)` | `start <= date < end` (for dates or timestamps). A null `end` has not ended. |
+| `rsp.in_range(line.weight, bands.low, bands.high)` | `low <= weight < high` (for numbers, dates, or timestamps). `bounds="inclusive"` and others change which ends count. |
+| `rsp.in_month(sales.date, store_month.month)` | The date falls in the population row's calendar month. |
+| `rsp.in_period(sales.date, pop.period, calendar=...)` | The date falls in the population row's period for a daily, weekly, monthly, quarterly, or custom calendar. |
 
 A relationship is called `<from>_<to>`. When two lookups reach the same target,
 name them: `name="origin"` and `name="destination"`.
@@ -165,7 +166,8 @@ name them: `name="origin"` and `name="destination"`.
 
 Use `+ - *`, `-value`, `abs(value)`, comparisons, and `& | ~` with each comparison in parentheses:
 `(line.quantity > 1) & (line.sku == "A")`. Constants are `str`, `int`, `Decimal`,
-`date` and `bool`. Floats are refused because they are not exact.
+`date`, offset-aware `datetime`, and `bool`. Floats and naive `datetime` values are
+refused because they are not exact or unambiguous.
 
 | Write | Meaning |
 | --- | --- |
@@ -179,10 +181,13 @@ Use `+ - *`, `-value`, `abs(value)`, comparisons, and `& | ~` with each comparis
 | `text.trim()`, `.upper()`, `.lower()` | The text without white space at its ends, in capital or in small letters. |
 | `text.slice(0, 3)`, `text.part("-", 0)` | Some of its characters, or the first part between separators. Negative positions count from the end. |
 | `text.replace(" ", "")`, `text.pad_start(6, "0")`, `.pad_end(6, " ")` | Every match replaced, or the text filled to a length. |
+| `text.regex_match(pat)`, `.regex_extract(pat, group=0)`, `.regex_replace(pat, repl)` | Regular-expression match, capture extraction, or first-match replacement. |
 | `rsp.join_text([line.region, line.code], "-")` | Text values one after another. Null when any of them is. |
 | `date.add_days(customer.terms)`, `date.add_months(1)` | The date moved later, or earlier when negative. A month too short to have the day gives its last one. |
 | `date.days_since(earlier)` | How many days one date is after another. |
-| `value.to_decimal()`, `to_integer()`, `to_text()`, `to_date()`, `to_boolean()` | Converts the type. |
+| `ts.add_seconds(60)`, `ts.seconds_since(earlier)` | Shift a timestamp by whole seconds or compute elapsed seconds. |
+| `d.year()`, `.quarter()`, `.month()`, `.week()`, `.day()`, `.day_of_week()`, `.hour()`, `.truncate(unit)` | Calendar parts and truncation (pass `timezone="UTC"` or an IANA zone for timestamps). |
+| `value.to_decimal()`, `to_integer()`, `to_text()`, `to_date()`, `to_timestamp()`, `to_boolean()` | Converts the type (`to_date` and `to_timestamp` take `timezone` when converting timestamps or dates). |
 
 `/` is refused, because most quotients never end and a recipe has to say where they
 stop. A quotient is always a decimal, also of two integers. In a summary, divide the
@@ -200,8 +205,13 @@ writing a function, as the [invoice review](../examples/authoring/invoice_review
   for each. `eligible` picks the source rows that take part, before any lookup.
 - Given columns of an earlier output, such as `[review.customer]`, the output is
   a summary. Each of its columns is a total, or is calculated from totals. A total is
-  `sum`, `min`, `max`, `count`, or `single` for a looked-up value that every row of the
-  group shares. `one_row_per=[]` gives one row for everything.
+  `sum`, `min`, `max`, `average`, `median`, `percentile`, `count_distinct`, `count`, or
+  `single` for a looked-up value that every row of the group shares. `one_row_per=[]`
+  gives one row for everything.
+- `rsp.graduated(quantity, lower=..., upper=..., rate=..., bounds=..., scale=...)`
+  evaluates marginal charges across tiers of a `.details()` schedule.
+- `rsp.window("ranked", over=review, columns=...)` computes partitioned ranking,
+  offset (`lag`, `lead`), and running aggregate columns over a finished output.
 
 The difference of two totals is not always the total of the differences:
 
@@ -224,8 +234,7 @@ matches them and lists them in the evidence.
 
 ### Summaries of summaries
 
-The earlier output can be any kind: filtered, a summary itself, or one row per
-population or `.details()` row.
+The earlier output can be filtered, a summary itself, or one row per population or `.details()` row.
 
 ```python
 by_customer = rsp.output("by_customer", one_row_per=[review.region, review.customer], columns={
@@ -306,7 +315,7 @@ whole recipe. A delivery of either layout binds to its own source, and the recip
 
 ## Populations and shares
 
-A population has a row for every record in every month, including months where
+A population has a row for every record in every period, including periods where
 nothing happened:
 
 ```python
@@ -316,9 +325,11 @@ class StoreMonth(Store):
 store_month = rsp.population("store_month", StoreMonth, each=stores, months=["2026-01", "2026-02"])
 ```
 
-`months` can also be a source field, such as `targets.month`. Give `.details()`
-of a population `complete=True` when the data leaves nothing out, so that a month
-without sales has a sum of zero instead of null.
+`months` can also be a source field, such as `targets.month`. For daily, weekly,
+quarterly, or custom calendars, declare the field with `rsp.period()`, pass `periods`,
+`calendar`, and optional `boundaries` to `rsp.population`, and match activity with
+`rsp.in_period`. Give `.details()` of a population `complete=True` when the data
+leaves nothing out, so that a period without sales has a sum of zero instead of null.
 
 `rsp.allocate(target.goal, by=store_month.size, scale=2, residual="largest_remainder")`
 shares a looked-up quantity out. See [allocation](allocation.md) for what each
@@ -393,7 +404,10 @@ rsp.csv("orders.csv", date_format="DD/MM/YYYY",
 
 This reads `31/12/2026` and `($1,234.50)`. A value written any other way stops the run, so
 a file that mixes `DD/MM` and `MM/DD` is caught wherever the day is above 12. Every file
-type but SQLite takes both options, and [each field can have its
+binding (`csv`, `json`, `ndjson`, `xlsx`, `parquet`, `arrow`, and `arrow_table`) accepts
+`date_format`, `timestamp_format`, `timezone`, and `number_format` (SQLite and PostgreSQL
+accept `timezone`, and database bindings do not take `date_format` or `number_format`),
+and [each field can have its
 own](wiki/builders/runtime-bindings-policy.md#dates-and-numbers).
 
 A CSV file can also have a title above its column names, another encoding, or rows that
@@ -418,10 +432,13 @@ rsp.csv(sorted(Path("sales").glob("*.csv")))
 
 The files are [read as one source](wiki/builders/runtime-bindings-policy.md#several-files-as-one-source), in the
 order given. Every option applies to each of them, and the evidence of a record says which
-file it is in. `rsp.sqlite` takes one database.
+file it is in. Cloud object URIs (`s3://`, `gs://`, `az://`, `abfss://`) also work with
+file bindings when allowed by policy. Database bindings (`rsp.sqlite`, `rsp.postgres`,
+`rsp.snowflake`) take one location.
 
 `result.rows("review")` gives each row as a dictionary of exact values. Pass
-`destination="review"` to `run` to write every output to a new directory of that name, and
+`destination="review"` to `run` to write every output to a new directory of that name
+(in `"csv"` by default, or `bundle_format="parquet"` or `"arrow"`), and
 `rsp.read_bundle("review")` to read it back.
 
 The run reads those files and writes to that destination, and nothing else. A

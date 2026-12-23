@@ -58,3 +58,8 @@ Transfers of anything but keys. Transfers to a source that is not SQLite, or out
 ## Tickets
 
 1. Key transfer: the whole contract, with the fixture and a parity matrix against the local executor (null and duplicate keys, case and empty-string keys, compound keys over `NOCASE` and numeric-affinity columns, boolean keys, an empty key set, thousands of keys, a failed source check, UTF-16, the key limit, a target with another use) in `tests/transfer.rs`, and the fixture through Python and Node.
+
+## Amendments (current implementation)
+
+- **PostgreSQL targets.** Experimental `postgres` bindings now also accept `transfers: "keys"` (`relationship_target_key_transfer`) under the same key and target conditions (`src/placement.rs`, `src/adapters/postgres.rs`).
+- **Additional disqualifiers.** As in [slice 4](slice-4.md), `range_keys`, calculated keys, `timestamp` keys or target identities, and target `unique` checks keep the target local.

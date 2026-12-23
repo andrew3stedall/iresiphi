@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Classes](README.md) · **`Output`**
 
-A declared result table produced by [`rsp.output()`](../writing/outputs.md#output).
+A declared result table produced by [`rsp.output()`](../writing/outputs.md#output), [`rsp.stack()`](../writing/outputs.md#stack), or [`rsp.window()`](../writing/values.md#ordered-reductions).
 
 Pass one or more `Output` objects to [`rsp.recipe()`](../writing/outputs.md#recipe) to compile a validated [`Recipe`](recipe.md). You can also read columns from an `Output` (`lines.billed` or `lines["billed"]`) to build a downstream summary `Output` grouped by those columns.
 
@@ -10,7 +10,7 @@ Pass one or more `Output` objects to [`rsp.recipe()`](../writing/outputs.md#reci
 
 ## How It Is Created
 
-You do not construct `Output` directly; call [`rsp.output()`](../writing/outputs.md#output):
+You do not construct `Output` directly; call [`rsp.output()`](../writing/outputs.md#output), [`rsp.stack()`](../writing/outputs.md#stack), or [`rsp.window()`](../writing/values.md#ordered-reductions):
 
 ```python
 iresiphi.output(
@@ -39,7 +39,7 @@ Every output table automatically includes system columns `_status` and `_reason`
 | Operation | Return Type | Description |
 | --- | --- | --- |
 | `out.<column_name>` | [`Expr`](expr.md) | Read a declared column of `out` as an [`Expr`](expr.md) for use in a downstream summary `output(...)`. |
-| `out["<column_name>"]` | [`Expr`](expr.md) | Subscript access to any declared column — use this when a column name is not a valid Python identifier (e.g., contains spaces or hyphens). |
+| `out["<column_name>"]` | [`Expr`](expr.md) | Subscript access to any declared column. Use this when a column name is not a valid Python identifier (for example, contains spaces or hyphens). |
 | `dir(out)` | `list[str]` | Includes all declared column names alongside standard attributes. |
 | `repr(out)` | `str` | Summary string listing the output ID and column names, e.g. `"<output review: id, billed, expected>"`. |
 
@@ -89,19 +89,19 @@ recipe = rsp.recipe("Customer billing", [review, by_customer, grand_total])
 - **Reading `_status` on an `Output`**: Do not access `out._status` (attributes starting with `_` raise `AttributeError`); use [`rsp.status(out)`](../writing/outputs.md#status) inside `where=` when summarizing `out`, or `rsp.status()` inside the output's own `filter=` or summary columns.
 - **Including dependency outputs in `rsp.recipe()`**:
   - A simple summary of an unfiltered, non-detail, non-population `Output` can read the source directly and does not require the earlier `Output` to be listed in `rsp.recipe()`.
-  - A summary of a **filtered**, **detail**, **population**, or **already-summarized** `Output` reads that earlier output's finished rows. If you omit the earlier `Output` from `rsp.recipe(...)`, `rsp.recipe()` raises `ValueError` with the exact ordered list to pass.
+  - A summary of a **filtered**, **detail**, **population**, **graduated**, **stacked**, **window**, or **already-summarized** `Output` reads that earlier output's finished rows. If you omit the earlier `Output` from `rsp.recipe(...)`, `rsp.recipe()` raises `ValueError` with the exact ordered list to pass.
   - When both outputs are passed to `rsp.recipe(...)`, `rsp.recipe()` automatically orders a dependent summary after the output it reads.
 - **Duplicate column name with `one_row_per`**: Key columns passed in `one_row_per` are automatically included at the start of a summary table. Repeating one of those names in `columns={...}` raises `ValueError`.
 - **Passing an `Output` to `.lookup()` or `.details()`**: Not supported (`TypeError`). Relationships join `source()` or `population()` handles; summaries aggregate an `Output` via `one_row_per`.
 - **`eligible` and `include` on summaries**: A summary takes its rows from an earlier `Output`, so passing `eligible=` or `include=` to a summary raises `TypeError`; put them on the upstream `Output`.
-- **Summary with no totals**: Every summary must contain at least one aggregate (`.sum()`, `.min()`, `.max()`, `.average()`, `.count_distinct()`, `.single()`, or `rsp.count()`), otherwise `output()` raises `TypeError`.
-- **`allocate()` columns**: An [`rsp.allocate()`](../writing/populations-and-shares.md#allocate) expression must stand alone as a column value; only the output's `filter=` may reference that same allocation expression.
+- **Summary with no totals**: Every summary must contain at least one aggregate (`.sum()`, `.min()`, `.max()`, `.average()`, `.median()`, `.percentile()`, `.count_distinct()`, `.single()`, or `rsp.count()`), otherwise `output()` raises `TypeError`.
+- **`allocate()` and `graduated()` columns**: An [`rsp.allocate()`](../writing/populations-and-shares.md#allocate) or [`rsp.graduated()`](../writing/populations-and-shares.md#other-calendars-and-graduated-charges) expression must stand alone as a column value; only the output's `filter=` may reference that same expression.
 
 ---
 
 ## See Also
 
-- [`Recipe`](recipe.md) — compiled recipe produced by `rsp.recipe()`
-- [`Expr`](expr.md) — column expressions, totals (`.sum()`, `.min()`, `.max()`, `.average()`, `.count_distinct()`, `.single()`), and `rsp.status()`
-- [Outputs](../writing/outputs.md) — runnable examples of `output()`, `status()`, and `recipe()`
-- [Outputs, Features & Recipes (`iresiphi.build`)](../builders/outputs-features-recipes.md) — low-level dictionary builders
+- [`Recipe`](recipe.md). Compiled recipe produced by `rsp.recipe()`.
+- [`Expr`](expr.md). Column expressions, totals (`.sum()`, `.min()`, `.max()`, `.average()`, `.median()`, `.percentile()`, `.count_distinct()`, `.single()`), and `rsp.status()`.
+- [Outputs](../writing/outputs.md). Runnable examples of `output()`, `stack()`, `status()`, and `recipe()`.
+- [Outputs, Features & Recipes (`iresiphi.build`)](../builders/outputs-features-recipes.md). Low-level dictionary builders.

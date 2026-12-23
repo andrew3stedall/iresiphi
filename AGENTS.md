@@ -19,5 +19,5 @@ update the code map.
 There is no GitHub CI. Builds, tests and workloads run on this x86_64 machine,
 and `scripts/ci/local.sh` runs the full set of checks against one commit. A
 passing run is not required to merge; run it, or the jobs a change touches, when
-you want the evidence. ARM is not supported or tested. See
-[Local checks](docs/ci.md) for the jobs.
+you want the evidence. Local CI does not test ARM, and ARM is not a supported
+release platform. See [Local checks](docs/ci.md) for the jobs.

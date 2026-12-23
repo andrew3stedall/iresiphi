@@ -61,6 +61,6 @@ except rsp.RunInterrupted as err:
 
 ## See Also
 
-- [`RunCancelled`](run-cancelled.md) — parent exception for programmatic cancellation
-- [`IresiphiError`](iresiphi-error.md) — base structured error class
-- [`ExecutionContext.run`](../classes/execution-context.md#run) — GIL release and signal handling details
+- [`RunCancelled`](run-cancelled.md). Parent exception for programmatic cancellation.
+- [`IresiphiError`](iresiphi-error.md). Base structured error class.
+- [`ExecutionContext.run`](../classes/execution-context.md#run). GIL release and signal handling details.

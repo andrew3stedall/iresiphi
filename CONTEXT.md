@@ -49,7 +49,6 @@ The constraints on a run's execution locations, data movement, and resource use.
 **Lineage**:
 The record of source fields, relationships, and operations that produced an output, extended with execution evidence when available.
 
-
 **Output population**:
 The records eligible to appear in an output before final selection, determined by its declared anchor and eligibility rules.
 
@@ -93,3 +92,21 @@ A rule for summarising values from finer records at a named grain, such as summi
 
 **Allocation**:
 A rule for distributing an owned quantity among eligible recipients so that assigned amounts and any residual equal the original quantity.
+
+**Stack**:
+An output that unions rows from two or more outputs sharing identical column names and types, preserving input order without changing grain.
+
+**Window**:
+An output that computes partitioned ranking, offset (`lag`, `lead`), or running aggregate columns over an existing output's finished rows.
+
+**Graduated pricing**:
+A calculation that evaluates marginal charges across bands of a looked-up tier schedule (`graduated`), keeping each tier's rate exact.
+
+**Unique key**:
+A declared combination of fields that should not repeat within a source; duplicate values are checked before outputs run and recorded in `_duplicate_evidence` (or fail the run if strict).
+
+**Bundle**:
+An atomic output directory written to disk containing one table file per output and evidence table (in CSV, Parquet, or Arrow IPC format), `schema.json`, and `manifest.json`.
+
+**Evidence level**:
+The run policy setting controlling which lines write evidence: `problems` (default: unresolved, ambiguous, and agreeing-duplicate lines), `full` (every line with full candidate snapshots), or `full_compact` (every line with candidate references).

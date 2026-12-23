@@ -53,6 +53,6 @@ except rsp.RunCancelled as err:
 
 ## See Also
 
-- [`CancellationToken`](../classes/cancellation-token.md) — requesting or arming cooperative cancellation
-- [`RunInterrupted`](run-interrupted.md) — `KeyboardInterrupt` subclass of `RunCancelled`
-- [`IresiphiError`](iresiphi-error.md) — base exception class
+- [`CancellationToken`](../classes/cancellation-token.md). Requesting or arming cooperative cancellation.
+- [`RunInterrupted`](run-interrupted.md). `KeyboardInterrupt` subclass of `RunCancelled`.
+- [`IresiphiError`](iresiphi-error.md). Base exception class.

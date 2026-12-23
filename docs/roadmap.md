@@ -1,28 +1,26 @@
 # Roadmap
 
-Proposed 14 December 2026, at commit `c3b85bb`. The aim is to cover more real files and calculations, and to run them faster. Each step has an issue, and the supervised pilot may reorder steps 3 to 5. The sizes are rough guesses: S is a day or two, M is about a week, L is several weeks.
+Proposed 14 December 2026, at commit `c3b85bb`. Steps 1 through 5 are now complete, with results recorded under each section below. The baseline measurements and coverage gaps in "Where the library stood at `c3b85bb`" are kept as historical context for why those five steps were chosen.
 
-## Where the library is
+## Where the library stood at `c3b85bb`
 
-The 0.1.0 preview does what it set out to do. Python and TypeScript write the same recipe, one Rust core runs it, and a line that cannot be matched is kept with a reason. At this commit 577 Rust tests pass, and they reach 91.8% of the lines in `src` (not counting the Python and Node suites). No bugs are open. Nothing is published, and no result of the supervised pilot in [DESIGN.md](../DESIGN.md#alignment-gate) is recorded here.
+At `c3b85bb`, the 0.1.0 preview did what it set out to do: Python and TypeScript wrote the same recipe, one Rust core ran it, and a line that could not be matched stayed in the output with a reason. 577 Rust tests passed, reaching 91.8% of the lines in `src` (not counting the Python and Node suites). Nothing was published yet; pilot and two-workflow validation records were added later in [docs/release/0.1.0](release/0.1.0/README.md) (see [MVP validation](../DESIGN.md#mvp-validation)).
 
-### Coverage
+### Baseline coverage at `c3b85bb`
 
-The engine is ahead of the file readers. A two-file recipe was run against small variations of one clean CSV file:
+At that baseline, the engine was ahead of the file readers. A two-file recipe was run against small variations of one clean CSV file:
 
-| The file has | Result |
+| The file has | Result at `c3b85bb` |
 | --- | --- |
-| ISO dates, plain decimals, UTF-8 with or without a byte order mark | Runs |
+| ISO dates, plain decimals, UTF-8 with or without a byte order mark | Ran |
 | `01/12/2026`, or `2026-12-01T00:00:00` | Refused |
 | `1,234.50`, `$10.50` or `(10.50)` | Refused |
 | Windows-1252 or UTF-16 text | Refused |
 | A title above the header, or a total row at the end | Refused |
 | A key with a trailing space, or in another case | Unmatched |
-| Its records split over several files | Cannot be bound as one source |
+| Its records split over several files | Could not be bound as one source |
 
-Refusing is right when nothing was declared. The gap is that a recipe or a binding has no way to declare these, so someone has to clean the file first. That is the work the library is meant to remove.
-
-Expressions have no text functions and no date arithmetic. A lookup matches on fields only, so a key cannot be trimmed or put together in the recipe. Totals have no average or distinct count.
+Refusing is right when nothing was declared. The gap at `c3b85bb` was that a recipe or a binding had no way to declare these rules, so someone had to clean the file first. Expressions also lacked text functions and date arithmetic, lookups matched on raw fields only, and totals lacked average and distinct count. Steps 2 and 3 below closed every item in this list.
 
 ### Performance
 
@@ -112,7 +110,7 @@ Parquet and Arrow tables first, which also admits Polars and pandas data. A data
 
 **Done when** the same recipe gives the same result from CSV, Parquet and a dataframe.
 
-**Result.** Local Parquet (`parquet`), Arrow IPC (`arrow`), Python tables and dataframes (`arrow_table`), PostgreSQL over TCP or a local socket (`postgres`), Snowflake table projections (`snowflake`, [snowflake.md](snowflake.md)) and files in cloud object storage are now implemented as experimental sources. See the [support matrix](support.md#sources) for their current limits and check coverage.
+**Result.** Local Parquet (`parquet`), Arrow IPC (`arrow`), Python tables and dataframes (`arrow_table`), PostgreSQL over TCP or a local socket (`postgres`, with anchor eligibility pushdown and lookup key transfer), Snowflake table projections (`snowflake`, [snowflake.md](snowflake.md)), and files in cloud object storage are now implemented as experimental sources. `azure_sql`, `mssql`, and `onelake` exist as unwired `Adapter` stubs returning `UNSUPPORTED_CAPABILITY`. See the [support matrix](support.md#sources) for their current limits and check coverage.
 
 ## Deferred
 
@@ -127,7 +125,7 @@ These parts of the original specification ([#1](https://github.com/andrew3stedal
 
 - Keep exact decimals, stable order and recipe hashes. Compare output files byte for byte in every performance change.
 - Add each feature to Python and TypeScript together.
-- Raise test coverage where it is thinnest: `engine.rs` 74%, `bundle.rs` 75%, `engine/pairs.rs` 75%, `engine/agreement.rs` 78%. Cover `pairs.rs` before changing it in steps 1 and 4.
+- Baseline coverage targets at `c3b85bb` (`engine.rs` 74%, `bundle.rs` 75%, `engine/pairs.rs` 75%, `engine/agreement.rs` 78%) guided test additions during steps 1 and 4.
 
 ## Decided
 

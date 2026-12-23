@@ -1,6 +1,18 @@
 # Contract clauses not met by the 0.1.0 preview
 
-Ticket #24 binds decisions #3, #4, #11, #12, #13 and #14 (`docs/spec/ticket-08.md`). This file lists each normative clause that is not fully met at the end of the ticket, and why. A clause missing from this list is implemented and covered by a public test; the last section names those tests by decision.
+> **Current summary.** Most historical gaps recorded below during Tickets #24 and Slices 2 through 6 are now resolved or superseded: GitHub Actions and ARM CI gates were replaced by local x86_64 checks ([ci.md](../ci.md)); DataFusion was removed and replaced by a native key index and disk-backed sort-merge join (`src/engine/engine_join.rs`); default limits were raised (`output_bytes` 512 MiB, row/pair limits 10×); `evidence: "full_compact"` was added; and population members are derived rather than stored. The remaining open gaps for 0.1.0 are:
+>
+> - **Pre-publication gates.** Recheck `iresiphi` name availability and account ownership on PyPI, and qualify a fresh release candidate if shipping post-`187775a` changes ([go-no-go.md](../release/0.1.0/go-no-go.md)).
+> - **XLSX whole-package preflight.** Preflight decompresses and counts every part and sheet in the workbook, so a large unrelated sheet can exceed `xlsx_bytes` or `worksheet_cells`.
+> - **Kernel-level `EXDEV`/`ENOSYS` publication tests.** `src/sink.rs` unit-tests the `errno` mapping to `CROSS_DEVICE` and `PUBLICATION_UNSUPPORTED`, but integration tests do not mount an unsupported or cross-device filesystem.
+> - **Process-lifetime `peak_rss`.** `peak_rss` reports the process high-water mark (`VmHWM` on Linux, `PeakWorkingSetSize` on Windows), not per-run memory; hard memory ceilings require OS process isolation.
+> - **No bounded cancellation latency.** Cooperative cancellation latency depends on blocking adapter work (such as Calamine XLSX parsing) and is not hard-bounded.
+> - **Native non-Linux qualification.** Windows x86_64, Linux ARM64, and macOS Apple Silicon source builds remain experimental pending native runs ([support.md](../support.md)).
+> - **Row-oriented internal execution.** Calculations run on Rust typed records rather than Arrow `RecordBatch` arrays (Arrow 59 is used for Parquet/Arrow IPC I/O and columnar bundles).
+>
+> The sections below preserve the original ticket #24 and Slice 2 through Slice 6 compliance records as historical evidence.
+
+Ticket #24 binds decisions #3, #4, #11, #12, #13 and #14 (`docs/spec/ticket-08.md`). This file lists each normative clause that was not fully met at the end of those tickets, and why. A clause missing from this list was implemented and covered by a public test; the section below names those tests by decision.
 
 A clause is blocked when it needs something this machine or this ticket cannot provide, partly met when the behaviour exists but does not cover the whole clause, unmet when nothing implements it, and unverified when it is implemented but no test exercises it.
 

@@ -1,9 +1,14 @@
 # Preview implementation status
 
-All existing implementation and research branches were consolidated into `main`.
-The Rust/Python 0.1.0 invoice-review preview is implemented; no packages have been
-published. [Checks](ci.md) run locally on x86_64 and are not required to merge;
-ARM is not supported.
+The Rust/Python 0.1.0 developer preview is implemented; no packages have been
+published. [Checks](ci.md) run locally on x86_64 and are not required to merge.
+Local CI does not test ARM, and ARM is not a supported release platform.
+
+> **Scope note.** The sections below record the milestone history through Slice 7
+> (November 2026) and summarize the features added since then. For the current
+> feature list, defaults, and release claims, see the
+> [preview guide](preview.md), the [support matrix](support.md), and the
+> [0.1.0 release records](release/0.1.0/README.md).
 
 ## Implementation tickets
 
@@ -208,24 +213,49 @@ results matched phase 6 and its peak fell from 0.93 GB to 0.72 GB at
 [verified run](measurements/ci-x86.md#slice-7-phase-7-verified-on-both-architectures)).
 Its customers stay under the default budget and are held.
 
+## Work completed after Slice 7
+
+After Slice 7, development completed all five steps of the [roadmap](roadmap.md)
+and extended the recipe language, adapters, and delivery engine:
+
+- **Native disk join and performance.** Replaced DataFusion with a native
+  disk-backed sort-merge join (`src/engine/engine_join.rs`), added parallel
+  32-shard key indexing, switched Python/Node/example builds to `mimalloc`, and
+  raised default row, cell, candidate-pair, and output-byte limits.
+- **File bindings and inspection.** Added `inspect`, `date_format`,
+  `timestamp_format`, `timezone`, `number_format`, CSV `encoding`/`header_row`/`leave_out`,
+  and multi-file source bindings.
+- **Language and grain features.** Added `timestamp`, regex functions, date and
+  timestamp parts/truncation/arithmetic, calculated lookup keys, multi-fault
+  validation, `unique` duplicate-key checks (`_duplicate_evidence`), `median` and
+  `percentile` order statistics, `graduated` tier pricing, partitioned `window`
+  outputs, `stack` outputs, non-month population calendars (`day`, `week`,
+  `quarter`, `custom`), and `evidence: "full_compact"`.
+- **Bundle formats and platforms.** Added Parquet and Arrow IPC bundle delivery
+  (`bundle_format` / `bundleFormat` / `run_bundle_with_format`), CPython 3.14 and
+  local `python-abi3` builds, and experimental Windows x86_64 source support
+  ([windows.md](windows.md)).
+- **Experimental remote and columnar sources.** Added Parquet, Arrow IPC, Python
+  dataframes (`arrow_table`), cloud object storage (`az://`, `abfss://`, `s3://`,
+  `gs://`), PostgreSQL (with anchor eligibility pushdown and key transfers), and
+  Snowflake table projections ([snowflake.md](snowflake.md)).
+
 ## Remaining scope
 
 The broad product specification
 [#1](https://github.com/andrew3stedall/iresiphi/issues/1) remains a roadmap
-umbrella. Later slices added Node bindings, allocation, a SQLite source with eligibility filtering and same-database
-lookup target reduction, and key transfer to a SQLite lookup target. Still deferred: remote connectors, other
-pushdown, other transfers, staging and wider hybrid execution, and other platforms. These
-require their own bounded delivery specifications; they are not claims of this
-preview.
+umbrella. Still deferred: Azure SQL / MSSQL / OneLake connectors (currently
+unwired `Adapter` stubs returning `UNSUPPORTED_CAPABILITY`), general Snowflake
+pushdown and remote execution, Spark dataframes, remote staging and wider hybrid
+execution, cloud bundle sinks, and published packages on PyPI, npm, and crates.io.
 
-The release's supported, experimental and unsupported paths, including the
-experimental dataframe binding (`arrow_table`), are listed in the
-[support matrix](support.md).
+The release's supported, experimental and unsupported paths are listed in the
+[support matrix](support.md), and the 0.1.0 qualification and go/no-go records
+live in [docs/release/0.1.0](release/0.1.0/README.md).
 
 Before any package publication, recheck crate/PyPI names and account ownership,
 retain the exact release commit's CI artifacts durably, and review its dependency
-inventory. Publication is outside the current implementation request. The
-100,000-line workload runs under the default limits and evidence level; with
-`evidence: full` its evidence volume needs 1 GiB output/retention limits
-(`generate_fixture.py --evidence full --byte-limit 1073741824`). Process RSS remains a
-measurement, not a hard memory bound.
+inventory. The 100,000-line workload runs under the default limits and evidence
+level; with `evidence: full` its evidence volume needs 1 GiB output/retention
+limits (`generate_fixture.py --evidence full --byte-limit 1073741824`). Process
+RSS remains a measurement, not a hard memory bound.

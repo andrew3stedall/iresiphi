@@ -2,7 +2,7 @@
 
 This is how a release goes from a commit to PyPI. Releases are made by hand from an
 x86_64 Linux machine. There is no CI service. The scope of 0.1.0 is set by the
-[superseding resolution of decision 14](spec/decision-14.md#superseding-resolution--010-distribution-2026-12-19):
+[superseding resolution of decision 14](spec/decision-14.md#superseding-resolution-010-distribution-2026-12-19):
 the cp312 and cp313 manylinux_2_28 x86_64 wheels, and nothing else.
 
 ## 1. Freeze and qualify the candidate
@@ -77,7 +77,8 @@ version's quickstart:
 ```sh
 cd ci-artifacts/local/<sha>/release-rehearsal
 .tools/bin/twine upload --repository testpypi upload/*.whl
-docker run --rm -v "$PWD/source/examples:/examples:ro" quay.io/pypa/manylinux_2_28_x86_64 bash -c '
+docker run --rm -v "$PWD/source/examples:/examples:ro" \
+  quay.io/pypa/manylinux_2_28_x86_64@sha256:9555ba6c479fa69a2aa80ad1dc57154a60d562b19df159361d9379a02beb1e36 bash -c '
   /opt/python/cp312-cp312/bin/python -m venv /tmp/v &&
   /tmp/v/bin/pip install --no-cache-dir --index-url https://test.pypi.org/simple/ iresiphi==<version> &&
   cd /tmp && /tmp/v/bin/python /examples/quickstart/quickstart.py work | tail -n 1'
@@ -101,7 +102,7 @@ curl -s https://pypi.org/pypi/iresiphi/<version>/json | python3 -c \
 
 A file can't be replaced once it is on PyPI. If a release is wrong:
 
-1. Yank it on PyPI: the project's *Manage → Releases → Options → Yank*, giving the
+1. Yank it on PyPI under Manage, Releases, Options, Yank, giving the
    reason. pip then skips it unless a requirement pins that exact version. Yanking is
    reversible and does not delete anything.
 2. Open an issue that states what is wrong, which versions it affects, and what to use

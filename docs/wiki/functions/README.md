@@ -190,7 +190,7 @@ assert report["valid"] is True
 
 ## `explain`
 
-Inspect a recipe's logical plan, column lineage, and—when bound—execution placement, key transfers, and feasibility.
+Inspect a recipe's logical plan, column lineage, and (when bound) execution placement, key transfers, and feasibility.
 
 ### Syntax
 
@@ -257,6 +257,7 @@ iresiphi.run(
 - **`policy`** *(optional)*: What the run may read and write, and its limits, from [`policy`](../builders/runtime-bindings-policy.md#policy). Omit it, or give one without roots, to allow the files in `bindings` and the `destination` and nothing else.
 - **`cancel`** *(optional)*: [`CancellationToken`](../classes/cancellation-token.md) for cooperative cancellation.
 - **`destination`** *(optional)*: New directory path for writing a committed bundle. Omit (`None`) to collect results in memory.
+- **`bundle_format`** *(keyword-only, optional, default `"csv"`)*: Table format when `destination` is given: `"csv"`, `"parquet"`, or `"arrow"`. Any other value, or a non-`"csv"` format without `destination`, raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_BUNDLE_FORMAT`).
 
 ### Returns
 
@@ -264,7 +265,7 @@ A [`RunResult`](../classes/run-result.md) handle (for status `"succeeded"` or `"
 
 ### Usage Notes
 
-- Equivalent to `ExecutionContext().run(recipe, bindings, policy, cancel=cancel, destination=destination)`.
+- Equivalent to `ExecutionContext().run(recipe, bindings, policy, cancel=cancel, destination=destination, bundle_format=bundle_format)`.
 - Raises [`IresiphiError`](../exceptions/README.md#iresiphierror), [`RunCancelled`](../exceptions/README.md#runcancelled), or [`RunInterrupted`](../exceptions/README.md#runinterrupted) on failure, cancellation, or Ctrl-C, with `error.report` holding the run report.
 - Always close the returned [`RunResult`](../classes/run-result.md) (use a `with` block).
 
@@ -471,7 +472,7 @@ iresiphi.from_tagged(value: dict) -> str | int | Decimal | datetime.date | bool 
 
 ### Returns
 
-The exact Python scalar (`str`, `int`, `decimal.Decimal`, `datetime.date`, `bool`, or `None`).
+The exact Python scalar (`str`, `int`, `decimal.Decimal`, `datetime.date`, `bool`, or `None`). Tagged `"timestamp"` values (`{"kind": "timestamp", "value": "..."}`) decode to canonical UTC RFC 3339 `str`.
 
 ### Usage Notes
 

@@ -35,7 +35,7 @@ iresiphi.build.field(
   - For **CSV**, **XLSX**, and **SQLite**: exact column header name (e.g., `"unit_rate"`, `"OrderNo"`).
   - For **NDJSON**: the key on each line (e.g., `"id"`), or a JSON Pointer relative to the line (e.g., `"/customer/id"`).
   - For **JSON**: RFC 6901 JSON Pointer relative to each array element (e.g., `"/id"`, `"/billed"`), or relative to the document root when `header=True` (e.g., `"/supplier"`, `"/date"`).
-- **`data_type`** *(required)*: One of the five scalar type descriptors from [Types Reference](../types/README.md): [`string_type()`](../types/README.md#string_type), [`int64_type()`](../types/README.md#int64_type), [`boolean_type()`](../types/README.md#boolean_type), [`date_type()`](../types/README.md#date_type), or [`decimal_type()`](../types/README.md#decimal_type).
+- **`data_type`** *(required)*: One of the six scalar type descriptors from [Types Reference](../types/README.md): [`string_type()`](../types/README.md#string_type), [`int64_type()`](../types/README.md#int64_type), [`boolean_type()`](../types/README.md#boolean_type), [`date_type()`](../types/README.md#date_type), [`timestamp_type()`](../types/README.md#timestamp_type), or [`decimal_type()`](../types/README.md#decimal_type).
 - **`nullable`** *(optional, default `False`)*: If `True`, null/missing values are allowed for this field. If `False`, a null value fails with `NULL_REQUIRED`.
 - **`header`** *(optional, default `False`)*: For nested JSON documents with `array=...` on [`source`](#source), `header=True` reads the field from the outer document header (repeating it onto every line record) instead of inside each array element.
 
@@ -154,7 +154,7 @@ A source declaration `dict`:
 ### Usage Notes
 
 - Keep raw source field names in `field(path=...)` and give them clean recipe field names in the `fields` mapping; this lets you compare multiple suppliers with different schemas without pre-transforming their files.
-- Sources carry **no file paths or adapter types**—those live exclusively in runtime [`build.binding`](runtime-bindings-policy.md#binding) so the same recipe can be rebound to new files or formats without changing [`Recipe.hash`](../classes/recipe.md#hash).
+- Sources carry **no file paths or adapter types**. Those live exclusively in runtime [`build.binding`](runtime-bindings-policy.md#binding) so the same recipe can be rebound to new files or formats without changing [`Recipe.hash`](../classes/recipe.md#hash).
 
 ### Example
 

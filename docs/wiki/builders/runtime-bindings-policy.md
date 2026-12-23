@@ -20,13 +20,15 @@ Name the file a source is read from, or a list of files. `iresiphi` exports them
 ### Syntax
 
 ```python
-iresiphi.json(path, *, date_format=None, number_format=None)
-iresiphi.ndjson(path, *, date_format=None, number_format=None)
+iresiphi.json(path, *, date_format=None, timestamp_format=None, timezone=None, number_format=None)
+iresiphi.ndjson(path, *, date_format=None, timestamp_format=None, timezone=None, number_format=None)
 iresiphi.csv(path, *, header_row=None, encoding=None, delimiter=None, quote=None,
-             null_tokens=None, leave_out=None, date_format=None, number_format=None)
+             null_tokens=None, leave_out=None, date_format=None, timestamp_format=None,
+             timezone=None, number_format=None)
 iresiphi.xlsx(path, *, sheet=None, header_row=1, decimal_quantization=None, excel_dates=None,
-              leave_out=None, date_format=None, number_format=None)
-iresiphi.sqlite(path, *, table=None)
+              leave_out=None, date_format=None, timestamp_format=None, timezone=None,
+              number_format=None)
+iresiphi.sqlite(path, *, table=None, timezone=None)
 ```
 
 Each returns the same dict as [`binding`](#binding) with that adapter, whose settings are described there. A relative path is taken from the current directory at the time of the call. All but `sqlite` take a list of paths, to [read several files as one source](#several-files-as-one-source).
@@ -109,15 +111,15 @@ iresiphi.build.binding(
 
 | Adapter | Required Settings | Optional Settings | Notes |
 | --- | --- | --- | --- |
-| `"json"` | *(none)* | `date_format`, `number_format` ([below](#dates-and-numbers)) | Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`). Use `array="/..."` on [`source`](sources-and-schema.md#source) for nested arrays and `header=True` on [`field`](sources-and-schema.md#field) for header fields. |
-| `"ndjson"` | *(none)* | `date_format`, `number_format` | One JSON value on each line, and each line is a row. Give the source no `array` or `header`; `nested` starts from `""`. Blank lines may only end the file, and a value may not be split over lines (`INVALID_JSON`, with the line). Evidence locates a record as `line:2`. |
-| `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `number_format` | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
-| `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date-serial handling), `leave_out`, `date_format`, `number_format` (both for cells that hold text) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
-| `"sqlite"` | `table` (`str`, ordinary rowid table name) | *(none)* | Views, virtual tables, and `WITHOUT ROWID` tables are rejected (`INVALID_BINDING`). Supports source-side eligibility filtering (`placement`) and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
+| `"json"` | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` ([below](#dates-and-numbers)) | Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`). Use `array="/..."` on [`source`](sources-and-schema.md#source) for nested arrays and `header=True` on [`field`](sources-and-schema.md#field) for header fields. |
+| `"ndjson"` | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | One JSON value on each line, and each line is a row. Give the source no `array` or `header`; `nested` starts from `""`. Blank lines may only end the file, and a value may not be split over lines (`INVALID_JSON`, with the line). Evidence locates a record as `line:2`. |
+| `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `timestamp_format`, `timezone`, `number_format` | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
+| `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date/timestamp-serial handling), `leave_out`, `date_format`, `timestamp_format`, `timezone`, `number_format` (for text cells or offset-free timestamps) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
+| `"sqlite"` | `table` (`str`, ordinary rowid table name) | `timezone` (for offset-free timestamp text) | Views, virtual tables, and `WITHOUT ROWID` tables are rejected (`INVALID_BINDING`). Supports source-side eligibility filtering (`placement`), co-located target reduction, and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
 | `"parquet"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | Parquet file(s) with flat column projection. Holds the encoded file in memory, twice while decoding; see [support matrix](../../support.md#parquet-and-arrow-limits). |
 | `"arrow"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | Arrow IPC file(s) or streams with flat column projection. Also used by `arrow_table(...)`. |
-| `"postgres"` *(experimental)* | `database`, `user`, `table` | `schema` (default `"public"`), `timezone`, `sslmode`, `password_env` | `path` is a `postgresql://` URI, or a Unix socket on Linux. See the [support matrix](../../support.md#postgresql-limits). |
-| `"snowflake"` *(experimental)* | `profile`, `database`, `schema`, `table` | *(none)* | `path` is a Snowflake CLI TOML file whose profile uses key-pair or OAuth authentication. A direct Rust build needs `--features snowflake`. See [Snowflake sources](../../snowflake.md). |
+| `"postgres"` *(experimental)* | `database`, `user`, `table` | `schema` (default `"public"`), `timezone`, `sslmode`, `password_env`, `password_file`, `pgpass_file`, and cloud IAM/Entra auth settings | `path` is a `postgresql://` URI, or a Unix socket on Linux. See the [support matrix](../../support.md#postgresql-limits). |
+| `"snowflake"` *(experimental)* | `profile`, `database`, `schema`, `table` | `timezone`, `as_of`, and auth settings (`authenticator`, `private_key_passphrase_env`, `private_key_passphrase_file`, `token_env`, `token_file`, `workload_provider`, Entra/IMDS settings) | `path` is a Snowflake CLI TOML file whose profile uses key-pair or OAuth authentication. `rsp.snowflake()` exposes the required settings plus `schema`; raw `build.binding` also accepts the optional settings. A direct Rust build needs `--features snowflake`. See [Snowflake sources](../../snowflake.md). |
 
 ### Several files as one source
 
@@ -242,6 +244,10 @@ iresiphi.build.policy(
     transfers: str | None = None,
     evidence: str | None = None,
     spill_directory: str | os.PathLike | None = None,
+    *,
+    allowed_read_uris: Sequence[str] | None = None,
+    allowed_output_uris: Sequence[str] | None = None,
+    allowed_database_targets: Sequence[str] | None = None,
 ) -> dict
 ```
 
@@ -251,19 +257,23 @@ iresiphi.build.policy(
 
 - **`read_roots`** *(optional)*: One path, or a sequence of them, that source bindings are permitted to read from. Each is an absolute path to a directory or to one file. Without `read_roots` and `output_roots`, a run may read the files its bindings name and write to its `destination`, and nothing else. Accessing any path outside `read_roots` fails with `POLICY_DENIED`.
 - **`output_roots`** *(optional, default `()`)*: One directory path, or a sequence of them, where bundle runs (`destination=...`) and [`cleanup_staging`](../functions/README.md#cleanup_staging) are permitted to write. It needs `read_roots`.
-- **`limits`** *(optional, default `None`)*: Dictionary overriding any subset of the 17 resource limits (see table below). Exceeding a limit fails with `RESOURCE_LIMIT` rather than truncating results.
+- **`limits`** *(optional, default `None`)*: Dictionary overriding any subset of the resource and timeout limits (see table below). Exceeding a limit fails with `RESOURCE_LIMIT` rather than truncating results.
 - **`diagnostic_values`** *(optional, default `False`)*: When `False`, diagnostic records never include raw source data values. Set `True` to opt in to populating `record["values"]` on diagnostics. An error that has them prints the first three on a `Found:` line.
-- **`placement`** *(optional, default `None` → `"local"`)*: Where eligible operations may run (never changes recipe meaning):
-  - `"local"` *(default)* — every operation runs in the local Rust executor.
-  - `"prefer_source"` — pushes eligible operations (e.g., SQLite `eligibility` filters) to the source when supported, otherwise runs locally.
-  - `"require_source"` — eligibility on a capable source must run at the source, or planning fails.
-- **`transfers`** *(optional, default `None` → `"none"`)*: Whether lookup keys may be sent to a lookup target's source to reduce transferred rows:
-  - `"none"` *(default)* — nothing moves between sources.
-  - `"keys"` — allows sending delivered lookup key values to a capable target source (e.g., SQLite) up to `limits["transfer_keys"]`.
-- **`evidence`** *(optional, default `None` → `"problems"`)*: Controls per-line evidence retention (never changes output rows, counts, totals, or diagnostics):
-  - `"problems"` *(default)* — records primary, candidate, and detail evidence only for lines whose `_status != "matched"`.
-  - `"full"` — records evidence for every selected line.
+- **`placement`** *(optional, default `None`, effective `"local"`)*: Where eligible operations may run (never changes recipe meaning):
+  - `"local"` *(default)*: every operation runs in the local Rust executor.
+  - `"prefer_source"`: pushes eligible operations (such as SQLite or PostgreSQL `eligibility` filters, or SQLite co-located target reduction) to the source when supported, otherwise runs locally.
+  - `"require_source"`: eligibility on a capable source must run at the source, or planning fails.
+- **`transfers`** *(optional, default `None`, effective `"none"`)*: Whether lookup keys may be sent to a lookup target's source to reduce transferred rows:
+  - `"none"` *(default)*: nothing moves between sources.
+  - `"keys"`: allows sending delivered lookup key values to a capable target source (SQLite or PostgreSQL) up to `limits["transfer_keys"]`.
+- **`evidence`** *(optional, default `None`, effective `"problems"`)*: Controls per-line evidence retention (never changes output rows, counts, totals, or diagnostics):
+  - `"problems"` *(default)*: records primary, candidate, and detail evidence for lines whose `_status != "matched"` and for resolved lines matched through agreeing duplicate candidates.
+  - `"full"`: records full evidence (including candidate snapshots) for every selected line.
+  - `"full_compact"`: records evidence for every selected line while referencing primary lookup candidates without repeating full snapshots.
 - **`spill_directory`** *(optional, default `None`)*: Directory where large lookup targets exceeding `limits["target_bytes"]` write temporary spill files. When `read_roots`/`output_roots` are declared, `spill_directory` must lie inside one of `output_roots`; when omitted, the system temporary directory is used.
+- **`allowed_read_uris`** *(keyword-only, optional)*: Sequence of cloud URI prefixes (such as `"s3://bucket/prefix/"`, `"gs://..."`, `"az://..."`, `"abfss://..."`) that remote file bindings may read.
+- **`allowed_output_uris`** *(keyword-only, optional)*: Sequence of allowed remote output URI prefixes (reserved; bundle delivery currently writes local directories only).
+- **`allowed_database_targets`** *(keyword-only, optional)*: Sequence of authorized database target endpoints required for TCP PostgreSQL bindings.
 
 ### Resource Limits (`limits`)
 
@@ -286,6 +296,8 @@ iresiphi.build.policy(
 | `batch_bytes` | `16_777_216` (16 MiB) | Per-batch decoded byte budget for Python batch copies. |
 | `transfer_keys` | `10_000` | Maximum distinct key values sent in one key transfer (`transfers="keys"`). |
 | `target_bytes` | `16_777_216` (16 MiB) | Serialized bytes of one relationship target held in memory before spilling to a temporary file. |
+| `connect_timeout_secs` | `15` (optional) | Connection timeout in seconds for remote database and cloud adapters (minimum 1). |
+| `statement_timeout_secs` | `60` (optional) | Statement or request timeout in seconds for remote database and cloud adapters (minimum 1). |
 
 ### Returns
 

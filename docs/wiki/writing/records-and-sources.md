@@ -59,6 +59,7 @@ rsp.decimal(path=None, nullable=False)
 rsp.integer(path=None, nullable=False)
 rsp.boolean(path=None, nullable=False)
 rsp.date(path=None, nullable=False)
+rsp.timestamp(path=None, nullable=False)
 ```
 
 | Function | Holds | In a result |
@@ -68,6 +69,7 @@ rsp.date(path=None, nullable=False)
 | `integer` | A whole number of up to 64 bits | `int` |
 | `boolean` | True or false | `bool` |
 | `date` | A calendar date, written `YYYY-MM-DD` | `datetime.date` |
+| `timestamp` | A UTC timestamp, written as RFC 3339 text | `str` |
 
 | Argument | Meaning |
 | --- | --- |
@@ -77,7 +79,7 @@ rsp.date(path=None, nullable=False)
 A field cannot be called `lookup` or `details`, or start with an underscore. Give it
 another name, and the original as `path`.
 
-[`month`](populations-and-shares.md#month) is the field that a population adds.
+[`month`](populations-and-shares.md#month) and [`period`](populations-and-shares.md#other-calendars-and-graduated-charges) are the period fields that a population adds.
 
 ### Example
 

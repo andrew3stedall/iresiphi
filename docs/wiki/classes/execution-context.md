@@ -64,6 +64,7 @@ context.run(
 - **`destination`** *(optional)*: Path for a **new** output bundle directory.
   - When `None` *(default)*: Retains result tables and evidence in memory on the returned [`RunResult`](run-result.md).
   - When provided: Streams rows into a staged bundle and commits it atomically to `destination` (which must lie under `policy["allowed_output_roots"]` when the policy has roots).
+- **`bundle_format`** *(keyword-only, optional, default `"csv"`)*: Table format when `destination` is provided: `"csv"`, `"parquet"`, or `"arrow"`. Passing a non-`"csv"` format without `destination`, or an unknown format, raises [`IresiphiError`](../exceptions/iresiphi-error.md) (`INVALID_BUNDLE_FORMAT`).
 
 #### Returns
 
@@ -144,8 +145,8 @@ with TemporaryDirectory() as tmp:
 
 ## See Also
 
-- [`iresiphi.run`](../functions/README.md#run) — convenience function using a fresh `ExecutionContext`
-- [`Pipeline`](pipeline.md) — deferred execution wrapper
-- [`CancellationToken`](cancellation-token.md) — cooperative cancellation
-- [`RunResult`](run-result.md) — reading results, manifests, and diagnostics
-- [`IresiphiError`](../exceptions/iresiphi-error.md), [`RunCancelled`](../exceptions/run-cancelled.md), [`RunInterrupted`](../exceptions/run-interrupted.md)
+- [`iresiphi.run`](../functions/README.md#run). Convenience function using a fresh `ExecutionContext`.
+- [`Pipeline`](pipeline.md). Deferred execution wrapper.
+- [`CancellationToken`](cancellation-token.md). Cooperative cancellation.
+- [`RunResult`](run-result.md). Reading results, manifests, and diagnostics.
+- [`IresiphiError`](../exceptions/iresiphi-error.md), [`RunCancelled`](../exceptions/run-cancelled.md), [`RunInterrupted`](../exceptions/run-interrupted.md).

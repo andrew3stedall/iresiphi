@@ -1,5 +1,7 @@
 ## Problem Statement
 
+> **Status note.** This specification preserves the original Wayfinder Decisions #3 through #14 for the 0.1.0 invoice-review baseline. Several clauses were later amended or superseded by Slice 2 through Slice 7, the division amendment in [decision-06.md](decision-06.md), the distribution supersession in [decision-14.md](decision-14.md), and subsequent engine work (removal of DataFusion in favor of the native key index and disk sort-merge join, raised default limits, target spilling, per-value decimal scale without `precision`/`scale` parameters, agreeing duplicate lookup candidates, timestamps, regex, order statistics, windows, graduated pricing, non-month calendars, `full_compact` evidence, Parquet/Arrow bundles, and experimental adapters). See the Amendments sections in [decision-08.md](decision-08.md), [decision-09.md](decision-09.md), [decision-13.md](decision-13.md), and [docs/preview.md](../preview.md) for current behavior.
+
 Analysts standardize invoice and lookup inputs to compare billed and contracted charges, then struggle to reconcile results to original observations. This preview must preserve evidence, unresolved populations and measure grain while providing a reproducible local Rust/Python workflow.
 
 ## Solution

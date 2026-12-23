@@ -31,6 +31,7 @@ SQLite stores each value with its own storage class, whatever the column was dec
 | `boolean` | INTEGER 0 or 1 |
 | `string` | TEXT |
 | `date` | TEXT as `YYYY-MM-DD` |
+| `timestamp` | TEXT as RFC 3339 (or offset-free timestamp with `timezone` in the binding) |
 | `decimal` | TEXT holding a decimal number, or INTEGER |
 
 REAL is never accepted, including for `decimal`: a float has no exact decimal value. Store amounts as text or as integers. NULL is null for a nullable field and `NULL_REQUIRED` otherwise. Anything else is `INVALID_VALUE`. Failures are counted across the whole scan and reported with record references.
@@ -52,11 +53,11 @@ print(recipe.explain(bindings, policy)["bound"]["placement"])
 
 An output's anchor `eligibility` can run as a filter on the anchor source's scan. It is pushed when all of these hold:
 
-- The anchor is bound to `sqlite`.
-- The source has no other use in the recipe. It is not a relationship target, another output's anchor, a detail output's parent, a population's recipient or period source, or an allocation's quantity source. Outgoing one-to-one and one-to-many relationships also keep the filter local for shared-target ambiguity and detail-parent checks. Those need the records the filter would drop.
+- The anchor is bound to `sqlite` (experimental `postgres` bindings also support anchor eligibility pushdown under the same predicate rules).
+- The source declares no `unique` business-key checks and has no other use in the recipe. It is not a relationship target, another output's anchor, a detail output's parent, a population's recipient or period source, or an allocation's quantity source. Outgoing one-to-one and one-to-many relationships also keep the filter local for shared-target ambiguity and detail-parent checks. Those need the records the filter would drop.
 - The predicate reads only the anchor's own fields and literals, through `equal`, `less`, `less_equal`, `and`, `or`, `not` and `is_null`.
 - Every compared value is `int64`, `string`, `date` or `boolean`. SQLite compares these as the local executor does: integers numerically, text and ISO dates bytewise, and a null comparison is unknown. The generated SQL removes each column's declared affinity and collation, so a `NOCASE` column still compares bytewise.
-- No comparison involves a `decimal`, and the source's identity has no `decimal` field. SQLite would compare decimal text bytewise (`"120.50" < "50.00"`) or through a float.
+- No comparison involves a `decimal` or `timestamp`, and the source's identity has no `decimal` or `timestamp` field. SQLite would compare decimal text bytewise (`"120.50" < "50.00"`) or through a float, and timestamp instants can have differing offsets.
 
 Explain lists each eligibility with its placement and, when it stays local, the reason. It opens no source.
 
@@ -88,12 +89,13 @@ qualify for reduction, even when they refer to the same file.
 Under `prefer_source` and `require_source`, a many-to-one relationship between
 distinct co-located bindings can reduce its target scan to keys in the records
 delivered by its from scan. A pushed eligibility is included in that selection.
-The keys must be direct fields of the from source, with types `int64`, `string`,
-`date` or `boolean`. Decimal keys stay local because decimal spellings can be
-equal in the executor while unequal as SQLite text. Validity and period
-qualification stay local. The target must have no decimal identity and no other
-use: another output anchor, relationship target or from source, population
-recipient or period source, or allocation quantity source.
+The keys must be direct (non-calculated) fields of the from source, with types `int64`, `string`,
+`date` or `boolean`. Decimal and timestamp keys stay local because different
+spellings or offsets can be equal in the executor while unequal as SQLite text.
+Validity, range-key, and period qualification stay local. The target must have no
+`decimal` or `timestamp` identity, no `unique` checks, and no other use: another
+output anchor, relationship target or from source, population recipient or period
+source, or allocation quantity source.
 
 SQLite returns target records in rowid order using a materialized key membership condition; it
 preserves duplicate keys and compares without declared affinity or collation.
@@ -140,7 +142,7 @@ policy = rsp.policy(["/data"], placement="prefer_source", transfers="keys")
 
 With `transfers="keys"` and a placement other than `local`, the target scan returns only the records whose key equals a transferred key. The keys are the distinct keys, with no null component, of the `from` records the executor received: every record of a file source, eligible or not, or the scanned records of a SQLite source with a pushed eligibility. They are bound as query parameters on the target's read-only in-memory copy. Nothing is written or staged, no temporary table is created, and nothing leaves the process.
 
-The relationship and its target must meet the same conditions as same-database reduction: many-to-one with no validity or period qualification, direct `from` fields as keys, `int64`, `string`, `date` or `boolean` keys, a target with no other use and no decimal identity. Same-file bindings use same-database reduction instead and need no transfer permission.
+The relationship and its target must meet the same conditions as same-database reduction: many-to-one with no validity, range-key, or period qualification, direct (non-calculated) `from` fields as keys, `int64`, `string`, `date` or `boolean` keys, and a target with no `unique` checks, no other use, and no `decimal` or `timestamp` identity. Same-file SQLite bindings use same-database reduction instead and need no transfer permission. Experimental PostgreSQL targets also accept key transfers under the same rules.
 
 `limits.transfer_keys` (default 10,000, never more than 32,766) bounds the key values one transfer sends: distinct keys times key columns. The run stops collecting keys as soon as they pass the limit. Then `prefer_source` reads the target in full and records the reason; `require_source` fails with `PLACEMENT_INFEASIBLE`.
 
@@ -150,4 +152,4 @@ Explain opens nothing and lists each planned transfer under `bound.transfers`: i
 
 ## Not included
 
-Remote databases, credentials, SQL bindings, pushdown of aggregation, joined rows or output filters, transfers of anything but keys, transfers to sources other than SQLite, and staging are deferred.
+SQL bindings, pushdown of aggregation, joined rows or output filters, transfers of anything but keys, co-located target reduction on non-SQLite databases, and remote staging are deferred. For experimental remote database bindings (`postgres` and `snowflake`), see the [preview guide](preview.md#postgresql-sources) and [snowflake.md](snowflake.md).

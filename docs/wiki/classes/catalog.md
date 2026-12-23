@@ -127,6 +127,6 @@ assert catalog.closed is True
 
 ## See Also
 
-- [`Recipe.bundle_from`](recipe.md#bundle_from) — copy a catalog declaration into a recipe
-- [`Recipe.bundle_definition`](recipe.md#bundle_definition) — record provenance for a recipe's own declaration
-- [`HandleClosedError`](../exceptions/handle-closed-error.md) — raised when using a closed catalog
+- [`Recipe.bundle_from`](recipe.md#bundle_from). Copy a catalog declaration into a recipe.
+- [`Recipe.bundle_definition`](recipe.md#bundle_definition). Record provenance for a recipe's own declaration.
+- [`HandleClosedError`](../exceptions/handle-closed-error.md). Raised when using a closed catalog.

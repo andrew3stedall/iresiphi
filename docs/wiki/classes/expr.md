@@ -42,17 +42,22 @@ Nothing is evaluated while writing a recipe; `Expr` builds a typed expression tr
 | [`part`](#text) | `expr.part(separator, index)` | One of the parts of a `text` between separators, or `None`. |
 | [`replace`](#text) | `expr.replace(old, new)` | `text` with every `old` replaced by `new`. |
 | [`pad_start`, `pad_end`](#text) | `expr.pad_start(length, fill)`, `expr.pad_end(length, fill)` | `text` filled to `length` characters. |
+| [`regex_match`, `regex_extract`, `regex_replace`](#regular-expressions) | `expr.regex_match(pattern)`, `expr.regex_extract(pattern, group=0)`, `expr.regex_replace(pattern, replacement)` | Match, extract a capture group, or replace the first match of a regular expression. |
 | [`add_days`, `add_months`](#dates) | `expr.add_days(days)`, `expr.add_months(months)` | A `date` moved later, or earlier when negative. |
 | [`days_since`](#dates) | `expr.days_since(earlier)` | How many days a `date` is after another, as an `integer`. |
+| [`add_seconds`, `seconds_since`](#timestamps-and-date-parts) | `expr.add_seconds(seconds)`, `expr.seconds_since(earlier)` | Shift a `timestamp` by whole seconds or compute elapsed seconds as an `integer`. |
+| [`year`, `quarter`, `month`, `week`, `day`, `day_of_week`, `hour`, `truncate`](#timestamps-and-date-parts) | `expr.<part>(timezone=None)`, `expr.truncate(unit, timezone=None)` | Extract calendar or time parts or truncate a `date` or `timestamp`. |
 | [`to_text`](#conversions) | `expr.to_text()` | Convert to `text` (`string`). |
 | [`to_integer`](#conversions) | `expr.to_integer()` | Convert to `integer` (`int64`). |
 | [`to_decimal`](#conversions) | `expr.to_decimal()` | Convert to `decimal`. |
-| [`to_date`](#conversions) | `expr.to_date()` | Convert to `date`. |
+| [`to_date`](#conversions) | `expr.to_date(timezone=None)` | Convert to `date` (`timezone` required when converting a `timestamp`). |
+| [`to_timestamp`](#conversions) | `expr.to_timestamp(timezone=None)` | Convert to `timestamp` (`timezone` required for dates or offset-free text). |
 | [`to_boolean`](#conversions) | `expr.to_boolean()` | Convert to `boolean`. |
 | [`sum`](#sum-min-max) | `expr.sum(where=None)` | Sum over `.details()` rows or over rows of an earlier [`Output`](output.md). |
 | [`min`](#sum-min-max) | `expr.min(where=None)` | Minimum over `.details()` rows or over rows of an earlier [`Output`](output.md). |
 | [`max`](#sum-min-max) | `expr.max(where=None)` | Maximum over `.details()` rows or over rows of an earlier [`Output`](output.md). |
 | [`average`](#average) | `expr.average(scale, rounding="half_even", where=None)` | Mean over `.details()` rows or over rows of an earlier [`Output`](output.md), as a decimal with `scale` places. |
+| [`median`, `percentile`](#ordered-reductions) | `expr.median(*, scale, interpolation="linear", rounding="half_even", where=None)`, `expr.percentile(fraction, *, scale, interpolation="linear", rounding="half_even", where=None)` | Order statistics over `.details()` rows or rows of an earlier [`Output`](output.md). |
 | [`count_distinct`](#count_distinct) | `expr.count_distinct(where=None)` | How many different non-null values there are over `.details()` rows or over rows of an earlier [`Output`](output.md). |
 | [`single`](#single) | `expr.single()` | Read the single value shared by all rows in a summary group (fails if they differ). |
 
@@ -195,6 +200,26 @@ A `text` [`Expr`](expr.md). `None` gives `None`, and so does `part()` when the t
 
 ---
 
+### Regular expressions
+
+Match, extract, or replace text using literal regular-expression patterns.
+
+#### Syntax
+
+```python
+expr.regex_match(pattern: str) -> Expr
+expr.regex_extract(pattern: str, group: int = 0) -> Expr
+expr.regex_replace(pattern: str, replacement: str) -> Expr
+```
+
+#### Usage Notes
+
+- `pattern` and `replacement` are literal strings written in the recipe.
+- `regex_match` returns `boolean`; `regex_extract` returns the first match (or capture group `group`) as `text` (or `None` when unmatched); `regex_replace` replaces the first match with literal text.
+- Patterns are validated statically (`INVALID_REGEX` on syntax errors or patterns exceeding size limits).
+
+---
+
 ### Dates
 
 Move a `date`, or count the days between two.
@@ -225,6 +250,33 @@ expr.days_since(earlier: Expr | datetime.date) -> Expr
 
 ---
 
+### Timestamps and date parts
+
+Shift timestamps, measure elapsed seconds, extract calendar/time components, or truncate to a calendar or time unit.
+
+#### Syntax
+
+```python
+expr.add_seconds(seconds: Expr | int) -> Expr
+expr.seconds_since(earlier: Expr | datetime.datetime) -> Expr
+expr.year(timezone: str | None = None) -> Expr
+expr.quarter(timezone: str | None = None) -> Expr
+expr.month(timezone: str | None = None) -> Expr
+expr.week(timezone: str | None = None) -> Expr
+expr.day(timezone: str | None = None) -> Expr
+expr.day_of_week(timezone: str | None = None) -> Expr
+expr.hour(timezone: str | None = None) -> Expr
+expr.truncate(unit: str, timezone: str | None = None) -> Expr
+```
+
+#### Usage Notes
+
+- `add_seconds` and `seconds_since` operate on `timestamp` expressions and preserve fractional seconds.
+- `year`, `quarter`, `month`, `week`, `day`, `day_of_week` work on `date` (without `timezone`) or `timestamp` (with optional IANA name or `±HH:MM` `timezone`, defaulting to UTC). `hour` operates on `timestamp` (with optional `timezone`, defaulting to UTC).
+- `truncate(unit, timezone=None)` accepts `"year"`, `"quarter"`, `"month"`, `"week"`, `"day"` (for dates or timestamps) and `"hour"`, `"minute"`, `"second"` (for timestamps).
+
+---
+
 ### Conversions
 
 Explicitly convert `self` to another scalar type.
@@ -235,13 +287,15 @@ Explicitly convert `self` to another scalar type.
 expr.to_text() -> Expr
 expr.to_integer() -> Expr
 expr.to_decimal() -> Expr
-expr.to_date() -> Expr
+expr.to_date(timezone: str | None = None) -> Expr
+expr.to_timestamp(timezone: str | None = None) -> Expr
 expr.to_boolean() -> Expr
 ```
 
 #### Usage Notes
 
-- Conversion is explicit — mixing an `integer` `Expr` and a `decimal` `Expr` in `+`, `-`, `*`, or `divide()` raises `TypeError` with a hint to call `.to_decimal()`.
+- Conversion is explicit. Mixing an `integer` `Expr` and a `decimal` `Expr` in `+`, `-`, `*`, or `divide()` raises `TypeError` with a hint to call `.to_decimal()`.
+- `to_date(timezone=...)` requires an explicit `timezone` when converting a `timestamp`; `to_timestamp(timezone=...)` requires `timezone` when converting a `date` or offset-free text.
 - Invalid runtime conversions (for example, `"abc".to_integer()`) fail the run with `INVALID_CAST`.
 
 ---
@@ -303,6 +357,39 @@ A `decimal` [`Expr`](expr.md) in the parent (or summary group) scope.
 
 ---
 
+### Ordered reductions
+
+Compute the median or an arbitrary percentile over non-null `.details()` rows or rows of a summary group.
+
+#### Syntax
+
+```python
+expr.median(
+    *,
+    scale: int,
+    interpolation: str = "linear",
+    rounding: str = "half_even",
+    where: Expr | None = None,
+) -> Expr
+
+expr.percentile(
+    fraction: Decimal | str,
+    *,
+    scale: int,
+    interpolation: str = "linear",
+    rounding: str = "half_even",
+    where: Expr | None = None,
+) -> Expr
+```
+
+#### Usage Notes
+
+- `fraction` is between `0` and `1` (inclusive). `median` uses `0.5`.
+- `interpolation` is `"linear"` (default), `"lower"`, or `"higher"`.
+- Returns a `decimal` `Expr` rounded to `scale` places using `rounding`, or `None` if there are no non-null values.
+
+---
+
 ### `count_distinct`
 
 How many different values there are over `.details()` rows or over the rows of a group.
@@ -340,7 +427,7 @@ An [`Expr`](expr.md) in the summary group scope. At run time, if two rows in the
 
 #### Usage Notes
 
-- Works on columns of an earlier [`Output`](output.md) being summarized — not on `.details()` rows (use `.min()` or `.max()` on detail rows).
+- Works on columns of an earlier [`Output`](output.md) being summarized, not on `.details()` rows (use `.min()` or `.max()` on detail rows).
 - Use `.single()` for looked-up context columns (such as a customer's region or a contract rate) that should not be summed across lines.
 
 ---
@@ -351,12 +438,13 @@ These top-level `iresiphi` functions also produce `Expr` values:
 
 | Function | Purpose | Reference |
 | --- | --- | --- |
-| `rsp.constant(value)` | Lift a Python literal (`str`, `int`, `Decimal`, `datetime.date`, `bool`) into an `Expr` (e.g., `rsp.constant(1).divide(x, scale=4)`). | [Values](../writing/values.md#constant) |
+| `rsp.constant(value)` | Lift a Python literal (`str`, `int`, `Decimal`, `datetime.date`, offset-aware `datetime.datetime`, `bool`) into an `Expr` (e.g., `rsp.constant(1).divide(x, scale=4)`). | [Values](../writing/values.md#constant) |
 | `rsp.coalesce(value, *others)` | First non-null value among arguments of one type. | [Values](../writing/values.md#coalesce) |
 | `rsp.join_text(values, separator="")` | Text values one after another, with `separator` between them. | [Values](../writing/values.md#join_text) |
 | `rsp.case(when, then, otherwise)` | Conditional value (`then` where `when` is true, else `otherwise`). | [Values](../writing/values.md#case) |
 | `rsp.count(what, where=None)` | Count `.details()` rows, `Output` rows, or non-null values of an `Expr`. | [Values](../writing/values.md#count) |
 | `rsp.status(rows=None)` | Row resolution status (`"matched"`, `"unmatched"`, `"ambiguous"`, `"duplicate"`, `"unresolved"`). | [Outputs](../writing/outputs.md#status) |
+| `rsp.graduated(quantity, *, lower, upper, rate, bounds, scale, rounding="half_even")` | Evaluate marginal charges across bands of a looked-up `.details()` tier schedule. | [Populations and Shares](../writing/populations-and-shares.md#other-calendars-and-graduated-charges) |
 | `rsp.allocate(quantity, *, by, scale, residual, ...)` | Share a looked-up quantity across population rows with exact conservation. | [Populations and Shares](../writing/populations-and-shares.md#allocate) |
 
 ---
@@ -375,7 +463,7 @@ These top-level `iresiphi` functions also produce `Expr` values:
 
 ## See Also
 
-- [`Record`](record.md) — sources and lookups that produce `Expr` values
-- [`Output`](output.md) — tables built from `Expr` columns
-- [Values](../writing/values.md) — runnable examples for every operator and method
-- [Expressions (`iresiphi.build`)](../expressions/README.md) — low-level JSON expression builders
+- [`Record`](record.md). Sources and lookups that produce `Expr` values.
+- [`Output`](output.md). Tables built from `Expr` columns.
+- [Values](../writing/values.md). Runnable examples for operators and methods.
+- [Expressions (`iresiphi.build`)](../expressions/README.md). Low-level JSON expression builders.

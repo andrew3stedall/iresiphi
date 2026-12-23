@@ -73,3 +73,9 @@ Publication to crates.io, PyPI or npm. New source families. Pushdown, hybrid exe
 3. #30: Node bindings with exact numeric transport and shared fixtures.
 
 Tickets 1 and 2 are sequential. Ticket 3 is independent of both.
+
+## Amendments (current implementation)
+
+- **General scalar division.** [Decision 6](decision-06.md#amendment-division) added general scalar `divide(left, right, scale, rounding, on_zero)`, superseding the allocation-only restriction in clause 3.
+- **Additional calendars.** Populations now support `"month"`, `"day"`, `"quarter"`, `{"week": {"start": "..."}}`, and `"custom"` (with a period boundary source) in addition to calendar months (`src/model.rs`, [allocation.md](../allocation.md)).
+- **CI and platforms.** GitHub Actions hosted CI and ARM CI gates were removed; checks run locally on x86_64 via `scripts/ci/local.sh` ([ci.md](../ci.md), [support.md](../support.md)).

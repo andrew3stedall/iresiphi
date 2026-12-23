@@ -101,7 +101,7 @@ Record.lookup(self, target, *, on, when=(), name=None, one_to_one=False, strict=
 | --- | --- |
 | `target` | The rows to search, as `source` returned them. |
 | `on` | What each target field must equal, as `{"sku": lines.sku}`. Both sides have the same type. The value may be read through an earlier lookup, and may be [calculated](#calculated-keys). Where the target's side is calculated too, give pairs. |
-| `when` | A further condition, or a list of them: [`valid_on`](#valid_on), [`in_range`](#in_range) or [`in_month`](#in_month). |
+| `when` | A further condition, or a list of them: [`valid_on`](#valid_on), [`in_range`](#in_range), [`in_month`](#in_month), or [`in_period`](populations-and-shares.md#other-calendars-and-graduated-charges). |
 | `name` | The name of the relationship, `<from>_<to>` unless given. Two lookups that reach the same target need different names. |
 | `one_to_one` | Whether a target row may match one row only. |
 | `strict` | Whether a row with no match, or with several, fails the run. |
@@ -240,7 +240,7 @@ show(rsp.output("example", one_row_per=lines, columns={
 
 ## `valid_on`
 
-A condition for `when`: the target row is in effect on a date.
+A condition for `when`: the target row is in effect on a date or timestamp.
 
 ```python signature
 rsp.valid_on(date, valid_from, valid_to)
@@ -248,18 +248,18 @@ rsp.valid_on(date, valid_from, valid_to)
 
 | Argument | Meaning |
 | --- | --- |
-| `date` | A date of the row that looks up. |
-| `valid_from` | The target's first day. |
-| `valid_to` | The day after the target's last. Null means it has not ended. |
+| `date` | A date or timestamp of the row that looks up. |
+| `valid_from` | The target's start date or timestamp (same type as `date`). |
+| `valid_to` | The exclusive end date or timestamp. Null means it has not ended. |
 
-Matches when `valid_from <= date < valid_to`, so a price that ends on the day the next
+Matches when `valid_from <= date < valid_to`, so a price that ends on the day or instant the next
 one starts does not overlap it. The example of [`.lookup()`](#lookup) uses it.
 
 ---
 
 ## `in_range`
 
-A condition for `when`: a number falls in the target's band.
+A condition for `when`: a number, date, or timestamp falls in the target's band.
 
 ```python signature
 rsp.in_range(value, lower, upper, bounds="half_open")
@@ -267,8 +267,8 @@ rsp.in_range(value, lower, upper, bounds="half_open")
 
 | Argument | Meaning |
 | --- | --- |
-| `value` | A number of the row that looks up. |
-| `lower`, `upper` | The ends of the target's band. Null leaves that end open. |
+| `value` | A decimal, integer, date, or timestamp of the row that looks up. |
+| `lower`, `upper` | The ends of the target's band (same type as `value`). Null leaves that end open. |
 | `bounds` | `"half_open"`: `lower <= value < upper`. `"inclusive"`: both ends count. `"upper_inclusive"`: `lower < value <= upper`. `"exclusive"`: neither end counts. |
 
 ### Example

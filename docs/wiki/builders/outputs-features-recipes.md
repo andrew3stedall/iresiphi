@@ -124,6 +124,9 @@ iresiphi.build.output(
     allocations: Sequence[dict] = (),
     computed: Sequence[dict] = (),
     stack: Sequence[str] = (),
+    *,
+    windows: Sequence[dict] = (),
+    graduated: Sequence[dict] = (),
 ) -> dict
 ```
 
@@ -138,7 +141,8 @@ iresiphi.build.output(
 - **`group_by`** *(optional, default `()`)*: Sequence of column names (declared in `columns`) to group rows by. When non-empty, the output becomes a grouped summary table; combine with `aggregates`. Not allowed on population-anchored outputs.
 - **`aggregates`** *(optional, default `()`)*: Sequence of grouped-output measure dicts (`GroupAggregate`) computed over each `group_by` group. Each dict has:
   - `name` (`str`, *required*): Output measure column name. It may be the name of a line column that is not in `group_by`: `expr` and the measure's `filter` then read the line column, and the output's `filter` reads the measure.
-  - `function` (`str`, *required*): `"count_records"`, `"count_non_null"`, `"count_distinct"`, `"sum"`, `"min"`, or `"max"`.
+  - `function` (`str`, *required*): `"count_records"`, `"count_non_null"`, `"count_distinct"`, `"sum"`, `"min"`, `"max"`, `"median"`, or `"percentile"`.
+  - `order_statistic` (`dict`, *optional*): Required for `"median"` and `"percentile"`, specifying `interpolation` (`"linear"`, `"lower"`, or `"higher"`), `scale`, `rounding`, and (for `"percentile"`) `fraction` as a tagged decimal dict (`{"kind": "decimal", "value": "..."}`; omitted for `"median"`).
   - `expr` (`dict`, *required*): Expression evaluated at anchor (line) grain; may reference this output's own line columns (including `"_status"`) via `b.ref(output_id, col_name)`.
   - `filter` (`dict`, *optional*): Per-measure line predicate (excludes lines from this measure only without changing the group population).
   - `context` (`bool`, *optional*, default `False`): Named context reduction for `"min"`/`"max"` of a broadcast value; verifies every non-null value in the group is equal (`CONTEXT_NOT_CONSTANT` otherwise).
@@ -148,6 +152,8 @@ iresiphi.build.output(
 - **`stack`** *(optional, default `()`)*: IDs of earlier outputs whose rows follow the anchor's. See [Stack outputs](#stack-outputs).
 - **`complete`** *(optional, default `()`)*: For population-anchored outputs only: sequence of `one_to_many` relationship IDs from the anchor population declared complete, so members with zero joined records yield `0` for `sum` instead of `None`.
 - **`allocations`** *(optional, default `()`)*: For population-anchored outputs only: sequence of [`allocation()`](populations-and-allocation.md#allocation) dicts.
+- **`windows`** *(keyword-only, optional, default `()`)*: Sequence of partitioned window column declarations (`row_number`, `rank`, `dense_rank`, `lag`, `lead`, `running_sum`, `running_min`, `running_max`, `running_count`) computed over an earlier output anchored by `anchor`.
+- **`graduated`** *(keyword-only, optional, default `()`)*: Sequence of graduated marginal-pricing column declarations evaluating a quantity across a matched `one_to_many` tier schedule.
 
 ### Returns
 

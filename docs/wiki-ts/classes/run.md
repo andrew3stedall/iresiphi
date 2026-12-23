@@ -20,6 +20,7 @@ Rows returned by [`rows()`](#rows), [`batch()`](#batch), and [`batches()`](#batc
 | `rsp.decimal()` | `string` | Exact decimal text preserving scale and trailing zeros (e.g. `'21.00'`) |
 | `rsp.integer()` | `bigint` | Exact signed 64-bit integer |
 | `rsp.date()` | `string` | ISO calendar date (`'YYYY-MM-DD'`) |
+| `rsp.timestamp()` | `string` | Canonical UTC RFC 3339 timestamp |
 | `rsp.boolean()` | `boolean` | `true` or `false` |
 | Missing | `null` | SQL/data null |
 
@@ -49,10 +50,10 @@ result.runId: string
 result.status: string
 ```
 
-- `'succeeded'` — all rows resolved cleanly.
-- `'succeeded_with_unresolved'` — run completed with one or more unmatched, ambiguous, or duplicate rows recorded in outputs and evidence.
-- `'failed'` — run aborted with error diagnostics (accessed via `error.report`).
-- `'cancelled'` — run stopped via `AbortSignal` (accessed via `error.report`).
+- `'succeeded'`: all rows resolved cleanly.
+- `'succeeded_with_unresolved'`: run completed with one or more unmatched, ambiguous, or duplicate rows recorded in outputs and evidence.
+- `'failed'`: run aborted with error diagnostics (accessed via `error.report`).
+- `'cancelled'`: run stopped via `AbortSignal` (accessed via `error.report`).
 
 ### `manifest`
 
@@ -174,16 +175,16 @@ result.evidence(
 #### Arguments
 
 - **`kind`** *(optional, default `'primary'`)*:
-  - `'primary'` — per-line resolution and status evidence.
-  - `'candidate'` — lookup candidate records (ambiguities, agreeing duplicates).
-  - `'detail'` — one-to-many detail linkage evidence.
-  - `'allocation'` — per-partition and per-recipient allocation conservation evidence.
-  - `'duplicate'` — one record per group of records that clash on a `unique` key, with every record of the group. A primary record's `duplicates` entries name it by `group`.
+  - `'primary'`: per-line resolution and status evidence.
+  - `'candidate'`: lookup candidate records (ambiguities, agreeing duplicates).
+  - `'detail'`: one-to-many detail linkage evidence.
+  - `'allocation'`: per-partition and per-recipient allocation conservation evidence.
+  - `'duplicate'`: one record per group of records that clash on a `unique` key, with every record of the group. A primary record's `duplicates` entries name it by `group`.
 
 #### Usage Notes
 
 - Unlike `rows()` / `batch()`, scalar values inside evidence records remain in tagged JSON form (`{kind, value}`).
-- By default (`policy.evidence: 'problems'`), only unresolved lines (`_status !== 'matched'`) produce primary/candidate/detail evidence; set `policy.evidence: 'full'` to record evidence for every selected line. Allocation and duplicate evidence do not depend on it.
+- By default (`policy.evidence: 'problems'`), only unresolved lines (`_status !== 'matched'`) and resolved lines matched through agreeing duplicate candidates produce primary/candidate/detail evidence. Set `policy.evidence: 'full'` (full candidate snapshots) or `'full_compact'` (candidate references) to record evidence for every selected line. Allocation and duplicate evidence do not depend on it.
 - For a bundle run (`destination` provided), throws [`IresiphiError`](iresiphi-error.md) (`OUTPUT_WRITTEN`) naming the bundle table (e.g. `_evidence`) to read via [`rsp.readBundle()`](../functions/README.md#readbundle).
 
 ---
@@ -209,6 +210,6 @@ Releases the retained report and tables. Safe to call repeatedly. Any rows, mani
 
 ## See Also
 
-- [`rsp.run()`](../functions/README.md#run) — execute a recipe
-- [`rsp.readBundle()`](../functions/README.md#readbundle) — read tables from a committed bundle directory
-- [`IresiphiError`](iresiphi-error.md) — error class carrying `error.report`
+- [`rsp.run()`](../functions/README.md#run). Execute a recipe.
+- [`rsp.readBundle()`](../functions/README.md#readbundle). Read tables from a committed bundle directory.
+- [`IresiphiError`](iresiphi-error.md). Error class carrying `error.report`.

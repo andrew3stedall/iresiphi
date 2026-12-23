@@ -28,15 +28,15 @@ Format version written automatically into `format_version` by [`build.recipe`](o
 | --- | --- | --- |
 | **Sources & Schema** | [`field`](sources-and-schema.md#field), [`unique_key`](sources-and-schema.md#unique_key), [`source`](sources-and-schema.md#source) | [Sources & Schema](sources-and-schema.md) |
 | **Relationships & Join Modifiers** | [`relationship`](relationships.md#relationship), [`validity`](relationships.md#validity), [`range_key`](relationships.md#range_key), [`period_match`](relationships.md#period_match) | [Relationships](relationships.md) |
-| **Populations & Allocation** | [`months`](populations-and-allocation.md#months), [`population`](populations-and-allocation.md#population), [`allocation`](populations-and-allocation.md#allocation) | [Populations & Allocation](populations-and-allocation.md) |
+| **Populations & Allocation** | [`months`](populations-and-allocation.md#months), [`period_set`](populations-and-allocation.md#period_set), [`population`](populations-and-allocation.md#population), [`allocation`](populations-and-allocation.md#allocation) | [Populations & Allocation](populations-and-allocation.md) |
 | **Outputs, Features & Recipes** | [`feature_declaration`](outputs-features-recipes.md#feature_declaration), [`column`](outputs-features-recipes.md#column), [`output`](outputs-features-recipes.md#output), [`recipe`](outputs-features-recipes.md#recipe) | [Outputs, Features & Recipes](outputs-features-recipes.md) |
 | **Runtime Bindings & Policy** | [`binding`](runtime-bindings-policy.md#binding), [`policy`](runtime-bindings-policy.md#policy) | [Runtime Bindings & Policy](runtime-bindings-policy.md) |
-| **Data Types & Tagged Values** | [`string_type`](../types/README.md#string_type), [`int64_type`](../types/README.md#int64_type), [`boolean_type`](../types/README.md#boolean_type), [`date_type`](../types/README.md#date_type), [`decimal_type`](../types/README.md#decimal_type), [`tagged`](../types/README.md#tagged) | [Types Reference](../types/README.md) |
-| **Expressions & Aggregates** | [`lit`](../expressions/references-and-literals.md#lit), [`ref`](../expressions/references-and-literals.md#ref), [`feature`](../expressions/references-and-literals.md#feature), arithmetic, comparisons, logic, [`cast`](../expressions/arithmetic-and-precision.md#cast), [`quantize`](../expressions/arithmetic-and-precision.md#quantize), [`valid_on`](../expressions/comparison-and-logic.md#valid_on), [`aggregate`](../expressions/aggregates.md#aggregate) | [Expressions Reference](../expressions/README.md) |
+| **Data Types & Tagged Values** | [`string_type`](../types/README.md#string_type), [`int64_type`](../types/README.md#int64_type), [`boolean_type`](../types/README.md#boolean_type), [`date_type`](../types/README.md#date_type), [`timestamp_type`](../types/README.md#timestamp_type), [`decimal_type`](../types/README.md#decimal_type), [`tagged`](../types/README.md#tagged) | [Types Reference](../types/README.md) |
+| **Expressions & Aggregates** | [`lit`](../expressions/references-and-literals.md#lit), [`ref`](../expressions/references-and-literals.md#ref), [`feature`](../expressions/references-and-literals.md#feature), arithmetic, comparisons, logic, text & regex, dates & timestamps, [`cast`](../expressions/arithmetic-and-precision.md#cast), [`quantize`](../expressions/arithmetic-and-precision.md#quantize), [`valid_on`](../expressions/comparison-and-logic.md#valid_on), [`aggregate`](../expressions/aggregates.md#aggregate) | [Expressions Reference](../expressions/README.md) |
 
 ---
 
 ## See Also
 
-- [`Recipe`](../classes/recipe.md) — compile and validate a built recipe dict
-- [Dataset modeling guide](../../modeling.md) — worked multi-source recipes
+- [`Recipe`](../classes/recipe.md). Compile and validate a built recipe dict.
+- [Dataset modeling guide](../../modeling.md). Worked multi-source recipes.

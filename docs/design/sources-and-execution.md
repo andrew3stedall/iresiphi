@@ -6,7 +6,12 @@ Recipes should compose data across formats, locations, and runtimes. Users may b
 
 Any pair of supported source adapters should be composable through the same planning model. Building a connector for one source should not require implementing a separate integration with every other source. This requirement does not imply that every operation can execute at every source or that every input has an inferable record structure.
 
-The following design is a proposal for meeting this requirement. No adapters, planner, or executors are implemented yet.
+> **Historical proposal.** This document was written before implementation began to
+> capture the long-term multi-source and execution architecture. Local file adapters,
+> SQLite, experimental Parquet/Arrow/PostgreSQL/Snowflake/cloud adapters, the placement
+> planner, and the local Rust executor are now implemented. See the
+> [code map](../code-map.md), the [preview guide](../preview.md), and
+> [SQLite sources and placement](../sqlite.md) for current behavior.
 
 ## Separate four concerns
 
@@ -63,7 +68,7 @@ For Spark-sized or warehouse-sized inputs, an automatic fallback should not sile
 
 Moving an operation must preserve its meaning. Key types, null equality, decimal precision, collation, timezone handling, filter timing, and supported functions need compatible semantics or an explicit conversion. A faster pushdown that changes results is invalid.
 
-Logical lineage should describe the same recipe regardless of placement. Run evidence should additionally record where each operation ran, what was transferred, source identities, actual row counts, key/cardinality checks, and relevant executor versions. Independently changing sources may not offer a shared snapshot; report that limitation rather than imply a transaction across all bindings.
+Logical lineage should describe the same recipe regardless of placement. Run evidence should also record where each operation ran, what was transferred, source identities, actual row counts, key/cardinality checks, and relevant executor versions. Independently changing sources may not offer a shared snapshot; report that limitation rather than imply a transaction across all bindings.
 
 Saved recipes should retain source names and requirements. Runtime bindings supply connections, credentials, files, and live dataframe objects. Reopening a recipe in another language may require new bindings or an explicitly declared host-only operation.
 

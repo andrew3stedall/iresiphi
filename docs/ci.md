@@ -1,7 +1,9 @@
 # Local checks
 
 There is no GitHub CI. Checks run on an x86_64 Linux machine through
-`scripts/ci/local.sh`. ARM is not supported or tested.
+`scripts/ci/local.sh`. Local CI does not test ARM, and ARM is not a supported
+release platform (see the [support matrix](support.md) for experimental source
+builds).
 
 ```sh
 scripts/ci/local.sh                     # test HEAD
@@ -12,18 +14,18 @@ scripts/ci/local.sh rust node           # run only some jobs
 The script checks out the commit into a clean, detached worktree and runs these
 jobs:
 
-- **rust:** `cargo fmt --check`, `cargo test --locked --all-targets`, `cargo test
+- **rust.** `cargo fmt --all -- --check`, `cargo test --locked --all-targets`, `cargo test
   --locked --doc` for the examples in doc comments, the dependency-notice diff, the
   100,000-line workload with cancellation, and the customer/month workload. The toolchain comes from `rust-toolchain.toml`.
-- **wheels:** cp312 and cp313 wheels built from the sdist and audited inside the
+- **wheels.** cp312 and cp313 wheels built from the sdist and audited inside the
   pinned manylinux_2_28 image, then installed and tested offline on glibc 2.28.
-- **node:** the napi-rs addon built and tested, with the strict TypeScript check,
+- **node.** The napi-rs addon built and tested, with `cargo fmt --manifest-path Cargo.toml -- --check` and the strict TypeScript check,
   on Node 22.16.0 and 24.11.1. The script downloads each Node release once and
   verifies its checksum.
 
 It needs rustup, python3, git, curl and Docker. The user running it must be in
 the `docker` group. Build caches and Node releases live in
-`~/.cache/iresiphi-ci`. Logs, workload evidence and wheels go to
+`${XDG_CACHE_HOME:-~/.cache}/iresiphi-ci`. Logs, workload evidence and wheels go to
 `ci-artifacts/local/<sha>/`.
 
 A passing run is not required to merge. Run the full set, or the jobs a change

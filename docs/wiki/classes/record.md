@@ -30,8 +30,10 @@ Assign [`Field`](field.md) descriptors as class attributes using the field helpe
 [`decimal()`](../writing/records-and-sources.md#fields),
 [`integer()`](../writing/records-and-sources.md#fields),
 [`boolean()`](../writing/records-and-sources.md#fields),
-[`date()`](../writing/records-and-sources.md#fields), and
-[`month()`](../writing/populations-and-shares.md#month).
+[`date()`](../writing/records-and-sources.md#fields),
+[`timestamp()`](../writing/records-and-sources.md#fields),
+[`month()`](../writing/populations-and-shares.md#month), and
+[`period()`](../writing/populations-and-shares.md#other-calendars-and-graduated-charges).
 
 Subclasses inherit all fields from their parent class. This is how [`population()`](../writing/populations-and-shares.md#population) records are declared:
 
@@ -102,7 +104,7 @@ rows.lookup(
 
 - **`target`** *(required)*: Row handle returned by [`rsp.source()`](../writing/records-and-sources.md#source) (not a `Record` class, not an [`Output`](output.md), and not an already-related handle from `.lookup()` or `.details()`).
 - **`on`** *(keyword-only, required)*: Dictionary mapping each **target field name** (`str`) to the [`Expr`](expr.md) on `self` (or on a row reached by an earlier `.lookup()` from `self`) that it must equal. Where the target's side is [calculated](../writing/related-rows.md#calculated-keys) too, a list of pairs of the target's key and the value. May be `{}` only when `when` supplies at least one condition.
-- **`when`** *(keyword-only, optional, default `()`)*: One condition or a sequence of conditions built with [`valid_on()`](../writing/related-rows.md#valid_on), [`in_range()`](../writing/related-rows.md#in_range), or [`in_month()`](../writing/related-rows.md#in_month).
+- **`when`** *(keyword-only, optional, default `()`)*: One condition or a sequence of conditions built with [`valid_on()`](../writing/related-rows.md#valid_on), [`in_range()`](../writing/related-rows.md#in_range), [`in_month()`](../writing/related-rows.md#in_month), or [`in_period()`](../writing/populations-and-shares.md#other-calendars-and-graduated-charges).
 - **`name`** *(keyword-only, optional, default `None`)*: Explicit relationship ID. Defaults to `f"{self_source_id}_{target_source_id}"`. Required when two different lookups connect the same pair of sources (for example, `name="bill_region"` and `name="ship_region"`).
 - **`one_to_one`** *(keyword-only, optional, default `False`)*: When `False`, creates a `many_to_one` relationship. When `True`, creates a `one_to_one` relationship that refuses to share one target row across multiple origin rows.
 - **`strict`** *(keyword-only, optional, default `False`)*: When `False`, an unmatched or ambiguous lookup leaves target fields `None` and records the row's `_status` (`"unmatched"` or `"ambiguous"`) and evidence without dropping the row. When `True`, any lookup failure aborts the run with [`IresiphiError`](../exceptions/iresiphi-error.md).
@@ -174,7 +176,7 @@ rows.details(
 
 - **`target`** *(required)*: Row handle returned by [`rsp.source()`](../writing/records-and-sources.md#source).
 - **`on`** *(keyword-only, required)*: Dictionary mapping each target field name (`str`) to the matching [`Expr`](expr.md) on `self`, or a list of pairs as for [`lookup`](#lookup).
-- **`when`** *(keyword-only, optional, default `()`)*: Optional [`valid_on()`](../writing/related-rows.md#valid_on), [`in_range()`](../writing/related-rows.md#in_range), or [`in_month()`](../writing/related-rows.md#in_month) conditions.
+- **`when`** *(keyword-only, optional, default `()`)*: Optional [`valid_on()`](../writing/related-rows.md#valid_on), [`in_range()`](../writing/related-rows.md#in_range), [`in_month()`](../writing/related-rows.md#in_month), or [`in_period()`](../writing/populations-and-shares.md#other-calendars-and-graduated-charges) conditions.
 - **`name`** *(keyword-only, optional, default `None`)*: Explicit relationship ID; defaults to `f"{self_source_id}_{target_source_id}"`.
 - **`complete`** *(keyword-only, optional, default `False`)*: Valid **only** when `self` is a [`population()`](../writing/populations-and-shares.md#population). Declares that the target dataset is complete for the population, so a population row with zero matching detail rows gets a sum of `0` instead of `None`.
 
@@ -182,7 +184,7 @@ rows.details(
 
 A row handle of `type(target)` in a child detail scope. Because there may be zero, one, or many detail rows per parent row:
 
-- To use detail values in an output of `self`, aggregate them with [`.sum()`](expr.md#sum-min-max), [`.min()`](expr.md#sum-min-max), [`.max()`](expr.md#sum-min-max), [`.average()`](expr.md#average), [`.count_distinct()`](expr.md#count_distinct), or [`rsp.count()`](../writing/values.md#count).
+- To use detail values in an output of `self`, aggregate them with [`.sum()`](expr.md#sum-min-max), [`.min()`](expr.md#sum-min-max), [`.max()`](expr.md#sum-min-max), [`.average()`](expr.md#average), [`.median()`](expr.md#ordered-reductions), [`.percentile()`](expr.md#ordered-reductions), [`.count_distinct()`](expr.md#count_distinct), [`rsp.count()`](../writing/values.md#count), or evaluate a tier schedule with [`rsp.graduated()`](../writing/populations-and-shares.md#other-calendars-and-graduated-charges).
 - To emit one output row per detail row, pass the detail handle to [`rsp.output(..., one_row_per=details)`](../writing/outputs.md#output).
 
 #### Example
@@ -231,8 +233,8 @@ summary = rsp.output("invoice_payments", one_row_per=invoices, columns={
 
 ## See Also
 
-- [`Field`](field.md) — field descriptors and `text`/`decimal`/`integer`/`boolean`/`date`/`month` helpers
-- [`Expr`](expr.md) — expressions produced by reading fields from a `Record` handle
-- [Records and Sources](../writing/records-and-sources.md) — runnable guide to `Record` and `source()`
-- [Related Rows](../writing/related-rows.md) — runnable guide to `.lookup()`, `.details()`, `valid_on`, `in_range`, `in_month`
-- [Populations and Shares](../writing/populations-and-shares.md) — subclassing `Record` with `rsp.month()`
+- [`Field`](field.md). Field descriptors and `text`/`decimal`/`integer`/`boolean`/`date`/`timestamp`/`month`/`period` helpers.
+- [`Expr`](expr.md). Expressions produced by reading fields from a `Record` handle.
+- [Records and Sources](../writing/records-and-sources.md). Runnable guide to `Record` and `source()`.
+- [Related Rows](../writing/related-rows.md). Runnable guide to `.lookup()`, `.details()`, `valid_on`, `in_range`, `in_month`.
+- [Populations and Shares](../writing/populations-and-shares.md). Subclassing `Record` with `rsp.month()` or `rsp.period()`.

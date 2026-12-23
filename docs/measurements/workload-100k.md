@@ -1,10 +1,17 @@
 # 100,000-line workload measurement
 
+> **Historical record.** The sections below record point-in-time measurements from
+> Ticket #24 (2026-11-12), Slice 6 (2026-11-14), and the `full_compact` evidence
+> comparison (December 2026). Current library defaults (`output_bytes` 512 MiB,
+> row/pair limits 10× higher) and native disk joins are documented in
+> [docs/preview.md](../preview.md#resource-profile).
+
 ## Compact evidence on x86_64
 
-The same 100,000-line generated invoice fixture was delivered to CSV bundles
-from a debug build with a 1 GiB byte limit. Each policy ran in its own process.
-Peak RSS is the process high-water mark from Linux `wait4`.
+Recorded on x86_64 for the `full_compact` evidence option. The same 100,000-line
+generated invoice fixture was delivered to CSV bundles from a debug build with a
+1 GiB byte limit. Each policy ran in its own process. Peak RSS is the process
+high-water mark from Linux `wait4`.
 
 | Evidence policy | Bundle bytes | Peak RSS (KiB) |
 | --- | ---: | ---: |

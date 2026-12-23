@@ -6,7 +6,7 @@ The `iresiphi` crate holds the core validator, planner, adapters and execution e
 
 - Rust 1.94.0 (pinned in `rust-toolchain.toml`)
 - A C compiler (used to build bundled native dependencies such as SQLite)
-- Linux x86_64 is the tested platform; Windows x86_64 builds from source ([windows.md](windows.md))
+- Linux x86_64 is the tested platform; Windows x86_64 ([windows.md](windows.md)), Linux ARM64, and macOS Apple Silicon source builds are experimental pending native qualification
 
 ## Add the dependency
 
@@ -91,12 +91,13 @@ fn run_saved_recipe(recipe_path: &Path, data_dir: &Path, bundle_dir: &Path)
 
 ### In-memory runs, pipelines and bundle reading
 
-- **In-memory run:** call `context.run(&recipe, &bindings, &policy, &cancel)` to keep output tables and evidence on the returned `RunReport` (`report.tables`, `report.evidence`).
-- **Deferred pipeline:** `iresiphi::Pipeline::new(recipe, bindings, policy)` stores the inputs without opening files until `.explain()`, `.collect(&context, &cancel)`, or `.run_bundle(&context, destination, &cancel)` is called.
-- **Inspect an unknown file:** call `iresiphi::inspect(&binding, &keys, &policy)` to see tables, column types, formats and key uniqueness before writing a recipe.
-- **Draw a recipe:** `iresiphi::draw(&recipe, Some(&bindings), Some(counts))` returns a self-contained HTML diagram of the recipe. Pass `None` for the bindings or counts you do not have.
-- **Read a bundle:** `iresiphi::sink::read_bundle(bundle_dir)` loads all bundle tables into memory; `iresiphi::sink::visit_bundle_rows` streams one row at a time with the same schema and escaping checks.
-- **Clean up abandoned staging:** `iresiphi::sink::cleanup_staging(output_root, &policy)` removes unlocked staging directories left after a crash.
+- **In-memory run.** Call `context.run(&recipe, &bindings, &policy, &cancel)` to keep output tables and evidence on the returned `RunReport` (`report.tables`, `report.evidence`).
+- **Bundle formats.** Call `context.run_bundle_with_format(&recipe, &bindings, &policy, bundle_dir, format, &cancel)` (with `iresiphi::sink::BundleFormat::Csv`, `Parquet`, or `Arrow`) to write a columnar bundle instead of the default CSV bundle.
+- **Deferred pipeline.** `iresiphi::Pipeline::new(recipe, bindings, policy)` stores the inputs without opening files until you call `.explain()`, `.collect(&context, &cancel)`, `.run_bundle(&context, destination, &cancel)`, or `.run_bundle_with_format(&context, destination, format, &cancel)`.
+- **Inspect an unknown file.** Call `iresiphi::inspect(&binding, &keys, &policy)` to see tables, column types, formats and key uniqueness before writing a recipe.
+- **Draw a recipe.** `iresiphi::draw(&recipe, Some(&bindings), Some(counts))` returns a self-contained HTML diagram of the recipe. Pass `None` for the bindings or counts you do not have.
+- **Read a bundle.** `iresiphi::sink::read_bundle(bundle_dir)` loads all bundle tables into memory; `iresiphi::sink::visit_bundle_rows` streams one row at a time with the same schema and escaping checks.
+- **Clean up abandoned staging.** `iresiphi::sink::cleanup_staging(output_root, &policy)` removes unlocked staging directories left after a crash.
 
 ## Runnable examples
 

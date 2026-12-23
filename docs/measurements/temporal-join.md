@@ -19,7 +19,7 @@ Release builds on the same x86_64 runner and six CPUs. The baseline is
 | Invoice fixture with unused long rate histories | 1.89 s | 1.85 s | 2 |
 | Customer/month, no validity join | 2.65 s | 2.33 s | 4 |
 
-The final build was **12.7× faster** for shuffled dates and **10.1× faster**
+The final build was **12.6× faster** for shuffled dates (`22.76 / 1.80 = 12.64`) and **10.1× faster**
 for full evidence. The three full evidence runs took 2.10–4.03 s. On
 customer/month, running the baseline first in every pair instead yielded
 2.42 s baseline versus 2.69 s with the sweep build. In the balanced-order

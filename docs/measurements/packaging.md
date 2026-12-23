@@ -1,5 +1,10 @@
 # Packaging record, 0.1.0 preview
 
+> **Historical snapshot (2026-11-12, ARM build host).** Recorded before x86_64
+> manylinux_2_28 wheel qualification was completed and before ARM CI was removed.
+> See [ci-x86.md](ci-x86.md) and [docs/release/0.1.0/final-qualification.md](../release/0.1.0/final-qualification.md)
+> for subsequent x86_64 wheel builds and digests.
+
 Recorded 2026-11-12 for ticket #24. Nothing here was published.
 
 ## Build host

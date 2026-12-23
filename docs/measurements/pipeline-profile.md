@@ -1,5 +1,11 @@
 # End-to-end pipeline profile at e6ea456
 
+> **Historical snapshot (2026-12-07 at `e6ea456`).** Most bottlenecks listed
+> below (single-core execution, JSON spill format, DataFusion fallback, and
+> `spill_directory` handling) were later resolved during Roadmap steps 1 through 4
+> and the native disk-join work. See [docs/roadmap.md](../roadmap.md) and
+> [docs/measurements/disk-join.md](disk-join.md).
+
 Recorded 2026-12-07 on x86_64 against `origin/main` at `e6ea456`, which
 includes every merged fix through PR #81 (issues #67 to #70: evidence sizing,
 key builders, reconciliation rows and bundle read-back). These are observations

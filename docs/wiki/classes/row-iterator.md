@@ -39,7 +39,7 @@ next(row_iterator) -> dict[str, Any]
 
 #### Returns
 
-One row `dict` mapping column names (in declared schema order, followed by system columns such as `_status` and `_reason`) to exact Python values (`str`, `int`, `decimal.Decimal`, `datetime.date`, `bool`, or `None`). Raises `StopIteration` once all rows have been yielded.
+One row `dict` mapping column names (in declared schema order, followed by system columns such as `_status` and `_reason`) to exact Python values (`str` for text and canonical UTC RFC 3339 timestamps, `int`, `decimal.Decimal`, `datetime.date`, `bool`, or `None`). Raises `StopIteration` once all rows have been yielded.
 
 #### Example
 
@@ -66,6 +66,6 @@ with rsp.run(recipe, files) as result:
 
 ## See Also
 
-- [`RunResult.rows`](run-result.md#rows) — create a `RowIterator` for an output table
-- [`BatchIterator`](batch-iterator.md) — iterate over batches (`list[dict]`) instead of individual rows
-- [`HandleClosedError`](../exceptions/handle-closed-error.md) — raised if the owning `RunResult` is closed mid-iteration
+- [`RunResult.rows`](run-result.md#rows). Create a `RowIterator` for an output table.
+- [`BatchIterator`](batch-iterator.md). Iterate over batches (`list[dict]`) instead of individual rows.
+- [`HandleClosedError`](../exceptions/handle-closed-error.md). Raised if the owning `RunResult` is closed mid-iteration.

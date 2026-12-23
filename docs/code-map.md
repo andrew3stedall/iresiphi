@@ -27,7 +27,7 @@ calculation and file access is in Rust, so a rule changed there changes for both
 | What a drawing of a recipe shows | `src/drawing.rs`. `src/drawing.html` places it on the page |
 | What happens in a run | `src/engine.rs` and `src/engine/` |
 | How a file type is read | `src/adapters/` |
-| How a result directory is written | `src/staged_tables.rs` writes the tables, and `src/sink.rs` (Linux) and `src/sink_windows.rs` stage and publish the directory. All are over `src/bundle.rs` and `src/bundle_columnar.rs` |
+| How a result directory is written | `src/staged_tables.rs` writes the tables, and `src/sink.rs` (Unix) and `src/sink_windows.rs` (Windows) stage and publish the directory. All are over `src/bundle.rs` and `src/bundle_columnar.rs` |
 | How a result directory is read | `src/bundle_reader.rs` |
 
 The modules of the bindings themselves:
@@ -43,6 +43,7 @@ The modules of the bindings themselves:
 | `bindings/node/src/authoring.ts`, `files.ts` | The same as `authoring.py` and `files.py`, in TypeScript |
 | `bindings/node/runtime.js` | The recipe, run and result handles over the native addon |
 | `bindings/node/index.js` | What the package exports |
+| `bindings/node/index.d.ts`, `runtime.d.ts`, `document.d.ts` | TypeScript declarations for the package, runtime handles, and recipe document |
 | `src/python.rs`, `bindings/node/src/lib.rs` | The native side of each binding |
 
 ## One run, step by step
@@ -75,18 +76,22 @@ The remaining steps are the body of `execute` in `src/engine.rs`.
 
 **3. Read the sources.** `engine/reading.rs` decides what the run keeps of each source:
 all its records, or only its keys when it is read again in batches. `placement.rs`
-decides which filters a SQLite database can apply itself. `adapters/materialize.rs`
-then reads the sources, independent files at the same time:
+decides which anchor eligibility filters, co-located SQLite target reductions, and
+lookup key transfers a database source (SQLite or PostgreSQL) can apply itself.
+`adapters/materialize.rs` then reads the sources, independent files at the same time:
 
+- `adapters.rs` defines the shared `SourceRead`, `FileRead`, and `inspect` entry points.
 - `loading.rs` reads one source, file after file, and `files.rs` opens each.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
   A SQLite file is held once and shared by every connection.
-  `postgres.rs` reads a live table through an authorized Unix socket or TCP connection.
+  `postgres.rs` reads a live table through an authorized Unix socket or TCP connection
+  and executes pushed eligibility filters and lookup key transfers.
   `columnar.rs` decodes Parquet and Arrow IPC into the same typed records.
   `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates.
-  The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile.
+  The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile (it does not currently execute pushed filters at the source).
   `ndjson.rs` first turns lines into a JSON array, and `encodings.rs` turns the text of a
   CSV file into UTF-8.
+  `Adapter::AzureSql`, `Adapter::Mssql`, and `Adapter::Onelake` exist in `model.rs` as unwired stubs that return `UNSUPPORTED_CAPABILITY`.
 - `csv_settings.rs` and `xlsx_settings.rs` read the settings of a binding, and
   `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
@@ -151,6 +156,8 @@ the finished directory into place in one step.
 
 | Module | For |
 | --- | --- |
+| `src/lib.rs` | Crate root and public Rust API re-exports |
+| `src/evidence.rs` | Serializing evidence rows to JSON and CSV |
 | `validation/identity.rs` | The canonical JSON of a recipe, and its hash |
 | `validation/bundling.rs` | Copying a catalog's declarations into a recipe |
 | `validation/bound.rs` | `validate` and `explain` with the files a recipe is bound to |
@@ -170,7 +177,7 @@ the finished directory into place in one step.
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
 | `adapters/decode.rs` | Decoding a large file on several threads |
 | `adapters/streams.rs` | Reading a source's records again after the first read |
-| `adapters/xlsx_*.rs` | Checking a workbook, its settings, its cells, and a fast reader for plain sheets |
+| `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_values.rs`, `xlsx_inline.rs` | Checking a workbook, its settings, its cells, and a fast reader for plain sheets |
 | `engine/batches.rs` | Cutting the records of an output into parts |
 | `engine/totals.rs` | Totals of every numeric column |
 | `engine/unwritten.rs` | Stopping workers once evidence is certain to exceed its limit |
@@ -211,8 +218,7 @@ compares its signatures with the package.
 
 ## Contracts
 
-`docs/spec` keeps the contract each feature was built to. These are the ones to read
-before changing a rule:
+`docs/spec` keeps the contract each feature was built to (with amendments noted where later features extended a rule). Read these before changing a rule:
 
 | Subject | Contract |
 | --- | --- |

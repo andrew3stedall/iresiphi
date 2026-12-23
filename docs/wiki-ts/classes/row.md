@@ -82,7 +82,7 @@ row.lookup<T extends Fields>(
 
 - **`target`** *(required)*: Row handle returned directly by [`rsp.source()`](../writing/README.md#source) (not a `RecordType`, not an `Output`, and not an already-related handle).
 - **`how.on`** *(optional)*: Object mapping each target field name to the matching [`Expr`](expr.md) on `this` (or on an earlier `.lookup()` in the same scope). Where the target's side is calculated too, a list of pairs, the target's key first: `[[prices.sku.trim(), line.sku.trim()]]`. May be omitted only if `when` supplies at least one condition.
-- **`how.when`** *(optional)*: One or more conditions built with [`rsp.validOn()`](../writing/README.md#validon), [`rsp.inRange()`](../writing/README.md#inrange), or [`rsp.inMonth()`](../writing/README.md#inmonth).
+- **`how.when`** *(optional)*: One or more conditions built with [`rsp.validOn()`](../writing/README.md#validon), [`rsp.inRange()`](../writing/README.md#inrange), [`rsp.inMonth()`](../writing/README.md#inmonth), or [`rsp.inPeriod()`](../writing/README.md#inperiod).
 - **`how.name`** *(optional)*: Explicit relationship ID; defaults to `` `${fromSourceId}_${toSourceId}` ``. Required when two different lookups reach the same target source.
 - **`how.oneToOne`** *(optional, default `false`)*: When `true`, creates a `one_to_one` relationship refusing to share a target row across multiple origin rows.
 - **`how.strict`** *(optional, default `false`)*: When `false`, unmatched or ambiguous lookups leave target fields `null` and mark `_status` (`'unmatched'` / `'ambiguous'`) without dropping the row. When `true`, lookup failures abort the run with [`IresiphiError`](iresiphi-error.md).
@@ -115,13 +115,13 @@ row.details<T extends Fields>(
 
 - **`target`** *(required)*: Row handle returned by [`rsp.source()`](../writing/README.md#source).
 - **`how.on`** *(optional)*: Target-field-to-source-field equality map.
-- **`how.when`** *(optional)*: Additional [`validOn()`](../writing/README.md#validon), [`inRange()`](../writing/README.md#inrange), or [`inMonth()`](../writing/README.md#inmonth) conditions.
+- **`how.when`** *(optional)*: Additional [`validOn()`](../writing/README.md#validon), [`inRange()`](../writing/README.md#inrange), [`inMonth()`](../writing/README.md#inmonth), or [`inPeriod()`](../writing/README.md#inperiod) conditions.
 - **`how.name`** *(optional)*: Explicit relationship ID.
 - **`how.complete`** *(optional, default `false`)*: Valid **only** on a [`population()`](../writing/README.md#population) row handle. Declares that no matching detail records are missing from the source, so a population row with zero detail matches has a sum of `'0'` instead of `null`.
 
 #### Returns
 
-A `Row<T>` in a child detail scope. Total its fields with `.sum()`, `.min()`, `.max()`, `.average()`, `.countDistinct()`, or `rsp.count()`, or emit one output row per detail record via `rsp.output('...', {oneRowPer: details, ...})`.
+A `Row<T>` in a child detail scope. Total its fields with `.sum()`, `.min()`, `.max()`, `.average()`, `.median()`, `.percentile()`, `.countDistinct()`, or `rsp.count()`, evaluate a tier schedule with [`rsp.graduated()`](../writing/README.md#graduated), or emit one output row per detail record via `rsp.output('...', {oneRowPer: details, ...})`.
 
 ---
 
@@ -186,7 +186,7 @@ const review = rsp.output('review', {
 
 ## See Also
 
-- [`RecordType<F>`](record-type.md) — declaring schemas
-- [`Expr<K>`](expr.md) — expressions returned by reading fields from a `Row`
-- [`Output<C>`](output.md) — building tables from `Row` handles
-- [Writing a Recipe](../writing/README.md) — `validOn`, `inRange`, `inMonth`, `source`, `population`
+- [`RecordType<F>`](record-type.md). Declaring schemas.
+- [`Expr<K>`](expr.md). Expressions returned by reading fields from a `Row`.
+- [`Output<C>`](output.md). Building tables from `Row` handles.
+- [Writing a Recipe](../writing/README.md). `validOn`, `inRange`, `inMonth`, `inPeriod`, `source`, `population`.

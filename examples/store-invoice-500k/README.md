@@ -9,8 +9,9 @@ invoice's lines and compares the sum with the declared header total.
 
 The deterministic data includes 71 invoice header mismatches and line-level
 pricing variances. See `fixture-manifest.json` for file digests and exact totals.
-The generated policy raises row, lookup-candidate, and result/evidence limits for
-this fixture. The sales lines file is about 29 MiB.
+The generated `policy.json` sets explicit `anchor_rows`, `candidate_pairs`,
+`output_bytes`, and `retained_bytes` (raising `retained_bytes` to 512 MB above
+the 256 MiB default for in-memory runs). The sales lines file is about 29 MiB.
 
 `sales_lines.csv`, `bindings.json`, and `policy.json` are not checked in.
 Regenerate this fixture from the repository root:

@@ -42,7 +42,7 @@ with rsp.run(recipe, bindings) as result:
         print(row["CustNo"], row["month"], row["sales"], row["allocated_target"])
 ```
 
-`iresiphi.build` has builders for every declaration on this page: `population`, `months`, `period_match`, `allocation`, and the `complete` and `allocations` arguments of `output`. `tests/python_support.py` builds the whole fixture with them.
+`iresiphi.build` has builders for every declaration on this page: `population`, `months`, `period_set`, `period_match`, `allocation`, and the `complete` and `allocations` arguments of `output`. `tests/python_support.py` builds the whole fixture with them.
 
 ## Populations
 
@@ -61,8 +61,8 @@ Each member has every field of its recipient record plus the period field, named
 
 A population declares its period set in one of two ways, never both:
 
-- `"values"` lists calendar months as `YYYY-MM` text. The list must be non-empty and must not repeat a value. A value that is not a calendar month fails validation with `INVALID_PERIOD`.
-- `"from": {"source": "targets", "field": "Period"}` takes the distinct values of a string field of a named source when the run reads it. A null or a value that is not `YYYY-MM` fails the run with `INVALID_PERIOD` and counts the affected records.
+- `"values"` lists literal period keys for the chosen `calendar`: `YYYY-MM` for `"month"`, `YYYY-MM-DD` for `"day"`, `YYYY-Q[1-4]` for `"quarter"`, or the Monday/start-day `YYYY-MM-DD` for `{"week": {"start": "..."}}`. The list must be non-empty and must not repeat a value. An invalid key fails validation with `INVALID_PERIOD`.
+- `"from": {"source": "targets", "field": "Period"}` takes the distinct values of a string field of a named source when the run reads it. A null or malformed period fails the run with `INVALID_PERIOD` and counts the affected records. For `"calendar": "custom"`, `"from"` names a period table whose `boundaries` declare the `start` and `end` date fields (`start <= date < end`).
 
 Nothing infers a population from observed activity or from an output's grain. A customer with no transactions in a month is still a member for that month, and a transaction for an unknown customer or month never adds one.
 
@@ -78,7 +78,7 @@ A one-to-many relationship from a population joins finer records to members. Its
  "period": {"key": "month", "date": "booked_at", "calendar": "month"}}
 ```
 
-A transaction joins the member whose `CustNo` equals its `buyer_ref` and whose `month` equals the calendar month of `booked_at`. The month is the first seven characters of the date as recorded. Dates are business-local: nothing converts between time zones, so 2026-01-31 is in January. A null date has no month and joins no member. `key` must be the population's period field, `date` must be a date field of the target source, and the relationship must start at a population. A relationship cannot declare both `period` and `validity`.
+A transaction joins the member whose `CustNo` equals its `buyer_ref` and whose `month` equals the period derived from `booked_at` under the declared `calendar` (for `"month"`, the first seven characters `YYYY-MM` of the date as recorded). Dates are business-local and never convert between time zones, so `2026-01-31` stays in January. A null date has no period and joins no member. `key` must be the population's period field, `date` must be a date field of the target source, and the relationship must start at a population. A relationship cannot declare both `period` and `validity`.
 
 Output columns aggregate the joined records with the existing per-record aggregates, such as `{"op": "aggregate", "relationship": "sales", "function": "sum", "field": "gross"}`.
 
@@ -130,7 +130,7 @@ An output whose anchor is a population can declare allocations. Each one adds a 
 | --- | --- |
 | `quantity` | A decimal field of the coarse source. |
 | `partition` | The coarse source's grain keys, in any order. Each coarse record is one partition. |
-| `via` | A many-to-one relationship from the population to the coarse source, without `validity` or `period`, whose target keys are the partition keys. It gives each member its partition. |
+| `via` | A many-to-one relationship from the population to the coarse source, without `validity`, `period`, or `range_keys`, whose target keys are the partition keys. It gives each member its partition. |
 | `weight` | An Int64 or decimal expression at member grain. It may read member fields, to-one paths from the population and aggregates over the member's records. |
 | `recipient_filter` | Optional. A Boolean expression at member grain. Members for which it is false or null are not recipients. |
 | `scale` | Decimal places for the allocated column (`0` to `38`). At runtime, any non-null quantity with non-zero fractional digits past `scale` fails with `INVALID_ALLOCATION`, so conservation holds at `scale`. |
@@ -149,7 +149,7 @@ For each recipient in a partition, the exact share is `quantity × weight ÷ sum
 
 Three recipients of equal weight sharing 2.00 at scale 2 get 0.67, 0.67 and 0.66 under `largest_remainder` (A and B win the tie). Under `report` each gets 0.67, and the residual is -0.01. The library splits a negative quantity by magnitude and gives every share its sign.
 
-After every run, the library checks each partition: assigned sum plus residual must equal the quantity exactly. A violation fails the run with `ALLOCATION_CONSERVATION`. The message names the allocation only; the amounts are in the error's values when the policy allows `diagnostic_values`. The manifest records the check under `allocations.<output>.<name>.check`, and `check_results` lists `allocation.conservation`.
+After every run, the library checks each partition so that the assigned sum plus residual equals the quantity exactly. A violation fails the run with `ALLOCATION_CONSERVATION`. The message names the allocation only; the amounts are in the error's values when the policy allows `diagnostic_values`. The manifest records the check under `allocations.<output>.<name>.check`, and `check_results` lists `allocation.conservation`.
 
 ### Edge cases
 
@@ -166,7 +166,7 @@ No edge case has an implicit default. Each one produces the named diagnostic unl
 
 ### Filter timing
 
-A recipient filter runs before normalization. It removes members from the denominator, so it changes shares: with only A as a North recipient, A gets all 900 of North's January goal. These population members stay in the output with a null allocation and the evidence status `not_recipient`.
+A recipient filter runs before normalization. It removes members from the denominator, so it changes shares. With only A as a North recipient, A gets all 900 of North's January goal. These population members stay in the output with a null allocation and the evidence status `not_recipient`.
 
 The output's `filter` runs after allocation and never changes shares. It can read the allocated column. Selecting customer A keeps A's January share of 225, because B's weight is still in North's denominator. The library computes every allocation over the whole population before it selects any row, so no recipient in a denominator is ever pruned.
 
@@ -178,13 +178,15 @@ In the output schema an allocated column has `role` `allocation`, `ownership` `a
 
 The totals for an allocated column hold the usual `population`, `comparable` and `unresolved` sums over the output's rows. Beside them, `allocation` reports `source_total`, `assigned_total` and `residual_total` over every partition, and whether they conserve. The output filter changes the row sums but not these three figures.
 
-The run report has a fourth evidence list, `allocation_evidence`, with one record per partition: the partition keys, the quantity, recipient count, weight sum, assigned sum, residual, policy, status (`allocated`, `unallocated` or `no_quantity`) and the quantity record's reference. Python reads it as evidence kind `"allocation"`, and a bundle stores it as the `_allocation_evidence` table when the recipe allocates. Each primary evidence record of a population output carries `member` (its identity values) and `allocations.<name>`. That entry holds the recipient's weight, the exact share before quantization (`exact_share`), and the assigned amount. `exact_share` is decimal text when the share terminates within 38 digits. Otherwise it is null, with `exact_share_terminates` false and `exact_share_status` `non_terminating` or `exceeds_38_digits`.
+The run report includes `allocation_evidence`, with one record per partition: the partition keys, the quantity, recipient count, weight sum, assigned sum, residual, policy, status (`allocated`, `unallocated` or `no_quantity`) and the quantity record's reference. Python reads it as evidence kind `"allocation"`, and a bundle stores it as the `_allocation_evidence` table when the recipe allocates.
 
-Budgets, cancellation and bundle delivery work as for other runs. Allocation evidence counts toward `output_bytes` and `retained_bytes`. Population members are derived from their recipient and period when a batch reads them, not stored, so they add nothing to `retained_bytes`. Each allocation keeps one entry per member until it assigns every partition, and those entries count toward `retained_bytes` on top of the source records. A cancellation request is seen within 1,024 members inside one allocation.
+Each primary evidence record of a population output carries `member` (its identity values) and `allocations.<name>`. That entry holds the recipient's weight, the exact share before quantization (`exact_share`), and the assigned amount. `exact_share` is decimal text when the share terminates within 38 digits; otherwise it is null, with `exact_share_terminates` false and `exact_share_status` set to `non_terminating` or `exceeds_38_digits`.
+
+Budgets, cancellation and bundle delivery work as for other runs. Allocation evidence counts toward `output_bytes` and `retained_bytes`. The engine derives population members from their recipient and period when a batch reads them rather than storing them, so they add nothing to `retained_bytes`. Each allocation keeps one entry per member until it assigns every partition, and those entries count toward `retained_bytes` on top of the source records. An allocation checks for cancellation within every 1,024 members.
 
 ## Limits
 
-- Periods are calendar months only. There are no weeks, quarters, fiscal calendars or time zones.
+- Period matching uses business-local dates with no time zone conversion on population dates. Supported calendars are `"month"`, `"day"`, `"quarter"`, `{"week": {"start": "..."}}`, and `"custom"` (with a period boundary source).
 - One allocation reads one coarse source. Allocating across several coarse sources in one operation is not supported.
 - A population output keeps one row per member. To aggregate members further, declare a later output anchored at this one, with `group_by` and `aggregates`. Adding up the allocated column there gives back the quantity that was allocated, less any residual.
 - The review outputs from the invoice preview still total every numeric column, including values looked up along a to-one path. Only population outputs exclude broadcast columns, so the two-supplier fixture's totals do not change.

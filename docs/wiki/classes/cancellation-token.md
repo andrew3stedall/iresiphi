@@ -99,10 +99,10 @@ token.cancel_at(phase: str) -> None
 #### Arguments
 
 - **`phase`** *(required)*: One of the four valid run phases:
-  - `"parse"` — when source parsing begins.
-  - `"join"` — when relationship lookup/join resolution begins.
-  - `"write"` — when output bundle writing begins.
-  - `"committed"` — after bundle commit (useful for verifying committed bundles are never revoked).
+  - `"parse"`: when source parsing begins.
+  - `"join"`: when relationship lookup/join resolution begins.
+  - `"write"`: when output bundle writing begins.
+  - `"committed"`: after bundle commit (useful for verifying committed bundles are never revoked).
 
 #### Returns
 
@@ -141,6 +141,6 @@ except iresiphi.RunCancelled as err:
 
 ## See Also
 
-- [`RunCancelled`](../exceptions/run-cancelled.md) — exception raised when cancellation stops a run
-- [`RunInterrupted`](../exceptions/run-interrupted.md) — exception raised on `KeyboardInterrupt`
-- [`ExecutionContext.run`](execution-context.md#run) — passing a token to a run
+- [`RunCancelled`](../exceptions/run-cancelled.md). Exception raised when cancellation stops a run.
+- [`RunInterrupted`](../exceptions/run-interrupted.md). Exception raised on `KeyboardInterrupt`.
+- [`ExecutionContext.run`](execution-context.md#run). Passing a token to a run.

@@ -60,3 +60,8 @@ Joined rows returned from SQLite. Reducing one-to-one or one-to-many relationshi
 2. Same-database lookup reduction: contract 3 to 11 and 13, with fixture items 3 to 6, a parity matrix against the local executor (null keys on either side, duplicate target keys, two-column keys, `NOCASE` and numeric-affinity columns, boolean keys, an unfiltered `from`, reversed source declarations, multiple targets from one source, strict ambiguity with reduction enabled and disabled, a target check that forces both scans local, UTF-16 under `require_source`, malformed UTF-8 coverage, and row/batch/retention/input limits), and the fixture through Python and Node.
 
 Ticket 2 depends on ticket 1.
+
+## Amendments (current implementation)
+
+- **Additional disqualifiers.** `reduction_reason` (`src/placement.rs`) also keeps targets local when the relationship has `range_keys` or calculated keys, when keys or target identity include `timestamp`, or when the target declares `unique` checks.
+- **Decimal declarations.** Recipe decimal fields no longer carry `(precision, scale)` parameters (`Type::Decimal` is `{"kind": "decimal"}`); decimal keys still stay local.

@@ -75,8 +75,8 @@ with iresiphi.run(recipe, bindings, policy) as result:
 
 ## See Also
 
-- [`RowIterator`](row-iterator.md) — iterate over individual rows instead of batches
-- [`RunResult.batches`](run-result.md#batches) — create a `BatchIterator` for output table rows
-- [`RunResult.evidence_batches`](run-result.md#evidence_batches) — create a `BatchIterator` for evidence records
-- [`MAX_BATCH_ROWS`](../functions/README.md#constants) — hard batch row ceiling (`8192`)
-- [`HandleClosedError`](../exceptions/handle-closed-error.md) — raised if parent `RunResult` is closed mid-iteration
+- [`RowIterator`](row-iterator.md). Iterate over individual rows instead of batches.
+- [`RunResult.batches`](run-result.md#batches). Create a `BatchIterator` for output table rows.
+- [`RunResult.evidence_batches`](run-result.md#evidence_batches). Create a `BatchIterator` for evidence records.
+- [`MAX_BATCH_ROWS`](../functions/README.md#constants). Hard batch row ceiling (`8192`).
+- [`HandleClosedError`](../exceptions/handle-closed-error.md). Raised if parent `RunResult` is closed mid-iteration.

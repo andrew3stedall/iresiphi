@@ -13,10 +13,10 @@ Used to declare schemas, relate datasets, build exact typed expressions, and ass
 | Class / Type | Created By | Purpose |
 | --- | --- | --- |
 | [`RecordType<F>`](record-type.md) | `rsp.record(fields, options)` | Row schema declaring typed fields, `identity`, and `grain`; supports `.with()` to extend schemas (e.g. for populations). |
-| [`Field<K>`](field.md) | `text()`, `decimal()`, `integer()`, `boolean()`, `date()`, `month()` | Typed column or JSON-pointer descriptor inside a `RecordType`. |
+| [`Field<K>`](field.md) | `text()`, `decimal()`, `integer()`, `boolean()`, `date()`, `timestamp()`, `month()`, `period()` | Typed column or JSON-pointer descriptor inside a `RecordType`. |
 | [`Row<F>`](row.md) | `source()`, `population()`, `.lookup()`, `.details()` | Row handle exposing each field as a typed [`Expr`](expr.md) plus `.lookup()` and `.details()` relationship methods. |
 | [`Expr<K>`](expr.md) | Field access, `constant()`, expression methods & helpers | Declarative typed expression class with exact arithmetic, comparisons, Kleene logic, casts, and aggregations. |
-| [`Output<C>`](output.md) | `rsp.output(id, options)` | Declared result table exposing typed columns for downstream grouped summaries. |
+| [`Output<C>`](output.md) | `rsp.output()`, `rsp.stack()`, `rsp.window()` | Declared result table exposing typed columns for downstream grouped summaries. |
 
 ---
 

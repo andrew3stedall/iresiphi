@@ -1,6 +1,6 @@
 # Iresiphi
 
-**Iresiphi** (isiZulu for “recipe”) is a library for authoring and maintaining reusable recipes across datasets. In a recipe, you describe what each source record represents, how records relate, which transformations and aggregations apply, and which outputs you want. The inputs can keep their native schemas and levels of detail.
+**Iresiphi** (isiZulu for "recipe") is a library for authoring and maintaining reusable recipes across datasets. In a recipe, you describe what each source record represents, how records relate, which transformations and aggregations apply, and which outputs you want. The inputs can keep their native schemas and levels of detail.
 
 Save the recipe as a reviewable `.iresiphi` document. Bind it to files or tables, validate it, and run its declared outputs directly from those sources. Iresiphi handles the execution stages. You can rebind the same recipe for fresh data that fits its declared source structure without maintaining intermediate datasets or running each stage yourself. Output evidence helps you trace results and identify unresolved records.
 
@@ -19,7 +19,7 @@ python3.12 -m venv .venv
 .venv/bin/pip install .
 ```
 
-Use `python3.13` or `python3.14` for those versions, or `.venv/bin/pip install -e .` for an editable install while developing. Release wheels are qualified for 3.12 and 3.13 only. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes; once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding). If you have a prebuilt release wheel, follow the [quickstart](docs/quickstart.md#install).
+Use `python3.13` or `python3.14` for those versions, or `.venv/bin/pip install -e .` for an editable install while developing. Release wheels target CPython 3.12 and 3.13 only; local source builds via `pyproject.toml` produce a `cp312-abi3` wheel with the optional `snowflake` feature enabled. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes. Once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding). If you have a prebuilt release wheel, follow the [quickstart](docs/quickstart.md#install).
 
 ### TypeScript / Node.js (Node 22 or 24)
 
@@ -47,7 +47,7 @@ See [Use the Rust crate](docs/rust.md) for the Rust API and the optional `snowfl
 
 Freight reconciliation is one use case for the recipe model. This example relates invoice lines, product mappings and dated rates while keeping the invoice-line grain.
 
-A supplier bills for “service A”. The contract lists that item as `shared`, at a rate that depends on the date. Was each line billed correctly?
+A supplier bills for "service A". The contract lists that item as `shared`, at a rate that depends on the date. Was each line billed correctly?
 
 | File | One record |
 | --- | --- |
@@ -211,7 +211,7 @@ Both programs build the same recipe, with the same hash. `recipe.save("review.ir
 
 A recipe holds no paths. You name the files when you run it, by the name each source has in the recipe: `rsp.json(path)`, `rsp.ndjson(path)`, `rsp.csv(path)`, `rsp.xlsx(path, sheet="Review")` or `rsp.sqlite(path, table="orders")`. In TypeScript, the options go in an object: `rsp.xlsx(path, {sheet: 'Review'})`.
 
-Parquet (`rsp.parquet(path)`), Arrow IPC (`rsp.arrow(path)`), Python dataframes (`rsp.arrow_table(frame)`), PostgreSQL over TCP or a local socket (`rsp.postgres(...)`), Snowflake tables ([`rsp.snowflake(...)`](docs/snowflake.md)) and files in cloud object storage are experimental: the release checks do not run them on the installed wheel. The [support matrix](docs/support.md#sources) gives each source's status, memory and access limits.
+Parquet (`rsp.parquet(path)`), Arrow IPC (`rsp.arrow(path)`), Python dataframes (`rsp.arrow_table(frame)`), PostgreSQL over TCP or a local socket (`rsp.postgres(...)`), Snowflake tables ([`rsp.snowflake(...)`](docs/snowflake.md)) and files in cloud object storage are experimental. The release checks do not run them on the installed wheel. The [support matrix](docs/support.md#sources) gives each source's status, memory and access limits.
 
 A run reads the files you name and no others. Give it a `destination` to write the results to a new directory instead of keeping them in memory. To restrict a service to certain directories, or to change the resource limits, pass a [policy](docs/wiki/builders/runtime-bindings-policy.md#policy).
 
@@ -281,8 +281,8 @@ join trials used the same release binary with the sweep path switched off or on.
 | Shuffled dates | 100,000 lines, 2,048 versions per supplier | 23.93 s; 1.96 s |
 | Overlaps and gaps | 100,000 lines, 2,047 versions per supplier | 23.93 s; 1.96 s |
 
-Times are shown as current path → sweep with reuse. The long-history fixtures
-show the cost of scanning many versions per lookup: the sweep reduced complete
+Times are shown as current path, then sweep with reuse. The long-history fixtures
+show the cost of scanning many versions per lookup. The sweep reduced complete
 bundle time by up to 12.2× while preserving CSVs, schema, diagnostics and
 totals. The original fixture has short histories and changed little. These are
 measurements on one machine, not performance guarantees. The results and setup
@@ -315,16 +315,15 @@ The Node.js 22 and 24 bindings are [built from source](docs/node.md).
 The 0.1.0 Rust/Python developer preview is implemented but has not been published
 to crates.io or PyPI. The [support matrix](docs/support.md) states what a release
 candidate supports and how it is qualified. The [preview guide](docs/preview.md)
-describes the scope and remaining limitations. Preview decisions are tracked in the
-[developer-preview map](https://github.com/andrew3stedall/iresiphi/issues/2).
-Its resolution comments govern preview contracts; the design direction above
-preserves broader product intent.
+describes the scope and remaining limitations. The [developer-preview map](https://github.com/andrew3stedall/iresiphi/issues/2)
+tracks preview decisions; its resolution comments govern preview contracts, while
+the design direction above preserves broader product intent.
 
 The package name `iresiphi` returned no package record in direct checks of PyPI, npm, and crates.io on 11 November 2026. Registry availability can change, and this does not reserve the name.
 
 ## Name
 
-“Iresiphi” is the isiZulu word for “recipe.” The name reflects the idea of a reusable set of instructions for turning raw data ingredients into a specified result.
+"Iresiphi" is the isiZulu word for "recipe." The name reflects a reusable specification that turns source datasets into declared outputs.
 
 ## Design and research
 
@@ -343,10 +342,12 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 
 There is no GitHub CI. `scripts/ci/local.sh` runs the formatting, Rust, workload,
 wheel and Node checks on an x86_64 Linux machine. A passing run is not required
-to merge. ARM is not supported or tested. See [Local checks](docs/ci.md).
+to merge. ARM is not tested in local CI or supported for release wheels; see the
+[support matrix](docs/support.md) for experimental source-build platforms and
+[Local checks](docs/ci.md) for the jobs.
 
 ## License
 
 Iresiphi's code and documentation are licensed under the [Apache License 2.0](LICENSE). The Rust crates it depends on keep their own licenses; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists them and reproduces their NOTICE files.
 
-The `council`, `ux-council` and `code-council` skills under `.claude/skills` and `.agents/skills` are this project's own. The other agent skills vendored there are third-party material under their own MIT licenses (`MATT-POCOCK-LICENSE`, and `unslop/LICENSE` with `unslop/NOTICE.md`). Apache-2.0 does not apply to them, and they are not part of the crate or the Python distributions.
+The `council`, `ux-council`, `code-council` and `tiered-council` skills under `.claude/skills` and `.agents/skills` are this project's own. The other agent skills vendored there are third-party material under their own MIT licenses (`MATT-POCOCK-LICENSE`, and `unslop/LICENSE` with `unslop/NOTICE.md`). Apache-2.0 does not apply to them, and they are not part of the crate or the Python distributions.

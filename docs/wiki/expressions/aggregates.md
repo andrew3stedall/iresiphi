@@ -5,14 +5,14 @@
 > These functions write the recipe document. To write a recipe by hand, see [Values](../writing/values.md).
 
 Iresiphi makes grain changes explicit through two aggregation mechanisms:
-1. **Per-record detail aggregates** via [`build.aggregate`](#aggregate) — summarize a `one_to_many` relationship at parent (or population member) grain without fan-out.
-2. **Grouped output aggregates** via [`output(..., group_by=[...], aggregates=[...])`](#grouped-output-aggregates-groupaggregate) — summarize an entire anchor output into grouped summary rows.
+1. **Per-record detail aggregates** via [`build.aggregate`](#aggregate): summarize a `one_to_many` relationship at parent (or population member) grain without fan-out.
+2. **Grouped output aggregates** via [`output(..., group_by=[...], aggregates=[...])`](#grouped-output-aggregates-groupaggregate): summarize an entire anchor output into grouped summary rows.
 
 ---
 
 ## Supported Aggregate Functions
 
-Both mechanisms support the exact same six aggregate functions:
+Both mechanisms support the exact same eight aggregate functions:
 
 | Function | `field` / `expr` Required? | Input Types | Return Type | Empty Set Result |
 | --- | --- | --- | --- | --- |
@@ -22,6 +22,8 @@ Both mechanisms support the exact same six aggregate functions:
 | `"sum"` | Required | `int64` or `decimal` | Same as input | `None` (or `0` when listed in `output(..., complete=[...])`) |
 | `"min"` | Required | Any comparable scalar type | Same as input | `None` |
 | `"max"` | Required | Any comparable scalar type | Same as input | `None` |
+| `"median"` | Required (with `order_statistic`) | `int64` or `decimal` | `decimal` | `None` |
+| `"percentile"` | Required (with `order_statistic`) | `int64` or `decimal` | `decimal` | `None` |
 
 `count_distinct` counts each different value once and never counts null. Decimals that differ only in trailing zeros, such as `10.5` and `10.50`, are one value. There is no average function: an average is a `sum` divided by a `count_non_null` of the same input with [`divide`](arithmetic-and-precision.md#divide), which states the decimal places it keeps. `Expr.average(scale)` in the authoring API writes it that way.
 
@@ -40,16 +42,19 @@ iresiphi.build.aggregate(
     field: str | None = None,
     filter: dict | None = None,
     expr: dict | None = None,
+    *,
+    order_statistic: dict | None = None,
 ) -> dict
 ```
 
 ### Arguments
 
 - **`relationship`** *(required)*: ID of a `one_to_many` [`relationship`](../builders/relationships.md#relationship) starting from the output's anchor.
-- **`function`** *(required)*: One of `"count_records"`, `"count_non_null"`, `"count_distinct"`, `"sum"`, `"min"`, or `"max"`.
-- **`field`** *(optional, default `None`)*: Name of the target source field to aggregate. `"count_non_null"`, `"count_distinct"`, `"sum"`, `"min"`, and `"max"` need `field` or `expr`, and not both; omit both for `"count_records"`.
+- **`function`** *(required)*: One of `"count_records"`, `"count_non_null"`, `"count_distinct"`, `"sum"`, `"min"`, `"max"`, `"median"`, or `"percentile"`.
+- **`field`** *(optional, default `None`)*: Name of the target source field to aggregate. All functions except `"count_records"` need `field` or `expr`, and not both; omit both for `"count_records"`.
 - **`filter`** *(optional, default `None`)*: Optional Boolean predicate evaluated on each target detail record before aggregation. Only detail records where `filter` is `True` contribute to the aggregate.
 - **`expr`** *(optional, default `None`)*: A calculation for each detail record, aggregated in place of a `field`, such as `b.multiply(b.ref("items", "quantity"), b.ref("items", "unit_price"))`. Like `filter`, it reads the detail record's own fields, directly or through a named feature, and no relationship path or other aggregate.
+- **`order_statistic`** *(keyword-only, optional, default `None`)*: Required for `"median"` and `"percentile"`: `{"fraction": {"kind": "decimal", "value": "0.5"}, "interpolation": "linear" | "lower" | "higher", "scale": int, "rounding": "half_even" | ...}` (`fraction` is omitted for `"median"`, and is a tagged decimal dict from `build.tagged(Decimal(...))` for `"percentile"`).
 
 ### Returns
 
@@ -107,12 +112,13 @@ When a source-anchored [`output`](../builders/outputs-features-recipes.md#output
 
 ```python
 {
-    "name": str,            # required: output measure column name
-    "function": str,        # required: "count_records" | "count_non_null" | "count_distinct" | "sum" | "min" | "max"
-    "expr": dict,           # required: expression at anchor (line) grain
-    "filter": dict,         # optional: line-level predicate for this measure only
-    "context": bool,        # optional (default False): constant-check reduction for broadcast min/max
-    "hidden": bool,         # optional (default False): read by computed columns and the filter, not a result column
+    "name": str,              # required: output measure column name
+    "function": str,          # required: "count_records" | "count_non_null" | "count_distinct" | "sum" | "min" | "max" | "median" | "percentile"
+    "expr": dict,             # required: expression at anchor (line) grain
+    "order_statistic": dict,  # required for "median" and "percentile": fraction, interpolation, scale, rounding
+    "filter": dict,           # optional: line-level predicate for this measure only
+    "context": bool,          # optional (default False): constant-check reduction for broadcast min/max
+    "hidden": bool,           # optional (default False): read by computed columns and the filter, not a result column
 }
 ```
 
@@ -120,7 +126,7 @@ When a source-anchored [`output`](../builders/outputs-features-recipes.md#output
 
 - **Combining totals**: A grouped [`output`](../builders/outputs-features-recipes.md#output) calculates with its measures in `computed=[b.column("variance", b.subtract(b.ref("by_currency", "billed"), b.ref("by_currency", "expected")))]`.
 
-- **Referencing line columns**: Inside `expr` and `filter`, you can reference the output's own line-level `columns`—including `"_status"`—using `b.ref("<output_id>", "<column_name>")`.
+- **Referencing line columns**: Inside `expr` and `filter`, you can reference the output's own line-level `columns` (including `"_status"`) using `b.ref("<output_id>", "<column_name>")`.
 - **Measure-local `filter`**: Excludes lines from that specific measure without removing groups or changing the group population.
 - **Broadcast protection (`context=True`)**:
   - Summing a broadcast column (one read across a to-one relationship) in a grouped output is rejected statically to prevent double-counting.

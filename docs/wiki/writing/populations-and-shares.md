@@ -47,9 +47,12 @@ rsp.population(id, record, *, each, months=None, periods=None, calendar="month",
 | Argument | Meaning |
 | --- | --- |
 | `id` | The name of the population. |
-| `record` | The `Record` class of its rows: a subclass of the one for `each`, with a [`month`](#month) added. |
+| `record` | The `Record` class of its rows: a subclass of the one for `each`, with a [`month`](#month) or [`period`](#other-calendars-and-graduated-charges) field added. |
 | `each` | The rows of a source, as [`source`](records-and-sources.md#source) returned them. |
-| `months` | The months, as `["2026-01", "2026-02"]`, or a field of a source that holds them, such as `targets.month`. |
+| `months` | Shorthand for monthly calendars: a list such as `["2026-01", "2026-02"]`, or a source field such as `targets.month`. |
+| `periods` | Period keys for any calendar (a list or a source field), instead of `months`. |
+| `calendar` | `"month"` (default), `"day"`, `"quarter"`, `"custom"`, or `{"week": {"start": "monday"}}` (any weekday name). |
+| `boundaries` | For `calendar="custom"`, a `(start_field, end_field)` pair of date fields on the period source (`start <= date < end`). |
 | `where` | A condition that picks the `each` rows that take part. It reads their own fields. |
 
 Returns the rows. Use them like the rows of a source: look up from them, take details, and
@@ -173,19 +176,19 @@ c 2026-02 30.00 30.00
 
 ---
 
-## See Also
-
-- [Explicit populations and allocation](../../allocation.md): what each option decides, and what a run checks
-- [Population and allocation builders](../builders/populations-and-allocation.md): the same declarations in the document
-
 ## Other calendars and graduated charges
 
-Declare a period field and use the same calendar in the population and its
-date-based relationships. Graduated charges use a one-to-many relationship
-to the source that describes the bands and their rates.
+Declare a period field with `rsp.period()` and pass the same `calendar` to `rsp.population()` and `rsp.in_period()`. `rsp.graduated()` evaluates marginal charges across bands of a looked-up `.details()` schedule.
 
 ```python signature
 rsp.period()
 rsp.in_period(date, period, *, calendar)
 rsp.graduated(quantity, *, lower, upper, rate, bounds, scale, rounding="half_even")
 ```
+
+---
+
+## See Also
+
+- [Explicit populations and allocation](../../allocation.md): what each option decides, and what a run checks
+- [Population and allocation builders](../builders/populations-and-allocation.md): the same declarations in the document

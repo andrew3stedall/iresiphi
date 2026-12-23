@@ -378,7 +378,7 @@ band = b.case(
 
 ## `valid_on`
 
-Scalar half-open date validity predicate: evaluates `valid_from <= date < valid_to`, where a null `valid_to` means an open-ended upper bound (`valid_from <= date`).
+Scalar half-open date or timestamp validity predicate: evaluates `valid_from <= date < valid_to`, where a null `valid_to` means an open-ended upper bound (`valid_from <= date`).
 
 ### Syntax
 
@@ -392,9 +392,9 @@ iresiphi.build.valid_on(
 
 ### Arguments
 
-- **`date`** *(required)*: [`date_type`](../types/README.md#date_type) expression being tested.
-- **`valid_from`** *(required)*: [`date_type`](../types/README.md#date_type) inclusive start date expression.
-- **`valid_to`** *(required)*: [`date_type`](../types/README.md#date_type) exclusive end date expression (nullable for open-ended intervals).
+- **`date`** *(required)*: [`date_type`](../types/README.md#date_type) or [`timestamp_type`](../types/README.md#timestamp_type) expression being tested.
+- **`valid_from`** *(required)*: Matching-type inclusive start expression.
+- **`valid_to`** *(required)*: Matching-type exclusive end expression (nullable for open-ended intervals).
 
 ### Returns
 

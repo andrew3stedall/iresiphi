@@ -14,13 +14,13 @@ refers to these hashes:
 
 | Gate | Evidence | Status |
 | --- | --- | --- |
-| Scope recorded before final qualification | [Decision 14, superseding resolution](../../spec/decision-14.md#superseding-resolution--010-distribution-2026-12-19) | Done |
+| Scope recorded before final qualification | [Decision 14, superseding resolution](../../spec/decision-14.md#superseding-resolution-010-distribution-2026-12-19) | Done |
 | Final candidate qualified: all jobs, audited wheels, clean installs on glibc 2.28, supported sources checked on each wheel ([#203](https://github.com/andrew3stedall/iresiphi/issues/203)) | [final-qualification.md](final-qualification.md): rust, wheels and node pass; 133 installed-wheel tests per wheel, 2 skipped (experimental) | Done |
 | Clean-install quickstart passes on each final wheel ([#204](https://github.com/andrew3stedall/iresiphi/issues/204)) | Quickstart column of the final record: passed on cp312 and cp313; it passed again in the rehearsal's offline installs | Done |
 | Two-workflow validation on a qualified wheel, rerun on the final wheel ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)) | [two-workflow-validation.md](two-workflow-validation.md): every output matched on the pilot wheel, and again on the final cp312 wheel, with the same recipe hashes | Done |
 | Release rehearsal on the final wheels ([#206](https://github.com/andrew3stedall/iresiphi/issues/206)) | [rehearsal.md](rehearsal.md): upload set, checksums, `twine check`, contents, offline installs and 5 unsupported targets refused | Done |
-| Release notes and support matrix match the evidence | [notes.md](notes.md), [support.md](../../support.md) | Done |
-| The release commit changes nothing that goes into a wheel since `187775a` ([step 3](../../release.md#3-go-or-no-go-and-the-release-commit)) | `git diff --stat` output, at publish time | Open: publish time |
+| Release notes and support matrix match the evidence | [notes.md](notes.md), [support.md](../../support.md) | Needs refresh (code and docs changed since `187775a`; see `notes.md`) |
+| The release commit changes nothing that goes into a wheel since `187775a` ([step 3](../../release.md#3-go-or-no-go-and-the-release-commit)) | `git diff --stat` output, at publish time (a new candidate commit must be qualified if shipping post-`187775a` changes) | Open: publish time |
 | Name `iresiphi` still free on PyPI just before upload. It was free on 2026-12-19 at 04:44 UTC. | Check output and time | Open: publish time |
 
 Publishing follows [docs/release.md](../../release.md) from step 3.

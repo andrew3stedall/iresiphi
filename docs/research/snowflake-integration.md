@@ -1,5 +1,10 @@
 # Snowflake integration opportunities
 
+> **Research note (December 2026).** Proposals below explore future Snowflake
+> pushdown and sink capabilities. See [docs/snowflake.md](../snowflake.md) for
+> current adapter behavior (note that `TIMESTAMP_TZ`, `TIMESTAMP_LTZ`, and
+> `TIMESTAMP_NTZ` with explicit `timezone` are now implemented in `src/adapters/snowflake.rs`).
+
 Iresiphi already reads an ordered, typed Arrow projection through a named Snowflake connection profile, from Rust, Python and TypeScript. It applies row and byte limits and records a digest of the projected records. The customer/month example also demonstrates remote filtering and aggregation, plus a separate semantic-view comparison. General recipe runs still read the full projection. [Adapter](../../src/adapters/snowflake.rs) · [Snowflake guide](../snowflake.md) · [Worked example](../../examples/snowflake_customer_month.py)
 
 ## What to build first

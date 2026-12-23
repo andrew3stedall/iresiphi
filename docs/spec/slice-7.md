@@ -122,3 +122,11 @@ The workload ships on its own, before phase 6, so that hosted x86 records a base
 6. Results, evidence, diagnostics, bundle tables and `retained_result_bytes` are identical to phase 6 for runs within their limits. Members no longer count toward `limits.retained_bytes`, so the boundary moves again. Memory runs derive members too.
 
 Phases 6 and 7 do not change what an allocation's quantity source costs. It is the coarse grain and is held whole. Allocation keeps one entry per member, because a partition's weights must be summed before any share is assigned. Process memory is still a measurement, not a bound.
+
+## Amendments (current implementation)
+
+- **Bundle table formats (phase 2).** Staged tables support `csv` (default), `parquet`, and `arrow` via `bundle_format` / `run_bundle_with_format` (`src/bundle_columnar.rs`).
+- **Streamed adapters (phase 3).** All seven local/file-backed adapters stream (`json`, `ndjson`, `parquet`, `arrow`, `csv`, `xlsx`, `sqlite`); remote database adapters (`postgres`, `snowflake`) stay held (`src/adapters/loading.rs`).
+- **Spill format and Windows (phase 4).** Spilled targets write a private positional binary format (`src/spill.rs`), not JSON. On Windows, temporary spill files use a current-user ACL and delete-on-close (`src/adapters/store.rs`) rather than Unix unlinking on open.
+- **Period sources with `unique` checks (phase 6).** A period source that also declares `unique` checks is not stripped to periods only (`src/engine/reading.rs`).
+- **CI architecture.** Hosted CI and ARM runners were removed; workloads run locally on x86_64 via `scripts/ci/local.sh` ([ci.md](../ci.md)).

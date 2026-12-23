@@ -56,8 +56,9 @@ def show(**columns):
 Put each comparison in parentheses: `(line.quantity > 1) & (line.sku == "A")`. Python
 gives `&` and `|` precedence over `>`.
 
-A constant stands beside a value as it is: `str`, `int`, `Decimal`, `datetime.date` or
-`bool`. A `float` raises `TypeError`, because it is not exact. An `int` beside a decimal
+A constant stands beside a value as it is: `str`, `int`, `Decimal`, `datetime.date`,
+offset-aware `datetime.datetime`, or `bool`. A `float` or naive `datetime.datetime`
+raises `TypeError`, because it is not exact or unambiguous. An `int` beside a decimal
 becomes one. Two fields of different types need a [conversion](#conversions).
 
 A null in a calculation or comparison gives null. A condition that is null does not count
@@ -345,7 +346,7 @@ rsp.constant(value)
 
 | Argument | Meaning |
 | --- | --- |
-| `value` | A `str`, `int`, `Decimal`, `datetime.date` or `bool`. |
+| `value` | A `str`, `int`, `Decimal`, `datetime.date`, offset-aware `datetime.datetime`, or `bool`. |
 
 ```python
 show(id=lines.id, share=rsp.constant(Decimal(1)).divide(lines.paid, scale=3))
@@ -533,24 +534,20 @@ B 1 1
 
 ---
 
-## See Also
-
-- [Expressions reference](../expressions/README.md): the same operations in the document
-- [Types reference](../types/README.md): the exact types and their limits
-
 ## Timestamps and regular expressions
 
-Use an offset-aware timestamp or canonical UTC text. Date extraction accepts an
-explicit business time zone. Timestamp arithmetic preserves fractional seconds.
-Regular expressions use literal patterns. Extraction returns the first match or
-the requested group. Replacement changes the first match using literal text.
+Use an offset-aware `datetime.datetime` or canonical UTC RFC 3339 text for timestamp
+values. Calendar-part extraction and truncation accept an explicit business time zone
+for timestamps. Timestamp arithmetic preserves fractional seconds. Regular expressions
+use literal patterns; extraction returns the first match or the requested capture group,
+and replacement changes the first match using literal text.
 
 ```python signature
-rsp.timestamp(path=None, nullable=False)
 Expr.add_seconds(self, seconds)
 Expr.seconds_since(self, earlier)
 Expr.year(self, timezone=None)
 Expr.quarter(self, timezone=None)
+Expr.month(self, timezone=None)
 Expr.week(self, timezone=None)
 Expr.day(self, timezone=None)
 Expr.day_of_week(self, timezone=None)
@@ -562,9 +559,11 @@ Expr.regex_extract(self, pattern, group=0)
 Expr.regex_replace(self, pattern, replacement)
 ```
 
+---
+
 ## Ordered reductions
 
-Median and percentile reduce non-null detail or group values. A window appends
+Median and percentile reduce non-null detail or group values. `rsp.window` appends
 partitioned and ordered calculations to the finished rows of an earlier output.
 Include that earlier output in the recipe before the window output.
 
@@ -573,3 +572,10 @@ Expr.median(self, *, scale, interpolation="linear", rounding="half_even", where=
 Expr.percentile(self, fraction, *, scale, interpolation="linear", rounding="half_even", where=None)
 rsp.window(id, *, over, columns)
 ```
+
+---
+
+## See Also
+
+- [Expressions reference](../expressions/README.md): the same operations in the document
+- [Types reference](../types/README.md): the exact types and their limits

@@ -202,10 +202,10 @@ iresiphi.build.quantize(
 - **`expr`** *(required)*: A `decimal` expression.
 - **`scale`** *(required)*: Non-negative integer number of decimal places (`0` to `38`).
 - **`rounding`** *(optional, default `"half_even"`)*: Rounding mode:
-  - `"half_even"` *(default)* — banker's rounding (ties to even digit).
-  - `"toward_zero"` — truncate fractional digits past `scale`.
-  - `"ceiling"` — round toward $+\infty$.
-  - `"away_from_zero"` — round ties and non-zero remainders away from zero.
+  - `"half_even"` *(default)*: banker's rounding (ties to even digit).
+  - `"toward_zero"`: truncate fractional digits past `scale`.
+  - `"ceiling"`: round toward $+\infty$.
+  - `"away_from_zero"`: round ties and non-zero remainders away from zero.
 
 ### Returns
 
@@ -253,7 +253,7 @@ iresiphi.build.cast(expr: dict, data_type: dict) -> dict
 ### Arguments
 
 - **`expr`** *(required)*: Any scalar expression.
-- **`data_type`** *(required)*: Target type descriptor from [Data Types](../types/README.md): [`string_type()`](../types/README.md#string_type), [`int64_type()`](../types/README.md#int64_type), [`decimal_type()`](../types/README.md#decimal_type), [`date_type()`](../types/README.md#date_type), or [`boolean_type()`](../types/README.md#boolean_type).
+- **`data_type`** *(required)*: Target type descriptor from [Data Types](../types/README.md): [`string_type()`](../types/README.md#string_type), [`int64_type()`](../types/README.md#int64_type), [`decimal_type()`](../types/README.md#decimal_type), [`date_type()`](../types/README.md#date_type), [`timestamp_type()`](../types/README.md#timestamp_type), or [`boolean_type()`](../types/README.md#boolean_type).
 
 ### Returns
 
@@ -263,10 +263,11 @@ iresiphi.build.cast(expr: dict, data_type: dict) -> dict
 
 | Target Type | Accepted Input Types & Rules |
 | --- | --- |
-| `string` | Any scalar type (`string`, `date`, `int64`, `decimal`, `boolean` → `"true"` / `"false"`). |
+| `string` | Any scalar type (`string`, `date`, `timestamp`, `int64`, `decimal`, and `boolean` formatted as `"true"` or `"false"`). |
 | `int64` | `int64`, valid integer `string`, or **exact** whole-number `decimal` (fractional decimals fail with `INVALID_CAST`; out-of-range fails with `ARITHMETIC_OVERFLOW`). |
 | `decimal` | `decimal`, `int64`, or valid decimal `string` (overflow fails with `ARITHMETIC_OVERFLOW`, invalid syntax with `INVALID_CAST`). |
-| `date` | `date`, or strict ISO `YYYY-MM-DD` `string` (`INVALID_CAST` otherwise). |
+| `date` | `date`, or strict ISO `YYYY-MM-DD` `string` (`INVALID_CAST` otherwise). To convert a `timestamp` to a `date` in an explicit time zone, use [`build.to_date`](dates.md#timestamps-and-date-parts). |
+| `timestamp` | `timestamp`, or RFC 3339 `string` with explicit offset or `Z` (`INVALID_CAST` otherwise). To convert a `date` or offset-free `string` with a time zone, use [`build.to_timestamp`](dates.md#timestamps-and-date-parts). |
 | `boolean` | `boolean`, or `string` strictly equal to `"true"` or `"false"` (`INVALID_CAST` otherwise). |
 
 ### Usage Notes

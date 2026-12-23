@@ -1,5 +1,7 @@
 # Freight pilot readiness
 
+Historical review log (recorded at `9cdf1ec` and follow-up rounds while hosted CI was still active; local CI later replaced hosted CI per [docs/ci.md](../ci.md)).
+
 | Round | Input commit | Changes and observations |
 | --- | --- | --- |
 | 1 | 9cdf1ec | Fixed Python bundle walkthrough. A hosted wheel produced resolved and unresolved rows. A two-hop charge key incorrectly selected 99 instead of 50 when an intermediate alias resembled the remainder of the path. Reviewers also identified missing revision comparison and fallback evidence. |

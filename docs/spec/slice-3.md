@@ -77,3 +77,8 @@ Remote databases and credentials. Free-form SQL bindings and views. Pushdown of 
 2. Source placement: contract "placement", with the fixture's placement half, through Rust, Python and Node.
 
 Ticket 2 depends on ticket 1.
+
+## Amendments (current implementation)
+
+- **Additional SQLite settings and types.** SQLite bindings now also accept `timezone` (for `timestamp` columns stored as `TEXT`) and cloud storage settings (`storage`, `endpoint`, `region`, `account`, `anonymous`) for single-file cloud SQLite reads (`src/adapters/bindings.rs`).
+- **Pushdown disqualifiers and PostgreSQL.** Sources with `unique` checks and predicates or identities involving `timestamp` also stay local (`src/placement.rs`). Experimental `postgres` bindings now also execute pushed `anchor_eligibility_filter` predicates under the same rules (`src/adapters/postgres.rs`).

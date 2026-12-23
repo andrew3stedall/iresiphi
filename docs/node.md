@@ -1,10 +1,10 @@
 # Node.js bindings
 
-For the complete top-down API reference—with a dedicated page for every class and handle type, parameters, examples, and edge cases—see the [TypeScript / Node.js Developer Reference](wiki-ts/README.md).
+For the complete top-down API reference, with a dedicated page for every class and handle type, parameters, examples, and edge cases, see the [TypeScript / Node.js Developer Reference](wiki-ts/README.md).
 
 The source-only `bindings/node` package is experimental in 0.1.0 ([support matrix](support.md)).
-The local build targets Node **22 and 24**. Linux **glibc x86_64** has passed earlier qualification. Linux ARM64, macOS Apple Silicon and Windows x86_64 source builds still need native qualification. Nothing is published to npm. Browser, Deno, Bun,
-Windows and macOS are outside this contract.
+The local build targets Node **22 and 24**. Linux **glibc x86_64** is tested in local CI.
+Linux ARM64, macOS Apple Silicon, and Windows x86_64 source builds are experimental and still need native qualification ([windows.md](windows.md)). Nothing is published to npm. Browsers, Deno, and Bun are not supported.
 
 Install Rust 1.94.0, a C compiler, and Node 22 or 24. From the repository root:
 
@@ -95,8 +95,7 @@ with the same hash, as the Python example of that name.
 
 ## Build and package
 
-`npm run build` also compiles `src/authoring.ts` into `dist/`, which the type
-check and the tests read. Build before you run them.
+`npm run build` compiles the native addon and compiles `src/authoring.ts` and `src/files.ts` into `dist/`, which the type check and tests read. Build before you run them.
 
 ```sh
 cd bindings/node
@@ -138,9 +137,12 @@ item to a line so that Git shows an edit where it was made, and `rsp.load(path)`
 either language. Both forms of the file have the same hash.
 
 The third argument holds the settings: `destination` writes the outputs to a new
-directory, `signal` cancels the run, and `policy` limits it. Without a policy that
+directory, `bundleFormat` selects `'csv'` (default), `'parquet'`, or `'arrow'` when
+`destination` is set, `signal` cancels the run, and `policy` limits it. Without a policy that
 lists roots, a run reads the files you name and writes to `destination`, and nothing
-else. `run(recipe, files, policy, settings)` also works.
+else. `run(recipe, files, policy, settings)` also works. To prepare a run without opening
+files yet, call `rsp.plan(recipe, files, policy)`, which returns a `Pipeline` with
+`explain()`, `collect()`, and `run(destination, settings)`.
 
 `await rsp.readBundle(destination)` reads the tables of that directory, by name, with
 the same values as `result.rows`.
@@ -161,10 +163,10 @@ including for a cancelled run.
 `new Recipe()` also takes the text of a saved recipe, or a document typed as
 `RecipeDocument` that uses the Rust tagged literal format. Decimal fields declare `{"kind": "decimal"}` without precision
 or scale, decimal literals are tagged exact decimal strings (`{"kind": "decimal", "value": "..."}`),
-and Int64 literals are tagged decimal integer strings. Output Int64 values are
-`bigint`, decimal values are exact strings (preserving written fractional digits,
-including trailing zeros), and dates
-are ISO strings. Metadata integers are also `bigint`, parsed without a double.
+and Int64 literals are tagged decimal integer strings. Output Int64 values are `bigint`, decimal values are exact strings (preserving
+written fractional digits, including trailing zeros), dates are ISO `YYYY-MM-DD`
+strings, and timestamps are canonical UTC RFC 3339 strings. Metadata integers
+are also `bigint`, parsed without a double.
 Safe integer JavaScript numbers are accepted for structural fields such as scale
 and limits; fractional numbers, callbacks and live objects are rejected. Use
 `save()` or `toJson()` to keep a recipe without converting its exact literals.

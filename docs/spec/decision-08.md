@@ -31,3 +31,11 @@ Bindings are supplied separately per run: source IDs map to concrete file paths/
 Rust owns validation and serialization. Python builders are ergonomic construction helpers over that same model; loading and saving in either supported surface preserves meaning. Future TypeScript must implement the same portable model and tagged values. Host-only extensions are rejected for this preview, so there is no silent loss of behavior on reopen.
 
 Version compatibility is exact format-version acceptance for the preview. Package patches may fix bugs without changing the file schema; a semantic/schema change increments format version, and old files require an explicit migration tool with reviewable output. No automatic best-effort migration. Required tests are Rust/Python save-load equivalence; duplicate/missing IDs; unsupported version/property/capability; secret-free persistence; and rebinding the unchanged invoice recipe to a second input set.
+
+## Amendments (current implementation)
+
+- **Decimal tags and types.** `Type::Decimal` is `{"kind": "decimal"}` (legacy `precision`/`scale` keys are rejected with `INVALID_RECIPE`), and `Value::Decimal` is `{"kind": "decimal", "value": "..."}` without precision or scale parameters (`src/model.rs`).
+- **Source capabilities.** Capabilities live on `Recipe::required_capabilities` rather than on individual `Source` declarations (`src/model.rs`).
+- **Canonical JSON ordering.** `Recipe::canonical_json` (`src/validation/identity.rs`) sorts `sources`, `populations`, `relationships`, `features`, and `outputs` by `id`, and sorts and deduplicates `required_capabilities`, `outputs[*].complete`, and `sources[*].projection.each[*].inherit`. All other arrays preserve declared order.
+- **Format `0.1` evolution.** Additive schema extensions (`populations`, `allocations`, `unique`, `each`, `range_keys`, `windows`, `graduated`, `stack`, `computed`, etc.) remain in format `0.1` and are omitted from canonical JSON when unused so existing recipes keep their hash (see [code-map.md](../code-map.md#rules-that-hold-everywhere)).
+- **TypeScript.** TypeScript/Node authoring and bindings are implemented (`bindings/node/`) and compile to the same recipe documents and hashes.

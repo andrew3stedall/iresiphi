@@ -36,7 +36,7 @@ A validated [`Recipe`](recipe.md) handle.
 
 | Property | Type | Description |
 | --- | --- | --- |
-| [`hash`](#hash) | `readonly string` | 64-character lowercase hex SHA-256 of [`canonicalJson()`](#canonicaljson) — the recipe's semantic identity. |
+| [`hash`](#hash) | `readonly string` | 64-character lowercase hex SHA-256 of [`canonicalJson()`](#canonicaljson), giving the recipe's semantic identity. |
 
 ### `hash`
 
@@ -113,8 +113,8 @@ recipe.validate(
 - **`bindings`** *(optional)*: Map of source IDs to [`Binding`](../types/README.md#binding-and-bindings) objects (from `rsp.csv()`, `rsp.json()`, etc.).
 - **`policy`** *(optional)*: [`Policy`](../types/README.md#policy-and-policyoptions) object. Omit (or omit roots) to allow the files named in `bindings` and nothing else. Cannot be passed without `bindings`.
 - **`dataChecks`** *(optional, default `'none'`)*:
-  - `'none'` — checks access policy, adapter settings, and schemas without reading rows.
-  - `'full'` — also scans source data to verify types, identities, uniqueness, and intervals.
+  - `'none'`: checks access policy, adapter settings, and schemas without reading rows.
+  - `'full'`: also scans source data to verify types, identities, uniqueness, and intervals.
 
 #### Returns
 
@@ -124,7 +124,7 @@ Structured validation report object with `valid: boolean` and `checks`.
 
 ### `explain`
 
-Inspect the recipe's logical plan, column lineage, and—when `bindings` is supplied—its bound execution plan, placement, key transfers, and feasibility without reading source rows.
+Inspect the recipe's logical plan, column lineage, and (when `bindings` is supplied) its bound execution plan, placement, key transfers, and feasibility without reading source rows.
 
 #### Syntax
 
@@ -229,7 +229,7 @@ try {
 
 ## See Also
 
-- [`rsp.recipe()`](../writing/README.md#recipe) — compile outputs into a `Recipe`
-- [`rsp.load()`](../functions/README.md#load) — open a saved `.iresiphi` file
-- [`Pipeline`](pipeline.md) — deferred binding of a `Recipe`, `Bindings`, and `Policy`
-- [`rsp.run()`](../functions/README.md#run) — execute a `Recipe`
+- [`rsp.recipe()`](../writing/README.md#recipe). Compile outputs into a `Recipe`.
+- [`rsp.load()`](../functions/README.md#load). Open a saved `.iresiphi` file.
+- [`Pipeline`](pipeline.md). Deferred binding of a `Recipe`, `Bindings`, and `Policy`.
+- [`rsp.run()`](../functions/README.md#run). Execute a `Recipe`.

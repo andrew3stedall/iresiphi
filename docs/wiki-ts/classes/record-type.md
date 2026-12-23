@@ -24,7 +24,7 @@ rsp.record<F extends Fields>(
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `fields` | `F` | *(required)* | Object mapping field names to [`Field`](field.md) descriptors (`text()`, `decimal()`, `integer()`, `boolean()`, `date()`, `month()`). |
+| `fields` | `F` | *(required)* | Object mapping field names to [`Field`](field.md) descriptors (`text()`, `decimal()`, `integer()`, `boolean()`, `date()`, `timestamp()`, `month()`, `period()`). |
 | `options.identity` | `string \| readonly string[]` | *(required)* | Field name(s) that uniquely identify a single record in a source. Duplicate identities fail the run (`DUPLICATE_IDENTITY`). |
 | `options.grain` | `string \| readonly string[]` | `options.identity` | Field name(s) describing what a record represents conceptually when different from `identity` (e.g. `identity: 'id', grain: ['sku', 'start']`). |
 
@@ -101,6 +101,6 @@ const activeMonths = rsp.population('customer_month', CustomerMonth, {
 
 ## See Also
 
-- [`Field<K>`](field.md) — declaring individual typed fields
-- [`Row<F>`](row.md) — row handles returned by `source()` and `population()`
-- [Writing a Recipe](../writing/README.md) — full authoring walkthrough
+- [`Field<K>`](field.md). Declaring individual typed fields.
+- [`Row<F>`](row.md). Row handles returned by `source()` and `population()`.
+- [Writing a Recipe](../writing/README.md). Full authoring walkthrough.

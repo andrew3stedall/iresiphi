@@ -138,7 +138,7 @@ recipe = rsp.Recipe(b.recipe("Invoice reconciliation", sources, outputs, relatio
 
 ## Bind the files and read the result
 
-File locations and access rules are supplied at run time. Continue in the
+Supply file locations and access rules at run time. Continue in the
 same script with a fresh bundle destination:
 
 ```python
@@ -177,5 +177,5 @@ b_review B1 2 AUD 50 8.00 45.00 5.00
 Line 1 has a quantity of two and a unit rate of 50 AUD, so the expected
 charge is 100.00 AUD and the variance is 10.00 AUD. Line 3 stays in the
 output with missing expected and variance values because its item has no
-mapping. See the [invoice reconciliation quickstart](reconciliation.md)
+mapping. See [Trace a result back to its inputs](reconciliation.md)
 for how to trace those results back to the inputs.

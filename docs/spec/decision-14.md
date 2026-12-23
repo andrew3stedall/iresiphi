@@ -37,7 +37,7 @@ Before publication recheck crate/PyPI names and account ownership, generate and 
 The decision route is ready for specification synthesis and implementation tickets. Nothing here claims packages have been built, tests executed, licenses audited, performance measured or artifacts published. Production implementation and publication remain outside this map.
 
 
-## Superseding resolution — 0.1.0 distribution (2026-12-19)
+## Superseding resolution: 0.1.0 distribution (2026-12-19)
 
 Recorded for [#206](https://github.com/andrew3stedall/iresiphi/issues/206) before the
 final candidate is qualified. It replaces the distribution parts of the resolution

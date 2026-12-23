@@ -4,7 +4,7 @@
 
 Descriptor class representing one typed column or JSON pointer declared on a [`Record`](record.md) subclass.
 
-You normally create `Field` instances using the top-level helper functions — `rsp.text()`, `rsp.decimal()`, `rsp.integer()`, `rsp.boolean()`, `rsp.date()`, and `rsp.month()` — rather than calling `Field(...)` directly.
+You normally create `Field` instances using the top-level helper functions (`rsp.text()`, `rsp.decimal()`, `rsp.integer()`, `rsp.boolean()`, `rsp.date()`, `rsp.timestamp()`, `rsp.month()`, and `rsp.period()`) rather than calling `Field(...)` directly.
 
 ---
 
@@ -25,10 +25,10 @@ iresiphi.Field(
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `kind` | `str` | *(required)* | Format type name: `"string"`, `"decimal"`, `"int64"`, `"boolean"`, or `"date"`. |
+| `kind` | `str` | *(required)* | Format type name: `"string"`, `"decimal"`, `"int64"`, `"boolean"`, `"date"`, or `"timestamp"`. |
 | `path` | `str \| None` | `None` | Source column name (for CSV/XLSX/SQLite) or JSON pointer (for JSON/NDJSON, e.g. `"/customer/id"`) when it differs from the Python attribute name. |
 | `nullable` | `bool` | `False` | Whether missing (`None`) values are allowed in input data. When `False`, a missing value in a source file fails the run (`NULL_REQUIRED`). |
-| `month` | `bool` | `False` | Marks this field as the calendar-month period column (`YYYY-MM`) of a [`population()`](../writing/populations-and-shares.md#population) record. |
+| `month` | `bool` | `False` | Marks this field as the period column (`rsp.month()` or `rsp.period()`) of a [`population()`](../writing/populations-and-shares.md#population) record. |
 
 ### Recommended Field Helpers
 
@@ -39,7 +39,9 @@ iresiphi.Field(
 | `rsp.integer(path=None, nullable=False)` | `Field("int64", path, nullable)` | `int` (or `None`) |
 | `rsp.boolean(path=None, nullable=False)` | `Field("boolean", path, nullable)` | `bool` (or `None`) |
 | `rsp.date(path=None, nullable=False)` | `Field("date", path, nullable)` | `datetime.date` (or `None`) |
+| `rsp.timestamp(path=None, nullable=False)` | `Field("timestamp", path, nullable)` | `str` (UTC RFC 3339, or `None`) |
 | `rsp.month()` | `Field("string", month=True)` | `str` (`"YYYY-MM"`) |
+| `rsp.period()` | `Field("string", month=True)` | `str` (period key for any calendar) |
 
 ---
 
@@ -48,10 +50,10 @@ iresiphi.Field(
 | Attribute | Type | Description |
 | --- | --- | --- |
 | `name` | `str` | Python attribute name assigned by `__set_name__` when attached to a [`Record`](record.md) subclass (empty string `""` before attachment). |
-| `kind` | `str` | Underlying format type name (`"string"`, `"decimal"`, `"int64"`, `"boolean"`, or `"date"`). |
+| `kind` | `str` | Underlying format type name (`"string"`, `"decimal"`, `"int64"`, `"boolean"`, `"date"`, or `"timestamp"`). |
 | `path` | `str \| None` | Explicit source column name or JSON pointer, or `None` to default to `name` (or `"/" + name` for JSON sources with `array=`). |
 | `nullable` | `bool` | `True` if missing values are permitted; `False` otherwise. |
-| `month` | `bool` | `True` only for a [`rsp.month()`](../writing/populations-and-shares.md#month) population period field. |
+| `month` | `bool` | `True` for a [`rsp.month()`](../writing/populations-and-shares.md#month) or [`rsp.period()`](../writing/populations-and-shares.md#other-calendars-and-graduated-charges) population period field. |
 
 ---
 
@@ -100,7 +102,7 @@ print(type(expr).__name__, expr)
 
 ## See Also
 
-- [`Record`](record.md) — declaring schemas with `Field`
-- [`Expr`](expr.md) — expressions returned when reading a `Field` from rows
-- [Records and Sources](../writing/records-and-sources.md#fields) — field declarations and path mapping examples
-- [Data Types & Exact Values](../types/README.md) — exact scalar domains and type rules
+- [`Record`](record.md). Declaring schemas with `Field`.
+- [`Expr`](expr.md). Expressions returned when reading a `Field` from rows.
+- [Records and Sources](../writing/records-and-sources.md#fields). Field declarations and path mapping examples.
+- [Data Types & Exact Values](../types/README.md). Exact scalar domains and type rules.
