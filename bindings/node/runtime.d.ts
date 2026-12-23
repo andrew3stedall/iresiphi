@@ -4,7 +4,9 @@ export type Scalar = null | boolean | string | bigint;
 export type Data = null | boolean | string | number | bigint | Data[] | {[key: string]: Data};
 /** Integer metadata in returned records is bigint too. */
 export type RecordData = {[key: string]: unknown};
-export interface Binding {path: string | readonly string[]; adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'arrow' | 'parquet' | 'postgres' | 'snowflake'; settings?: {[key: string]: Data}}
+/** JSON held in memory, as `json` makes it. `refused` says why a value could not be written as JSON. */
+export type InMemory = {memory: Uint8Array; listed?: boolean} | {refused: string};
+export interface Binding {path: string | InMemory | readonly (string | InMemory)[]; adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'arrow' | 'parquet' | 'postgres' | 'snowflake'; settings?: {[key: string]: Data}}
 export type Bindings = {[source: string]: Binding};
 /** What a run may use, and how. Without roots it may read the files it is given and write to its destination. */
 export type Policy = PolicyOptions & (

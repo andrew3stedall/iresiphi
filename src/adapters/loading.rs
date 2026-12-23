@@ -8,7 +8,7 @@ use super::{
     decode::{SPLIT_BYTES, Split, read_file},
     encodings::to_utf8,
     err,
-    files::read_bytes_observed,
+    files::{Input, read_bytes_observed},
     identities::check_identities,
     json::JsonRead,
     key_records::{PeriodKey, Periods, key_fields, period_fields},
@@ -29,7 +29,6 @@ use crate::model::*;
 use crate::placement::{ScanAt, scan_at};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, PoisonError};
 
@@ -289,7 +288,7 @@ impl SourceReader<'_> {
         &self,
         reading: &Reading<'_>,
         number: usize,
-        path: &Path,
+        path: &SourceFile,
         transfer: &mut Option<KeyTransfer>,
         used: &mut Used,
         collector: &mut Collector<'_>,
@@ -600,14 +599,16 @@ impl SourceReader<'_> {
         &self,
         source: &Source,
         binding: &Binding,
-        path: &Path,
+        path: &SourceFile,
         used: &mut Used,
         meters: Option<&Meters>,
     ) -> Result<Opened<'_>> {
         let opening = std::time::Instant::now();
         let time_of = |owner: &str, us: u64| if owner == source.id { us } else { 0 };
         if binding.adapter == Adapter::Sqlite
-            && let Some(database) = self.snapshots.get(path.as_os_str().as_encoded_bytes())
+            && let Some(database) = self
+                .snapshots
+                .get(path.name().as_os_str().as_encoded_bytes())
         {
             return Ok(Opened {
                 object_version: None,
@@ -632,12 +633,18 @@ impl SourceReader<'_> {
             });
         }
         let meter = meters.map(|m| &m.input);
-        let (file, object_version) =
-            read_bytes_observed(path, self.policy, &mut used.input, meter, self.cancel)?;
-        let fingerprint = crate::validation::hex(&Sha256::digest(&file));
+        let Input {
+            bytes: file,
+            fingerprint,
+            object_version,
+        } = read_bytes_observed(path, self.policy, &mut used.input, meter, self.cancel)?;
         let size = file.len();
         let file = match binding.adapter {
-            Adapter::Csv => to_utf8(binding, file, self.policy, self.cancel)?,
+            Adapter::Csv => {
+                // The file was read for this source alone, so nothing else holds its bytes.
+                let file = Arc::unwrap_or_clone(file);
+                Arc::new(to_utf8(binding, file, self.policy, self.cancel)?)
+            }
             _ => json_document(binding, file, self.cancel)?,
         };
         Ok(Opened {
@@ -646,7 +653,7 @@ impl SourceReader<'_> {
             document: None,
             fingerprint,
             size,
-            file: Arc::new(file),
+            file,
             access_us: micros(opening),
         })
     }

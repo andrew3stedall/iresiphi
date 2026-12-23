@@ -879,7 +879,11 @@ impl Graph {
 /// What sources must share to read the same records. Every level of a JSON file is in
 /// the one document. A sheet or a table is apart from the others in its file.
 fn same_records(binding: &Binding) -> String {
-    let files: Vec<_> = binding.path.iter().map(|path| path.display()).collect();
+    let files: Vec<_> = binding
+        .path
+        .iter()
+        .map(|file| file.name().display())
+        .collect();
     match binding.adapter.reads_json() {
         true => format!("{files:?}"),
         false => format!("{files:?} {}", json!(binding.settings)),
@@ -889,7 +893,11 @@ fn same_records(binding: &Binding) -> String {
 /// The name of a file without its folder, with the sheet or table read from it. Of
 /// several files it is the first, with how many there are besides.
 fn file_name(binding: &Binding) -> String {
-    let name = binding.path.first().file_name().unwrap_or_default();
+    let name = binding
+        .path
+        .iter()
+        .next()
+        .map_or_else(String::new, SourceFile::short_name);
     let more = match binding.path.count() - 1 {
         0 => String::new(),
         more => format!(" and {more} more"),
@@ -898,7 +906,7 @@ fn file_name(binding: &Binding) -> String {
         .into_iter()
         .find_map(|key| binding.settings.get(key)?.as_str());
     let part = part.map_or(String::new(), |part| format!(" ({part})"));
-    format!("{}{more}{part}", name.to_string_lossy())
+    format!("{name}{more}{part}")
 }
 
 /// Whether the elements of the level `outer` hold those of `inner`.

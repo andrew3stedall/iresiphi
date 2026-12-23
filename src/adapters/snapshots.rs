@@ -14,7 +14,6 @@ use super::{
 use crate::model::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -64,10 +63,9 @@ pub(super) fn sqlite_snapshots(
         let key = path.as_os_str().as_encoded_bytes().to_vec();
         if !snapshots.contains_key(&key) {
             let accessed = std::time::Instant::now();
-            let bytes = read_bytes(path, policy, total, None, cancel)
+            let bytes = read_bytes(&path.clone().into(), policy, total, None, cancel)
                 .map_err(|e| tag_source(e, &source.id))?;
-            let fingerprint = crate::validation::hex(&Sha256::digest(&bytes));
-            let bytes = Arc::new(bytes);
+            let fingerprint = crate::validation::hex(&Sha256::digest(&*bytes));
             let conn = sqlite::open(&bytes).map_err(|e| tag_source(e, &source.id))?;
             snapshots.insert(
                 key,
@@ -101,10 +99,10 @@ pub(super) struct JsonSnapshot {
 /// What tells the documents of a run apart: the file, and how it is read.
 pub(crate) type DocumentKey = (Adapter, Vec<u8>);
 
-pub(super) fn document_key(binding: &Binding, path: &Path) -> DocumentKey {
+pub(super) fn document_key(binding: &Binding, file: &SourceFile) -> DocumentKey {
     (
         binding.adapter,
-        path.as_os_str().as_encoded_bytes().to_vec(),
+        file.name().as_os_str().as_encoded_bytes().to_vec(),
     )
 }
 
@@ -124,7 +122,11 @@ pub(crate) fn nested_owners<'a>(
         };
         if binding.adapter.reads_json() {
             for document in document_keys(binding) {
-                groups.entry(document).or_default().push(source);
+                let readers = groups.entry(document).or_default();
+                // Two inputs of one source can hold the same contents.
+                if readers.last().is_none_or(|last| last.id != source.id) {
+                    readers.push(source);
+                }
             }
         }
     }
@@ -169,20 +171,19 @@ pub(super) fn nested_snapshots(
             .find(|(_, path)| document_key(binding, path) == key)
             .expect("the document is a file of its owner");
         let subject = |e| tag_source(in_file(e, &binding.path, number), &owner.id);
-        let (file, object_version) =
-            read_bytes_observed(path, policy, total, None, cancel).map_err(subject)?;
-        let (size, fingerprint) = (file.len(), crate::validation::hex(&Sha256::digest(&file)));
-        let bytes = json_document(binding, file, cancel).map_err(subject)?;
+        let file = read_bytes_observed(path, policy, total, None, cancel).map_err(subject)?;
+        let size = file.bytes.len();
+        let bytes = json_document(binding, file.bytes, cancel).map_err(subject)?;
         let cuts = json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;
         snapshots.insert(
             key,
             JsonSnapshot {
-                object_version,
+                object_version: file.object_version,
                 size,
                 cuts,
-                fingerprint,
+                fingerprint: file.fingerprint,
                 access_us: micros(accessed),
-                bytes: Arc::new(bytes),
+                bytes,
                 owner: owner.id.clone(),
             },
         );

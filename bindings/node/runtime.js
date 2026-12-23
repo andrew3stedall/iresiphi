@@ -62,6 +62,24 @@ function document(value) {
   }
   check(value); return json.stringify(value);
 }
+/** Bindings as text, and beside it the contents that `json` holds in memory, by position. */
+class Bound {
+  constructor(text, contents = []) { this.text = text; this.contents = contents; }
+  /** Of one file. `files` is of an object that has one for each source. */
+  static file(file) { return Bound.#of(contents => taken(file, contents)); }
+  static files(files) {
+    if (files === undefined || files instanceof Bound) return files ?? new Bound();
+    if (files === null || typeof files !== 'object') return new Bound(document(files), []);
+    return Bound.#of(contents => Object.getPrototypeOf(files) !== Object.prototype ? files
+      : Object.fromEntries(Object.entries(files).map(([source, file]) => [source, taken(file, contents)])));
+  }
+  static #of(take) { const contents = []; return new Bound(document(take(contents)), contents); }
+}
+function taken(file, contents) {
+  const input = each => each?.memory instanceof Uint8Array ? {...each, memory: contents.push(each.memory) - 1} : each;
+  if (file === null || typeof file !== 'object' || !Object.hasOwn(file, 'path')) return file;
+  return {...file, path: Array.isArray(file.path) ? file.path.map(input) : input(file.path)};
+}
 function unwrap(text) {
   const result = json.parse(text);
   if (result.error) throw new IresiphiError(result.error);
@@ -75,9 +93,9 @@ class Recipe {
   toJson() { return this.#get().json; }
   save(path) { fs.writeFileSync(path, unwrap(native.inspectRecipe(this.toJson(), 'readable')), {flag: 'wx'}); }
   canonicalJson() { return this.#get().canonical; }
-  validate(bindings, policy, dataChecks = 'none') { return unwrap(native.inspectRecipe(this.toJson(), 'validate', bindings === undefined ? undefined : document(bindings), policy === undefined ? undefined : document(policy), dataChecks)); }
-  explain(bindings, policy) { return unwrap(native.inspectRecipe(this.toJson(), 'explain', bindings === undefined ? undefined : document(bindings), policy === undefined ? undefined : document(policy))); }
-  draw(bindings, run) { return unwrap(native.drawRecipe(this.toJson(), bindings === undefined ? undefined : document(bindings), run === undefined ? undefined : json.stringify({manifest: run.manifest, diagnostics: run.diagnostics}))); }
+  validate(bindings, policy, dataChecks = 'none') { const {text, contents} = Bound.files(bindings); return unwrap(native.inspectRecipe(this.toJson(), 'validate', text, policy === undefined ? undefined : document(policy), dataChecks, contents)); }
+  explain(bindings, policy) { const {text, contents} = Bound.files(bindings); return unwrap(native.inspectRecipe(this.toJson(), 'explain', text, policy === undefined ? undefined : document(policy), undefined, contents)); }
+  draw(bindings, run) { const {text, contents} = Bound.files(bindings); return unwrap(native.drawRecipe(this.toJson(), text, run === undefined ? undefined : json.stringify({manifest: run.manifest, diagnostics: run.diagnostics}), contents)); }
   close() { this.#loaded = null; }
 }
 function fromTagged(value) {
@@ -126,14 +144,14 @@ const settingNames = ['signal', 'destination', 'bundleFormat', 'policy'];
 async function run(recipe, bindings, policyOrSettings, settings) {
   const only = settings === undefined && settingNames.some(name => name in (policyOrSettings ?? {}));
   const {signal, destination, policy, bundleFormat} = only ? policyOrSettings : {...settings, policy: policyOrSettings};
-  const text = recipe.toJson(), b = document(bindings), p = policy === undefined ? undefined : document(policy);
+  const text = recipe.toJson(), {text: b = document(bindings), contents} = Bound.files(bindings), p = policy === undefined ? undefined : document(policy);
   const token = new native.CancelToken();
   const cancel = () => token.cancel();
   signal?.addEventListener('abort', cancel, {once: true});
   if (signal?.aborted) cancel();
   try {
     let output;
-    try { output = await native.execute(text, b, p, destination, token, bundleFormat); }
+    try { output = await native.execute(text, b, p, destination, token, bundleFormat, contents); }
     catch (e) { throw refusal(e); }
     const report = json.parse(output), result = new Run(report);
     if (['failed', 'cancelled'].includes(report.status)) throw new IresiphiError(report.diagnostics.find(d => d.severity === 'error') ?? report.diagnostics[0], result);
@@ -148,16 +166,16 @@ function refusal(e) {
 /** What a file holds, before there is a recipe for it. */
 async function inspect(file, {key = [], policy} = {}) {
   const names = typeof key === 'string' ? [key] : [...key];
-  const text = document(file), p = policy === undefined ? undefined : document(policy);
+  const {text, contents} = Bound.file(file), p = policy === undefined ? undefined : document(policy);
   let found;
-  try { found = await native.inspectFile(text, names, p); } catch (e) { throw refusal(e); }
+  try { found = await native.inspectFile(text, names, p, contents); } catch (e) { throw refusal(e); }
   return unwrap(found);
 }
 class Pipeline {
   #recipe; #bindings; #policy;
   constructor(recipe, bindings, policy) {
     this.#recipe = new Recipe(recipe.toJson());
-    this.#bindings = copy(bindings); this.#policy = policy === undefined ? undefined : copy(policy);
+    this.#bindings = Bound.files(bindings); this.#policy = policy === undefined ? undefined : copy(policy);
   }
   explain() { return this.#recipe.explain(this.#bindings, this.#policy); }
   collect(settings = {}) { return run(this.#recipe, this.#bindings, this.#policy, settings); }

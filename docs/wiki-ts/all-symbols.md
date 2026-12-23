@@ -43,7 +43,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`inspect`](functions/README.md#inspect) | Runtime | Asynchronously say what a file holds: its tables, columns, likely types, and whether a key is unique. |
 | [`integer`](writing/README.md#field-helpers) | Authoring | Declare an Int64 `Field<'integer'>`. |
 | [`joinText`](writing/README.md#jointext) | Authoring | Text values one after another, with a separator between them. |
-| [`json`](functions/README.md#json) | File Binding | Bind a JSON file. |
+| [`json`](functions/README.md#json) | File Binding | Bind a JSON file, or JSON held in memory. |
 | [`load`](functions/README.md#load) | Runtime | Synchronously open and validate a saved `.iresiphi` file into a `Recipe`. |
 | [`month`](writing/README.md#field-helpers) | Authoring | Declare the `'YYYY-MM'` month field of a population record. |
 | [`ndjson`](functions/README.md#ndjson) | File Binding | Bind a newline-delimited JSON file. |

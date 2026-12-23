@@ -381,10 +381,29 @@ that the recipe does not have is an error:
 | Write | Reads |
 | --- | --- |
 | `rsp.csv(path)` | A CSV file in UTF-8, with the column names on line 1. An empty cell is null, except in a text field, where it is empty text. `\N` is null in any field. `null_tokens` names other texts instead, and `""` among them makes blank text null too. |
-| `rsp.json(path)` | A JSON file. The source's `array` says where its rows are. |
+| `rsp.json(path)` | A JSON file. The source's `array` says where its rows are. It also takes [JSON held in memory](#json-from-an-api). |
 | `rsp.ndjson(path)` | An NDJSON file: one JSON value on each line, and each line is a row. The source needs no `array`. |
 | `rsp.xlsx(path, sheet="Review")` | One sheet. The column names are in row 1 unless you pass `header_row`. |
 | `rsp.sqlite(path, table="orders")` | One ordinary rowid table (views, virtual tables and `WITHOUT ROWID` tables are rejected). |
+
+### JSON from an API
+
+`rsp.json` takes the body of a response as well as a path, so an API needs no temporary file:
+
+```python
+with rsp.run(recipe, {"fixtures": rsp.json(response.read())}) as result:
+    ...
+```
+
+Give it bytes, or the value that `response.json()` returns. Bytes are the exact option:
+`json.loads` turns `1.10` into the float `1.1` before Iresiphi sees it.
+
+A list always means several documents, read as one source in the order given. So
+`rsp.json([page_1, page_2])` reads two pages, and a parsed response that is itself a list is
+wrapped: `rsp.json([response.json()])`. Iresiphi makes no request itself. [The
+reference](wiki/builders/runtime-bindings-policy.md#json-held-in-memory) has the details.
+
+### Other bindings and formats
 
 Experimental bindings are also available for Parquet (`rsp.parquet(path)`), Arrow
 IPC (`rsp.arrow(path)`), PyArrow/pandas/Polars tables (`with rsp.arrow_table(frame) as source:`),

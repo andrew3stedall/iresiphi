@@ -5,9 +5,11 @@ use super::{
     check_cancel, err, io_error,
 };
 use crate::model::*;
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 /// Why a bound file cannot be opened. Diagnostics name the source, never its path.
@@ -252,18 +254,74 @@ fn is_windows_reparse(metadata: &std::fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+/// The bytes of one input, with what identifies them.
+pub(super) struct Input {
+    pub(super) bytes: Arc<Vec<u8>>,
+    /// SHA-256 of `bytes`.
+    pub(super) fingerprint: String,
+    /// The version identifiers supplied by an object store.
+    pub(super) object_version: Option<serde_json::Value>,
+}
+
+/// The bytes of one input, for a caller that needs no fingerprint.
 pub(super) fn read_bytes(
-    path: &Path,
+    file: &SourceFile,
     policy: &Policy,
     total: &mut usize,
     meter: Option<&AtomicUsize>,
     cancel: &AtomicBool,
-) -> Result<Vec<u8>> {
-    read_bytes_observed(path, policy, total, meter, cancel).map(|(bytes, _)| bytes)
+) -> Result<Arc<Vec<u8>>> {
+    read_input(file, policy, total, meter, cancel).map(|(bytes, _)| bytes)
 }
 
-/// Read an input and retain the version identifiers supplied by an object store.
+/// Read an input, and take its fingerprint. That of a document in memory was taken when it
+/// was bound.
 pub(super) fn read_bytes_observed(
+    file: &SourceFile,
+    policy: &Policy,
+    total: &mut usize,
+    meter: Option<&AtomicUsize>,
+    cancel: &AtomicBool,
+) -> Result<Input> {
+    let (bytes, object_version) = read_input(file, policy, total, meter, cancel)?;
+    let fingerprint = match file {
+        SourceFile::Document(document) => document.fingerprint().to_owned(),
+        SourceFile::Path(_) => crate::validation::hex(&Sha256::digest(&*bytes)),
+    };
+    Ok(Input {
+        bytes,
+        fingerprint,
+        object_version,
+    })
+}
+
+/// The bytes of an input and its object version. Contents held in memory are shared, not
+/// copied, and count toward the same limits as a file's.
+fn read_input(
+    file: &SourceFile,
+    policy: &Policy,
+    total: &mut usize,
+    meter: Option<&AtomicUsize>,
+    cancel: &AtomicBool,
+) -> Result<(Arc<Vec<u8>>, Option<serde_json::Value>)> {
+    let document = match file {
+        SourceFile::Path(path) => {
+            return read_path(path, policy, total, meter, cancel)
+                .map(|(bytes, version)| (Arc::new(bytes), version));
+        }
+        SourceFile::Document(document) => document,
+    };
+    check_cancel(cancel)?;
+    let size = document.bytes().len();
+    limit(size <= policy.limits.file_bytes, "encoded file bytes")?;
+    *total = total.saturating_add(size);
+    let aggregate = "aggregate encoded input bytes";
+    limit(*total <= policy.limits.input_bytes, aggregate)?;
+    charge(meter, size, policy.limits.input_bytes, aggregate)?;
+    Ok((Arc::clone(document.bytes()), None))
+}
+
+fn read_path(
     path: &Path,
     policy: &Policy,
     total: &mut usize,

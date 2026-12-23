@@ -1,4 +1,4 @@
-import {Recipe, run, inspect, load, csv, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
+import {Recipe, run, inspect, load, csv, json, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
 async function example(document: string) {
   const recipe = new Recipe(document);
   const hash: string = recipe.hash;
@@ -35,6 +35,12 @@ async function files(recipe: Recipe) {
   csv('sales.csv', {dateFormat: {sold: 'DD/MM/YYYY'}, numberFormat: {amount: {decimal: ','}}});
   csv('sales.csv', {headerRow: 3, encoding: 'utf-16', leaveOut: {Invoice: ['Total', ''], Shop: {starts_with: 'Printed'}}});
   csv(['january.csv', 'february.csv'], {headerRow: 3});
+  interface Order {id: number}
+  const parsed: Order[] = [{id: 1}];
+  await run(recipe, {orders: json(new Uint8Array()), review: json([parsed, Buffer.from('{}'), 'a.json'], {dateFormat: 'DD/MM/YYYY'})});
+  await run(recipe, {orders: json(await (await fetch('https://example.com')).json())});
+  // @ts-expect-error only JSON is read from memory
+  csv(new Uint8Array());
   // @ts-expect-error a database is one file
   sqlite(['a.sqlite', 'b.sqlite'], {table: 'orders'});
   // @ts-expect-error rows are not left out by how a text ends

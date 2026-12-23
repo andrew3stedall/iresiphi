@@ -114,7 +114,7 @@ pub fn inspect_with_cancel(
                 Adapter::Csv => inspection.csv(bytes),
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
-                Adapter::Sqlite => inspection.sqlite(&Arc::new(bytes)),
+                Adapter::Sqlite => inspection.sqlite(&bytes),
                 Adapter::Postgres
                 | Adapter::Snowflake
                 | Adapter::AzureSql
@@ -335,9 +335,14 @@ impl Inspection<'_> {
         Ok(columns)
     }
 
-    fn csv(&mut self, bytes: Vec<u8>) -> Result<()> {
+    fn csv(&mut self, bytes: Arc<Vec<u8>>) -> Result<()> {
         let dialect = CsvDialect::from_binding(self.binding)?;
-        let text = to_utf8(self.binding, bytes, self.policy, self.cancel)?;
+        let text = to_utf8(
+            self.binding,
+            Arc::unwrap_or_clone(bytes),
+            self.policy,
+            self.cancel,
+        )?;
         // Without its mark, so that a place in the text is one that a reader starts from.
         let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
         let field_bytes = self.policy.limits.field_bytes;
@@ -753,7 +758,7 @@ impl Inspection<'_> {
         Ok(())
     }
 
-    fn json(&mut self, bytes: Vec<u8>) -> Result<()> {
+    fn json(&mut self, bytes: Arc<Vec<u8>>) -> Result<()> {
         let by_line = self.binding.adapter == Adapter::Ndjson;
         let bytes = json_document(self.binding, bytes, self.cancel)?;
         json_preflight(&bytes, &self.policy.limits, self.cancel)?;

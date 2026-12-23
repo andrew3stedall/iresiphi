@@ -3,17 +3,18 @@
 //! The lines become the elements of a JSON array, and the JSON reader reads that.
 use super::{check_cancel, err, json::string_stop};
 use crate::model::*;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// The JSON document a file of `binding` holds: its bytes, or for NDJSON an array of
 /// its lines.
 pub(super) fn json_document(
     binding: &Binding,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     cancel: &AtomicBool,
-) -> Result<Vec<u8>> {
+) -> Result<Arc<Vec<u8>>> {
     match binding.adapter {
-        Adapter::Ndjson => array_of_lines(&bytes, cancel),
+        Adapter::Ndjson => array_of_lines(&bytes, cancel).map(Arc::new),
         _ => Ok(bytes),
     }
 }

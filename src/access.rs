@@ -3,11 +3,11 @@
 //! Naming a local file grants access to that file when no access lists are supplied.
 //! Cloud storage and network databases require explicit allowlists.
 use crate::adapters::cloud_auth::{canonical_database_target, is_database_uri, is_remote_uri};
-use crate::model::{Adapter, Binding, Bindings, Error, Phase, Policy};
+use crate::model::{Adapter, Binding, Bindings, Document, Error, Phase, Policy, SourceFile};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-const NAME_FILES: &str = "Name each source's file by its type: json(path), ndjson(path), csv(path), parquet(path), arrow(path), xlsx(path, sheet), sqlite(path, table), postgres(...), azure_sql(...), mssql(...), onelake(...), or snowflake(...).";
+const NAME_FILES: &str = "Name each source's file by its type: json(path or contents), ndjson(path), csv(path), parquet(path), arrow(path), xlsx(path, sheet), sqlite(path, table), postgres(...), azure_sql(...), mssql(...), onelake(...), or snowflake(...).";
 const ROOTS: [&str; 2] = ["allowed_read_roots", "allowed_output_roots"];
 const REMOTE_ALLOWLISTS: [&str; 3] = [
     "allowed_read_uris",
@@ -44,7 +44,20 @@ pub fn resolve(
     policy: Option<Value>,
     destination: Option<&Path>,
 ) -> Result<Access, Error> {
-    let mut bindings = files(bindings)?;
+    resolve_with(bindings, Vec::new(), policy, destination)
+}
+
+/// [`resolve`] for bindings that also read contents held in memory. Where a path would
+/// stand, `{"memory": n}` stands for `contents[n]`. `{"refused": why}` stands for a value
+/// that a caller could not write as JSON, so that the error names the source. Contents are
+/// the caller's own, so no read root is needed for them.
+pub fn resolve_with(
+    bindings: Value,
+    contents: Vec<Vec<u8>>,
+    policy: Option<Value>,
+    destination: Option<&Path>,
+) -> Result<Access, Error> {
+    let mut bindings = files(bindings, &shared(contents))?;
     let mut document = policy.unwrap_or_else(|| serde_json::json!({}));
     let mut destination = destination.map(Path::to_owned);
     if let Some(fields) = document.as_object_mut() {
@@ -57,6 +70,9 @@ pub fn resolve(
 
             for binding in bindings.values_mut() {
                 for named in binding.path.iter_mut() {
+                    let SourceFile::Path(named) = named else {
+                        continue;
+                    };
                     if !is_remote_uri(named) && !named.as_os_str().is_empty() {
                         *named = real(named);
                         read_roots.push(named.clone());
@@ -159,8 +175,13 @@ pub(crate) fn database_target_of(binding: &Binding) -> Option<String> {
 
 /// The file that a call names by itself, and the policy to read it under, as [`resolve`]
 /// gives them for a run.
-pub fn resolve_file(file: Value, policy: Option<Value>) -> Result<(Binding, Policy), Error> {
-    let access = resolve(serde_json::json!({ "file": file }), policy, None).map_err(|mut e| {
+pub fn resolve_file(
+    file: Value,
+    contents: Vec<Vec<u8>>,
+    policy: Option<Value>,
+) -> Result<(Binding, Policy), Error> {
+    let bindings = serde_json::json!({ "file": file });
+    let access = resolve_with(bindings, contents, policy, None).map_err(|mut e| {
         // The call has no source to name.
         e.subject = None;
         e
@@ -169,7 +190,22 @@ pub fn resolve_file(file: Value, policy: Option<Value>) -> Result<(Binding, Poli
     Ok((binding.expect("one file was named"), access.policy))
 }
 
-fn files(bindings: Value) -> Result<Bindings, Error> {
+/// The contents as documents. Equal ones are held once, as when two sources read the
+/// same response.
+fn shared(contents: Vec<Vec<u8>>) -> Vec<Document> {
+    let mut held = std::collections::HashMap::<String, Document>::new();
+    contents
+        .into_iter()
+        .map(|bytes| {
+            let document = Document::new(bytes);
+            held.entry(document.fingerprint().to_owned())
+                .or_insert(document)
+                .clone()
+        })
+        .collect()
+}
+
+fn files(bindings: Value, contents: &[Document]) -> Result<Bindings, Error> {
     let Value::Object(bindings) = bindings else {
         return Err(not_a_binding(
             "bindings map each source's name to its file".into(),
@@ -177,13 +213,13 @@ fn files(bindings: Value) -> Result<Bindings, Error> {
     };
     bindings
         .into_iter()
-        .map(|(source, named)| match file(named) {
+        .map(|(source, named)| match file(named, contents) {
             Ok(binding) => Ok((source, binding)),
             Err(e) => Err(e.with_subject(format!("source:{source}"))),
         })
         .collect()
 }
-fn file(named: Value) -> Result<Binding, Error> {
+fn file(mut named: Value, contents: &[Document]) -> Result<Binding, Error> {
     if !named.is_object() {
         return Err(not_a_binding("expected a file, such as csv(path)".into()));
     }
@@ -197,7 +233,51 @@ fn file(named: Value) -> Result<Binding, Error> {
         )
         .with_remediation(NAME_FILES));
     }
-    serde_json::from_value(named).map_err(|e| not_a_binding(e.to_string()))
+    if named["adapter"] == "json" && named["path"].as_array().is_some_and(Vec::is_empty) {
+        return Err(not_a_binding("the list of files is empty".into()).with_remediation(
+            "Name at least one input. If the empty list is itself a parsed response, wrap it in a list: json([response]).",
+        ));
+    }
+    let documents = take_documents(&mut named["path"], contents)?;
+    let mut binding: Binding =
+        serde_json::from_value(named).map_err(|e| not_a_binding(e.to_string()))?;
+    for (file, document) in binding.path.iter_mut().zip(documents) {
+        if let Some(document) = document {
+            *file = SourceFile::Document(document);
+        }
+    }
+    Ok(binding)
+}
+
+/// Take the documents out of the `path` of a binding, by position, leaving an empty path
+/// where each was.
+fn take_documents(path: &mut Value, contents: &[Document]) -> Result<Vec<Option<Document>>, Error> {
+    let inputs = match path {
+        Value::Array(inputs) => inputs.as_mut_slice(),
+        one => std::slice::from_mut(one),
+    };
+    let count = inputs.len();
+    let mut documents = Vec::with_capacity(count);
+    for (number, input) in (1..).zip(inputs) {
+        if let Some(why) = input["refused"].as_str() {
+            let place = match count {
+                1 => String::new(),
+                _ => format!("file {number} of {count}: "),
+            };
+            return Err(not_a_binding(format!("{place}{why}")).with_remediation(
+                "Give json a path, the bytes of a JSON document, or what a JSON parser returned.",
+            ));
+        }
+        let document = input["memory"]
+            .as_u64()
+            .and_then(|at| contents.get(usize::try_from(at).ok()?));
+        let listed = input["listed"] == true;
+        documents.push(document.map(|document| document.clone().listed(listed)));
+        if document.is_some() {
+            *input = Value::String(String::new());
+        }
+    }
+    Ok(documents)
 }
 fn not_a_binding(message: String) -> Error {
     Error::new("INVALID_BINDING", Phase::Binding, message).with_remediation(NAME_FILES)

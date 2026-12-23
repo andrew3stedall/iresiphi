@@ -46,8 +46,10 @@ pub(super) struct Meters {
 
 /// The size of each file of `binding` that can be looked at.
 pub(super) fn file_sizes(binding: &Binding) -> impl Iterator<Item = u64> {
-    let metadata = binding.path.iter().map(std::fs::symlink_metadata);
-    metadata.filter_map(|file| Some(file.ok()?.len()))
+    binding.path.iter().filter_map(|file| match file {
+        SourceFile::Path(path) => Some(std::fs::symlink_metadata(path).ok()?.len()),
+        SourceFile::Document(document) => Some(document.bytes().len() as u64),
+    })
 }
 
 /// How long the files of a source that are decoded on several threads take, relative to

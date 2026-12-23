@@ -33,7 +33,9 @@ use pyo3::{
     exceptions::{PyKeyboardInterrupt, PyRuntimeError, PyUnicodeEncodeError},
     prelude::*,
     sync::PyOnceLock,
-    types::{PyBool, PyDate, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple},
+    types::{
+        PyBool, PyBytes, PyDate, PyDict, PyFloat, PyInt, PyList, PyMapping, PyString, PyTuple,
+    },
 };
 use serde_json::Value as Json;
 use std::{
@@ -162,6 +164,16 @@ fn non_portable_python_error(py: Python<'_>, place: &str, error: PyErr) -> Error
 /// Convert a Python value into JSON, rejecting anything host-only. Exact numeric
 /// domains must already be tagged strings (see `iresiphi.build.lit`).
 fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
+    portable(value, place, None)
+}
+
+/// [`py_to_json`] for bindings. The bytes that `memory` holds in one are copied to
+/// `contents`, and their position there is left in their place.
+fn portable(
+    value: &Bound<'_, PyAny>,
+    place: &str,
+    mut contents: Option<&mut Vec<Vec<u8>>>,
+) -> Result<Json, Error> {
     let fail = |message: String| non_portable(place, message);
     let python_error = |error| non_portable_python_error(value.py(), place, error);
     let kind = || {
@@ -200,7 +212,15 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
                 .to_str()
                 .map_err(python_error)?
                 .to_owned();
-            let child = py_to_json(&item, &format!("{place}/{key}"))?;
+            if key == "memory"
+                && let Some(contents) = contents.as_deref_mut()
+                && let Ok(bytes) = item.cast::<PyBytes>()
+            {
+                map.insert(key, contents.len().into());
+                contents.push(bytes.as_bytes().to_vec());
+                continue;
+            }
+            let child = portable(&item, &format!("{place}/{key}"), contents.as_deref_mut())?;
             map.insert(key, child);
         }
         return Ok(Json::Object(map));
@@ -209,7 +229,8 @@ fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
         let mut items = Vec::new();
         for (index, item) in value.try_iter().map_err(python_error)?.enumerate() {
             let item = item.map_err(python_error)?;
-            items.push(py_to_json(&item, &format!("{place}/{index}"))?);
+            let place = format!("{place}/{index}");
+            items.push(portable(&item, &place, contents.as_deref_mut())?);
         }
         return Ok(Json::Array(items));
     }
@@ -247,6 +268,148 @@ fn document_text(value: &Bound<'_, PyAny>) -> Result<String, Error> {
             .map_err(|error| non_portable_python_error(text.py(), "", error));
     }
     Ok(py_to_json(value, "")?.to_string())
+}
+
+/// The bindings a call was given, and the contents they hold in memory.
+fn binding_document(value: &Bound<'_, PyAny>) -> Result<(Json, Vec<Vec<u8>>), Error> {
+    if value.is_instance_of::<PyString>() {
+        let bindings = parse_argument(value, "INVALID_BINDING", Phase::Binding)?;
+        return Ok((bindings, Vec::new()));
+    }
+    let mut contents = Vec::new();
+    let bindings = portable(value, "", Some(&mut contents))?;
+    Ok((bindings, contents))
+}
+
+/// Why a parsed value cannot be written as JSON.
+enum Unwritable {
+    /// What it holds, by type and never by value.
+    Value(String),
+    Python(PyErr),
+}
+impl From<PyErr> for Unwritable {
+    fn from(error: PyErr) -> Self {
+        Self::Python(error)
+    }
+}
+impl From<pyo3::CastError<'_, '_>> for Unwritable {
+    fn from(error: pyo3::CastError<'_, '_>) -> Self {
+        Self::Python(error.into())
+    }
+}
+
+/// How deep a parsed value may go before it is taken to contain itself. The reader allows
+/// fewer levels.
+const PARSED_DEPTH: usize = 512;
+
+/// The largest power of ten of a `Decimal` that is written out in full. The reader refuses
+/// an exponent, and says so.
+const WRITTEN_POWER: i64 = 1000;
+
+fn write_text(text: &Bound<'_, PyString>, out: &mut Vec<u8>) -> Result<(), Unwritable> {
+    if let Ok(text) = text.to_str() {
+        serde_json::to_writer(out, text).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        return Ok(());
+    }
+    // Half of a surrogate pair, which a JSON escape can give, has no UTF-8.
+    let escaped = text.py().import("json")?.call_method1("dumps", (text,))?;
+    out.extend_from_slice(escaped.cast::<PyString>()?.to_str()?.as_bytes());
+    Ok(())
+}
+
+/// Write what `json.loads` returns as JSON again. `json.dumps` cannot write a `Decimal`,
+/// and writes some floats with an exponent, which the reader refuses. A float is written by
+/// its shortest decimal digits.
+fn write_parsed(
+    value: &Bound<'_, PyAny>,
+    depth: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), Unwritable> {
+    let py = value.py();
+    let refuse = |what: String| Err(Unwritable::Value(what));
+    const NOT_FINITE: &str = "that is NaN or infinite, which JSON cannot hold";
+    if depth > PARSED_DEPTH {
+        return refuse("it is nested too deeply, or contains itself".into());
+    }
+    if value.is_none() {
+        out.extend_from_slice(b"null");
+    } else if let Ok(flag) = value.cast::<PyBool>() {
+        out.extend_from_slice(if flag.is_true() { b"true" } else { b"false" });
+    } else if let Ok(text) = value.cast::<PyString>() {
+        write_text(text, out)?;
+    } else if value.is_instance_of::<PyInt>() {
+        if let Ok(number) = value.extract::<i64>() {
+            out.extend_from_slice(number.to_string().as_bytes());
+        } else {
+            let digits = py.get_type::<PyInt>().call_method1("__repr__", (value,))?;
+            out.extend_from_slice(digits.cast::<PyString>()?.to_str()?.as_bytes());
+        }
+    } else if let Ok(number) = value.cast::<PyFloat>() {
+        let number = number.value();
+        if !number.is_finite() {
+            return refuse(format!("it holds a float {NOT_FINITE}"));
+        }
+        let digits = number.to_string();
+        out.extend_from_slice(digits.as_bytes());
+        // As Python writes it, so that 5.0 is not taken for an integer.
+        if !digits.contains('.') {
+            out.extend_from_slice(b".0");
+        }
+    } else if let Ok(object) = value.cast::<PyMapping>() {
+        out.push(b'{');
+        for (index, item) in object.items()?.iter().enumerate() {
+            let (key, item): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item.extract()?;
+            let Ok(key) = key.cast::<PyString>() else {
+                let kind = key.get_type().name()?;
+                return refuse(format!("it has an object key of type {kind}, not text"));
+            };
+            if index > 0 {
+                out.push(b',');
+            }
+            write_text(key, out)?;
+            out.push(b':');
+            write_parsed(&item, depth + 1, out)?;
+        }
+        out.push(b'}');
+    } else if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        out.push(b'[');
+        for (index, item) in value.try_iter()?.enumerate() {
+            if index > 0 {
+                out.push(b',');
+            }
+            write_parsed(&item?, depth + 1, out)?;
+        }
+        out.push(b']');
+    } else if value.is_instance(DECIMAL.import(py, "decimal", "Decimal")?)? {
+        if !value.call_method0("is_finite")?.is_truthy()? {
+            return refuse(format!("it holds a Decimal {NOT_FINITE}"));
+        }
+        let (_, digits, exponent): (Bound<'_, PyAny>, Bound<'_, PyTuple>, i64) =
+            value.call_method0("as_tuple")?.extract()?;
+        let written = digits.len() as i64 + exponent.abs() <= WRITTEN_POWER;
+        let form = if written { "f" } else { "e" };
+        let digits = value.call_method1("__format__", (form,))?;
+        out.extend_from_slice(digits.cast::<PyString>()?.to_str()?.as_bytes());
+    } else {
+        let kind = value.get_type().name()?;
+        return refuse(format!("it holds a {kind}, which JSON cannot hold"));
+    }
+    Ok(())
+}
+
+/// A parsed JSON value as the bytes of a document, or as text that says why it is not one.
+/// A binding does not know its source, so the refusal is raised where the binding is used.
+#[pyfunction]
+fn json_document(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let mut bytes = Vec::new();
+    match write_parsed(value, 0, &mut bytes) {
+        Ok(()) => Ok(PyBytes::new(py, &bytes).into_any().unbind()),
+        Err(Unwritable::Value(why)) => {
+            let why = format!("the value given is not parsed JSON: {why}");
+            Ok(PyString::new(py, &why).into_any().unbind())
+        }
+        Err(Unwritable::Python(error)) => Err(error),
+    }
 }
 
 fn parse_argument<T: serde::de::DeserializeOwned>(
@@ -653,12 +816,12 @@ fn arguments(
     policy: Option<&Bound<'_, PyAny>>,
     destination: Option<&std::path::Path>,
 ) -> PyResult<Access> {
-    parse_argument(bindings, "INVALID_BINDING", Phase::Binding)
-        .and_then(|bindings| {
+    binding_document(bindings)
+        .and_then(|(bindings, contents)| {
             let policy = policy
                 .map(|policy| parse_argument(policy, "INVALID_POLICY", Phase::Policy))
                 .transpose()?;
-            crate::access::resolve(bindings, policy, destination)
+            crate::access::resolve_with(bindings, contents, policy, destination)
         })
         .map_err(|e| iresiphi_error(py, &e.completed()))
 }
@@ -1486,12 +1649,12 @@ fn inspect(
     key: Option<Vec<String>>,
     policy: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
-    let (binding, policy) = parse_argument(file, "INVALID_BINDING", Phase::Binding)
-        .and_then(|file| {
+    let (binding, policy) = binding_document(file)
+        .and_then(|(file, contents)| {
             let policy = policy
                 .map(|policy| parse_argument(policy, "INVALID_POLICY", Phase::Policy))
                 .transpose()?;
-            crate::access::resolve_file(file, policy)
+            crate::access::resolve_file(file, contents, policy)
         })
         .map_err(|e| iresiphi_error(py, &e.completed()))?;
     let token = CancellationToken::new();
@@ -1581,6 +1744,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(read_bundle, module)?)?;
     module.add_function(wrap_pyfunction!(cleanup_staging, module)?)?;
     module.add_function(wrap_pyfunction!(from_tagged, module)?)?;
+    module.add_function(wrap_pyfunction!(json_document, module)?)?;
     module.add("FORMAT_VERSION", "0.1")?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     module.add("MAX_BATCH_ROWS", MAX_BATCH_ROWS)?;

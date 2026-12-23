@@ -54,7 +54,8 @@ directory instead of keeping them. The steps between are the same.
 
 **1. Take the inputs.** `python.rs` or the Node `lib.rs` parses the document into the
 types in `model.rs`, where `Recipe::source` and its neighbours find a declaration by its
-ID. When it does not parse, `recipe_fault.rs` names each declaration at fault and
+ID. JSON that the caller holds in memory comes beside the bindings as bytes, which
+`access.rs` puts in them as a `Document`. When a recipe does not parse, `recipe_fault.rs` names each declaration at fault and
 repairs a copy, so that the rest can still be checked. `access.rs` works out which files the run may read and write.
 
 **2. Check the recipe.** `validation/loading.rs` refuses a document with a repeated key
@@ -81,7 +82,8 @@ lookup key transfers a database source (SQLite or PostgreSQL) can apply itself.
 `adapters/materialize.rs` then reads the sources, independent files at the same time:
 
 - `adapters.rs` defines the shared `SourceRead`, `FileRead`, and `inspect` entry points.
-- `loading.rs` reads one source, file after file, and `files.rs` opens each.
+- `loading.rs` reads one source, file after file, and `files.rs` opens each, or takes the
+  bytes of a `Document` as they are.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
   A SQLite file is held once and shared by every connection.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection

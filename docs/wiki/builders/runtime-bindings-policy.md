@@ -15,7 +15,7 @@ Runtime inputs kept strictly outside the `.iresiphi` recipe document so the same
 
 ## `json`, `ndjson`, `csv`, `xlsx` and `sqlite`
 
-Name the file a source is read from, or a list of files. `iresiphi` exports them at the top level.
+Name the file a source is read from, or a list of files. `json` also reads [JSON held in memory](#json-held-in-memory). `iresiphi` exports them at the top level.
 
 ### Syntax
 
@@ -103,7 +103,7 @@ iresiphi.build.binding(
 
 ### Arguments
 
-- **`path`** *(required)*: Path to the local file or SQLite database, or a list of files to [read as one source](#several-files-as-one-source). Each must be absolute, and inside `policy["allowed_read_roots"]` when the policy has roots.
+- **`path`** *(required)*: Path to the local file or SQLite database, or a list of files to [read as one source](#several-files-as-one-source). Each must be absolute, and inside `policy["allowed_read_roots"]` when the policy has roots. For [JSON held in memory](#json-held-in-memory), use `iresiphi.json`.
 - **`adapter`** *(required)*: One of the five release-supported adapters (`"json"`, `"ndjson"`, `"csv"`, `"xlsx"`, `"sqlite"`), or an experimental one (`"parquet"`, `"arrow"`, `"postgres"`, `"snowflake"`). An unknown adapter is refused with `UNSUPPORTED_ADAPTER` before anything is checked or run.
 - **`**settings`** *(optional, adapter-specific)*: Explicit dialect and source settings. Unknown or misspelled settings fail immediately with `INVALID_BINDING` rather than silently falling back.
 
@@ -138,6 +138,27 @@ rsp.csv(sorted(Path("sales").glob("*.csv")), date_format="DD/MM/YYYY")
 - A list of one file is the same as that file.
 
 Evidence, errors and the manifest name a file by its place in the list, counted from 1, and not by its path. Keep the list with the results to know which file is which. The location of a record is `file:2 record:5`, and an error says `file 2, record 5`. The manifest's `sources` entry has `files`, with the `fingerprint`, `bytes_read` and `rows` of each. The fingerprint in a record's evidence is that of its own file. The `fingerprint` of the source is the SHA-256 of theirs, written one after another.
+
+### JSON held in memory
+
+`iresiphi.json` reads a response of an API without a file in between:
+
+```python
+rsp.json(response.read())                             # bytes: read exactly as received
+rsp.json(response.json())                             # what json.loads returns
+rsp.json([fetch(f"weeks/{week}") for week in weeks])  # several documents as one source
+```
+
+- Fetching stays with you. `iresiphi` makes no HTTP request.
+- A `str` is always a path. Pass JSON text as `text.encode()`.
+- **A list always means several inputs**, each a path, bytes or a parsed value, in the order given. A parsed document that is itself a list is one input, so wrap it: `rsp.json([response.json()])`. When a source's `array` does not fit an item of a list that was not wrapped, the error says so.
+- **Pass bytes when exact digits matter.** `json.loads` turns `1.10` into the float `1.1`, so the last digit is lost before `iresiphi` sees it. A finite `float` is read by its shortest decimal form. A `Decimal`, which `json.loads(text, parse_float=Decimal)` gives, is read exactly.
+- NaN, infinity and values that JSON cannot hold, such as a `datetime`, are refused with `INVALID_BINDING`. The error comes when the binding is used, so that it can name the source.
+- The input is copied when it is bound. Changing the object or the `bytearray` later does not change a run.
+- `limits.file_bytes` and `limits.input_bytes` count it as they count a file. It needs no entry in `allowed_read_roots`, and the policy still decides on every path in the same run.
+- Evidence and errors name a document by its place in the list, as they do a file. Its fingerprint is the SHA-256 of the bytes, or of the JSON that a parsed value was written as.
+- The recipe does not change, so neither does its hash.
+- Only `json` does this. Write CSV, NDJSON and Excel contents to a file.
 
 ### CSV text above the header, and other encodings
 
