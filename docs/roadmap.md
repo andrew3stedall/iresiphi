@@ -36,7 +36,7 @@ Measured on the i7-8750H laptop with the fixtures of `scripts/bench/workloads.py
 - **More than four cores do not help.** The best 400k run took 7.6 s on one core, 5.0 s on two, 3.8 s on four and 3.9 s on twelve.
 - **Building the key index is the largest wait.** In 95 stack samples of the 400k run, the main thread was in `find_pairs` about half the time. The index is built on one thread, and again for each relationship, even when two relationships use the same records and keys.
 - **Memory is high.** The 400k run peaks at 826 MiB for 53 MiB of input.
-- **DuckDB is a fair yardstick.** It took about 4.0 s and 490 MiB to read the same 400k files and write the same review columns. It did not produce statuses, reasons, evidence or reconciliation.
+- **DuckDB is a fair yardstick.** It took about 4.0 s and 490 MiB to read the same 400k files and write the same review columns. It did not produce statuses, reasons, evidence or reconciliation. A later [comparison](measurements/tools.md) covers DuckDB and dbt in full.
 
 ## 1. Take the cheap speed (S)
 

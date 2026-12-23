@@ -223,6 +223,11 @@ on the invented responses in `tests/fixtures/fpl.json`, without the network.
 `tests/fixtures/*.parity.json` hold results that Rust, Python and Node must all give.
 [Local checks](ci.md) says how to run them.
 
+`scripts/bench/tools` holds the same two workloads for Iresiphi, DuckDB and dbt.
+`data.py` writes the raw files, `job.py` runs one tool, `compare.py` checks that the outputs
+match and times them, and `faults.py` shows what each does with a bad delivery. The results
+are in [the comparison](measurements/tools.md).
+
 ## Contracts
 
 `docs/spec` keeps the contract each feature was built to (with amendments noted where later features extended a rule). Read these before changing a rule:

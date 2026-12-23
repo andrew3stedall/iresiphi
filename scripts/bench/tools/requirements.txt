@@ -1,0 +1,4 @@
+# For scripts/bench/tools only. The package and the local checks need none of these.
+duckdb==2.0.1
+dbt-core==1.12.8
+dbt-duckdb==1.12.0
