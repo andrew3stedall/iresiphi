@@ -52,7 +52,7 @@ pub(crate) use store::{read_exact_at, spill_directory, spill_file, spill_write_e
 pub use values::plain_value;
 pub(crate) use {
     bindings::{adapter_capabilities, declared_format, declared_format_in_words},
-    files::unreadable,
+    files::{own_root, unreadable},
     materialize::{Retention, read_for_run},
     snapshots::{document_keys, nested_owners},
     streams::Streams,

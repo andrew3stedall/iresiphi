@@ -2,7 +2,7 @@
 use super::{
     Check, CheckStatus, Report, error, explain::explain, known_names::known_names, validate,
 };
-use crate::adapters::declared_format;
+use crate::adapters::{declared_format, own_root};
 use crate::cancel::Cancellation;
 use crate::engine::RunStatus;
 use crate::model::*;
@@ -142,7 +142,8 @@ fn check_path(path: &Path, policy: &Policy) -> Result<()> {
         ));
     }
     let holds = |root: &PathBuf| root.is_absolute() && path.starts_with(root);
-    if !policy.allowed_read_roots.iter().any(holds) {
+    let roots = &policy.allowed_read_roots;
+    if own_root(roots, path).is_none() && !roots.iter().any(holds) {
         return Err(error("POLICY_DENIED", "source outside allowed read roots"));
     }
     Ok(())

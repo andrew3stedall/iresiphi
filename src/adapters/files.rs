@@ -39,6 +39,26 @@ fn read_root(root: &Path, source: &Path) -> Result<std::path::PathBuf> {
     })
 }
 
+/// The root that names `file` itself, as written. A run without a policy allows each of its
+/// files this way, so finding it first keeps opening many files from resolving the path of
+/// every other one on disk.
+pub(crate) fn own_root<'r>(
+    roots: &'r [std::path::PathBuf],
+    file: &Path,
+) -> Option<&'r std::path::PathBuf> {
+    roots
+        .iter()
+        .find(|root| root.as_os_str() == file.as_os_str())
+}
+
+/// The allowed roots in the order they are tried for `file`: its own, then all as listed.
+fn roots_for<'r>(
+    roots: &'r [std::path::PathBuf],
+    file: &Path,
+) -> impl Iterator<Item = &'r std::path::PathBuf> {
+    own_root(roots, file).into_iter().chain(roots)
+}
+
 /// Open below an approved root without following any path-component symlink.
 #[cfg(unix)]
 pub(super) fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Result<File> {
@@ -88,7 +108,7 @@ fn open_handle(
     {
         return Err(err("POLICY_DENIED", "parent path components are forbidden"));
     }
-    for root in roots {
+    for root in roots_for(roots, &absolute) {
         let root = read_root(root, &absolute)?;
         let Ok(relative) = absolute.strip_prefix(&root) else {
             continue;
@@ -171,7 +191,7 @@ pub(super) fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Resul
     {
         return Err(err("POLICY_DENIED", "parent path components are forbidden"));
     }
-    for root in roots {
+    for root in roots_for(roots, &absolute) {
         let root = read_root(root, &absolute)?;
         if !absolute.starts_with(&root) {
             continue;
