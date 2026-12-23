@@ -191,3 +191,34 @@ fn a_link_the_caller_names_is_followed_but_a_policy_refuses_it() {
     let roots = json!({"allowed_read_roots": [root], "allowed_output_roots": []});
     assert!(run(bound(&link), Some(roots), None).starts_with("POLICY_DENIED"));
 }
+
+#[test]
+fn a_file_that_is_a_root_itself_does_not_depend_on_the_other_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("lines.csv");
+    fs::write(&file, "id\n1\n").unwrap();
+    let allowing = |last: &Path| {
+        let roots = [&root.join("absent"), last];
+        Some(json!({"allowed_read_roots": roots, "allowed_output_roots": []}))
+    };
+    assert_eq!(run(bound(&file), allowing(&file), None), "succeeded");
+    // For a file below a root, a root that cannot be opened still fails the run.
+    let below = run(bound(&file), allowing(&root), None);
+    assert!(
+        below.contains("cannot open an allowed read root"),
+        "{below}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_refused_also_when_it_is_a_root_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("real.csv"), "id\n1\n").unwrap();
+    let link = root.join("link.csv");
+    std::os::unix::fs::symlink(root.join("real.csv"), &link).unwrap();
+    let roots = json!({"allowed_read_roots": [link], "allowed_output_roots": []});
+    assert!(run(bound(&link), Some(roots), None).starts_with("POLICY_DENIED"));
+}
