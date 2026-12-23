@@ -1,4 +1,4 @@
-"""docs/quickstart.md, run as written against the installed wheel in an empty directory."""
+"""docs/monthly-files.md, run as written against the installed wheel in an empty directory."""
 import os
 import re
 import subprocess
@@ -10,7 +10,7 @@ from pathlib import Path
 import python_support as support
 
 SCRIPT = support.REPO / "examples" / "quickstart" / "quickstart.py"
-DOC = support.REPO / "docs" / "quickstart.md"
+DOC = support.REPO / "docs" / "monthly-files.md"
 
 
 def shown():

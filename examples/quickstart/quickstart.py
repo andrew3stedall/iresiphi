@@ -6,7 +6,7 @@ Run it with the iresiphi wheel installed, in a directory that does not exist yet
 
 It writes the synthetic deliveries it needs into ``work`` and prints what each
 step found. Each step also checks its result, so the script stops with an error
-if the library no longer behaves as docs/quickstart.md describes."""
+if the library no longer behaves as docs/monthly-files.md describes."""
 import difflib
 import json
 import os

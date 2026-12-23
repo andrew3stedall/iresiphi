@@ -215,6 +215,8 @@ The [Snowflake customer/month example](../examples/snowflake_customer_month.py) 
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
 compares its signatures with the package.
+`tests/python_fpl.py` and `bindings/node/test/fpl.test.js` run the README and quickstart example
+on the invented responses in `tests/fixtures/fpl.json`, without the network.
 `tests/fixtures/*.parity.json` hold results that Rust, Python and Node must all give.
 [Local checks](ci.md) says how to run them.
 

@@ -25,7 +25,22 @@ Wheels are published for CPython 3.12 and 3.13 on Linux x86_64 with glibc 2.28 o
 other platform or Python version, so pip reports that it found no matching distribution.
 The wheel has no Python dependencies.
 
-## A first recipe
+## From an API to finished tables
+
+The [quickstart](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/quickstart.md)
+is one script with no input files and no other package. It fetches the raw JSON of the
+Fantasy Premier League API, which needs no key. The scores are nested three levels deep, and
+the gameweeks and names are in other responses. One recipe joins them and produces season
+totals and a rolling average for each player:
+
+```sh
+curl -O https://raw.githubusercontent.com/andrew3stedall/iresiphi/v0.1.0/examples/quickstart/fpl.py
+python fpl.py
+```
+
+## A smaller recipe
+
+This one reads two CSV files, `november/lines.csv` and `november/rates.csv`:
 
 ```python
 import iresiphi as rsp
@@ -67,8 +82,8 @@ with rsp.run(saved, {
         print(row)
 ```
 
-The [quickstart](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/quickstart.md)
-starts from a clean install. It saves a recipe, runs it on four monthly deliveries,
+[One recipe, every month's files](https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/monthly-files.md)
+takes this further. It saves a recipe, runs it on four monthly deliveries,
 recovers from bad input, and reviews a change as a Git diff.
 
 ## What 0.1.0 supports

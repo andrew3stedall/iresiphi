@@ -4,7 +4,7 @@
 
 Save the recipe as a reviewable `.iresiphi` document. Bind it to files or tables, validate it, and run its declared outputs directly from those sources. Iresiphi handles the execution stages. You can rebind the same recipe for fresh data that fits its declared source structure without maintaining intermediate datasets or running each stage yourself. Output evidence helps you trace results and identify unresolved records.
 
-Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview, so install it from a source checkout (or from a release wheel). The [quickstart](docs/quickstart.md) goes from a clean install to a saved recipe that runs on each month's files. The [support matrix](docs/support.md) lists the supported platforms, sources and limits.
+Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview, so install it from a source checkout (or from a release wheel). The [quickstart](docs/quickstart.md) goes from a clean install to finished tables from a public API. The [support matrix](docs/support.md) lists the supported platforms, sources and limits.
 
 ## Install
 
@@ -43,165 +43,264 @@ cargo run --example customer_month -- /tmp/iresiphi-customer-month
 
 See [Use the Rust crate](docs/rust.md) for the Rust API and the optional `snowflake` feature.
 
-## Example: check an invoice against contracted rates
+## Example: from an API to finished tables
 
-Freight reconciliation is one use case for the recipe model. This example relates invoice lines, product mappings and dated rates while keeping the invoice-line grain.
-
-A supplier bills for "service A". The contract lists that item as `shared`, at a rate that depends on the date. Was each line billed correctly?
-
-| File | One record |
-| --- | --- |
-| `a.json` | supplier `A`, date `2026-11-12`, and lines such as invoice `A1`, id `1`, item `service A`, quantity `2`, billed `110` |
-| `mapping.csv` | `id, supplier, raw, item`: `m1, A, service A, shared` |
-| `rates.csv` | `id, supplier, item, rate, start, end`: `r1, A, shared, 50, 2026-01-01, 2030-01-01` |
-
-Generate them from the repository root:
-
-```sh
-python3 scripts/generate_fixture.py invoice-demo
-```
+The Fantasy Premier League (FPL) API needs no key. Its live scores are nested three levels deep, and the gameweek and the names are only in other responses. One recipe takes the raw responses to season totals and a rolling average for each player. The [quickstart](docs/quickstart.md) walks through it.
 
 ### Python
 
+This is [`examples/quickstart/fpl.py`](examples/quickstart/fpl.py). It needs no other package, and writes no files.
+
 ```python
+"""Season totals and a 3-game rolling average of FPL points, straight from the API."""
+import json
+import sys
+from urllib.request import urlopen
+
 import iresiphi as rsp
 
 
-class InvoiceLine(rsp.Record, identity=["supplier", "invoice", "id"]):
-    supplier = rsp.text()
-    date = rsp.date()
-    invoice = rsp.text()
-    id = rsp.text()
-    item = rsp.text()
-    quantity = rsp.decimal()
-    billed = rsp.decimal()
+# 1. Describe the raw JSON
+class Score(rsp.Record, identity=["player_id", "fixture_id", "reason"]):
+    player_id = rsp.integer()
+    fixture_id = rsp.integer()
+    reason = rsp.text()      # "minutes", "goals_scored", "bonus", ...
+    value = rsp.integer()    # such as 90 minutes or 2 goals
+    points = rsp.integer()   # the points earned for it
 
 
-class ItemMapping(rsp.Record, identity="id"):
-    id = rsp.text()
-    supplier = rsp.text()
-    raw = rsp.text()
-    item = rsp.text()
+class Fixture(rsp.Record, identity="id"):
+    id = rsp.integer()
+    event = rsp.integer(nullable=True)   # the gameweek
 
 
-class Rate(rsp.Record, identity="id"):
-    id = rsp.text()
-    supplier = rsp.text()
-    item = rsp.text()
-    rate = rsp.decimal()
-    start = rsp.date()
-    end = rsp.date(nullable=True)
+class Player(rsp.Record, identity="id"):
+    id = rsp.integer()
+    web_name = rsp.text()
+    team = rsp.integer()
 
 
-line = rsp.source("lines", InvoiceLine, array="/lines",
-                  header={"supplier": "/supplier", "date": "/date"})
-mappings = rsp.source("mapping", ItemMapping)
-rates = rsp.source("rates", Rate)
+class Team(rsp.Record, identity="id"):
+    id = rsp.integer()
+    name = rsp.text()
 
-mapping = line.lookup(mappings, on={"supplier": line.supplier, "raw": line.item})
-rate = line.lookup(
-    rates,
-    on={"supplier": line.supplier, "item": mapping.item},
-    when=rsp.valid_on(line.date, rates.start, rates.end),
-)
-expected = (line.quantity * rate.rate).round(2)
 
-recipe = rsp.recipe("Invoice review", rsp.output("review", one_row_per=line, columns={
-    "invoice": line.invoice,
-    "id": line.id,
-    "billed": line.billed,
-    "expected": expected,
-    "variance": line.billed - expected,
-}))
+scores = rsp.source("scores", Score, nested=[
+    ("/elements", {"player_id": "/id"}),
+    ("/explain", {"fixture_id": "/fixture"}),
+    ("/stats", {"reason": "/identifier", "value": "/value", "points": "/points"}),
+])
+fixtures = rsp.source("fixtures", Fixture, array="")
+players = rsp.source("players", Player, array="/elements")
+teams = rsp.source("teams", Team, array="/teams")
 
-files = {
-    "lines": rsp.json("invoice-demo/a.json"),
-    "mapping": rsp.csv("invoice-demo/mapping.csv"),
-    "rates": rsp.csv("invoice-demo/rates.csv"),
-}
-with rsp.run(recipe, files) as result:
-    for row in result.rows("review"):
-        print(row["invoice"], row["id"], row["billed"], row["expected"], row["variance"], row["_status"])
+# 2. Join them
+fixture = scores.lookup(fixtures, on={"id": scores.fixture_id})
+player = scores.lookup(players, on={"id": scores.player_id})
+team = player.lookup(teams, on={"id": player.team})
+lines = rsp.output("lines", one_row_per=scores, columns={
+    "player_id": scores.player_id, "player": player.web_name, "team": team.name, "gw": fixture.event,
+    "reason": scores.reason, "value": scores.value, "points": scores.points,
+})
+
+# 3. Aggregate: points lines -> games -> player totals
+minutes = lines.value.sum(where=lines.reason == "minutes")
+games = rsp.output("games", one_row_per=[lines.player_id, lines.player, lines.team, lines.gw], columns={
+    "minutes": minutes,
+    "points": lines.points.sum(),
+}, filter=minutes > 0)
+totals = rsp.output("totals", one_row_per=[games.player_id, games.player, games.team], columns={
+    "games": rsp.count(games),
+    "points": games.points.sum(),
+    "average": games.points.average(scale=2),
+    "best": games.points.max(),
+})
+
+# 4. Rolling average of this game and the previous two
+by_player = {"value": "points", "partition_by": ["player_id"], "order_by": [{"field": "gw"}]}
+lagged = rsp.window("lagged", over=games, columns={
+    "prev1": {"function": "lag", "offset": 1, **by_player},
+    "prev2": {"function": "lag", "offset": 2, **by_player},
+})
+last3 = lagged.points.sum() + lagged.prev1.single() + lagged.prev2.single()
+rolling = rsp.output("rolling", one_row_per=[lagged.player_id, lagged.player, lagged.gw], columns={
+    "points": lagged.points.sum(),
+    "rolling_3": last3.to_decimal().divide(3, scale=2),
+})
+recipe = rsp.recipe("Player form from raw FPL", [lines, games, totals, lagged, rolling])
+
+
+# 5. Fetch the responses and run the recipe on them
+def fetch(endpoint):
+    try:
+        with urlopen(f"https://fantasy.premierleague.com/api/{endpoint}/", timeout=30) as response:
+            return response.read()
+    except OSError as error:
+        sys.exit(f"Cannot reach the FPL API: {error}")
+
+
+def fetch_all():
+    bootstrap = fetch("bootstrap-static")
+    finished = [event["id"] for event in json.loads(bootstrap)["events"] if event["finished"]]
+    if not finished:
+        sys.exit("No gameweek of this season has finished yet, so there are no points to add up.")
+    return {
+        "players": rsp.json(bootstrap),
+        "teams": rsp.json(bootstrap),
+        "fixtures": rsp.json(fetch("fixtures")),
+        "scores": rsp.json([fetch(f"event/{gw}/live") for gw in finished]),
+    }
+
+
+if __name__ == "__main__":
+    with rsp.run(recipe, fetch_all()) as result:
+        top = sorted(result.rows("totals"), key=lambda row: -row["points"])[:5]
+        for row in top:
+            print(row["player"], row["team"], row["games"], row["points"], row["average"])
+        print(f"{top[0]['player']}, game by game")
+        for row in sorted(result.rows("rolling"), key=lambda row: row["gw"]):
+            if row["player_id"] == top[0]["player_id"]:
+                print(row["gw"], row["points"], row["rolling_3"], row["_status"])
 ```
 
 ### TypeScript
 
+This is [`bindings/node/examples/fpl.ts`](bindings/node/examples/fpl.ts).
+
 ```ts
+/** Season totals and a 3-game rolling average of FPL points, straight from the API. */
 import * as rsp from '@iresiphi/node';
 
-const InvoiceLine = rsp.record({
-  supplier: rsp.text(),
-  date: rsp.date(),
-  invoice: rsp.text(),
-  id: rsp.text(),
-  item: rsp.text(),
-  quantity: rsp.decimal(),
-  billed: rsp.decimal(),
-}, {identity: ['supplier', 'invoice', 'id']});
+// 1. Describe the raw JSON
+const Score = rsp.record({
+  player_id: rsp.integer(),
+  fixture_id: rsp.integer(),
+  reason: rsp.text(), // 'minutes', 'goals_scored', 'bonus', ...
+  value: rsp.integer(), // such as 90 minutes or 2 goals
+  points: rsp.integer(), // the points earned for it
+}, {identity: ['player_id', 'fixture_id', 'reason']});
 
-const ItemMapping = rsp.record({
-  id: rsp.text(),
-  supplier: rsp.text(),
-  raw: rsp.text(),
-  item: rsp.text(),
+const Fixture = rsp.record({
+  id: rsp.integer(),
+  event: rsp.integer({nullable: true}), // the gameweek
 }, {identity: 'id'});
 
-const Rate = rsp.record({
-  id: rsp.text(),
-  supplier: rsp.text(),
-  item: rsp.text(),
-  rate: rsp.decimal(),
-  start: rsp.date(),
-  end: rsp.date({nullable: true}),
+const Player = rsp.record({
+  id: rsp.integer(),
+  web_name: rsp.text(),
+  team: rsp.integer(),
 }, {identity: 'id'});
 
-const line = rsp.source('lines', InvoiceLine, {
-  array: '/lines',
-  header: {supplier: '/supplier', date: '/date'},
-});
-const mappings = rsp.source('mapping', ItemMapping);
-const rates = rsp.source('rates', Rate);
+const Team = rsp.record({
+  id: rsp.integer(),
+  name: rsp.text(),
+}, {identity: 'id'});
 
-const mapping = line.lookup(mappings, {on: {supplier: line.supplier, raw: line.item}});
-const rate = line.lookup(rates, {
-  on: {supplier: line.supplier, item: mapping.item},
-  when: rsp.validOn(line.date, rates.start, rates.end),
-});
-const expected = line.quantity.times(rate.rate).round(2);
+const scores = rsp.source('scores', Score, {nested: [
+  ['/elements', {player_id: '/id'}],
+  ['/explain', {fixture_id: '/fixture'}],
+  ['/stats', {reason: '/identifier', value: '/value', points: '/points'}],
+]});
+const fixtures = rsp.source('fixtures', Fixture, {array: ''});
+const players = rsp.source('players', Player, {array: '/elements'});
+const teams = rsp.source('teams', Team, {array: '/teams'});
 
-const recipe = rsp.recipe('Invoice review', rsp.output('review', {
-  oneRowPer: line,
-  columns: {
-    invoice: line.invoice,
-    id: line.id,
-    billed: line.billed,
-    expected,
-    variance: line.billed.minus(expected),
-  },
-}));
+// 2. Join them
+const fixture = scores.lookup(fixtures, {on: {id: scores.fixture_id}});
+const player = scores.lookup(players, {on: {id: scores.player_id}});
+const team = player.lookup(teams, {on: {id: player.team}});
+const lines = rsp.output('lines', {oneRowPer: scores, columns: {
+  player_id: scores.player_id, player: player.web_name, team: team.name, gw: fixture.event,
+  reason: scores.reason, value: scores.value, points: scores.points,
+}});
+
+// 3. Aggregate: points lines -> games -> player totals
+const minutes = lines.value.sum({where: lines.reason.equals('minutes')});
+const games = rsp.output('games', {
+  oneRowPer: [lines.player_id, lines.player, lines.team, lines.gw],
+  columns: {minutes, points: lines.points.sum()},
+  filter: minutes.moreThan(0),
+});
+const totals = rsp.output('totals', {oneRowPer: [games.player_id, games.player, games.team], columns: {
+  games: rsp.count(games),
+  points: games.points.sum(),
+  average: games.points.average({scale: 2}),
+  best: games.points.max(),
+}});
+
+// 4. Rolling average of this game and the previous two
+const byPlayer = {value: 'points', partitionBy: ['player_id'], orderBy: [{field: 'gw'}]};
+const lagged = rsp.window('lagged', {over: games, columns: {
+  prev1: {function: 'lag', offset: 1, ...byPlayer},
+  prev2: {function: 'lag', offset: 2, ...byPlayer},
+}});
+const last3 = lagged.points.sum().plus(lagged.prev1.single()).plus(lagged.prev2.single());
+const rolling = rsp.output('rolling', {oneRowPer: [lagged.player_id, lagged.player, lagged.gw], columns: {
+  points: lagged.points.sum(),
+  rolling_3: last3.toDecimal().divide(3, {scale: 2}),
+}});
+export const recipe = rsp.recipe('Player form from raw FPL', [lines, games, totals, lagged, rolling]);
+
+// 5. Fetch the responses and run the recipe on them
+async function fetchBytes(endpoint: string): Promise<Uint8Array> {
+  const response = await fetch(`https://fantasy.premierleague.com/api/${endpoint}/`, {signal: AbortSignal.timeout(30_000)})
+    .catch(error => { throw new Error(`Cannot reach the FPL API: ${error.cause?.message ?? error.message}`); });
+  if (!response.ok) throw new Error(`Cannot reach the FPL API: HTTP ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+export async function fetchAll(): Promise<rsp.Bindings> {
+  const bootstrap = await fetchBytes('bootstrap-static');
+  const {events} = JSON.parse(new TextDecoder().decode(bootstrap)) as {events: {id: number; finished: boolean}[]};
+  const finished = events.filter(event => event.finished);
+  if (!finished.length) throw new Error('No gameweek of this season has finished yet, so there are no points to add up.');
+  const live = [];
+  for (const {id} of finished) live.push(await fetchBytes(`event/${id}/live`));
+  return {
+    players: rsp.json(bootstrap),
+    teams: rsp.json(bootstrap),
+    fixtures: rsp.json(await fetchBytes('fixtures')),
+    scores: rsp.json(live),
+  };
+}
 
 async function main() {
-  const result = await rsp.run(recipe, {
-    lines: rsp.json('invoice-demo/a.json'),
-    mapping: rsp.csv('invoice-demo/mapping.csv'),
-    rates: rsp.csv('invoice-demo/rates.csv'),
-  });
-  for (const row of result.rows('review'))
-    console.log(row.invoice, row.id, row.billed, row.expected, row.variance, row._status);
+  const result = await rsp.run(recipe, await fetchAll());
+  const top = [...result.rows('totals')].sort((a, b) => Number(b.points) - Number(a.points)).slice(0, 5);
+  for (const row of top) console.log(String(row.player), String(row.team), String(row.games), String(row.points), row.average);
+  console.log(`${top[0].player}, game by game`);
+  const form = [...result.rows('rolling')].filter(row => row.player_id === top[0].player_id);
+  for (const row of form.sort((a, b) => Number(a.gw) - Number(b.gw)))
+    console.log(String(row.gw), String(row.points), row.rolling_3, row._status);
 }
-main();
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
 ```
 
 ### What it prints
 
+On the [invented responses](tests/fixtures/fpl.json) that the tests use. The live API gives real players, and its results change each week:
+
 ```text
-A1 1 110 100.00 10.00 matched
-A1 3 20 None None unmatched
+Ash Alder 4 28 7.00
+Brook Birch 3 14 4.67
+Ely Alder 1 1 1.00
+Drew Dune 2 -2 -1.00
+Ash, game by game
+1 9 None incomplete
+2 2 None incomplete
+3 5 5.33 matched
+4 12 6.33 matched
 ```
 
-TypeScript prints `null` where Python prints `None`. Line 1 was billed 10.00 too much. Line 3 bills an item that no mapping lists, so it stays in the output without an expected amount, and `_status` says it did not match.
+The columns of the first part are the player, team, games, points and average. TypeScript prints `null` where Python prints `None`.
 
-Both programs build the same recipe, with the same hash. `recipe.save("review.iresiphi")` writes it to a file that either language opens with `rsp.load`.
+- The rolling average covers the last three games a player appeared in, not the last three gameweeks. The first two games have none, and `_status` says `incomplete`.
+- Two matches in one gameweek count as one game here. Add the fixture ID to the outputs to separate them.
+- `team` is the player's current club, also for games played before a transfer.
+
+Both programs build the same recipe, with the same hash. `recipe.save("form.iresiphi")` writes it to a file that either language opens with `rsp.load`.
+
+[A second guide](docs/monthly-files.md) checks freight invoices against contracted rates. It saves a recipe, runs it on each month's files, traces the lines that did not resolve, and repairs the recipe when a file changes shape.
 
 ### See the recipe
 
@@ -209,7 +308,7 @@ Both programs build the same recipe, with the same hash. `recipe.save("review.ir
 
 ### Files and access
 
-A recipe holds no paths. You name the files when you run it, by the name each source has in the recipe: `rsp.json(path)`, `rsp.ndjson(path)`, `rsp.csv(path)`, `rsp.xlsx(path, sheet="Review")` or `rsp.sqlite(path, table="orders")`. In TypeScript, the options go in an object: `rsp.xlsx(path, {sheet: 'Review'})`.
+A recipe holds no paths. You name the files when you run it, by the name each source has in the recipe: `rsp.json(path)`, `rsp.ndjson(path)`, `rsp.csv(path)`, `rsp.xlsx(path, sheet="Review")` or `rsp.sqlite(path, table="orders")`. In TypeScript, the options go in an object: `rsp.xlsx(path, {sheet: 'Review'})`. `rsp.json` also takes [JSON held in memory](docs/authoring.md#json-from-an-api), as in the example.
 
 Parquet (`rsp.parquet(path)`), Arrow IPC (`rsp.arrow(path)`), Python dataframes (`rsp.arrow_table(frame)`), PostgreSQL over TCP or a local socket (`rsp.postgres(...)`), Snowflake tables ([`rsp.snowflake(...)`](docs/snowflake.md)) and files in cloud object storage are experimental. The release checks do not run them on the installed wheel. The [support matrix](docs/support.md#sources) gives each source's status, memory and access limits.
 
@@ -217,7 +316,8 @@ A run reads the files you name and no others. Give it a `destination` to write t
 
 ## Where to go next
 
-- [Quickstart](docs/quickstart.md) installs the package, saves a recipe, runs it on monthly files, traces what did not resolve, and repairs it when a file changes shape.
+- [Quickstart](docs/quickstart.md) installs the package and walks through the example above.
+- [One recipe, every month's files](docs/monthly-files.md) saves a freight invoice recipe, runs it on monthly files, traces what did not resolve, and repairs it when a file changes shape.
 - [Write a recipe in Python](docs/authoring.md) covers summaries, detail rows, populations, stacks and allocation. The [Python reference](docs/wiki/README.md) documents every exported symbol with runnable examples.
 - [Node.js bindings](docs/node.md) and the [TypeScript reference](docs/wiki-ts/README.md) cover the same workflow in TypeScript.
 - [Use the Rust crate](docs/rust.md) covers loading, validating, explaining and running recipes directly from Rust.
