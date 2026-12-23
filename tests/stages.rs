@@ -446,6 +446,18 @@ fn a_repeated_value_stays_repeated_through_every_stage() {
     let report = f.run();
     assert_eq!(report.diagnostics[0].code, "CONTEXT_NOT_CONSTANT");
     assert_eq!(report.diagnostics[0].affected_outputs, ["last"]);
+    // The records it names are the rows it summarises.
+    let samples = report.diagnostics[0].samples.iter();
+    let named: Vec<_> = samples.map(|r| (&*r.source, &*r.location)).collect();
+    assert_eq!(
+        named,
+        [
+            ("middle", r#"{"cap_again":"1000","region":"N"}"#),
+            ("middle", r#"{"cap_again":"500","region":"N"}"#),
+            ("middle", r#"{"cap_again":"500","region":"S"}"#),
+            ("middle", r#"{"cap_again":null,"region":"S"}"#),
+        ]
+    );
 }
 
 #[test]

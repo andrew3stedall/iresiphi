@@ -6,7 +6,8 @@ use super::{
     batches::{BatchErrors, LINE_CHUNK, Part},
     check,
     checks::{ClashGroup, check_population},
-    groups::{Member, group},
+    grouped_lines::GroupedLines,
+    groups::group,
     key_values,
     lines::{Allocated, Decoder, Inputs, LineJob, LinePlan, Lines},
     populations::{Materialized, population_activity},
@@ -64,7 +65,7 @@ struct Tally {
     excluded_unresolved: usize,
     excluded_recorded: usize,
     /// Lines of a grouped output, to group once all of them are known.
-    members: Vec<Member>,
+    grouped: GroupedLines,
     locations: HashSet<String>,
     /// Selected lines whose source location was already selected.
     repeated: usize,
@@ -235,7 +236,7 @@ impl<'a, 'r> Written<'a, 'r> {
             json && records.populations.get(&output.anchor).is_none(),
         );
         let recorded_before = self.results.count(Record::Primary);
-        let tally = self.calculate(&plan, position, decoders)?;
+        let mut tally = self.calculate(&plan, position, decoders)?;
         let recorded = self.results.count(Record::Primary) - recorded_before;
         let anchor_records = records.count(&output.anchor);
         check_population(
@@ -246,7 +247,7 @@ impl<'a, 'r> Written<'a, 'r> {
             tally.eligible,
             recorded - tally.excluded_recorded + tally.unrecorded,
             if plan.grouped() {
-                tally.members.len()
+                tally.grouped.len()
             } else {
                 self.results.rows_in(&output.id)
             },
@@ -260,7 +261,7 @@ impl<'a, 'r> Written<'a, 'r> {
         let read = progress.reads.get(&output.anchor);
         let source_rows = read.map_or(anchor_records, |read| read.rows);
         let mut count = if plan.grouped() {
-            self.write_groups(output, &tally, source_rows)?
+            self.write_groups(output, &mut tally, source_rows)?
         } else {
             self.count_lines(output, &tally, source_rows)
         };
@@ -349,7 +350,10 @@ impl<'a, 'r> Written<'a, 'r> {
             let lines = self.resolved.entry(anchor);
             lines.or_insert_with(|| vec![None; count]);
         }
-        let mut tally = Tally::default();
+        let mut tally = Tally {
+            grouped: GroupedLines::new(plan.output),
+            ..Tally::default()
+        };
         let mut errors = BatchErrors::default();
         let (limit, written) = self.results.budget();
         let unwritten = Unwritten::new(limit, written);
@@ -402,7 +406,7 @@ impl<'a, 'r> Written<'a, 'r> {
         tally.excluded_unresolved += made.excluded_unresolved;
         tally.excluded_recorded += made.excluded_recorded;
         tally.recording += made.recording;
-        tally.members.extend(made.members);
+        tally.grouped.append(made.grouped);
         for (status, count) in made.statuses {
             *tally.statuses.entry(status).or_default() += count;
         }
@@ -427,14 +431,18 @@ impl<'a, 'r> Written<'a, 'r> {
     fn write_groups(
         &mut self,
         output: &'a Output,
-        tally: &Tally,
+        tally: &mut Tally,
         source_rows: usize,
     ) -> Result<serde_json::Value> {
-        let recipe = self.inputs.records.recipe;
+        let records = self.inputs.records;
+        let lines = std::mem::take(&mut tally.grouped);
+        let line_count = lines.len();
+        let anchors = records.every(&output.anchor);
         let grouping = group(
-            recipe,
+            records.recipe,
             output,
-            &tally.members,
+            lines,
+            &|record| anchors.at(record).reference(),
             self.inputs.policy,
             self.inputs.cancel,
         )?;
@@ -445,7 +453,7 @@ impl<'a, 'r> Written<'a, 'r> {
             "output_rows": grouping.rows.len(),
             "group_rows": grouping.groups,
             "resolved_rows": matched,
-            "unresolved_rows": tally.members.len() - matched,
+            "unresolved_rows": line_count - matched,
             "aggregate_null_inputs": &grouping.null_inputs,
         });
         summaries::write_groups(output, grouping, &mut self.results, &mut self.finished)?;

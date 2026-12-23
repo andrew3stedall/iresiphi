@@ -5,7 +5,7 @@ use super::{
     checks::Uniqueness,
     evidence_budget,
     expressions::{OutputExpression, features, share_totals},
-    groups::Member,
+    grouped_lines::{GroupedLines, key_names},
     lookups::{Matches, Outcome, detail_parents},
     matched::MatchLists,
     records::{CalculationReads, Fetched, Records, View, fetch_batch, spill_projections},
@@ -81,6 +81,8 @@ pub(super) struct LinePlan<'a> {
     pub(super) expressions: Vec<OutputExpression<'a>>,
     /// The input and the filter of each measure of a grouped output.
     pub(super) measures: Vec<(OutputExpression<'a>, Option<OutputExpression<'a>>)>,
+    /// The columns of a grouped output's keys.
+    pub(super) key_names: Vec<&'a str>,
     /// What selects lines. The filter of a grouped output selects groups instead.
     pub(super) filter: Option<OutputExpression<'a>>,
     /// The fields the calculation reads back from disk, when that is not all.
@@ -168,6 +170,7 @@ impl<'a> LinePlan<'a> {
             features,
             expressions,
             measures,
+            key_names: key_names(output),
             filter,
             projections: calculation_reads(inputs, output),
             numeric_slots: kinds
@@ -247,7 +250,12 @@ impl<'a> LinePlan<'a> {
     /// Calculate one chunk of lines. Lines share nothing: what one produces goes to
     /// its chunk, and chunks are applied in order.
     pub(super) fn calculate<'u>(&self, job: LineJob, unwritten: &'u Unwritten) -> Lines<'u> {
-        let mut out = Lines::new(self.columns.clone(), job.part.clone(), unwritten);
+        let mut out = Lines::new(
+            self.output,
+            self.columns.clone(),
+            job.part.clone(),
+            unwritten,
+        );
         let fetched = match self.fetch(job.part.lines.clone()) {
             Ok(fetched) => fetched,
             Err(error) => {
@@ -410,7 +418,8 @@ pub(super) struct Lines<'u> {
     pub(super) resolved: Vec<(usize, bool)>,
     /// The source location of each selected line.
     pub(super) locations: Vec<String>,
-    pub(super) members: Vec<Member>,
+    /// What the lines of a grouped output give to their groups.
+    pub(super) grouped: GroupedLines,
     pub(super) totals: ScopeTotals,
     /// Rows that a later output reads.
     pub(super) finished: Vec<FinishedRow>,
@@ -423,7 +432,12 @@ pub(super) struct Lines<'u> {
 }
 
 impl<'u> Lines<'u> {
-    fn new(columns: Option<Arc<[String]>>, part: Part, unwritten: &'u Unwritten) -> Self {
+    fn new(
+        output: &Output,
+        columns: Option<Arc<[String]>>,
+        part: Part,
+        unwritten: &'u Unwritten,
+    ) -> Self {
         Self {
             recorded: Recorded::new(unwritten, part.lines.start),
             items: Vec::new(),
@@ -437,7 +451,7 @@ impl<'u> Lines<'u> {
             statuses: BTreeMap::new(),
             resolved: Vec::new(),
             locations: Vec::new(),
-            members: Vec::new(),
+            grouped: GroupedLines::new(output),
             totals: ScopeTotals::default(),
             finished: Vec::new(),
             excluded_unresolved: 0,

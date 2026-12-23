@@ -144,7 +144,8 @@ the recipe gives.
 - `records.rs` gives a line the records it reads, fetching them from disk if needed.
 - `tiers.rs` evaluates marginal charges against a looked-up schedule.
 - `line_evidence.rs` records where the line's values came from.
-- `groups.rs` reduces lines to one row per group, on worker threads. `summaries.rs` does it for an output
+- `grouped_lines.rs` holds the lines of a grouped output until all of them are known.
+  `groups.rs` then reduces them to one row per group, on worker threads. `summaries.rs` does it for an output
   that reads another output. `windows.rs` computes partitioned windows over finished rows. `reasons.rs` says why a group did not resolve, and
   `status.rs` lists the statuses a row can have.
 - `allocation_entries.rs` collects what an allocation shares out, and `allocation.rs`
