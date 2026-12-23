@@ -1,0 +1,10 @@
+tool_comparison:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: ":memory:"
+      threads: "{{ env_var('THREADS') | int }}"
+      extensions: "{{ ['excel'] if env_var('WORKLOAD', '') == 'invoice' else [] }}"
+      settings:
+        threads: "{{ env_var('THREADS') | int }}"

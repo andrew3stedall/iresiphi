@@ -1,0 +1,16 @@
+name: tool_comparison
+version: "1.0"
+profile: tool_comparison
+model-paths: [models]
+macro-paths: [macros]
+flags:
+  send_anonymous_usage_stats: false
+models:
+  tool_comparison:
+    +materialized: table
+    fpl:
+      staging: {+materialized: view}
+      marts: {+post-hook: "{{ to_csv() }}"}
+    invoice:
+      staging: {+materialized: view}
+      marts: {+materialized: view, +post-hook: "{{ to_csv() }}"}

@@ -1,0 +1,17 @@
+version: 2
+models:
+  - name: stg_mapping
+    columns: [{name: id, data_tests: [unique, not_null]}]
+  - name: stg_rates
+    columns: [{name: id, data_tests: [unique, not_null]}]
+  - name: stg_components
+    columns: [{name: id, data_tests: [unique, not_null]}]
+  - name: line_rates
+    description: The one rate valid for an item on a date. An item with none or several has no row.
+  - name: review
+    description: One row for each invoice line of either supplier.
+    columns:
+      - {name: id, data_tests: [unique, not_null]}
+      - name: expected
+        data_tests:
+          - not_null: {config: {severity: warn}}

@@ -1,0 +1,21 @@
+version: 2
+models:
+  - name: stg_fixtures
+    columns: [{name: id, data_tests: [unique, not_null]}]
+  - name: stg_players
+    columns: [{name: id, data_tests: [unique, not_null]}]
+  - name: stg_teams
+    columns: [{name: id, data_tests: [unique, not_null]}]
+  - name: lines
+    description: One row for each reason a player earned points in a match.
+    columns:
+      - {name: player, data_tests: [not_null]}
+      - {name: team, data_tests: [not_null]}
+      - {name: gw, data_tests: [not_null]}
+  - name: games
+    description: One row for each player and gameweek in which they played.
+  - name: totals
+    description: One row for each player.
+    columns: [{name: player_id, data_tests: [unique]}]
+  - name: rolling
+    description: The average of each game and the two before it.
