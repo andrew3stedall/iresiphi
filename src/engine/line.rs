@@ -4,6 +4,7 @@ use super::{
     caused_by_record, check,
     checks::ClashGroup,
     expressions::{LineTotals, OutputExpression},
+    finished_rows::FinishedRow,
     key_values,
     line_evidence::{GroupInputs, LineRecord},
     lines::{Chunk, LinePlan, Lines},
@@ -11,7 +12,6 @@ use super::{
     reasons::{Cause, Causes},
     records::View,
     status::RowStatus,
-    summaries::FinishedRow,
     tag_expr, tag_filter, tag_measure, tag_measure_filter,
 };
 use crate::held::Held;

@@ -30,8 +30,10 @@ pub(super) struct GroupRow {
     pub(super) causes: Causes,
 }
 
+/// How many groups there were, and what they left out.
 pub(super) struct Grouping {
-    pub(super) rows: Vec<GroupRow>,
+    /// Groups that the final predicate kept.
+    pub(super) rows: usize,
     pub(super) groups: usize,
     pub(super) null_inputs: BTreeMap<String, usize>,
 }
@@ -39,7 +41,8 @@ pub(super) struct Grouping {
 /// Reduce eligible lines to one row per present group. Groups are never
 /// manufactured; measure input predicates have already been applied; the final
 /// predicate selects group rows afterwards and changes no measure. `reference` gives
-/// an error the records of the lines it is about.
+/// an error the records of the lines it is about. Each row goes to `write` in key
+/// order while later groups are still reduced, so they are never all held.
 pub(super) fn group(
     recipe: &Recipe,
     output: &Output,
@@ -47,6 +50,7 @@ pub(super) fn group(
     reference: ReferenceAt<'_>,
     policy: &Policy,
     cancel: &AtomicBool,
+    mut write: impl FnMut(GroupRow) -> Result<()>,
 ) -> Result<Grouping> {
     let groups = lines.arrange();
     let threads = if lines.len() > LINES_PER_JOB && groups.len() > 1 {
@@ -67,7 +71,7 @@ pub(super) fn group(
         policy,
         cancel,
     };
-    let mut rows = vec![];
+    let mut rows = 0;
     let mut null_inputs = BTreeMap::new();
     parallel::ordered(
         threads,
@@ -90,7 +94,10 @@ pub(super) fn group(
         },
         |reduced| {
             for Reduced { row, skipped } in reduced? {
-                rows.extend(row);
+                if let Some(row) = row {
+                    write(row)?;
+                    rows += 1;
+                }
                 for (measure, nulls) in skipped {
                     *null_inputs.entry(measure.to_owned()).or_default() += nulls;
                 }

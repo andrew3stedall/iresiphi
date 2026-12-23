@@ -2,70 +2,85 @@
 use super::{
     check, engine_error,
     expressions::int_sum_overflow,
+    finished_rows::FinishedRows,
     totals::{Sum, add_decimal},
 };
-use crate::{model::*, record::FieldMap, scalar::Decimal};
+use crate::{model::*, scalar::Decimal};
 use smol_str::ToSmolStr;
 use std::{cmp::Ordering, collections::BTreeMap, sync::atomic::AtomicBool};
 
+/// The value of `window` for every one of `rows`, which continue each other.
 pub(super) fn calculate(
     window: &WindowColumn,
-    rows: &[&FieldMap<Value>],
+    rows: &[&FinishedRows],
     cancel: &AtomicBool,
     budget: &mut usize,
 ) -> Result<Vec<Value>> {
+    let count = rows.iter().map(|rows| rows.len()).sum();
+    // Rows are compared many times, so the columns the window reads are taken out of
+    // them once.
+    let column = |name: &String| -> Result<Vec<ValueRef<'_>>> {
+        let mut values = Vec::with_capacity(count);
+        for rows in rows {
+            rows.read_column(name, &mut values, cancel)?;
+        }
+        Ok(values)
+    };
+    let owned = |name: &String| -> Result<Vec<Value>> {
+        Ok(column(name)?.into_iter().map(ValueRef::to_value).collect())
+    };
+    let partition_by: Vec<_> = window
+        .partition_by
+        .iter()
+        .map(column)
+        .collect::<Result<_>>()?;
+    let mut order_by = Vec::with_capacity(window.order_by.len());
+    for order in &window.order_by {
+        order_by.push((owned(&order.field)?, order.descending));
+    }
+    let inputs = window.value.as_ref().map(owned).transpose()?;
     let mut partitions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut scratch = rows.len().saturating_mul(std::mem::size_of::<usize>());
-    for (index, row) in rows.iter().enumerate() {
+    let mut scratch = usize::saturating_mul(count, std::mem::size_of::<usize>());
+    let mut key = String::new();
+    for index in 0..count {
         if index % 1024 == 0 {
             check(cancel)?;
         }
-        let key = crate::scalar::key_with_nulls(
-            window
-                .partition_by
-                .iter()
-                .map(|name| row.get(name).unwrap_or(&Value::Null)),
-        )?;
-        use std::collections::btree_map::Entry;
-        match partitions.entry(key) {
-            Entry::Occupied(mut entry) => entry.get_mut().push(index),
-            Entry::Vacant(entry) => {
-                scratch = scratch.saturating_add(entry.key().len());
-                if scratch > *budget {
-                    return Err(budget_error());
-                }
-                entry.insert(vec![index]);
-            }
+        key.clear();
+        let values = partition_by.iter().map(|column| column[index]);
+        crate::scalar::write_key_with_nulls(&mut key, values)?;
+        if let Some(partition) = partitions.get_mut(key.as_str()) {
+            partition.push(index);
+            continue;
         }
+        scratch = scratch.saturating_add(key.len());
+        if scratch > *budget {
+            return Err(budget_error());
+        }
+        partitions.insert(key.clone(), vec![index]);
     }
-    let slots = rows.len().saturating_mul(std::mem::size_of::<Value>());
+    drop(partition_by);
+    let slots = count.saturating_mul(std::mem::size_of::<Value>());
     if slots.saturating_add(scratch) > *budget {
         return Err(budget_error());
     }
     *budget -= slots;
-    let mut values = vec![Value::Null; rows.len()];
+    let mut values = vec![Value::Null; count];
     let input = |index: usize| {
-        window
-            .value
+        inputs
             .as_ref()
-            .and_then(|name| rows[index].get(name))
-            .unwrap_or(&Value::Null)
+            .map_or(&Value::Null, |values| &values[index])
     };
     let compare = |a: usize, b: usize| -> Result<Ordering> {
-        for order in &window.order_by {
-            let left = rows[a].get(&order.field).unwrap_or(&Value::Null);
-            let right = rows[b].get(&order.field).unwrap_or(&Value::Null);
+        for (values, descending) in &order_by {
+            let (left, right) = (&values[a], &values[b]);
             let compared = match (left, right) {
                 (Value::Null, Value::Null) => Ordering::Equal,
                 (Value::Null, _) => Ordering::Greater,
                 (_, Value::Null) => Ordering::Less,
                 _ => {
-                    let order_by = crate::eval::compare(left, right)?.unwrap_or(Ordering::Equal);
-                    if order.descending {
-                        order_by.reverse()
-                    } else {
-                        order_by
-                    }
+                    let order = crate::eval::compare(left, right)?.unwrap_or(Ordering::Equal);
+                    if *descending { order.reverse() } else { order }
                 }
             };
             if compared != Ordering::Equal {

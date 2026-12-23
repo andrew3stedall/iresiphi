@@ -6,6 +6,7 @@ use super::{
     batches::{BatchErrors, LINE_CHUNK, Part},
     check,
     checks::{ClashGroup, check_population},
+    finished_rows::Finished,
     grouped_lines::GroupedLines,
     groups::group,
     key_values,
@@ -14,7 +15,7 @@ use super::{
     progress::Progress,
     records::Records,
     status::RowStatus,
-    summaries::{self, Finished},
+    summaries,
     totals::ReviewTotals,
     unwritten::Unwritten,
 };
@@ -445,19 +446,18 @@ impl<'a, 'r> Written<'a, 'r> {
             &|record| anchors.at(record).reference(),
             self.inputs.policy,
             self.inputs.cancel,
+            summaries::group_writer(output, &mut self.results, &mut self.finished),
         )?;
         let matched = tally.status(RowStatus::Matched);
-        let count = serde_json::json!({
+        Ok(serde_json::json!({
             "source_rows": source_rows,
             "eligible_rows": tally.eligible,
-            "output_rows": grouping.rows.len(),
+            "output_rows": grouping.rows,
             "group_rows": grouping.groups,
             "resolved_rows": matched,
             "unresolved_rows": line_count - matched,
-            "aggregate_null_inputs": &grouping.null_inputs,
-        });
-        summaries::write_groups(output, grouping, &mut self.results, &mut self.finished)?;
-        Ok(count)
+            "aggregate_null_inputs": grouping.null_inputs,
+        }))
     }
 
     fn count_lines(&self, output: &Output, tally: &Tally, source_rows: usize) -> serde_json::Value {

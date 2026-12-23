@@ -422,17 +422,10 @@ pub(crate) fn distinct_key(value: &Value) -> Result<DistinctKey<'_>, crate::mode
         .map_err(invalid_component)
 }
 
-/// Key text in which nulls are ordinary components, as in group keys.
-pub(crate) fn key_with_nulls<'a>(
-    values: impl IntoIterator<Item = &'a Value>,
-) -> Result<String, crate::model::Error> {
-    Ok(key_text(values)?.0)
-}
-
-/// Add the text [`key_with_nulls`] gives to `key`.
+/// Add key text to `key` in which nulls are ordinary components, as in group keys.
 pub(crate) fn write_key_with_nulls<'a>(
     key: &mut String,
-    values: impl IntoIterator<Item = &'a Value>,
+    values: impl IntoIterator<Item = impl Into<ValueRef<'a>>>,
 ) -> Result<(), crate::model::Error> {
     write_key(key, values).map(|_| ())
 }
@@ -641,6 +634,14 @@ mod canonical_key_tests {
     use super::canonical_key;
     use crate::model::{Value, ValueRef};
 
+    fn key_with_nulls<'a>(
+        values: impl IntoIterator<Item = &'a Value>,
+    ) -> Result<String, crate::model::Error> {
+        let mut key = String::new();
+        super::write_key_with_nulls(&mut key, values)?;
+        Ok(key)
+    }
+
     fn decimal(text: &str) -> Value {
         Value::Decimal { value: text.into() }
     }
@@ -819,12 +820,9 @@ mod canonical_key_tests {
         assert_eq!(covered.len(), samples.len());
         for value in &samples {
             let alone = std::slice::from_ref(value);
-            assert_eq!(super::key_with_nulls(alone).unwrap(), serialized_key(alone));
+            assert_eq!(key_with_nulls(alone).unwrap(), serialized_key(alone));
         }
-        assert_eq!(
-            super::key_with_nulls(&samples).unwrap(),
-            serialized_key(&samples)
-        );
+        assert_eq!(key_with_nulls(&samples).unwrap(), serialized_key(&samples));
     }
 
     /// The key text before keys were written directly: serialize the values
@@ -892,17 +890,17 @@ mod canonical_key_tests {
                 ] {
                     let expected = serialized_key(&values);
                     assert_eq!(canonical_key(&values).unwrap(), Some(expected.clone()));
-                    assert_eq!(super::key_with_nulls(&values).unwrap(), expected);
+                    assert_eq!(key_with_nulls(&values).unwrap(), expected);
                 }
                 let with_null = [decimal(text), Value::Null, other.clone()];
                 assert_eq!(canonical_key(&with_null).unwrap(), None);
                 assert_eq!(
-                    super::key_with_nulls(&with_null).unwrap(),
+                    key_with_nulls(&with_null).unwrap(),
                     serialized_key(&with_null)
                 );
             }
         }
-        assert_eq!(super::key_with_nulls([]).unwrap(), "[]");
+        assert_eq!(key_with_nulls([]).unwrap(), "[]");
         assert_eq!(
             canonical_key(std::iter::empty::<&Value>()).unwrap(),
             Some("[]".into())
@@ -943,7 +941,7 @@ mod canonical_key_tests {
             let values = [Value::Null, decimal(text)];
             for error in [
                 canonical_key(&values).unwrap_err(),
-                super::key_with_nulls(&values).unwrap_err(),
+                key_with_nulls(&values).unwrap_err(),
             ] {
                 assert_eq!(error.code, "INTERNAL_ERROR");
                 assert_eq!(error.phase, crate::model::Phase::Execution);
@@ -961,10 +959,7 @@ mod canonical_key_tests {
         ] {
             let error = canonical_key(&values).unwrap_err();
             assert_eq!(error.code, "INTERNAL_ERROR");
-            assert_eq!(
-                super::key_with_nulls(&values).unwrap_err().code,
-                "INTERNAL_ERROR"
-            );
+            assert_eq!(key_with_nulls(&values).unwrap_err().code, "INTERNAL_ERROR");
         }
         let overflow = format!("1{}", "0".repeat(38));
         assert!(canonical_key([&decimal(&overflow)]).is_err());

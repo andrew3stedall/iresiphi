@@ -5,12 +5,12 @@ use super::{
     checks::Uniqueness,
     evidence_budget,
     expressions::{OutputExpression, features, share_totals},
+    finished_rows::FinishedRow,
     grouped_lines::{GroupedLines, key_names},
     lookups::{Matches, Outcome, detail_parents},
     matched::MatchLists,
     records::{CalculationReads, Fetched, Records, View, fetch_batch, spill_projections},
     status::RowStatus,
-    summaries::FinishedRow,
     totals::{Numeric, ScopeTotals},
     unwritten::{Recorded, Unwritten},
 };

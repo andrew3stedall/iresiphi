@@ -21,6 +21,9 @@ pub(super) enum Cause {
 /// are none when the row matched.
 pub(super) type Causes = Vec<(Cause, usize)>;
 
+/// Those of a row that has none.
+pub(super) const NO_CAUSES: &Causes = &Vec::new();
+
 /// The bytes of text that `causes` keep.
 pub(super) fn text_bytes(causes: &Causes) -> usize {
     causes

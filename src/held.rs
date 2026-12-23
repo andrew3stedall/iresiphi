@@ -416,7 +416,7 @@ impl KeyTable {
         found.ok()
     }
 
-    fn at(&self, index: usize) -> KeyRecord<'_> {
+    pub(crate) fn at(&self, index: usize) -> KeyRecord<'_> {
         let block = &self.blocks[index / BLOCK_ROWS];
         let at = index % BLOCK_ROWS;
         let start = at.checked_sub(1).map_or(0, |before| block.ends[before]);
@@ -443,7 +443,7 @@ pub(crate) struct KeyRecord<'a> {
 }
 
 impl<'a> KeyRecord<'a> {
-    fn value(self, name: &str) -> ValueRef<'a> {
+    pub(crate) fn value(self, name: &str) -> ValueRef<'a> {
         let position = self.table.position(name);
         let read = |position| crate::spill::key_values_at(self.bytes, [position]).next();
         position.and_then(read).unwrap_or(ValueRef::Null)
@@ -458,19 +458,22 @@ impl<'a> KeyRecord<'a> {
         crate::spill::key_location(self.bytes, self.table.names.len())
     }
 
-    fn reference(self) -> SourceReference {
+    pub(crate) fn reference(self) -> SourceReference {
         SourceReference {
             location: self.location().to_owned(),
             ..self.table.file_of(self.index).clone()
         }
     }
 
-    fn to_row(self) -> Row {
-        let names = self.table.names.clone();
+    pub(crate) fn to_fields(self) -> FieldMap<Value> {
         let values = self.fields().map(|(_, value)| value.to_value()).collect();
+        FieldMap::from_values(self.table.names.clone(), values)
+    }
+
+    fn to_row(self) -> Row {
         Row {
-            raw: FieldMap::empty(names.clone()),
-            fields: FieldMap::from_values(names, values),
+            raw: FieldMap::empty(self.table.names.clone()),
+            fields: self.to_fields(),
             reference: self.reference(),
         }
     }
