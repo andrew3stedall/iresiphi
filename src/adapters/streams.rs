@@ -1,12 +1,13 @@
 //! Read the records of a source again after the first read: every record of a
 //! streamed anchor, or chosen records of a spilled source.
 use super::{
+    budgets::a_file_each,
     check_cancel,
     decode::{SPLIT_BYTES, Split, read_file},
     err,
     json::JsonRead,
     key_records::{PeriodKey, Periods},
-    rows::Batches,
+    rows::{Batches, RowSink},
     snapshots::SqliteSnapshot,
     sqlite,
     store::{Store, read_exact_at, spill_error},
@@ -39,6 +40,51 @@ pub(super) struct Deferred {
     /// What the first read's source-side checks found, so that no later read runs them.
     pub(super) checked: Option<sqlite::Checked>,
     pub(super) rows: usize,
+}
+
+/// The records of one file, until those of the files before it are taken.
+struct FileRows(Vec<Row>);
+impl RowSink for FileRows {
+    fn push(&mut self, row: Row) -> Result<()> {
+        self.0.push(row);
+        Ok(())
+    }
+}
+
+impl Deferred {
+    /// Decode each file on one of several threads, and push the records in file order.
+    fn read_together(&self, cancel: &AtomicBool, batches: &mut Batches<'_>) -> Result<()> {
+        let split = Split {
+            policy: &self.admission,
+            threads: 1,
+            beside: false,
+            prepare: None,
+        };
+        crate::parallel::ordered(
+            crate::parallel::workers(),
+            |file: &ReadFile| {
+                let mut rows = FileRows(Vec::new());
+                let read = read_file(
+                    &self.source,
+                    &self.binding,
+                    &file.bytes,
+                    &file.reference,
+                    &self.admission,
+                    JsonRead::Replay,
+                    &mut 0,
+                    cancel,
+                    split,
+                    &mut rows,
+                );
+                (rows.0, read)
+            },
+            |submit| self.files.iter().try_for_each(submit),
+            |(rows, read)| {
+                rows.into_iter().try_for_each(|row| batches.push(row))?;
+                read.map(|_| ())
+            },
+        )
+    }
 }
 
 /// What a run's first read leaves for later reads: streamed anchors, whose key
@@ -295,7 +341,12 @@ impl Streams {
                 .map(|_| ())
             }
         };
-        let read = deferred.files.iter().try_for_each(&mut read_again);
+        let sizes = deferred.files.iter().map(|file| file.bytes.len() as u64);
+        let read = if a_file_each(binding.adapter, deferred.files.len(), sizes) {
+            deferred.read_together(cancel, &mut batches)
+        } else {
+            deferred.files.iter().try_for_each(&mut read_again)
+        };
         read.and_then(|()| batches.flush()).map_err(|e| {
             // Cancellation noticed by the reader is the run's cancellation.
             if e.code == "CANCELLED" {

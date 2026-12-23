@@ -245,6 +245,116 @@ fn several_files_give_the_rows_of_one() {
     }
 }
 
+/// The `n`th of many small files, with records that differ from those of the others.
+fn small_file(n: usize, records: usize) -> String {
+    let mut file = String::from("id,shop,amount\n");
+    for record in 0..records {
+        file += &format!("F{n}R{record},S{},{record}.25\n", (n + record) % 3);
+    }
+    file
+}
+
+fn small_files() -> Vec<String> {
+    // Of different lengths, so that they do not finish in the order they start.
+    (0..60).map(|n| small_file(n, 1 + n * 37 % 211)).collect()
+}
+
+/// Files read at the same time, each on a thread of its own, give what one file gives:
+/// held whole, streamed in batches, and spilled.
+#[test]
+fn many_small_files_give_the_rows_of_one() {
+    let many = small_files();
+    assert!(many.iter().map(String::len).sum::<usize>() > 64 << 10);
+    let mut one = String::from("id,shop,amount\n");
+    many.iter()
+        .for_each(|file| one += file.split_once('\n').unwrap().1);
+    let shops: Vec<_> = (0..60)
+        .map(|n| format!("id,area\nS{n},{}\n", format!("area {n} ").repeat(300)))
+        .collect();
+    let mut one_shops = String::from("id,area\n");
+    shops
+        .iter()
+        .for_each(|file| one_shops += file.split_once('\n').unwrap().1);
+    let mut single = Sales::lines(&[&one]);
+    single.bind("shops", "csv", json!({}), &[one_shops]);
+    let expected = single.succeeds();
+
+    let mut sales = Sales::new();
+    sales.bind("lines", "csv", json!({}), &many);
+    sales.bind("shops", "csv", json!({}), &shops);
+    let whole = sales.succeeds();
+    assert_eq!(whole.tables, expected.tables);
+    let places = many.iter().enumerate().flat_map(|(n, file)| {
+        (2..=file.lines().count()).map(move |line| format!("file:{} record:{line}", n + 1))
+    });
+    assert_eq!(locations(&whole), places.collect::<Vec<_>>());
+    let files = &whole.manifest["sources"]["lines"]["files"];
+    for (n, file) in many.iter().enumerate() {
+        assert_eq!(files[n]["rows"], file.lines().count() - 1);
+        assert_eq!(files[n]["bytes_read"], file.len());
+        let digest = Sha256::digest(file.as_bytes());
+        let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(files[n]["fingerprint"], digest);
+    }
+
+    sales.policy.limits.batch_rows = 130;
+    let streamed = sales.succeeds();
+    sales.policy.limits.target_bytes = 40 << 10;
+    let spilled = sales.succeeds();
+    assert!(
+        spilled.manifest["sources"]["shops"]
+            .get("spilled")
+            .is_some()
+    );
+    for again in [streamed, spilled] {
+        assert_eq!(again.tables, whole.tables);
+        assert_eq!(json!(again.evidence), json!(whole.evidence));
+    }
+}
+
+/// Whatever a thread meets first, the error is that of the first file with one.
+#[test]
+fn of_many_broken_files_the_first_is_reported() {
+    let mut many = small_files();
+    many[41] = "id,shop\nB1,S0\n".into();
+    let mut sales = Sales::new();
+    let mut message = |many: &[String]| {
+        sales.bind("lines", "csv", json!({}), many);
+        sales.error().message
+    };
+    let missing = "file 42 of 60: declared CSV column amount is not present in the source";
+    assert!(message(&many).starts_with(missing));
+    // A file before it, with a value that does not fit or a record that is cut short.
+    many[17] += "B2,S0,many\n";
+    assert!(message(&many).starts_with("file 18, record "));
+    many[17] = "id,shop,amount\nB1\n".into();
+    assert!(message(&many).starts_with("file 18 of 60: record 2 has 1 fields"));
+
+    let mut sales = Sales::new();
+    sales.bind("lines", "csv", json!({}), &small_files());
+    std::fs::write(sales.root.join("lines-50.csv"), small_file(3, 2)).unwrap();
+    let error = sales.error();
+    assert_eq!(error.code, "DUPLICATE_IDENTITY");
+    let places: Vec<_> = error.samples.iter().map(|r| r.location.as_str()).collect();
+    assert_eq!(places[..2], ["file:4 record:2", "file:50 record:2"]);
+}
+
+#[test]
+fn limits_count_many_files_as_they_count_a_few() {
+    let many = small_files();
+    let records: usize = many.iter().map(|file| file.lines().count() - 1).sum();
+    let bytes: usize = many.iter().map(String::len).sum();
+    let mut sales = Sales::new();
+    sales.bind("lines", "csv", json!({}), &many);
+    sales.policy.limits.anchor_rows = records - 1;
+    assert_eq!(sales.error().code, "RESOURCE_LIMIT");
+    sales.policy.limits.anchor_rows = records;
+    sales.policy.limits.input_bytes = bytes + SHOPS.len() - 1;
+    assert_eq!(sales.error().code, "RESOURCE_LIMIT");
+    sales.policy.limits.input_bytes = bytes + SHOPS.len();
+    sales.succeeds();
+}
+
 /// A lookup source is held encoded once one of its files looks likely to outgrow the
 /// budget, and its records keep their order when the next file does not.
 #[test]

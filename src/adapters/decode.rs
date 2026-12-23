@@ -158,29 +158,38 @@ impl Drop for Chunk<'_> {
     }
 }
 
-fn decode_chunk<'a, J>(
-    split: Split<'a>,
-    job: J,
-    decode: &impl Fn(J, &mut dyn FnMut(Decoded) -> Result<()>) -> Result<()>,
-) -> Chunk<'a> {
-    let prepare = split.prepare;
-    let mut items = Vec::with_capacity(CHUNK_ROWS);
-    let (mut text, mut keys, mut file) = (Vec::new(), Vec::new(), None);
-    let (mut charged, mut uncharged) = (0usize, 0usize);
-    let keep = prepare.and_then(|p| p.keep.as_ref());
-    // A record is dropped here once its collector has no use for it.
-    let drop_rows =
-        keep.is_some() && prepare.is_some_and(|p| !p.takes_rows.load(Ordering::Relaxed));
-    let mut ended = decode(job, &mut |record| {
-        let DecodedRow { row, spill } = match record {
-            Ok(record) => record,
-            Err(failed) => {
-                items.push(Item::Failed(failed));
-                return Ok(());
-            }
-        };
-        let Some(prepare) = prepare else {
-            items.push(Item::Record {
+/// Builds a [`Chunk`] on the thread that decodes its records, doing the collector's share
+/// of the work on each.
+pub(super) struct ChunkBuilder<'a> {
+    prepare: Option<&'a Prepare<'a>>,
+    /// A record is dropped here once its collector has no use for it.
+    drop_rows: bool,
+    items: Vec<Item>,
+    text: Vec<u8>,
+    keys: Vec<u8>,
+    file: Option<SourceReference>,
+    charged: usize,
+    uncharged: usize,
+}
+
+impl<'a> ChunkBuilder<'a> {
+    pub(super) fn new(prepare: Option<&'a Prepare<'a>>) -> Self {
+        Self {
+            prepare,
+            drop_rows: prepare
+                .is_some_and(|p| p.keep.is_some() && !p.takes_rows.load(Ordering::Relaxed)),
+            items: Vec::new(),
+            text: Vec::new(),
+            keys: Vec::new(),
+            file: None,
+            charged: 0,
+            uncharged: 0,
+        }
+    }
+
+    fn record(&mut self, DecodedRow { row, spill }: DecodedRow) -> Result<()> {
+        let Some(prepare) = self.prepare else {
+            self.items.push(Item::Record {
                 row: Some(row),
                 size: 0,
                 ends: (0, 0),
@@ -188,59 +197,118 @@ fn decode_chunk<'a, J>(
             return Ok(());
         };
         let size = if let Some((encoded, size)) = spill {
-            text.extend_from_slice(&encoded);
+            self.text.extend_from_slice(&encoded);
             size
         } else {
             if prepare.text {
-                crate::spill::encode(&mut text, &row);
+                crate::spill::encode(&mut self.text, &row);
             }
             crate::admission::row_json_size(&row)
         };
-        uncharged = uncharged.saturating_add(size);
-        if uncharged >= CHARGE_BYTES {
-            charged = charged.saturating_add(uncharged);
-            let bytes = std::mem::take(&mut uncharged);
-            charge(
-                Some(prepare.held),
-                bytes,
-                prepare.max,
-                "retained source materialization bytes",
-            )?;
+        self.uncharged = self.uncharged.saturating_add(size);
+        if self.uncharged >= CHARGE_BYTES {
+            self.charge(prepare)?;
         }
-        if let Some(keep) = keep {
-            crate::spill::encode_key(&mut keys, &row, keep);
-            file.get_or_insert_with(|| row.reference.clone());
+        if let Some(keep) = &prepare.keep {
+            crate::spill::encode_key(&mut self.keys, &row, keep);
+            self.file.get_or_insert_with(|| row.reference.clone());
         }
-        items.push(Item::Record {
-            row: (!drop_rows).then_some(row),
+        self.items.push(Item::Record {
+            row: (!self.drop_rows).then_some(row),
             size,
-            ends: (text.len(), keys.len()),
+            ends: (self.text.len(), self.keys.len()),
         });
         Ok(())
-    });
-    debug_assert!(
-        !drop_rows
-            || items
-                .iter()
-                .all(|item| matches!(item, Item::Record { row: None, .. } | Item::Failed(_)))
-    );
-    if let Some(prepare) = prepare {
-        charged = charged.saturating_add(uncharged);
-        ended = ended.and(charge(
+    }
+
+    fn charge(&mut self, prepare: &Prepare<'_>) -> Result<()> {
+        let bytes = std::mem::take(&mut self.uncharged);
+        self.charged = self.charged.saturating_add(bytes);
+        charge(
             Some(prepare.held),
-            uncharged,
+            bytes,
             prepare.max,
             "retained source materialization bytes",
-        ));
+        )
     }
-    Chunk {
-        items,
-        text,
-        keys,
-        file,
-        charged,
-        held: prepare.map(|p| p.held),
-        ended,
+
+    /// The records so far, and how decoding them `ended`.
+    pub(super) fn finish(mut self, mut ended: Result<()>) -> Chunk<'a> {
+        if let Some(prepare) = self.prepare {
+            ended = ended.and(self.charge(prepare));
+        }
+        Chunk {
+            items: self.items,
+            text: self.text,
+            keys: self.keys,
+            file: self.file,
+            charged: self.charged,
+            held: self.prepare.map(|p| p.held),
+            ended,
+        }
+    }
+}
+
+impl RowSink for ChunkBuilder<'_> {
+    fn push(&mut self, row: Row) -> Result<()> {
+        self.record(row.into())
+    }
+}
+
+fn decode_chunk<'a, J>(
+    split: Split<'a>,
+    job: J,
+    decode: &impl Fn(J, &mut dyn FnMut(Decoded) -> Result<()>) -> Result<()>,
+) -> Chunk<'a> {
+    let mut chunk = ChunkBuilder::new(split.prepare);
+    chunk.items.reserve(CHUNK_ROWS);
+    let ended = decode(job, &mut |record| match record {
+        Ok(record) => chunk.record(record),
+        Err(failed) => {
+            chunk.items.push(Item::Failed(failed));
+            Ok(())
+        }
+    });
+    chunk.finish(ended)
+}
+
+impl Chunk<'_> {
+    /// Hand the records to `sink`, then give the error that ended the chunk.
+    pub(super) fn collect(
+        mut self,
+        prepare: Option<&Prepare<'_>>,
+        sink: &mut dyn RowSink,
+        failures: &mut ValueFailures,
+    ) -> Result<()> {
+        // The collector counts what it keeps of these records.
+        if let Some(held) = self.held {
+            held.fetch_sub(std::mem::take(&mut self.charged), Ordering::Relaxed);
+        }
+        let mut start = (0, 0);
+        for item in std::mem::take(&mut self.items) {
+            match item {
+                Item::Record { row: Some(row), .. } if prepare.is_none() => sink.push(row)?,
+                Item::Record { row, size, ends } => {
+                    sink.push_ready(Ready {
+                        row,
+                        size: prepare.map(|_| size),
+                        kept: self.file.as_ref().map(|file| Kept {
+                            encoded: &self.keys[start.1..ends.1],
+                            file,
+                        }),
+                        text: prepare
+                            .filter(|p| p.text)
+                            .map(|_| &self.text[start.0..ends.0]),
+                    })?;
+                    start = ends;
+                }
+                Item::Failed(failed) => failures.record(failed.0, &failed.1)?,
+            }
+        }
+        if let Some(prepare) = prepare {
+            prepare.follow(sink);
+        }
+        std::mem::replace(&mut self.ended, Ok(()))
     }
 }
 
@@ -267,50 +335,15 @@ pub(super) fn decode_records<J: Send>(
         return failures.finish(split.policy);
     }
     if let Some(prepare) = split.prepare {
-        prepare
-            .takes_rows
-            .store(sink.takes_rows(), Ordering::Relaxed);
+        prepare.follow(sink);
     }
     crate::parallel::ordered(
         split.threads,
         |job| decode_chunk(split, job, &decode),
         produce,
-        |mut chunk: Chunk| {
+        |chunk: Chunk| {
             check_cancel(cancel)?;
-            // The collector counts what it keeps of these records.
-            if let Some(held) = chunk.held {
-                held.fetch_sub(std::mem::take(&mut chunk.charged), Ordering::Relaxed);
-            }
-            let mut start = (0, 0);
-            for item in std::mem::take(&mut chunk.items) {
-                match item {
-                    Item::Record { row: Some(row), .. } if split.prepare.is_none() => {
-                        sink.push(row)?
-                    }
-                    Item::Record { row, size, ends } => {
-                        let prepare = split.prepare;
-                        sink.push_ready(Ready {
-                            row,
-                            size: prepare.map(|_| size),
-                            kept: chunk.file.as_ref().map(|file| Kept {
-                                encoded: &chunk.keys[start.1..ends.1],
-                                file,
-                            }),
-                            text: prepare
-                                .filter(|p| p.text)
-                                .map(|_| &chunk.text[start.0..ends.0]),
-                        })?;
-                        start = ends;
-                    }
-                    Item::Failed(failed) => failures.record(failed.0, &failed.1)?,
-                }
-            }
-            if let Some(prepare) = split.prepare {
-                prepare
-                    .takes_rows
-                    .store(sink.takes_rows(), Ordering::Relaxed);
-            }
-            std::mem::replace(&mut chunk.ended, Ok(()))
+            chunk.collect(split.prepare, sink, &mut failures)
         },
     )?;
     failures.finish(split.policy)
