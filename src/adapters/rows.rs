@@ -6,7 +6,7 @@ use super::{
     key_records::Kept,
 };
 use crate::model::*;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Where an adapter delivers the records it decodes, in source order.
 pub(crate) trait RowSink {
@@ -65,6 +65,13 @@ pub(super) struct Prepare<'a> {
     /// those still waiting for their collector included.
     pub(super) held: &'a AtomicUsize,
     pub(super) max: usize,
+}
+
+impl Prepare<'_> {
+    /// Let workers drop records from now on if `sink` no longer takes them.
+    pub(super) fn follow(&self, sink: &dyn RowSink) {
+        self.takes_rows.store(sink.takes_rows(), Ordering::Relaxed);
+    }
 }
 
 /// Holds every admitted record of a source.

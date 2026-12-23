@@ -383,7 +383,7 @@ impl<'t, 'de> Decoder<'t, 'de> {
 /// Keys seen in one object.
 struct Seen<'de> {
     small: Vec<Cow<'de, str>>,
-    large: Option<HashSet<Cow<'de, str>>>,
+    large: Option<HashSet<Cow<'de, str>, ahash::RandomState>>,
 }
 impl<'de> Seen<'de> {
     /// False when `key` was already present.
@@ -397,7 +397,8 @@ impl<'de> Seen<'de> {
         if self.small.len() < LINEAR_KEYS {
             self.small.push(key);
         } else {
-            let mut large: HashSet<_> = self.small.drain(..).collect();
+            let mut large = HashSet::with_capacity_and_hasher(4 * LINEAR_KEYS, Default::default());
+            large.extend(self.small.drain(..));
             large.insert(key);
             self.large = Some(large);
         }

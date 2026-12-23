@@ -2,7 +2,7 @@
 use super::{
     SourceRead,
     bindings::in_file,
-    budgets::{Meters, Used, decode_weight, file_sizes, limit},
+    budgets::{CONCURRENT_BYTES, Meters, Used, decode_weight, file_sizes, limit},
     check_cancel,
     collector::Keep,
     err,
@@ -330,9 +330,6 @@ impl Kept {
         self.rows.insert(id(), rows);
     }
 }
-
-/// Smallest bound files for which sources are read at the same time at all.
-const CONCURRENT_BYTES: u64 = 64 << 10;
 
 /// Read and check every source, and keep all its records.
 pub fn read_sources(

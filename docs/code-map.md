@@ -82,8 +82,11 @@ lookup key transfers a database source (SQLite or PostgreSQL) can apply itself.
 `adapters/materialize.rs` then reads the sources, independent files at the same time:
 
 - `adapters.rs` defines the shared `SourceRead`, `FileRead`, and `inspect` entry points.
-- `loading.rs` reads one source, file after file, and `files.rs` opens each, or takes the
-  bytes of a `Document` as they are.
+- `loading.rs` reads one source, and `files.rs` opens each of its files, or takes the
+  bytes of a `Document` as they are. Many small JSON or CSV files are read at the same time,
+  a whole file on each thread. Larger ones are read one after another, and `decode.rs`
+  splits each over the threads. `budgets.rs` decides which. Records reach the collector in
+  file order either way.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
   A SQLite file is held once and shared by every connection.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection
