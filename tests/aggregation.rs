@@ -2176,3 +2176,36 @@ fn graduated_charges_allow_shared_schedules_and_quarantine_a_gap() {
     assert_eq!(high["charge"], Value::Null);
     assert_eq!(text(&high["_status"]), "unmatched");
 }
+
+#[test]
+fn a_context_that_differs_names_the_records_of_the_lines_that_gave_it() {
+    let mut l = one_context((0..5000).map(|i| (i / 40).to_string()));
+    let not_line = |id: &str| {
+        json!({"op":"not","expr":{"op":"equal","left":field("lines", "id"),
+            "right":{"op":"literal","value":{"kind":"string","value":id}}}})
+    };
+    // Neither the ineligible lines nor those the filter leaves out are named, and the
+    // others keep the position they have in the file.
+    l.doc["outputs"][0]["eligibility"] = not_line("L1");
+    l.doc["outputs"][0]["aggregates"][0]["filter"] = not_line("L3");
+    for batch_rows in [7, 4096] {
+        l.policy.limits.batch_rows = batch_rows;
+        let report = l.run();
+        assert_eq!(failure(&report), "CONTEXT_NOT_CONSTANT");
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.affected_count, Some(4998));
+        assert!(diagnostic.samples_truncated);
+        let named: Vec<_> = diagnostic
+            .samples
+            .iter()
+            .map(|r| (r.source.to_string(), r.location.clone()))
+            .collect();
+        assert_eq!(named.len(), 20);
+        let expected: Vec<_> = (0..)
+            .filter(|i| ![1, 3].contains(i))
+            .take(named.len())
+            .map(|i| ("lines".to_string(), format!("record:{}", i + 2)))
+            .collect();
+        assert_eq!(named, expected);
+    }
+}

@@ -429,18 +429,35 @@ pub(crate) fn key_with_nulls<'a>(
     Ok(key_text(values)?.0)
 }
 
-/// The JSON array `serde_json` gives for the values with each decimal replaced
-/// by its canonical text, written directly without cloning any value, and
-/// whether a component is null.
-///
-/// Values are validated when read, so a decimal that does not parse here is a
-/// broken invariant: it fails as `INTERNAL_ERROR` instead of keying on its raw
-/// text. The message never contains the value.
+/// Add the text [`key_with_nulls`] gives to `key`.
+pub(crate) fn write_key_with_nulls<'a>(
+    key: &mut String,
+    values: impl IntoIterator<Item = &'a Value>,
+) -> Result<(), crate::model::Error> {
+    write_key(key, values).map(|_| ())
+}
+
+/// The text of [`write_key`], and whether a component is null.
 fn key_text<'a>(
     values: impl IntoIterator<Item = impl Into<ValueRef<'a>>>,
 ) -> Result<(String, bool), crate::model::Error> {
     // `serde_json::to_string` starts at the same capacity.
     let mut key = String::with_capacity(128);
+    let has_null = write_key(&mut key, values)?;
+    Ok((key, has_null))
+}
+
+/// Add to `key` the JSON array `serde_json` gives for the values with each decimal
+/// replaced by its canonical text, written directly without cloning any value. Gives
+/// whether a component is null.
+///
+/// Values are validated when read, so a decimal that does not parse here is a
+/// broken invariant: it fails as `INTERNAL_ERROR` instead of keying on its raw
+/// text. The message never contains the value.
+fn write_key<'a>(
+    key: &mut String,
+    values: impl IntoIterator<Item = impl Into<ValueRef<'a>>>,
+) -> Result<bool, crate::model::Error> {
     let mut has_null = false;
     key.push('[');
     for (i, value) in values.into_iter().enumerate() {
@@ -457,21 +474,19 @@ fn key_text<'a>(
                 key.push_str(if value { "true" } else { "false" });
                 key.push('}');
             }
-            ValueRef::Int64(value) => push_text(&mut key, r#"{"kind":"int64","value":""#, value),
-            ValueRef::String(value) => push_text(&mut key, r#"{"kind":"string","value":""#, value),
-            ValueRef::Date(value) => push_text(&mut key, r#"{"kind":"date","value":""#, value),
-            ValueRef::Timestamp(value) => {
-                push_text(&mut key, r#"{"kind":"timestamp","value":""#, value)
-            }
+            ValueRef::Int64(value) => push_text(key, r#"{"kind":"int64","value":""#, value),
+            ValueRef::String(value) => push_text(key, r#"{"kind":"string","value":""#, value),
+            ValueRef::Date(value) => push_text(key, r#"{"kind":"date","value":""#, value),
+            ValueRef::Timestamp(value) => push_text(key, r#"{"kind":"timestamp","value":""#, value),
             ValueRef::Decimal(value) => {
                 key.push_str(r#"{"kind":"decimal","value":""#);
-                push_decimal_key_text(&mut key, value).map_err(invalid_component)?;
+                push_decimal_key_text(key, value).map_err(invalid_component)?;
                 key.push_str(r#""}"#);
             }
         }
     }
     key.push(']');
-    Ok((key, has_null))
+    Ok(has_null)
 }
 
 fn invalid_component(cause: ScalarError) -> crate::model::Error {

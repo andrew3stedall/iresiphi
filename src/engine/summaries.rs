@@ -3,7 +3,8 @@
 //! last such output has read them.
 use super::{
     check, engine_error,
-    groups::{GroupRow, Grouping, Member, group, group_key},
+    grouped_lines::{GroupedLines, key_names},
+    groups::{GroupRow, Grouping, group},
     reasons::{Causes, text_bytes},
     status::{RowStatus, Standing},
     tag_expr, tag_measure, tag_measure_filter,
@@ -186,7 +187,8 @@ pub(super) fn summarise<'a>(
         .rows
         .get(output.anchor.as_str())
         .map_or(&[][..], Vec::as_slice);
-    let mut members = Vec::with_capacity(rows.len());
+    let names = key_names(output);
+    let mut lines = GroupedLines::new(output);
     let mut standings: BTreeMap<Standing, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         if index % 1024 == 0 {
@@ -194,7 +196,8 @@ pub(super) fn summarise<'a>(
         }
         let standing = Standing::from(row.status);
         *standings.entry(standing).or_default() += 1;
-        let member = member(recipe, output, row, standing)?;
+        let (values, inputs) = given(recipe, output, row)?;
+        let key: Vec<&Value> = names.iter().map(|name| &values[name]).collect();
         if full_evidence || standing != Standing::Matched {
             let original = row
                 .values
@@ -206,7 +209,7 @@ pub(super) fn summarise<'a>(
                     output
                         .aggregates
                         .iter()
-                        .zip(&member.inputs)
+                        .zip(&inputs)
                         .map(|(a, input)| (a.name.as_str(), input.is_some()))
                         .collect(),
                 ),
@@ -214,10 +217,10 @@ pub(super) fn summarise<'a>(
                 duplicates: vec![],
                 excluded: None,
                 group: Some(
-                    member
-                        .keys
+                    names
                         .iter()
-                        .map(|(k, v)| (k.clone(), crate::adapters::plain_value(v)))
+                        .zip(&key)
+                        .map(|(&k, v)| (k.to_owned(), crate::adapters::plain_value(v)))
                         .collect(),
                 ),
                 member: None,
@@ -235,9 +238,10 @@ pub(super) fn summarise<'a>(
                 serde_json::to_value(record).map_err(engine_error)?,
             )?;
         }
-        members.push(member);
+        lines.push(index, &key, standing, row.causes.clone(), inputs)?;
     }
-    let grouping = group(recipe, output, &members, policy, cancel)?;
+    let reference = |index: usize| rows[index].reference.clone();
+    let grouping = group(recipe, output, lines, &reference, policy, cancel)?;
     let tally = |standing| standings.get(&standing).copied().unwrap_or(0);
     let count = serde_json::json!({
         "source_rows": rows.len(),
@@ -249,7 +253,6 @@ pub(super) fn summarise<'a>(
         "incomplete_rows": tally(Standing::Incomplete),
         "aggregate_null_inputs": grouping.null_inputs,
     });
-    drop(members);
     write_groups(output, grouping, results, finished)?;
     finished.read_by_one(&output.anchor);
     Ok((count, results.count(Record::Primary) - evidence_before))
@@ -414,13 +417,13 @@ fn stacked<'a>(
     Ok((count, results.count(Record::Primary) - evidence_before))
 }
 
-/// What one row gives to its group.
-fn member(
+/// What one row gives to its group: the values of the output's columns, among which
+/// are those it groups by, and the row's input to each measure.
+fn given<'a>(
     recipe: &Recipe,
-    output: &Output,
+    output: &'a Output,
     row: &FinishedRow,
-    standing: Standing,
-) -> Result<Member> {
+) -> Result<(BTreeMap<&'a str, Value>, Vec<Option<Value>>)> {
     let mut values: BTreeMap<&str, Value> = BTreeMap::new();
     let evaluate = |expr: &Expr, values: &BTreeMap<&str, Value>| {
         crate::eval::eval_validated(
@@ -465,17 +468,5 @@ fn member(
             None
         });
     }
-    let keys: BTreeMap<String, Value> = output
-        .group_by
-        .iter()
-        .map(|name| (name.clone(), values[name.as_str()].clone()))
-        .collect();
-    Ok(Member {
-        key: group_key(keys.values())?,
-        keys,
-        standing,
-        causes: row.causes.clone(),
-        inputs,
-        reference: row.reference.clone(),
-    })
+    Ok((values, inputs))
 }

@@ -3,6 +3,7 @@
 use super::{
     check,
     expressions::reduce,
+    grouped_lines::{Arranged, GroupedLines, key_names},
     measure_subject,
     reasons::{Causes, group_reason},
     status::{RowStatus, Standing},
@@ -11,29 +12,15 @@ use super::{
 use crate::{model::*, parallel, scalar::DistinctKey};
 use std::{
     collections::{BTreeMap, HashSet},
+    ops::Range,
     sync::atomic::AtomicBool,
 };
 
 /// Lines one worker reduces at a time, in whole groups.
 const LINES_PER_JOB: usize = 2048;
 
-pub(super) fn group_key<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<String> {
-    crate::scalar::key_with_nulls(values)
-}
-
-/// One eligible anchor line of a grouped output.
-pub(super) struct Member {
-    /// Canonical text of the group key values.
-    pub(super) key: String,
-    pub(super) keys: BTreeMap<String, Value>,
-    pub(super) standing: Standing,
-    /// Why the line did not resolve.
-    pub(super) causes: Causes,
-    /// Per measure: the line's input value, or `None` when the aggregate input
-    /// predicate excluded the line from that measure.
-    pub(super) inputs: Vec<Option<Value>>,
-    pub(super) reference: SourceReference,
-}
+/// The reference of the record at a position.
+pub(super) type ReferenceAt<'a> = &'a (dyn Fn(usize) -> SourceReference + Sync);
 
 /// One group, as the row it became.
 pub(super) struct GroupRow {
@@ -51,20 +38,18 @@ pub(super) struct Grouping {
 
 /// Reduce eligible lines to one row per present group. Groups are never
 /// manufactured; measure input predicates have already been applied; the final
-/// predicate selects group rows afterwards and changes no measure.
+/// predicate selects group rows afterwards and changes no measure. `reference` gives
+/// an error the records of the lines it is about.
 pub(super) fn group(
     recipe: &Recipe,
     output: &Output,
-    members: &[Member],
+    mut lines: GroupedLines,
+    reference: ReferenceAt<'_>,
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<Grouping> {
-    let mut groups: BTreeMap<&str, Vec<&Member>> = BTreeMap::new();
-    for member in members {
-        groups.entry(member.key.as_str()).or_default().push(member);
-    }
-    let groups: Vec<Vec<&Member>> = groups.into_values().collect();
-    let threads = if members.len() > LINES_PER_JOB && groups.len() > 1 {
+    let groups = lines.arrange();
+    let threads = if lines.len() > LINES_PER_JOB && groups.len() > 1 {
         parallel::workers()
     } else {
         1
@@ -75,6 +60,10 @@ pub(super) fn group(
         of_groups: recipe
             .output(&output.anchor)
             .is_some_and(|read| !read.aggregates.is_empty()),
+        names: key_names(output),
+        lines: &lines,
+        groups: &groups,
+        reference,
         policy,
         cancel,
     };
@@ -82,20 +71,20 @@ pub(super) fn group(
     let mut null_inputs = BTreeMap::new();
     parallel::ordered(
         threads,
-        |job: &[Vec<&Member>]| -> Result<Vec<Reduced>> {
-            job.iter().map(|lines| reducer.reduce(lines)).collect()
+        |job: Range<usize>| -> Result<Vec<Reduced>> {
+            job.map(|nth| reducer.reduce(nth)).collect()
         },
         |submit| {
-            let mut rest = groups.as_slice();
-            while !rest.is_empty() {
+            let mut start = 0;
+            while start < groups.len() {
                 let mut lines = 0;
-                let filled = rest.iter().position(|group| {
-                    lines += group.len();
+                let filled = (start..groups.len()).find(|&nth| {
+                    lines += groups.at(nth).1.len();
                     lines >= LINES_PER_JOB
                 });
-                let (job, after) = rest.split_at(filled.map_or(rest.len(), |last| last + 1));
-                submit(job)?;
-                rest = after;
+                let end = filled.map_or(groups.len(), |last| last + 1);
+                submit(start..end)?;
+                start = end;
             }
             Ok(())
         },
@@ -130,24 +119,38 @@ struct Reducer<'a> {
     output: &'a Output,
     /// Whether the lines are themselves groups of another output.
     of_groups: bool,
+    /// The columns of the groups' keys.
+    names: Vec<&'a str>,
+    lines: &'a GroupedLines,
+    groups: &'a Arranged,
+    reference: ReferenceAt<'a>,
     policy: &'a Policy,
     cancel: &'a AtomicBool,
 }
 
 impl<'a> Reducer<'a> {
-    fn reduce(&self, lines: &[&Member]) -> Result<Reduced<'a>> {
+    /// Reduce the group that comes `nth` in key order.
+    fn reduce(&self, nth: usize) -> Result<Reduced<'a>> {
         let Self {
             recipe,
             output,
             of_groups,
-            policy,
+            lines: held,
+            groups,
             cancel,
+            ..
         } = *self;
         check(cancel)?;
-        let mut result = lines[0].keys.clone();
+        let (group, lines) = groups.at(nth);
+        let names = self.names.iter().map(|&name| name.to_owned());
+        let mut result: BTreeMap<String, Value> =
+            names.zip(held.key(group).iter().cloned()).collect();
         let mut skipped = vec![];
         for (i, aggregate) in output.aggregates.iter().enumerate() {
-            let values: Vec<&Value> = lines.iter().filter_map(|m| m.inputs[i].as_ref()).collect();
+            let values: Vec<&Value> = lines
+                .iter()
+                .filter_map(|&line| held.input(line, i))
+                .collect();
             if aggregate.function.reads_value() {
                 let nulls = values.iter().filter(|v| ***v == Value::Null).count();
                 if nulls > 0 {
@@ -155,7 +158,7 @@ impl<'a> Reducer<'a> {
                 }
             }
             if aggregate.context {
-                check_context(output, aggregate, lines, i, &values, policy, cancel)?;
+                self.check_context(aggregate, lines, i, &values)?;
             }
             result.insert(
                 aggregate.name.clone(),
@@ -173,10 +176,11 @@ impl<'a> Reducer<'a> {
         } else {
             Standing::Incomplete
         };
-        let standing = lines.iter().map(|m| m.standing).fold(complete, Ord::max);
+        let standings = lines.iter().map(|&line| held.standing(line));
+        let standing = standings.fold(complete, Ord::max);
         let status = RowStatus::from(standing);
         result.insert("_status".into(), status.into());
-        let read: Vec<&Causes> = lines.iter().map(|line| &line.causes).collect();
+        let read: Vec<&Causes> = lines.iter().map(|&line| held.causes(line)).collect();
         let (reason, causes) = group_reason(&output.id, &read, of_groups, &skipped);
         result.insert("_reason".into(), reason);
         // Computed columns and the final predicate read the group row itself.
@@ -224,61 +228,59 @@ impl<'a> Reducer<'a> {
             skipped,
         })
     }
-}
-
-/// A named context reduction is valid only when every non-null value of the
-/// broadcast context in the group is equal.
-fn check_context(
-    output: &Output,
-    aggregate: &GroupAggregate,
-    lines: &[&Member],
-    index: usize,
-    values: &[&Value],
-    policy: &Policy,
-    cancel: &AtomicBool,
-) -> Result<()> {
-    // `count_distinct` counts by the same key, so the two agree on what is different.
-    let mut distinct: HashSet<DistinctKey, ahash::RandomState> = HashSet::default();
-    let mut samples: Vec<&Value> = vec![];
-    for (position, &value) in values.iter().enumerate() {
-        if position % 1024 == 0 {
-            check(cancel)?;
+    /// A named context reduction is valid only when every non-null value of the
+    /// broadcast context in the group is equal.
+    fn check_context(
+        &self,
+        aggregate: &GroupAggregate,
+        lines: &[u32],
+        index: usize,
+        values: &[&Value],
+    ) -> Result<()> {
+        let (output, held) = (self.output, self.lines);
+        // `count_distinct` counts by the same key, so the two agree on what is different.
+        let mut distinct: HashSet<DistinctKey, ahash::RandomState> = HashSet::default();
+        let mut samples: Vec<&Value> = vec![];
+        for (position, &value) in values.iter().enumerate() {
+            if position % 1024 == 0 {
+                check(self.cancel)?;
+            }
+            if *value == Value::Null {
+                continue;
+            }
+            if distinct.insert(crate::scalar::distinct_key(value)?)
+                && samples.len() < Error::SAMPLE_CAP
+            {
+                samples.push(value);
+            }
         }
-        if *value == Value::Null {
-            continue;
+        if distinct.len() <= 1 {
+            return Ok(());
         }
-        if distinct.insert(crate::scalar::distinct_key(value)?) && samples.len() < Error::SAMPLE_CAP
-        {
-            samples.push(value);
-        }
+        let given = |line: &&u32| held.input(**line, index).is_some();
+        let affected = lines.iter().filter(given).count();
+        let references = lines.iter().filter(given);
+        let references = references.map(|&line| (self.reference)(held.record(line)));
+        Err(Error::new(
+            "CONTEXT_NOT_CONSTANT",
+            Phase::Aggregate,
+            format!(
+                "context reduction {} of output {} found {} different values in one group of {} lines; broadcast context is not additive and has no single value here",
+                aggregate.name,
+                output.id,
+                distinct.len(),
+                affected
+            ),
+        )
+        .with_subject(measure_subject(output, aggregate))
+        .with_check("aggregate.context")
+        .with_affected(affected, references)
+        .with_values(
+            self.policy.diagnostic_values,
+            samples
+                .iter()
+                .map(|v| crate::adapters::plain_value(v))
+                .collect(),
+        ))
     }
-    if distinct.len() <= 1 {
-        return Ok(());
-    }
-    let affected: Vec<&Member> = lines
-        .iter()
-        .copied()
-        .filter(|m| m.inputs[index].is_some())
-        .collect();
-    Err(Error::new(
-        "CONTEXT_NOT_CONSTANT",
-        Phase::Aggregate,
-        format!(
-            "context reduction {} of output {} found {} different values in one group of {} lines; broadcast context is not additive and has no single value here",
-            aggregate.name,
-            output.id,
-            distinct.len(),
-            affected.len()
-        ),
-    )
-    .with_subject(measure_subject(output, aggregate))
-    .with_check("aggregate.context")
-    .with_affected(affected.len(), affected.iter().map(|m| &m.reference))
-    .with_values(
-        policy.diagnostic_values,
-        samples
-            .iter()
-            .map(|v| crate::adapters::plain_value(v))
-            .collect(),
-    ))
 }

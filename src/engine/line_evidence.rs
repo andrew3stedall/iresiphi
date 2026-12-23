@@ -26,15 +26,14 @@ pub(super) struct GroupInputs<'a> {
 }
 
 impl<'a> GroupInputs<'a> {
-    pub(super) fn new(
+    pub(super) fn new<'k>(
         output: &'a Output,
-        keys: &BTreeMap<String, Value>,
+        keys: impl Iterator<Item = (&'k str, &'k Value)>,
         inputs: &[Option<Value>],
     ) -> Self {
         Self {
             keys: keys
-                .iter()
-                .map(|(name, value)| (name.clone(), crate::adapters::plain_value(value)))
+                .map(|(name, value)| (name.to_owned(), crate::adapters::plain_value(value)))
                 .collect(),
             measures: output
                 .aggregates

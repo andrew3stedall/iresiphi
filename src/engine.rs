@@ -10,6 +10,7 @@ mod calculated_keys;
 mod checks;
 mod engine_join;
 mod expressions;
+mod grouped_lines;
 mod groups;
 mod key_index;
 mod line;

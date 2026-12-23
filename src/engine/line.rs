@@ -4,7 +4,6 @@ use super::{
     caused_by_record, check,
     checks::ClashGroup,
     expressions::{LineTotals, OutputExpression},
-    groups::{Member, group_key},
     key_values,
     line_evidence::{GroupInputs, LineRecord},
     lines::{Chunk, LinePlan, Lines},
@@ -129,16 +128,12 @@ impl<'a> LinePlan<'a> {
         let reference = &line.view.row(&output.anchor, index).reference;
         let mut grouping = None;
         if self.grouped() {
-            let keys = values.group_keys(output);
-            grouping = recorded.then(|| GroupInputs::new(output, &keys, &inputs));
-            out.members.push(Member {
-                key: group_key(keys.values())?,
-                keys,
-                standing: settled.status.into(),
-                causes,
-                inputs,
-                reference: reference.clone(),
-            });
+            let named = |name: &&str| values.named.get(*name).unwrap_or(&Value::Null);
+            let key: smallvec::SmallVec<[&Value; 8]> = self.key_names.iter().map(named).collect();
+            let keys = self.key_names.iter().copied().zip(key.iter().copied());
+            grouping = recorded.then(|| GroupInputs::new(output, keys, &inputs));
+            let standing = settled.status.into();
+            out.grouped.push(index, &key, standing, causes, inputs)?;
         } else if !excluded {
             self.write(values, &settled, causes, reference, out)?;
         }
@@ -218,16 +213,6 @@ impl LineValues<'_> {
             self.named.insert("_status".into(), status);
             self.named.insert("_reason".into(), settled.reason.clone());
         }
-    }
-
-    /// The values of the columns `output` groups by.
-    fn group_keys(&self, output: &Output) -> BTreeMap<String, Value> {
-        let value = |name: &String| self.named.get(name).cloned().unwrap_or(Value::Null);
-        output
-            .group_by
-            .iter()
-            .map(|name| (name.clone(), value(name)))
-            .collect()
     }
 }
 
