@@ -3,7 +3,10 @@
 //! There is one for every line the output selects, so each takes little memory. The
 //! values that lines of a group share are kept once for the group, and what the lines
 //! differ in stands in shared lists instead of objects of their own.
-use super::{reasons::Causes, status::Standing};
+use super::{
+    reasons::{Causes, NO_CAUSES},
+    status::Standing,
+};
 use crate::model::*;
 use std::collections::{HashMap, hash_map::Entry};
 
@@ -185,10 +188,9 @@ impl GroupedLines {
 
     /// Why `line` did not resolve.
     pub(super) fn causes(&self, line: u32) -> &Causes {
-        const NONE: &Causes = &Vec::new();
         match self.causes.binary_search_by_key(&line, |(line, _)| *line) {
             Ok(at) => &self.causes[at].1,
-            Err(_) => NONE,
+            Err(_) => NO_CAUSES,
         }
     }
 }

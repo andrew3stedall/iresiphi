@@ -605,37 +605,38 @@ fn explain_names_the_output_and_columns_a_summary_reads() {
     assert!(!nodes.iter().any(|n| n["id"] == "source:review"));
 }
 
-#[test]
-fn kept_rows_count_once_until_the_last_summary_has_read_them() {
-    /// The least `limits.retained_bytes` that a bundle of `outputs` needs.
-    fn least(outputs: &[Json]) -> usize {
-        let mut f = fixture(outputs);
-        let (mut fails, mut works) = (0, 1 << 20);
-        while works - fails > 1 {
-            let limit = (fails + works) / 2;
-            f.policy.limits.retained_bytes = limit;
-            let bundle = f.root.path().join(format!("bundle{limit}"));
-            let report = ExecutionContext::default().run_bundle(
-                &f.recipe(),
-                &f.bindings,
-                &f.policy,
-                &bundle,
-                &AtomicBool::new(false),
-            );
-            match report
-                .diagnostics
-                .iter()
-                .find(|d| d.severity.as_str() == "error")
-            {
-                None => works = limit,
-                Some(error) => {
-                    assert_eq!(error.code, "RESOURCE_LIMIT", "{}", error.message);
-                    fails = limit;
-                }
+/// The least `limits.retained_bytes` that a bundle of `outputs` needs.
+fn least(outputs: &[Json]) -> usize {
+    let mut f = fixture(outputs);
+    let (mut fails, mut works) = (0, 1 << 20);
+    while works - fails > 1 {
+        let limit = (fails + works) / 2;
+        f.policy.limits.retained_bytes = limit;
+        let bundle = f.root.path().join(format!("bundle{limit}"));
+        let report = ExecutionContext::default().run_bundle(
+            &f.recipe(),
+            &f.bindings,
+            &f.policy,
+            &bundle,
+            &AtomicBool::new(false),
+        );
+        match report
+            .diagnostics
+            .iter()
+            .find(|d| d.severity.as_str() == "error")
+        {
+            None => works = limit,
+            Some(error) => {
+                assert_eq!(error.code, "RESOURCE_LIMIT", "{}", error.message);
+                fails = limit;
             }
         }
-        works
     }
+    works
+}
+
+#[test]
+fn kept_rows_count_once_until_the_last_summary_has_read_them() {
     let total = |id: &str, anchor: &str| summary(id, anchor, &[], &[("n", "count_records", "id")]);
     let one = least(&[total("t1", "review")]);
     assert!(one > least(&[]));
@@ -665,6 +666,21 @@ fn kept_rows_count_once_until_the_last_summary_has_read_them() {
         total("t3", "third"),
     ];
     assert!(least(&together) > one);
+}
+
+#[test]
+fn window_values_count_and_so_do_their_rows_when_a_later_output_reads_them() {
+    let ranked = json!({"id":"ranked","anchor":"review",
+        "columns":[{"name":"id","expr":own("review","id")}],
+        "windows":[{"name":"nth","function":"row_number","partition_by":["region"],
+            "order_by":[{"field":"id"}]}]});
+    let total = |anchor: &str| summary("total", anchor, &[], &[("n", "count_records", "id")]);
+    let read = least(&[total("review")]);
+    let windowed = least(std::slice::from_ref(&ranked));
+    assert!(windowed > read);
+    // Kept beside the rows they are made from.
+    let kept = least(&[ranked, total("ranked")]);
+    assert!(kept > windowed, "{kept} is not more than {windowed}");
 }
 
 fn divide(left: Json, right: Json) -> Json {

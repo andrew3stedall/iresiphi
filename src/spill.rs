@@ -332,12 +332,24 @@ impl<'a> Reader<'a> {
 /// location. The bytes stay in memory, so they carry no checksum.
 pub(crate) fn encode_key(to: &mut Vec<u8>, row: &Row, keep: &FieldNames) {
     let mut fields = row.fields.iter();
-    for name in keep.iter() {
+    let values = keep.iter().map(|name| {
         let value = fields.find(|(held, _)| *held == name);
         let (_, value) = value.expect("a record holds every projected field");
-        put_value(to, ValueRef::from(value));
+        ValueRef::from(value)
+    });
+    encode_key_values(to, values, &row.reference.location);
+}
+
+/// Append a record of `values` at `location` as [`encode_key`] does.
+pub(crate) fn encode_key_values<'a>(
+    to: &mut Vec<u8>,
+    values: impl Iterator<Item = ValueRef<'a>>,
+    location: &str,
+) {
+    for value in values {
+        put_value(to, value);
     }
-    put_text(to, &row.reference.location);
+    put_text(to, location);
 }
 
 const KEY_RECORD: &str = "a key record reads as it was written";
