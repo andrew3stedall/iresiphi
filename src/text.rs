@@ -109,6 +109,13 @@ pub struct RegexPattern {
     compiled: std::sync::Arc<std::sync::OnceLock<Option<regex::Regex>>>,
 }
 
+/// Whether it has been compiled makes no difference.
+impl PartialEq for RegexPattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.pattern == other.pattern
+    }
+}
+
 impl RegexPattern {
     pub fn new(pattern: impl Into<String>) -> Self {
         Self {

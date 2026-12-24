@@ -59,6 +59,11 @@ pub(super) struct BatchErrors {
 }
 
 impl BatchErrors {
+    /// Start in the middle of a batch that already has `error`.
+    pub(super) fn holding(error: Option<Error>) -> Self {
+        Self { held: error }
+    }
+
     /// Apply one part, in order, unless the batch already has an error. `apply` gets
     /// the error of the part's own line, to return once it has applied the rest.
     pub(super) fn apply(

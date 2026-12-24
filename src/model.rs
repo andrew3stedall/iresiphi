@@ -362,7 +362,7 @@ pub enum OnZero {
 fn half_even() -> crate::scalar::Rounding {
     crate::scalar::Rounding::HalfEven
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Expr {
     Literal {
@@ -657,7 +657,7 @@ names! {
     }
 }
 /// Exact rank and interpolation choices for a median or percentile.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OrderStatistic {
     /// Exact fraction in [0, 1]. Median always uses 0.5.
@@ -791,7 +791,7 @@ impl Output {
             .chain(self.stack.iter().map(String::as_str))
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Column {
     pub name: String,

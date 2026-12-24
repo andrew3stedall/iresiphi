@@ -30,6 +30,7 @@ mod reading;
 mod reasons;
 mod records;
 mod report;
+mod shared_lines;
 mod status;
 mod summaries;
 mod temporal;

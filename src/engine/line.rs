@@ -58,11 +58,80 @@ pub(super) struct Settled {
     agreed: bool,
 }
 
+/// A line as far as its eligibility and columns.
+struct Begun<'p, 'a> {
+    line: Line<'p, 'a>,
+    values: LineValues<'p>,
+    totals: LineTotals,
+}
+
+impl<'p, 'a> Begun<'p, 'a> {
+    /// The same line for the output of `plan`, which begins every line as this one's
+    /// output does.
+    fn shared_with(&self, plan: &'p LinePlan<'a>) -> Self {
+        debug_assert!(!plan.ordered, "a grouped output reads its values by name");
+        let Self {
+            line,
+            values,
+            totals,
+        } = self;
+        let named = if line.plan.ordered {
+            let names = plan.output.columns.iter().map(|c| c.name.clone());
+            let values = values.ordered.iter().map(|value| value.as_ref().clone());
+            names.zip(values).collect()
+        } else {
+            values.named.clone()
+        };
+        Self {
+            line: Line {
+                plan,
+                index: line.index,
+                view: line.view,
+                reasons: line.reasons.clone(),
+                tier_evidence: line.tier_evidence.clone(),
+                hops: line.hops.clone(),
+            },
+            values: LineValues {
+                named,
+                ordered: smallvec::SmallVec::new(),
+            },
+            // Slots are numbered from the first column on, so those of equal columns
+            // are equal.
+            totals: totals.clone(),
+        }
+    }
+}
+
 impl<'a> LinePlan<'a> {
-    /// Calculate line `index` and give what it produced to `out`.
-    pub(super) fn line(&self, index: usize, chunk: &Chunk<'_>, out: &mut Lines) -> Result<()> {
-        let output = self.output;
+    /// Calculate line `index` and give what it produced to `out`. `next` is the output
+    /// that shares this pass, and is dropped when it cannot make the line.
+    pub(super) fn line(
+        &self,
+        index: usize,
+        chunk: &Chunk<'_>,
+        out: &mut Lines,
+        next: &mut Option<(&LinePlan<'a>, Lines)>,
+    ) -> Result<()> {
         check(self.inputs.cancel)?;
+        let Some(begun) = self.begin_line(index, chunk)? else {
+            return Ok(());
+        };
+        if let Some((plan, made)) = next
+            && plan
+                .finish_line(begun.shared_with(plan), chunk, made)
+                .is_err()
+        {
+            *next = None;
+        }
+        self.finish_line(begun, chunk, out)
+    }
+
+    /// The columns of line `index`, or `None` when the line is not eligible.
+    fn begin_line<'p>(
+        &'p self,
+        index: usize,
+        chunk: &'p Chunk<'_>,
+    ) -> Result<Option<Begun<'p, 'a>>> {
         let mut line = Line {
             plan: self,
             index,
@@ -72,10 +141,31 @@ impl<'a> LinePlan<'a> {
             hops: vec![],
         };
         if !line.eligible()? {
-            return Ok(());
+            return Ok(None);
         }
+        let (values, totals) = line.columns()?;
+        Ok(Some(Begun {
+            line,
+            values,
+            totals,
+        }))
+    }
+
+    /// Finish a line for this output and give what it produced to `out`.
+    fn finish_line<'p>(
+        &'p self,
+        begun: Begun<'p, 'a>,
+        chunk: &'p Chunk<'_>,
+        out: &mut Lines,
+    ) -> Result<()> {
+        let output = self.output;
+        let Begun {
+            mut line,
+            mut values,
+            mut totals,
+        } = begun;
+        let index = line.index;
         out.eligible += 1;
-        let (mut values, mut totals) = line.columns()?;
         line.graduated(&mut values.named)?;
         let inputs = line.measure_inputs(&values.named, &mut totals)?;
         let parent = line.parent(&mut values.named);
