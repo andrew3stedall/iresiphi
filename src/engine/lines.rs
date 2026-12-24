@@ -10,6 +10,7 @@ use super::{
     lookups::{Matches, Outcome, detail_parents},
     matched::MatchLists,
     records::{CalculationReads, Fetched, Records, View, fetch_batch, spill_projections},
+    shared_lines::SharedPlan,
     status::RowStatus,
     totals::{Numeric, ScopeTotals},
     unwritten::{Recorded, Unwritten},
@@ -175,7 +176,7 @@ impl<'a> LinePlan<'a> {
             key_names: key_names(output),
             grouped_lines: GroupedLines::new(output),
             filter,
-            projections: calculation_reads(inputs, output),
+            projections: calculation_reads(inputs, &[output]),
             numeric_slots: kinds
                 .iter()
                 .flat_map(|kinds| kinds.keys())
@@ -250,65 +251,98 @@ impl<'a> LinePlan<'a> {
         )
     }
 
-    /// Calculate one chunk of lines. Lines share nothing: what one produces goes to
-    /// its chunk, and chunks are applied in order.
-    pub(super) fn calculate<'u>(&self, job: LineJob, unwritten: &'u Unwritten) -> Lines<'u> {
-        let mut out = Lines::new(
+    /// Nothing made yet of the lines of `part`.
+    pub(super) fn begin<'u>(&self, part: Part, unwritten: &'u Unwritten) -> Lines<'u> {
+        Lines::new(
             self.grouped_lines.part(),
             self.columns.clone(),
-            job.part.clone(),
+            part,
             unwritten,
-        );
-        let fetched = match self.fetch(job.part.lines.clone()) {
+        )
+    }
+
+    /// Calculate one chunk of lines, and those of the output that shares this pass.
+    /// Lines share nothing: what one produces goes to its chunk, and chunks are applied
+    /// in order. The second result is `None` when nothing shares the pass or when the
+    /// other output has to calculate the chunk itself. Its error does not matter here:
+    /// it meets it again in its own pass.
+    pub(super) fn calculate<'u>(
+        &self,
+        job: LineJob,
+        unwritten: &'u Unwritten,
+        shared: Option<&'u SharedPlan<'a>>,
+    ) -> (Lines<'u>, Option<Lines<'u>>) {
+        let lines = job.part.lines.clone();
+        let mut out = self.begin(job.part.clone(), unwritten);
+        // A failure to read what only the other output needs is not this one's.
+        let both = shared.and_then(|shared| {
+            let made = shared.begin(&job.part)?;
+            let fetched = self.fetch_fields(lines.clone(), shared.reads.as_ref());
+            Some((shared, made, fetched.ok()?))
+        });
+        let (fetched, whole, mut next) = match both {
+            Some((shared, made, fetched)) => {
+                let next = Some((&shared.plan, made));
+                (Ok(fetched), shared.reads.is_none(), next)
+            }
+            None => (self.fetch(lines.clone()), self.projections.is_none(), None),
+        };
+        let fetched = match fetched {
             Ok(fetched) => fetched,
             Err(error) => {
                 out.failure = Some(Failure::Read(error));
-                return out;
+                return (out, None);
             }
         };
         let chunk = Chunk {
             job: &job,
             fetched,
+            whole,
             complete: OnceCell::new(),
         };
-        for index in job.part.lines.clone() {
-            if let Err(error) = self.line(index, &chunk, &mut out) {
+        for index in lines {
+            if let Err(error) = self.line(index, &chunk, &mut out, &mut next) {
                 let view = chunk.view(self);
                 let reference = &view.row(&self.output.anchor, index).reference;
                 out.failure = Some(Failure::Line(at_record(error, reference)));
                 break;
             }
         }
-        out
+        (out, next.map(|(_, made)| made))
     }
 }
 
-/// The fields that calculating `output` reads from records the run does not hold,
-/// or `None` when it has to read them whole.
-fn calculation_reads<'a>(inputs: Inputs<'a>, output: &'a Output) -> Option<CalculationReads<'a>> {
+/// The fields that calculating `outputs`, which have the same anchor, reads from
+/// records the run does not hold, or `None` when it has to read them whole.
+pub(super) fn calculation_reads<'a>(
+    inputs: Inputs<'a>,
+    outputs: &[&'a Output],
+) -> Option<CalculationReads<'a>> {
     let Records {
         streams,
         populations,
         ..
     } = inputs.records;
     if inputs.full_evidence()
-        || !output.graduated.is_empty()
+        || outputs.iter().any(|output| !output.graduated.is_empty())
         || !(streams.spills() || !populations.is_empty())
     {
         return None;
     }
-    let measures = output
-        .aggregates
-        .iter()
-        .flat_map(|aggregate| std::iter::once(&aggregate.expr).chain(&aggregate.filter));
-    let expressions = output
-        .columns
-        .iter()
-        .map(|column| &column.expr)
-        .chain(&output.eligibility)
-        .chain(&output.filter)
-        .chain(measures);
-    let reads = spill_projections(inputs.records, expressions, (&output.anchor, &[]));
+    let expressions = outputs.iter().flat_map(|output| {
+        let measures = output
+            .aggregates
+            .iter()
+            .flat_map(|aggregate| std::iter::once(&aggregate.expr).chain(&aggregate.filter));
+        output
+            .columns
+            .iter()
+            .map(|column| &column.expr)
+            .chain(&output.eligibility)
+            .chain(&output.filter)
+            .chain(measures)
+    });
+    let reads = spill_projections(inputs.records, expressions, (&outputs[0].anchor, &[]));
     (!reads.projections.is_empty() || !populations.is_empty()).then_some(reads)
 }
 
@@ -317,6 +351,8 @@ pub(super) struct Chunk<'j> {
     job: &'j LineJob,
     /// Records read back from disk, with only the fields calculating needs.
     fetched: Fetched,
+    /// Whether those records have all their fields.
+    whole: bool,
     /// The same records whole, read when a line first records evidence. Lines of a
     /// chunk often share candidates, so they are read together.
     complete: OnceCell<Fetched>,
@@ -339,7 +375,7 @@ impl Chunk<'_> {
     /// The records as evidence shows them: whole.
     pub(super) fn complete_view<'v>(&'v self, plan: &'v LinePlan<'_>) -> Result<View<'v>> {
         let view = self.view(plan);
-        if plan.projections.is_none() {
+        if self.whole {
             return Ok(view);
         }
         if self.complete.get().is_none() {

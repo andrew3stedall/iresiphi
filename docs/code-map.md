@@ -147,6 +147,8 @@ the recipe gives.
 - `grouped_lines.rs` holds the lines of a grouped output until all of them are known.
   `groups.rs` then reduces them to one row per group, on worker threads, and each is
   written as soon as those before it are.
+- `shared_lines.rs` lets one pass calculate the lines of two outputs, when a grouped
+  output repeats the columns of the output before it.
 - `made_rows.rs` has the rows and evidence a worker made for a grouped output or one that
   reads another, until they are written.
 - `finished_rows.rs` keeps the rows of an output that later outputs read.

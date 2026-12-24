@@ -280,7 +280,7 @@ pub(super) fn features(recipe: &Recipe) -> BTreeMap<&str, &Expr> {
 }
 
 /// The totals over details of one line that were needed so far, by slot.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct LineTotals(Vec<Option<Value>>);
 
 /// An expression of an output, with the detail aggregates it needs in the order they

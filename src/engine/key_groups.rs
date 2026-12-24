@@ -95,6 +95,13 @@ impl KeyGroups {
     /// Add the items of `later`, a [`Self::part`] of this, after these. Gives the groups
     /// of `later` that are new here, in their order.
     pub(super) fn append(&mut self, later: Self) -> Vec<usize> {
+        debug_assert!(
+            later
+                .keys
+                .iter()
+                .all(|(hash, key)| self.hashing.hash_one(&**key) == *hash),
+            "equal keys only meet when both sides take the same hash"
+        );
         let mut added = Vec::new();
         let mut numbers = Vec::with_capacity(later.keys.len());
         for (nth, (hash, key)) in later.keys.into_iter().enumerate() {
