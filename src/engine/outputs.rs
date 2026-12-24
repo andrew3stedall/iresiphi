@@ -11,6 +11,7 @@ use super::{
     groups::group,
     key_values,
     lines::{Allocated, Decoder, Inputs, LineJob, LinePlan, Lines},
+    made_rows::RowMaker,
     populations::{Materialized, population_activity},
     progress::Progress,
     records::Records,
@@ -352,7 +353,7 @@ impl<'a, 'r> Written<'a, 'r> {
             lines.or_insert_with(|| vec![None; count]);
         }
         let mut tally = Tally {
-            grouped: GroupedLines::new(plan.output),
+            grouped: plan.grouped_lines.part(),
             ..Tally::default()
         };
         let mut errors = BatchErrors::default();
@@ -439,14 +440,16 @@ impl<'a, 'r> Written<'a, 'r> {
         let lines = std::mem::take(&mut tally.grouped);
         let line_count = lines.len();
         let anchors = records.every(&output.anchor);
+        let maker = RowMaker::new(output, &self.results, &self.finished);
         let grouping = group(
             records.recipe,
             output,
+            &maker,
             lines,
             &|record| anchors.at(record).reference(),
             self.inputs.policy,
             self.inputs.cancel,
-            summaries::group_writer(output, &mut self.results, &mut self.finished),
+            |made| made.write(&output.id, &mut self.results, &mut self.finished),
         )?;
         let matched = tally.status(RowStatus::Matched);
         Ok(serde_json::json!({

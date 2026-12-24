@@ -11,10 +11,12 @@ use super::{
 use crate::{
     held::{KeyRecord, KeyTable},
     model::*,
+    parallel,
     record::{FieldMap, FieldNames},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -81,7 +83,12 @@ pub(super) struct KeptRow<'a> {
     pub(super) causes: &'a Causes,
 }
 
-impl KeptRow<'_> {
+impl<'a> KeptRow<'a> {
+    /// The value of column `name`.
+    pub(super) fn value(&self, name: &str) -> ValueRef<'a> {
+        self.record.value(name)
+    }
+
     pub(super) fn values(&self) -> FieldMap<Value> {
         self.record.to_fields()
     }
@@ -128,26 +135,50 @@ impl FinishedRows {
             causes,
         }
     }
+}
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = KeptRow<'_>> {
-        (0..self.len()).map(|index| self.at(index))
-    }
+/// Rows one worker reads at a time.
+const ROWS_PER_JOB: usize = 1024;
 
-    /// Add column `name` of every row to `values`.
-    pub(super) fn read_column<'a>(
-        &'a self,
-        name: &str,
-        values: &mut Vec<ValueRef<'a>>,
-        cancel: &AtomicBool,
-    ) -> Result<()> {
-        for index in 0..self.len() {
-            if index % 1024 == 0 {
-                check(cancel)?;
-            }
-            values.push(self.records.at(index).value(name));
-        }
-        Ok(())
-    }
+/// Make something of every one of `count` rows, a part at a time, and give it to `take`
+/// in row order.
+pub(super) fn in_parts<T: Send>(
+    count: usize,
+    cancel: &AtomicBool,
+    make: impl Fn(Range<usize>) -> Result<T> + Sync,
+    mut take: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    let threads = match count > ROWS_PER_JOB {
+        true => parallel::workers(),
+        false => 1,
+    };
+    parallel::ordered(
+        threads,
+        |rows| {
+            check(cancel)?;
+            make(rows)
+        },
+        |submit| {
+            let mut starts = (0..count).step_by(ROWS_PER_JOB);
+            starts.try_for_each(|start| submit(start..count.min(start + ROWS_PER_JOB)))
+        },
+        |made| take(made?),
+    )
+}
+
+/// The rows at `range` among those of `tables`, which continue each other, each with the
+/// table it is in.
+pub(super) fn rows_at(
+    tables: &[Arc<FinishedRows>],
+    range: Range<usize>,
+) -> impl Iterator<Item = (usize, KeptRow<'_>)> {
+    let mut before = 0;
+    tables.iter().enumerate().flat_map(move |(nth, rows)| {
+        let inside = |at: usize| at.saturating_sub(before).min(rows.len());
+        let part = inside(range.start)..inside(range.end);
+        before += rows.len();
+        part.map(move |at| (nth, rows.at(at)))
+    })
 }
 
 /// The finished rows that later outputs still have to read.
@@ -296,21 +327,57 @@ mod tests {
             expected.push((values, status, reason, causes, reference));
         }
         assert_eq!(kept.len(), expected.len());
-        for (row, (values, status, reason, causes, reference)) in kept.iter().zip(&expected) {
+        for (i, (values, status, reason, causes, reference)) in expected.iter().enumerate() {
+            let row = kept.at(i);
             assert!(row.values().keys().eq(names.iter()));
             assert!(row.values().values().eq(values));
             assert!(row.status == *status && row.causes == causes);
             assert_eq!(row.reason, reason);
             assert_eq!(row.reference(), *reference);
         }
-        let mut names = Vec::new();
-        kept.read_column("name", &mut names, &AtomicBool::new(false))
-            .unwrap();
+        let name = |i: usize| kept.at(i).value("name").to_value();
         assert!(
-            names
-                .iter()
-                .map(|v| v.to_value())
-                .eq(expected.iter().map(|e| e.0[2].clone()))
+            (0..kept.len())
+                .map(name)
+                .eq(expected.into_iter().map(|e| e.0[2].clone()))
         );
+    }
+
+    #[test]
+    fn rows_are_read_across_the_tables_they_are_in() {
+        let names: FieldNames = Arc::new(vec!["n".to_string()]);
+        let table = |numbers: Range<usize>| {
+            let mut rows = FinishedRows::new(names.clone());
+            for n in numbers {
+                let row = [("n", n.to_string()), ("_reason", String::new())];
+                let row = row.map(|(name, value)| (name.to_string(), text(value)));
+                let reference = SourceReference {
+                    source: "s".into(),
+                    binding: "b".into(),
+                    fingerprint: "f".into(),
+                    location: n.to_string(),
+                };
+                let status = RowStatus::Matched;
+                let row = FinishedRow::new(&names, &row.into(), status, vec![], reference);
+                rows.push(row.unwrap()).unwrap();
+            }
+            Arc::new(rows)
+        };
+        let tables = [
+            table(0..0),
+            table(0..3),
+            table(3..3),
+            table(3..4),
+            table(4..9),
+        ];
+        let of = |n| [1, 1, 1, 3, 4, 4, 4, 4, 4][n];
+        for start in 0..=9 {
+            for end in start..=9 {
+                let read = rows_at(&tables, start..end)
+                    .map(|(table, row)| (table, row.value("n").to_value()));
+                let expected = (start..end).map(|n| (of(n), text(n.to_string())));
+                assert!(read.eq(expected), "{start}..{end}");
+            }
+        }
     }
 }

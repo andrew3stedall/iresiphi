@@ -587,3 +587,69 @@ fn a_stack_is_not_totalled_again_and_is_drawn_from_every_part() {
     into_lines.sort_unstable();
     assert_eq!(into_lines, ["output:a_lines", "output:b_lines"]);
 }
+
+/// Workers read a long stack in parts, which start and end anywhere in the outputs it
+/// stacks. Its rows, their evidence and what reads them are in order all the same.
+#[test]
+fn a_long_stack_keeps_the_order_of_its_parts() {
+    let mut doc = document();
+    let numbered = json!({"id": "numbered", "anchor": "lines", "columns": columns("lines", &["carrier", "line"]),
+        "windows": [{"name": "nth", "function": "row_number", "partition_by": [],
+            "order_by": [{"field": "carrier"}, {"field": "line"}]}]});
+    doc["outputs"].as_array_mut().unwrap().push(numbered);
+    let recipe = load(&doc);
+    for (from_a, from_b) in [(0, 3000), (1500, 2600), (1024, 1024), (3000, 0), (60, 50)] {
+        let dir = tempfile::tempdir().unwrap();
+        let lines: Vec<_> = (0..from_a)
+            .map(|i| json!({"line": format!("{i:05}"), "charge": "1.00"}))
+            .collect();
+        let a = json!({"carrier": "A", "invoices": [
+            {"invoice": "1", "period": "2026-11", "fuel": "5.00", "lines": lines}]});
+        let mut b = "carrier,invoice,period,line,charge,fuel\n".to_string();
+        for i in 0..from_b {
+            b += &format!("B,1,2026-11,{i:05},2.00,0.50\n");
+        }
+        let bindings = bindings(dir.path(), &a.to_string(), &b);
+        let report = run(&recipe, &bindings, &policy(dir.path()));
+        assert_eq!(
+            report.status.as_str(),
+            "succeeded",
+            "{:?}",
+            report.diagnostics
+        );
+        let expected: Vec<Vec<String>> = (0..from_a)
+            .map(|i| vec!["A".to_string(), format!("{i:05}")])
+            .chain((0..from_b).map(|i| vec!["B".to_string(), format!("{i:05}")]))
+            .collect();
+        assert_eq!(rows(&report, "lines", &["carrier", "line"]), expected);
+        assert_eq!(rows(&report, "numbered", &["carrier", "line"]), expected);
+        let nth = rows(&report, "numbered", &["nth"]);
+        assert!((1..=expected.len()).map(|n| vec![n.to_string()]).eq(nth));
+        for output in ["lines", "numbered", "by_carrier_period"] {
+            let records = report.evidence.iter().filter(|r| r["output"] == output);
+            let found: Vec<_> = records
+                .map(|r| {
+                    let original = |name: &str| r["original"][name].as_str().unwrap().to_string();
+                    vec![original("carrier"), original("line")]
+                })
+                .collect();
+            assert_eq!(found, expected, "{output}");
+        }
+        let totals = [("A", from_a, from_a), ("B", from_b, 2 * from_b)]
+            .into_iter()
+            .filter(|(_, lines, _)| *lines > 0)
+            .map(|(carrier, lines, charge)| {
+                vec![
+                    carrier.to_string(),
+                    lines.to_string(),
+                    format!("{charge}.00"),
+                ]
+            });
+        let summary = rows(
+            &report,
+            "by_carrier_period",
+            &["carrier", "lines", "charge"],
+        );
+        assert!(totals.eq(summary));
+    }
+}

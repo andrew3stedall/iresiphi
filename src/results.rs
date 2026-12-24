@@ -402,11 +402,6 @@ impl<'r> Results<'r> {
     pub(crate) fn columns(&self, table: &str) -> Option<Vec<String>> {
         self.rows.columns(table)
     }
-    pub(crate) fn row(&mut self, table: &str, row: BTreeMap<String, Value>) -> Result<()> {
-        let bytes = size(&row)?;
-        self.count_row(table, bytes)?;
-        self.rows.row(table, row)
-    }
     fn count_row(&mut self, table: &str, bytes: usize) -> Result<()> {
         self.add(bytes)?;
         match self.tables.get_mut(table) {

@@ -83,6 +83,8 @@ pub(super) struct LinePlan<'a> {
     pub(super) measures: Vec<(OutputExpression<'a>, Option<OutputExpression<'a>>)>,
     /// The columns of a grouped output's keys.
     pub(super) key_names: Vec<&'a str>,
+    /// None of the lines of a grouped output, which each chunk makes a part of.
+    pub(super) grouped_lines: GroupedLines,
     /// What selects lines. The filter of a grouped output selects groups instead.
     pub(super) filter: Option<OutputExpression<'a>>,
     /// The fields the calculation reads back from disk, when that is not all.
@@ -171,6 +173,7 @@ impl<'a> LinePlan<'a> {
             expressions,
             measures,
             key_names: key_names(output),
+            grouped_lines: GroupedLines::new(output),
             filter,
             projections: calculation_reads(inputs, output),
             numeric_slots: kinds
@@ -251,7 +254,7 @@ impl<'a> LinePlan<'a> {
     /// its chunk, and chunks are applied in order.
     pub(super) fn calculate<'u>(&self, job: LineJob, unwritten: &'u Unwritten) -> Lines<'u> {
         let mut out = Lines::new(
-            self.output,
+            self.grouped_lines.part(),
             self.columns.clone(),
             job.part.clone(),
             unwritten,
@@ -433,7 +436,7 @@ pub(super) struct Lines<'u> {
 
 impl<'u> Lines<'u> {
     fn new(
-        output: &Output,
+        grouped: GroupedLines,
         columns: Option<Arc<[String]>>,
         part: Part,
         unwritten: &'u Unwritten,
@@ -451,7 +454,7 @@ impl<'u> Lines<'u> {
             statuses: BTreeMap::new(),
             resolved: Vec::new(),
             locations: Vec::new(),
-            grouped: GroupedLines::new(output),
+            grouped,
             totals: ScopeTotals::default(),
             finished: Vec::new(),
             excluded_unresolved: 0,

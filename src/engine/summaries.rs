@@ -1,10 +1,11 @@
 //! Outputs that read the finished rows of others: to group them, or to stack them and
-//! add windows.
+//! add windows. Workers read the rows and make those of the output; what they made is
+//! taken back in order.
 use super::{
-    check, engine_error,
-    finished_rows::{Finished, FinishedRow, FinishedRows, KeptRow},
+    finished_rows::{Finished, KeptRow, in_parts, rows_at},
     grouped_lines::{GroupedLines, key_names},
-    groups::{GroupRow, group},
+    groups::group,
+    made_rows::{MadeRows, OutputRow, RowMaker},
     status::Standing,
     tag_expr, tag_measure, tag_measure_filter,
 };
@@ -16,42 +17,19 @@ use crate::{
 };
 use std::{
     collections::BTreeMap,
+    ops::Range,
     sync::{Arc, atomic::AtomicBool},
 };
 
-/// Writes each row of a grouped output to the results, and keeps it for its readers.
-pub(super) fn group_writer<'w>(
-    output: &'w Output,
-    results: &'w mut Results<'_>,
-    finished: &'w mut Finished<'_>,
-) -> impl FnMut(GroupRow) -> Result<()> + 'w {
-    let names = finished.names(&output.id);
-    let id: Arc<str> = output.id.as_str().into();
-    // A group is made from many records, so it has no file of its own.
-    let no_file: Arc<str> = "".into();
-    move |group| {
-        let GroupRow {
-            values: row,
-            status,
-            causes,
-        } = group;
-        if let Some(names) = &names {
-            let keys: BTreeMap<&str, serde_json::Value> = output
-                .group_by
-                .iter()
-                .map(|name| (name.as_str(), crate::adapters::plain_value(&row[name])))
-                .collect();
-            let reference = SourceReference {
-                source: id.clone(),
-                binding: id.clone(),
-                fingerprint: no_file.clone(),
-                location: serde_json::to_string(&keys).map_err(engine_error)?,
-            };
-            let row = FinishedRow::new(names, &row, status, causes, reference)?;
-            finished.keep(&output.id, row)?;
-        }
-        results.row(&output.id, row)
-    }
+/// How many of the rows an output read had each standing.
+type Standings = BTreeMap<Standing, usize>;
+
+/// The rows of a grouped output's lines, as one worker read them.
+struct Read {
+    lines: GroupedLines,
+    standings: Standings,
+    /// The evidence of the lines.
+    evidence: MadeRows,
 }
 
 /// Summarise the rows of the output that `output` reads: its counts for the
@@ -72,62 +50,78 @@ pub(super) fn summarise<'a>(
     }
     let rows = finished.rows(&output.anchor);
     let names = key_names(output);
+    let maker = RowMaker::new(output, results, finished);
     let mut lines = GroupedLines::new(output);
-    let mut standings: BTreeMap<Standing, usize> = BTreeMap::new();
-    for (index, row) in rows.iter().enumerate() {
-        if index % 1024 == 0 {
-            check(cancel)?;
+    let empty = lines.part();
+    let read = |part: Range<usize>| {
+        let mut lines = empty.part();
+        let mut standings = Standings::new();
+        let mut evidence = maker.start();
+        for index in part {
+            let row = rows.at(index);
+            let standing = Standing::from(row.status);
+            *standings.entry(standing).or_default() += 1;
+            let read = row.values();
+            let (values, inputs) = given(recipe, output, &read, row)?;
+            let key: Vec<&Value> = names.iter().map(|name| &values[name]).collect();
+            if full_evidence || standing != Standing::Matched {
+                let original = read
+                    .iter()
+                    .map(|(name, value)| (name.clone(), crate::adapters::plain_value(value)))
+                    .collect();
+                let reference = row.reference();
+                let record = evidence::Primary {
+                    aggregate_inputs: Some(
+                        output
+                            .aggregates
+                            .iter()
+                            .zip(&inputs)
+                            .map(|(a, input)| (a.name.as_str(), input.is_some()))
+                            .collect(),
+                    ),
+                    allocations: None,
+                    duplicates: vec![],
+                    excluded: None,
+                    group: Some(
+                        names
+                            .iter()
+                            .zip(&key)
+                            .map(|(&k, v)| (k.to_owned(), crate::adapters::plain_value(v)))
+                            .collect(),
+                    ),
+                    member: None,
+                    original: &original,
+                    output: &output.id,
+                    parent: None,
+                    reason: row.reason.clone(),
+                    relationships: smallvec::SmallVec::new(),
+                    source: (&reference).into(),
+                    status: row.status,
+                    tiers: BTreeMap::new(),
+                };
+                evidence.record(&record)?;
+            }
+            lines.push(index, &key, standing, row.causes.clone(), inputs)?;
         }
-        let standing = Standing::from(row.status);
-        *standings.entry(standing).or_default() += 1;
-        let read = row.values();
-        let (values, inputs) = given(recipe, output, &read, row)?;
-        let key: Vec<&Value> = names.iter().map(|name| &values[name]).collect();
-        if full_evidence || standing != Standing::Matched {
-            let original = read
-                .iter()
-                .map(|(name, value)| (name.clone(), crate::adapters::plain_value(value)))
-                .collect();
-            let reference = row.reference();
-            let record = evidence::Primary {
-                aggregate_inputs: Some(
-                    output
-                        .aggregates
-                        .iter()
-                        .zip(&inputs)
-                        .map(|(a, input)| (a.name.as_str(), input.is_some()))
-                        .collect(),
-                ),
-                allocations: None,
-                duplicates: vec![],
-                excluded: None,
-                group: Some(
-                    names
-                        .iter()
-                        .zip(&key)
-                        .map(|(&k, v)| (k.to_owned(), crate::adapters::plain_value(v)))
-                        .collect(),
-                ),
-                member: None,
-                original: &original,
-                output: &output.id,
-                parent: None,
-                reason: row.reason.clone(),
-                relationships: smallvec::SmallVec::new(),
-                source: (&reference).into(),
-                status: row.status,
-                tiers: BTreeMap::new(),
-            };
-            results.record(
-                Record::Primary,
-                serde_json::to_value(record).map_err(engine_error)?,
-            )?;
+        Ok(Read {
+            lines,
+            standings,
+            evidence,
+        })
+    };
+    let mut standings = Standings::new();
+    in_parts(rows.len(), cancel, read, |read| {
+        lines.append(read.lines);
+        for (standing, count) in read.standings {
+            *standings.entry(standing).or_default() += count;
         }
-        lines.push(index, &key, standing, row.causes.clone(), inputs)?;
-    }
+        read.evidence.write(&output.id, results, finished)
+    })?;
     let reference = |index: usize| rows.at(index).reference();
-    let write = group_writer(output, results, finished);
-    let grouping = group(recipe, output, lines, &reference, policy, cancel, write)?;
+    let write = |made: MadeRows| made.write(&output.id, results, finished);
+    let grouping = group(
+        recipe, output, &maker, lines, &reference, policy, cancel, write,
+    )?;
     let tally = |standing| standings.get(&standing).copied().unwrap_or(0);
     let count = serde_json::json!({
         "source_rows": rows.len(),
@@ -165,102 +159,85 @@ fn stacked<'a>(
             .map_or(part, |read| read.anchor.as_str())
             .into()
     };
-    let read: Vec<(Arc<str>, Arc<FinishedRows>)> = parts
-        .iter()
-        .map(|part| (origin(part), finished.rows(part)))
-        .collect();
-    let count: usize = read.iter().map(|(_, rows)| rows.len()).sum();
-    let mut window_values = Vec::new();
-    if !output.windows.is_empty() {
-        let mut budget = finished.budget();
-        let rows: Vec<&FinishedRows> = read.iter().map(|(_, rows)| &**rows).collect();
-        for window in &output.windows {
-            let values =
-                super::windows::calculate(window, &rows, cancel, &mut budget).map_err(|error| {
-                    tag_expr(
-                        error,
-                        format!("output:{}/window:{}", output.id, window.name),
-                        &window.name,
-                    )
+    let origins: Vec<Arc<str>> = parts.iter().map(|part| origin(part)).collect();
+    let tables: Vec<_> = parts.iter().map(|part| finished.rows(part)).collect();
+    let count: usize = tables.iter().map(|rows| rows.len()).sum();
+    let window_values = super::windows::calculate(output, &tables, finished.budget(), cancel)?;
+    let maker = RowMaker::new(output, results, finished);
+    let make = |part: Range<usize>| {
+        let mut standings = Standings::new();
+        let mut made = maker.start();
+        for (index, (table, row)) in part.clone().zip(rows_at(&tables, part)) {
+            let standing = Standing::from(row.status);
+            *standings.entry(standing).or_default() += 1;
+            let read = row.values();
+            let mut values: BTreeMap<String, Value> = BTreeMap::new();
+            for column in &output.columns {
+                let value = crate::eval::eval_validated(
+                    &column.expr,
+                    recipe,
+                    &mut |source: &str, name: &str, _: &[String]| {
+                        let value = match source == output.id {
+                            true => values.get(name),
+                            false => read.get(name),
+                        };
+                        Ok(value.cloned().unwrap_or(Value::Null))
+                    },
+                )
+                .map_err(|e| {
+                    let subject = format!("output:{}/column:{}", output.id, column.name);
+                    tag_expr(e, subject, &column.name)
                 })?;
-            window_values.push(values.into_iter());
-        }
-    }
-    let names = finished.names(&output.id);
-    let mut standings: BTreeMap<Standing, usize> = BTreeMap::new();
-    let rows = read
-        .iter()
-        .flat_map(|(origin, rows)| rows.iter().map(move |row| (origin, row)));
-    for (index, (origin, row)) in rows.enumerate() {
-        if index % 1024 == 0 {
-            check(cancel)?;
-        }
-        let standing = Standing::from(row.status);
-        *standings.entry(standing).or_default() += 1;
-        let read = row.values();
-        let mut values: BTreeMap<String, Value> = BTreeMap::new();
-        for column in &output.columns {
-            let value = crate::eval::eval_validated(
-                &column.expr,
-                recipe,
-                &mut |source: &str, name: &str, _: &[String]| {
-                    let value = match source == output.id {
-                        true => values.get(name),
-                        false => read.get(name),
-                    };
-                    Ok(value.cloned().unwrap_or(Value::Null))
-                },
-            )
-            .map_err(|e| {
-                let subject = format!("output:{}/column:{}", output.id, column.name);
-                tag_expr(e, subject, &column.name)
-            })?;
-            values.insert(column.name.clone(), value);
-        }
-        for (window, calculated) in output.windows.iter().zip(&mut window_values) {
-            values.insert(
-                window.name.clone(),
-                calculated.next().expect("window covers every row"),
-            );
-        }
-        values.insert("_status".into(), row.status.into());
-        values.insert("_reason".into(), row.reason.clone());
-        let reference = SourceReference {
-            source: origin.clone(),
-            ..row.reference()
-        };
-        if full_evidence || standing != Standing::Matched {
-            let original = read
-                .iter()
-                .map(|(name, value)| (name.clone(), crate::adapters::plain_value(value)))
-                .collect();
-            let record = evidence::Primary {
-                aggregate_inputs: None,
-                allocations: None,
-                duplicates: vec![],
-                excluded: None,
-                group: None,
-                member: None,
-                original: &original,
-                output: &output.id,
-                parent: None,
-                reason: row.reason.clone(),
-                relationships: smallvec::SmallVec::new(),
-                source: (&reference).into(),
-                status: row.status,
-                tiers: BTreeMap::new(),
+                values.insert(column.name.clone(), value);
+            }
+            for (window, calculated) in output.windows.iter().zip(&window_values) {
+                values.insert(window.name.clone(), calculated[index].clone());
+            }
+            values.insert("_status".into(), row.status.into());
+            values.insert("_reason".into(), row.reason.clone());
+            let reference = SourceReference {
+                source: origins[table].clone(),
+                ..row.reference()
             };
-            results.record(
-                Record::Primary,
-                serde_json::to_value(record).map_err(engine_error)?,
-            )?;
+            if full_evidence || standing != Standing::Matched {
+                let original = read
+                    .iter()
+                    .map(|(name, value)| (name.clone(), crate::adapters::plain_value(value)))
+                    .collect();
+                let record = evidence::Primary {
+                    aggregate_inputs: None,
+                    allocations: None,
+                    duplicates: vec![],
+                    excluded: None,
+                    group: None,
+                    member: None,
+                    original: &original,
+                    output: &output.id,
+                    parent: None,
+                    reason: row.reason.clone(),
+                    relationships: smallvec::SmallVec::new(),
+                    source: (&reference).into(),
+                    status: row.status,
+                    tiers: BTreeMap::new(),
+                };
+                made.record(&record)?;
+            }
+            let row = OutputRow {
+                values,
+                status: row.status,
+                causes: row.causes.clone(),
+            };
+            maker.row(&mut made, row, |_| Ok(reference))?;
         }
-        if let Some(names) = &names {
-            let row = FinishedRow::new(names, &values, row.status, row.causes.clone(), reference)?;
-            finished.keep(&output.id, row)?;
+        Ok((made, standings))
+    };
+    let mut standings = Standings::new();
+    in_parts(count, cancel, make, |(made, found)| {
+        for (standing, count) in found {
+            *standings.entry(standing).or_default() += count;
         }
-        results.row(&output.id, values)?;
-    }
+        made.write(&output.id, results, finished)
+    })?;
     let tally = |standing| standings.get(&standing).copied().unwrap_or(0);
     let mut count = serde_json::json!({
         "source_rows": count,
