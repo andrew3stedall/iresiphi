@@ -4,11 +4,11 @@
 //! values that lines of a group share are kept once for the group, and what the lines
 //! differ in stands in shared lists instead of objects of their own.
 use super::{
+    key_groups::{Arranged, KeyGroups},
     reasons::{Causes, NO_CAUSES},
     status::Standing,
 };
 use crate::model::*;
-use std::collections::{HashMap, hash_map::Entry};
 
 /// The columns `output` groups by, in the order its key text has them.
 pub(super) fn key_names(output: &Output) -> Vec<&str> {
@@ -18,19 +18,17 @@ pub(super) fn key_names(output: &Output) -> Vec<&str> {
     names
 }
 
-/// Lines and groups are numbered in the order they came. Positions fit `u32`, as those
-/// of the records that lookups find do.
+/// Lines are numbered in the order they came. Positions fit `u32`, as those of the
+/// records that lookups find do.
 #[derive(Default)]
 pub(super) struct GroupedLines {
     /// Values in each group's key, and inputs of each line.
     key_width: usize,
     measures: usize,
-    /// The number of each group, by the canonical text of its key.
-    numbers: HashMap<Box<str>, u32, ahash::RandomState>,
+    /// The lines by the canonical text of their group's key.
+    groups: KeyGroups,
     /// The key values of each group, as its first line has them.
     keys: Vec<Value>,
-    /// The group of each line.
-    groups: Vec<u32>,
     /// The record each line was made from, by its position.
     records: Vec<u32>,
     standings: Vec<Standing>,
@@ -43,21 +41,21 @@ pub(super) struct GroupedLines {
     text: String,
 }
 
-/// The groups in key order.
-pub(super) struct Arranged {
-    /// The number of each group.
-    groups: Vec<u32>,
-    /// Where the lines of each group start in `lines`, and where the last ones end.
-    starts: Vec<usize>,
-    /// Lines by group, in line order within each.
-    lines: Vec<u32>,
-}
-
 impl GroupedLines {
     pub(super) fn new(output: &Output) -> Self {
         Self {
             key_width: key_names(output).len(),
             measures: output.aggregates.len(),
+            ..Self::default()
+        }
+    }
+
+    /// An empty part, which [`Self::append`] can join to this.
+    pub(super) fn part(&self) -> Self {
+        Self {
+            key_width: self.key_width,
+            measures: self.measures,
+            groups: self.groups.part(),
             ..Self::default()
         }
     }
@@ -80,54 +78,29 @@ impl GroupedLines {
         debug_assert_eq!((key.len(), inputs.len()), (self.key_width, self.measures));
         self.text.clear();
         crate::scalar::write_key_with_nulls(&mut self.text, key.iter().copied())?;
-        let group = match self.numbers.get(self.text.as_str()) {
-            Some(&group) => group,
-            None => {
-                let group = self.numbers.len() as u32;
-                self.numbers.insert(self.text.as_str().into(), group);
-                self.keys.extend(key.iter().map(|&value| value.clone()));
-                group
-            }
-        };
+        if self.groups.push(&self.text) {
+            self.keys.extend(key.iter().map(|&value| value.clone()));
+        }
         if !causes.is_empty() {
             self.causes.push((self.len() as u32, causes));
         }
-        self.groups.push(group);
         self.records.push(record as u32);
         self.standings.push(standing);
         self.inputs.extend(inputs);
         Ok(())
     }
 
-    /// Add the lines of `later`, which come after these.
-    pub(super) fn append(&mut self, later: Self) {
-        let mut texts = vec![Box::<str>::default(); later.numbers.len()];
-        for (text, group) in later.numbers {
-            texts[group as usize] = text;
-        }
-        let mut keys = later.keys.into_iter();
-        let mut numbers = Vec::with_capacity(texts.len());
-        for text in texts {
-            let key = keys.by_ref().take(self.key_width);
-            let next = self.numbers.len() as u32;
-            numbers.push(match self.numbers.entry(text) {
-                Entry::Occupied(known) => {
-                    key.for_each(drop);
-                    *known.get()
-                }
-                Entry::Vacant(new) => {
-                    self.keys.extend(key);
-                    *new.insert(next)
-                }
-            });
+    /// Add the lines of `later`, a [`Self::part`] of this, after these.
+    pub(super) fn append(&mut self, mut later: Self) {
+        for group in self.groups.append(later.groups) {
+            let key = &mut later.keys[group * self.key_width..][..self.key_width];
+            let taken = |value| std::mem::replace(value, Value::Null);
+            self.keys.extend(key.iter_mut().map(taken));
         }
         let before = self.len() as u32;
         let causes = later.causes.into_iter();
         self.causes
             .extend(causes.map(|(line, causes)| (before + line, causes)));
-        let groups = later.groups.into_iter();
-        self.groups
-            .extend(groups.map(|group| numbers[group as usize]));
         self.records.extend(later.records);
         self.standings.extend(later.standings);
         self.inputs.extend(later.inputs);
@@ -135,36 +108,8 @@ impl GroupedLines {
 
     /// Put the groups in key order. No line can be added afterwards: what finds the
     /// group of a new line is dropped.
-    pub(super) fn arrange(&mut self) -> Arranged {
-        let mut named: Vec<(Box<str>, u32)> =
-            std::mem::take(&mut self.numbers).into_iter().collect();
-        named.sort_unstable();
-        let mut place = vec![0; named.len()];
-        let groups: Vec<u32> = named.into_iter().map(|(_, group)| group).collect();
-        for (nth, &group) in groups.iter().enumerate() {
-            place[group as usize] = nth;
-        }
-        let of_line = std::mem::take(&mut self.groups);
-        // Count the lines of each group, then put each line in its group's next slot.
-        let mut starts = vec![0; groups.len() + 1];
-        for &group in &of_line {
-            starts[place[group as usize] + 1] += 1;
-        }
-        for nth in 0..groups.len() {
-            starts[nth + 1] += starts[nth];
-        }
-        let mut next = starts.clone();
-        let mut lines = vec![0; of_line.len()];
-        for (line, group) in of_line.into_iter().enumerate() {
-            let slot = &mut next[place[group as usize]];
-            lines[*slot] = line as u32;
-            *slot += 1;
-        }
-        Arranged {
-            groups,
-            starts,
-            lines,
-        }
+    pub(super) fn arrange(&mut self) -> Result<Arranged> {
+        std::mem::take(&mut self.groups).arrange()
     }
 
     /// The key values of group number `group`, in the order of [`key_names`].
@@ -192,19 +137,6 @@ impl GroupedLines {
             Ok(at) => &self.causes[at].1,
             Err(_) => NO_CAUSES,
         }
-    }
-}
-
-impl Arranged {
-    /// The number of groups.
-    pub(super) fn len(&self) -> usize {
-        self.groups.len()
-    }
-
-    /// The number of the group that comes `nth`, and its lines.
-    pub(super) fn at(&self, nth: usize) -> (u32, &[u32]) {
-        let lines = self.starts[nth]..self.starts[nth + 1];
-        (self.groups[nth], &self.lines[lines])
     }
 }
 
@@ -249,7 +181,7 @@ mod tests {
 
     /// Every group: its key, then the record, input and causes of each line.
     fn read(mut held: GroupedLines) -> Vec<(Value, Vec<(usize, bool, usize)>)> {
-        let arranged = held.arrange();
+        let arranged = held.arrange().unwrap();
         (0..arranged.len())
             .map(|nth| {
                 let (group, lines) = arranged.at(nth);
@@ -294,7 +226,7 @@ mod tests {
         for size in 1..=made.len() {
             let mut joined = lines();
             for chunk in made.chunks(size) {
-                let mut part = lines();
+                let mut part = joined.part();
                 for (record, key, cause) in chunk {
                     push(&mut part, *record, key.clone(), *cause);
                 }
@@ -309,7 +241,7 @@ mod tests {
     fn a_group_shows_its_key_as_its_first_line_has_it() {
         let mut first = lines();
         push(&mut first, 0, decimal("1.50"), None);
-        let mut second = lines();
+        let mut second = first.part();
         push(&mut second, 1, decimal("1.5"), None);
         first.append(second);
         push(&mut first, 2, decimal("1.500"), None);
@@ -323,12 +255,12 @@ mod tests {
     fn without_key_columns_every_line_is_in_one_group() {
         let mut all = GroupedLines::default();
         for record in 0..3 {
-            let mut part = GroupedLines::default();
+            let mut part = all.part();
             part.push(record, &[], Standing::Matched, vec![], vec![])
                 .unwrap();
             all.append(part);
         }
-        let arranged = all.arrange();
+        let arranged = all.arrange().unwrap();
         assert_eq!(arranged.len(), 1);
         assert_eq!(arranged.at(0), (0, [0, 1, 2].as_slice()));
         assert!(all.key(0).is_empty());

@@ -147,9 +147,12 @@ the recipe gives.
 - `grouped_lines.rs` holds the lines of a grouped output until all of them are known.
   `groups.rs` then reduces them to one row per group, on worker threads, and each is
   written as soon as those before it are.
+- `made_rows.rs` has the rows and evidence a worker made for a grouped output or one that
+  reads another, until they are written.
 - `finished_rows.rs` keeps the rows of an output that later outputs read.
   `summaries.rs` groups or stacks them, and `windows.rs` computes partitioned windows
   over them.
+- `key_groups.rs` groups lines and window partitions by the text of their key.
 - `reasons.rs` says why a group did not resolve, and `status.rs` lists the statuses a
   row can have.
 - `allocation_entries.rs` collects what an allocation shares out, and `allocation.rs`
