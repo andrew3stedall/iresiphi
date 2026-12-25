@@ -600,7 +600,9 @@ fn integer_cells_must_identify_exactly_one_int64() {
 #[test]
 fn text_decimals_stay_exact_and_are_never_rounded() {
     let case = Case::new(&standard(&inline("B2", "9007199254740993.01")));
-    assert_eq!(case.amount(), decimal("9007199254740993.01"));
+    let rows = case.read().unwrap();
+    assert_eq!(rows[0].fields["amount"], decimal("9007199254740993.01"));
+    assert_eq!(rows[0].raw["amount"]["cell"], "Review!B2");
     // Text cells keep their own fractional digits and are never rounded by the numeric policy.
     let case = Case::new(&standard(&inline("B2", "1.005"))).half_even();
     assert_eq!(case.amount(), decimal("1.005"));
@@ -612,9 +614,11 @@ fn text_decimals_stay_exact_and_are_never_rounded() {
 
 #[test]
 fn numeric_cells_require_an_explicit_policy_even_when_integral() {
-    let case = Case::new(&standard(&number("7")));
-    assert_eq!(case.code(), "XLSX_QUANTIZATION_REQUIRED");
-    assert_eq!(case.half_even().amount(), decimal("7.00"));
+    for (stored, expected) in [("7", "7.00"), ("1.015", "1.02")] {
+        let case = Case::new(&standard(&number(stored)));
+        assert_eq!(case.code(), "XLSX_QUANTIZATION_REQUIRED");
+        assert_eq!(case.half_even().amount(), decimal(expected));
+    }
 }
 
 #[test]
@@ -642,6 +646,15 @@ fn numeric_cells_use_shortest_roundtrip_decimal_then_declared_rounding() {
         ("-0.0001", "away_from_zero", "-0.01"),
         ("-2.67", "ceiling", "-2.67"),
         ("-2.67", "away_from_zero", "-2.67"),
+        ("-1.015", "half_even", "-1.02"),
+        ("-1.015", "toward_zero", "-1.01"),
+        ("-1.015", "ceiling", "-1.01"),
+        ("-1.015", "away_from_zero", "-1.02"),
+        ("1e-100", "half_even", "0.00"),
+        ("1e-100", "ceiling", "0.01"),
+        ("1e-100", "away_from_zero", "0.01"),
+        ("-1e-100", "ceiling", "0.00"),
+        ("-1e-100", "away_from_zero", "-0.01"),
         ("0", "ceiling", "0.00"),
         ("-0.0", "away_from_zero", "0.00"),
         ("1E+21", "half_even", "1000000000000000000000.00"),
@@ -844,6 +857,7 @@ fn both_epochs_map_declared_serials_to_gregorian_dates() {
 fn fictitious_fractional_and_out_of_range_serials_fail() {
     for (epoch1904, serial) in [
         (false, "60"),
+        (false, "61.5"),
         (false, "0"),
         (false, "-1"),
         (false, "45000.5"),

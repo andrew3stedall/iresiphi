@@ -111,23 +111,6 @@ fn json_type_errors_report_the_exact_count_and_pointer_samples() {
 }
 
 #[test]
-fn different_value_error_kinds_are_counted_as_a_source_type_error() {
-    let f = fixture();
-    std::fs::write(
-        f.root().join("rates.csv"),
-        "id,code,rate,start,end\nr1,A,bad,2026-01-01,\\N\nr2,B,\\N,2026-01-01,\\N\n",
-    )
-    .unwrap();
-    let report = run(&f);
-    assert_eq!(report.status.as_str(), "failed");
-    let diagnostic = &report.diagnostics[0];
-    assert_eq!(diagnostic.code, "INVALID_VALUE");
-    assert_eq!(diagnostic.affected_count, Some(2));
-    assert!(diagnostic.message.contains("INVALID_DECIMAL"));
-    assert!(diagnostic.message.contains("NULL_REQUIRED"));
-}
-
-#[test]
 fn type_error_samples_are_capped_while_the_count_stays_exact() {
     let f = fixture();
     let mut csv = String::from("id,code,rate,start,end\n");
@@ -229,34 +212,48 @@ fn type_errors_say_where_the_value_is_and_what_was_expected() {
         std::fs::write(f.root().join("rates.csv"), text).unwrap();
         f
     };
-    for (rows, message, remediation) in [
+    for (rows, code, count, message, remediation) in [
         (
             "r1,A,1.50,01/02/2026,\\N\n",
+            "INVALID_VALUE",
+            1,
             "record 2, field start: expected a date written YYYY-MM-DD",
             "say how in its binding, such as date_format",
         ),
         (
             "r1,A,1.50,2026-01-01,\\N\nr2,B,ten,2026-01-01,\\N\nr3,C,two,2026-01-01,\\N\n",
+            "INVALID_DECIMAL",
+            2,
             "record 3, field rate: expected a decimal number such as 12.50; 2 records failed",
             "Correct the value",
         ),
         (
             "r1,A,1.50,,2026-02-01\n",
+            "NULL_REQUIRED",
+            1,
             "record 2, field start: the value is missing, and the field is not nullable",
             "Supply the value in the file",
         ),
         (
             "r1,A,\\N,2026-01-01,\\N\n",
+            "NULL_REQUIRED",
+            1,
             "record 2, field rate: the value is missing, and the field is not nullable",
             "Supply the value in the file",
         ),
         (
             "r1,A,ten,2026-01-01,\\N\nr2,B,\\N,2026-01-01,\\N\n",
+            "INVALID_VALUE",
+            2,
             "record 2, field rate: expected a decimal number such as 12.50; 2 records failed, with INVALID_DECIMAL, NULL_REQUIRED",
             "Correct the value",
         ),
     ] {
-        let d = run(&csv(rows)).diagnostics.remove(0);
+        let mut report = run(&csv(rows));
+        let d = report.diagnostics.remove(0);
+        assert_eq!(report.status.as_str(), "failed");
+        assert_eq!(d.code, code);
+        assert_eq!(d.affected_count, Some(count));
         assert_eq!(d.message, message);
         assert!(
             d.remediation.as_ref().unwrap().contains(remediation),
