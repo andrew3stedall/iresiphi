@@ -378,7 +378,7 @@ pub(super) fn expand_binding<'a>(
     cancel: &AtomicBool,
 ) -> Result<Cow<'a, Binding>> {
     let prefix_mode = names_prefixes(binding);
-    if !super::bindings::reads_objects(binding.adapter)
+    if !super::bindings::expands_cloud_prefixes(binding.adapter)
         || !binding.path.iter().any(|file| {
             file.path().and_then(Path::to_str).is_some_and(|uri| {
                 super::cloud_auth::is_cloud_uri_str(uri) && (prefix_mode || uri.ends_with('/'))

@@ -116,7 +116,7 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
         // Their readers say that they are not there.
         Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake => return Ok(()),
     };
-    let objects = reads_objects(binding.adapter);
+    let objects = expands_cloud_prefixes(binding.adapter);
     let known = |key: &&String| {
         known.contains(&key.as_str())
             || objects
@@ -146,7 +146,7 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
 }
 
 /// Whether the locations of a source can be prefixes of several cloud objects.
-pub(super) fn reads_objects(adapter: Adapter) -> bool {
+pub(super) fn expands_cloud_prefixes(adapter: Adapter) -> bool {
     use Adapter::{Arrow, Csv, Json, Ndjson, Parquet, Xlsx};
     matches!(adapter, Json | Ndjson | Csv | Xlsx | Parquet | Arrow)
 }

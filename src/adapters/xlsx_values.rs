@@ -9,7 +9,7 @@ use crate::columns::DateSystem;
 use crate::model::*;
 use crate::scalar::Decimal;
 use calamine::Data;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use smol_str::ToSmolStr;
 
 /// The value of a cell that is not plain text, and the name of the conversion that
@@ -142,15 +142,15 @@ pub(super) fn xlsx_observed(cell: &Data) -> (&'static str, String) {
     }
 }
 
-/// The day that a number of the Excel calendar stands for, whose dates have years of four
-/// digits.
+/// The local day that a number of the Excel calendar stands for.
 fn excel_day(serial: f64, epoch1904: bool) -> Option<NaiveDate> {
     let system = match epoch1904 {
         true => DateSystem::From1904,
         false => DateSystem::From1900,
     };
-    let number = serial.is_finite().then_some(serial.floor() as i64)?;
-    NaiveDate::from_epoch_days(system.day(number)?.epoch())
+    let serial = serial.floor();
+    let number = (serial.is_finite() && serial <= 3_000_000.0).then_some(serial as i64)?;
+    NaiveDate::from_epoch_days(system.epoch_day(number)?)
 }
 
 pub(super) fn excel_date(field_name: &str, serial: f64, epoch1904: bool) -> Result<Value> {
@@ -161,6 +161,14 @@ pub(super) fn excel_date(field_name: &str, serial: f64, epoch1904: bool) -> Resu
         error.found = Some(serde_json::json!({ field_name: serial.to_string() }));
         error
     })?;
+    if day.year() > 9999 {
+        let mut error = err(
+            "INVALID_DATE",
+            format!("field {field_name}: Excel date outside ISO four-digit year range"),
+        );
+        error.found = Some(serde_json::json!({ field_name: serial.to_string() }));
+        return Err(error);
+    }
     let value = day.to_smolstr();
     Ok(Value::Date { value })
 }
