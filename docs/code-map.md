@@ -56,7 +56,8 @@ directory instead of keeping them. The steps between are the same.
 types in `model.rs`, where `Recipe::source` and its neighbours find a declaration by its
 ID. JSON that the caller holds in memory comes beside the bindings as bytes, which
 `access.rs` puts in them as a `Document`. When a recipe does not parse, `recipe_fault.rs` names each declaration at fault and
-repairs a copy, so that the rest can still be checked. `access.rs` works out which files the run may read and write.
+repairs a copy, so that the rest can still be checked. `access.rs` works out which files the run may read and write. `available_memory.rs`
+helps `model.rs` set the default run limits.
 
 **2. Check the recipe.** `validation/loading.rs` refuses a document with a repeated key
 or an operation the format does not have. `validation.rs` then runs its `STAGES` in

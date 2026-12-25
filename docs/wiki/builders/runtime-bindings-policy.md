@@ -298,21 +298,23 @@ iresiphi.build.policy(
 
 ### Resource Limits (`limits`)
 
+When limits are omitted, the byte budget is one quarter of available memory, with a 16 MiB minimum and a 256 MiB fallback when memory cannot be measured. Iresiphi samples available memory on the first policy in each process. On Linux it also checks cgroup v2 memory limits. The row budget starts at 1 million and grows by 1 million for each full 128 MiB above 256 MiB. Explicit values override the corresponding defaults.
+
 | Key | Default | Description |
 | --- | --- | --- |
-| `engine_bytes` | `268_435_456` (256 MiB) | Overall engine memory budget. |
-| `file_bytes` | `268_435_456` (256 MiB) | Maximum encoded size of a single input file. |
-| `input_bytes` | `268_435_456` (256 MiB) | Aggregate input bytes across all bindings in a run. |
+| `engine_bytes` | Byte budget | Overall engine memory budget. |
+| `file_bytes` | Byte budget | Maximum encoded size of a single input file. |
+| `input_bytes` | Byte budget | Aggregate input bytes across all bindings in a run. |
 | `xlsx_bytes` | `268_435_456` (256 MiB) | Maximum decompressed bytes across XLSX archive parts. |
 | `worksheet_cells` | `10_000_000` | Maximum cell count / declared range cells per XLSX worksheet. |
 | `field_bytes` | `1_048_576` (1 MiB) | Maximum byte length of a single decoded field value. |
 | `json_depth` | `64` | Maximum nesting depth in JSON inputs. |
-| `anchor_rows` | `1_000_000` | Maximum anchor rows (or population members) per output. |
-| `component_rows` | `10_000_000` | Maximum one-to-many detail / component rows. |
-| `lookup_rows` | `1_000_000` | Maximum rows per lookup target source. |
-| `candidate_pairs` | `10_000_000` | Maximum lookup candidate pairs evaluated. |
-| `output_bytes` | `536_870_912` (512 MiB) | Maximum serialized output bytes written. |
-| `retained_bytes` | `268_435_456` (256 MiB) | Maximum memory for all sources of a run together, with the rows of outputs that later outputs read, and for the results of an in-memory `RunResult`. |
+| `anchor_rows` | Row budget | Maximum anchor rows (or population members) per output. |
+| `component_rows` | 10 × the row budget | Maximum one-to-many detail / component rows. |
+| `lookup_rows` | Row budget | Maximum rows per lookup target source. |
+| `candidate_pairs` | 10 × the row budget | Maximum lookup candidate pairs evaluated. |
+| `output_bytes` | Twice the byte budget | Maximum serialized output bytes written. |
+| `retained_bytes` | Byte budget | Maximum memory for all sources of a run together, with the rows of outputs that later outputs read, and for the results of an in-memory `RunResult`. |
 | `batch_rows` | `8_192` | Per-batch row limit for [`RunResult.batch`](../classes/run-result.md#batch) (clamped to `1..=MAX_BATCH_ROWS`). |
 | `batch_bytes` | `16_777_216` (16 MiB) | Per-batch decoded byte budget for Python batch copies. |
 | `transfer_keys` | `10_000` | Maximum distinct key values sent in one key transfer (`transfers="keys"`). |

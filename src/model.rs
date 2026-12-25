@@ -1129,25 +1129,31 @@ impl Limits {
         std::time::Duration::from_secs(self.statement_timeout_secs.unwrap_or(60).max(1))
     }
 }
-/// Byte limits keep what a run holds in memory small. The limits on rows, cells and
-/// pairs only stop a run that is far larger than its author meant, so they are set where
-/// a million-line recipe with several lookups fits.
+/// Base admission on the memory available to the process. Source bytes, retained data
+/// and engine reservations can coexist, so each budget gets a quarter of that memory.
 impl Default for Limits {
     fn default() -> Self {
+        const BASE_BYTES: usize = 256 << 20;
+        let bytes = crate::available_memory::at_start().map_or(BASE_BYTES, |available| {
+            (available / 4).clamp(16 << 20, usize::MAX / 2)
+        });
+        let rows = 1_000_000_usize
+            .saturating_mul(1 + (bytes.saturating_sub(BASE_BYTES) >> 27))
+            .min(u32::MAX as usize - 1);
         Self {
-            engine_bytes: 256 << 20,
-            file_bytes: 256 << 20,
-            input_bytes: 256 << 20,
-            xlsx_bytes: 256 << 20,
+            engine_bytes: bytes,
+            file_bytes: bytes,
+            input_bytes: bytes,
+            xlsx_bytes: BASE_BYTES,
             worksheet_cells: 10_000_000,
             field_bytes: 1 << 20,
             json_depth: 64,
-            anchor_rows: 1_000_000,
-            component_rows: 10_000_000,
-            lookup_rows: 1_000_000,
-            candidate_pairs: 10_000_000,
-            output_bytes: 512 << 20,
-            retained_bytes: 256 << 20,
+            anchor_rows: rows,
+            component_rows: rows.saturating_mul(10),
+            lookup_rows: rows,
+            candidate_pairs: rows.saturating_mul(10),
+            output_bytes: bytes * 2,
+            retained_bytes: bytes,
             batch_rows: 8192,
             batch_bytes: 16 << 20,
             transfer_keys: 10_000,

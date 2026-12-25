@@ -128,23 +128,23 @@ every partition, and `limits.retained_bytes` counts these entries. See
 
 ## Resource profile
 
-The policy sets allowed read and output roots and these limits. The values below are the defaults. They are admission limits, not measured capacity, and any of them can be raised in the policy. An invoice review of 1 million lines with three lookups and a detail table runs within them and peaks at about 600 MiB on a six-core laptop. The run manifest records the limits each run used.
+The policy sets allowed read and output roots and admission limits. When limits are omitted, the byte budget is one quarter of available memory, with a 16 MiB minimum and a 256 MiB fallback when memory cannot be measured. Iresiphi samples available memory on the first policy in each process. On Linux it also checks cgroup v2 memory limits. The row budget starts at 1 million and grows by 1 million for each full 128 MiB above 256 MiB. Explicit values override the corresponding defaults. The run manifest records the values each run used.
 
 | Limit (`policy.limits`) | Default | What it bounds |
 | --- | --- | --- |
-| `engine_bytes` | 256 MiB | Memory for the lookup joins, including building a lookup's key index. When that does not fit, a disk-backed join finds the matches in temporary files, except for a lookup with dates or ranges, which stops with `RESOURCE_LIMIT` when its index does not fit. |
-| `file_bytes` | 256 MiB | One input file, counted while reading |
-| `input_bytes` | 256 MiB | All encoded input of a run |
+| `engine_bytes` | Byte budget | Memory for the lookup joins, including building a lookup's key index. When that does not fit, a disk-backed join finds the matches in temporary files, except for a lookup with dates or ranges, which stops with `RESOURCE_LIMIT` when its index does not fit. |
+| `file_bytes` | Byte budget | One input file, counted while reading |
+| `input_bytes` | Byte budget | All encoded input of a run |
 | `xlsx_bytes` | 256 MiB | Actual decompressed bytes of all XLSX parts |
 | `worksheet_cells` | 10,000,000 | Decoded cells per worksheet |
 | `field_bytes` | 1 MiB | One field or token |
 | `json_depth` | 64 | JSON nesting |
-| `anchor_rows` | 1,000,000 | Rows per anchor source, and members per population |
-| `component_rows` | 10,000,000 | Rows of a one-to-many detail source |
-| `lookup_rows` | 1,000,000 | Rows of each other source |
-| `candidate_pairs` | 10,000,000 | Qualified lookup candidates, and candidate plus detail evidence records |
-| `output_bytes` | 512 MiB | Serialized results and evidence, and bundle bytes |
-| `retained_bytes` | 256 MiB | The memory of all sources together, and memory results (a bundle run retains no results), the entries of allocations, and the rows of an output that a later output still has to read |
+| `anchor_rows` | Row budget | Rows per anchor source, and members per population |
+| `component_rows` | 10 × the row budget | Rows of a one-to-many detail source |
+| `lookup_rows` | Row budget | Rows of each other source |
+| `candidate_pairs` | 10 × the row budget | Qualified lookup candidates, and candidate plus detail evidence records |
+| `output_bytes` | Twice the byte budget | Serialized results and evidence, and bundle bytes |
+| `retained_bytes` | Byte budget | The memory of all sources together, and memory results (a bundle run retains no results), the entries of allocations, and the rows of an output that a later output still has to read |
 | `batch_rows` | 8,192 | Rows per batch |
 | `batch_bytes` | 16 MiB | Decoded bytes per batch of results in Python, and per batch read from PostgreSQL or Snowflake |
 | `transfer_keys` | 10,000 | Key values one transfer may send to a lookup target (see [key transfer](sqlite.md#key-transfer-to-a-lookup-target)); never more than 32,766 |
@@ -155,7 +155,7 @@ The policy sets allowed read and output roots and these limits. The values below
 
 A run that exceeds a limit fails with `RESOURCE_LIMIT` and publishes nothing. Each execution context runs one run at a time, and another attempt gets `RUN_BUSY`. Independent sources are read, large files decoded, large key indexes sharded (32 shards), output lines built and groups reduced on worker threads, up to six for each of those jobs (fewer on smaller machines); the bundle, limits and diagnostics are the same as on one thread.
 
-These limits do not cap process memory. A recipe whose lines all match the same million records reaches about 2.8 GB within the defaults. Engine reservations cover lookup workspace and selected state, `retained_bytes` covers the columns of the sources, a file's encoded bytes are in memory while it is read, and Python owns any values it copies out. The manifest reports the tracked engine reservation peak (`engine_peak_reservation`) separately from the process's peak resident set (`peak_rss`, read from `/proc/self/status` on Linux and `GetProcessMemoryInfo` on Windows). That peak covers the whole process lifetime, not one run. If you need a hard memory ceiling, run Iresiphi in an OS-isolated process with its own limits. [The 100,000-line measurement](measurements/workload-100k.md) shows what one complete run used on one machine. That measurement recorded evidence for every line (now `evidence: full`), which at that size produces 757 MB and needs `output_bytes` raised to 1 GiB, and `retained_bytes` as well for a run without a bundle. Under the default evidence level the same workload runs within the default limits.
+These limits do not cap process memory. Engine reservations cover lookup workspace and selected state, `retained_bytes` covers the columns of the sources, a file's encoded bytes are in memory while it is read, and Python owns any values it copies out. The manifest reports the tracked engine reservation peak (`engine_peak_reservation`) separately from the process's peak resident set (`peak_rss`, read from `/proc/self/status` on Linux and `GetProcessMemoryInfo` on Windows). That peak covers the whole process lifetime, not one run. If you need a hard memory ceiling, run Iresiphi in an OS-isolated process with its own limits. [The 100,000-line measurement](measurements/workload-100k.md) shows what one complete run used on one machine. That measurement recorded evidence for every line (now `evidence: full`), which at that size produces 757 MB and needs `output_bytes` raised to 1 GiB, and `retained_bytes` as well for a run without a bundle. Under the default evidence level the same workload runs within the default limits.
 
 ## Explicit populations and allocation
 
