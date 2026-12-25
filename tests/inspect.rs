@@ -484,7 +484,7 @@ fn a_workbook_is_read_whole_or_by_the_sheet_that_is_named() {
     let one = json!({
         "sheet": "Notes",
         "header_row": 2,
-        "timestamp_format": "%Y-%m-%d %H:%M:%S",
+        "timestamp_format": "YYYY-MM-DD HH:mm:ss",
         "timezone": "UTC",
     });
     let report = files.report("xlsx", one, &[], &[&bytes]);

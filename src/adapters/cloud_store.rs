@@ -248,7 +248,13 @@ pub(crate) fn run_async<T: Send>(
 
 /// Whether every location of `binding` is a prefix, however it is written.
 fn names_prefixes(binding: &Binding) -> bool {
-    binding.settings.get(super::bindings::PREFIX) == Some(&serde_json::Value::Bool(true))
+    use super::bindings::PREFIX;
+    binding
+        .settings
+        .get(PREFIX)
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| binding.settings.get("storage")?.get(PREFIX)?.as_bool())
+        .unwrap_or(false)
 }
 
 /// The value of an environment variable, unless it is empty.

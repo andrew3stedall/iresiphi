@@ -297,6 +297,9 @@ impl SourceReader<'_> {
                     false => source,
                 };
                 source.projection.check_json_projection()?;
+                if opened.document.is_none() {
+                    json_preflight(bytes, &policy.limits, cancel)?;
+                }
                 let formats = Formats::from_binding(source, binding)?;
                 let scan = json_records::Scan {
                     max_rows: policy.limits.lookup_rows,
@@ -591,11 +594,7 @@ impl SourceReader<'_> {
                 let file = Arc::unwrap_or_clone(file);
                 Arc::new(to_utf8(binding, file, self.policy, self.cancel)?)
             }
-            Adapter::Json | Adapter::Ndjson => {
-                let file = json_document(binding, file, self.cancel)?;
-                json_preflight(&file, &self.policy.limits, self.cancel)?;
-                file
-            }
+            Adapter::Json | Adapter::Ndjson => json_document(binding, file, self.cancel)?,
             _ => file,
         };
         Ok(Opened {

@@ -116,8 +116,22 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
         // Their readers say that they are not there.
         Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake => return Ok(()),
     };
+    let objects = reads_objects(binding.adapter);
     let known = |key: &&String| {
-        known.contains(&key.as_str()) || (key.as_str() == PREFIX && reads_objects(binding.adapter))
+        known.contains(&key.as_str())
+            || objects
+                && match key.as_str() {
+                    PREFIX => binding.settings[PREFIX].is_boolean(),
+                    "storage" => binding.settings["storage"]
+                        .as_object()
+                        .is_some_and(|storage| {
+                            storage.len() == 1
+                                && storage
+                                    .get(PREFIX)
+                                    .is_some_and(serde_json::Value::is_boolean)
+                        }),
+                    _ => false,
+                }
     };
     match binding.settings.keys().find(|key| !known(key)) {
         Some(key) => Err(err(
