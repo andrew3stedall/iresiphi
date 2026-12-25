@@ -750,38 +750,6 @@ mod tests {
         }
     }
 
-    /// Time sizing evidence-shaped records (ignored; timing only).
-    #[test]
-    #[ignore]
-    fn council_bench_evidence_size() {
-        let records: Vec<serde_json::Value> = (0..200_000)
-            .map(|i| {
-                json!({
-                    "original": {"amount": format!("{}.{:02}", i, i % 100), "id": format!("{i:05}"), "note": if i % 5 == 0 { "tab\there \"q\"" } else { "plain text value" }},
-                    "output": "lines_out",
-                    "reason": if i % 3 == 0 { json!({"kind": "null"}) } else { json!({"kind": "unmatched", "count": i, "share": 0.25 * f64::from(i % 9)}) },
-                    "relationships": [{"id": "rel", "matched": i % 2 == 0, "keys": [format!("k{i}"), "x"]}],
-                    "source": {
-                        "binding": "binding:3470f8e8e7d4934d14553586cea450fe",
-                        "fingerprint": "94288a6353f170de718789f81be660cc9be6a3cd5f6cb1e8e9a010ca3164cdc5",
-                        "location": format!("/lines/{i}"),
-                        "source": "lines"
-                    },
-                    "status": "matched"
-                })
-            })
-            .collect();
-        let mut best = f64::INFINITY;
-        let mut total = 0usize;
-        for _ in 0..5 {
-            let started = std::time::Instant::now();
-            total = records.iter().map(|r| evidence_size(r).unwrap()).sum();
-            best = best.min(started.elapsed().as_secs_f64() * 1000.0);
-        }
-        assert!(total > 0);
-        println!("COUNCIL_BENCH evidence_size_200k {best:.3} ms");
-    }
-
     /// Every ASCII byte, alone and inside a run long enough to vectorize.
     #[test]
     fn evidence_size_escapes_every_ascii_byte() {
@@ -870,64 +838,6 @@ mod tests {
         assert!(!error.message.contains("secret-value"));
     }
 
-    fn time_sizes(
-        name: &str,
-        records: &[serde_json::Value],
-        size: &dyn Fn(&serde_json::Value) -> usize,
-    ) {
-        let mut best = f64::INFINITY;
-        let mut total = 0usize;
-        for _ in 0..5 {
-            let started = std::time::Instant::now();
-            total = records.iter().map(size).sum();
-            best = best.min(started.elapsed().as_secs_f64() * 1000.0);
-        }
-        assert!(total > 0);
-        println!("COUNCIL_BENCH {name} {best:.3} ms");
-    }
-
-    #[test]
-    #[ignore]
-    fn council_bench_evidence_size_extra() {
-        let numbers: Vec<serde_json::Value> = (0..200_000u64)
-            .map(|i| {
-                let values: Vec<serde_json::Value> = (0..40u64)
-                    .map(|j| {
-                        if j % 2 == 0 {
-                            json!((i * 40 + j) as f64 * 1.2345e-7)
-                        } else {
-                            json!(-((i * j) as i64))
-                        }
-                    })
-                    .collect();
-                json!({"id": i, "values": values, "s": "short"})
-            })
-            .collect();
-        time_sizes("number_heavy_200k", &numbers, &|r| {
-            evidence_size(r).unwrap()
-        });
-        let text: String = (0..2048).map(|i| (b'a' + (i % 26) as u8) as char).collect();
-        let quote: String = (0..500).map(|i| (b'A' + (i % 26) as u8) as char).collect();
-        let escapes: Vec<serde_json::Value> = (0..200_000usize)
-            .map(|i| {
-                let mut k = text.clone();
-                k.replace_range((i * 7) % 2048..(i * 7) % 2048 + 1, "\n");
-                let mut q = quote.clone();
-                q.replace_range((i * 13) % 500..(i * 13) % 500 + 1, "\"");
-                json!({"k": k, "q": q})
-            })
-            .collect();
-        time_sizes("long_one_escape_200k", &escapes, &|r| {
-            evidence_size(r).unwrap()
-        });
-        let rows: Vec<serde_json::Value> = (0..400_000usize)
-            .map(|i| json!({"id": format!("{i:06}"), "amount": format!("{}.{:02}", i, i % 100), "supplier": "ACME", "qty": "3"}))
-            .collect();
-        time_sizes("adapter_serialized_size_400k", &rows, &|r| {
-            serialized_size(r).unwrap()
-        });
-    }
-
     fn reconciliation(manifest: &JsonValue) -> Result<crate::engine::Table> {
         let mut rows = Vec::new();
         write_reconciliation(manifest, |row| {
@@ -935,17 +845,6 @@ mod tests {
             Ok(())
         })?;
         Ok(rows)
-    }
-
-    fn count_reconciliation_rows(manifest: &JsonValue) -> usize {
-        let mut count = 0;
-        write_reconciliation(manifest, |row| {
-            std::hint::black_box(row);
-            count += 1;
-            Ok(())
-        })
-        .unwrap();
-        count
     }
 
     /// A manifest with two scopes and two numeric columns each.
@@ -1156,67 +1055,6 @@ mod tests {
             error.message,
             r#"manifest count totals.by_output["review"].columns["count"].null_rows must be an unsigned integer"#
         );
-    }
-
-    /// Run: cargo test --release --lib council_bench_reconciliation -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn council_bench_reconciliation() {
-        let columns: serde_json::Map<String, serde_json::Value> = (0..40)
-            .map(|c| {
-                (
-                    format!("amount_{c:02}"),
-                    json!({"population": format!("{c}12345.67"), "comparable": "100.5", "unresolved": null, "null_rows": c}),
-                )
-            })
-            .collect();
-        let scope = json!({"rows": {"population": 1_000_000, "resolved": 999_000, "unresolved": 1_000}, "columns": columns});
-        let by_output: serde_json::Map<String, serde_json::Value> = (0..50)
-            .map(|o| (format!("output_{o:02}"), scope.clone()))
-            .collect();
-        let manifest = json!({"totals": {"by_output": by_output, "combined": scope}});
-        let mut best = f64::INFINITY;
-        let mut total = 0usize;
-        for _ in 0..5 {
-            let started = std::time::Instant::now();
-            for _ in 0..100 {
-                total += count_reconciliation_rows(&manifest);
-            }
-            best = best.min(started.elapsed().as_secs_f64() * 1000.0);
-        }
-        assert!(total > 0);
-        println!("COUNCIL_BENCH reconciliation_51x40_x100 {best:.3} ms");
-    }
-
-    #[test]
-    #[ignore]
-    fn council_bench_reconciliation_extra() {
-        let shape = |scopes: usize, columns: usize| {
-            let cols: serde_json::Map<String, serde_json::Value> = (0..columns)
-                .map(|c| (format!("amount_{c:05}"), json!({"population": "1.5", "comparable": "1", "unresolved": null, "null_rows": c})))
-                .collect();
-            let scope = json!({"rows": {"population": 10, "resolved": 9, "unresolved": 1}, "columns": cols});
-            let by_output: serde_json::Map<String, serde_json::Value> = (0..scopes)
-                .map(|o| (format!("output_{o:05}"), scope.clone()))
-                .collect();
-            json!({"totals": {"by_output": by_output, "combined": scope}})
-        };
-        for (name, manifest) in [
-            ("one_scope_10k_columns_x20", shape(0, 10_000)),
-            ("5k_scopes_one_column_x20", shape(5_000, 1)),
-        ] {
-            let mut best = f64::INFINITY;
-            let mut total = 0usize;
-            for _ in 0..5 {
-                let t = std::time::Instant::now();
-                for _ in 0..20 {
-                    total += count_reconciliation_rows(&manifest);
-                }
-                best = best.min(t.elapsed().as_secs_f64() * 1000.0);
-            }
-            assert!(total > 0);
-            println!("COUNCIL_BENCH {name} {best:.3} ms");
-        }
     }
 
     #[test]
