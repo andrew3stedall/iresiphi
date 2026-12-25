@@ -2,8 +2,6 @@
 //! seams (`Recipe`, `validate`, `validate_bound`, `explain`, `explain_bound`,
 //! `ExecutionContext::run`, `run_bundle`).
 
-#[path = "support/read_record.rs"]
-mod read_record;
 use iresiphi::{
     Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, explain,
     model::{Evidence, Placement, Transfers, Value},
@@ -866,7 +864,7 @@ fn output_filter_grouped_output_bundle_and_bound_validation_handle_duplicates() 
 // Streamed anchors, spilled sources, populations, and SQLite placement.
 
 #[test]
-fn streamed_anchor_and_spilled_target_retain_unique_keys() {
+fn unique_keys_hold_with_a_line_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
     let inv_path = dir.path().join("invoice.csv");
     let rates_path = dir.path().join("rates.csv");
@@ -899,20 +897,12 @@ fn streamed_anchor_and_spilled_target_retain_unique_keys() {
         ("rates".into(), csv_binding(&rates_path)),
     ]);
     let mut policy = default_policy(dir.path());
-    policy.limits.target_bytes = 0; // force rates target to spill
-    policy.limits.batch_rows = 1; // force per-row batches on streamed anchor
+    policy.limits.batch_rows = 1;
 
     let report =
         ExecutionContext::default().run(&recipe, &bindings, &policy, &AtomicBool::new(false));
     assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
 
-    // Verify invoice actually streamed and rates actually spilled.
-    read_record::entry(&report.manifest["sources"]["invoice"], "streamed");
-    if let Some(spill) = read_record::entry(&report.manifest["sources"]["rates"], "spilled") {
-        assert_eq!(spill["store"], "temporary_file");
-    }
-
-    // Anchor duplicates detected on streamed anchor.
     let rows: BTreeMap<String, &BTreeMap<String, Value>> = report.tables["review"]
         .iter()
         .map(|r| (str_val(r, "line_id").unwrap().to_owned(), r))

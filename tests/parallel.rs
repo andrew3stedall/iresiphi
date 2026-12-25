@@ -8,8 +8,6 @@
 //! `IRESIPHI_BLESS=1 cargo test --test parallel`.
 #[path = "support/generated.rs"]
 mod generated;
-#[path = "support/read_record.rs"]
-mod read_record;
 use generated::*;
 use iresiphi::{ExecutionContext, model::*};
 use serde_json::{Value as Json, json};
@@ -23,7 +21,7 @@ const GOLDENS: &str = concat!(
 /// Blessing rewrites one shared file; cases record into it one at a time.
 static GOLDEN: Mutex<()> = Mutex::new(());
 
-fn check_golden(case: &str, mut actual: Json) {
+fn check_golden(case: &str, actual: Json) {
     let _lock = GOLDEN.lock().unwrap_or_else(|e| e.into_inner());
     let mut goldens: BTreeMap<String, Json> = std::fs::read_to_string(GOLDENS)
         .ok()
@@ -38,17 +36,9 @@ fn check_golden(case: &str, mut actual: Json) {
         .unwrap();
         return;
     }
-    let mut expected = goldens
+    let expected = goldens
         .remove(case)
         .unwrap_or_else(|| panic!("no golden for {case}; bless it"));
-    if read_record::by_column() {
-        // The manifest says of each source how the run held it.
-        for results in [&mut actual, &mut expected] {
-            if let Some(files) = results.get_mut("files").and_then(Json::as_object_mut) {
-                files.remove("manifest.json").expect("a manifest");
-            }
-        }
-    }
     assert_eq!(
         actual,
         expected,
@@ -134,9 +124,9 @@ fn invoice_bundle_with_uneven_batches_matches_the_sequential_run() {
 }
 
 #[test]
-fn customer_month_bundle_with_spilled_targets_matches_the_sequential_run() {
+fn customer_month_bundle_matches_the_sequential_run() {
     bundle_case(
-        "customer_month_spilled",
+        "customer_month",
         &[
             "--workload",
             "customer-month",
@@ -145,7 +135,7 @@ fn customer_month_bundle_with_spilled_targets_matches_the_sequential_run() {
             "--transactions",
             "3000",
         ],
-        json!({"batch_rows": 64, "target_bytes": 4096}),
+        json!({"batch_rows": 64}),
     );
 }
 
@@ -226,7 +216,7 @@ fn aggregate_input_bytes_fail_at_the_same_source_as_a_sequential_read() {
 #[test]
 fn retained_bytes_fail_at_the_same_source_as_a_sequential_read() {
     let mut fixture = generate(&["--lines", "300"]);
-    limits(&mut fixture, json!({"retained_bytes": 150_000}));
+    limits(&mut fixture, json!({"retained_bytes": 25_000}));
     failure_case("retained_bytes", &fixture);
 }
 

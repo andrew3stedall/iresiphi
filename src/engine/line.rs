@@ -1,23 +1,22 @@
-//! Calculate one line of an output: its columns, how its lookups came out, whether
-//! the output selects it, and where its values go.
+//! Calculate one line of an output by itself: how its lookups came out, whether the output
+//! selects it, and its evidence. Its values are found here too, because what is wrong with
+//! it can depend on them, but those that are written are calculated by column.
 use super::{
     by_column::Note,
     caused_by_record, check,
     checks::ClashGroup,
     expressions::{LineTotals, OutputExpression},
-    finished_rows::FinishedRow,
     key_values,
     line_evidence::{GroupInputs, LineRecord},
-    lines::{Chunk, LinePlan, Lines},
+    lines::{LinePlan, Lines},
     lookups::{Outcome, resolve_path},
     reasons::{Cause, Causes},
-    records::View,
+    records::Fetched,
     status::RowStatus,
     tag_expr, tag_filter, tag_measure, tag_measure_filter,
 };
 use crate::held::Held;
 use crate::model::*;
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -27,19 +26,12 @@ pub(super) struct Line<'p, 'a> {
     pub(super) plan: &'p LinePlan<'a>,
     /// Position of its record among those of the anchor.
     pub(super) index: usize,
-    pub(super) view: View<'p>,
+    pub(super) records: &'p Fetched,
     /// What its lookups, parent, allocations and business keys came to.
     pub(super) reasons: Vec<Outcome>,
     pub(super) tier_evidence: BTreeMap<String, serde_json::Value>,
     /// Lookups reached through another one, with the record each started from.
     pub(super) hops: Vec<(String, usize)>,
-}
-
-/// The values of a line's columns: by name, or in column order when they go
-/// straight to the encoder.
-struct LineValues<'p> {
-    named: BTreeMap<String, Value>,
-    ordered: smallvec::SmallVec<[Cow<'p, Value>; 16]>,
 }
 
 /// What a measure's input came to on one line.
@@ -59,84 +51,21 @@ pub(super) struct Settled {
     agreed: bool,
 }
 
-/// A line as far as its eligibility and columns.
-struct Begun<'p, 'a> {
-    line: Line<'p, 'a>,
-    values: LineValues<'p>,
-    totals: LineTotals,
-}
-
-impl<'p, 'a> Begun<'p, 'a> {
-    /// The same line for the output of `plan`, which begins every line as this one's
-    /// output does.
-    fn shared_with(&self, plan: &'p LinePlan<'a>) -> Self {
-        debug_assert!(!plan.ordered, "a grouped output reads its values by name");
-        let Self {
-            line,
-            values,
-            totals,
-        } = self;
-        let named = if line.plan.ordered {
-            let names = plan.output.columns.iter().map(|c| c.name.clone());
-            let values = values.ordered.iter().map(|value| value.as_ref().clone());
-            names.zip(values).collect()
-        } else {
-            values.named.clone()
-        };
-        Self {
-            line: Line {
-                plan,
-                index: line.index,
-                view: line.view,
-                reasons: line.reasons.clone(),
-                tier_evidence: line.tier_evidence.clone(),
-                hops: line.hops.clone(),
-            },
-            values: LineValues {
-                named,
-                ordered: smallvec::SmallVec::new(),
-            },
-            // Slots are numbered from the first column on, so those of equal columns
-            // are equal.
-            totals: totals.clone(),
-        }
-    }
-}
-
 impl<'a> LinePlan<'a> {
-    /// Calculate line `index` and give what it produced to `out`. `next` is the output
-    /// that shares this pass, and is dropped when it cannot make the line.
+    /// Calculate line `index` from `records`, and give its evidence and what counts it to
+    /// `out`. Gives what it says of itself, or `None` when it is not eligible.
     pub(super) fn line(
         &self,
         index: usize,
-        chunk: &Chunk<'_>,
+        records: &Fetched,
         out: &mut Lines,
-        next: &mut Option<(&LinePlan<'a>, Lines<'a, '_>)>,
-    ) -> Result<()> {
+    ) -> Result<Option<Note>> {
         check(self.inputs.cancel)?;
-        let Some(begun) = self.begin_line(index, chunk)? else {
-            return Ok(());
-        };
-        if let Some((plan, made)) = next
-            && plan
-                .finish_line(begun.shared_with(plan), chunk, made)
-                .is_err()
-        {
-            *next = None;
-        }
-        self.finish_line(begun, chunk, out)
-    }
-
-    /// The columns of line `index`, or `None` when the line is not eligible.
-    fn begin_line<'p>(
-        &'p self,
-        index: usize,
-        chunk: &'p Chunk<'_>,
-    ) -> Result<Option<Begun<'p, 'a>>> {
+        let output = self.output;
         let mut line = Line {
             plan: self,
             index,
-            view: chunk.view(self),
+            records,
             reasons: vec![],
             tier_evidence: BTreeMap::new(),
             hops: vec![],
@@ -144,64 +73,42 @@ impl<'a> LinePlan<'a> {
         if !line.eligible()? {
             return Ok(None);
         }
-        let (values, totals) = line.columns()?;
-        Ok(Some(Begun {
-            line,
-            values,
-            totals,
-        }))
-    }
-
-    /// Finish a line for this output and give what it produced to `out`.
-    fn finish_line<'p>(
-        &'p self,
-        begun: Begun<'p, 'a>,
-        chunk: &'p Chunk<'_>,
-        out: &mut Lines,
-    ) -> Result<()> {
-        let output = self.output;
-        let Begun {
-            mut line,
-            mut values,
-            mut totals,
-        } = begun;
-        let index = line.index;
+        let mut totals = LineTotals::default();
+        let mut values = line.columns(&mut totals)?;
         out.eligible += 1;
-        line.graduated(&mut values.named)?;
-        let inputs = line.measure_inputs(&values.named, &mut totals)?;
-        let parent = line.parent(&mut values.named);
-        line.allocated(&mut values.named);
+        line.graduated(&mut values)?;
+        let inputs = line.measure_inputs(&values, &mut totals)?;
+        let parent = line.parent(&mut values);
+        line.allocated(&mut values);
         let clashes = line.clashes();
         let settled = line.settle();
-        let mut causes = if self.grouped() || self.kept() {
+        let causes = if self.grouped() || self.kept() {
             line.causes()
         } else {
             vec![]
         };
-        values.settle(&settled, self.ordered);
+        values.insert("_status".into(), settled.status.into());
+        values.insert("_reason".into(), settled.reason.clone());
 
-        let inputs = line.kept_inputs(inputs, &values.named, &mut totals)?;
+        let inputs = line.kept_inputs(inputs, &values, &mut totals)?;
         let resolved = settled.status == RowStatus::Matched;
         let full_evidence = self.inputs.full_evidence();
         // A summary of the selected lines does not show the others, so one that
         // did not resolve is still counted and recorded.
         let excluded = match &self.filter {
             Some(predicate) => !line
-                .selects(predicate, &values.named, &mut totals)
+                .selects(predicate, &values, &mut totals)
                 .map_err(|e| tag_filter(e, output))?,
             None => false,
         };
-        let is_apart = out.apart.is_some();
-        if let Some(apart) = &mut out.apart {
-            apart.push(Note {
-                status: settled.status,
-                reason: settled.reason.clone(),
-                causes: std::mem::take(&mut causes),
-            });
-        }
+        let note = Note {
+            status: settled.status,
+            reason: settled.reason.clone(),
+            causes,
+        };
         if excluded {
             if !self.kept() || (resolved && !full_evidence) {
-                return Ok(());
+                return Ok(Some(note));
             }
             out.excluded_unresolved += usize::from(!resolved);
             out.excluded_recorded += 1;
@@ -215,30 +122,15 @@ impl<'a> LinePlan<'a> {
         let recording = Instant::now();
         // Resolved lines are counted, not recorded, unless the policy asks for full
         // evidence or the line resolved through agreeing duplicate candidates.
-        let recorded = full_evidence || !resolved || settled.agreed;
-        let mut lookups = smallvec::SmallVec::new();
-        if recorded {
-            line.view = chunk.complete_view(self)?;
+        if full_evidence || !resolved || settled.agreed {
             if !full_evidence && !excluded && resolved {
                 out.agreed_duplicate_recorded += 1;
             }
-            lookups = line.record_lookups(out)?;
-        }
-        let reference = &line.view.row(&output.anchor, index).reference;
-        let mut grouping = None;
-        if self.grouped() {
-            let named = |name: &&str| values.named.get(*name).unwrap_or(&Value::Null);
-            let key: smallvec::SmallVec<[&Value; 8]> = self.key_names.iter().map(named).collect();
-            let keys = self.key_names.iter().copied().zip(key.iter().copied());
-            grouping = recorded.then(|| GroupInputs::new(output, keys, &inputs));
-            if !is_apart {
-                let standing = settled.status.into();
-                out.grouped.push(index, &key, standing, causes, inputs)?;
-            }
-        } else if !excluded && !is_apart {
-            self.write(values, &settled, causes, reference, out)?;
-        }
-        if recorded {
+            let lookups = line.record_lookups(out)?;
+            let grouping = self.grouped().then(|| {
+                let named = |name: &&'a str| (*name, values.get(*name).unwrap_or(&Value::Null));
+                GroupInputs::new(output, self.key_names.iter().map(named), &inputs)
+            });
             let record = LineRecord {
                 lookups,
                 grouping,
@@ -253,67 +145,12 @@ impl<'a> LinePlan<'a> {
         if !excluded {
             out.selected += 1;
             if !self.unique_locations {
+                let reference = &records.row(&output.anchor, index).reference;
                 out.locations.push(reference.location.clone());
             }
         }
         out.recording += recording.elapsed();
-        Ok(())
-    }
-
-    /// Write a selected line as a row: to the totals, to the outputs that read it,
-    /// and to the table.
-    fn write(
-        &self,
-        values: LineValues<'_>,
-        settled: &Settled,
-        causes: Causes,
-        reference: &SourceReference,
-        out: &mut Lines,
-    ) -> Result<()> {
-        let LineValues { named, ordered } = values;
-        if let Some(kinds) = &self.kinds {
-            let value = |i: usize, name: &str| {
-                if self.ordered {
-                    ordered[self.numeric_slots[i]].as_ref()
-                } else {
-                    &named[name]
-                }
-            };
-            out.totals
-                .add(kinds, value, settled.status == RowStatus::Matched)?;
-        }
-        if self.ordered {
-            out.items.push(out.encoder.ordered_row(&ordered));
-            return Ok(());
-        }
-        if let Some(names) = &self.kept_names {
-            let reference = SourceReference {
-                source: self.output.id.as_str().into(),
-                ..reference.clone()
-            };
-            out.finished.push(FinishedRow::new(
-                names,
-                &named,
-                settled.status,
-                causes,
-                reference,
-            )?);
-        }
-        out.row(named)
-    }
-}
-
-impl LineValues<'_> {
-    /// Add the status columns every row has.
-    fn settle(&mut self, settled: &Settled, ordered: bool) {
-        let status = settled.status.into();
-        if ordered {
-            self.ordered.push(Cow::Owned(status));
-            self.ordered.push(Cow::Owned(settled.reason.clone()));
-        } else {
-            self.named.insert("_status".into(), status);
-            self.named.insert("_reason".into(), settled.reason.clone());
-        }
+        Ok(Some(note))
     }
 }
 
@@ -326,6 +163,21 @@ fn own_value(
 ) -> Option<Value> {
     (source == output.id && path.is_empty())
         .then(|| values.get(field).cloned().unwrap_or(Value::Null))
+}
+
+impl LinePlan<'_> {
+    /// How the `_parent` of a detail record names the line it belongs to, which is that of
+    /// `record`.
+    pub(super) fn parent(&self, rel: &Relationship, record: Held<'_>) -> String {
+        let source = self.inputs.records.recipe.source(&rel.from);
+        let identity = source.map(|source| key_values(record, &source.identity));
+        serde_json::json!({
+            "relationship": rel.id,
+            "source": rel.from,
+            "identity": identity.unwrap_or_default(),
+        })
+        .to_string()
+    }
 }
 
 impl<'p> Line<'p, '_> {
@@ -352,7 +204,7 @@ impl<'p> Line<'p, '_> {
         let inputs = &self.plan.inputs;
         resolve_path(
             inputs.records.recipe,
-            &self.view,
+            self.records,
             inputs.matches,
             (&self.plan.output.anchor, self.index),
             &mut self.reasons,
@@ -361,50 +213,27 @@ impl<'p> Line<'p, '_> {
         )
     }
 
-    /// The values of the line's columns, and the totals over details they needed.
-    fn columns(&mut self) -> Result<(LineValues<'p>, LineTotals)> {
+    /// The values of the line's columns. `totals` gets the totals over details they needed.
+    fn columns(&mut self, totals: &mut LineTotals) -> Result<BTreeMap<String, Value>> {
         let plan = self.plan;
         let (output, inputs) = (plan.output, &plan.inputs);
-        let mut values = LineValues {
-            named: BTreeMap::new(),
-            ordered: smallvec::SmallVec::new(),
-        };
-        let mut totals = LineTotals::default();
+        let mut values = BTreeMap::new();
         for (column, expression) in output.columns.iter().zip(&plan.expressions) {
-            if plan.ordered
-                && let Expr::Field {
-                    source,
-                    field,
-                    path,
-                } = &column.expr
-                && path.is_empty()
-                && source == &output.anchor
-            {
-                let fields = &self.view.row(source, self.index).fields;
-                let value = fields.get(field).unwrap_or(&Value::Null);
-                values.ordered.push(Cow::Borrowed(value));
-                continue;
-            }
-            let view = self.view;
             let value = expression
                 .evaluate(
                     inputs.records.recipe,
                     &plan.features,
-                    (&view, inputs.matches, self.index),
-                    &mut totals,
+                    (self.records, inputs.matches, self.index),
+                    totals,
                     &mut |s, f, p| self.resolve((s, f, p)),
                 )
                 .map_err(|e| {
                     let subject = format!("output:{}/column:{}", output.id, column.name);
                     tag_expr(e, subject, &column.name)
                 })?;
-            if plan.ordered {
-                values.ordered.push(Cow::Owned(value));
-            } else {
-                values.named.insert(column.name.clone(), value);
-            }
+            values.insert(column.name.clone(), value);
         }
-        Ok((values, totals))
+        Ok(values)
     }
 
     /// The value each measure of a grouped output takes from this line. The lookups
@@ -418,14 +247,14 @@ impl<'p> Line<'p, '_> {
     ) -> Result<Vec<Input>> {
         let plan = self.plan;
         let (output, inputs) = (plan.output, &plan.inputs);
-        let (recipe, view, index) = (inputs.records.recipe, self.view, self.index);
+        let (recipe, index) = (inputs.records.recipe, self.index);
         let mut found = Vec::with_capacity(output.aggregates.len());
         for (aggregate, (input, _)) in output.aggregates.iter().zip(&plan.measures) {
             let value = input
                 .evaluate(
                     recipe,
                     &plan.features,
-                    (&view, inputs.matches, index),
+                    (self.records, inputs.matches, index),
                     totals,
                     &mut |s, f, p| match own_value(output, values, (s, f, p)) {
                         Some(value) => Ok(value),
@@ -485,13 +314,13 @@ impl<'p> Line<'p, '_> {
         let value = predicate.evaluate(
             recipe,
             &plan.features,
-            (&self.view, matches, self.index),
+            (self.records, matches, self.index),
             totals,
             &mut |s, f, p| match own_value(plan.output, values, (s, f, p)) {
                 Some(value) => Ok(value),
                 None => resolve_path(
                     recipe,
-                    &self.view,
+                    self.records,
                     matches,
                     (&plan.output.anchor, self.index),
                     &mut reasons,
@@ -527,20 +356,9 @@ impl<'p> Line<'p, '_> {
         let mut reference = None;
         let mut parent = Value::Null;
         if let [(rel, index)] = found.as_slice() {
-            let records = self.plan.inputs.records;
-            let row = records.record(&rel.from, *index as usize);
-            let identity = records
-                .recipe
-                .source(&rel.from)
-                .map(|s| key_values(Held::Whole(&row), &s.identity))
-                .unwrap_or_default();
-            let named = serde_json::json!({
-                "relationship": rel.id,
-                "source": rel.from,
-                "identity": identity,
-            });
+            let row = self.plan.inputs.records.record(&rel.from, *index as usize);
             parent = Value::String {
-                value: named.to_string().into(),
+                value: self.plan.parent(rel, Held::Whole(&row)).into(),
             };
             reference = Some(row.reference.clone());
         }

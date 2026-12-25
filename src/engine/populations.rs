@@ -4,10 +4,10 @@ use super::{
     calculated_keys::{KeyValues, list_bytes, text_bytes},
     check,
     lookups::Matches,
+    periods::{PeriodInterval, Periods},
     progress::Progress,
     records::Records,
 };
-use crate::adapters::PeriodInterval;
 use crate::admission::RunControl;
 use crate::columns::{Building, Cell, NOWHERE, Vector};
 use crate::held::{HeldRows, HeldView, MemberPlaces, MemberRows};
@@ -47,8 +47,7 @@ impl Members {
     pub(super) fn recipient(&self, n: usize) -> usize {
         self.eligible[n / self.periods.len()]
     }
-    /// Member `n`'s fields and reference, from its recipient's record: a held
-    /// record, or a key record when the recipient source spilled.
+    /// Member `n`'s fields and reference, from its recipient's record.
     pub(super) fn key(&self, n: usize, recipient: &Row) -> Row {
         let period = &self.periods[n % self.periods.len()];
         let mut fields = recipient.fields.clone();
@@ -99,9 +98,6 @@ pub(super) struct Populations(pub(super) BTreeMap<String, Members>);
 impl Populations {
     pub(super) fn get(&self, id: &str) -> Option<&Members> {
         self.0.get(id)
-    }
-    pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
     /// The number of records of `id`, or of members when it is a population.
     pub(super) fn count(&self, sources: &BTreeMap<String, HeldRows>, id: &str) -> usize {
@@ -286,7 +282,7 @@ fn by_day(
 pub(super) struct Materialized {
     pub(super) populations: Populations,
     pub(super) info: BTreeMap<String, serde_json::Value>,
-    /// Serialized bytes of the source records held. Allocation entries and the rows
+    /// What the source records take of `limits.retained_bytes`. Allocation entries and the rows
     /// kept for later outputs count on top of them.
     pub(super) retained: usize,
 }
@@ -297,7 +293,6 @@ pub(super) struct Materialized {
 pub(super) fn materialize_populations(
     recipe: &Recipe,
     sources: &BTreeMap<String, HeldRows>,
-    streams: &crate::adapters::Streams,
     policy: &Policy,
     cancel: &RunControl<'_>,
     progress: &mut Progress,
@@ -305,12 +300,12 @@ pub(super) fn materialize_populations(
     let mut info = BTreeMap::new();
     let mut populations = Populations::default();
     let mut total = 0usize;
-    let retained = retained_bytes(recipe, sources, cancel)?;
+    let retained = sources.values().map(HeldRows::retained_bytes).sum();
     for p in recipe.populations_by_id() {
         check(cancel)?;
         let recipients = &sources[&p.recipients];
-        let eligible = eligible_recipients(recipe, p, recipients, streams)?;
-        let (periods, period_source, intervals) = periods(p, streams)?;
+        let eligible = eligible_recipients(recipe, p, recipients)?;
+        let (periods, period_source, intervals) = periods(p, sources)?;
         let members = count_members(p, eligible.len(), periods.len(), policy)?;
         total += members;
         let subject = format!("population:{}", p.id);
@@ -369,37 +364,12 @@ pub(super) fn materialize_populations(
     })
 }
 
-/// What the source records held count toward `limits.retained_bytes`, measured only
-/// for a recipe that goes on to retain allocation entries or the rows of an output.
-fn retained_bytes(
-    recipe: &Recipe,
-    sources: &BTreeMap<String, HeldRows>,
-    cancel: &AtomicBool,
-) -> Result<usize> {
-    let reads_rows = |o: &Output| recipe.output(&o.anchor).is_some();
-    let retains = |o: &Output| !o.allocations.is_empty() || reads_rows(o);
-    let mut retained = 0usize;
-    if recipe.outputs.iter().any(retains) {
-        for source in sources.values() {
-            check(cancel)?;
-            retained = retained.saturating_add(source.retained_bytes());
-        }
-    }
-    Ok(retained)
-}
-
 /// Positions of the recipients that pass the population's filter.
 fn eligible_recipients(
     recipe: &Recipe,
     p: &Population,
     recipients: &HeldRows,
-    streams: &crate::adapters::Streams,
 ) -> Result<Vec<usize>> {
-    // A source that may spill holds key records only, so its first read evaluated
-    // the filter on every full record.
-    if let Some(found) = streams.eligible(&p.id) {
-        return found.clone();
-    }
     if p.filter.is_none() {
         return Ok((0..recipients.len()).collect());
     }
@@ -415,7 +385,7 @@ fn eligible_recipients(
 /// The population's periods, and where they come from.
 fn periods(
     p: &Population,
-    streams: &crate::adapters::Streams,
+    sources: &BTreeMap<String, HeldRows>,
 ) -> Result<(Vec<String>, String, Vec<PeriodInterval>)> {
     if let Some(values) = &p.period.values {
         return Ok((values.clone(), "listed".to_string(), Vec::new()));
@@ -427,14 +397,12 @@ fn periods(
             format!("population {} declares no period set", p.id),
         ));
     };
-    let found = streams
-        .periods(
-            &from.source,
-            &from.field,
-            p.period.calendar,
-            p.period.boundaries.as_ref(),
-        )
-        .expect("every period source's first read took its periods");
+    let found = Periods::of(
+        &sources[&from.source],
+        &from.field,
+        p.period.calendar,
+        p.period.boundaries.as_ref(),
+    );
     if found.invalid > 0 {
         return Err(Error::new(
             "INVALID_PERIOD",
@@ -462,9 +430,9 @@ fn periods(
         .with_check("population.periods"));
     }
     Ok((
-        found.distinct.iter().cloned().collect(),
+        found.distinct.into_iter().collect(),
         format!("source:{}/field:{}", from.source, from.field),
-        found.intervals.clone(),
+        found.intervals,
     ))
 }
 
@@ -562,7 +530,7 @@ mod tests {
         let names = Arc::new(vec!["on".to_owned()]);
         let table = Table::new(names, vec![building.finish()], dates.len(), places);
         let rows = (0..dates.len()).map(|at| table.row(at)).collect();
-        let columns = HeldRows::Columns(ColumnRows::new(Arc::new(table), 0));
+        let columns = HeldRows::Columns(ColumnRows::new(Arc::new(table)));
         [columns, HeldRows::Whole(rows)]
     }
 

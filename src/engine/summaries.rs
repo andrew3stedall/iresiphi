@@ -1,20 +1,22 @@
 //! Outputs that read the finished rows of others: to group them, or to stack them and
-//! add windows. Workers read the rows and make those of the output; what they made is
+//! add windows. Workers calculate the rows of the output by column; what they made is
 //! taken back in order.
 use super::{
-    by_column::{JoinedColumns, Note, Origin, OwnRows, RankedColumns, RowPlan, calculate_windows},
-    finished_rows::{Finished, FinishedRows, KeptRow, ROWS_PER_JOB, cut, in_parts, rows_at},
-    grouped_lines::{GroupedLines, GroupedParts, key_names},
-    groups::Grouper,
-    made_rows::{MadeRows, OutputRow, RowMaker},
+    by_column::{
+        self, ColumnLines, JoinedColumns, Note, Origin, OwnRows, RankedColumns, RowPlan,
+        calculate_windows,
+    },
+    finished_rows::{Finished, FinishedRows, KeptRow, in_parts},
+    groups::{Grouper, key_names},
     status::{RowStatus, Standing},
-    tag_expr, tag_measure, tag_measure_filter,
+    tag_expr, tag_measure, tag_measure_filter, unmade,
 };
 use crate::{
-    columns, evidence,
+    columns::part_of,
+    evidence,
     model::*,
     record::FieldMap,
-    results::{Record, Results},
+    results::{Encoded, Encoder, Record, Results},
 };
 use std::{
     collections::BTreeMap,
@@ -22,15 +24,10 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-/// Rows that are read together by column. When that fails, they are read in the parts that
-/// reading one row after another has, so that the same error comes first.
-fn column_rows() -> usize {
-    if columns::splits_few() {
-        ROWS_PER_JOB
-    } else {
-        16 * ROWS_PER_JOB
-    }
-}
+/// Rows that a worker reads at a time, and those of them that have evidence, on average.
+/// Evidence takes far more memory than values do.
+const PART_ROWS: usize = 16_384;
+const PART_RECORDED: usize = 1024;
 
 /// How many of the rows an output read had each standing.
 #[derive(Default)]
@@ -65,14 +62,122 @@ impl Standings {
     }
 }
 
-/// `rows` by column, when that is likely to be faster. Rows that did not match are also read
-/// one by one, for their evidence.
-fn by_column<'r>(rows: &'r FinishedRows<'_>, policy: &Policy) -> Option<&'r JoinedColumns> {
-    if policy.evidence.includes_resolved() {
-        return None;
+/// What reading the rows of other outputs needs.
+#[derive(Clone, Copy)]
+struct Reader<'r, 'a> {
+    recipe: &'a Recipe,
+    output: &'a Output,
+    plan: &'r RowPlan<'a>,
+    policy: &'r Policy,
+    cancel: &'r AtomicBool,
+}
+
+/// Evidence that a worker made, ready to be written.
+struct Evidence {
+    items: Vec<Encoded>,
+    encoder: Encoder,
+}
+
+impl Evidence {
+    fn write(self, results: &mut Results<'_>) -> Result<()> {
+        results.encoded(self.items.into_iter().map(Ok), &self.encoder)
     }
-    rows.by_column()
-        .filter(|table| table.notes.len() <= table.rows / 2)
+}
+
+impl<'a> Reader<'_, 'a> {
+    /// Rows of `table` that a worker takes at a time.
+    fn size(&self, table: &JoinedColumns) -> usize {
+        let recorded = match self.policy.evidence.includes_resolved() {
+            true => table.rows,
+            false => table.notes.len(),
+        };
+        let few = PART_RECORDED.saturating_mul(table.rows) / recorded.max(1);
+        part_of(PART_ROWS).min(few.max(1))
+    }
+
+    /// The rows of `table` at `part` whose evidence the policy asks for.
+    fn recorded(&self, table: &JoinedColumns, part: Range<usize>) -> Vec<usize> {
+        if self.policy.evidence.includes_resolved() {
+            return part.collect();
+        }
+        let notes = table.notes.between(part.start, part.end);
+        let notes = notes.filter(|(_, note)| note.status != RowStatus::Matched);
+        notes.map(|(index, _)| index).collect()
+    }
+
+    /// The error of the first of `rows` at `part` that has one.
+    fn failure(&self, rows: &FinishedRows<'_>, mut part: Range<usize>) -> Error {
+        let error = part.find_map(|index| {
+            let checked = check_row(self.recipe, self.output, rows.at(index));
+            checked.err()
+        });
+        error.unwrap_or_else(|| {
+            let id = &self.output.id;
+            unmade(
+                self.cancel,
+                format!("rows of output {id} fail together and not alone"),
+            )
+        })
+    }
+
+    /// The evidence of `rows`, which are of `table`. `source` is where they came from, when
+    /// that is not the output they are of, and `lines` what those from `first` on give to
+    /// their groups.
+    fn evidence(
+        &self,
+        rows: &FinishedRows<'_>,
+        recorded: Vec<usize>,
+        as_text: bool,
+        source: Option<&Arc<str>>,
+        lines: Option<(&ColumnLines, usize)>,
+    ) -> Result<Evidence> {
+        let output = self.output;
+        let names = key_names(output);
+        let mut evidence = Evidence {
+            items: Vec::with_capacity(recorded.len()),
+            encoder: Encoder::new(as_text),
+        };
+        for index in recorded {
+            let row = rows.at(index);
+            let mut reference = row.reference();
+            if let Some(source) = source {
+                reference.source = Arc::clone(source);
+            }
+            let given = lines.map(|(lines, first)| (lines, index - first));
+            let inputs = given.map(|(lines, line)| {
+                let measures = output.aggregates.iter().enumerate();
+                let counted = |(at, measure): (usize, &'a GroupAggregate)| {
+                    (measure.name.as_str(), lines.counts(line, at))
+                };
+                measures.map(counted).collect()
+            });
+            let group = given.map(|(lines, line)| {
+                let key = names.iter().zip(lines.key(line));
+                let plain = |value| crate::adapters::plain_value(&value);
+                key.map(|(&name, value)| (name.to_owned(), plain(value)))
+                    .collect()
+            });
+            let record = evidence::Primary {
+                aggregate_inputs: inputs,
+                allocations: None,
+                duplicates: vec![],
+                excluded: None,
+                group,
+                member: None,
+                original: &original(&row.values()),
+                output: &output.id,
+                parent: None,
+                reason: row.reason.clone(),
+                relationships: smallvec::SmallVec::new(),
+                source: (&reference).into(),
+                status: row.status,
+                tiers: BTreeMap::new(),
+            };
+            let record = evidence.encoder.record(Record::Primary, &record)?;
+            evidence.items.push(record);
+        }
+        Ok(evidence)
+    }
 }
 
 /// Summarise the rows of the output that `output` reads: its counts for the
@@ -86,83 +191,65 @@ pub(super) fn summarise<'a>(
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<(serde_json::Value, usize)> {
-    if !output.stack.is_empty() || !output.windows.is_empty() {
-        let parts: Vec<&'a str> = output.read_outputs(recipe).collect();
-        return stacked(
-            recipe, output, &parts, ranked, finished, results, policy, cancel,
-        );
-    }
     let evidence_before = results.count(Record::Primary);
-    let rows = finished.rows(&output.anchor);
-    let maker = RowMaker::new(output, results, finished);
-    let reader = LineReader {
+    let reader = Reader {
         recipe,
         output,
-        names: key_names(output),
-        rows: &rows,
-        maker: &maker,
-        none: GroupedLines::new(output),
-        full_evidence: policy.evidence.includes_resolved(),
+        plan: &RowPlan::new(recipe, output),
+        policy,
+        cancel,
     };
-    let table = by_column(&rows, policy);
-    let plan = RowPlan::new(recipe, output);
-    let read = |part: Range<usize>| {
-        let of_table = table.and_then(|table| {
-            let lines = plan.lines(table, part.clone())?;
-            let notes = table.notes.between(part.start, part.end);
-            let mut evidence = maker.start();
-            for (index, note) in notes.clone() {
-                if note.status != RowStatus::Matched {
-                    reader.line(index, &mut evidence).ok()?;
-                }
-            }
-            let standings = Standings::noted(part.len(), notes.map(|(_, note)| note));
-            let mut read = GroupedParts::default();
-            read.push_columns(lines);
-            Some(Read {
-                lines: read,
-                standings,
-                evidence,
-            })
-        });
-        Ok(match of_table {
-            Some(read) => vec![Ok(read)],
-            None => {
-                let parts = cut(part, ROWS_PER_JOB);
-                parts.map(|part| reader.lines(part)).collect()
-            }
-        })
-    };
-    let mut lines = GroupedParts::default();
-    let mut standings = Standings::default();
-    let size = if table.is_some() {
-        column_rows()
+    let count = if !output.stack.is_empty() || !output.windows.is_empty() {
+        let parts: Vec<&'a str> = output.read_outputs(recipe).collect();
+        stacked(reader, &parts, ranked, finished, results)?
     } else {
-        ROWS_PER_JOB
+        grouped(reader, ranked, finished, results)?
     };
+    Ok((count, results.count(Record::Primary) - evidence_before))
+}
+
+/// An output that groups the rows of another.
+fn grouped<'a>(
+    reader: Reader<'_, 'a>,
+    ranked: &RankedColumns,
+    finished: &mut Finished<'a>,
+    results: &mut Results<'_>,
+) -> Result<serde_json::Value> {
+    let output = reader.output;
+    let rows = finished.rows(&output.anchor);
+    let table = rows.joined()?;
+    let as_text = results.columns(&output.id).is_some();
+    let read = |part: Range<usize>| {
+        let lines = reader.plan.lines(table, part.clone());
+        let lines = lines.ok_or_else(|| reader.failure(&rows, part.clone()))?;
+        let notes = table.notes.between(part.start, part.end);
+        let standings = Standings::noted(part.len(), notes.map(|(_, note)| note));
+        let recorded = reader.recorded(table, part.clone());
+        let given = Some((&lines, part.start));
+        let evidence = reader.evidence(&rows, recorded, as_text, None, given)?;
+        Ok((lines, standings, evidence))
+    };
+    let mut lines = Vec::new();
+    let mut standings = Standings::default();
     in_parts(
         0..rows.len(),
-        size,
-        cancel,
+        reader.size(table),
+        reader.cancel,
         read,
-        |parts: Vec<Result<Read>>| {
-            parts.into_iter().try_for_each(|read| {
-                let read = read?;
-                lines.append(read.lines);
-                standings.merge(read.standings);
-                read.evidence.write(&output.id, results, finished)
-            })
+        |(read, found, evidence)| {
+            lines.push(read);
+            standings.merge(found);
+            evidence.write(results)
         },
     )?;
     let grouper = Grouper {
-        recipe,
+        recipe: reader.recipe,
         output,
         reference: &|index| rows.at(index).reference(),
-        policy,
-        cancel,
-        ranked,
+        policy: reader.policy,
+        cancel: reader.cancel,
     };
-    let grouping = grouper.write(lines, &reader.none, results, finished)?;
+    let grouping = by_column::write_groups(&grouper, &lines, ranked, (results, finished))?;
     let count = serde_json::json!({
         "source_rows": rows.len(),
         "eligible_rows": rows.len(),
@@ -174,105 +261,7 @@ pub(super) fn summarise<'a>(
         "aggregate_null_inputs": grouping.null_inputs,
     });
     finished.read_by_one(&output.anchor);
-    Ok((count, results.count(Record::Primary) - evidence_before))
-}
-
-/// The rows of a grouped output's lines, as one worker read them.
-struct Read {
-    lines: GroupedParts,
-    standings: Standings,
-    /// The evidence of the lines.
-    evidence: MadeRows,
-}
-
-/// Reads the lines of a grouped output one after another.
-struct LineReader<'r, 'a> {
-    recipe: &'a Recipe,
-    output: &'a Output,
-    /// The columns of the groups' keys.
-    names: Vec<&'a str>,
-    rows: &'r FinishedRows<'a>,
-    maker: &'r RowMaker<'a>,
-    /// None of the lines.
-    none: GroupedLines,
-    full_evidence: bool,
-}
-
-/// What one row gives to its group.
-struct Line {
-    key: Vec<Value>,
-    inputs: Vec<Option<Value>>,
-}
-
-impl LineReader<'_, '_> {
-    fn lines(&self, part: Range<usize>) -> Result<Read> {
-        let mut lines = self.none.part();
-        let mut standings = Standings::default();
-        let mut evidence = self.maker.start();
-        for index in part {
-            let row = self.rows.at(index);
-            let standing = Standing::from(row.status);
-            standings.add(standing, 1);
-            let Line { key, inputs } = self.line(index, &mut evidence)?;
-            let key: Vec<&Value> = key.iter().collect();
-            lines.push(index, &key, standing, row.causes.clone(), inputs)?;
-        }
-        let mut read = GroupedParts::default();
-        read.push(lines);
-        Ok(Read {
-            lines: read,
-            standings,
-            evidence,
-        })
-    }
-
-    /// Read the row at `index`, and add its evidence to `evidence` when the policy asks for
-    /// it.
-    fn line(&self, index: usize, evidence: &mut MadeRows) -> Result<Line> {
-        let Self {
-            recipe,
-            output,
-            names,
-            ..
-        } = self;
-        let row = self.rows.at(index);
-        let read = row.values();
-        let (mut values, inputs) = given(recipe, output, &read, row)?;
-        if self.full_evidence || row.status != RowStatus::Matched {
-            let key = names.iter().map(|&name| (name, &values[name]));
-            let reference = row.reference();
-            let record = evidence::Primary {
-                aggregate_inputs: Some(
-                    output
-                        .aggregates
-                        .iter()
-                        .zip(&inputs)
-                        .map(|(a, input)| (a.name.as_str(), input.is_some()))
-                        .collect(),
-                ),
-                allocations: None,
-                duplicates: vec![],
-                excluded: None,
-                group: Some(
-                    key.map(|(name, value)| (name.to_owned(), crate::adapters::plain_value(value)))
-                        .collect(),
-                ),
-                member: None,
-                original: &original(&read),
-                output: &output.id,
-                parent: None,
-                reason: row.reason.clone(),
-                relationships: smallvec::SmallVec::new(),
-                source: (&reference).into(),
-                status: row.status,
-                tiers: BTreeMap::new(),
-            };
-            evidence.record(&record)?;
-        }
-        let key = names.iter().map(|name| values.remove(name));
-        let key = key.map(|value| value.unwrap_or(Value::Null)).collect();
-        Ok(Line { key, inputs })
-    }
+    Ok(count)
 }
 
 /// The values of a row as its evidence shows them.
@@ -286,127 +275,68 @@ fn original(read: &FieldMap<Value>) -> FieldMap<serde_json::Value> {
 /// anchor's rows, then each stacked output's. A row keeps its status, its reason and
 /// the record it was made from, so its evidence names the original source record.
 fn stacked<'a>(
-    recipe: &'a Recipe,
-    output: &'a Output,
+    reader: Reader<'_, 'a>,
     parts: &[&'a str],
     ranked: &RankedColumns,
     finished: &mut Finished<'a>,
     results: &mut Results<'_>,
-    policy: &Policy,
-    cancel: &AtomicBool,
-) -> Result<(serde_json::Value, usize)> {
-    let evidence_before = results.count(Record::Primary);
-    // Each part has a row for each record of a source or population, which is where
-    // the row came from.
-    let origin = |part: &'a str| -> Arc<str> {
-        recipe
-            .output(part)
-            .map_or(part, |read| read.anchor.as_str())
-            .into()
-    };
-    let origins: Vec<Arc<str>> = parts.iter().map(|part| origin(part)).collect();
-    let tables: Vec<_> = parts.iter().map(|part| finished.rows(part)).collect();
-    let count: usize = tables.iter().map(|rows| rows.len()).sum();
+) -> Result<serde_json::Value> {
+    let output = reader.output;
+    let read: Vec<_> = parts.iter().map(|part| finished.rows(part)).collect();
+    let tables = read.iter().map(|rows| rows.joined());
+    let tables = tables.collect::<Result<Vec<&JoinedColumns>>>()?;
     let budget = finished.budget();
-    let columns: Option<Vec<_>> = tables
-        .iter()
-        .map(|rows| by_column(rows, policy))
-        .collect::<Option<_>>();
-    let windows = match &columns {
-        Some(columns) => calculate_windows(output, columns, budget, ranked, cancel)?,
-        None => None,
-    };
-    let columns = columns.zip(windows);
-    let window_values = match columns {
-        Some(_) => None,
-        None => Some(super::windows::calculate(output, &tables, budget, cancel)?),
-    };
-    let maker = RowMaker::new(output, results, finished);
-    let maker = StackMaker {
-        recipe,
-        output,
-        origins,
-        tables: &tables,
-        windows: window_values,
-        maker: &maker,
-        full_evidence: policy.evidence.includes_resolved(),
-    };
+    let windows = calculate_windows(output, &tables, budget, ranked, reader.cancel)?;
+    let written = results.columns(&output.id);
+    let kept = finished.names(&output.id);
     let mut standings = Standings::default();
-    if let Some((columns, windows)) = &columns {
-        let plan = RowPlan::new(recipe, output);
-        let written = results.columns(&output.id);
-        let kept = finished.names(&output.id);
-        let mut before = 0;
-        for (nth, table) in columns.iter().enumerate() {
-            // The rows of the table among those of all.
-            let first = before;
-            before += table.rows;
-            let make = |all: Range<usize>| {
-                let windows = windows.iter().map(|values| values.after(all.start));
-                let part = all.start - first..all.end - first;
-                let origin = Origin::Rows {
-                    source: Arc::clone(&maker.origins[nth]),
-                    rows: Arc::clone(&tables[nth]),
-                    first: part.start,
-                };
-                let forms = (written.as_deref(), kept.as_ref());
-                let rows = plan.rows(table, part.clone(), windows.collect(), forms, origin);
-                let of_table = rows.and_then(|rows| {
-                    let notes = table.notes.between(part.start, part.end);
-                    let mut evidence = maker.maker.start();
-                    for (index, note) in notes.clone() {
-                        if note.status != RowStatus::Matched {
-                            let row = tables[nth].at(index);
-                            maker.record(nth, &row, &row.values(), &mut evidence).ok()?;
-                        }
-                    }
-                    let standings = Standings::noted(part.len(), notes.map(|(_, note)| note));
-                    Some((rows, evidence, standings))
-                });
-                Ok((all, of_table))
+    let mut before = 0;
+    for ((part, rows), table) in parts.iter().zip(&read).zip(&tables) {
+        // Each part has a row for each record of a source or population, which is where
+        // the row came from.
+        let source = reader.recipe.output(part);
+        let source: Arc<str> = source.map_or(*part, |read| read.anchor.as_str()).into();
+        let make = |part: Range<usize>| {
+            let values = |values: &crate::columns::Vector| values.after(before + part.start);
+            let origin = Origin::Rows {
+                source: Arc::clone(&source),
+                rows: Arc::clone(rows),
+                first: part.start,
             };
-            in_parts(
-                first..before,
-                column_rows(),
-                cancel,
-                make,
-                |(part, made)| {
-                    if let Some((OwnRows { rows, kept }, evidence, found)) = made
-                        && kept
-                            .as_ref()
-                            .is_none_or(|kept| kept.bytes() <= finished.budget())
-                        && rows.fit(results, evidence.items())
-                    {
-                        standings.merge(found);
-                        rows.write(&output.id, results)?;
-                        evidence.write(&output.id, results, finished)?;
-                        if let Some(kept) = kept {
-                            finished.keep_columns(&output.id, kept);
-                        }
-                        return Ok(());
-                    }
-                    let window = |window: &crate::columns::Vector, at| window.cell(at).to_value();
-                    cut(part, ROWS_PER_JOB).try_for_each(|part| {
-                        let (made, found) =
-                            maker.rows(part, |nth, index| window(&windows[nth], index))?;
-                        standings.merge(found);
-                        made.write(&output.id, results, finished)
-                    })
-                },
-            )?;
-        }
-    } else {
-        let windows = maker.windows.as_deref().unwrap_or(&[]);
-        let make = |part| maker.rows(part, |nth: usize, index: usize| windows[nth][index].clone());
-        in_parts(0..count, ROWS_PER_JOB, cancel, make, |(made, found)| {
-            standings.merge(found);
-            made.write(&output.id, results, finished)
-        })?;
+            let forms = (written.as_deref(), kept.as_ref());
+            let windows = windows.iter().map(values).collect();
+            let made = reader
+                .plan
+                .rows(table, part.clone(), windows, forms, origin);
+            let made = made.ok_or_else(|| reader.failure(rows, part.clone()))?;
+            let recorded = reader.recorded(table, part.clone());
+            let as_text = written.is_some();
+            let evidence = reader.evidence(rows, recorded, as_text, Some(&source), None)?;
+            let notes = table.notes.between(part.start, part.end);
+            let standings = Standings::noted(part.len(), notes.map(|(_, note)| note));
+            Ok((made, evidence, standings))
+        };
+        in_parts(
+            0..table.rows,
+            reader.size(table),
+            reader.cancel,
+            make,
+            |(OwnRows { rows, kept }, evidence, found)| {
+                standings.merge(found);
+                rows.write(&output.id, results)?;
+                evidence.write(results)?;
+                match kept {
+                    Some(kept) => finished.keep_columns(&output.id, kept),
+                    None => Ok(()),
+                }
+            },
+        )?;
+        before += table.rows;
     }
     let mut count = serde_json::json!({
-        "source_rows": count,
-        "eligible_rows": count,
-        "output_rows": count,
+        "source_rows": before,
+        "eligible_rows": before,
+        "output_rows": before,
         "resolved_rows": standings.of(Standing::Matched),
         "unresolved_rows": standings.of(Standing::Unresolved),
         "incomplete_rows": standings.of(Standing::Incomplete),
@@ -422,119 +352,13 @@ fn stacked<'a>(
     for part in parts {
         finished.read_by_one(part);
     }
-    Ok((count, results.count(Record::Primary) - evidence_before))
+    Ok(count)
 }
 
-/// Makes the rows of an output that stacks others one after another.
-struct StackMaker<'r, 'a> {
-    recipe: &'a Recipe,
-    output: &'a Output,
-    /// Where the rows of each table came from.
-    origins: Vec<Arc<str>>,
-    tables: &'r [Arc<FinishedRows<'a>>],
-    /// The value of each window for each row, when they were not calculated by column.
-    windows: Option<Vec<Vec<Value>>>,
-    maker: &'r RowMaker<'a>,
-    full_evidence: bool,
-}
-
-impl StackMaker<'_, '_> {
-    /// The rows at `part` among those of every table. `window` gives the value of a window,
-    /// by its position, for one of them.
-    fn rows(
-        &self,
-        part: Range<usize>,
-        window: impl Fn(usize, usize) -> Value,
-    ) -> Result<(MadeRows, Standings)> {
-        let Self { recipe, output, .. } = self;
-        let mut standings = Standings::default();
-        let mut made = self.maker.start();
-        for (index, (table, row)) in part.clone().zip(rows_at(self.tables, part)) {
-            standings.add(row.status.into(), 1);
-            let read = row.values();
-            let mut values: BTreeMap<String, Value> = BTreeMap::new();
-            for column in &output.columns {
-                let value = crate::eval::eval_validated(
-                    &column.expr,
-                    recipe,
-                    &mut |source: &str, name: &str, _: &[String]| {
-                        let value = match source == output.id {
-                            true => values.get(name),
-                            false => read.get(name),
-                        };
-                        Ok(value.cloned().unwrap_or(Value::Null))
-                    },
-                )
-                .map_err(|e| {
-                    let subject = format!("output:{}/column:{}", output.id, column.name);
-                    tag_expr(e, subject, &column.name)
-                })?;
-                values.insert(column.name.clone(), value);
-            }
-            for (nth, declared) in output.windows.iter().enumerate() {
-                values.insert(declared.name.clone(), window(nth, index));
-            }
-            values.insert("_status".into(), row.status.into());
-            values.insert("_reason".into(), row.reason.clone());
-            if self.full_evidence || row.status != RowStatus::Matched {
-                self.record(table, &row, &read, &mut made)?;
-            }
-            let reference = self.reference(table, &row);
-            let row = OutputRow {
-                values,
-                status: row.status,
-                causes: row.causes.clone(),
-            };
-            self.maker.row(&mut made, row, |_| Ok(reference))?;
-        }
-        Ok((made, standings))
-    }
-
-    fn reference(&self, table: usize, row: &KeptRow<'_>) -> SourceReference {
-        SourceReference {
-            source: self.origins[table].clone(),
-            ..row.reference()
-        }
-    }
-
-    /// Add the evidence of a row of `table`, whose values are `read`.
-    fn record(
-        &self,
-        table: usize,
-        row: &KeptRow<'_>,
-        read: &FieldMap<Value>,
-        made: &mut MadeRows,
-    ) -> Result<()> {
-        let reference = self.reference(table, row);
-        let record = evidence::Primary {
-            aggregate_inputs: None,
-            allocations: None,
-            duplicates: vec![],
-            excluded: None,
-            group: None,
-            member: None,
-            original: &original(read),
-            output: &self.output.id,
-            parent: None,
-            reason: row.reason.clone(),
-            relationships: smallvec::SmallVec::new(),
-            source: (&reference).into(),
-            status: row.status,
-            tiers: BTreeMap::new(),
-        };
-        made.record(&record)
-    }
-}
-
-/// What one row gives to its group: the values of the output's columns, among which
-/// are those it groups by, and the row's input to each measure. `read` has the values of
-/// `row`.
-fn given<'a>(
-    recipe: &Recipe,
-    output: &'a Output,
-    read: &FieldMap<Value>,
-    row: KeptRow<'_>,
-) -> Result<(BTreeMap<&'a str, Value>, Vec<Option<Value>>)> {
+/// Calculate by itself what `row` gives to `output`, for the error of doing so: the columns
+/// that the output declares, and the input of each measure.
+fn check_row(recipe: &Recipe, output: &Output, row: KeptRow<'_>) -> Result<()> {
+    let read = &row.values();
     let mut values: BTreeMap<&str, Value> = BTreeMap::new();
     let evaluate = |expr: &Expr, values: &BTreeMap<&str, Value>| {
         crate::eval::eval_validated(
@@ -559,7 +383,6 @@ fn given<'a>(
     }
     values.insert("_status", row.status.into());
     values.insert("_reason", row.reason.clone());
-    let mut inputs = Vec::with_capacity(output.aggregates.len());
     for aggregate in &output.aggregates {
         // The filter decides first: an input it leaves out cannot fail the run.
         let counted = match &aggregate.filter {
@@ -570,14 +393,9 @@ fn given<'a>(
             }
             None => true,
         };
-        inputs.push(if counted {
-            Some(
-                evaluate(&aggregate.expr, &values)
-                    .map_err(|e| tag_measure(e, output, aggregate))?,
-            )
-        } else {
-            None
-        });
+        if counted {
+            evaluate(&aggregate.expr, &values).map_err(|e| tag_measure(e, output, aggregate))?;
+        }
     }
-    Ok((values, inputs))
+    Ok(())
 }

@@ -15,9 +15,8 @@ The script checks out the commit into a clean, detached worktree and runs these
 jobs:
 
 - **rust.** `cargo fmt --all -- --check`, `cargo test --locked --all-targets`, the same
-  tests with `IRESIPHI_COLUMNS=never`, which does everything one record at a time, and with
-  `IRESIPHI_COLUMNS=split`, which splits even small files over several threads, `cargo test
-  --locked --doc` for the examples in doc comments, the dependency-notice diff, the
+  tests with `IRESIPHI_COLUMNS=split`, which splits even small files over several threads,
+  `cargo test --locked --doc` for the examples in doc comments, the dependency-notice diff, the
   100,000-line workload with cancellation, and the customer/month workload. The toolchain
   comes from `rust-toolchain.toml`.
 - **wheels.** cp312 and cp313 wheels built from the sdist and audited inside the

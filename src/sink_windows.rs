@@ -3,10 +3,10 @@
 //! Staging is created as a unique sibling of the destination with a current-user
 //! ACL inherited by its files. The final MoveFile operation is same-volume and
 //! refuses to replace an existing bundle.
+pub(crate) use crate::bundle::leftover_context;
 pub use crate::bundle::{
     DeliveryCleanup, DeliveryFailure, Leftover, Published, Skipped, StagingCleanup, publish_bundle,
 };
-pub(crate) use crate::bundle::{leftover_context, push_csv_value};
 pub use crate::bundle_columnar::BundleFormat;
 pub use crate::bundle_reader::{read_bundle, visit_bundle_rows};
 use crate::{

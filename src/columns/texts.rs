@@ -142,16 +142,6 @@ impl Texts {
         self.arena.text(self.view(index))
     }
 
-    /// The memory the texts take. Those of an arena that several columns share count for
-    /// each of them.
-    pub(super) fn held_bytes(&self) -> usize {
-        let cells = match &self.cells {
-            TextCells::Coded { codes, values } => size_of_val(&**codes) + size_of_val(&***values),
-            TextCells::Viewed(views) => size_of_val(&**views),
-        };
-        cells + self.arena.bytes.len()
-    }
-
     /// One text for each of `texts`.
     #[cfg(test)]
     pub(crate) fn of<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<Self> {
@@ -251,7 +241,7 @@ fn shared_codes(
 }
 
 /// Most different texts of a column that are looked up even when few of them are repeated.
-const MOST_CODES: usize = 4096;
+pub(super) const MOST_CODES: usize = 4096;
 
 /// Whether to stop looking up each text of a column, of which there are `values` different
 /// ones among the first `rows`, because too few of them are repeated.
@@ -551,6 +541,12 @@ impl Different {
 
     pub(super) fn count(&self) -> usize {
         self.texts.len()
+    }
+
+    /// The memory the texts themselves take, each once.
+    pub(super) fn held_bytes(&self) -> usize {
+        let bytes = self.texts.iter().map(|view| view.len());
+        size_of_val(&*self.texts) + bytes.sum::<usize>()
     }
 
     /// The number of `text`, which `key` is of, or the slot that is free for it.

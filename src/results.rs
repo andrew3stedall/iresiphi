@@ -13,7 +13,7 @@ use crate::{
     sink::Staged,
 };
 use serde_json::json;
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::collections::BTreeMap;
 
 names! {
     /// The evidence tables, in the order of the memory result's evidence fields. A caller
@@ -54,13 +54,9 @@ pub(crate) trait Rows {
     fn row(&mut self, table: &str, row: BTreeMap<String, Value>) -> Result<()>;
     fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()>;
     /// The columns of a begun table whose rows this destination also takes as
-    /// text ([`Encoder`]); `None` when it keeps values.
+    /// text ([`Block`]); `None` when it keeps values.
     fn columns(&self, _table: &str) -> Option<Vec<String>> {
         None
-    }
-    /// Bytes of text that certainly fit within the destination's budget.
-    fn room(&self) -> usize {
-        0
     }
     /// Rows as the text of whole lines, with the columns of [`Rows::columns`].
     fn lines(&mut self, _table: &str, _lines: &[u8]) -> Result<()> {
@@ -174,9 +170,6 @@ impl Rows for Bundled<'_> {
     fn columns(&self, table: &str) -> Option<Vec<String>> {
         self.staged.tables.columns(table).map(<[String]>::to_vec)
     }
-    fn room(&self) -> usize {
-        self.staged.tables.room()
-    }
     fn lines(&mut self, table: &str, lines: &[u8]) -> Result<()> {
         self.staged.tables.lines(table, lines)
     }
@@ -188,20 +181,15 @@ impl Rows for Bundled<'_> {
     }
 }
 
-/// One row or record ready for its destination, with its serialized size.
+/// One evidence record ready for its destination, with its serialized size.
 pub(crate) enum Encoded {
-    Row {
-        bytes: usize,
-        values: BTreeMap<String, Value>,
-    },
-    /// A line at this place in the encoder's text.
-    RowText { bytes: usize, line: Range<usize> },
     Record {
         kind: Record,
         bytes: usize,
         record: serde_json::Value,
     },
-    EvidenceRow {
+    /// The next line of its table's text in the encoder.
+    Text {
         kind: Record,
         bytes: usize,
         csv_bytes: usize,
@@ -212,18 +200,7 @@ impl Encoded {
     /// Its serialized size, which counts toward `limits.output_bytes`.
     pub(crate) fn bytes(&self) -> usize {
         match self {
-            Self::Row { bytes, .. }
-            | Self::RowText { bytes, .. }
-            | Self::Record { bytes, .. }
-            | Self::EvidenceRow { bytes, .. } => *bytes,
-        }
-    }
-
-    /// The bytes of its line in an evidence file.
-    pub(crate) fn csv_bytes(&self) -> usize {
-        match self {
-            Self::EvidenceRow { csv_bytes, .. } => *csv_bytes,
-            _ => 0,
+            Self::Record { bytes, .. } | Self::Text { bytes, .. } => *bytes,
         }
     }
 }
@@ -237,13 +214,12 @@ pub(crate) struct Block {
     pub(crate) text: Vec<u8>,
 }
 
-/// Serializes the rows and records of one chunk of lines away from the
-/// destination, so a worker does all of a line's work but the writing. For a
-/// bundle, output lines share one buffer and each evidence table has its own.
+/// Serializes the evidence records of one chunk of lines away from the destination,
+/// so a worker does all of a line's work but the writing. For a bundle, each evidence
+/// table has a buffer of its own.
 pub(crate) struct Encoder {
-    /// Columns of the output table when rows and records are encoded as text.
-    columns: Option<Arc<[String]>>,
-    text: Vec<u8>,
+    /// Whether records are encoded as text.
+    as_text: bool,
     evidence: [Vec<u8>; Record::COUNT],
 }
 pub(crate) fn encoding_error(e: serde_json::Error) -> Error {
@@ -254,52 +230,18 @@ pub(crate) fn size(value: &impl serde::Serialize) -> Result<usize> {
     serialized_size(value).map_err(encoding_error)
 }
 impl Encoder {
-    pub(crate) fn new(columns: Option<Arc<[String]>>) -> Self {
+    pub(crate) fn new(as_text: bool) -> Self {
         Self {
-            columns,
-            text: Vec::new(),
+            as_text,
             evidence: Default::default(),
         }
-    }
-    pub(crate) fn row(&mut self, values: BTreeMap<String, Value>) -> Result<Encoded> {
-        let bytes = crate::admission::result_row_size(&values);
-        // A row that does not match its columns is passed on as values, for
-        // the destination to refuse it.
-        let Some(columns) = self.columns.as_deref().filter(|columns| {
-            values.len() == columns.len() && columns.iter().all(|c| values.contains_key(c))
-        }) else {
-            return Ok(Encoded::Row { bytes, values });
-        };
-        let columns = columns.iter().map(|column| &values[column]);
-        Ok(Self::encode_line(&mut self.text, bytes, columns))
-    }
-
-    /// The executor proved that declaration order matches the bundle schema.
-    pub(crate) fn ordered_row(&mut self, values: &[std::borrow::Cow<'_, Value>]) -> Encoded {
-        let columns = self.columns.as_deref().expect("bundle columns");
-        debug_assert_eq!(columns.len(), values.len());
-        let fields = values.iter().map(|v| v.as_ref());
-        let bytes =
-            crate::admission::typed_map_size(columns.len(), columns.iter().zip(fields.clone()));
-        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
-        Self::encode_line(&mut self.text, bytes, fields)
-    }
-    fn encode_line<'a>(
-        text: &mut Vec<u8>,
-        bytes: usize,
-        values: impl Iterator<Item = &'a Value>,
-    ) -> Encoded {
-        let start = text.len();
-        crate::staged_tables::push_line(text, values, crate::sink::push_csv_value);
-        let line = start..text.len();
-        Encoded::RowText { bytes, line }
     }
     pub(crate) fn record(
         &mut self,
         kind: Record,
         record: &impl serde::Serialize,
     ) -> Result<Encoded> {
-        if self.columns.is_none() {
+        if !self.as_text {
             let record = serde_json::to_value(record).map_err(encoding_error)?;
             return Ok(Encoded::Record {
                 kind,
@@ -310,7 +252,7 @@ impl Encoder {
         let output = &mut self.evidence[kind.index()];
         let start = output.len();
         let bytes = crate::evidence::write_csv_record(output, record).map_err(encoding_error)?;
-        Ok(Encoded::EvidenceRow {
+        Ok(Encoded::Text {
             kind,
             bytes,
             csv_bytes: output.len() - start,
@@ -402,45 +344,53 @@ impl<'r> Results<'r> {
         }
         Ok(())
     }
-    /// Whether rows of `bytes` that take `text` bytes in their file, and the evidence of
-    /// `items`, are certainly within every limit on the size of the results. It then makes
-    /// no difference which of them is counted first.
-    pub(crate) fn has_room(&self, bytes: usize, text: usize, items: &[Encoded]) -> bool {
-        let bytes = items
-            .iter()
-            .map(Encoded::bytes)
-            .fold(bytes, usize::saturating_add);
-        let text = items
-            .iter()
-            .map(Encoded::csv_bytes)
-            .fold(text, usize::saturating_add);
-        self.items.saturating_add(bytes) <= self.limit && (text == 0 || text <= self.rows.room())
-    }
     /// Write rows that a worker made into the text of their lines.
     pub(crate) fn block(&mut self, table: &str, block: &Block) -> Result<()> {
         self.count_rows(table, block.rows, block.bytes)?;
         self.rows.lines(table, &block.text)
     }
-    /// Write rows that a worker made for a destination that keeps their values.
-    pub(crate) fn values(&mut self, table: &str, rows: Vec<Encoded>) -> Result<()> {
-        let encoder = Encoder::new(None);
-        rows.into_iter()
-            .try_for_each(|row| self.encoded(table, row, &encoder))
+    /// Write rows that a worker made for a destination that keeps their values, each with
+    /// its serialized size.
+    pub(crate) fn values(
+        &mut self,
+        table: &str,
+        rows: Vec<(usize, BTreeMap<String, Value>)>,
+    ) -> Result<()> {
+        rows.into_iter().try_for_each(|(bytes, values)| {
+            self.count_rows(table, 1, bytes)?;
+            self.rows.row(table, values)
+        })
     }
     pub(crate) fn record(&mut self, kind: Record, record: serde_json::Value) -> Result<()> {
         self.count_record(kind, size(&record)?)?;
         self.rows.record(kind, record)
     }
-    /// Count each item in line order and pass it to the destination. Bundle
-    /// evidence rows are written together after every item in the chunk passes.
-    pub(crate) fn encoded_chunk(
+    /// Count each record in line order and pass it to the destination. Those of a bundle
+    /// are written together once every one of them has passed.
+    pub(crate) fn encoded(
         &mut self,
-        table: &str,
-        items: impl IntoIterator<Item = Result<Encoded>>,
+        records: impl IntoIterator<Item = Result<Encoded>>,
         encoder: &Encoder,
     ) -> Result<()> {
-        for item in items {
-            self.encoded(table, item?, encoder)?;
+        for record in records {
+            match record? {
+                Encoded::Record {
+                    kind,
+                    bytes,
+                    record,
+                } => {
+                    self.count_record(kind, bytes)?;
+                    self.rows.record(kind, record)?;
+                }
+                Encoded::Text {
+                    kind,
+                    bytes,
+                    csv_bytes,
+                } => {
+                    self.count_record(kind, bytes)?;
+                    self.rows.charge_evidence_bytes(csv_bytes)?;
+                }
+            }
         }
         for &kind in Record::ALL {
             let rows = &encoder.evidence[kind.index()];
@@ -449,35 +399,6 @@ impl<'r> Results<'r> {
             }
         }
         Ok(())
-    }
-
-    fn encoded(&mut self, table: &str, item: Encoded, encoder: &Encoder) -> Result<()> {
-        match item {
-            Encoded::Row { bytes, values } => {
-                self.count_rows(table, 1, bytes)?;
-                self.rows.row(table, values)
-            }
-            Encoded::RowText { bytes, line } => {
-                self.count_rows(table, 1, bytes)?;
-                self.rows.lines(table, &encoder.text[line])
-            }
-            Encoded::Record {
-                kind,
-                bytes,
-                record,
-            } => {
-                self.count_record(kind, bytes)?;
-                self.rows.record(kind, record)
-            }
-            Encoded::EvidenceRow {
-                kind,
-                bytes,
-                csv_bytes,
-            } => {
-                self.count_record(kind, bytes)?;
-                self.rows.charge_evidence_bytes(csv_bytes)
-            }
-        }
     }
 
     fn count_record(&mut self, kind: Record, bytes: usize) -> Result<()> {

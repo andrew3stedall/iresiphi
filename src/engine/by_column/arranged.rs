@@ -9,6 +9,17 @@ use crate::parallel;
 use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 
+/// Rows that are not worth another thread.
+const FEW_ROWS: usize = 2048;
+
+/// The threads to use for `rows` rows.
+pub(super) fn threads(rows: usize) -> usize {
+    match rows > part_of(FEW_ROWS) {
+        true => parallel::workers(),
+        false => 1,
+    }
+}
+
 /// Rows that follow each other and have the same word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Run {
@@ -92,19 +103,13 @@ impl Arranged {
 
     /// The runs of bucket `at` by their word, and those with the same in row order.
     pub(super) fn bucket(&self, at: usize) -> Vec<Run> {
-        let mut runs = self.unsorted(at);
-        runs.sort_unstable();
-        runs
-    }
-
-    /// The runs of bucket `at` in row order.
-    pub(super) fn unsorted(&self, at: usize) -> Vec<Run> {
         let of = |part: &Split| part.starts[at] as usize..part.starts[at + 1] as usize;
         let count = self.parts.iter().map(|part| of(part).len()).sum();
         let mut runs = Vec::with_capacity(count);
         for part in &self.parts {
             runs.extend_from_slice(&part.runs[of(part)]);
         }
+        runs.sort_unstable();
         runs
     }
 }
@@ -217,10 +222,7 @@ mod tests {
                 let mut last = None;
                 for bucket in 0..arranged.buckets() {
                     let runs = arranged.bucket(bucket);
-                    let mut unsorted = arranged.unsorted(bucket);
-                    assert!(unsorted.is_sorted_by_key(|run| run.first));
-                    unsorted.sort_by_key(|run| run.word);
-                    assert_eq!(unsorted, runs);
+                    assert!(runs.is_sorted());
                     let Some(first) = runs.first() else { continue };
                     assert!(last.is_none_or(|last| last < first.word >> apart));
                     last = runs.last().map(|run| run.word >> apart);

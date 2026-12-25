@@ -4,8 +4,8 @@ use super::super::{
     LINE_CHUNK, check, finished_rows::in_parts, lookups::Matches, matched::MatchLists,
     records::Records, status::RowStatus,
 };
-use crate::columns::{Building, Cell, Column, NOWHERE, Vector, part_of};
-use crate::held::{HeldRows, HeldView};
+use crate::columns::{Cell, NOWHERE, Vector, part_of};
+use crate::held::HeldView;
 use crate::model::*;
 use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -19,8 +19,6 @@ pub(in crate::engine) struct Reads<'a> {
     /// For each relationship, the lookups each of its keys is read through.
     key_paths: &'a BTreeMap<&'a str, Vec<Vec<&'a Relationship>>>,
     cancel: &'a AtomicBool,
-    /// By source and name. None for a field that no column can hold.
-    columns: BTreeMap<(&'a str, &'a str), Option<Arc<Column>>>,
     /// By the relationships of the path.
     paths: BTreeMap<Vec<&'a str>, Reached>,
     /// By relationship: the records whose lookup has more to say than which record it found.
@@ -60,15 +58,14 @@ impl<'a> Reads<'a> {
             matches,
             key_paths,
             cancel,
-            columns: BTreeMap::new(),
             paths: BTreeMap::new(),
             odd: BTreeMap::new(),
         }
     }
 
     /// The value that every record of `anchor` reads for a field of `source`, through the
-    /// lookups of `path`, and the records for which those say more than the value. None when
-    /// no column can hold the field, or its records are not in memory.
+    /// lookups of `path`, and the records for which those say more than the value. None for a
+    /// path that does not lead from the one to the other.
     pub(super) fn field(
         &mut self,
         anchor: &str,
@@ -98,30 +95,24 @@ impl<'a> Reads<'a> {
 
     /// The values that the records of a source, or the members of a population, have for
     /// `field`.
-    pub(super) fn own(&mut self, source: &'a str, field: &'a str) -> Option<Vector> {
+    pub(super) fn own(&self, source: &str, field: &str) -> Option<Vector> {
         let Some(population) = self.records.populations.get(source) else {
-            return self.column(source, field).map(Vector::of);
+            return self.column(source, field);
         };
         let HeldView::Members(members) = self.records.every(source) else {
             return None;
         };
-        members.vector(field, |_, _| {
-            self.column(&population.recipients, field).map(Vector::of)
-        })
+        members.vector(field, |_, _| self.column(&population.recipients, field))
     }
 
-    /// The values that the records of `source` have for `field`.
-    pub(super) fn column(&mut self, source: &'a str, field: &'a str) -> Option<Arc<Column>> {
-        if let Some(found) = self.columns.get(&(source, field)) {
-            return found.clone();
+    /// The values that the records of `source` have for `field`: none when they have no such
+    /// field.
+    pub(super) fn column(&self, source: &str, field: &str) -> Option<Vector> {
+        let table = self.records.sources.get(source)?.columns()?;
+        match table.column(field) {
+            Some(column) => Some(Vector::of(Arc::clone(column))),
+            None => Vector::one(Cell::Null),
         }
-        let made = match self.records.sources.get(source)? {
-            HeldRows::Columns(rows) => rows.table().column(field).cloned(),
-            HeldRows::Whole(rows) => of_rows(rows, field, self.cancel),
-            HeldRows::Keys(_) => None,
-        };
-        self.columns.insert((source, field), made.clone());
-        made
     }
 
     /// Follow the lookups of `path` from every record.
@@ -173,33 +164,6 @@ impl<'a> Reads<'a> {
         self.odd.insert(&rel.id, odd.clone());
         Some(odd)
     }
-}
-
-/// The values of `field` in `rows`. None when they have no one type.
-fn of_rows(rows: &[Row], field: &str, cancel: &AtomicBool) -> Option<Arc<Column>> {
-    let mut parts = Vec::new();
-    let made = in_parts(
-        0..rows.len(),
-        part_of(PART_RECORDS),
-        cancel,
-        |part| {
-            let count = part.len();
-            let mut building = Building::default();
-            let mut values = rows[part].iter().map(|row| row.fields.get(field));
-            let added = values.try_for_each(|value| {
-                building.push(value.map_or(Some(Cell::Null), |value| Cell::of(value))?)
-            });
-            Ok(added.map(|()| (Vector::of(Arc::new(building.finish())), count)))
-        },
-        |part| {
-            parts.push(part);
-            Ok(())
-        },
-    );
-    made.ok()?;
-    let parts: Option<Vec<_>> = parts.into_iter().collect();
-    let joined = Vector::join(parts?)?;
-    Some(joined.column)
 }
 
 fn follow(hops: &[Hop<'_>], cancel: &AtomicBool) -> Option<Reached> {

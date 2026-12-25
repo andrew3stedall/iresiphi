@@ -1,13 +1,10 @@
-//! Relationship targets and population recipients over `limits.target_bytes`
-//! hold their key records and read the records a batch of anchor lines or
-//! population members reaches, and members are derived from their recipient and
-//! period.
+//! What a run gives does not depend on how many lines it calculates at a time, on where a
+//! source is queried or on how many files a source has. Also where a run may write its
+//! temporary files.
 #[path = "support/customer_month.rs"]
 mod customer_month;
 #[path = "support/invoice.rs"]
 mod invoice;
-#[path = "support/read_record.rs"]
-mod read_record;
 #[path = "support/workbook.rs"]
 mod workbook_support;
 use customer_month::{equal, field, named, not, text as string_literal};
@@ -54,95 +51,42 @@ fn same_results(report: &RunReport, expected: &RunReport) {
     }
 }
 
-/// Spilled targets and details give the same tables, evidence and diagnostics
-/// as held ones, whatever the batch size, in memory and bundle runs.
+/// A run gives the same tables, evidence and diagnostics whatever the batch size, in
+/// memory and as a bundle, and the bundle holds the tables of the run in memory.
 #[test]
-fn spilled_targets_do_not_change_results() {
+fn results_do_not_depend_on_the_batch_size() {
     let root = tempfile::tempdir().unwrap();
-    let (recipe, bindings, policy) = invoice::fixture(root.path());
+    let (recipe, bindings, mut policy) = invoice::fixture(root.path());
     let context = ExecutionContext::default();
     let cancel = AtomicBool::new(false);
-    let held = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
-    for id in ["enrichment", "mapping", "rates", "components"] {
-        assert!(
-            held.manifest["sources"][id].get("spilled").is_none(),
-            "{id} is held under the default budget"
-        );
-    }
-    let destination = root.path().join("bundle-held");
-    let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-    assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
-    let held_files = bundle_files(&destination);
-
-    for batch_rows in [8192, 2, 1] {
-        let mut policy = policy.clone();
-        policy.limits.target_bytes = 0;
-        policy.limits.batch_rows = batch_rows;
-        let spilled = context.run(&recipe, &bindings, &policy, &cancel);
-        same_results(&spilled, &held);
-        let sources = &spilled.manifest["sources"];
-        for (id, kept) in [
-            ("enrichment", json!(["id", "supplier"])),
-            // `item` is read by the dotted key `a_mapping.item` of the rate lookups.
-            ("mapping", json!(["id", "item", "raw", "supplier"])),
-            ("rates", json!(["end", "id", "item", "start", "supplier"])),
-            // A one-to-many detail keeps its identity and the keys its parents match.
-            ("components", json!(["id", "invoice", "line", "supplier"])),
-        ] {
-            let spill = &sources[id]["spilled"];
-            assert_eq!(spill["store"], "temporary_file", "{id}");
-            assert_eq!(spill["kept_fields"], kept, "{id}");
-            assert_eq!(spill["records"], sources[id]["rows"], "{id}");
-            assert_eq!(spill["target_bytes"], 0, "{id}");
-            assert!(spill["spilled_bytes"].as_u64().unwrap() > 0, "{id}");
+    for evidence in [policy.evidence, Evidence::default()] {
+        policy.evidence = evidence;
+        let mut expected = None;
+        for batch_rows in [8192, 2, 1] {
+            policy.limits.batch_rows = batch_rows;
+            let report = context.run(&recipe, &bindings, &policy, &cancel);
+            assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
+            let destination = root.path().join(format!("{evidence:?}-{batch_rows}"));
+            let bundle = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
+            assert_ne!(bundle.status.as_str(), "failed", "{:?}", bundle.diagnostics);
+            let files = bundle_files(&destination);
+            let Some((whole, whole_files)) = &expected else {
+                let tables = iresiphi::sink::read_bundle(&destination).unwrap();
+                for output in ["a_review", "b_review"] {
+                    assert_eq!(tables[output], report.tables[output], "{output}");
+                }
+                expected = Some((report, files));
+                continue;
+            };
+            same_results(&report, whole);
+            assert_eq!(files, *whole_files, "{batch_rows}");
         }
-        for anchor in ["a", "b"] {
-            assert!(sources[anchor].get("spilled").is_none(), "{anchor}");
-        }
-
-        let destination = root.path().join(format!("bundle-{batch_rows}"));
-        let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-        assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
-        assert_eq!(bundle_files(&destination), held_files, "{batch_rows}");
-    }
-}
-
-/// Under the default evidence level only unresolved lines read their
-/// candidates; results still match a held run.
-#[test]
-fn spilled_targets_match_under_the_default_evidence_level() {
-    let root = tempfile::tempdir().unwrap();
-    let (recipe, bindings, mut policy) = invoice::fixture(root.path());
-    policy.evidence = Default::default();
-    let held = invoice::run(&recipe, &bindings, &policy);
-    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
-    policy.limits.target_bytes = 0;
-    policy.limits.batch_rows = 1;
-    same_results(&invoice::run(&recipe, &bindings, &policy), &held);
-}
-
-/// A target spills only once its records pass the budget: a budget above the
-/// target's serialized size keeps it held.
-#[test]
-fn a_target_within_the_budget_is_held() {
-    let root = tempfile::tempdir().unwrap();
-    let (recipe, bindings, mut policy) = invoice::fixture(root.path());
-    policy.limits.target_bytes = 1 << 20;
-    let report = invoice::run(&recipe, &bindings, &policy);
-    assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
-    for id in ["enrichment", "mapping", "rates"] {
-        assert!(
-            report.manifest["sources"][id].get("spilled").is_none(),
-            "{id}"
-        );
     }
 }
 
 /// Eight anchor lines, each matching one target record that carries a wide
-/// field only an output column reads. With `held_anchor`, another source looks
-/// up the lines, so the anchor is held rather than streamed.
-fn wide_target(held_anchor: bool) -> (tempfile::TempDir, Recipe, Bindings, Policy) {
+/// field only an output column reads. Another source looks up the lines.
+fn wide_target() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     let dir = tempfile::tempdir().unwrap();
     let lines: Vec<_> = (0..8).map(|i| json!({"id": i.to_string()})).collect();
     let notes: Vec<_> = (0..8)
@@ -160,29 +104,24 @@ fn wide_target(held_anchor: bool) -> (tempfile::TempDir, Recipe, Bindings, Polic
     .unwrap();
     std::fs::write(dir.path().join("refs.json"), r#"[{"id":"r","line":"3"}]"#).unwrap();
     let string = |p: &str| json!({"path":p,"data_type":{"kind":"string"}});
-    let mut doc = json!({
+    let doc = json!({
         "format_version":"0.1", "name":"wide target",
         "sources":[
             {"id":"lines","identity":["id"],"grain":["id"],
                 "projection":{"array":"","fields":{"id":string("/id")}}},
             {"id":"notes","identity":["id"],"grain":["id"],
-                "projection":{"array":"","fields":{"id":string("/id"),"text":string("/text")}}}],
+                "projection":{"array":"","fields":{"id":string("/id"),"text":string("/text")}}},
+            {"id":"refs","identity":["id"],"grain":["id"],
+                "projection":{"array":"","fields":{"id":string("/id"),"line":string("/line")}}}],
         "relationships":[{"id":"note","from":"lines","to":"notes","from_keys":["id"],
-            "to_keys":["id"],"cardinality":"many_to_one"}],
+            "to_keys":["id"],"cardinality":"many_to_one"},
+            {"id":"ref","from":"refs","to":"lines","from_keys":["line"],"to_keys":["id"],
+                "cardinality":"many_to_one"}],
         "outputs":[{"id":"review","anchor":"lines","columns":[
             {"name":"id","expr":{"op":"field","source":"lines","field":"id","path":[]}},
             {"name":"text","expr":{"op":"field","source":"notes","field":"text","path":["note"]}}
         ]}]
     });
-    if held_anchor {
-        doc["sources"].as_array_mut().unwrap().push(json!({"id":"refs","identity":["id"],
-            "grain":["id"],"projection":{"array":"","fields":{"id":string("/id"),"line":string("/line")}}}));
-        doc["relationships"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id":"ref","from":"refs",
-            "to":"lines","from_keys":["line"],"to_keys":["id"],"cardinality":"many_to_one"}));
-    }
     let recipe: Recipe = serde_json::from_value(doc).unwrap();
     let bindings = (recipe.sources.iter())
         .map(|source| {
@@ -211,51 +150,50 @@ fn wide_target(held_anchor: bool) -> (tempfile::TempDir, Recipe, Bindings, Polic
     (dir, recipe, bindings, policy)
 }
 
-/// A target too large to hold under `limits.retained_bytes` runs once it
-/// spills: only its key records are retained, and each line still reads the
-/// wide field of the record it matched.
+/// Every source is held in memory, so one that takes more than `limits.retained_bytes`
+/// fails the run, which names it.
 #[test]
-fn a_target_larger_than_the_retained_budget_runs_when_spilled() {
-    for held_anchor in [false, true] {
-        let (dir, recipe, bindings, mut policy) = wide_target(held_anchor);
-        policy.limits.retained_bytes = 8192;
-        let cancel = AtomicBool::new(false);
-        let context = ExecutionContext::default();
-        let held = context.run(&recipe, &bindings, &policy, &cancel);
-        assert_eq!(held.status.as_str(), "failed");
-        assert_eq!(held.diagnostics[0].code, "RESOURCE_LIMIT");
+fn a_source_larger_than_the_retained_budget_fails_the_run() {
+    let (_dir, recipe, bindings, mut policy) = wide_target();
+    policy.limits.retained_bytes = 8192;
+    let report = invoice::run(&recipe, &bindings, &policy);
+    let (code, message) = failure(&report);
+    assert_eq!(code, "RESOURCE_LIMIT");
+    assert!(message.contains("limits.retained_bytes"), "{message}");
+    assert_eq!(
+        report.diagnostics[0].subject.as_deref(),
+        Some("source:notes")
+    );
+    policy.limits.retained_bytes = 32 << 10;
+    let report = invoice::run(&recipe, &bindings, &policy);
+    assert_eq!(
+        report.status.as_str(),
+        "succeeded",
+        "{:?}",
+        report.diagnostics
+    );
+    assert_eq!(report.tables["review"].len(), 8);
+}
 
-        policy.limits.target_bytes = 4096;
-        policy.limits.batch_rows = 3;
-        let destination = dir.path().join("bundle");
-        let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-        assert_eq!(
-            report.status.as_str(),
-            "succeeded",
-            "{:?}",
-            report.diagnostics
-        );
-        let sources = &report.manifest["sources"];
-        match held_anchor {
-            true => assert!(sources["lines"].get("streamed").is_none()),
-            false => drop(read_record::entry(&sources["lines"], "streamed")),
-        }
-        if let Some(spill) = read_record::entry(&sources["notes"], "spilled") {
-            assert_eq!(spill["kept_fields"], json!(["id"]));
-            assert_eq!(spill["records"], 8);
-        }
-        let tables = iresiphi::sink::read_bundle(&destination).unwrap();
-        let rows = &tables["review"];
-        assert_eq!(rows.len(), 8);
-        for row in rows {
-            let (Some(Value::String { value: id }), Some(Value::String { value: text })) =
-                (row.get("id"), row.get("text"))
-            else {
-                panic!("expected id and text in {row:?}");
-            };
-            assert_eq!(*text, format!("{id}{}", "w".repeat(2048)));
-        }
-    }
+/// Every record of a source is checked before any output is made: a duplicated identity
+/// leaves no trace of a bundle.
+#[test]
+fn a_source_is_checked_in_full_before_any_output() {
+    let (dir, recipe, bindings, policy) = wide_target();
+    let records = json!([{"id": "1"}, {"id": "2"}, {"id": "1"}]);
+    std::fs::write(&bindings["lines"].path.first(), records.to_string()).unwrap();
+    let destination = dir.path().join("bundle");
+    let cancel = AtomicBool::new(false);
+    let report =
+        ExecutionContext::default().run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
+    assert_eq!(failure(&report).0, "DUPLICATE_IDENTITY");
+    let error = &report.diagnostics[0];
+    assert_eq!(error.affected_count, Some(2));
+    let places = error.samples.iter().map(|sample| &*sample.location);
+    assert_eq!(places.collect::<Vec<_>>(), ["/0", "/2"]);
+    assert!(!destination.exists());
+    let delivery = report.manifest.get("delivery");
+    assert!(delivery.is_none(), "no staging began");
 }
 
 const ORDERS_CSV: &str = "order_no,cust\n1,A\n2,A\n3,B\n4,C\n5,Z\n";
@@ -311,77 +249,6 @@ fn orders_and_customers() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     (dir, recipe, bindings, policy)
 }
 
-/// A SQLite target over the budget is queried again at its snapshot by rowid
-/// when placement allows work at the source, and spilled to a temporary file
-/// under `local`. Both match the held run.
-#[test]
-fn a_sqlite_target_is_queried_at_its_source_unless_placement_is_local() {
-    let (_dir, recipe, bindings, policy) = orders_and_customers();
-    let cancel = AtomicBool::new(false);
-    let context = ExecutionContext::default();
-    let held = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
-    for (placement, store) in [
-        (Placement::Local, "temporary_file"),
-        (Placement::PreferSource, "source"),
-    ] {
-        for batch_rows in [8192, 2] {
-            let mut policy = policy.clone();
-            policy.placement = placement;
-            policy.limits.target_bytes = 0;
-            policy.limits.batch_rows = batch_rows;
-            let report = context.run(&recipe, &bindings, &policy, &cancel);
-            same_results(&report, &held);
-            let spill = &report.manifest["sources"]["customers"]["spilled"];
-            assert_eq!(spill["store"], store, "{placement:?}");
-            assert_eq!(spill["kept_fields"], json!(["CustNo"]), "{placement:?}");
-            assert_eq!(spill["records"], 4, "{placement:?}");
-        }
-    }
-}
-
-/// A streamed SQLite anchor is still being read while its batches query a
-/// target spilled in the same file, on one thread or on several.
-#[test]
-fn a_streamed_sqlite_anchor_reads_beside_a_queried_target_in_its_file() {
-    let (dir, recipe, mut bindings, policy) = orders_and_customers();
-    let orders = 3000;
-    let values: Vec<String> = (0..orders)
-        .map(|i| format!("('{i}','{}')", ["A", "B", "C", "Z"][i % 4]))
-        .collect();
-    rusqlite::Connection::open(dir.path().join("crm.db"))
-        .unwrap()
-        .execute_batch(&format!(
-            "CREATE TABLE orders (order_no TEXT, cust TEXT); INSERT INTO orders VALUES {};",
-            values.join(",")
-        ))
-        .unwrap();
-    let customers = bindings["customers"].clone();
-    bindings.insert(
-        "orders".into(),
-        Binding {
-            settings: BTreeMap::from([("table".into(), json!("orders"))]),
-            ..customers
-        },
-    );
-    let cancel = AtomicBool::new(false);
-    let context = ExecutionContext::default();
-    let mut policy = policy;
-    policy.placement = Placement::PreferSource;
-    let held = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
-    for batch_rows in [8192, 700, 64] {
-        let mut policy = policy.clone();
-        policy.limits.target_bytes = 0;
-        policy.limits.batch_rows = batch_rows;
-        let report = context.run(&recipe, &bindings, &policy, &cancel);
-        same_results(&report, &held);
-        let sources = &report.manifest["sources"];
-        assert!(sources["orders"].get("streamed").is_some());
-        assert_eq!(sources["customers"]["spilled"]["store"], "source");
-    }
-}
-
 // --- One-to-many details and anchored targets -------------------------
 
 /// A per-line aggregate over a one-to-many detail relationship.
@@ -411,7 +278,7 @@ const LEDGER_PARTS: &str =
     "id,component,note\np1,k1,first\np2,k1,second\np3,k5,third\np4,k9,orphan\n";
 
 /// Lines with a one-to-many component detail, whose components have a
-/// one-to-many part detail. Lines are only an anchor, so they stream. k6 has
+/// one-to-many part detail. k6 has
 /// no amount; k7 and p4 have no parent. The review drops L2 with an output
 /// filter, and components count the parts whose note is not `second`.
 fn ledger() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
@@ -486,12 +353,11 @@ fn ledger() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     (dir, recipe, bindings, policy)
 }
 
-/// A spilled detail gives the same per-line aggregates, grouped measures,
-/// detail outputs, parent references and orphan diagnostics as a held one,
-/// whatever the batch size, including a detail whose parent is a spilled
-/// detail and is itself read in batches by the detail output anchored at it.
+/// Details give the same per-line aggregates, grouped measures, detail outputs, parent
+/// references and orphan diagnostics whatever the batch size, including a detail whose
+/// parent is a detail.
 #[test]
-fn spilled_details_do_not_change_aggregates_or_detail_outputs() {
+fn details_do_not_depend_on_the_batch_size() {
     let (dir, recipe, bindings, policy) = ledger();
     let context = ExecutionContext::default();
     let cancel = AtomicBool::new(false);
@@ -527,38 +393,16 @@ fn spilled_details_do_not_change_aggregates_or_detail_outputs() {
         "k7 and p4: {:?}",
         held.diagnostics
     );
-    for id in ["components", "parts"] {
-        assert!(
-            held.manifest["sources"][id].get("spilled").is_none(),
-            "{id}"
-        );
-    }
     let destination = dir.path().join("bundle-held");
     let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
     assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
     let held_files = bundle_files(&destination);
 
-    for batch_rows in [8192, 2, 1] {
+    for batch_rows in [2, 1] {
         let mut policy = policy.clone();
-        policy.limits.target_bytes = 0;
         policy.limits.batch_rows = batch_rows;
-        let spilled = context.run(&recipe, &bindings, &policy, &cancel);
-        same_results(&spilled, &held);
-        let sources = &spilled.manifest["sources"];
-        // Lines are only an anchor.
-        read_record::entry(&sources["lines"], "streamed");
-        for (id, kept) in [
-            // Components key their parts on `id`, which is also the identity.
-            ("components", json!(["id", "line"])),
-            ("parts", json!(["component", "id"])),
-        ] {
-            let Some(spill) = read_record::entry(&sources[id], "spilled") else {
-                continue;
-            };
-            assert_eq!(spill["store"], "temporary_file", "{id}");
-            assert_eq!(spill["kept_fields"], kept, "{id}");
-            assert_eq!(spill["records"], sources[id]["rows"], "{id}");
-        }
+        let batched = context.run(&recipe, &bindings, &policy, &cancel);
+        same_results(&batched, &held);
         let destination = dir.path().join(format!("bundle-{batch_rows}"));
         let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
         assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
@@ -569,7 +413,6 @@ fn spilled_details_do_not_change_aggregates_or_detail_outputs() {
     let mut policy = policy.clone();
     policy.evidence = Default::default();
     let held = context.run(&recipe, &bindings, &policy, &cancel);
-    policy.limits.target_bytes = 0;
     policy.limits.batch_rows = 1;
     same_results(&context.run(&recipe, &bindings, &policy, &cancel), &held);
 }
@@ -626,147 +469,33 @@ fn orders_with_lines() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     (dir, recipe, bindings, policy)
 }
 
-/// A SQLite detail over the budget is queried again at its snapshot by rowid
-/// when placement allows work at the source, and spilled to a temporary file
-/// under `local`. Both match the held run, including the detail output
-/// anchored at it.
+/// Reading SQLite tables where they are gives what reading them whole does, for a lookup,
+/// for a detail and for the output of its records, whatever the batch size.
 #[test]
-fn a_sqlite_detail_is_queried_at_its_source_unless_placement_is_local() {
-    let (_dir, recipe, bindings, policy) = orders_with_lines();
-    let cancel = AtomicBool::new(false);
-    let context = ExecutionContext::default();
-    let held = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
-    assert_eq!(held.tables["lines_out"].len(), 4);
-    for (placement, store) in [
-        (Placement::Local, "temporary_file"),
-        (Placement::PreferSource, "source"),
-    ] {
+fn sqlite_sources_give_the_same_wherever_they_are_queried() {
+    let (_dir, recipe, bindings, mut policy) = orders_with_lines();
+    let expected = invoice::run(&recipe, &bindings, &policy);
+    assert_ne!(
+        expected.status.as_str(),
+        "failed",
+        "{:?}",
+        expected.diagnostics
+    );
+    assert_eq!(expected.tables["lines_out"].len(), 4);
+    for placement in [Placement::Local, Placement::PreferSource] {
         for batch_rows in [8192, 2] {
-            let mut policy = policy.clone();
             policy.placement = placement;
-            policy.limits.target_bytes = 0;
             policy.limits.batch_rows = batch_rows;
-            let report = context.run(&recipe, &bindings, &policy, &cancel);
-            same_results(&report, &held);
-            let spill = &report.manifest["sources"]["order_lines"]["spilled"];
-            assert_eq!(spill["store"], store, "{placement:?}");
-            assert_eq!(
-                spill["kept_fields"],
-                json!(["LineNo", "OrderNo"]),
-                "{placement:?}"
-            );
-            assert_eq!(spill["records"], 4, "{placement:?}");
+            same_results(&invoice::run(&recipe, &bindings, &policy), &expected);
         }
     }
 }
 
-/// Eight lines, each with one note that carries a wide field only a detail
-/// output reads.
-fn wide_detail() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
-    let dir = tempfile::tempdir().unwrap();
-    let lines: Vec<Json> = (0..8).map(|i| json!({"id": i.to_string()})).collect();
-    let notes: Vec<Json> = (0..8)
-        .map(|i| {
-            json!({"id": format!("n{i}"), "line": i.to_string(),
-                "text": format!("{i}{}", "w".repeat(2048))})
-        })
-        .collect();
-    let mut bindings = Bindings::new();
-    for (id, records) in [("lines", lines), ("notes", notes)] {
-        let path = dir.path().join(format!("{id}.json"));
-        std::fs::write(&path, serde_json::to_vec(&records).unwrap()).unwrap();
-        bindings.insert(
-            id.into(),
-            Binding {
-                path: path.into(),
-                adapter: Adapter::Json,
-                settings: BTreeMap::new(),
-            },
-        );
-    }
-    let string = |p: &str| json!({"path": p, "data_type": {"kind": "string"}});
-    let recipe: Recipe = serde_json::from_value(json!({
-        "format_version": "0.1", "name": "wide detail",
-        "sources": [
-            {"id": "lines", "identity": ["id"], "grain": ["id"],
-                "projection": {"array": "", "fields": {"id": string("/id")}}},
-            {"id": "notes", "identity": ["id"], "grain": ["id"],
-                "projection": {"array": "", "fields": {
-                    "id": string("/id"), "line": string("/line"), "text": string("/text")}}}],
-        "relationships": [{"id": "line_notes", "from": "lines", "to": "notes",
-            "from_keys": ["id"], "to_keys": ["line"], "cardinality": "one_to_many"}],
-        "outputs": [
-            {"id": "review", "anchor": "lines", "columns": [
-                named("id", field("lines", "id")),
-                named("notes", aggregate("line_notes", "count_records", None))]},
-            {"id": "notes_out", "anchor": "notes", "detail": true, "columns": [
-                named("id", field("notes", "id")),
-                named("text", field("notes", "text"))]}]
-    }))
-    .unwrap();
-    let mut policy = local_policy(dir.path());
-    policy.evidence = Default::default();
-    (dir, recipe, bindings, policy)
-}
-
-/// A detail too large to hold under `limits.retained_bytes` runs once it
-/// spills: only its key records are retained, and the detail output anchored
-/// at it still reads every wide field.
+/// One output is made of the records that look up the lines of another, and reaches the
+/// targets beyond those.
 #[test]
-fn a_detail_larger_than_the_retained_budget_runs_when_spilled() {
-    let (dir, recipe, bindings, mut policy) = wide_detail();
-    policy.limits.retained_bytes = 8192;
-    let cancel = AtomicBool::new(false);
-    let context = ExecutionContext::default();
-    let held = context.run_bundle(
-        &recipe,
-        &bindings,
-        &policy,
-        &dir.path().join("held"),
-        &cancel,
-    );
-    assert_eq!(held.status.as_str(), "failed");
-    assert_eq!(held.diagnostics[0].code, "RESOURCE_LIMIT");
-
-    policy.limits.target_bytes = 4096;
-    policy.limits.batch_rows = 3;
-    let destination = dir.path().join("bundle");
-    let report = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);
-    assert_eq!(
-        report.status.as_str(),
-        "succeeded",
-        "{:?}",
-        report.diagnostics
-    );
-    let spill = &report.manifest["sources"]["notes"]["spilled"];
-    assert_eq!(spill["kept_fields"], json!(["id", "line"]));
-    assert_eq!(spill["records"], 8);
-    let tables = iresiphi::sink::read_bundle(&destination).unwrap();
-    let notes = &tables["notes_out"];
-    assert_eq!(notes.len(), 8);
-    for row in notes {
-        let (Some(id), Some(text)) = (row.get("id"), row.get("text")) else {
-            panic!("expected id and text in {row:?}");
-        };
-        let id = invoice::text(id);
-        assert_eq!(
-            invoice::text(text),
-            format!("{}{}", &id[1..], "w".repeat(2048))
-        );
-    }
-    assert_eq!(tables["review"].len(), 8);
-    for row in &tables["review"] {
-        assert_eq!(invoice::text(&row["notes"]), "1", "{row:?}");
-    }
-}
-
-/// A lookup target that an output also anchors at spills as well: that output
-/// reads its own records in batches, and another output still reaches them,
-/// and the targets beyond them, through lookups.
-#[test]
-fn an_anchored_lookup_target_spills_and_matches() {
-    let (_dir, mut recipe, bindings, mut policy) = wide_target(true);
+fn an_output_of_a_lookup_target_reads_through_it() {
+    let (_dir, mut recipe, bindings, mut policy) = wide_target();
     recipe.outputs.push(
         serde_json::from_value(json!({"id": "refs_out", "anchor": "refs", "columns": [
             named("id", field("refs", "id")),
@@ -783,19 +512,11 @@ fn an_anchored_lookup_target_spills_and_matches() {
         invoice::text(&held.tables["refs_out"][0]["text"]),
         format!("3{}", "w".repeat(2048))
     );
-    for batch_rows in [8192, 2, 1] {
+    for batch_rows in [2, 1] {
         let mut policy = policy.clone();
-        policy.limits.target_bytes = 0;
         policy.limits.batch_rows = batch_rows;
         let report = context.run(&recipe, &bindings, &policy, &cancel);
         same_results(&report, &held);
-        let sources = &report.manifest["sources"];
-        for id in ["lines", "notes"] {
-            if let Some(spill) = read_record::entry(&sources[id], "spilled") {
-                assert_eq!(spill["kept_fields"], json!(["id"]), "{id}");
-            }
-        }
-        read_record::entry(&sources["refs"], "streamed");
     }
 }
 
@@ -830,65 +551,6 @@ fn run_fixture(fixture: &customer_month::Fixture, policy: &Policy) -> RunReport 
         policy,
         &AtomicBool::new(false),
     )
-}
-
-/// A population's activity spills over the budget: members read their
-/// transactions in batches and allocation runs in batches of members.
-/// Recipients spill too; the allocation quantity stays held.
-#[test]
-fn population_activity_spills_and_allocation_runs_in_batches() {
-    let fixture = customer_month_with_strays();
-    let held = fixture.succeeded();
-    assert!(
-        held.manifest["sources"]["transactions"]
-            .get("spilled")
-            .is_none()
-    );
-    for batch_rows in [8192, 2, 1] {
-        let mut policy = fixture.policy.clone();
-        policy.limits.target_bytes = 0;
-        policy.limits.batch_rows = batch_rows;
-        let report = run_fixture(&fixture, &policy);
-        same_population_results(&report, &held);
-        let sources = &report.manifest["sources"];
-        assert_eq!(
-            sources["transactions"]["spilled"]["kept_fields"],
-            json!(["booked_at", "buyer_ref", "receipt_id"])
-        );
-        assert_eq!(
-            sources["customers"]["spilled"]["kept_fields"],
-            json!(["CustNo", "SalesArea"])
-        );
-        assert!(sources["targets"].get("spilled").is_none());
-        let activity = &report.manifest["populations"]["customer_targets"]["activity"]["sales"];
-        assert_eq!(activity["unmatched_records"], 2);
-    }
-    let destination = fixture.dir.path().join("held");
-    let held_bundle = ExecutionContext::default().run_bundle(
-        &fixture.recipe(),
-        &fixture.bindings,
-        &fixture.policy,
-        &destination,
-        &AtomicBool::new(false),
-    );
-    assert_eq!(
-        held_bundle.status, held.status,
-        "{:?}",
-        held_bundle.diagnostics
-    );
-    let mut policy = fixture.policy.clone();
-    policy.limits.target_bytes = 0;
-    policy.limits.batch_rows = 1;
-    let spilled = fixture.dir.path().join("spilled");
-    let report = ExecutionContext::default().run_bundle(
-        &fixture.recipe(),
-        &fixture.bindings,
-        &policy,
-        &spilled,
-        &AtomicBool::new(false),
-    );
-    assert_eq!(report.status, held.status, "{:?}", report.diagnostics);
-    assert_eq!(bundle_files(&spilled), bundle_files(&destination));
 }
 
 /// The customer/month fixture whose allocation weights and recipient filter
@@ -930,27 +592,15 @@ fn weighted_customer_month() -> customer_month::Fixture {
     fixture
 }
 
-/// Allocation weights and recipient filters read spilled lookups through the
-/// batch of members that reaches them.
+/// Allocation weights and recipient filters read lookups.
 #[test]
-fn allocation_weights_read_spilled_lookups() {
+fn allocation_weights_read_lookups_whatever_the_batch_size() {
     let fixture = weighted_customer_month();
-    let held = fixture.succeeded();
-    assert!(held.manifest["sources"]["weights"].get("spilled").is_none());
-    for batch_rows in [8192, 2, 1] {
+    let expected = fixture.succeeded();
+    for batch_rows in [2, 1] {
         let mut policy = fixture.policy.clone();
-        policy.limits.target_bytes = 0;
         policy.limits.batch_rows = batch_rows;
-        let report = run_fixture(&fixture, &policy);
-        same_population_results(&report, &held);
-        assert_eq!(
-            report.manifest["sources"]["weights"]["spilled"]["kept_fields"],
-            json!(["Cust"])
-        );
-        assert_eq!(
-            report.manifest["sources"]["customers"]["spilled"]["kept_fields"],
-            json!(["CustNo", "SalesArea"])
-        );
+        same_population_results(&run_fixture(&fixture, &policy), &expected);
     }
 }
 
@@ -1015,35 +665,24 @@ fn allocation_entries_count_toward_retained_bytes() {
     );
 }
 
-/// A source read only for a population's periods keeps only its distinct
-/// periods, and its read record says how many it gave.
+/// A source read only for a population's periods gives its distinct ones, and gives the
+/// same when an output is made of its records as well.
 #[test]
-fn a_source_read_only_for_periods_keeps_its_periods() {
+fn periods_come_from_a_source() {
     let mut fixture = customer_month::sales_fixture();
     fixture.doc["populations"][0]["period"] = json!({"field": "month", "calendar": "month", "from": {"source": "targets", "field": "Period"}});
     let report = fixture.succeeded();
     let read = &report.manifest["sources"]["targets"];
-    assert_eq!(read["periods"]["distinct"], json!({"Period": 2}), "{read}");
     assert_eq!(read["rows"], 4);
-    for key in ["streamed", "spilled"] {
-        assert!(read.get(key).is_none(), "{key}");
-    }
     assert_eq!(
         report.manifest["populations"]["customer_sales"]["periods"],
         json!(["2026-01", "2026-02"])
     );
 
-    // A period source that an output also anchors at is streamed and keeps
-    // its period field.
     fixture.doc["outputs"].as_array_mut().unwrap().push(json!({
         "id": "target_list", "anchor": "targets",
         "columns": [named("Territory", field("targets", "Territory"))]}));
     let report = fixture.succeeded();
-    let read = &report.manifest["sources"]["targets"];
-    assert!(read.get("periods").is_none(), "{read}");
-    if let Some(streamed) = read_record::entry(read, "streamed") {
-        assert_eq!(streamed["kept_fields"], json!(["Period", "Territory"]));
-    }
     assert_eq!(
         report.manifest["populations"]["customer_sales"]["periods"],
         json!(["2026-01", "2026-02"])
@@ -1062,31 +701,11 @@ fn a_source_read_only_for_periods_keeps_its_periods() {
     assert_eq!(error.samples.len(), 1);
 }
 
-/// Row limits apply to a spilled detail as to a held one: seven components
-/// exceed `limits.component_rows` either way, with the same diagnostic.
-#[test]
-fn row_limits_apply_to_a_spilled_detail_as_to_a_held_one() {
-    let (_dir, recipe, bindings, mut policy) = ledger();
-    policy.limits.component_rows = 6;
-    let held = invoice::run(&recipe, &bindings, &policy);
-    assert_eq!(held.status.as_str(), "failed");
-    assert_eq!(held.diagnostics[0].code, "RESOURCE_LIMIT");
-    policy.limits.target_bytes = 0;
-    let spilled = invoice::run(&recipe, &bindings, &policy);
-    assert_eq!(spilled.status.as_str(), "failed");
-    assert_eq!(
-        serde_json::to_value(&spilled.diagnostics).unwrap(),
-        serde_json::to_value(&held.diagnostics).unwrap()
-    );
-}
-
-// --- Derived members and spilled recipients ---------------------------
+// --- Derived members --------------------------------------------------
 
 /// The customer/month fixture with stray transactions, a population that
 /// leaves out customers whose share is 3 (B), and an output anchored at the
-/// customers themselves. The filter and that output read `Share`, which a
-/// spilled recipient source does not keep: the filter runs on the first
-/// read's full records, and the output reads its records back in batches.
+/// customers themselves.
 fn filtered_customer_month() -> customer_month::Fixture {
     let mut fixture = customer_month_with_strays();
     fixture.doc["populations"][0]["filter"] = not(equal(
@@ -1100,11 +719,10 @@ fn filtered_customer_month() -> customer_month::Fixture {
     fixture
 }
 
-/// A population's recipient source over the budget spills like a lookup target,
-/// and members are derived from their recipient and period whatever the batch
-/// size, including batches that split a recipient's periods.
+/// Members are derived from their recipient and period whatever the batch size, including
+/// batches that split a recipient's periods, and activity without a member is reported.
 #[test]
-fn recipients_spill_and_members_are_derived() {
+fn members_are_derived_whatever_the_batch_size() {
     let fixture = filtered_customer_month();
     let held = fixture.succeeded();
     let population = &held.manifest["populations"]["customer_targets"];
@@ -1112,30 +730,13 @@ fn recipients_spill_and_members_are_derived() {
     assert_eq!(population["recipients"], 2, "{population}");
     assert_eq!(population["members"], 4, "{population}");
     assert_eq!(population["derived"]["stored"], false, "{population}");
-    assert!(
-        held.manifest["sources"]["customers"]
-            .get("spilled")
-            .is_none()
-    );
+    assert_eq!(population["activity"]["sales"]["unmatched_records"], 4);
     assert_eq!(held.tables["customer_list"].len(), 3);
-    for batch_rows in [8192, 3, 1] {
+    for batch_rows in [3, 1] {
         let mut policy = fixture.policy.clone();
-        policy.limits.target_bytes = 0;
         policy.limits.batch_rows = batch_rows;
         let report = run_fixture(&fixture, &policy);
         same_population_results(&report, &held);
-        let customers = &report.manifest["sources"]["customers"];
-        assert_eq!(
-            customers["spilled"]["kept_fields"],
-            json!(["CustNo", "SalesArea"]),
-            "{batch_rows}"
-        );
-        assert_eq!(customers["spilled"]["records"], 3, "{batch_rows}");
-        assert!(
-            report.manifest["sources"]["targets"]
-                .get("spilled")
-                .is_none()
-        );
     }
     // Bundles match byte for byte.
     let held_bundle = fixture.dir.path().join("held");
@@ -1148,80 +749,17 @@ fn recipients_spill_and_members_are_derived() {
     );
     assert_eq!(report.status, held.status, "{:?}", report.diagnostics);
     let mut policy = fixture.policy.clone();
-    policy.limits.target_bytes = 0;
     policy.limits.batch_rows = 3;
-    let spilled_bundle = fixture.dir.path().join("spilled");
+    let batched_bundle = fixture.dir.path().join("batched");
     let report = ExecutionContext::default().run_bundle(
         &fixture.recipe(),
         &fixture.bindings,
         &policy,
-        &spilled_bundle,
+        &batched_bundle,
         &AtomicBool::new(false),
     );
     assert_eq!(report.status, held.status, "{:?}", report.diagnostics);
-    assert_eq!(bundle_files(&spilled_bundle), bundle_files(&held_bundle));
-}
-
-/// Customers carry a wide note that only an output column reads. Held, they
-/// pass `limits.retained_bytes`; spilled, only their key records count, and
-/// each member still reads its recipient's note.
-#[test]
-fn a_recipient_source_larger_than_the_retained_budget_runs_when_spilled() {
-    let mut fixture = customer_month::sales_fixture();
-    fixture.doc["sources"][0]["projection"]["fields"]["Note"] =
-        json!({"path": "Note", "data_type": {"kind": "string"}});
-    let note = "w".repeat(4096);
-    let customers: String = ["A,North,1", "B,North,3", "C,South,1"]
-        .iter()
-        .map(|record| format!("{record},{note}\n"))
-        .collect();
-    fixture.write(
-        "customers",
-        &format!("CustNo,SalesArea,Share,Note\n{customers}"),
-    );
-    fixture.output()["columns"]
-        .as_array_mut()
-        .unwrap()
-        .push(named("note", field("customer_month", "Note")));
-    fixture.policy.limits.retained_bytes = 8192;
-    let run = |fixture: &customer_month::Fixture, name: &str| {
-        let destination = fixture.dir.path().join(name);
-        let report = ExecutionContext::default().run_bundle(
-            &fixture.recipe(),
-            &fixture.bindings,
-            &fixture.policy,
-            &destination,
-            &AtomicBool::new(false),
-        );
-        (report, destination)
-    };
-    let (held, _) = run(&fixture, "held");
-    assert_eq!(held.status.as_str(), "failed");
-    assert_eq!(held.diagnostics[0].code, "RESOURCE_LIMIT");
-
-    fixture.policy.limits.target_bytes = 4096;
-    fixture.policy.limits.batch_rows = 3;
-    let (report, destination) = run(&fixture, "spilled");
-    assert_eq!(
-        report.status.as_str(),
-        "succeeded",
-        "{:?}",
-        report.diagnostics
-    );
-    assert_eq!(
-        report.manifest["sources"]["customers"]["spilled"]["kept_fields"],
-        json!(["CustNo"])
-    );
-    let tables = iresiphi::sink::read_bundle(&destination).unwrap();
-    let rows = &tables["customer_sales"];
-    assert_eq!(rows.len(), 6);
-    for row in rows {
-        assert_eq!(
-            customer_month::value_text(&row["note"]),
-            Some(note.as_str()),
-            "{row:?}"
-        );
-    }
+    assert_eq!(bundle_files(&batched_bundle), bundle_files(&held_bundle));
 }
 
 /// A detail output anchored at the transactions takes its parent lines from the
@@ -1250,12 +788,9 @@ fn a_detail_output_takes_derived_members_as_parents() {
         5,
         "{parents:?}"
     );
-    for batch_rows in [8192, 1] {
-        let mut policy = fixture.policy.clone();
-        policy.limits.target_bytes = 0;
-        policy.limits.batch_rows = batch_rows;
-        same_population_results(&run_fixture(&fixture, &policy), &held);
-    }
+    let mut policy = fixture.policy.clone();
+    policy.limits.batch_rows = 1;
+    same_population_results(&run_fixture(&fixture, &policy), &held);
 }
 
 /// The code of a failed run's first diagnostic.
@@ -1265,30 +800,28 @@ fn failure(report: &RunReport) -> (&str, &str) {
     (&diagnostic.code, &diagnostic.message)
 }
 
-/// A policy's spill directory under an output root takes the spill files: a
-/// run that spills writes and removes them there and gives the same results,
-/// and the same run fails when that directory refuses new files.
+/// Keys that take more than `limits.engine_bytes` are sorted in temporary files in the
+/// policy's spill directory. The run removes those and gives the same results, and it
+/// fails when that directory refuses new files.
 #[test]
 #[cfg(unix)]
-fn spill_files_are_written_in_the_policy_spill_directory() {
+fn temporary_files_are_written_in_the_policy_spill_directory() {
     use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
-    let (recipe, bindings, mut policy) = invoice::fixture(root.path());
+    let (root, doc, bindings) = rates_in_files(&[0..60_000]);
+    let recipe: Recipe = serde_json::from_value(doc).unwrap();
+    let mut policy = local_policy(root.path());
+    policy.evidence = Default::default();
     let held = invoice::run(&recipe, &bindings, &policy);
-    assert_ne!(held.status.as_str(), "failed", "{:?}", held.diagnostics);
+    assert_eq!(held.status.as_str(), "succeeded", "{:?}", held.diagnostics);
     let spill = root.path().join("spill");
     std::fs::create_dir(&spill).unwrap();
-    policy.limits.target_bytes = 0;
+    policy.limits.engine_bytes = 1 << 20;
     policy.spill_directory = Some(spill.clone());
 
     let before = std::fs::metadata(&spill).unwrap().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     let spilled = invoice::run(&recipe, &bindings, &policy);
     same_results(&spilled, &held);
-    assert_eq!(
-        spilled.manifest["sources"]["enrichment"]["spilled"]["store"],
-        "temporary_file"
-    );
     assert_eq!(
         spilled.manifest["policy"]["spill_directory"],
         json!(spill.to_str().unwrap())
@@ -1319,7 +852,7 @@ fn spill_files_are_written_in_the_policy_spill_directory() {
 }
 
 /// A spill directory outside the allowed output roots fails bound validation
-/// and every run before any source is read, whether or not a target spills.
+/// and every run before any source is read, whether or not anything is written.
 #[test]
 fn a_spill_directory_outside_the_output_roots_is_denied() {
     let root = tempfile::tempdir().unwrap();
@@ -1366,11 +899,6 @@ fn a_missing_spill_directory_fails_bound_validation() {
     assert!(message.contains("spill_directory"), "{message}");
 }
 
-/// Limit under which the 60,000 rates spill.
-const RATES_BUDGET: usize = 1_000_000;
-
-/// Long enough that a file can pass a sixteenth of the budget while its decoded records,
-/// which each carry their names and reference too, stay under the whole of it.
 fn description(item: usize) -> String {
     format!("the rate of item {item} as it was agreed for this year")
 }
@@ -1424,23 +952,15 @@ fn rates_in_files(ranges: &[std::ops::Range<usize>]) -> (tempfile::TempDir, Json
 
 /// Run `doc` with `rates` in the files given, and again with the same records in one
 /// file. Both have to succeed with the same rows. Gives the first report.
-fn same_as_one_file(
-    dir: &tempfile::TempDir,
-    doc: &Json,
-    bindings: &Bindings,
-    spills: bool,
-) -> RunReport {
+fn same_as_one_file(dir: &tempfile::TempDir, doc: &Json, bindings: &Bindings) -> RunReport {
     let recipe: Recipe = serde_json::from_value(doc.clone()).unwrap();
     let mut policy = local_policy(dir.path());
     policy.evidence = Default::default();
-    policy.limits.target_bytes = RATES_BUDGET;
     let run = |bindings: &Bindings| {
         let cancel = AtomicBool::new(false);
         let report = ExecutionContext::default().run(&recipe, bindings, &policy, &cancel);
         let status = report.status.as_str();
         assert_eq!(status, "succeeded", "{:?}", report.diagnostics);
-        let spilled = report.manifest["sources"]["rates"].get("spilled");
-        assert_eq!(spilled.is_some(), spills, "{spilled:?}");
         report
     };
     let report = run(bindings);
@@ -1472,33 +992,25 @@ fn assert_rates(rows: &iresiphi::engine::Table) {
     }
 }
 
-/// A file large enough to be decoded on several threads changes how the records are
-/// held. Records of small files before it keep their place, whether or not the source
-/// then spills.
+/// A large file is read on several threads. Records of small files beside it keep their
+/// place.
 #[test]
-fn a_lookup_source_of_several_files_spills_in_read_order() {
+fn a_lookup_source_of_several_files_is_in_read_order() {
     let (small, large, last) = (0..10, 10..60_000, 60_000..60_010);
-    for (files, spills) in [
-        (vec![small.clone(), large.clone()], true),
-        (vec![large.clone(), small.clone()], true),
-        (vec![small.clone(), large, last], true),
-        (vec![small, 10..1_210], false),
+    for files in [
+        vec![small.clone(), large.clone()],
+        vec![large.clone(), small.clone()],
+        vec![small, large, last],
     ] {
         let (dir, doc, bindings) = rates_in_files(&files);
-        let largest = (0..files.len())
-            .map(|n| std::fs::metadata(dir.path().join(format!("rates-{n}.csv"))).unwrap())
-            .map(|file| file.len() as usize)
-            .max();
-        assert!(largest > Some(RATES_BUDGET / 16), "decoded in advance");
-        let report = same_as_one_file(&dir, &doc, &bindings, spills);
+        let report = same_as_one_file(&dir, &doc, &bindings);
         assert_rates(&report.tables["review"]);
     }
 }
 
-/// A population's filter reads whole records, so its recipient source takes them as well
-/// as their encodings. The members are those of one file.
+/// The members of a population are those of one file with all the recipients.
 #[test]
-fn recipients_of_several_files_spill_in_read_order() {
+fn recipients_of_several_files_are_in_read_order() {
     let (dir, mut doc, bindings) = rates_in_files(&[0..10, 10..60_000]);
     doc["required_capabilities"] = json!(["population"]);
     doc["populations"] = json!([{"id": "item_month", "recipients": "rates",
@@ -1509,16 +1021,16 @@ fn recipients_of_several_files_spill_in_read_order() {
             named("item", field("item_month", "item")),
             named("month", field("item_month", "month")),
             named("rate", field("item_month", "rate"))]}));
-    let report = same_as_one_file(&dir, &doc, &bindings, true);
+    let report = same_as_one_file(&dir, &doc, &bindings);
     let members = &report.tables["members"];
     assert_eq!(members.len(), 59_999, "the filter drops item 3");
     assert_rates(members);
 }
 
-/// A detail output reads the records of a one-to-many relationship back in the order
-/// of their files.
+/// A detail output has the records of a one-to-many relationship in the order of their
+/// files.
 #[test]
-fn a_detail_source_of_several_files_spills_in_read_order() {
+fn a_detail_source_of_several_files_is_in_read_order() {
     let (dir, mut doc, bindings) = rates_in_files(&[0..10, 10..60_000]);
     // Every rate needs a line, or it is reported as an orphan.
     let lines: String = (0..60_000)
@@ -1533,7 +1045,7 @@ fn a_detail_source_of_several_files_spills_in_read_order() {
         {"id": "rates_detail", "anchor": "rates", "detail": true, "columns": [
             named("item", field("rates", "item")),
             named("rate", field("rates", "rate"))]}]);
-    let report = same_as_one_file(&dir, &doc, &bindings, true);
+    let report = same_as_one_file(&dir, &doc, &bindings);
     assert_rates(&report.tables["review"]);
     let details = &report.tables["rates_detail"];
     assert_eq!(details.len(), 60_000);

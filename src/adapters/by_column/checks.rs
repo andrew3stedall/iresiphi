@@ -1,14 +1,10 @@
 //! Check a source that was read by column: every record has an identity of its own, and
-//! all are within the limits. What the records count toward the limits is what they count
-//! when they are read one by one.
-use super::super::{
-    budgets::Used, collector::Keep, key_records::key_fields, targets::target_key_fields,
-};
+//! all are within the limits.
+use super::super::budgets::Used;
 use super::{GiveUp, Loads, Read, ReadOf, Reading, lock};
 use crate::columns::keys::{Buckets, has_repeated, key_words};
 use crate::columns::ordered::ascending;
 use crate::columns::{NOWHERE, Table, Vector};
-use crate::model::*;
 use crate::parallel::Crew;
 use std::ops::Range;
 use std::sync::Arc;
@@ -20,10 +16,6 @@ const BUCKET_BITS: u32 = 6;
 
 /// What one thread found of some records.
 struct Measured {
-    /// Their size as records held whole.
-    whole: u128,
-    /// The size of their key records.
-    keys: usize,
     /// What [`ascending`] says of their identities.
     ascending: u32,
     /// The words of their identities, when these are not in ascending order.
@@ -40,50 +32,31 @@ impl<'a, 'r> Reading<'a, 'r> {
         files: Arc<Vec<ReadOf>>,
         done: &'a Loads,
     ) {
-        let (source, binding) = self.group.sources[at];
-        let limits = &self.reader.policy.limits;
+        let source = self.group.sources[at].0;
         // The position of a record has to fit in 32 bits, with one to spare for none.
         if table.len() > self.reader.row_limit(source) || table.len() >= NOWHERE as usize {
             return;
         }
-        let keep = self.reader.keep(source, binding);
-        let kept = match keep {
-            Keep::Keys => key_fields(self.reader.recipe, source),
-            _ => target_key_fields(self.reader.recipe, source),
-        };
-        let positions = |names: &[String]| -> Option<Vec<usize>> {
-            names.iter().map(|name| table.position(name)).collect()
-        };
-        let (Some(kept), Some(identity)) = (positions(&kept), positions(&source.identity)) else {
+        let identity = source.identity.iter().map(|name| table.position(name));
+        let Some(identity) = identity.collect::<Option<Vec<usize>>>() else {
             return;
         };
-        // Whole batches, so that each is measured by one thread.
-        let batch = limits.batch_rows.max(1);
-        let step = CHECKED_ROWS.div_ceil(batch).saturating_mul(batch);
-        let runs: Vec<_> = (0..table.len()).step_by(step).collect();
+        let runs: Vec<_> = (0..table.len()).step_by(CHECKED_ROWS).collect();
         let columns = table.columns();
         let key = identity
             .iter()
             .map(|&at| Vector::of(Arc::clone(&columns[at])));
         let key: Arc<Vec<_>> = Arc::new(key.collect());
-        let (checked, own) = (Arc::clone(&table), Arc::clone(&key));
-        let rows_from = move |from: usize| from..from.saturating_add(step).min(checked.len());
-        let (checked, rows_of) = (Arc::clone(&table), rows_from.clone());
+        let (count, own) = (table.len(), Arc::clone(&key));
+        let rows_of = move |from: usize| from..from.saturating_add(CHECKED_ROWS).min(count);
         let measure = move |from: usize| -> Read<Measured> {
             let rows = rows_of(from);
             super::super::check_cancel(self.reader.cancel).map_err(|_| GiveUp)?;
-            let whole = whole_size(&checked, rows.clone(), limits)?;
-            let keys = match keep {
-                Keep::Records => 0,
-                _ => checked.key_size(&kept, rows.clone()),
-            };
             if own.iter().any(|part| part.has_null(rows.clone())) {
                 return Err(GiveUp);
             }
             let ascending = ascending(&own, rows.clone());
             Ok(Measured {
-                whole,
-                keys,
                 ascending,
                 identities: (ascending == 0).then(|| buckets(&own, rows)),
             })
@@ -92,9 +65,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             let Ok(measured) = measured.into_iter().collect::<Read<Vec<Measured>>>() else {
                 return;
             };
-            let whole: u128 = measured.iter().map(|one| one.whole).sum();
-            let keys: usize = measured.iter().map(|one| one.keys).sum();
-            let Some(used) = self.used(at, keep, (whole, keys), &table, &files) else {
+            let Some(used) = self.used(at, &table, &files) else {
                 return;
             };
             let finish = move || {
@@ -111,7 +82,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             }
             // Records out of order can be anywhere, so the words of all are needed.
             let words = move |(nth, one): (usize, Measured)| {
-                let own = || buckets(&key, rows_from(nth * step));
+                let own = || buckets(&key, rows_of(nth * CHECKED_ROWS));
                 one.identities.unwrap_or_else(own)
             };
             let measured = measured.into_iter().enumerate().collect();
@@ -133,32 +104,11 @@ impl<'a, 'r> Reading<'a, 'r> {
         });
     }
 
-    /// What the source counts toward the limits that all sources share. None when it should
-    /// not be held by column.
-    fn used(
-        &self,
-        at: usize,
-        keep: Keep,
-        (whole, keys): (u128, usize),
-        table: &Table,
-        files: &[ReadOf],
-    ) -> Option<Used> {
+    /// What the source counts toward the limits that all sources share. None when it takes
+    /// more than they allow.
+    fn used(&self, at: usize, table: &Table, files: &[ReadOf]) -> Option<Used> {
         let limits = &self.reader.policy.limits;
-        let target = limits.target_bytes;
-        let (retained, peak) = match keep {
-            Keep::Keys => (keys, keys),
-            Keep::RecordsOrKeys if whole > target as u128 => {
-                // More than the run would hold of it when its records go to a file.
-                if target == 0 || table.held_bytes() > target.saturating_add(keys) {
-                    return None;
-                }
-                (keys, keys.max(target))
-            }
-            _ => {
-                let whole = usize::try_from(whole).ok()?;
-                (whole, whole)
-            }
-        };
+        let retained = table.held_bytes();
         let id = self.group.sources[at].0.id.as_str();
         let own = files.iter().zip(&self.group.owners);
         let own = own.filter(|(_, owner)| owner.is_none_or(|owner| owner == id));
@@ -167,8 +117,6 @@ impl<'a, 'r> Reading<'a, 'r> {
             input: own.map(|(file, _)| file.size).sum(),
             expanded: workbooks.map(|workbook| workbook.expanded).sum(),
             retained,
-            peak,
-            held: table.held_bytes().saturating_sub(retained),
         })
     }
 }
@@ -176,18 +124,4 @@ impl<'a, 'r> Reading<'a, 'r> {
 /// The words of the keys of `rows`.
 fn buckets(key: &[Vector], rows: Range<usize>) -> Buckets {
     Buckets::new(&key_words(key, rows).0, BUCKET_BITS)
-}
-
-/// The size of `rows` as records held whole, when each batch of them is within the limit.
-fn whole_size(table: &Table, rows: Range<usize>, limits: &Limits) -> Read<u128> {
-    let mut sum = 0;
-    let batch = limits.batch_rows.max(1);
-    for from in rows.clone().step_by(batch) {
-        let size = table.whole_size(from..from.saturating_add(batch).min(rows.end));
-        if size > limits.batch_bytes as u128 {
-            return Err(GiveUp);
-        }
-        sum += size;
-    }
-    Ok(sum)
 }

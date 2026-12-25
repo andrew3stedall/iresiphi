@@ -442,7 +442,7 @@ fn run(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> RunReport {
 }
 
 #[test]
-fn a_file_written_another_way_gives_the_same_result_however_it_is_held() {
+fn a_file_written_another_way_gives_the_same_result() {
     for adapter in ["csv", "json"] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -450,10 +450,8 @@ fn a_file_written_another_way_gives_the_same_result_however_it_is_held() {
         let mut policy = policy(&root);
         let expected = run(&recipe, &plain, &policy);
         assert_eq!(expected.tables["review"].len(), 3000);
-        // One read into memory, then batches read again and a target moved to disk.
-        for (batch_rows, target_bytes) in [(8192, 16 << 20), (100, 1)] {
+        for batch_rows in [8192, 100] {
             policy.limits.batch_rows = batch_rows;
-            policy.limits.target_bytes = target_bytes;
             let report = run(&recipe, &written, &policy);
             assert_eq!(report.tables, expected.tables, "{adapter} {batch_rows}");
             assert_eq!(

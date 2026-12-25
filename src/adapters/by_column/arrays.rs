@@ -551,7 +551,9 @@ impl<'a> Taking<'a> {
             let (_, text) = timestamp.map_err(|_| GiveUp)?;
             let cell = Cell::Timestamp(&text);
             let filling = &mut self.take.filling;
-            filling.push_cell(cell, &text, Form::Text).ok_or(GiveUp)?;
+            filling
+                .push_cell(cell, &text, Form::Text, None)
+                .ok_or(GiveUp)?;
         }
         Ok(())
     }

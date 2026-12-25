@@ -2,10 +2,10 @@
 use super::{
     budgets::limit,
     check_cancel,
-    decode::{Decoded, DecodedRow, Shared, Split, decode_records, runs},
+    column_rows::RowSink,
+    decode::{Decoded, Refused, Shared, Split, decode_records, runs},
     err,
     formats::{Format, Formats},
-    rows::RowSink,
     values::value_from_text,
     xlsx_inline,
     xlsx_package::{xlsx_preflight, xlsx_xml_error},
@@ -15,8 +15,9 @@ use super::{
 use crate::model::*;
 use calamine::{Data, Reader, Xlsx};
 use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 /// Decode the rows below the header of the sheet a binding names. Returns how many were
 /// left out.
@@ -46,7 +47,7 @@ pub(super) fn read_xlsx(
     let epoch1904 = book.has_1904_epoch();
     check_cancel(cancel)?;
     let (cells, formulas) = if preflight.has_formulas {
-        let (range, formulas) = xlsx_cells(&mut book, bytes, name, cancel, split.beside)?;
+        let (range, formulas) = xlsx_cells(&mut book, bytes, name, cancel, split.threads > 1)?;
         (Cells::Range(range), Some(formulas))
     } else if let Some(inline) = preflight.inline_sheet {
         (Cells::Inline(inline), None)
@@ -87,10 +88,11 @@ pub(super) fn read_xlsx(
                 if left_out.has(|column| sheet.plain_text(row, column as u32)) {
                     return Ok(());
                 }
-                emit(sheet.record(&shared, row, sheet.encodes(row, split)))
+                emit(sheet.record(&shared, row))
             })
         },
         cancel,
+        Refused::End,
         rows,
     )?;
     Ok(left_out.found())
@@ -108,10 +110,8 @@ struct Column<'a> {
     /// How its text cells are written.
     format: Format<'a>,
     index: u32,
-    /// Its cells' addresses up to the row number, and that text's size as a JSON
-    /// string.
+    /// Its cells' addresses up to the row number.
     label: String,
-    label_size: u128,
 }
 
 /// The position of each column by its name in the header row.
@@ -147,7 +147,6 @@ fn columns<'a>(
             field,
             format: formats.of(name),
             index,
-            label_size: crate::admission::string_size(&label),
             label,
         })
     };
@@ -171,48 +170,18 @@ struct Sheet<'a> {
 }
 
 impl Sheet<'_> {
-    /// The record of row `row_index`. With `encode` it is also encoded for the spill
-    /// file straight from the cells, and leaves out what it says about each cell.
-    fn record(&self, shared: &Shared, row_index: u32, encode: bool) -> Decoded {
+    /// The record of row `row_index`.
+    fn record(&self, shared: &Shared, row_index: u32) -> Decoded {
         let mut row = shared.blank();
         push_address(&mut row.reference.location, &self.row_label, row_index);
-        match self.fill(&mut row, row_index, encode) {
-            Ok(()) => {
-                let spill = encode.then(|| self.encode(&row, row_index));
-                Ok(DecodedRow { row, spill })
-            }
+        match self.fill(&mut row, row_index) {
+            Ok(()) => Ok(row),
             Err(error) => Err(Box::new((error, row.reference))),
         }
     }
 
-    /// Whether a worker can encode row `row_index` from its cells: only a spill file
-    /// still needs the record, and every cell is plain text.
-    fn encodes(&self, row_index: u32, split: Split<'_>) -> bool {
-        let text =
-            |column: &Column| matches!(self.cells.get(row_index, column.index), Cell::Text(_));
-        split.threads > 1
-            && split
-                .prepare
-                .is_some_and(|prepare| prepare.text && !prepare.takes_rows.load(Ordering::Relaxed))
-            && self.formulas.is_none()
-            && self.settings.quantization.is_empty()
-            && self.columns.iter().all(text)
-    }
-
-    /// The spilled form of a record whose cells are all text, and its size.
-    fn encode(&self, row: &Row, row_index: u32) -> (Vec<u8>, usize) {
-        let cells = self.columns.iter().map(|column| {
-            let Cell::Text(text) = self.cells.get(row_index, column.index) else {
-                unreachable!("every projected cell is text");
-            };
-            (column.label.as_str(), column.label_size, text)
-        });
-        crate::spill::encode_xlsx_text(row, self.date_system(), row_index + 1, cells)
-    }
-
-    /// Read every column of row `row_index` into `row`, with what each cell held
-    /// unless `values_only`.
-    fn fill(&self, row: &mut Row, row_index: u32, values_only: bool) -> Result<()> {
+    /// Read every column of row `row_index` into `row`, with what each cell held.
+    fn fill(&self, row: &mut Row, row_index: u32) -> Result<()> {
         for column in &self.columns {
             let Column {
                 name,
@@ -232,9 +201,6 @@ impl Sheet<'_> {
                 }
             };
             row.fields.insert_borrowed(name, value);
-            if values_only {
-                continue;
-            }
             let (kind, observed) = match cell {
                 Cell::Text(text) => ("string", text.to_owned()),
                 Cell::Data(data) => xlsx_observed(data),
@@ -324,7 +290,7 @@ fn address(label: &str, row_index: u32) -> String {
 fn push_address(text: &mut String, label: &str, row_index: u32) {
     text.reserve(label.len() + 10);
     text.push_str(label);
-    push_number(text, row_index + 1);
+    let _ = write!(text, "{}", row_index + 1);
 }
 
 /// The cells of the declared worksheet: calamine's range, or a dense sheet
@@ -360,12 +326,6 @@ impl Cells {
                 .map_or(Cell::Data(&Data::Empty), Cell::Text),
         }
     }
-}
-
-/// Append the decimal digits of `n`.
-fn push_number(text: &mut String, n: u32) {
-    let mut digits = [0u8; 10];
-    text.push_str(crate::spill::decimal_digits(n, &mut digits));
 }
 
 /// Letters of the zero-based column, as in `AB`.

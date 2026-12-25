@@ -37,20 +37,10 @@ use smol_str::{SmolStr, SmolStrBuilder, ToSmolStr};
 use std::fmt::Write;
 use std::sync::{Arc, OnceLock};
 
-/// Whether a test asks to use columns in the way `how`.
-fn asked(how: &str) -> bool {
-    cfg!(debug_assertions) && std::env::var_os("IRESIPHI_COLUMNS").is_some_and(|set| set == how)
-}
-
-/// Whether runs use columns at all. A test turns them off to see that the results are the
-/// same.
-pub(crate) fn used() -> bool {
-    !asked("never")
-}
-
 /// Whether threads take small parts, so that a few records are split and put together again.
+/// Only a test asks for it.
 pub(crate) fn splits_few() -> bool {
-    asked("split")
+    cfg!(debug_assertions) && std::env::var_os("IRESIPHI_COLUMNS").is_some_and(|set| set == "split")
 }
 
 /// How many records a thread takes at a time, where `usual` many are worth it.
@@ -323,21 +313,12 @@ pub(crate) enum Form {
     Boolean,
     /// As a number in a workbook cell that is shown as a date.
     Serial,
+    /// As the text of a date or a timestamp in a workbook cell that says it is one.
+    Iso,
     /// As 1 or 0, for true or false, in a database that knows only numbers.
     Bit,
     /// As a JSON `null`, as a blank cell, or not at all.
     Null,
-}
-
-impl Form {
-    const ALL: [Self; 6] = [
-        Self::Text,
-        Self::Number,
-        Self::Boolean,
-        Self::Serial,
-        Self::Bit,
-        Self::Null,
-    ];
 }
 
 /// How the values of a column are written in its source.
@@ -351,20 +332,19 @@ pub(crate) struct Written {
     missing: Option<Box<str>>,
     /// Records whose value is written in another way, in order.
     odd: Vec<(u32, Odd)>,
-    /// What says more about the cells of a workbook.
-    sheet: Option<SheetColumn>,
+    /// What says more about the cells of a workbook, by the first record it is for. Empty
+    /// for other sources.
+    sheets: Vec<(u32, SheetColumn)>,
 }
 
-impl Written {
-    /// Add to `to` how `value` is written in `form`, when that is the usual way.
-    fn push_usual(&self, value: Cell<'_>, form: Form, to: &mut String) {
-        let system = self.sheet.as_ref().map(|sheet| sheet.system);
-        push_usual(value, form, system, to);
-    }
+/// What `sheets` say about the cell of record `index`.
+fn sheet_of(sheets: &[(u32, SheetColumn)], index: usize) -> Option<&SheetColumn> {
+    let after = sheets.partition_point(|(first, _)| *first as usize <= index);
+    Some(&sheets[after.checked_sub(1)?].1)
 }
 
-/// [`Written::push_usual`] for a cell of a workbook that counts days as `system`, or for a
-/// value of another source.
+/// Add to `to` how `value` is written in `form`, when that is the usual way for a cell of a
+/// workbook that counts days as `system`, or for a value of another source.
 fn push_usual(value: Cell<'_>, form: Form, system: Option<DateSystem>, to: &mut String) {
     match (system, form) {
         (Some(system), Form::Number | Form::Serial) => system.push_number(value, to),
@@ -404,7 +384,7 @@ impl Column {
                 form: Form::Text,
                 missing: None,
                 odd: Vec::new(),
-                sheet: None,
+                sheets: Vec::new(),
             },
             texts: OnceLock::new(),
         }
@@ -474,6 +454,7 @@ impl Column {
         formulas: Option<&Formulas>,
     ) -> serde_json::Value {
         let odd = &self.written.odd;
+        let sheet = sheet_of(&self.written.sheets, index);
         let mut buffer = String::new();
         let (form, text) = match odd.binary_search_by_key(&(index as u32), |(at, _)| *at) {
             Ok(at) => (odd[at].1.form, &*odd[at].1.text),
@@ -483,11 +464,12 @@ impl Column {
             },
             Err(_) => {
                 let form = self.written.form;
-                self.written.push_usual(self.cell(index), form, &mut buffer);
+                let system = sheet.map(|sheet| sheet.system);
+                push_usual(self.cell(index), form, system, &mut buffer);
                 (form, buffer.as_str())
             }
         };
-        if let Some(sheet) = &self.written.sheet {
+        if let Some(sheet) = sheet {
             return sheet.cell(number, (form, text), self.is_decimal(), formulas);
         }
         match form {
@@ -497,7 +479,7 @@ impl Column {
             Form::Number | Form::Bit => {
                 serde_json::from_str(text).expect("the text was read as a number")
             }
-            Form::Serial => unreachable!("only a workbook shows numbers as dates"),
+            Form::Serial | Form::Iso => unreachable!("only a workbook has cells of dates"),
         }
     }
 
@@ -535,10 +517,6 @@ impl Table {
 
     pub(crate) fn len(&self) -> usize {
         self.rows
-    }
-
-    pub(crate) fn names(&self) -> &FieldNames {
-        &self.names
     }
 
     pub(crate) fn columns(&self) -> &[Arc<Column>] {

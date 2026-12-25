@@ -444,10 +444,10 @@ struct ArraysCase {
 
 impl ArraysCase {
     /// [`compare_files`] for this case: whether it was read by column.
-    fn compare(&self, policy: &Policy, retention: &Retention, threads: usize) -> Option<bool> {
+    fn compare(&self, policy: &Policy, threads: usize) -> Option<bool> {
         let sources = std::slice::from_ref(&self.source);
         let written = (self.adapter, &self.settings);
-        let read = compare_files(sources, written, &self.files, policy, retention, threads);
+        let read = compare_files(sources, written, &self.files, policy, threads);
         read.map(|sources| sources == 1)
     }
 }
@@ -463,7 +463,7 @@ fn arrays_are_read_by_column_as_they_are_one_by_one() {
                     let (case, plain) = arrays_case(seed);
                     let threads = [1, 3][seed as usize / 16 % 2];
                     let policy = Policy::default();
-                    let by_column = case.compare(&policy, &Retention::default(), threads);
+                    let by_column = case.compare(&policy, threads);
                     // Some types of a file say another thing without its Arrow schema, and
                     // then neither reader takes it.
                     assert!(!plain || by_column != Some(false), "seed {seed}");
@@ -478,19 +478,7 @@ fn arrays_are_read_by_column_as_they_are_one_by_one() {
 
 #[test]
 fn arrays_count_toward_the_limits_as_they_do_one_by_one() {
-    let ids = [String::from("flat")];
-    let retentions = [
-        Retention::default(),
-        Retention {
-            streamed: ids.clone().into(),
-            ..Retention::default()
-        },
-        Retention {
-            spillable: ids.clone().into(),
-            ..Retention::default()
-        },
-    ];
-    let mut within = [0; 7];
+    let mut within = [0; 5];
     for seed in 0..120u64 {
         let (case, _) = arrays_case(seed);
         for (at, within) in within.iter_mut().enumerate() {
@@ -502,12 +490,9 @@ fn arrays_count_toward_the_limits_as_they_do_one_by_one() {
                 1 => limits.field_bytes = size / 4,
                 2 => limits.lookup_rows = size / 50,
                 3 => limits.batch_rows = size / 100,
-                4 => limits.batch_bytes = size,
-                5 => limits.target_bytes = size,
                 _ => limits.input_bytes = size,
             }
-            let retention = &retentions[seed as usize % 3];
-            let read = case.compare(&policy, retention, 2);
+            let read = case.compare(&policy, 2);
             *within += usize::from(read == Some(true));
         }
     }

@@ -213,16 +213,12 @@ fn a_calculated_key_finds_what_a_prepared_file_would() {
     assert_ne!(results(&plain), expected);
     let found = run(&recipe(true), &files.messy, Limits::default());
     assert_eq!(results(&found), expected);
-    // Spilled targets, and lines that are read again, keep only what the keys read.
-    for target_bytes in [1, 4096] {
-        let limits = Limits {
-            target_bytes,
-            batch_rows: 64,
-            ..Limits::default()
-        };
-        let found = run(&recipe(true), &files.messy, limits);
-        assert_eq!(results(&found), expected, "{target_bytes}");
-    }
+    let limits = Limits {
+        batch_rows: 64,
+        ..Limits::default()
+    };
+    let found = run(&recipe(true), &files.messy, limits);
+    assert_eq!(results(&found), expected);
 }
 
 #[test]

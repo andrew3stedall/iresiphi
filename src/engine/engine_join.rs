@@ -2,8 +2,7 @@
 //! disk-backed sort-merge join when the index and its matches might not fit
 //! within `limits.engine_bytes`.
 use super::{
-    batches::LINE_CHUNK,
-    check,
+    LINE_CHUNK, check,
     matched::MatchLists,
     pairs::{Sides, over_pair_limit},
     qualify::qualified,

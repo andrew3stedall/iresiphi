@@ -1,4 +1,4 @@
-//! Which sources a run holds in memory, streams or may spill, and reading them.
+//! Read the sources of a run, and say what reading them checked.
 use super::progress::Progress;
 use crate::admission::RunControl;
 use crate::held::HeldRows;
@@ -8,33 +8,19 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 /// Read every source of `declared`, and report what the reading established.
-///
-/// A source that only anchors outputs is streamed: its key records are held, and
-/// each output reads its records again. A source that lookups reach is spilled when
-/// it exceeds `limits.target_bytes`, and each batch of lines reads the records it
-/// needs back.
 pub(super) fn read_sources(
     declared: &Recipe,
-    recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
     cancel: &RunControl<'_>,
     progress: &mut Progress,
-) -> Result<(BTreeMap<String, HeldRows>, crate::adapters::Streams)> {
+) -> Result<BTreeMap<String, HeldRows>> {
     let started = Instant::now();
-    let retention = crate::adapters::Retention {
-        streamed: streamed_anchors(declared),
-        spillable: spillable_targets(declared)
-            .intersection(&spillable_targets(recipe))
-            .cloned()
-            .collect(),
-        periods_only: period_sources(declared),
-    };
-    let kept = crate::adapters::read_for_run(declared, bindings, policy, cancel, &retention)?;
+    let kept = crate::adapters::read_for_run(declared, bindings, policy, cancel)?;
     share_reading_time(&kept.reads, started, progress);
     progress.reads = kept.reads;
     progress.late = kept.late;
-    Ok((kept.rows, kept.streams))
+    Ok(kept.rows)
 }
 
 /// Add what the reads took to the phases of the run. Sources read at the same time
@@ -114,85 +100,4 @@ fn pushed_scans(progress: &Progress) -> impl Iterator<Item = &serde_json::Value>
         .values()
         .filter_map(|read| read.placement.as_ref())
         .filter(|placement| scan_at(placement) == Some(ScanAt::Source))
-}
-
-/// Sources read only as the anchor of line or grouped outputs. The executor
-/// holds their key records: identity, relationship keys and references, which
-/// is all that lookups, identity checks, transfers and detail parents read.
-/// Each output anchored at one reads its records again in batches. Every other
-/// source is held.
-fn streamed_anchors(recipe: &Recipe) -> std::collections::BTreeSet<String> {
-    recipe
-        .sources
-        .iter()
-        .map(|s| s.id.as_str())
-        .filter(|id| {
-            recipe.outputs.iter().any(|o| o.anchor == *id)
-                && recipe
-                    .outputs
-                    .iter()
-                    .filter(|o| o.anchor == *id)
-                    .all(|o| !o.detail && o.allocations.is_empty())
-                && !recipe.relationships.iter().any(|r| r.to == *id)
-                && !recipe.populations.iter().any(|p| p.recipients == *id)
-                && !recipe
-                    .outputs
-                    .iter()
-                    .flat_map(|o| &o.allocations)
-                    .any(|a| a.quantity.source == *id)
-        })
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Sources that may be spilled when they exceed `limits.target_bytes`: to-one
-/// lookup targets, one-to-many details and a population's recipients. Every
-/// output reads such a source only within a batch of its anchor lines,
-/// including an output anchored at it, and an allocation only within a batch of
-/// population members, which read their recipients' records first. An
-/// allocation quantity is held.
-fn spillable_targets(recipe: &Recipe) -> std::collections::BTreeSet<String> {
-    recipe
-        .sources
-        .iter()
-        .map(|s| s.id.as_str())
-        .filter(|id| {
-            (recipe.relationships.iter().any(|r| r.to == *id)
-                || recipe.populations.iter().any(|p| p.recipients == *id))
-                && !recipe
-                    .outputs
-                    .iter()
-                    .flat_map(|o| &o.allocations)
-                    .any(|a| a.quantity.source == *id)
-        })
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Sources read only for a population's periods: no output anchors at them, no
-/// relationship starts or ends at them, and no population or allocation takes
-/// recipients or a quantity from them. Their first read takes the distinct
-/// periods and keeps nothing else.
-fn period_sources(recipe: &Recipe) -> std::collections::BTreeSet<String> {
-    recipe
-        .populations
-        .iter()
-        .filter_map(|p| p.period.from.as_ref())
-        .map(|from| from.source.as_str())
-        .filter(|id| {
-            recipe.source(id).is_none_or(|s| s.unique.is_empty())
-                && !recipe.outputs.iter().any(|o| o.anchor == *id)
-                && !recipe
-                    .relationships
-                    .iter()
-                    .any(|r| r.from == *id || r.to == *id)
-                && !recipe.populations.iter().any(|p| p.recipients == *id)
-                && !recipe
-                    .outputs
-                    .iter()
-                    .flat_map(|o| &o.allocations)
-                    .any(|a| a.quantity.source == *id)
-        })
-        .map(str::to_owned)
-        .collect()
 }

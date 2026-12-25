@@ -1,54 +1,37 @@
-//! Read one source: find its bytes, decode its records into what the run keeps of
-//! them, and check their identities.
+//! Read one source: find its bytes, decode its records into columns, and check their
+//! identities.
 use super::{
     FileRead, SourceRead,
     bindings::{adapter_capabilities, binding_identity, check_settings, declared_format, in_file},
-    budgets::{Meters, Used, decode_weight, file_sizes, limit, reads_a_file_each},
-    check_cancel,
-    collector::{Collector, Keep},
-    decode::{Chunk, ChunkBuilder, SPLIT_BYTES, Split, read_file},
+    budgets::Used,
+    column_rows::{ColumnCollector, RowSink, check_held},
+    decode::{SPLIT_BYTES, Split, read_file},
     encodings::to_utf8,
     err,
     files::{Input, read_bytes_observed},
     identities::check_identities,
     json::JsonRead,
-    key_records::{PeriodKey, Periods, key_fields, period_fields, periods_of},
     leave_out::LEAVE_OUT,
-    materialize::Retention,
     micros,
     ndjson::json_document,
-    rows::RowSink,
     snapshots::{DocumentKey, JsonSnapshot, SqliteSnapshot, document_key, document_keys},
-    sqlite,
-    store::Store,
-    streams::ReadFile,
-    tag_source,
-    targets::Eligible,
-    values::ValueFailures,
+    sqlite, tag_source,
 };
 use crate::fingerprints::Fingerprint;
-use crate::held::HeldRows;
+use crate::held::{ColumnRows, HeldRows};
 use crate::model::*;
 use crate::placement::{ScanAt, scan_at};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, PoisonError};
 
-/// One source's read: what the run keeps of it.
+/// One source's read.
 pub(super) struct Load {
     pub(super) rows: HeldRows,
     pub(super) read: SourceRead,
     /// The fingerprint of each file, when `read` was made without them.
     pub(super) late: Vec<Fingerprint>,
-    pub(super) spill: Option<Store>,
-    pub(super) eligible: BTreeMap<String, Eligible>,
-    pub(super) periods: BTreeMap<PeriodKey, Periods>,
-    pub(super) admission: Policy,
-    /// What a streamed anchor is read again from.
-    pub(super) files: Vec<ReadFile>,
-    /// What the source-side checks of a SQLite source found, when they ran.
-    pub(super) checked: Option<sqlite::Checked>,
-    /// What a read made alone used of the aggregate budgets.
+    /// What it takes of the budgets that all sources share.
     pub(super) used: Used,
 }
 
@@ -62,7 +45,6 @@ pub(super) struct SourceReader<'a> {
     pub(super) json: &'a BTreeMap<DocumentKey, JsonSnapshot>,
     /// What the source-side checks of each reduced group found, by source.
     pub(super) checked: &'a BTreeMap<String, sqlite::Checked>,
-    pub(super) retention: &'a Retention,
     pub(super) cancel: &'a AtomicBool,
 }
 
@@ -99,7 +81,6 @@ impl Opened<'_> {
         self,
         source: &Source,
         binding: &Binding,
-        reference: SourceReference,
         left_out: usize,
         parsing: std::time::Instant,
     ) -> OneRead {
@@ -119,10 +100,6 @@ impl Opened<'_> {
             parse_us: micros(parsing),
             scanned: None,
             object_version: self.object_version,
-            again: ReadFile {
-                bytes: self.file,
-                reference,
-            },
         }
     }
 }
@@ -141,8 +118,6 @@ struct KeyTransfer {
 struct Scanned {
     total_rows: usize,
     placement: Option<serde_json::Value>,
-    /// What the source-side checks found, when they ran.
-    checked: Option<sqlite::Checked>,
 }
 
 /// What every file of one source is read with.
@@ -151,12 +126,9 @@ struct Reading<'a> {
     binding: &'a Binding,
     identity: Arc<str>,
     admission: &'a Policy,
-    /// [`decode_weight`] of its files together.
-    weight: u64,
-    meters: Option<&'a Meters>,
 }
 
-/// What reading one file of a source found, besides the records it collected.
+/// What reading one file of a source found, besides its records.
 struct OneRead {
     file: FileRead,
     /// Whether several sources read the file as one document.
@@ -165,7 +137,6 @@ struct OneRead {
     parse_us: u64,
     scanned: Option<Scanned>,
     object_version: Option<serde_json::Value>,
-    again: ReadFile,
 }
 
 impl Reading<'_> {
@@ -179,29 +150,14 @@ impl Reading<'_> {
         }
     }
 
-    /// The share of the workers that this source has while others are read.
-    fn threads(&self) -> usize {
-        let workers = crate::parallel::workers();
-        let decoding = self.meters.map_or(1, |meters| meters.decoding.max(1));
-        let share = self.weight.saturating_mul(workers as u64);
-        (share.div_ceil(decoding) as usize).max(2).min(workers)
-    }
-
-    /// How many threads decode a file. Sources read at the same time share the workers
-    /// by how long each takes to decode; a small file takes one thread. Files split this way
-    /// are read one after another, so each has the share of all of them.
-    fn decoding_threads(&self, opened: &Opened<'_>) -> usize {
-        let large = opened.bytes().len() >= SPLIT_BYTES;
-        if !large || self.meters.is_none() {
-            return 1;
+    /// The same for a database, whose fingerprint is known once all of them are read.
+    fn unread(&self) -> SourceReference {
+        SourceReference {
+            source: self.source.id.as_str().into(),
+            binding: Arc::clone(&self.identity),
+            fingerprint: "0".repeat(64).into(),
+            location: String::new(),
         }
-        if opened
-            .document
-            .is_some_and(|doc| doc.owner == self.source.id)
-        {
-            return crate::parallel::workers();
-        }
-        self.threads()
     }
 }
 
@@ -225,84 +181,62 @@ impl SourceRead {
 }
 
 impl SourceReader<'_> {
-    /// Read, check and collect `source`, counting on from `used`. `delivered`
-    /// holds the records a transfer takes its keys from. With `meters`, other
-    /// sources are being read at the same time.
+    /// Read and check `source` on up to `threads` threads, counting on from `used`.
+    /// `delivered` holds the records a transfer takes its keys from.
     pub(super) fn load(
         &self,
         source: &Source,
         binding: &Binding,
-        delivered: Option<&BTreeMap<String, HeldRows>>,
+        delivered: &BTreeMap<String, HeldRows>,
         used: &mut Used,
-        meters: Option<&Meters>,
+        threads: usize,
     ) -> Result<Load> {
-        let SourceReader {
-            recipe,
-            policy,
-            cancel,
-            ..
-        } = *self;
+        let SourceReader { policy, cancel, .. } = *self;
         let subject = |e: Error| tag_source(e, &source.id);
         check_settings(binding).map_err(subject)?;
         let mut transfer = self.transfer(source, delivered)?;
-        let row_limit = self.row_limit(source);
         let mut admission = policy.clone();
-        admission.limits.lookup_rows = row_limit;
+        admission.limits.lookup_rows = self.row_limit(source);
         admission.limits.retained_bytes =
             policy.limits.retained_bytes.saturating_sub(used.retained);
-
-        let keep = self.keep(source, binding);
-        let retained = meters.map(|m| &m.retained);
-        let at_source = self.at_source(binding);
-        let mut collector = Collector::new(keep, recipe, source, &admission, at_source, retained);
+        let mut collector = ColumnCollector::new(source, &admission.limits);
         let reading = Reading {
             source,
             binding,
             identity: binding_identity(binding)?.into(),
             admission: &admission,
-            weight: meters.map_or(0, |_| decode_weight(binding)),
-            meters,
         };
         let mut reads = Vec::with_capacity(binding.path.count());
-        if let Some(meters) = meters.filter(|_| reads_a_file_each(binding)) {
-            reads = self
-                .read_together(&reading, meters, used, &mut collector)
-                .map_err(subject)?;
-        } else {
-            for (number, path) in (1..).zip(binding.path.iter()) {
-                let read =
-                    self.read_one(&reading, number, path, &mut transfer, used, &mut collector);
-                let mut read = read.map_err(|e| subject(in_file(e, &binding.path, number)))?;
-                if keep != Keep::Keys {
-                    read.again.bytes = Arc::default();
-                }
-                reads.push(read);
-            }
+        for (number, path) in (1..).zip(binding.path.iter()) {
+            let of_file = (number, path);
+            let read = self.read_one(
+                &reading,
+                of_file,
+                &mut transfer,
+                used,
+                &mut collector,
+                threads,
+            );
+            reads.push(read.map_err(|e| subject(in_file(e, &binding.path, number)))?);
         }
         let finishing = std::time::Instant::now();
-        used.peak = used.retained.saturating_add(collector.peak());
-        let (rows, spill, eligible) = collector.finish().map_err(subject)?;
-
-        limit(rows.len() <= row_limit, "source row count").map_err(subject)?;
-        // A source read only for its periods keeps none of its records.
-        let counted = (keep != Keep::Periods).then_some(&mut used.retained);
-        check_identities(source, &rows, policy, counted, meters.is_some(), cancel)?;
-        let periods = periods_of(recipe, &source.id, &rows);
+        let table = collector.finish().map_err(subject)?;
+        let rows = HeldRows::Columns(ColumnRows::new(Arc::new(table)));
+        check_identities(source, &rows, policy, cancel)?;
+        let retained = rows.retained_bytes();
+        check_held(retained, admission.limits.retained_bytes).map_err(subject)?;
+        used.retained += retained;
         let document = reads.iter().any(|read| read.document);
         let sum = |of: fn(&OneRead) -> u64| reads.iter().map(of).sum::<u64>();
         let (access_us, parse_us) = (sum(|read| read.access_us), sum(|read| read.parse_us));
-        let mut scanned = reads.iter_mut().find_map(|read| read.scanned.take());
-        let checked = scanned.as_mut().and_then(|scan| scan.checked.take());
+        let scanned = reads.iter_mut().find_map(|read| read.scanned.take());
         let objects: Vec<_> = reads.iter().enumerate().filter_map(|(index, read)| {
             read.object_version.as_ref().map(|version| {
                 serde_json::json!({"file": index + 1, "etag": version["etag"], "version": version["version"]})
             })
         }).collect();
         let remote = (!objects.is_empty()).then(|| serde_json::json!({"objects": objects}));
-        let (files, again): (Vec<_>, Vec<_>) = reads
-            .into_iter()
-            .map(|read| (read.file, read.again))
-            .unzip();
+        let files: Vec<_> = reads.into_iter().map(|read| read.file).collect();
         let read = SourceRead {
             adapter: binding.adapter,
             capabilities: adapter_capabilities(binding.adapter, document),
@@ -324,109 +258,14 @@ impl SourceReader<'_> {
             placement: scanned.and_then(|scan| scan.placement),
             access_us,
             parse_us: parse_us.saturating_add(micros(finishing)),
-            streamed: (keep == Keep::Keys).then(|| describe_streamed(recipe, source, policy)),
-            spilled: spill
-                .as_ref()
-                .map(|store| store.describe(recipe, source, rows.len(), policy)),
-            by_column: None,
-            periods: (keep == Keep::Periods).then(|| describe_periods(recipe, source, &periods)),
             remote,
         };
         Ok(Load {
             rows,
             read,
             late: Vec::new(),
-            spill,
-            eligible,
-            periods,
-            files: again,
-            checked,
-            admission,
-            used: Used::default(),
+            used: *used,
         })
-    }
-
-    /// Read the files of a source into `collector`, each on one of several threads. Their
-    /// records and errors come in the order of the files. Only a read made as though the
-    /// source were the only one does this: the limits are then checked as files finish, and
-    /// a read that fails is made again in order.
-    fn read_together(
-        &self,
-        reading: &Reading<'_>,
-        meters: &Meters,
-        used: &mut Used,
-        collector: &mut Collector<'_>,
-    ) -> Result<Vec<OneRead>> {
-        let Reading {
-            source, binding, ..
-        } = *reading;
-        let started = std::time::Instant::now();
-        let bytes = usize::try_from(file_sizes(binding).sum::<u64>()).unwrap_or(usize::MAX);
-        let at_source = self.at_source(binding);
-        let prepare = collector.prepare(self.recipe, source, self.policy, at_source, bytes, meters);
-        prepare.follow(collector.sink());
-        let keeps_bytes = self.keep(source, binding) == Keep::Keys;
-        let read = |(number, path): (usize, &SourceFile)| {
-            let mut alone = Used::default();
-            let opened = self.open(source, binding, path, &mut alone, Some(meters))?;
-            let parsing = std::time::Instant::now();
-            let reference = reading.reference(&opened, number);
-            let split = Split {
-                policy: self.policy,
-                threads: 1,
-                beside: false,
-                prepare: None,
-            };
-            let mut chunk = ChunkBuilder::new(Some(&prepare));
-            let decoded = self.decode(reading, &opened, &reference, split, &mut alone, &mut chunk);
-            let (left_out, ended) = match decoded {
-                Ok(left_out) => (left_out, Ok(())),
-                Err(error) => (0, Err(error)),
-            };
-            let mut read = opened.into_read(source, binding, reference, left_out, parsing);
-            if !keeps_bytes {
-                read.again.bytes = Arc::default();
-            }
-            Ok((read, chunk.finish(ended), alone))
-        };
-        let mut failures = ValueFailures::default();
-        let mut reads = Vec::with_capacity(binding.path.count());
-        let mut number = 0;
-        // Every worker, not the share of this source: the others may finish long before it.
-        crate::parallel::ordered(
-            crate::parallel::workers(),
-            read,
-            |submit| (1..).zip(binding.path.iter()).try_for_each(submit),
-            |done: Result<(OneRead, Chunk<'_>, Used)>| {
-                check_cancel(self.cancel)?;
-                number += 1;
-                let collect = || {
-                    let (mut read, chunk, alone) = done?;
-                    used.input = used.input.saturating_add(alone.input);
-                    let before = collector.count();
-                    chunk.collect(Some(&prepare), collector.sink(), &mut failures)?;
-                    read.file.rows = collector.count() - before;
-                    reads.push(read);
-                    Ok(())
-                };
-                collect().map_err(|e| in_file(e, &binding.path, number))
-            },
-        )?;
-        failures.finish(self.policy)?;
-        // Threads timed their files at the same time: share out the time that passed.
-        let wall = u128::from(micros(started));
-        let times = reads
-            .iter()
-            .flat_map(|read| [read.access_us, read.parse_us]);
-        let summed: u128 = times.map(u128::from).sum();
-        if summed > wall {
-            for read in &mut reads {
-                for us in [&mut read.access_us, &mut read.parse_us] {
-                    *us = (u128::from(*us) * wall / summed) as u64;
-                }
-            }
-        }
-        Ok(reads)
     }
 
     /// Decode the records of an opened file into `rows`, and give how many were left out.
@@ -449,7 +288,6 @@ impl SourceReader<'_> {
             Some(doc) => JsonRead::Shared {
                 max_rows: admission.limits.lookup_rows,
                 validate_all: doc.owner == source.id,
-                cuts: &doc.cuts,
             },
             None => JsonRead::Independent(&admission.limits),
         };
@@ -471,17 +309,16 @@ impl SourceReader<'_> {
     fn read_one(
         &self,
         reading: &Reading<'_>,
-        number: usize,
-        path: &SourceFile,
+        (number, path): (usize, &SourceFile),
         transfer: &mut Option<KeyTransfer>,
         used: &mut Used,
-        collector: &mut Collector<'_>,
+        collector: &mut ColumnCollector<'_>,
+        threads: usize,
     ) -> Result<OneRead> {
         let Reading {
             source,
             binding,
             admission,
-            meters,
             ..
         } = *reading;
         if binding.adapter == Adapter::Postgres {
@@ -489,7 +326,7 @@ impl SourceReader<'_> {
         }
         if binding.adapter == Adapter::Snowflake {
             #[cfg(feature = "snowflake")]
-            return self.read_database(reading, used, collector, super::snowflake::read);
+            return self.read_snowflake(reading, used, collector);
             #[cfg(not(feature = "snowflake"))]
             return Err(err(
                 "UNSUPPORTED_CAPABILITY",
@@ -505,43 +342,29 @@ impl SourceReader<'_> {
                 format!("{} connector is not yet wired", binding.adapter),
             ));
         }
-        let opened = self.open(source, binding, path, used, meters)?;
+        let opened = self.open(source, binding, path, used)?;
         let parsing = std::time::Instant::now();
         let reference = reading.reference(&opened, number);
         let before = collector.count();
-        let threads = reading.decoding_threads(&opened);
-        let prepare = meters.filter(|_| threads > 1).map(|meters| {
-            let bytes = opened.bytes().len();
-            let at_source = self.at_source(binding);
-            collector.prepare(self.recipe, source, self.policy, at_source, bytes, meters)
-        });
-        let split = Split {
-            policy: self.policy,
-            threads,
-            beside: threads > 1,
-            prepare: prepare.as_ref(),
-        };
-        // Workbook expansion is bounded across the sources read at once by
-        // reading one workbook at a time.
-        let _workbook = meters
-            .filter(|_| binding.adapter == Adapter::Xlsx)
-            .map(|m| m.workbook.lock().unwrap_or_else(PoisonError::into_inner));
         let mut scanned = None;
         let mut left_out = 0;
         if let Some(database) = opened.database {
+            let transfer = transfer.take();
+            let of_source = (source, binding);
             scanned = Some(self.scan(
-                source,
-                binding,
-                database,
-                &reference,
-                admission,
-                transfer.take(),
-                collector.sink(),
+                of_source, database, &reference, admission, transfer, collector,
             )?);
         } else {
-            left_out = self.decode(reading, &opened, &reference, split, used, collector.sink())?;
+            let split = Split {
+                policy: self.policy,
+                threads: match opened.file.len() < SPLIT_BYTES {
+                    true => 1,
+                    false => threads,
+                },
+            };
+            left_out = self.decode(reading, &opened, &reference, split, used, collector)?;
         }
-        let mut read = opened.into_read(source, binding, reference, left_out, parsing);
+        let mut read = opened.into_read(source, binding, left_out, parsing);
         read.file.rows = collector.count() - before;
         read.scanned = scanned;
         Ok(read)
@@ -552,14 +375,9 @@ impl SourceReader<'_> {
         reading: &Reading<'_>,
         transfer: Option<KeyTransfer>,
         used: &mut Used,
-        collector: &mut Collector<'_>,
+        collector: &mut ColumnCollector<'_>,
     ) -> Result<OneRead> {
-        let mut reference = SourceReference {
-            source: reading.source.id.as_str().into(),
-            binding: Arc::clone(&reading.identity),
-            fingerprint: "0".repeat(64).into(),
-            location: String::new(),
-        };
+        let reference = reading.unread();
         let pushed_from_transfer = transfer
             .as_ref()
             .filter(|t| t.fallback.is_none())
@@ -574,13 +392,8 @@ impl SourceReader<'_> {
             used,
             self.cancel,
             pushed,
+            collector,
         )?;
-        reference.fingerprint = pg.fingerprint.as_str().into();
-        let count = pg.rows.len();
-        for row in pg.rows {
-            super::check_cancel(self.cancel)?;
-            collector.sink().push(row)?;
-        }
         let mut placement = pg.placement;
         if let Some(sent) = transfer.and_then(|t| t.sent)
             && let Some(placement) = &mut placement
@@ -592,12 +405,11 @@ impl SourceReader<'_> {
         let scanned = placement.map(|p| Scanned {
             total_rows: pg.total_rows,
             placement: Some(p),
-            checked: None,
         });
         Ok(OneRead {
             file: FileRead {
                 bytes_read: pg.bytes_read,
-                rows: count,
+                rows: collector.count(),
                 left_out: None,
                 fingerprint: pg.fingerprint,
             },
@@ -606,53 +418,31 @@ impl SourceReader<'_> {
             parse_us: 0,
             scanned,
             object_version: None,
-            again: ReadFile {
-                bytes: Arc::default(),
-                reference,
-            },
         })
     }
 
     #[cfg(feature = "snowflake")]
-    fn read_database(
+    fn read_snowflake(
         &self,
         reading: &Reading<'_>,
         used: &mut Used,
-        collector: &mut Collector<'_>,
-        read: impl FnOnce(
-            &Source,
-            &Binding,
-            &SourceReference,
-            &Policy,
-            &mut Used,
-            &AtomicBool,
-        ) -> Result<(Vec<Row>, String, usize)>,
+        collector: &mut ColumnCollector<'_>,
     ) -> Result<OneRead> {
-        let mut reference = SourceReference {
-            source: reading.source.id.as_str().into(),
-            binding: Arc::clone(&reading.identity),
-            fingerprint: "0".repeat(64).into(),
-            location: String::new(),
-        };
+        let reference = reading.unread();
         let start = std::time::Instant::now();
-        let (rows, fingerprint, bytes_read) = read(
+        let (fingerprint, bytes_read) = super::snowflake::read(
             reading.source,
             reading.binding,
             &reference,
             reading.admission,
             used,
             self.cancel,
+            collector,
         )?;
-        reference.fingerprint = fingerprint.as_str().into();
-        let count = rows.len();
-        for row in rows {
-            super::check_cancel(self.cancel)?;
-            collector.sink().push(row)?;
-        }
         Ok(OneRead {
             file: FileRead {
                 bytes_read,
-                rows: count,
+                rows: collector.count(),
                 left_out: None,
                 fingerprint,
             },
@@ -661,16 +451,7 @@ impl SourceReader<'_> {
             parse_us: 0,
             scanned: None,
             object_version: None,
-            again: ReadFile {
-                bytes: Arc::default(),
-                reference,
-            },
         })
-    }
-
-    /// Whether records can be queried again from the database of a SQLite source.
-    fn at_source(&self, binding: &Binding) -> bool {
-        binding.adapter == Adapter::Sqlite && self.policy.placement != Placement::Local
     }
 
     /// The keys that reduce the scan of `source`, when the plan transfers any. Too
@@ -679,13 +460,12 @@ impl SourceReader<'_> {
     fn transfer(
         &self,
         source: &Source,
-        delivered: Option<&BTreeMap<String, HeldRows>>,
+        delivered: &BTreeMap<String, HeldRows>,
     ) -> Result<Option<KeyTransfer>> {
         let Some(transfer) = self.plan.transfers.get(&source.id) else {
             return Ok(None);
         };
-        let from = delivered.and_then(|d| d.get(&transfer.from));
-        let from = from.ok_or_else(|| {
+        let from = delivered.get(&transfer.from).ok_or_else(|| {
             let message = format!("missing binding {}", transfer.from);
             err("MISSING_BINDING", message)
         })?;
@@ -744,7 +524,6 @@ impl SourceReader<'_> {
         binding: &Binding,
         path: &SourceFile,
         used: &mut Used,
-        meters: Option<&Meters>,
     ) -> Result<Opened<'_>> {
         let opening = std::time::Instant::now();
         let time_of = |owner: &str, us: u64| if owner == source.id { us } else { 0 };
@@ -775,12 +554,11 @@ impl SourceReader<'_> {
                 access_us: time_of(&doc.owner, access_us),
             });
         }
-        let meter = meters.map(|m| &m.input);
         let Input {
             bytes: file,
             fingerprint,
             object_version,
-        } = read_bytes_observed(path, self.policy, &mut used.input, meter, self.cancel)?;
+        } = read_bytes_observed(path, self.policy, &mut used.input, self.cancel)?;
         let size = file.len();
         let file = match binding.adapter {
             Adapter::Csv => {
@@ -817,26 +595,10 @@ impl SourceReader<'_> {
         }
     }
 
-    /// What the run keeps of the records of `source`.
-    pub(super) fn keep(&self, source: &Source, binding: &Binding) -> Keep {
-        if binding.adapter.is_remote_database() || binding.adapter == Adapter::Onelake {
-            Keep::Records
-        } else if self.retention.streamed.contains(&source.id) {
-            Keep::Keys
-        } else if self.retention.spillable.contains(&source.id) {
-            Keep::RecordsOrKeys
-        } else if self.retention.periods_only.contains(&source.id) {
-            Keep::Periods
-        } else {
-            Keep::Records
-        }
-    }
-
     /// Query the records of a SQLite source.
     fn scan(
         &self,
-        source: &Source,
-        binding: &Binding,
+        (source, binding): (&Source, &Binding),
         database: &SqliteSnapshot,
         reference: &SourceReference,
         admission: &Policy,
@@ -868,7 +630,6 @@ impl SourceReader<'_> {
         Ok(Scanned {
             total_rows: read.total_rows,
             placement,
-            checked: read.checked,
         })
     }
 
@@ -890,31 +651,4 @@ impl SourceReader<'_> {
             .map(|s| s.id.clone())
             .collect()
     }
-}
-
-fn describe_streamed(recipe: &Recipe, source: &Source, policy: &Policy) -> serde_json::Value {
-    let outputs = recipe.outputs.iter().filter(|o| o.anchor == source.id);
-    serde_json::json!({
-        "kept_fields": key_fields(recipe, source).to_vec(),
-        "reads": 1 + outputs.count(),
-        "batch_rows": policy.limits.batch_rows.max(1),
-        "statement": "Only the identity and relationship key fields of each record and its reference are held; each output anchored here decodes the same bytes again in batches.",
-    })
-}
-
-fn describe_periods(
-    recipe: &Recipe,
-    source: &Source,
-    periods: &BTreeMap<PeriodKey, Periods>,
-) -> serde_json::Value {
-    let distinct: serde_json::Map<_, _> = period_fields(recipe, &source.id)
-        .map(|(field, calendar, bounds)| {
-            let found = &periods[&(source.id.clone(), field.clone(), calendar, bounds.cloned())];
-            (field.clone(), serde_json::json!(found.distinct.len()))
-        })
-        .collect();
-    serde_json::json!({
-        "distinct": distinct,
-        "statement": "The source is read only for a population's periods. Every record was checked as a held source's would be; only the distinct periods are kept.",
-    })
 }

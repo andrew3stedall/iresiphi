@@ -25,7 +25,7 @@ fn default_profile_is_recorded_in_every_manifest() {
         "json_depth": 64, "anchor_rows": 1_000_000, "component_rows": 10_000_000,
         "lookup_rows": 1_000_000, "candidate_pairs": 10_000_000, "output_bytes": 512 * MIB,
         "retained_bytes": 256 * MIB, "batch_rows": 8192, "batch_bytes": 16 * MIB,
-        "transfer_keys": 10_000, "target_bytes": 16 * MIB
+        "transfer_keys": 10_000
     });
     assert_eq!(serde_json::to_value(&limits).unwrap(), expected);
 
@@ -89,7 +89,7 @@ fn each_budget_overflow_fails_the_run_with_resource_limit() {
         ("component_rows", 2),
         ("lookup_rows", 1),
         ("candidate_pairs", 3),
-        ("batch_bytes", 64),
+        ("retained_bytes", 64),
         ("engine_bytes", 1),
     ];
     for (name, value) in cases {
@@ -323,12 +323,6 @@ fn date_and_weight_filters_share_the_qualified_candidate_budget() {
         null_weight["reason"],
         "rate unmatched: null range key weight"
     );
-
-    f.policy.limits.target_bytes = 1;
-    let spilled = ctx.run(&f.recipe, &f.bindings, &f.policy, &go());
-    assert_eq!(spilled.status, held.status, "{:?}", spilled.diagnostics);
-    assert_eq!(spilled.tables, held.tables);
-    assert_eq!(spilled.candidate_evidence, held.candidate_evidence);
 
     f.policy.limits.candidate_pairs = 2;
     let over = ctx.run_bundle(&f.recipe, &f.bindings, &f.policy, &f.destination(), &go());

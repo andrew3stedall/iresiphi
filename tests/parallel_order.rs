@@ -2,8 +2,6 @@
 //! sequential executor; an earlier attempt at several threads reported a later
 //! failure, or hung. Every run has a watchdog, so a deadlock fails the test
 //! instead of the suite.
-#[cfg(target_os = "linux")]
-use iresiphi::RunPhase;
 use iresiphi::{Cancellation, ExecutionContext, RunReport, model::*};
 use serde_json::{Value as Json, json};
 use std::{
@@ -167,15 +165,12 @@ fn describe(report: &RunReport) -> String {
 fn same_file(rows: usize, batch_rows: usize) -> Fx {
     let mut fx = casting(rows, NONE, NONE, true, true);
     fx.policy.placement = Placement::PreferSource;
-    limits(
-        &mut fx,
-        json!({"target_bytes": 0, "batch_rows": batch_rows}),
-    );
+    limits(&mut fx, json!({"batch_rows": batch_rows}));
     fx
 }
 
 #[test]
-fn a_streamed_sqlite_anchor_beside_a_target_queried_in_the_same_file_completes() {
+fn two_sources_queried_in_one_sqlite_file_complete() {
     assert_eq!(run(same_file(10, 4)), "succeeded_with_unresolved");
     assert_eq!(run(same_file(3000, 700)), "succeeded_with_unresolved");
     assert_eq!(run(same_file(3000, 8192)), "succeeded_with_unresolved");
@@ -201,134 +196,6 @@ fn an_output_budget_spent_before_a_bad_line_wins() {
     limits(&mut fx, json!({"output_bytes": 3000}));
     let out = run(fx);
     assert!(out.starts_with("failed RESOURCE_LIMIT "), "{out}");
-}
-
-/// Cuts the spill file of the rates target at the record keyed `marker` when
-/// the run enters its join phase, so fetching that record fails later.
-#[cfg(target_os = "linux")]
-struct CutSpill {
-    flag: AtomicBool,
-    marker: String,
-}
-#[cfg(target_os = "linux")]
-impl Cancellation for CutSpill {
-    fn flag(&self) -> &AtomicBool {
-        &self.flag
-    }
-    fn entered(&self, phase: RunPhase) {
-        if phase != RunPhase::Join {
-            return;
-        }
-        let mut cut = 0;
-        for entry in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
-            let Ok(target) = std::fs::read_link(entry.path()) else {
-                continue;
-            };
-            if !target.to_string_lossy().contains("iresiphi-spill-") {
-                continue;
-            }
-            let data = std::fs::read(entry.path()).unwrap();
-            let marker = self.marker.as_bytes();
-            let Some(at) = data.windows(marker.len()).position(|w| w == marker) else {
-                continue;
-            };
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .open(entry.path())
-                .unwrap();
-            file.set_len(at as u64).unwrap();
-            cut += 1;
-        }
-        assert!(cut > 0, "no spill file to cut");
-    }
-}
-
-/// 1,200 JSON lines with a spilled rate per line; line 0 fails its cast and
-/// the spilled rate of line 700 cannot be read.
-#[cfg(target_os = "linux")]
-fn spilled(batch_rows: usize) -> (Fx, CutSpill) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().to_owned();
-    let lines: Vec<Json> = (0..1200)
-        .map(|i| {
-            json!({"id": format!("L{i:05}"), "code": format!("K{i:05}"),
-                   "n": if i == 0 { "x".to_owned() } else { i.to_string() }})
-        })
-        .collect();
-    std::fs::write(root.join("lines.json"), serde_json::to_vec(&lines).unwrap()).unwrap();
-    let mut rates = String::from("id,code,rate\n");
-    for i in 0..1200 {
-        rates.push_str(&format!("r{i:05},K{i:05},{}.5\n", i % 7));
-    }
-    std::fs::write(root.join("rates.csv"), rates).unwrap();
-    let recipe = Recipe::from_json(
-        &json!({
-            "format_version":"0.1","name":"spilled rates",
-            "sources":[
-                {"id":"lines","identity":["id"],"grain":["id"],"projection":{"array":"","fields":{
-                    "id":string("/id"),"code":string("/code"),"n":string("/n")}}},
-                {"id":"rates","identity":["id"],"grain":["id"],"projection":{"fields":{
-                    "id":string("id"),"code":string("code"),
-                    "rate":{"path":"rate","data_type":{"kind":"decimal"}}}}}
-            ],
-            "relationships":[{"id":"rate","from":"lines","to":"rates","from_keys":["code"],
-                "to_keys":["code"],"cardinality":"many_to_one"}],
-            "outputs":[{"id":"cast","anchor":"lines","columns":[
-                {"name":"id","expr":field("lines","id",&[])},
-                {"name":"rate","expr":field("rates","rate",&["rate"])},
-                {"name":"n","expr":{"op":"cast","expr":field("lines","n",&[]),"data_type":{"kind":"int64"}}}
-            ]}]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let bindings = Bindings::from([
-        (
-            "lines".into(),
-            binding(root.join("lines.json"), "json", json!({})),
-        ),
-        (
-            "rates".into(),
-            binding(root.join("rates.csv"), "csv", json!({})),
-        ),
-    ]);
-    let mut fx = Fx {
-        policy: policy(&root),
-        dir,
-        recipe,
-        bindings,
-    };
-    limits(
-        &mut fx,
-        json!({"batch_rows": batch_rows, "target_bytes": 4096}),
-    );
-    let cut = CutSpill {
-        flag: AtomicBool::new(false),
-        marker: "K00700".into(),
-    };
-    (fx, cut)
-}
-
-#[test]
-#[cfg(target_os = "linux")]
-fn a_failed_read_of_spilled_records_outranks_earlier_lines_of_its_batch() {
-    // One batch: the sequential run reads every spilled rate of the batch
-    // before its first line.
-    let (fx, cut) = spilled(1024);
-    let out = run_with(fx, cut);
-    assert!(
-        out.starts_with(
-            "failed RESOURCE_LIMIT - | temporary file for a source over limits.target_bytes"
-        ),
-        "{out}"
-    );
-    // Line 0's batch reads fine; its cast fails before line 700's batch.
-    let (fx, cut) = spilled(512);
-    let out = run_with(fx, cut);
-    assert!(
-        out.starts_with("failed INVALID_CAST output:cast/column:n "),
-        "{out}"
-    );
 }
 
 /// A one-sheet workbook of inline strings.
@@ -426,7 +293,7 @@ fn allocating(bad: Option<usize>) -> Fx {
     let root = dir.path().to_owned();
     let mut customers = String::from("id,area,w\n");
     for i in 0..200 {
-        let w = if Some(i) == bad { "not_dec" } else { "1" };
+        let w = if Some(i) == bad { "x" } else { "1" };
         customers.push_str(&format!("C{i:04},North,{w}\n"));
     }
     std::fs::write(root.join("customers.csv"), customers).unwrap();
@@ -481,57 +348,34 @@ fn allocating(bad: Option<usize>) -> Fx {
     }
 }
 
+/// The weights of all recipients are calculated before their entries are counted, so
+/// which of the two errors a run gives does not depend on the batch size.
 #[test]
-fn retained_bytes_spent_by_early_allocation_entries_outrank_a_later_bad_weight() {
-    // Measure what the sources retain and what one entry adds.
-    let clean = allocating(None);
-    let report = ExecutionContext::default().run(
-        &clean.recipe,
-        &clean.bindings,
-        &clean.policy,
-        &AtomicBool::new(false),
-    );
-    assert_eq!(
-        report.status.as_str(),
-        "succeeded",
-        "{:?}",
-        report.diagnostics
-    );
-    let entry = report.manifest["allocations"]["out"]["share"]["entry_bytes"]
-        .as_u64()
-        .unwrap() as usize
-        / 200;
-    let past_sources = |retained: usize| {
-        let mut fx = allocating(None);
-        limits(&mut fx, json!({"retained_bytes": retained}));
-        let report = ExecutionContext::default().run(
-            &fx.recipe,
-            &fx.bindings,
-            &fx.policy,
-            &AtomicBool::new(false),
+fn a_bad_weight_outranks_retained_bytes_spent_by_allocation_entries() {
+    let retained = |bad, retained: usize| {
+        let mut fx = allocating(bad);
+        limits(
+            &mut fx,
+            json!({"retained_bytes": retained, "batch_rows": 7}),
         );
-        report.status.as_str() != "failed" || report.diagnostics[0].phase.as_str() != "source"
+        run(fx)
     };
+    let of_entries = |out: &str| out.starts_with("failed RESOURCE_LIMIT output:out/allocation:");
+    // Beside the sources there is room for some of the 200 entries, which take more.
     let (mut low, mut high) = (0usize, 1 << 20);
     while low < high {
         let mid = (low + high) / 2;
-        if past_sources(mid) {
-            high = mid;
-        } else {
+        if retained(None, mid).starts_with("failed RESOURCE_LIMIT source:") {
             low = mid + 1;
+        } else {
+            high = mid;
         }
     }
-    // Room for about five entries, in one batch with the bad weight.
-    let mut fx = allocating(Some(50));
-    limits(
-        &mut fx,
-        json!({"retained_bytes": low + entry.max(1) * 5, "batch_rows": 200}),
-    );
-    let out = run(fx);
-    assert!(
-        out.starts_with("failed RESOURCE_LIMIT output:out/allocation:share "),
-        "{out}"
-    );
+    low += 1000;
+    let out = retained(None, low);
+    assert!(of_entries(&out), "{out}");
+    let out = retained(Some(50), low);
+    assert!(out.starts_with("failed INVALID_CAST "), "{out}");
 }
 
 /// `count` lines whose group and context value come from `line`, summarised by group.

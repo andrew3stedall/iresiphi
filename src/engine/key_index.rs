@@ -6,7 +6,7 @@
 //!
 //! What a build allocates for the records is reserved first, so a build that the run's
 //! memory limit cannot hold stops before it takes the memory.
-use super::{batches::LINE_CHUNK, check, pairs::Sides};
+use super::{LINE_CHUNK, check, pairs::Sides};
 use crate::admission::MemoryReservation;
 use crate::model::*;
 use std::sync::{
@@ -653,8 +653,9 @@ fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::in_columns;
     use crate::admission::MemoryPool;
-    use crate::held::{HeldRows, HeldView, KeyTable};
+    use crate::held::{HeldRows, HeldView};
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -703,16 +704,6 @@ mod tests {
         (0..count).map(row).collect()
     }
 
-    fn packed(rows: &[Row]) -> HeldRows {
-        let mut table = KeyTable::new(Arc::new(rows[0].fields.keys().cloned().collect()));
-        for row in rows {
-            let mut encoded = Vec::new();
-            crate::spill::encode_key(&mut encoded, row, table.names());
-            table.push(&encoded, &row.reference).unwrap();
-        }
-        HeldRows::Keys(table)
-    }
-
     #[test]
     fn the_index_finds_every_record_with_an_equal_key_in_source_order() {
         let rel: Relationship = serde_json::from_value(serde_json::json!({
@@ -737,7 +728,7 @@ mod tests {
             HeldRows::Whole(left.clone()),
             HeldRows::Whole(right.clone()),
         );
-        for (a, b) in [&whole, &(packed(&left), packed(&right))] {
+        for (a, b) in [&whole, &(in_columns(&left), in_columns(&right))] {
             let (a, b) = (HeldView::Borrowed(a), HeldView::Borrowed(b));
             let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
             let index = KeyIndex::build_unlimited(&sides, &cancel);
@@ -752,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn parallel_sharded_build_matches_single_threaded_across_thread_counts_and_packed_tables() {
+    fn parallel_sharded_build_matches_single_threaded_across_thread_counts_and_columns() {
         let rel: Relationship = serde_json::from_value(serde_json::json!({
             "id": "r", "from": "a", "to": "b", "cardinality": "many_to_one",
             "from_keys": ["code", "amount", "number"], "to_keys": ["to_code", "price", "line"],
@@ -765,8 +756,8 @@ mod tests {
             HeldRows::Whole(left.clone()),
             HeldRows::Whole(right.clone()),
         );
-        let packed_pair = (packed(&left), packed(&right));
-        for (a, b) in [&whole, &packed_pair] {
+        let columns = (in_columns(&left), in_columns(&right));
+        for (a, b) in [&whole, &columns] {
             let (a, b) = (HeldView::Borrowed(a), HeldView::Borrowed(b));
             let sides = Sides::new(&rel, (&a, &b), BTreeMap::new(), BTreeMap::new(), false);
             let baseline = index(KeyIndex::build(&sides, 1, &unlimited(), &cancel));

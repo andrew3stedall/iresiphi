@@ -5,13 +5,12 @@
 use super::super::{
     check,
     finished_rows::Finished,
-    grouped_lines::key_names,
-    groups::Grouping,
-    key_groups::{ITEMS_PER_JOB, threads},
+    groups::{Grouper, key_names},
     reasons::{Causes, group_reason},
     status::Standing,
+    unmade,
 };
-use super::arranged::{Arranged, Run};
+use super::arranged::{Arranged, Run, threads};
 use super::chunks::marked;
 use super::expressions::{Expressions, Found};
 use super::finished::{FinishedColumns, Origin};
@@ -28,10 +27,19 @@ use crate::record::FieldNames;
 use crate::results::Results;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+
+/// How many groups there were, and what they left out.
+#[derive(Default)]
+pub(in crate::engine) struct Grouping {
+    /// Groups that the final predicate kept.
+    pub(in crate::engine) rows: usize,
+    pub(in crate::engine) groups: usize,
+    pub(in crate::engine) null_inputs: BTreeMap<String, usize>,
+}
 
 /// What making the groups of one output needs, beside its lines.
-pub(in crate::engine) struct GroupPlan<'a> {
+struct GroupPlan<'g, 'a> {
+    grouper: &'g Grouper<'g, 'a>,
     output: &'a Output,
     id: Arc<str>,
     features: BTreeMap<&'a str, &'a Expr>,
@@ -43,16 +51,6 @@ pub(in crate::engine) struct GroupPlan<'a> {
     columns: Option<Vec<String>>,
     /// The columns a later output reads.
     kept: Option<FieldNames>,
-}
-
-/// The groups that were not made by column.
-#[derive(Default)]
-pub(in crate::engine) struct Left {
-    /// Their lines, in order.
-    pub(in crate::engine) lines: Vec<u32>,
-    /// The lines of the groups just before them that would have been in one job with the
-    /// first of these.
-    pub(in crate::engine) before: usize,
 }
 
 /// Some groups that follow each other in key order.
@@ -109,95 +107,89 @@ impl Members {
     }
 }
 
-impl<'a> GroupPlan<'a> {
-    pub(in crate::engine) fn new(
-        recipe: &'a Recipe,
-        output: &'a Output,
-        results: &Results<'_>,
-        finished: &Finished<'_>,
-    ) -> Self {
-        let read = recipe.output(&output.anchor);
+/// Reduce the lines of `parts`, which follow each other, to one row per present group. Groups
+/// are never manufactured; measure input predicates have already been applied; the final
+/// predicate selects group rows afterwards and changes no measure. Groups are written in key
+/// order while later ones are still reduced, so they are never all held.
+pub(in crate::engine) fn write_groups<'a>(
+    grouper: &Grouper<'_, 'a>,
+    parts: &[ColumnLines],
+    known: &RankedColumns,
+    (results, finished): (&mut Results<'_>, &mut Finished<'a>),
+) -> Result<Grouping> {
+    let mut grouping = Grouping::default();
+    let rows: usize = parts.iter().map(ColumnLines::len).sum();
+    if rows == 0 {
+        return Ok(grouping);
+    }
+    let id = &grouper.output.id;
+    let no_order = || {
+        unmade(
+            grouper.cancel,
+            format!("the lines of output {id} have no order"),
+        )
+    };
+    let lines = ColumnLines::join(parts).ok_or_else(no_order)?;
+    let threads = threads(rows);
+    let mut ranks = Vec::with_capacity(lines.keys.len());
+    parallel::ordered(
+        threads.min(lines.keys.len()),
+        |key: &Vector| Ranks::new(key, rows, By::Text, known).ok_or_else(no_order),
+        |submit| lines.keys.iter().try_for_each(submit),
+        |ranked| {
+            ranks.push(ranked?);
+            Ok(())
+        },
+    )?;
+    let ranks = within(ranks, u64::BITS, rows);
+    let arranged = Arranged::new(&ranks, rows, 0, threads, grouper.cancel)?;
+    let noted = (!lines.notes.is_empty()).then(|| lines.notes.places(rows));
+    let plan = GroupPlan::new(grouper, results, finished);
+    parallel::ordered(
+        threads.min(arranged.buckets()),
+        |bucket: usize| {
+            check(grouper.cancel)?;
+            let members = Members::new(&arranged.bucket(bucket));
+            match plan.groups(&lines, noted.as_deref(), &members) {
+                Some(made) => Ok(made),
+                None => Err(plan.failure(&lines, &members)),
+            }
+        },
+        |submit| (0..arranged.buckets()).try_for_each(submit),
+        |made: Result<MadeGroups<'a>>| plan.finish(made?, results, finished, &mut grouping),
+    )?;
+    Ok(grouping)
+}
+
+impl<'g, 'a> GroupPlan<'g, 'a> {
+    fn new(grouper: &'g Grouper<'g, 'a>, results: &Results<'_>, finished: &Finished<'_>) -> Self {
+        let output = grouper.output;
         Self {
+            grouper,
             output,
             id: output.id.as_str().into(),
-            features: features(recipe),
-            of_groups: read.is_some_and(|read| !read.aggregates.is_empty()),
+            features: features(grouper.recipe),
+            of_groups: grouper.of_groups(),
             names: key_names(output),
             columns: results.columns(&output.id),
             kept: finished.names(&output.id),
         }
     }
 
-    /// Group `lines`, and write the groups in key order. Gives those that have to be made
-    /// one by one, which come after all that were written: one of them fails, or goes past a
-    /// limit, and only the calculation by line says how.
-    pub(in crate::engine) fn write(
-        &self,
-        lines: &ColumnLines,
-        known: &RankedColumns,
-        (results, finished): (&mut Results<'_>, &mut Finished<'a>),
-        cancel: &AtomicBool,
-        grouping: &mut Grouping,
-    ) -> Result<Left> {
-        let rows = lines.len();
-        let threads = threads(rows);
-        let mut ranks = Vec::with_capacity(lines.keys.len());
-        parallel::ordered(
-            threads.min(lines.keys.len()),
-            |key: &Vector| Ranks::new(key, rows, By::Text, known),
-            |submit| lines.keys.iter().try_for_each(submit),
-            |ranked| {
-                ranks.extend(ranked);
-                Ok(())
-            },
-        )?;
-        if ranks.len() < lines.keys.len() {
-            return Ok(Left {
-                lines: (0..rows as u32).collect(),
-                before: 0,
-            });
-        }
-        let ranks = within(ranks, u64::BITS, rows);
-        let arranged = Arranged::new(&ranks, rows, 0, threads, cancel)?;
-        let noted = (!lines.notes.is_empty()).then(|| lines.notes.places(rows));
-        let mut written = 0;
-        let mut stopped = false;
-        let made = parallel::ordered(
-            threads.min(arranged.buckets()),
-            |bucket: usize| {
-                check(cancel)?;
-                let members = Members::new(&arranged.bucket(bucket));
-                Ok(self.groups(lines, noted.as_deref(), &members))
-            },
-            |submit| (0..arranged.buckets()).try_for_each(submit),
-            |made: Result<Option<MadeGroups<'a>>>| {
-                let Some(made) = made?.filter(|made| made.fit(results, finished)) else {
-                    stopped = true;
-                    return Err(super::super::engine_error("the rest is done by line"));
-                };
-                self.finish(made, results, finished, grouping)?;
-                written += 1;
-                Ok(())
-            },
-        );
-        if !stopped {
-            made?;
-            return Ok(Left::default());
-        }
-        let left = (written..arranged.buckets()).flat_map(|bucket| arranged.unsorted(bucket));
-        let mut lines: Vec<u32> = left.flat_map(Run::all).collect();
-        lines.sort_unstable();
-        // Follow the jobs that all groups would have been in.
-        let mut before = 0;
-        for bucket in 0..written {
-            for lines in Members::new(&arranged.bucket(bucket)).starts.windows(2) {
-                before += lines[1] - lines[0];
-                if before >= ITEMS_PER_JOB {
-                    before = 0;
-                }
-            }
-        }
-        Ok(Left { lines, before })
+    /// The error of the first of these groups that has one.
+    fn failure(&self, lines: &ColumnLines, members: &Members) -> Error {
+        let mut groups = 0..members.groups();
+        let error = groups.find_map(|group| {
+            let checked = self.grouper.check_group(lines, members.of(group));
+            checked.err()
+        });
+        error.unwrap_or_else(|| {
+            let id = &self.id;
+            unmade(
+                self.grouper.cancel,
+                format!("groups of output {id} fail together and not alone"),
+            )
+        })
     }
 
     fn finish(
@@ -217,7 +209,7 @@ impl<'a> GroupPlan<'a> {
             rows.write(&self.output.id, results)?;
         }
         if let Some(rows) = made.kept {
-            finished.keep_columns(&self.output.id, rows);
+            finished.keep_columns(&self.output.id, rows)?;
         }
         Ok(())
     }
@@ -417,14 +409,5 @@ impl<'a> GroupPlan<'a> {
                 .collect(),
         };
         Some(FinishedColumns::new(names, columns, rows, notes, origin))
-    }
-}
-
-impl MadeGroups<'_> {
-    /// Whether these are certainly within the limits.
-    fn fit(&self, results: &Results<'_>, finished: &Finished<'_>) -> bool {
-        let kept = self.kept.as_ref();
-        kept.is_none_or(|rows| rows.bytes() <= finished.budget())
-            && self.rows.as_ref().is_none_or(|rows| rows.fit(results, &[]))
     }
 }

@@ -1,16 +1,12 @@
 //! Open and read a bound file: only below an allowed root, never through a symlink,
 //! and never more bytes than the limits allow.
-use super::{
-    budgets::{charge, limit},
-    check_cancel, err, io_error,
-    store::read_exact_at,
-};
+use super::{budgets::limit, check_cancel, err, io_error, temporary_files::read_exact_at};
 use crate::model::*;
 use std::fs::File;
 use std::io::Read;
 use std::panic::resume_unwind;
 use std::path::{Component, Path};
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// How much of a file is read at a time, between looks at whether the run was cancelled.
@@ -292,10 +288,9 @@ pub(super) fn read_bytes(
     file: &SourceFile,
     policy: &Policy,
     total: &mut usize,
-    meter: Option<&AtomicUsize>,
     cancel: &AtomicBool,
 ) -> Result<Arc<Vec<u8>>> {
-    read_input(file, policy, total, meter, cancel).map(|(bytes, _)| bytes)
+    read_input(file, policy, total, cancel).map(|(bytes, _)| bytes)
 }
 
 /// Read an input, and take its fingerprint. That of a document in memory was taken when it
@@ -304,10 +299,9 @@ pub(super) fn read_bytes_observed(
     file: &SourceFile,
     policy: &Policy,
     total: &mut usize,
-    meter: Option<&AtomicUsize>,
     cancel: &AtomicBool,
 ) -> Result<Input> {
-    let (bytes, object_version) = read_input(file, policy, total, meter, cancel)?;
+    let (bytes, object_version) = read_input(file, policy, total, cancel)?;
     let fingerprint = match file {
         SourceFile::Document(document) => document.fingerprint().to_owned(),
         SourceFile::Path(_) => crate::digest::sha256_hex(&bytes),
@@ -325,12 +319,11 @@ fn read_input(
     file: &SourceFile,
     policy: &Policy,
     total: &mut usize,
-    meter: Option<&AtomicUsize>,
     cancel: &AtomicBool,
 ) -> Result<(Arc<Vec<u8>>, Option<serde_json::Value>)> {
     let document = match file {
         SourceFile::Path(path) => {
-            return read_path(path, policy, total, meter, cancel)
+            return read_path(path, policy, total, cancel)
                 .map(|(bytes, version)| (Arc::new(bytes), version));
         }
         SourceFile::Document(document) => document,
@@ -341,7 +334,6 @@ fn read_input(
     *total = total.saturating_add(size);
     let aggregate = "aggregate encoded input bytes";
     limit(*total <= policy.limits.input_bytes, aggregate)?;
-    charge(meter, size, policy.limits.input_bytes, aggregate)?;
     Ok((Arc::clone(document.bytes()), None))
 }
 
@@ -349,7 +341,6 @@ fn read_path(
     path: &Path,
     policy: &Policy,
     total: &mut usize,
-    meter: Option<&AtomicUsize>,
     cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, Option<serde_json::Value>)> {
     if let Some(uri) = path
@@ -361,7 +352,6 @@ fn read_path(
             &Default::default(),
             policy,
             total,
-            meter,
             cancel,
         )
         .map(|object| {
@@ -391,12 +381,6 @@ fn read_path(
         *total = total.saturating_add(n);
         limit(
             *total <= policy.limits.input_bytes,
-            "aggregate encoded input bytes",
-        )?;
-        charge(
-            meter,
-            n,
-            policy.limits.input_bytes,
             "aggregate encoded input bytes",
         )?;
         bytes.extend_from_slice(&chunk[..n]);

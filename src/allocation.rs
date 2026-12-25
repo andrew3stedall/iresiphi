@@ -4,17 +4,14 @@
 //! Shares are exact: `quantity × weight ÷ sum(weights in partition)` over
 //! arbitrary-precision integers, then quantized to the declared scale.
 //!
-//! [`allocate`] does this for one member after another. `engine/by_column/allocations.rs`
-//! divides machine integers where every number fits, and leaves the rest to it. Both share
-//! what is said of the partitions.
-use crate::columns::{Building, Cell, NOWHERE, Nulls, Vector};
+//! `engine/by_column/allocations.rs` holds the recipients and divides machine integers where
+//! every number fits. [`split`] does the rest, and what is said of the partitions is here.
+use crate::columns::{NOWHERE, Nulls, Vector};
 use crate::model::*;
 use crate::names::names;
 use num_bigint::BigInt;
 use num_traits::{One, Signed, Zero};
 use serde_json::{Value as Json, json};
-use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,7 +26,7 @@ fn check(cancel: &AtomicBool, index: usize) -> Result<()> {
     }
 }
 
-fn ten(power: u32) -> BigInt {
+pub(crate) fn ten(power: u32) -> BigInt {
     BigInt::from(10).pow(power)
 }
 
@@ -53,37 +50,29 @@ pub(crate) fn coefficient(value: &Value) -> Option<(BigInt, u8)> {
     }
 }
 
-/// Assigned coefficients at the result scale and the residual, both in units of
-/// the last place.
-pub(crate) struct Split {
-    pub assigned: Vec<BigInt>,
-    pub residual: BigInt,
-}
-
-/// Split `units` (the quantity at the result scale) by non-negative `weights`
-/// whose sum is positive. `rank[i]` orders recipient `i` by ascending identity.
+/// What each recipient gets of `units`, the size of a quantity in units of the last place
+/// of the result. The `weights` are not negative and their sum is positive. `rank[i]`
+/// orders recipient `i` by ascending identity.
 pub(crate) fn split(
     units: &BigInt,
     weights: &[BigInt],
     policy: ResidualPolicy,
     rank: &[usize],
     cancel: &AtomicBool,
-) -> Result<Split> {
+) -> Result<Vec<BigInt>> {
     let total: BigInt = weights.iter().sum();
-    let negative = units.is_negative();
-    let magnitude = units.abs();
     let mut assigned = Vec::with_capacity(weights.len());
     match policy {
         ResidualPolicy::LargestRemainder => {
             let mut remainders = Vec::with_capacity(weights.len());
             for (i, w) in weights.iter().enumerate() {
                 check(cancel, i)?;
-                let n = &magnitude * w;
+                let n = units * w;
                 assigned.push(&n / &total);
                 remainders.push(n % &total);
             }
             let floor_sum: BigInt = assigned.iter().sum();
-            let mut remaining = &magnitude - floor_sum;
+            let mut remaining = units - floor_sum;
             let mut order: Vec<usize> = (0..weights.len()).collect();
             order.sort_by(|&a, &b| {
                 remainders[b]
@@ -103,7 +92,7 @@ pub(crate) fn split(
             let two = BigInt::from(2);
             for (i, w) in weights.iter().enumerate() {
                 check(cancel, i)?;
-                let n = &magnitude * w;
+                let n = units * w;
                 let mut q = &n / &total;
                 let twice = (n % &total) * &two;
                 if twice > total || (twice == total && !(&q % &two).is_zero()) {
@@ -113,16 +102,7 @@ pub(crate) fn split(
             }
         }
     }
-    if negative {
-        for a in &mut assigned {
-            *a = -&*a;
-        }
-    }
-    let sum: BigInt = assigned.iter().sum();
-    Ok(Split {
-        residual: units - sum,
-        assigned,
-    })
+    Ok(assigned)
 }
 
 fn gcd(mut a: BigInt, mut b: BigInt) -> BigInt {
@@ -192,22 +172,8 @@ names! {
     }
 }
 
-/// One member of the population as the allocation sees it.
-pub(crate) struct Member {
-    pub reference: SourceReference,
-    /// Identity values, for ascending tie-breaks.
-    pub identity: Vec<Value>,
-    pub recipient: bool,
-    pub weight: Value,
-    /// Index of the quantity record the via relationship matched.
-    pub partition: Option<usize>,
-    /// Why there is no partition: the via relationship's status and reason.
-    pub via: Option<String>,
-}
-
 /// What one member receives. Evidence is built on demand so unrecorded members
 /// do not hold JSON objects or compute exact shares.
-#[derive(Clone)]
 pub(crate) struct Assignment {
     pub value: Value,
     /// Reason the row is unresolved (a recipient whose partition has no quantity).
@@ -217,14 +183,8 @@ pub(crate) struct Assignment {
     weight: Value,
 }
 
-/// What every member receives.
-pub(crate) enum Assignments {
-    Each(Vec<Assignment>),
-    Columns(ColumnAssignments),
-}
-
-/// What the members receive, held by column.
-pub(crate) struct ColumnAssignments {
+/// What every member receives, held by column.
+pub(crate) struct Assignments {
     pub(crate) values: Vector,
     /// The weight of each recipient.
     pub(crate) weights: Vector,
@@ -234,26 +194,6 @@ pub(crate) struct ColumnAssignments {
     pub(crate) partitions: Arc<Vec<u32>>,
     /// The recipients without a quantity, in order, and why each is unresolved.
     pub(crate) unresolved: Vec<(u32, Arc<str>)>,
-}
-
-impl ColumnAssignments {
-    fn is_recipient(&self, index: usize) -> bool {
-        !self.left_out.as_ref().is_some_and(|out| out[index])
-    }
-
-    fn member(&self, index: usize) -> Assignment {
-        let unresolved = self
-            .unresolved
-            .binary_search_by_key(&index, |(at, _)| *at as usize);
-        let partition = self.partitions[index];
-        Assignment {
-            value: self.values.cell(index).to_value(),
-            unresolved: unresolved.ok().map(|at| self.unresolved[at].1.to_string()),
-            recipient: self.is_recipient(index),
-            partition: (partition != NOWHERE).then_some(partition),
-            weight: self.weights.cell(index).to_value(),
-        }
-    }
 }
 
 struct PartitionInfo {
@@ -275,7 +215,7 @@ fn status_of(info: &[PartitionInfo], recipient: bool, partition: Option<usize>) 
 }
 
 pub(crate) struct Outcome {
-    members: Assignments,
+    pub(crate) members: Assignments,
     pub partitions: Vec<Json>,
     pub summary: Json,
     pub warnings: Vec<Error>,
@@ -286,46 +226,32 @@ pub(crate) struct Outcome {
 
 impl Outcome {
     /// What member `index` receives.
-    pub(crate) fn member(&self, index: usize) -> Cow<'_, Assignment> {
-        match &self.members {
-            Assignments::Each(all) => Cow::Borrowed(&all[index]),
-            Assignments::Columns(all) => Cow::Owned(all.member(index)),
+    pub(crate) fn member(&self, index: usize) -> Assignment {
+        let all = &self.members;
+        let unresolved = &all.unresolved;
+        let reason = unresolved.binary_search_by_key(&index, |(at, _)| *at as usize);
+        let partition = all.partitions[index];
+        Assignment {
+            value: all.values.cell(index).to_value(),
+            unresolved: reason.ok().map(|at| unresolved[at].1.to_string()),
+            recipient: self.is_recipient(index),
+            partition: (partition != NOWHERE).then_some(partition),
+            weight: all.weights.cell(index).to_value(),
         }
     }
 
-    /// The amount of every member. None when no column holds them.
-    pub(crate) fn values(&self) -> Option<Vector> {
-        match &self.members {
-            Assignments::Each(all) => {
-                let mut values = Building::default();
-                for member in all {
-                    values.push(Cell::of(&member.value)?)?;
-                }
-                Some(Vector::of(Arc::new(values.finish())))
-            }
-            Assignments::Columns(all) => Some(all.values.clone()),
-        }
+    /// The amount of every member.
+    pub(crate) fn values(&self) -> Vector {
+        self.members.values.clone()
     }
 
     pub(crate) fn is_recipient(&self, index: usize) -> bool {
-        match &self.members {
-            Assignments::Each(all) => all[index].recipient,
-            Assignments::Columns(all) => all.is_recipient(index),
-        }
+        !self.members.left_out.as_ref().is_some_and(|out| out[index])
     }
 
     /// The recipients without a quantity, whose rows are unresolved.
-    pub(crate) fn unresolved(&self) -> Vec<usize> {
-        match &self.members {
-            Assignments::Each(all) => {
-                let members = all.iter().enumerate();
-                let unresolved = members.filter(|(_, member)| member.unresolved.is_some());
-                unresolved.map(|(index, _)| index).collect()
-            }
-            Assignments::Columns(all) => {
-                all.unresolved.iter().map(|(at, _)| *at as usize).collect()
-            }
-        }
+    pub(crate) fn unresolved(&self) -> impl Iterator<Item = usize> {
+        self.members.unresolved.iter().map(|(at, _)| *at as usize)
     }
 
     /// Allocation evidence for member `index`, matching the partition record
@@ -426,7 +352,10 @@ fn conservation_error(
     )
 }
 
-/// An allocation with what every way of calculating it reads.
+/// The reference to a member of the population.
+pub(crate) type Reference<'a> = &'a dyn Fn(u32) -> SourceReference;
+
+/// An allocation with what calculating it reads.
 pub(crate) struct Declared<'a> {
     pub(crate) output: &'a Output,
     pub(crate) allocation: &'a Allocation,
@@ -436,7 +365,7 @@ pub(crate) struct Declared<'a> {
     pub(crate) cancel: &'a AtomicBool,
 }
 
-/// The recipients of an allocation in the form that one way of calculating it holds them.
+/// The recipients of an allocation, in the form that the engine holds them.
 pub(crate) trait Recipients {
     /// How many recipients `partition` has, and the sum of their weights at the largest
     /// scale of any.
@@ -472,11 +401,62 @@ impl Declared<'_> {
         )
     }
 
-    fn fail(&self, code: &str, check: &str, message: String, of: &[&SourceReference]) -> Error {
+    /// An error about `count` records, `of` which some are named.
+    fn fail<R: std::borrow::Borrow<SourceReference>>(
+        &self,
+        (code, check): (&str, &str),
+        message: String,
+        (count, of): (usize, impl IntoIterator<Item = R>),
+    ) -> Error {
         Error::new(code, Phase::Allocation, message)
             .with_subject(self.subject())
             .with_check(check)
-            .with_affected(of.len(), of.iter().copied())
+            .with_affected(count, of)
+    }
+
+    /// The error for the recipients whose weight is less than zero.
+    pub(crate) fn negative_weights(&self, of: &[u32], reference: Reference<'_>) -> Error {
+        let message = format!(
+            "{} recipients of allocation {} have a negative weight; weights must be zero or positive",
+            of.len(),
+            self.allocation.name
+        );
+        let samples = of.iter().map(|&member| reference(member));
+        let code = ("ALLOCATION_NEGATIVE_WEIGHT", "allocation.weights");
+        self.fail(code, message, (of.len(), samples))
+    }
+
+    /// The error for the recipients without a weight, when that does not mean zero.
+    pub(crate) fn null_weights(&self, of: &[u32], reference: Reference<'_>) -> Error {
+        let message = format!(
+            "{} recipients of allocation {} have a null weight; declare null_weight \"zero\" to treat them as weight 0",
+            of.len(),
+            self.allocation.name
+        );
+        let samples = of.iter().map(|&member| reference(member));
+        let code = ("ALLOCATION_NULL_WEIGHT", "allocation.weights");
+        self.fail(code, message, (of.len(), samples))
+    }
+
+    /// The error for weights that are no numbers.
+    pub(crate) fn not_numeric(&self) -> Error {
+        Error::new("TYPE_MISMATCH", Phase::Allocation, "weight must be numeric")
+            .with_subject(self.subject())
+    }
+
+    /// The error for a recipient that would get more than a decimal can hold.
+    pub(crate) fn too_large(&self, recipient: SourceReference) -> Error {
+        Error::new(
+            "ARITHMETIC_OVERFLOW",
+            Phase::Allocation,
+            format!(
+                "an amount assigned by allocation {} exceeds decimal precision {}",
+                self.allocation.name,
+                crate::scalar::MAX_PRECISION
+            ),
+        )
+        .with_subject(self.subject())
+        .with_affected(1, [recipient])
     }
 
     /// Why a recipient is unresolved. `via` says why it has no partition.
@@ -546,13 +526,12 @@ impl Declared<'_> {
                 let divisor = ten(u32::from(quantity_scale - scale));
                 if !(&quantity % &divisor).is_zero() {
                     return Err(self.fail(
-                        "INVALID_ALLOCATION",
-                        "allocation.conservation",
+                        ("INVALID_ALLOCATION", "allocation.conservation"),
                         format!(
                             "allocation {} result scale {scale} is below quantity scale {quantity_scale}; assigned amounts could not conserve the quantity",
                             allocation.name
                         ),
-                        &[&row.reference],
+                        (1, [&row.reference]),
                     ));
                 }
                 quantity / divisor
@@ -622,14 +601,13 @@ impl Declared<'_> {
         ] {
             if !references.is_empty() && allocation.unallocated != Some(Unallocated::Report) {
                 return Err(self.fail(
-                    code,
-                    "allocation.partitions",
+                    (code, "allocation.partitions"),
                     format!(
                         "{} partitions of allocation {} {what}; declare unallocated \"report\" to report their quantity as residual",
                         references.len(),
                         allocation.name
                     ),
-                    &references,
+                    (references.len(), references),
                 ));
             }
         }
@@ -730,178 +708,11 @@ impl Declared<'_> {
     }
 }
 
-/// The recipients among some members, held one after another.
-struct EachRecipient<'a> {
-    declared: &'a Declared<'a>,
-    members: &'a [Member],
-    /// The weight of each member at one scale. None for one that is no recipient.
-    weights: Vec<Option<BigInt>>,
-    /// The recipients of each partition, in member order.
-    by_partition: BTreeMap<usize, Vec<usize>>,
-    assigned: Vec<Option<BigInt>>,
-}
-
-impl Recipients for EachRecipient<'_> {
-    fn of(&self, partition: usize) -> (usize, BigInt) {
-        let recipients = self.by_partition.get(&partition);
-        let recipients = recipients.map_or(&[][..], Vec::as_slice);
-        let weights = recipients.iter().filter_map(|&i| self.weights[i].as_ref());
-        (recipients.len(), weights.sum())
-    }
-
-    fn share(&mut self, partition: usize, units: &BigInt) -> Result<(BigInt, BigInt)> {
-        let Declared {
-            allocation, cancel, ..
-        } = self.declared;
-        let members = self.members;
-        let recipients = &self.by_partition[&partition];
-        let weights: Vec<BigInt> = recipients
-            .iter()
-            .map(|&i| self.weights[i].clone().unwrap_or_default())
-            .collect();
-        let mut by_identity: Vec<usize> = (0..recipients.len()).collect();
-        by_identity.sort_by(|&a, &b| {
-            compare_identity(
-                &members[recipients[a]].identity,
-                &members[recipients[b]].identity,
-            )
-        });
-        let mut rank = vec![0; recipients.len()];
-        for (position, &i) in by_identity.iter().enumerate() {
-            rank[i] = position;
-        }
-        let result = split(units, &weights, allocation.residual, &rank, cancel)?;
-        let sum = result.assigned.iter().sum();
-        let limit = ten(u32::from(crate::scalar::MAX_PRECISION));
-        for (k, (&i, amount)) in recipients.iter().zip(result.assigned).enumerate() {
-            check(cancel, k)?;
-            if amount.abs() >= limit {
-                return Err(Error::new(
-                    "ARITHMETIC_OVERFLOW",
-                    Phase::Allocation,
-                    format!(
-                        "an amount assigned by allocation {} exceeds decimal precision {}",
-                        allocation.name,
-                        crate::scalar::MAX_PRECISION
-                    ),
-                )
-                .with_subject(self.declared.subject())
-                .with_affected(1, [&members[i].reference]));
-            }
-            self.assigned[i] = Some(amount);
-        }
-        Ok((sum, result.residual))
-    }
-}
-
-/// Allocate over `members`, one after another. This is what an allocation is by its
-/// contract, and says what is wrong with one that fails.
-pub(crate) fn allocate(declared: &Declared<'_>, members: &[Member]) -> Result<Outcome> {
-    let Declared {
-        allocation, cancel, ..
-    } = declared;
-    // Weights: negative is always an error; null is an error unless declared zero.
-    let mut weights: Vec<Option<(BigInt, u8)>> = Vec::with_capacity(members.len());
-    let (mut negative, mut null) = (vec![], vec![]);
-    for (i, m) in members.iter().enumerate() {
-        check(cancel, i)?;
-        if !m.recipient {
-            weights.push(None);
-            continue;
-        }
-        let weight = match &m.weight {
-            Value::Null => {
-                null.push(&m.reference);
-                (BigInt::zero(), 0)
-            }
-            other => {
-                let w = coefficient(other).ok_or_else(|| {
-                    Error::new("TYPE_MISMATCH", Phase::Allocation, "weight must be numeric")
-                        .with_subject(declared.subject())
-                })?;
-                if w.0.is_negative() {
-                    negative.push(&m.reference);
-                }
-                w
-            }
-        };
-        weights.push(Some(weight));
-    }
-    if !negative.is_empty() {
-        return Err(declared.fail(
-            "ALLOCATION_NEGATIVE_WEIGHT",
-            "allocation.weights",
-            format!(
-                "{} recipients of allocation {} have a negative weight; weights must be zero or positive",
-                negative.len(),
-                allocation.name
-            ),
-            &negative,
-        ));
-    }
-    if !null.is_empty() && allocation.null_weight != Some(NullWeight::Zero) {
-        return Err(declared.fail(
-            "ALLOCATION_NULL_WEIGHT",
-            "allocation.weights",
-            format!(
-                "{} recipients of allocation {} have a null weight; declare null_weight \"zero\" to treat them as weight 0",
-                null.len(),
-                allocation.name
-            ),
-            &null,
-        ));
-    }
-    let weight_scale = weights.iter().flatten().map(|w| w.1).max().unwrap_or(0);
-    let scaled = |(w, scale): (BigInt, u8)| w * ten(u32::from(weight_scale - scale));
-    let mut by_partition: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (i, m) in members.iter().enumerate() {
-        if let (true, Some(p)) = (m.recipient, m.partition) {
-            by_partition.entry(p).or_default().push(i);
-        }
-    }
-    let mut recipients = EachRecipient {
-        declared,
-        members,
-        weights: weights.into_iter().map(|w| w.map(scaled)).collect(),
-        by_partition,
-        assigned: vec![None; members.len()],
-    };
-    let shared = declared.share(weight_scale, &mut recipients)?;
-    let assigned = recipients.assigned;
-    let is_missing = |m: &Member| m.recipient && shared.is_missing(m.partition);
-    let missing = members.iter().filter(|m| is_missing(m));
-    let samples = missing.clone().take(Error::SAMPLE_CAP);
-    let missing = (
-        missing.clone().count(),
-        samples.map(|m| m.reference.clone()).collect(),
-    );
-    let assignments = members.iter().zip(assigned).enumerate();
-    let assignments = assignments.map(|(i, (m, amount))| {
-        check(cancel, i)?;
-        Ok(Assignment {
-            value: amount.map_or(Value::Null, |amount| Value::Decimal {
-                value: render(&amount, allocation.scale).into(),
-            }),
-            unresolved: is_missing(m).then(|| declared.unresolved(m.via.as_deref())),
-            recipient: m.recipient,
-            partition: m
-                .partition
-                .map(|p| u32::try_from(p).expect("partition index fits in u32")),
-            weight: if m.recipient {
-                m.weight.clone()
-            } else {
-                Value::Null
-            },
-        })
-    });
-    let assignments = assignments.collect::<Result<_>>()?;
-    let count = members.iter().filter(|m| m.recipient).count();
-    declared.outcome(shared, Assignments::Each(assignments), count, missing)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::columns::{Building, Cell};
+    use crate::scalar::Decimal;
 
     fn weights(n: usize) -> (Vec<BigInt>, Vec<usize>) {
         ((1..=n).map(BigInt::from).collect(), (0..n).collect())
@@ -918,8 +729,7 @@ mod tests {
                 &rank,
                 &AtomicBool::new(true),
             )
-            .err()
-            .expect("a cancelled split returns no shares");
+            .expect_err("a cancelled split returns no shares");
             assert_eq!(error.code, "CANCELLED");
         }
     }
@@ -936,8 +746,7 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        assert!(result.residual.is_zero());
-        assert_eq!(result.assigned.iter().sum::<BigInt>(), units);
+        assert_eq!(result.iter().sum::<BigInt>(), units);
     }
 
     #[test]
@@ -1007,35 +816,16 @@ mod tests {
                 location: territory.into(),
             },
         };
-        let member = |id: &str, recipient: bool, weight: Value, partition: Option<usize>| Member {
-            reference: SourceReference {
-                source: "pop".into(),
-                binding: "b".into(),
-                fingerprint: "f".into(),
-                location: id.into(),
-            },
-            identity: vec![Value::String { value: id.into() }],
-            recipient,
-            weight,
-            partition,
-            via: partition.is_none().then(|| "via_target unmatched".into()),
+        let values = |all: &[Option<(i128, u8)>]| {
+            let mut building = Building::default();
+            for value in all {
+                let value = value.map(|(coefficient, scale)| Decimal { coefficient, scale });
+                let cell = value.map_or(Cell::Null, Cell::Decimal);
+                building.push(cell).unwrap();
+            }
+            Vector::of(Arc::new(building.finish()))
         };
         let quantities = vec![target("East", Some("100")), target("West", None)];
-        let members = vec![
-            member("m1", true, Value::Int64 { value: "1".into() }, Some(0)),
-            member(
-                "m2",
-                true,
-                Value::Decimal {
-                    value: "2.0".into(),
-                },
-                Some(0),
-            ),
-            member("m3", true, Value::Null, Some(0)),
-            member("m4", false, Value::Int64 { value: "9".into() }, Some(0)),
-            member("m5", true, Value::Int64 { value: "1".into() }, Some(1)),
-            member("m6", true, Value::Int64 { value: "1".into() }, None),
-        ];
         let declared = Declared {
             output: &output,
             allocation: &allocation,
@@ -1043,7 +833,39 @@ mod tests {
             diagnostic_values: false,
             cancel: &AtomicBool::new(false),
         };
-        let outcome = allocate(&declared, &members).unwrap();
+        /// Two partitions of three recipients and one, that get what they are said to.
+        struct Said;
+        impl Recipients for Said {
+            fn of(&self, partition: usize) -> (usize, BigInt) {
+                [(3, 30.into()), (1, 10.into())][partition].clone()
+            }
+            fn share(&mut self, _: usize, units: &BigInt) -> Result<(BigInt, BigInt)> {
+                Ok((units.clone(), BigInt::zero()))
+            }
+        }
+        let shared = declared.share(1, &mut Said).unwrap();
+        let members = Assignments {
+            values: values(&[
+                Some((3333, 2)),
+                Some((6667, 2)),
+                Some((0, 2)),
+                None,
+                None,
+                None,
+            ]),
+            weights: values(&[
+                Some((1, 0)),
+                Some((20, 1)),
+                None,
+                None,
+                Some((1, 0)),
+                Some((1, 0)),
+            ]),
+            left_out: Some(vec![false, false, false, true, false, false]),
+            partitions: Arc::new(vec![0, 0, 0, 0, 1, NOWHERE]),
+            unresolved: vec![(4, "no goal".into()), (5, "no target".into())],
+        };
+        let outcome = declared.outcome(shared, members, 5, (2, vec![])).unwrap();
 
         let e0 = outcome.evidence(0);
         assert_eq!(e0["status"], "allocated");

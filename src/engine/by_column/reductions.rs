@@ -120,9 +120,7 @@ impl Reduction<'_> {
             CountNonNull => counts(segments.present().as_deref()),
             Sum => self.sum(segments),
             Min | Max => {
-                let Some(order) = Order::new(segments.values, segments.values()) else {
-                    return self.by_row(segments);
-                };
+                let order = Order::new(segments.values, segments.values())?;
                 let present = segments.present();
                 let wanted = wanted(self.function);
                 let chosen = rows.map(|row| {
@@ -296,7 +294,7 @@ impl Reduction<'_> {
         Some((Vector::of(Arc::new(sums.finish())), overflows))
     }
 
-    /// Reduce the values of one row after another as the calculation by line does.
+    /// Reduce the values of one row after another, for what has no loop of its own.
     fn by_row(&self, segments: &Segments<'_>) -> Option<(Vector, Vec<usize>)> {
         let mut found = Building::default();
         let mut failed = Vec::new();
@@ -385,17 +383,25 @@ pub(super) fn wanted(function: AggregateFunction) -> Ordering {
 pub(super) struct Order<'v> {
     values: &'v Vector,
     integers: Option<std::borrow::Cow<'v, [i64]>>,
+    /// Timestamps can say the same moment in different ways.
+    moments: Option<Vec<i128>>,
 }
 
 impl<'v> Order<'v> {
-    /// None for timestamps, which can say the same moment in different ways.
+    /// For the first `rows` of `values`. None when a timestamp among them is not one.
     pub(super) fn new(values: &'v Vector, rows: usize) -> Option<Self> {
-        if matches!(values.column.cells, Cells::Timestamp(_)) {
-            return None;
-        }
+        let moment = |row| match values.cell(row) {
+            Cell::Timestamp(text) => crate::dates::timestamp_epoch_nanos(text).ok(),
+            _ => Some(0),
+        };
+        let moments = match values.column.cells {
+            Cells::Timestamp(_) => Some((0..rows).map(moment).collect::<Option<_>>()?),
+            _ => None,
+        };
         Some(Self {
             values,
             integers: values.integers(rows),
+            moments,
         })
     }
 
@@ -403,6 +409,9 @@ impl<'v> Order<'v> {
     #[inline]
     pub(super) fn compare(&self, a: usize, b: usize) -> Ordering {
         if let Some(all) = &self.integers {
+            return all[a].cmp(&all[b]);
+        }
+        if let Some(all) = &self.moments {
             return all[a].cmp(&all[b]);
         }
         match (self.values.cell(a), self.values.cell(b)) {

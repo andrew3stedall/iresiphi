@@ -857,20 +857,6 @@ fn field_token_and_depth_limits_apply_to_json_and_csv() {
     assert!(one.read().is_ok());
 }
 
-#[test]
-fn batch_byte_limit_rejects_a_single_oversized_record() {
-    let mut one = One::new(
-        "csv",
-        b"id,note\n1,short\n2,a much longer note than the others\n",
-        None,
-        json!({"id":string("id"),"note":string("note")}),
-    );
-    let rows = one.read().unwrap();
-    let small = serde_json::to_vec(&rows[0]).unwrap().len();
-    one.policy.limits.batch_bytes = small;
-    assert_eq!(one.code(), "RESOURCE_LIMIT");
-}
-
 // ---------------------------------------------------------------- public run seam
 
 #[test]

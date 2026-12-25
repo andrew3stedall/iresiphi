@@ -259,14 +259,6 @@ impl<'a> StagedTables<'a> {
             _ => None,
         })
     }
-    /// Bytes that the tables can certainly still take. Those that wait in a buffer do not
-    /// count toward the limit yet.
-    pub(crate) fn room(&self) -> usize {
-        self.limit
-            .saturating_sub(self.total.load(Ordering::Relaxed))
-            .saturating_sub(self.pending_evidence.load(Ordering::Relaxed))
-            .saturating_sub(self.tables.len() * BLOCK_BYTES)
-    }
     /// Append rows, already the text of whole CSV lines, to a begun table.
     pub(crate) fn lines(&mut self, table: &str, lines: &[u8]) -> Result<()> {
         if self.cancel.flag().load(Ordering::Acquire) {

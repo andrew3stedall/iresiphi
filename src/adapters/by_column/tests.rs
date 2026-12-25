@@ -5,10 +5,9 @@ mod workbooks;
 
 use super::super::{
     SourceRead,
-    materialize::{Kept, Retention, read_all},
+    materialize::{Kept, read_all},
 };
 use super::*;
-use crate::held::HeldRows;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::AtomicBool;
 
@@ -659,7 +658,7 @@ fn case(kind: usize, writer: &mut Writer) -> Case {
 /// What can be compared of a source's read, however it was made.
 fn described(read: &SourceRead) -> serde_json::Value {
     let mut read = serde_json::json!(read);
-    for volatile in ["access_us", "parse_us", "streamed", "spilled", "by_column"] {
+    for volatile in ["access_us", "parse_us"] {
         read.as_object_mut().unwrap().remove(volatile);
     }
     read
@@ -667,7 +666,7 @@ fn described(read: &SourceRead) -> serde_json::Value {
 
 /// Read `case` both ways, and give how many sources were read by column. None when the
 /// case has an error.
-fn compare(case: &Case, policy: &Policy, retention: &Retention, threads: usize) -> Option<usize> {
+fn compare(case: &Case, policy: &Policy, threads: usize) -> Option<usize> {
     let files = case.files.iter().map(|text| {
         let mut bytes = Vec::new();
         for (nth, piece) in text.split(NOT_UTF8).enumerate() {
@@ -685,7 +684,7 @@ fn compare(case: &Case, policy: &Policy, retention: &Retention, threads: usize) 
     });
     let files: Vec<_> = files.collect();
     let written = (case.adapter, &case.settings);
-    compare_files(&case.sources, written, &files, policy, retention, threads)
+    compare_files(&case.sources, written, &files, policy, threads)
 }
 
 /// [`compare`] for `files` that are written as an adapter with some settings reads them.
@@ -694,7 +693,6 @@ fn compare_files(
     (adapter, settings): (Adapter, &serde_json::Value),
     files: &[Vec<u8>],
     policy: &Policy,
-    retention: &Retention,
     threads: usize,
 ) -> Option<usize> {
     let dir = tempfile::tempdir().unwrap();
@@ -744,7 +742,6 @@ fn compare_files(
         snapshots: &BTreeMap::new(),
         json: &BTreeMap::new(),
         checked: &BTreeMap::new(),
-        retention,
         cancel: &AtomicBool::new(false),
     };
     let hashing = Hashing::new(threads - 1);
@@ -762,7 +759,7 @@ fn compare_files(
         by_record => by_record.unwrap_or_else(|panic| resume_unwind(panic)),
     };
     let expected: Kept = match by_record {
-        Ok(kept) => kept.unwrap(),
+        Ok(kept) => kept,
         Err(error) => {
             // The source that the error names cannot have been read.
             let at_fault = |id: &String| {
@@ -777,16 +774,13 @@ fn compare_files(
         let rows = &expected.rows[id];
         assert_eq!(described(&load.read), described(&expected.reads[id]));
         assert_eq!(load.rows.len(), rows.len(), "{id}");
-        let whole = matches!(rows, HeldRows::Whole(_));
         for (found, expected) in load.rows.iter().zip(rows.iter()) {
             assert_eq!(found.reference(), expected.reference(), "{:?}", shown());
             assert_eq!(found.location(), expected.location());
-            if whole {
-                assert_eq!(
-                    serde_json::json!(found.row()),
-                    serde_json::json!(expected.row())
-                );
-            }
+            assert_eq!(
+                serde_json::json!(found.row()),
+                serde_json::json!(expected.row())
+            );
         }
     }
     Some(by_column.len())
@@ -828,7 +822,7 @@ fn records_read_by_column_are_those_read_one_by_one() {
                     (0..3).for_each(|_| _ = writer.random.next());
                     let case = case(kind, &mut writer);
                     let threads = [1, 3][seed as usize / 4 % 2];
-                    let count = compare(&case, policy, &Retention::default(), threads);
+                    let count = compare(&case, policy, threads);
                     let Some(count) = count else { continue };
                     if seed % 4 == 0 {
                         assert_eq!(count, case.sources.len(), "{:?}", case.files);
@@ -866,7 +860,7 @@ fn an_object_with_a_key_for_every_record_is_read() {
         files: (0..4).map(|nth| file(nth * 20_000)).collect(),
     };
     for threads in [1, 3] {
-        let read = compare(&case, &Policy::default(), &Retention::default(), threads);
+        let read = compare(&case, &Policy::default(), threads);
         assert_eq!(read, Some(1));
     }
 }
@@ -894,7 +888,7 @@ fn a_repeated_key_is_found_however_it_is_written() {
             settings: serde_json::json!({}),
             files: vec![format!("[{}]", records.join(","))],
         };
-        compare(&case, &Policy::default(), &Retention::default(), 1)
+        compare(&case, &Policy::default(), 1)
     };
     for before in 1..=known.len() {
         assert_eq!(count(&known[..before]), Some(1), "{:?}", &known[..before]);
@@ -948,7 +942,7 @@ fn a_field_that_a_shorter_file_lacks_is_missing_there() {
         ],
     };
     for threads in [1, 3] {
-        let read = compare(&case, &Policy::default(), &Retention::default(), threads);
+        let read = compare(&case, &Policy::default(), threads);
         assert_eq!(read, Some(1));
     }
 }
@@ -982,7 +976,7 @@ fn a_part_that_starts_inside_an_element_is_read_again() {
         files: vec![format!("[{}]", elements.join(","))],
     };
     for threads in [1, 3] {
-        let read = compare(&case, &Policy::default(), &Retention::default(), threads);
+        let read = compare(&case, &Policy::default(), threads);
         assert_eq!(read, Some(2));
     }
 }
@@ -1008,7 +1002,7 @@ fn a_nested_record_without_any_value_is_a_record() {
         files: files.map(String::from).into(),
     };
     for threads in [1, 3] {
-        let read = compare(&case, &Policy::default(), &Retention::default(), threads);
+        let read = compare(&case, &Policy::default(), threads);
         assert_eq!(read, Some(1));
     }
 }

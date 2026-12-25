@@ -949,15 +949,14 @@ fn bridged_range_key_works_when_targets_spill_and_inherits_upstream_ambiguity() 
         ),
     );
 
-    // Run both in-memory and with target_bytes=0 (spilled targets).
-    for budget in [16 << 20, 0] {
+    for batch_rows in [8192, 1] {
         let mut policy = test_policy(dir.path());
-        policy.limits.target_bytes = budget;
+        policy.limits.batch_rows = batch_rows;
         let report = run_mem(&recipe, &bindings, &policy);
         assert_eq!(
             report.status.as_str(),
             "succeeded_with_unresolved",
-            "budget={budget}"
+            "batch_rows={batch_rows}"
         );
         assert_eq!(
             str_val(&row_by_id(&report, "review", "L_ok")["rate"]),

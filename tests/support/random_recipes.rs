@@ -841,6 +841,15 @@ pub fn case(seed: u64) -> Case {
         "full",
         "full_compact",
     ];
+    let policy = json!({
+        "evidence": random.pick(&evidence),
+        "diagnostic_values": random.one_in(3),
+        "placement": random.pick(&["local", "local", "prefer_source"]),
+        "limits": {"batch_rows": random.pick(&[8192, 8192, 100, 7])},
+    });
+    // Nothing reads this. Without it, what follows is drawn differently, and the expected
+    // results are of other cases.
+    random.below(5);
     Case {
         recipe: json!({
             "format_version": "0.1", "name": "case", "required_capabilities": capabilities,
@@ -848,15 +857,7 @@ pub fn case(seed: u64) -> Case {
             "features": features, "outputs": outputs,
         }),
         files,
-        policy: json!({
-            "evidence": random.pick(&evidence),
-            "diagnostic_values": random.one_in(3),
-            "placement": random.pick(&["local", "local", "prefer_source"]),
-            "limits": {
-                "batch_rows": random.pick(&[8192, 8192, 100, 7]),
-                "target_bytes": random.pick(&[16 << 20, 16 << 20, 16 << 20, 20_000, 0]),
-            },
-        }),
+        policy,
         delivery: random.pick(&["csv", "csv", "csv", "csv", "memory", "parquet", "arrow"]),
     }
 }

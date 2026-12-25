@@ -1,35 +1,43 @@
 //! Calculate the lines of an output by column, a chunk at a time, and what they give to the
 //! table, to the groups of the output and to the outputs that read it.
 use super::super::{
-    grouped_lines::GroupedLines,
     lines::{Allocated, LinePlan, Lines},
-    status::{RowStatus, Standing},
+    status::RowStatus,
     totals::{ColumnTotals, Numeric, ScopeTotals, Sum, add_decimal},
+    unmade,
     unwritten::Unwritten,
 };
 use super::chunks::{Chunk, Columns, fields_of, marked};
 use super::details::line_at;
+use super::expressions::Found;
 use super::finished::{FinishedColumns, Origin};
 use super::notes::{Note, Notes};
 use super::reads::Reads;
-use crate::columns::{self, At, NOWHERE, Nulls, Vector, part_of};
-use crate::engine::batches::Part;
-use crate::held::{HeldRows, HeldView};
+use super::tiers::Tier;
+use crate::columns::{At, Building, Cell, NOWHERE, Nulls, Vector, part_of};
+use crate::held::HeldView;
 use crate::model::*;
-use crate::results::{Block, Encoded, Results};
+use crate::parallel;
+use crate::results::{Block, Results};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Lines of one chunk, when they reach few records.
 const CHUNK_LINES: usize = 8192;
 /// Records that the lines of one chunk reach through a relationship, on average.
 const CHUNK_RECORDS: usize = 65_536;
+/// Lines of one chunk that are calculated by themselves too, on average, and the records
+/// that these reach. Their evidence takes far more memory than values do.
+const CHUNK_ODD: usize = 1024;
+const CHUNK_ODD_RECORDS: usize = 8192;
 
 /// What calculating the lines of one output by column needs, found once for all of them.
 pub(in crate::engine) struct ColumnPlan<'a> {
     columns: Columns<'a>,
     /// What each allocation of the output assigned to every record of the anchor.
     allocated: Vec<(&'a str, Vector)>,
+    tiers: Vec<Tier<'a>>,
     /// The records whose line has more to say than its values, or may have.
     odd: Option<Vec<bool>>,
     anchor: HeldView<'a>,
@@ -37,20 +45,21 @@ pub(in crate::engine) struct ColumnPlan<'a> {
 }
 
 impl<'a> ColumnPlan<'a> {
-    /// None when the output needs something that only the calculation by line has.
-    pub(in crate::engine) fn new(reads: &mut Reads<'a>, plan: &LinePlan<'a>) -> Option<Self> {
+    pub(in crate::engine) fn new(reads: &mut Reads<'a>, plan: &LinePlan<'a>) -> Result<Self> {
+        Self::made(reads, plan).ok_or_else(|| {
+            let id = &plan.output.id;
+            unmade(
+                plan.inputs.cancel,
+                format!("no column holds what output {id} reads"),
+            )
+        })
+    }
+
+    fn made(reads: &mut Reads<'a>, plan: &LinePlan<'a>) -> Option<Self> {
         let output = plan.output;
         let records = plan.inputs.records;
         let anchor = records.every(&output.anchor);
-        if output.detail
-            || !output.graduated.is_empty()
-            || plan.inputs.full_evidence()
-            || matches!(anchor.rows(), HeldRows::Keys(_))
-            || records.streams.contains(&output.anchor)
-            || anchor.len() == 0
-            || !columns::used()
-            || anchor.len() >= NOWHERE as usize
-        {
+        if anchor.len() >= NOWHERE as usize {
             return None;
         }
         // Lookups that a filter reads do not change the status of a line.
@@ -93,6 +102,20 @@ impl<'a> ColumnPlan<'a> {
                     .for_each(&mut mark),
             }
         }
+        if plan.inputs.full_evidence() {
+            (0..anchor.len()).for_each(&mut mark);
+        }
+        if let Some(parents) = &plan.parents {
+            let of = |record: usize| parents.iter().map(move |(_, lines)| lines[record].len());
+            let is_odd = |record: &usize| of(*record).sum::<usize>() != 1;
+            (0..anchor.len()).filter(is_odd).for_each(&mut mark);
+        }
+        let mut tiers = Vec::with_capacity(output.graduated.len());
+        for tier in &output.graduated {
+            let schedule = &records.recipe.relationship(&tier.relationship)?.to;
+            let matches = plan.inputs.matches;
+            tiers.push(Tier::new(reads, matches, &output.anchor, (tier, schedule))?);
+        }
         let mut allocated = Vec::new();
         for Allocated {
             declared,
@@ -112,7 +135,7 @@ impl<'a> ColumnPlan<'a> {
                     .filter(|&member| outcome.is_recipient(member))
                     .for_each(&mut mark);
             }
-            allocated.push((declared.name.as_str(), outcome.values()?));
+            allocated.push((declared.name.as_str(), outcome.values()));
         }
         let measures = plan.measures.iter();
         let measures = measures.flat_map(|(input, filter)| std::iter::once(input).chain(filter));
@@ -122,37 +145,71 @@ impl<'a> ColumnPlan<'a> {
         Some(Self {
             columns,
             allocated,
+            tiers,
             odd,
             anchor,
             id: output.id.as_str().into(),
         })
     }
 
-    /// How many lines of a batch of `batch` a worker takes at a time: as many as several
-    /// chunks of `size` have, or one, so that they can be calculated in those instead.
-    pub(in crate::engine) fn chunk(&self, plan: &LinePlan<'a>, batch: usize, size: usize) -> usize {
+    /// How many lines a worker takes at a time, of up to `batch`, and how many workers there
+    /// are. Few lines can reach many records, and one that is calculated by itself takes
+    /// longer and has evidence.
+    pub(in crate::engine) fn jobs(&self, plan: &LinePlan<'a>, batch: usize) -> (usize, usize) {
         let lines = self.anchor.len().max(1);
         let reached = plan.relationships.iter().map(|rel| {
             let found = plan.inputs.matches.candidates[&rel.id].total();
             found.div_ceil(lines)
         });
         let most = reached.max().unwrap_or(0).max(1);
-        let lines = batch.min(part_of(CHUNK_LINES)).min(CHUNK_RECORDS / most);
-        (lines / size).max(1) * size
+        let odd = self.odd.iter().flatten().filter(|odd| **odd).count();
+        let few = CHUNK_ODD.min(CHUNK_ODD_RECORDS / most).max(1);
+        let size = batch
+            .min(part_of(CHUNK_LINES))
+            .min(CHUNK_RECORDS / most)
+            .min(few.saturating_mul(lines) / odd.max(1))
+            .max(1);
+        let threads = match lines > size && most < CHUNK_RECORDS {
+            true => parallel::workers(),
+            false => 1,
+        };
+        (size, threads)
     }
 
-    /// Calculate the lines of `part`. None leaves them to the calculation by line: one of
-    /// them fails, or many of them have something to say.
+    /// Calculate `lines`. When one of them fails, the result has the first that does, and the
+    /// evidence of those before it.
     pub(in crate::engine) fn calculate<'u>(
         &self,
         plan: &LinePlan<'a>,
-        part: &Part,
+        lines: Range<usize>,
+        unwritten: &'u Unwritten,
+    ) -> Lines<'a, 'u> {
+        if let Some(made) = self.made_of(plan, lines.clone(), unwritten) {
+            return made;
+        }
+        let mut out = plan.begin(lines.clone(), unwritten);
+        let lines: Vec<usize> = lines.collect();
+        let error = plan.apart(&lines, &mut out).err();
+        out.failure = Some(error.unwrap_or_else(|| {
+            let id = &plan.output.id;
+            unmade(
+                plan.inputs.cancel,
+                format!("lines of output {id} fail together and not alone"),
+            )
+        }));
+        out
+    }
+
+    /// None when a line fails.
+    fn made_of<'u>(
+        &self,
+        plan: &LinePlan<'a>,
+        lines: Range<usize>,
         unwritten: &'u Unwritten,
     ) -> Option<Lines<'a, 'u>> {
         let output = plan.output;
-        let records = part.lines.clone();
-        let mut lines = Chunk::new(&self.columns, &plan.features, &output.id, records);
-        let mut out = plan.begin(part.clone(), unwritten);
+        let mut out = plan.begin(lines.clone(), unwritten);
+        let mut lines = Chunk::new(&self.columns, &plan.features, &output.id, lines);
         if let Some(predicate) = &output.eligibility {
             let eligible = lines.selects(&lines.evaluate(predicate, false)?)?;
             lines.keep(eligible);
@@ -165,15 +222,27 @@ impl<'a> ColumnPlan<'a> {
             own.insert(column.name.as_str(), lines.sure(expression, false)?);
         }
         lines.own = own;
+        let mut odd = self.odd_rows(&lines);
+        for tier in &self.tiers {
+            let (charges, without) = tier.charges(&lines.lines, lines.rows)?;
+            lines.own.insert(tier.name(), charges);
+            if !without.is_empty() {
+                odd.extend(without);
+                odd.sort_unstable();
+                odd.dedup();
+            }
+        }
         let inputs = plan.measures.iter();
-        let inputs = inputs.map(|(input, _)| lines.sure(input, true));
-        let inputs: Vec<Vector> = inputs.collect::<Option<_>>()?;
+        let inputs = inputs.map(|(input, _)| lines.whole(input, true));
+        let inputs: Vec<Found> = inputs.collect::<Option<_>>()?;
         for (name, values) in &self.allocated {
             let values = lines.of_records(values);
             lines.own.insert(name, values);
         }
+        if let Some(parents) = parents(plan, &lines)? {
+            lines.own.insert("_parent", parents);
+        }
 
-        let odd = self.odd_rows(&lines);
         let notes = apart(&lines, plan, &odd, &mut out)?;
         let (statuses, reasons) = notes.columns(lines.rows);
         lines.own.insert("_status", statuses);
@@ -186,7 +255,7 @@ impl<'a> ColumnPlan<'a> {
                 None => None,
             };
             let left_out = kept.map(|kept| kept.iter().map(|kept| !kept).collect());
-            measures.push((input, left_out));
+            measures.push((input.unless(&left_out)?, left_out));
         }
         let selected = match &plan.filter {
             Some(filter) => lines.selects(&lines.whole(filter, true)?)?,
@@ -195,7 +264,7 @@ impl<'a> ColumnPlan<'a> {
         self.count(plan, &lines, &odd, selected.as_deref(), &mut out);
         if plan.grouped() {
             let keys = plan.key_names.iter();
-            out.grouped_columns = Some(ColumnLines {
+            out.grouped = Some(ColumnLines {
                 rows: lines.rows,
                 keys: keys
                     .map(|name| lines.own_value(name))
@@ -251,6 +320,8 @@ impl<'a> ColumnPlan<'a> {
             matched += 1;
             let line = line_at(&lines.lines, row);
             match out.matched.last_mut() {
+                // A detail record is no line of its own.
+                _ if plan.output.detail => {}
                 Some(last) if last.end == line => last.end += 1,
                 _ => out.matched.push(line..line + 1),
             }
@@ -293,15 +364,44 @@ impl<'a> ColumnPlan<'a> {
             };
             let columns = columns.collect::<Option<_>>()?;
             let kept = FinishedColumns::new(names, columns, rows, notes, origin);
-            out.finished_columns = Some(kept);
+            out.finished = Some(kept);
         }
         out.rows = Some(MadeRows::new(plan.columns.as_deref(), &lines.own, rows)?);
         Some(())
     }
 }
 
+/// How each of `lines` names the line it belongs to, when they are detail records. A record
+/// without a single one names none.
+fn parents<'a>(plan: &LinePlan<'a>, lines: &Chunk<'_, 'a>) -> Option<Option<Vector>> {
+    let Some(parents) = &plan.parents else {
+        return Some(None);
+    };
+    let records = plan.inputs.records;
+    let held: Vec<_> = parents
+        .iter()
+        .map(|(rel, of)| (rel, of, records.every(&rel.from)))
+        .collect();
+    let mut names = Building::default();
+    for row in 0..lines.rows {
+        let record = line_at(&lines.lines, row);
+        let found = held.iter();
+        let mut found = found.flat_map(|(rel, of, held)| {
+            let of = of[record].iter();
+            of.map(move |&line| (rel, held, line as usize))
+        });
+        match (found.next(), found.next()) {
+            (Some((rel, held, line)), None) => {
+                names.push(Cell::String(&plan.parent(rel, held.at(line))))?;
+            }
+            _ => names.push(Cell::Null)?,
+        }
+    }
+    Some(Some(Vector::of(Arc::new(names.finish()))))
+}
+
 /// Calculate the lines `odd` of `lines` by themselves too, for their evidence and what they
-/// say. None when they are many.
+/// say. None when one of them fails.
 fn apart<'a>(
     lines: &Chunk<'_, 'a>,
     plan: &LinePlan<'a>,
@@ -312,11 +412,10 @@ fn apart<'a>(
     if odd.is_empty() {
         return Some(notes);
     }
-    if odd.len() > lines.rows / 2 {
-        return None;
-    }
     let records = odd.iter().map(|&row| line_at(&lines.lines, row as usize));
-    let said = plan.apart(records.collect(), out)?;
+    let records: Vec<usize> = records.collect();
+    let said = plan.apart(&records, out).ok()?;
+    let said = said.into_iter().collect::<Option<Vec<Note>>>()?;
     // Many lines say the same, one after another.
     let mut known: Vec<Arc<Note>> = Vec::new();
     for (&row, note) in odd.iter().zip(said) {
@@ -336,7 +435,8 @@ fn apart<'a>(
 /// The rows of an output in the form its destination takes.
 pub(in crate::engine) enum MadeRows {
     Text(Block),
-    Values(Vec<Encoded>),
+    /// Each with its serialized size.
+    Values(Vec<(usize, BTreeMap<String, Value>)>),
 }
 
 impl MadeRows {
@@ -351,8 +451,7 @@ impl MadeRows {
                 let values = own.iter();
                 let values = values.map(|(&name, all)| (name.into(), all.cell(row).to_value()));
                 let values: BTreeMap<String, Value> = values.collect();
-                let bytes = crate::admission::result_row_size(&values);
-                Encoded::Row { bytes, values }
+                (crate::admission::result_row_size(&values), values)
             };
             return Some(Self::Values((0..rows).map(row).collect()));
         };
@@ -372,17 +471,6 @@ impl MadeRows {
         match self {
             Self::Text(block) => block.rows,
             Self::Values(rows) => rows.len(),
-        }
-    }
-
-    /// Whether these rows and the evidence of `items` are certainly within the limits.
-    pub(in crate::engine) fn fit(&self, results: &Results<'_>, items: &[Encoded]) -> bool {
-        match self {
-            Self::Text(block) => results.has_room(block.bytes, block.text.len(), items),
-            Self::Values(rows) => {
-                let bytes = rows.iter().map(Encoded::bytes).sum();
-                results.has_room(bytes, 0, items)
-            }
         }
     }
 
@@ -429,7 +517,7 @@ impl ColumnLines {
 
     /// The lines of `parts` one after another. None when a column of them has several types,
     /// or when there are more lines than positions.
-    pub(in crate::engine) fn join(parts: &[&Self]) -> Option<Self> {
+    pub(in crate::engine) fn join(parts: &[Self]) -> Option<Self> {
         let first = parts.iter().find(|part| part.rows > 0)?;
         let rows = parts.iter().map(|part| part.rows).sum();
         if rows >= NOWHERE as usize {
@@ -470,7 +558,7 @@ impl ColumnLines {
         let records = match all {
             true => first.records.clone(),
             false => {
-                let of = |part: &&Self| {
+                let of = |part: &Self| {
                     let records = part.records.clone();
                     (0..part.rows).map(move |row| line_at(&records, row) as u32)
                 };
@@ -486,29 +574,32 @@ impl ColumnLines {
         })
     }
 
-    /// Add the lines at `rows` to `to`, each by itself.
-    pub(in crate::engine) fn push_to(
-        &self,
-        rows: impl Iterator<Item = usize>,
-        to: &mut GroupedLines,
-    ) -> Result<()> {
-        for row in rows {
-            let key = self.keys.iter().map(|values| values.cell(row).to_value());
-            let key: Vec<Value> = key.collect();
-            let inputs = self.inputs.iter().map(|(values, left_out)| {
-                let counts = !left_out.as_ref().is_some_and(|left_out| left_out[row]);
-                counts.then(|| values.cell(row).to_value())
-            });
-            let note = self.notes.of(row);
-            to.push(
-                line_at(&self.records, row),
-                &key.iter().collect::<Vec<_>>(),
-                Standing::from(note.status),
-                note.causes.clone(),
-                inputs.collect(),
-            )?;
-        }
-        Ok(())
+    /// The key values of the group of `line`.
+    pub(in crate::engine) fn key(&self, line: usize) -> impl Iterator<Item = Value> {
+        self.keys
+            .iter()
+            .map(move |values| values.cell(line).to_value())
+    }
+
+    /// What `line` gives to a measure. None when the filter of the measure leaves it out.
+    pub(in crate::engine) fn input(&self, line: usize, measure: usize) -> Option<Value> {
+        self.counts(line, measure)
+            .then(|| self.inputs[measure].0.cell(line).to_value())
+    }
+
+    /// Whether `line` gives anything to a measure.
+    pub(in crate::engine) fn counts(&self, line: usize, measure: usize) -> bool {
+        let left_out = &self.inputs[measure].1;
+        !left_out.as_ref().is_some_and(|left_out| left_out[line])
+    }
+
+    pub(in crate::engine) fn note(&self, line: usize) -> &Note {
+        self.notes.of(line)
+    }
+
+    /// The position of the record `line` was made from.
+    pub(in crate::engine) fn record(&self, line: usize) -> usize {
+        line_at(&self.records, line)
     }
 }
 

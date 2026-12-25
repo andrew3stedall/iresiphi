@@ -1,6 +1,5 @@
 //! Exact totals of each output's numeric columns: over every line, over those that
 //! resolved and over those that did not.
-use super::engine_error;
 use crate::model::*;
 use std::collections::BTreeMap;
 
@@ -33,50 +32,6 @@ pub(super) struct ScopeTotals {
 }
 
 impl ScopeTotals {
-    /// Add one output row; `matched` rows are comparable.
-    pub(super) fn add<'a>(
-        &mut self,
-        names: &BTreeMap<String, Numeric>,
-        value: impl Fn(usize, &str) -> &'a Value,
-        matched: bool,
-    ) -> Result<()> {
-        self.rows[0] += 1;
-        self.rows[if matched { 1 } else { 2 }] += 1;
-        for (i, (name, &kind)) in names.iter().enumerate() {
-            if !self.columns.contains_key(name) {
-                self.columns.insert(name.clone(), ColumnTotals::default());
-            }
-            let column = self.columns.get_mut(name).expect("just inserted");
-            let subset = if matched {
-                &mut column.comparable
-            } else {
-                &mut column.unresolved
-            };
-            match (value(i, name), kind) {
-                (Value::Null, Numeric::Int) => {
-                    add_int(&mut column.population, None);
-                    add_int(subset, None);
-                }
-                (Value::Null, Numeric::Decimal) => {
-                    add_decimal(&mut column.population, None);
-                    add_decimal(subset, None);
-                }
-                (Value::Int64 { value }, Numeric::Int) => {
-                    let v = value.parse::<i128>().map_err(engine_error)?;
-                    add_int(&mut column.population, Some(v));
-                    add_int(subset, Some(v));
-                }
-                (Value::Decimal { value }, Numeric::Decimal) => {
-                    let d = crate::scalar::Decimal::parse(value).map_err(engine_error)?;
-                    let v = (d.coefficient, d.scale);
-                    add_decimal(&mut column.population, Some(v));
-                    add_decimal(subset, Some(v));
-                }
-                _ => return Err(engine_error("numeric column holds a non-numeric value")),
-            }
-        }
-        Ok(())
-    }
     /// Add the totals of other rows of the same columns. Sums are exact, so
     /// the grouping of rows does not change them.
     pub(super) fn merge(&mut self, other: &ScopeTotals) {
@@ -105,13 +60,6 @@ impl Sum {
         } else {
             self.value += &other.value * ten(self.scale - other.scale);
         }
-    }
-}
-
-fn add_int(sum: &mut Sum, value: Option<i128>) {
-    match value {
-        None => sum.nulls += 1,
-        Some(v) => sum.value += v,
     }
 }
 

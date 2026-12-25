@@ -363,10 +363,8 @@ fn a_large_file_is_the_same_however_it_is_read() {
     let mut one = One::new("csv", &windows, settings);
     let (whole, report) = one.read();
     assert_eq!(rows(&report), expected);
-    // Read again in batches for the output.
     one.policy.limits.batch_rows = 700;
     let (batched, again) = one.read();
-    assert!(batched.get("streamed").is_some());
     assert_eq!(again.tables, report.tables);
     assert_eq!(json!(again.evidence), json!(report.evidence));
     for read in [whole, batched] {

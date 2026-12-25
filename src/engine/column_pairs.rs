@@ -893,7 +893,7 @@ mod tests {
         let places = Places::new(steps, vec![reference], vec![vec![read]]);
         let columns = columns.into_iter().map(Building::finish).collect();
         let table = Table::new(Arc::new(names), columns, count, places);
-        HeldRows::Columns(ColumnRows::new(Arc::new(table), 0))
+        HeldRows::Columns(ColumnRows::new(Arc::new(table)))
     }
 
     fn relationship(keys: usize, dated: bool) -> Relationship {

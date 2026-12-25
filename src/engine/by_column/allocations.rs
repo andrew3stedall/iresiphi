@@ -1,41 +1,39 @@
-//! Share quantities out over the members of a population by column. This gives what
-//! `crate::allocation` gives for one member after another, and leaves to it whatever fails
-//! or needs numbers of more than 128 bits.
+//! Share quantities out over the members of a population by column. `crate::allocation` has
+//! the rules, and divides the numbers that need more than 128 bits.
 use super::super::{
+    LINE_CHUNK,
     allocation_entries::{Entries, Shares, WeightReasons},
-    batches::LINE_CHUNK,
-    check,
+    check, engine_error,
     finished_rows::in_parts,
     lines::{Allocated, Inputs},
     lookups::Outcome,
     matched::MatchLists,
     status::RowStatus,
+    unmade,
 };
 use super::chunks::{Chunk, Columns, fields_of, marked};
 use super::reads::Reads;
 use crate::admission::{serialized_size, string_size};
-use crate::allocation::{self, Assignments, ColumnAssignments, Declared, Recipients};
+use crate::allocation::{self, Assignments, Declared, Recipients, Reference, ten};
 use crate::columns::{
-    self, Cell, Cells, Coefficients, Column, Decimals, NOWHERE, Nulls, Scales, Vector, digits,
-    part_of,
+    Cell, Cells, Coefficients, Column, Decimals, NOWHERE, Nulls, Scales, Vector, digits, part_of,
 };
-use crate::held::HeldRows;
 use crate::model::*;
-use crate::scalar::{Decimal, MAX_PRECISION};
+use crate::scalar::MAX_PRECISION;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 /// Members whose weights a worker calculates at a time.
 const PART_MEMBERS: usize = 16_384;
 /// The least amount that is no decimal.
 const TOO_LARGE: u128 = 10u128.pow(MAX_PRECISION as u32);
 
-/// Run `allocation` of `output` over every member of its population, by column when it can.
-/// The run holds `retained` bytes beside the entries. Gives what theirs are, too.
+/// Run `allocation` of `output` over every member of its population. The run holds
+/// `retained` bytes beside the entries. Gives what theirs are, too.
 pub(in crate::engine) fn allocate<'a>(
     reads: &mut Reads<'a>,
     inputs: Inputs<'a>,
@@ -50,6 +48,12 @@ pub(in crate::engine) fn allocate<'a>(
         ..
     } = inputs;
     let entries = Entries::new(records, matches, (output, allocation), cancel);
+    let members = Members::new(reads, inputs, &entries, (output, allocation))?;
+    let (count, bytes) = (members.count, members.bytes);
+    let retained = retained.saturating_add(bytes);
+    if retained > policy.limits.retained_bytes {
+        return Err(entries.over_retained_bytes(retained, count, policy.limits.retained_bytes));
+    }
     let declared = Declared {
         output,
         allocation,
@@ -57,35 +61,15 @@ pub(in crate::engine) fn allocate<'a>(
         diagnostic_values: policy.diagnostic_values,
         cancel,
     };
-    let within = policy.limits.retained_bytes.saturating_sub(retained);
-    let by_column = Members::new(reads, inputs, &entries, (output, allocation))
-        .filter(|members| members.bytes <= within)
-        .and_then(|members| {
-            let held = records.every(&output.anchor);
-            let reference = |member: u32| held.at(member as usize).reference();
-            let outcome = members.allocate(&declared, reference)?;
-            Some((
-                outcome,
-                members.weight_reasons,
-                members.count,
-                members.bytes,
-            ))
-        });
-    let (mut outcome, weight_reasons, count, bytes) = match by_column {
-        Some(made) => made,
-        None => {
-            let made = entries.all(policy, retained)?;
-            let outcome = allocation::allocate(&declared, &made.members)?;
-            let count = made.members.len();
-            (outcome, made.weight_reasons, count, made.bytes)
-        }
-    };
+    let held = records.every(&output.anchor);
+    let reference = |member: u32| held.at(member as usize).reference();
+    let mut outcome = members.allocate(&declared, &reference)?;
     outcome.summary["entries"] = count.into();
     outcome.summary["entry_bytes"] = bytes.into();
     let allocated = Allocated {
         declared: allocation,
         outcome,
-        weight_reasons,
+        weight_reasons: members.weight_reasons,
     };
     Ok((allocated, bytes))
 }
@@ -106,6 +90,41 @@ struct Members {
     weight_reasons: WeightReasons,
     /// The serialized bytes of their entries.
     bytes: usize,
+}
+
+/// What the weights and the filter of `shares` read of each of the `count` members, and the
+/// members for which the lookups of a weight say more than its value. None when no column
+/// holds it.
+fn columns_of<'a>(
+    reads: &mut Reads<'a>,
+    inputs: Inputs<'a>,
+    shares: &Shares<'a>,
+    (output, count): (&'a Output, usize),
+) -> Option<(Columns<'a>, Vec<bool>)> {
+    let Shares {
+        features,
+        recipient_filter,
+        weight,
+    } = shares;
+    // Lookups that a filter reads do not say anything of a member.
+    let (mut weighing, mut choosing) = (BTreeSet::new(), BTreeSet::new());
+    fields_of(weight.expr, features, &mut weighing)?;
+    if let Some(filter) = recipient_filter {
+        fields_of(filter.expr, features, &mut choosing)?;
+    }
+    let mut columns = Columns::default();
+    let mut odd = vec![false; count];
+    for name in weighing.union(&choosing) {
+        let says_more = columns.add_field(reads, &output.anchor, *name)?;
+        if let Some(marks) = says_more.filter(|_| weighing.contains(name)) {
+            let marked = odd.iter_mut().zip(&*marks);
+            marked.for_each(|(odd, own)| *odd |= own);
+        }
+    }
+    for expression in recipient_filter.iter().chain([weight]) {
+        columns.add_totals(reads, expression, features, inputs.matches)?;
+    }
+    Some((columns, odd))
 }
 
 /// Some members that follow each other.
@@ -144,66 +163,46 @@ fn weigh<'a>(chunk: &Chunk<'_, 'a>, shares: &Shares<'a>) -> Option<Weighed> {
 }
 
 impl Members {
-    /// None when a member has to be made by itself for what is wrong with it, or when no
-    /// column holds what the allocation reads.
     fn new<'a>(
         reads: &mut Reads<'a>,
         inputs: Inputs<'a>,
         entries: &Entries<'a>,
         (output, allocation): (&'a Output, &'a Allocation),
-    ) -> Option<Self> {
+    ) -> Result<Self> {
         let Inputs {
-            records, matches, ..
+            records,
+            matches,
+            cancel,
+            ..
         } = inputs;
-        let population = records.populations.get(&output.anchor)?;
-        let count = population.len();
-        if count == 0
-            || !columns::used()
-            || count >= NOWHERE as usize
-            || matches!(records.sources[&population.recipients], HeldRows::Keys(_))
-        {
-            return None;
+        let count = records.count(&output.anchor);
+        let no_column = || {
+            let name = &allocation.name;
+            unmade(
+                cancel,
+                format!("no column holds what allocation {name} reads"),
+            )
+        };
+        if count >= NOWHERE as usize {
+            return Err(no_column());
         }
-        let Shares {
-            features,
-            recipient_filter,
-            weight,
-        } = &entries.shares;
-        // Lookups that a filter reads do not say anything of a member.
-        let (mut weighing, mut choosing) = (BTreeSet::new(), BTreeSet::new());
-        fields_of(weight.expr, features, &mut weighing)?;
-        if let Some(filter) = recipient_filter {
-            fields_of(filter.expr, features, &mut choosing)?;
-        }
-        let mut columns = Columns::default();
-        let mut odd = vec![false; count];
-        for name in weighing.union(&choosing) {
-            let says_more = columns.add_field(reads, &output.anchor, *name)?;
-            if let Some(marks) = says_more.filter(|_| weighing.contains(name)) {
-                odd.iter_mut()
-                    .zip(&*marks)
-                    .for_each(|(odd, own)| *odd |= own);
-            }
-        }
-        for expression in recipient_filter.iter().chain([weight]) {
-            columns.add_totals(reads, expression, features, matches)?;
-        }
+        let (columns, odd) =
+            columns_of(reads, inputs, &entries.shares, (output, count)).ok_or_else(no_column)?;
         let mut parts = Vec::new();
-        let made = in_parts(
+        in_parts(
             0..count,
             part_of(PART_MEMBERS),
-            inputs.cancel,
+            cancel,
             |part| {
-                let chunk = Chunk::new(&columns, features, &output.id, part);
-                Ok(weigh(&chunk, &entries.shares))
+                let features = &entries.shares.features;
+                let chunk = Chunk::new(&columns, features, &output.id, part.clone());
+                weigh(&chunk, &entries.shares).ok_or_else(|| entries.first_error(part))
             },
             |part| {
                 parts.push(part);
                 Ok(())
             },
-        );
-        made.ok()?;
-        let parts: Vec<Weighed> = parts.into_iter().collect::<Option<_>>()?;
+        )?;
         let any_left_out = parts.iter().any(|part| part.left_out.is_some());
         let left_out = any_left_out.then(|| {
             let mut all = Vec::with_capacity(count);
@@ -216,10 +215,10 @@ impl Members {
             all
         });
         let weights = parts.into_iter().map(|part| (part.weights, part.count));
-        let weights = Vector::join(weights.collect())?;
+        let weights = Vector::join(weights.collect()).ok_or_else(no_column)?;
 
-        let outcomes = matches.outcomes.get(&allocation.via)?;
-        let found = matches.candidates.get(&allocation.via)?;
+        let outcomes = &matches.outcomes[&allocation.via];
+        let found = &matches.candidates[&allocation.via];
         let unresolved = outcomes.odd(|outcome| outcome.status != RowStatus::Matched);
         let partitions = match (found, &unresolved) {
             (MatchLists::Single(all), None) => Arc::clone(all),
@@ -252,7 +251,7 @@ impl Members {
             count,
             left_out,
             weights,
-            identity: identity.collect::<Option<_>>()?,
+            identity: identity.collect::<Option<_>>().ok_or_else(no_column)?,
             partitions,
             without,
             weight_reasons: WeightReasons::new(),
@@ -260,35 +259,34 @@ impl Members {
         };
         members.find_reasons(&odd, entries)?;
         members.bytes = members.entry_bytes()?;
-        Some(members)
+        Ok(members)
     }
 
     fn is_recipient(&self, member: usize) -> bool {
         !self.left_out.as_ref().is_some_and(|out| out[member])
     }
 
-    /// Make the recipients among the `odd` members by themselves, for what the lookups that
-    /// their weights read say. None when they are too many, or one of them fails.
-    fn find_reasons(&mut self, odd: &[bool], entries: &Entries<'_>) -> Option<()> {
+    /// Find what the lookups say that the weights of the recipients among the `odd` members
+    /// read.
+    fn find_reasons(&mut self, odd: &[bool], entries: &Entries<'_>) -> Result<()> {
         let odd = marked(odd).into_iter().map(|member| member as usize);
         let odd: Vec<usize> = odd.filter(|&member| self.is_recipient(member)).collect();
-        if odd.len() > self.count / 2 {
-            return None;
-        }
         for members in odd.chunks(LINE_CHUNK) {
-            let fetched = entries.fetch(members).ok()?;
+            check(entries.cancel)?;
+            let fetched = entries.fetch(members);
             for &member in members {
-                let (_, reasons) = entries.member(member, &fetched).ok()?;
+                let reasons = entries.check(member, &fetched)?;
                 if !reasons.is_empty() {
                     self.weight_reasons.insert(member, reasons);
                 }
             }
         }
-        Some(())
+        Ok(())
     }
 
-    /// What an entry for each of them takes, as `entry_size` measures it.
-    fn entry_bytes(&self) -> Option<usize> {
+    /// What an entry for each of them takes as JSON: a list of its identity, whether it is a
+    /// recipient, its weight, its partition, why it has none and what its lookups say.
+    fn entry_bytes(&self) -> Result<usize> {
         let fixed = "[[],true,,,,[]]".len() + self.identity.len().saturating_sub(1);
         let left_out = self.left_out.iter().flatten();
         let mut bytes = self.count * fixed + left_out.filter(|out| **out).count();
@@ -308,56 +306,101 @@ impl Members {
         for reasons in self.weight_reasons.values() {
             let reasons = reasons.iter().map(|own| (own.status, &own.reason));
             let reasons: Vec<(RowStatus, &Option<String>)> = reasons.collect();
-            bytes += serialized_size(&reasons).ok()? - "[]".len();
+            bytes += serialized_size(&reasons).map_err(engine_error)? - "[]".len();
         }
-        Some(bytes)
+        Ok(bytes)
     }
 
-    /// Their weights at the largest scale of a recipient's, and that scale. None when one is
-    /// not allowed or has too many digits.
-    fn scaled_weights(&self, allocation: &Allocation) -> Option<(Vec<u128>, u8)> {
+    /// Fail when a recipient weighs less than zero, or has no weight and needs one.
+    fn check_weights(&self, declared: &Declared<'_>, reference: Reference<'_>) -> Result<()> {
+        let rows = self.count;
+        let missing = self.weights.nulls(rows);
+        let is_missing = |member: usize| missing.as_ref().is_some_and(|all| all[member]);
+        let recipients = (0..rows).filter(|&member| self.is_recipient(member));
+        let those = |is: &dyn Fn(usize) -> bool| -> Vec<u32> {
+            let those = recipients.clone().filter(|&member| is(member));
+            those.map(|member| member as u32).collect()
+        };
+        let is_below_zero = |member: usize| match self.weights.cell(member) {
+            Cell::Int64(weight) => weight < 0,
+            Cell::Decimal(weight) => weight.coefficient < 0,
+            _ => false,
+        };
+        let negative = those(&is_below_zero);
+        if !negative.is_empty() {
+            return Err(declared.negative_weights(&negative, reference));
+        }
+        if declared.allocation.null_weight != Some(NullWeight::Zero) && missing.is_some() {
+            let null = those(&is_missing);
+            if !null.is_empty() {
+                return Err(declared.null_weights(&null, reference));
+            }
+        }
+        Ok(())
+    }
+
+    /// Their weights at the largest scale of a recipient's, and that scale. None when they
+    /// are no numbers.
+    fn scaled_weights(&self) -> Option<(Weights, u8)> {
         let missing = self.weights.nulls(self.count);
         let is_missing = |member: usize| missing.as_ref().is_some_and(|all| all[member]);
-        let null_is_zero = allocation.null_weight == Some(NullWeight::Zero);
-        if !null_is_zero && (0..self.count).any(|at| is_missing(at) && self.is_recipient(at)) {
-            return None;
-        }
-        if missing.as_ref().is_some_and(|all| !all.contains(&false)) {
-            return Some((vec![0; self.count], 0));
+        if (0..self.count).all(is_missing) {
+            return Some((Weights::Narrow(vec![0; self.count]), 0));
         }
         if let Some(all) = self.weights.integers(self.count) {
             let weight = |(at, &weight): (usize, &i64)| match is_missing(at) {
-                true => Some(0),
-                false => u128::try_from(weight).ok(),
+                true => 0,
+                false => u128::from(weight.unsigned_abs()),
             };
             let weights = all.iter().enumerate().map(weight);
-            return Some((weights.collect::<Option<_>>()?, 0));
+            return Some((Weights::Narrow(weights.collect()), 0));
         }
         let all = self.weights.decimals(self.count)?;
         let present = all.iter().enumerate().filter(|(at, _)| !is_missing(*at));
         let scale = present.map(|(_, weight)| weight.scale).max()?;
-        let weight = |(at, weight): (usize, &Decimal)| {
-            if is_missing(at) {
-                return Some(0);
+        let each = all
+            .iter()
+            .enumerate()
+            .map(|(at, weight)| match is_missing(at) {
+                true => (0, 0),
+                false => (weight.coefficient.unsigned_abs(), scale - weight.scale),
+            });
+        let narrow = each.clone().map(|(weight, places)| {
+            let factor = 10u128.checked_pow(places.into())?;
+            weight.checked_mul(factor)
+        });
+        let weights = match narrow.collect() {
+            Some(narrow) => Weights::Narrow(narrow),
+            None => {
+                let wide = each.map(|(weight, places)| BigInt::from(weight) * ten(places.into()));
+                Weights::Wide(wide.collect())
             }
-            let factor = 10u128.checked_pow(u32::from(scale - weight.scale))?;
-            u128::try_from(weight.coefficient).ok()?.checked_mul(factor)
         };
-        let weights = all.iter().enumerate().map(weight);
-        Some((weights.collect::<Option<_>>()?, scale))
+        Some((weights, scale))
     }
 
     /// Share the quantities out over them.
     fn allocate(
         &self,
         declared: &Declared<'_>,
-        reference: impl Fn(u32) -> SourceReference,
-    ) -> Option<allocation::Outcome> {
-        let allocation = declared.allocation;
-        let (weights, weight_scale) = self.scaled_weights(allocation)?;
-        let mut divided = Divided::new(self, weights, declared);
-        let shared = declared.share(weight_scale, &mut divided).ok()?;
-        let values = divided.values(allocation.scale);
+        reference: Reference<'_>,
+    ) -> Result<allocation::Outcome> {
+        self.check_weights(declared, reference)?;
+        let weights = self.scaled_weights();
+        let weights = weights.ok_or_else(|| declared.not_numeric())?;
+        self.share_out(declared, reference, weights)
+    }
+
+    /// The same for `weights` that have a scale.
+    fn share_out(
+        &self,
+        declared: &Declared<'_>,
+        reference: Reference<'_>,
+        (weights, weight_scale): (Weights, u8),
+    ) -> Result<allocation::Outcome> {
+        let mut divided = Divided::new(self, weights, (declared, reference));
+        let shared = declared.share(weight_scale, &mut divided)?;
+        let values = divided.values(declared.allocation.scale);
 
         let mut without = self.without.iter().peekable();
         let mut texts: BTreeMap<Option<&str>, Arc<str>> = BTreeMap::new();
@@ -376,15 +419,14 @@ impl Members {
         let samples = samples.map(|(member, _)| reference(*member));
         let missing = (unresolved.len(), samples.collect());
         let left_out = self.left_out.iter().flatten().filter(|out| **out).count();
-        let assignments = Assignments::Columns(ColumnAssignments {
+        let assignments = Assignments {
             values,
             weights: self.weights.clone(),
             left_out: self.left_out.clone(),
             partitions: Arc::clone(&self.partitions),
             unresolved,
-        });
-        let outcome = declared.outcome(shared, assignments, self.count - left_out, missing);
-        outcome.ok()
+        };
+        declared.outcome(shared, assignments, self.count - left_out, missing)
     }
 
     /// The order of the identities of two members.
@@ -402,13 +444,28 @@ impl Members {
     }
 }
 
+/// The weights of all members at one scale.
+enum Weights {
+    Narrow(Vec<u128>),
+    /// When one of them does not fit.
+    Wide(Vec<BigInt>),
+}
+
+impl Weights {
+    fn of(&self, member: u32) -> BigInt {
+        match self {
+            Self::Narrow(all) => all[member as usize].into(),
+            Self::Wide(all) => all[member as usize].clone(),
+        }
+    }
+}
+
 /// The recipients of each partition, and what they get.
 struct Divided<'m> {
     members: &'m Members,
-    residual: ResidualPolicy,
-    cancel: &'m AtomicBool,
-    /// The weight of each member at one scale.
-    weights: Vec<u128>,
+    declared: &'m Declared<'m>,
+    reference: Reference<'m>,
+    weights: Weights,
     /// The recipients, those of one partition after those of another, in member order.
     recipients: Vec<u32>,
     /// Where those of each partition start, and where the last ones end.
@@ -420,7 +477,11 @@ struct Divided<'m> {
 }
 
 impl<'m> Divided<'m> {
-    fn new(members: &'m Members, weights: Vec<u128>, declared: &'m Declared<'_>) -> Self {
+    fn new(
+        members: &'m Members,
+        weights: Weights,
+        (declared, reference): (&'m Declared<'m>, Reference<'m>),
+    ) -> Self {
         let mut starts = vec![0; declared.quantities.len() + 1];
         let each = members.partitions.iter().zip(0..);
         let each = each.filter(|&(&partition, member)| {
@@ -443,8 +504,8 @@ impl<'m> Divided<'m> {
         }
         Self {
             members,
-            residual: declared.allocation.residual,
-            cancel: declared.cancel,
+            declared,
+            reference,
             weights,
             recipients,
             starts,
@@ -453,18 +514,26 @@ impl<'m> Divided<'m> {
         }
     }
 
+    /// Where the recipients of `partition` are among all of them.
+    fn places(&self, partition: usize) -> Range<usize> {
+        self.starts[partition]..self.starts[partition + 1]
+    }
+
     /// Divide `quantity` by the weights of the recipients of `partition`. Gives the sum of
     /// what they get. None when a number is too large.
     fn divide(&mut self, partition: usize, quantity: u128) -> Option<u128> {
-        let recipients = self.starts[partition]..self.starts[partition + 1];
-        let recipients = &self.recipients[recipients];
-        let weights = recipients.iter().map(|&at| self.weights[at as usize]);
+        let recipients = &self.recipients[self.places(partition)];
+        let Weights::Narrow(weights) = &self.weights else {
+            return None;
+        };
+        let residual = self.declared.allocation.residual;
+        let weights = recipients.iter().map(|&at| weights[at as usize]);
         let total = weights.clone().try_fold(0u128, u128::checked_add)?;
         let mut remainders = Vec::with_capacity(recipients.len());
         let mut sum = 0u128;
         for (&member, weight) in recipients.iter().zip(weights) {
             let (mut amount, left) = divide(quantity.checked_mul(weight)?, total);
-            match self.residual {
+            match residual {
                 ResidualPolicy::LargestRemainder => remainders.push(left),
                 ResidualPolicy::Report => {
                     let half = left.cmp(&(total - left));
@@ -475,7 +544,7 @@ impl<'m> Divided<'m> {
             sum = sum.checked_add(amount)?;
             self.assigned[member as usize] = i128::try_from(amount).ok()?;
         }
-        if self.residual == ResidualPolicy::LargestRemainder {
+        if residual == ResidualPolicy::LargestRemainder {
             // Fewer units than there are recipients, one each for those that come first.
             let left = usize::try_from(quantity - sum).ok()?;
             let mut first: Vec<u32> = (0..recipients.len() as u32).collect();
@@ -501,6 +570,30 @@ impl<'m> Divided<'m> {
         Some(sum)
     }
 
+    /// The same for numbers of any size.
+    fn divide_exactly(&mut self, partition: usize, quantity: &BigInt) -> Result<BigInt> {
+        let Declared {
+            allocation, cancel, ..
+        } = self.declared;
+        let recipients = &self.recipients[self.places(partition)];
+        let weights: Vec<BigInt> = recipients.iter().map(|&at| self.weights.of(at)).collect();
+        let mut first: Vec<usize> = (0..recipients.len()).collect();
+        first.sort_by(|&a, &b| self.members.compare_identity(recipients[a], recipients[b]));
+        let mut ranks = vec![0; first.len()];
+        for (rank, place) in first.into_iter().enumerate() {
+            ranks[place] = rank;
+        }
+        let amounts = allocation::split(quantity, &weights, allocation.residual, &ranks, cancel)?;
+        for (&member, amount) in recipients.iter().zip(&amounts) {
+            let amount = amount.to_i128();
+            let amount = amount.filter(|amount| amount.unsigned_abs() < TOO_LARGE);
+            let too_large = || self.declared.too_large((self.reference)(member));
+            self.assigned[member as usize] = amount.ok_or_else(too_large)?;
+            self.missing[member as usize] = false;
+        }
+        Ok(amounts.iter().sum())
+    }
+
     /// The amounts, which have `scale` decimal places.
     fn values(self, scale: u8) -> Vector {
         let narrow = self.assigned.iter().map(|&amount| i64::try_from(amount));
@@ -522,23 +615,30 @@ impl<'m> Divided<'m> {
 
 impl Recipients for Divided<'_> {
     fn of(&self, partition: usize) -> (usize, BigInt) {
-        let recipients = &self.recipients[self.starts[partition]..self.starts[partition + 1]];
-        let weights = recipients.iter().map(|&at| self.weights[at as usize]);
-        let sum = weights.clone().try_fold(0u128, u128::checked_add);
-        let sum = sum.map_or_else(|| weights.map(BigInt::from).sum(), BigInt::from);
-        (recipients.len(), sum)
+        let recipients = &self.recipients[self.places(partition)];
+        let sum = match &self.weights {
+            Weights::Narrow(all) => {
+                let mut weights = recipients.iter().map(|&at| all[at as usize]);
+                weights.try_fold(0u128, u128::checked_add)
+            }
+            Weights::Wide(_) => None,
+        };
+        let exact = || recipients.iter().map(|&at| self.weights.of(at)).sum();
+        (recipients.len(), sum.map_or_else(exact, BigInt::from))
     }
 
     fn share(&mut self, partition: usize, units: &BigInt) -> Result<(BigInt, BigInt)> {
-        check(self.cancel)?;
-        let quantity = units.abs().to_u128();
-        let sum = quantity.and_then(|quantity| self.divide(partition, quantity));
-        // The caller then leaves the allocation to the calculation by member.
-        let too_large = || Error::new("INTERNAL_ERROR", Phase::Allocation, "a number is too large");
-        let mut sum = BigInt::from(sum.ok_or_else(too_large)?);
+        check(self.declared.cancel)?;
+        let quantity = units.abs();
+        let sum = quantity.to_u128();
+        let sum = sum.and_then(|quantity| self.divide(partition, quantity));
+        let mut sum = match sum {
+            Some(sum) => sum.into(),
+            None => self.divide_exactly(partition, &quantity)?,
+        };
         if units.is_negative() {
             sum = -sum;
-            for &member in &self.recipients[self.starts[partition]..self.starts[partition + 1]] {
+            for &member in &self.recipients[self.places(partition)] {
                 self.assigned[member as usize] *= -1;
             }
         }
@@ -560,9 +660,9 @@ fn divide(number: u128, by: u128) -> (u128, u128) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::allocation::Member;
     use crate::columns::Building;
-    use serde_json::json;
+    use serde_json::{Value as Json, json};
+    use std::sync::atomic::AtomicBool;
 
     struct Random(u64);
 
@@ -602,6 +702,16 @@ mod tests {
             fingerprint: "f".into(),
             location,
         }
+    }
+
+    /// One member of a population.
+    struct Member {
+        reference: SourceReference,
+        identity: Vec<Value>,
+        recipient: bool,
+        weight: Value,
+        partition: Option<usize>,
+        via: Option<String>,
     }
 
     /// Members whose weights have about `digits` digits.
@@ -659,18 +769,40 @@ mod tests {
         }
     }
 
+    /// What comes of an allocation, in full.
+    fn told(made: Result<allocation::Outcome>, count: usize) -> Json {
+        match made {
+            Err(error) => json!(error),
+            Ok(outcome) => {
+                let member = |at| {
+                    let member = outcome.member(at);
+                    let told = json!([member.value, member.unresolved, member.recipient]);
+                    json!([told, outcome.evidence(at)])
+                };
+                json!({
+                    "members": (0..count).map(member).collect::<Vec<_>>(),
+                    "unresolved": outcome.unresolved().collect::<Vec<_>>(),
+                    "partitions": outcome.partitions,
+                    "summary": outcome.summary,
+                    "warnings": outcome.warnings,
+                })
+            }
+        }
+    }
+
+    /// Dividing machine integers gives what the exact division gives.
     #[test]
-    fn shares_are_those_of_the_calculation_by_member() {
+    fn shares_are_the_same_with_numbers_of_any_size() {
         let output = json!({"id": "out", "anchor": "people", "columns": []});
         let output: Output = serde_json::from_value(output).unwrap();
         let cancel = AtomicBool::new(false);
-        // How many cases went by column, by their policy, and how many had wide numbers.
+        // How many cases were shared out, by their policy, and how many had wide numbers.
         let (mut made, mut wide) = ([0; 2], 0);
         for seed in 0..3000 {
             let random = &mut Random(seed);
             (0..3).for_each(|_| _ = random.below(2));
             let partitions = 1 + random.below(4);
-            let digits = [1, 2, 6, 18, 25][random.below(5) as usize];
+            let digits = [1, 2, 6, 18, 25, 38][random.below(6) as usize];
             let count = random.below(60) as usize;
             let members = members(random, count, partitions, digits);
             let scale = random.below(5) as u8;
@@ -714,33 +846,66 @@ mod tests {
                 diagnostic_values: false,
                 cancel: &cancel,
             };
-            let expected = allocation::allocate(&declared, &members);
             let columns = by_column(&members);
-            let found = columns.allocate(&declared, |at| members[at as usize].reference.clone());
-            let Some(found) = found else { continue };
-            let expected = expected.expect("what fails is left to the calculation by member");
-            made[residual] += 1;
-            wide += usize::from(digits > 18);
-            for member in 0..count {
-                assert_eq!(found.evidence(member), expected.evidence(member), "{seed}");
-                let (found, expected) = (found.member(member), expected.member(member));
-                assert_eq!(found.value, expected.value, "{seed}");
-                assert_eq!(found.unresolved, expected.unresolved, "{seed}");
-                assert_eq!(found.recipient, expected.recipient, "{seed}");
-            }
-            assert_eq!(found.unresolved(), expected.unresolved(), "{seed}");
-            assert_eq!(found.partitions, expected.partitions, "{seed}");
-            assert_eq!(found.summary, expected.summary, "{seed}");
-            assert_eq!(json!(found.warnings), json!(expected.warnings), "{seed}");
-            let (found, expected) = (found.values().unwrap(), expected.values().unwrap());
-            for member in 0..count {
-                let of = |values: &Vector| values.cell(member).to_value();
-                assert_eq!(of(&found), of(&expected), "{seed}");
-            }
+            let reference = |at: u32| members[at as usize].reference.clone();
+            let found = columns.allocate(&declared, &reference);
+            made[residual] += usize::from(found.is_ok());
+            wide += usize::from(found.is_ok() && digits > 18);
+            let exactly = columns.scaled_weights().map(|(weights, scale)| {
+                let each = (0..count as u32).map(|member| weights.of(member));
+                (Weights::Wide(each.collect()), scale)
+            });
+            let exactly = columns
+                .check_weights(&declared, &reference)
+                .and_then(|()| columns.share_out(&declared, &reference, exactly.unwrap()));
+            let found = told(found, count);
+            assert_eq!(found, told(exactly, count), "{seed}");
         }
         assert!(
             made.iter().all(|made| *made > 500) && wide > 100,
             "{made:?} {wide}"
         );
+    }
+
+    #[test]
+    fn a_share_that_no_decimal_holds_names_its_recipient() {
+        let output = json!({"id": "out", "anchor": "people", "columns": []});
+        let output: Output = serde_json::from_value(output).unwrap();
+        let allocation = json!({
+            "name": "share", "quantity": {"source": "q", "field": "amount"},
+            "partition": ["key"], "via": "via", "scale": 4,
+            "weight": {"op": "field", "source": "people", "field": "weight"},
+            "residual": "report",
+        });
+        let allocation: Allocation = serde_json::from_value(allocation).unwrap();
+        let amount = ("amount".to_owned(), decimal(10i128.pow(36), 0));
+        let quantities = [Row {
+            fields: [amount].into_iter().collect(),
+            raw: Default::default(),
+            reference: reference("q".into()),
+        }];
+        let declared = Declared {
+            output: &output,
+            allocation: &allocation,
+            quantities: &quantities,
+            diagnostic_values: false,
+            cancel: &AtomicBool::new(false),
+        };
+        let member = |weight: i128| Member {
+            reference: reference(weight.to_string()),
+            identity: vec![decimal(weight, 0), decimal(0, 0)],
+            recipient: true,
+            weight: decimal(weight, 0),
+            partition: Some(0),
+            via: None,
+        };
+        let members = [member(1), member(1000)];
+        let columns = by_column(&members);
+        let error = columns
+            .allocate(&declared, &|at| members[at as usize].reference.clone())
+            .err()
+            .expect("the second share has 40 digits");
+        assert_eq!(error.code, "ARITHMETIC_OVERFLOW");
+        assert_eq!(error.samples[0].location, "1000");
     }
 }

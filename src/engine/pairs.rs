@@ -1,7 +1,7 @@
 //! Find, for each record on one side of a relationship, the records on the other
 //! side that match it.
 use super::{
-    batches::LINE_CHUNK,
+    LINE_CHUNK,
     calculated_keys::{CalculatedKeys, KeyValues},
     check,
     column_pairs::{self, ColumnIndex},

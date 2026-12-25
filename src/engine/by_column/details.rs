@@ -5,7 +5,7 @@ use super::expressions::{Expressions, Found};
 use super::reads::Reads;
 use super::reductions::{Reduction, Segments};
 use crate::columns::calculate::is_true;
-use crate::columns::{At, Cell, Column, Nulls, Vector};
+use crate::columns::{At, Cell, Nulls, Vector};
 use crate::engine::{lookups::Matches, matched::MatchLists};
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,10 +18,10 @@ pub(super) struct Details<'a> {
     source: &'a str,
     /// What is reduced: a calculation, or else a field.
     calculation: Option<&'a Expr>,
-    field: Option<Arc<Column>>,
+    field: Option<Vector>,
     filter: Option<&'a Expr>,
     /// The fields that the calculation and the filter read.
-    columns: BTreeMap<&'a str, Arc<Column>>,
+    columns: BTreeMap<&'a str, Vector>,
     /// The total of no record when the records are declared complete.
     empty: Option<Value>,
     /// The detail records of each line.
@@ -66,11 +66,17 @@ impl Reached {
         *self.starts.last().expect("the end of the last line")
     }
 
-    /// The values that the records have in `column`.
-    fn read(&self, column: &Arc<Column>) -> Vector {
-        Vector {
-            column: Arc::clone(column),
-            at: At::Each(Arc::clone(&self.positions), self.first),
+    /// The values that the records have among those of `all`.
+    fn read(&self, all: &Vector) -> Vector {
+        match all.at {
+            At::From(0) => Vector {
+                column: Arc::clone(&all.column),
+                at: At::Each(Arc::clone(&self.positions), self.first),
+            },
+            _ => {
+                let positions = &self.positions[self.first..][..self.len()];
+                all.pick(&Arc::new(positions.to_vec()))
+            }
         }
     }
 }
@@ -85,7 +91,7 @@ pub(super) fn line_at(lines: &At, row: usize) -> usize {
 }
 
 impl<'a> Details<'a> {
-    /// None when no column holds what the total reads.
+    /// None when the total reads anything but its detail records.
     pub(super) fn new(
         total: &DetailAggregate<'a>,
         reads: &mut Reads<'a>,
@@ -102,10 +108,10 @@ impl<'a> Details<'a> {
             if from != source || !path.is_empty() {
                 return None;
             }
-            columns.insert(field, reads.column(source, field)?);
+            columns.insert(field, reads.own(source, field)?);
         }
         let field = match (total.calculation, total.field) {
-            (None, Some(field)) => Some(reads.column(source, field)?),
+            (None, Some(field)) => Some(reads.own(source, field)?),
             _ => None,
         };
         Some(Self {

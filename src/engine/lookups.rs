@@ -1,8 +1,8 @@
 //! Match the records of every relationship, decide how each lookup resolved, and
 //! read values through the ones that did.
 use super::{
+    LINE_CHUNK,
     agreement::{candidates_agree_for_rel, read_fields_by_relationship},
-    batches::LINE_CHUNK,
     calculated_keys::{KeyValues, calculate, searched_keys},
     check,
     matched::{MatchLists, Outcomes},
@@ -10,7 +10,7 @@ use super::{
     populations::{DERIVED_PERIOD, derived_periods},
     progress::Progress,
     reading::pushed_eligibility_note,
-    records::{Records, View},
+    records::{Fetched, Records},
     relationship,
     status::RowStatus,
 };
@@ -391,14 +391,11 @@ impl<'a> Matcher<'a, '_> {
             return Err(self.violation(&sides, &claims.violating));
         }
         let agreed = candidates_agree_for_rel(
-            records,
             rel,
             right,
             &pairs.found,
             &claims.shared,
             self.read_fields.get(&rel.id).unwrap_or(&BTreeSet::new()),
-            self.policy,
-            self.cancel,
         )?;
         let to_one = rel.cardinality != Cardinality::OneToMany;
         let usual = Outcome::new(rel, RowStatus::Matched, None);
@@ -949,7 +946,7 @@ fn collect_upstream_agreed(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_path(
     recipe: &Recipe,
-    sources: &View<'_>,
+    records: &Fetched,
     matches: &Matches,
     (anchor, row): (&str, usize),
     reasons: &mut Vec<Outcome>,
@@ -991,7 +988,7 @@ pub(super) fn resolve_path(
             source.to_string(),
         ));
     }
-    Ok(sources
+    Ok(records
         .row(current, position)
         .fields
         .get(field)

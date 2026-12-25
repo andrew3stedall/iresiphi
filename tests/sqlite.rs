@@ -1304,37 +1304,27 @@ fn sibling_reductions_numeric_affinity_and_delivery_budgets() {
     // Find the smallest successful delivery budget, then show that it admits
     // the reduced run while a full scan exceeds it. This tests the public
     // accounting without coupling to the serialized Row representation.
-    for retained in [false, true] {
-        let mut f = colocated_fixture().placed(Placement::RequireSource);
-        database(
-            &f.bindings["orders"].path.first(),
-            &[
-                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100) INSERT INTO customers SELECT 'unused-' || i,'Unused',NULL FROM n",
-            ],
-        );
-        let (mut low, mut high) = (1, 100_000);
-        while low < high {
-            let mid = (low + high) / 2;
-            if retained {
-                f.policy.limits.retained_bytes = mid;
-            } else {
-                f.policy.limits.batch_bytes = mid;
-            }
-            if f.run().status.as_str().starts_with("succeeded") {
-                high = mid;
-            } else {
-                low = mid + 1;
-            }
-        }
-        if retained {
-            f.policy.limits.retained_bytes = low;
+    let mut f = colocated_fixture().placed(Placement::RequireSource);
+    database(
+        &f.bindings["orders"].path.first(),
+        &[
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000) INSERT INTO customers SELECT 'unused-' || i,'Unused',NULL FROM n",
+        ],
+    );
+    let (mut low, mut high) = (1, 100_000);
+    while low < high {
+        let mid = (low + high) / 2;
+        f.policy.limits.retained_bytes = mid;
+        if f.run().status.as_str().starts_with("succeeded") {
+            high = mid;
         } else {
-            f.policy.limits.batch_bytes = low;
+            low = mid + 1;
         }
-        f.succeeded();
-        f.policy.placement = Placement::Local;
-        assert_eq!(f.failure().code, "RESOURCE_LIMIT");
     }
+    f.policy.limits.retained_bytes = low;
+    f.succeeded();
+    f.policy.placement = Placement::Local;
+    assert_eq!(f.failure().code, "RESOURCE_LIMIT");
 }
 
 #[test]
@@ -1498,16 +1488,16 @@ fn rename_column(f: &mut Fixture, source: usize, table: &str, from: &str, to: &s
 }
 
 #[test]
-fn a_streamed_anchor_read_again_is_not_checked_again() {
+fn a_source_is_checked_once_whatever_the_batch_size() {
     check_queries::watch();
     let mut f = fixture().placed(Placement::PreferSource);
-    rename_column(&mut f, 0, "orders", "net", "net_streamed_once");
+    rename_column(&mut f, 0, "orders", "net", "net_checked_once");
+    f.policy.limits.batch_rows = 1;
     let run = f.succeeded();
     let read = &run.manifest["sources"]["orders"];
     assert_eq!(read["placement"]["scan"], "source", "{read}");
-    assert_eq!(read["streamed"]["reads"], 2, "{read}");
     assert_eq!(rows(&run).len(), 4);
-    assert_eq!(check_queries::of("net_streamed_once"), 1);
+    assert_eq!(check_queries::of("net_checked_once"), 1);
 }
 
 #[test]

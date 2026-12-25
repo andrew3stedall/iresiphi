@@ -1,9 +1,7 @@
 //! Calculate the keys of a relationship that are not fields of its records, one value
 //! for each record of a side.
 use super::{
-    at_record,
-    batches::LINE_CHUNK,
-    check,
+    LINE_CHUNK, at_record, check,
     lookups::{EachReads, KeyReads},
     pairs::PARALLEL_LEFT,
 };

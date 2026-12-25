@@ -1,7 +1,6 @@
 //! Calculate by column what an output makes of the finished rows of another: the lines of
 //! its groups, or a row of its own for each.
-use super::super::grouped_lines::key_names;
-use super::details::for_each_marked;
+use super::super::groups::key_names;
 use super::expressions::{Expressions, Found};
 use super::finished::{FinishedColumns, JoinedColumns, Origin};
 use super::lines::{ColumnLines, MadeRows};
@@ -70,16 +69,8 @@ impl<'a> RowPlan<'a> {
                 }
                 None => None,
             };
-            // An input that the filter leaves out cannot fail the run.
-            let Found { values, failed } = self.evaluate(&measure.expr, &read, &own)?;
-            let mut fails = false;
-            for_each_marked(&failed, |row| {
-                fails |= left_out.as_ref().is_none_or(|left_out| !left_out[row]);
-            });
-            if fails {
-                return None;
-            }
-            inputs.push((values, left_out));
+            let input = self.evaluate(&measure.expr, &read, &own)?;
+            inputs.push((input.unless(&left_out)?, left_out));
         }
         let keys = self.names.iter().map(|name| own.get(name).cloned());
         Some(ColumnLines::new(

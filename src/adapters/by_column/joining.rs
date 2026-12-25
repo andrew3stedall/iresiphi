@@ -4,7 +4,6 @@ use crate::adapters::{
     FileRead, SourceRead,
     bindings::{adapter_capabilities, declared_format},
     budgets::Used,
-    key_records::periods_of,
     leave_out::LEAVE_OUT,
     loading::Load,
     micros,
@@ -16,7 +15,6 @@ use crate::columns::{
 use crate::held::{ColumnRows, HeldRows};
 use crate::model::*;
 use crate::parallel::Crew;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// A column of a source, or where its records are, as the threads read it in parts.
@@ -43,17 +41,20 @@ impl<'a, 'r> Reading<'a, 'r> {
                 }
             }
         }
-        // A column says once what the cells of all workbooks have in common.
-        let cells = |file: &ReadOf| Some(file.workbook.as_ref()?.columns.clone());
-        let sheet = files.first().and_then(cells);
-        if files.iter().any(|file| cells(file) != sheet) {
-            return;
-        }
         let files = Arc::new(files);
         for (at, parts) in of_source.into_iter().enumerate() {
             let files = Arc::clone(&files);
             let (columns, places) = apart(parts);
-            let sheet = sheet.clone();
+            // The position of the first record of each file.
+            let mut rows = vec![0; files.len()];
+            for part in places.iter().flatten() {
+                rows[part.file] += part.rows as u32;
+            }
+            let starts = rows.into_iter().scan(0, |start, rows| {
+                *start += rows;
+                Some(*start - rows)
+            });
+            let starts: Arc<Vec<u32>> = Arc::new(starts.collect());
             let columns = columns.into_iter().enumerate();
             let columns = columns.map(|(field, parts)| Unjoined::Column(field, parts));
             let all = std::iter::once(Unjoined::Places(places)).chain(columns);
@@ -63,10 +64,13 @@ impl<'a, 'r> Reading<'a, 'r> {
                     let references = self.references(at, &read);
                     Joined::Places(Places::new(self.steps(at), references, parts))
                 }
-                Unjoined::Column(field, parts) => Joined::Column(match &sheet {
-                    Some(columns) => Column::join_cells(parts, columns[field].clone()),
-                    None => Column::join(parts),
-                }),
+                Unjoined::Column(field, parts) => {
+                    let cells = read.iter().zip(&*starts).filter_map(|(file, start)| {
+                        let columns = &file.workbook.as_ref()?.columns;
+                        Some((*start, columns[field].clone()))
+                    });
+                    Joined::Column(Column::join(parts, cells.collect()))
+                }
             };
             crew.each(all.collect(), join, move |crew, joined| {
                 let (mut columns, mut places) = (Vec::with_capacity(joined.len()), None);
@@ -190,26 +194,12 @@ impl<'a, 'r> Reading<'a, 'r> {
             placement: None,
             access_us,
             parse_us: wall - access_us,
-            streamed: None,
-            spilled: None,
-            by_column: Some(serde_json::json!({
-                "reads": 1,
-                "statement": "Every record is held in memory by column, so none was read again or written to a temporary file. The source counts toward the limits what it counts when it is read one record at a time.",
-            })),
-            periods: None,
             remote: None,
         };
-        let rows = HeldRows::Columns(ColumnRows::new(table, used.retained));
         Ok(Load {
-            periods: periods_of(self.reader.recipe, &source.id, &rows),
-            rows,
+            rows: HeldRows::Columns(ColumnRows::new(table)),
             read,
             late: files.iter().map(|file| file.fingerprint.clone()).collect(),
-            spill: None,
-            eligible: BTreeMap::new(),
-            admission: self.reader.policy.clone(),
-            files: Vec::new(),
-            checked: None,
             used,
         })
     }

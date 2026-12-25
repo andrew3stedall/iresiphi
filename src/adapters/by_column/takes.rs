@@ -150,7 +150,9 @@ impl<'a> Take<'a> {
         let value = value_from_text(Some(text), self.name, self.field, self.format);
         let value = value.map_err(|_| GiveUp)?;
         let cell = Cell::of(&value).ok_or(GiveUp)?;
-        self.filling.push_cell(cell, original, form).ok_or(GiveUp)
+        self.filling
+            .push_cell(cell, original, form, None)
+            .ok_or(GiveUp)
     }
 
     /// What the field makes of a number in a cell of a workbook that counts days as `system`.
@@ -195,7 +197,7 @@ impl<'a> Take<'a> {
         let (value, _) = value.map_err(|_| GiveUp)?;
         let (_, observed) = xlsx_observed(held);
         let value = Cell::of(&value).ok_or(GiveUp)?;
-        let added = self.filling.push_observed(value, &observed, form, system);
+        let added = self.filling.push_cell(value, &observed, form, Some(system));
         added.ok_or(GiveUp)
     }
 

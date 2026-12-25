@@ -109,7 +109,7 @@ pub fn inspect_with_cancel(
     for (number, path) in (1..).zip(binding.path.iter()) {
         inspection.file = number;
         inspection.start = SourceReference::start_in_file(&binding.path, number);
-        read_bytes(path, policy, &mut total, None, cancel)
+        read_bytes(path, policy, &mut total, cancel)
             .and_then(|bytes| match binding.adapter {
                 Adapter::Csv => inspection.csv(bytes),
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),

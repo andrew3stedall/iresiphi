@@ -66,7 +66,7 @@ impl<'p> Line<'p, '_> {
         } = &self.plan.inputs;
         let output = &self.plan.output.id;
         let anchor = &self
-            .view
+            .records
             .row(&self.plan.output.anchor, self.index)
             .reference;
         // The lookups left to describe, with the record each starts from. Those a
@@ -97,7 +97,7 @@ impl<'p> Line<'p, '_> {
             let found = &matches.candidates[&rel.id][position];
             let outcome = &matches.outcomes[&rel.id][position];
             for &candidate in found {
-                let target = self.view.row(&rel.to, candidate as usize);
+                let target = self.records.row(&rel.to, candidate as usize);
                 if rel.cardinality == Cardinality::OneToMany {
                     let detail = evidence::Detail {
                         detail: (&target.reference).into(),
@@ -135,9 +135,8 @@ impl<'p> Line<'p, '_> {
         found: &'p [u32],
         outcome: &'p Outcome,
     ) -> evidence::Lookup<'p> {
-        let view = self.view;
         let to_one = rel.cardinality != Cardinality::OneToMany;
-        let target = |&position: &u32| view.row(&rel.to, position as usize);
+        let target = |&position: &u32| self.records.row(&rel.to, position as usize);
         let references = || {
             found
                 .iter()
@@ -181,7 +180,7 @@ impl<'p> Line<'p, '_> {
         out: &mut Lines,
     ) -> Result<()> {
         let plan = self.plan;
-        let row = self.view.row(&plan.output.anchor, self.index);
+        let row = self.records.row(&plan.output.anchor, self.index);
         let member = plan.member_identity.as_ref();
         let (group, aggregate_inputs) = match record.grouping {
             Some(grouping) => (Some(grouping.keys), Some(grouping.measures)),

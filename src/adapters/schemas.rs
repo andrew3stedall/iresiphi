@@ -151,7 +151,7 @@ fn inspect_schema(
     cancel: &AtomicBool,
 ) -> Result<()> {
     Formats::from_binding(source, binding)?;
-    let mut read = || read_bytes(path, policy, total, None, cancel);
+    let mut read = || read_bytes(path, policy, total, cancel);
     match binding.adapter {
         Adapter::Csv => {
             let dialect = CsvDialect::from_binding(binding)?;

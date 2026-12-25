@@ -7,11 +7,11 @@ use super::{
         AzureEntraOptions, acquire_azure_entra_token, check_database_target,
         generate_aws_rds_iam_token, is_database_uri, read_secret_env, read_secret_file,
     },
+    column_rows::{ColumnCollector, RowSink},
     err,
     files::open_permitted,
     formats::Formats,
     readings::Stored,
-    rows::{RowCollector, RowSink},
     values::{ValueFailures, blank_row, projected_names, value_from_text},
 };
 use crate::model::*;
@@ -72,7 +72,6 @@ pub(super) const SETTINGS: &[&str] = &[
 
 /// Outcome of reading a PostgreSQL source, including placement metadata when reduced.
 pub(super) struct PgRead {
-    pub(super) rows: Vec<Row>,
     pub(super) fingerprint: String,
     pub(super) bytes_read: usize,
     pub(super) total_rows: usize,
@@ -1373,6 +1372,7 @@ pub(super) fn read(
     used: &mut Used,
     cancel: &AtomicBool,
     pushed: Option<&Pushed>,
+    rows: &mut ColumnCollector<'_>,
 ) -> Result<PgRead> {
     run(cancel, async {
         let mut client = connect(binding, policy, cancel).await?;
@@ -1400,7 +1400,6 @@ pub(super) fn read(
             0
         };
 
-        let mut rows = RowCollector::new(policy);
         let names = projected_names(source);
         let mut failures = ValueFailures::default();
         let mut digest = Sha256::new();
@@ -1513,12 +1512,9 @@ pub(super) fn read(
         failures.finish(policy)?;
         tx.commit().await.map_err(unavailable)?;
         let fingerprint = crate::validation::hex(&digest.finalize());
-        let shared = fingerprint.as_str().into();
-        for row in &mut rows.rows {
-            row.reference.fingerprint = Arc::clone(&shared);
-        }
+        rows.set_fingerprint(&fingerprint);
         used.input += bytes;
-        let scanned_count = rows.rows.len();
+        let scanned_count = rows.count();
         let placement = pushed.map(|p| {
             serde_json::json!({
                 "operation": p.stage,
@@ -1529,7 +1525,6 @@ pub(super) fn read(
             })
         });
         Ok(PgRead {
-            rows: rows.rows,
             fingerprint,
             bytes_read: bytes,
             total_rows: if pushed.is_some() {

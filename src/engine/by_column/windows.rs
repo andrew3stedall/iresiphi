@@ -1,8 +1,8 @@
 //! Calculate windows over finished rows by column. The rows are put in the order of their
 //! partitions and then in that of the window, and every value goes back to the place of its
 //! row, so the rows themselves are never moved.
-use super::super::{check, key_groups::threads};
-use super::arranged::Arranged;
+use super::super::{check, expressions::int_sum_overflow, internal_error, tag_expr};
+use super::arranged::{Arranged, threads};
 use super::finished::JoinedColumns;
 use super::ranks::{By, RankedColumns, Ranks, bits, within};
 use super::reductions::{Order, integers, wanted};
@@ -32,69 +32,80 @@ struct Partitions {
 }
 
 /// The value of every window of `output` for each row of `tables`, which continue each
-/// other. `budget` is what the values may take of `limits.retained_bytes`. None when a value
-/// fails or goes past it, or when a column holds values of several types.
+/// other. `budget` is what the values may take of `limits.retained_bytes`.
 pub(in crate::engine) fn calculate(
     output: &Output,
     tables: &[&JoinedColumns],
     mut budget: usize,
     known: &RankedColumns,
     cancel: &AtomicBool,
-) -> Result<Option<Vec<Vector>>> {
+) -> Result<Vec<Vector>> {
     let count = tables.iter().map(|table| table.rows).sum();
     let mut found = Vec::with_capacity(output.windows.len());
     let mut shared: Vec<Ordered<'_>> = Vec::new();
     for window in &output.windows {
-        let same = |ordered: &Ordered<'_>| {
-            let first = ordered.window;
-            (&first.partition_by, &first.order_by) == (&window.partition_by, &window.order_by)
-        };
-        let at = match shared.iter().position(same) {
-            Some(at) => at,
-            None => {
-                let Some(ordered) = Ordered::new(window, tables, count, known, cancel)? else {
-                    return Ok(None);
-                };
-                shared.push(ordered);
-                shared.len() - 1
+        let mut values = || {
+            let same = |ordered: &Ordered<'_>| {
+                let first = ordered.window;
+                (&first.partition_by, &first.order_by) == (&window.partition_by, &window.order_by)
+            };
+            let at = match shared.iter().position(same) {
+                Some(at) => at,
+                None => {
+                    shared.push(Ordered::new(window, tables, count, known, cancel)?);
+                    shared.len() - 1
+                }
+            };
+            // What putting the rows in order takes.
+            let scratch = count
+                .saturating_mul(size_of::<usize>())
+                .saturating_add(shared[at].key_bytes);
+            let slots = count.saturating_mul(size_of::<Value>());
+            if slots.saturating_add(scratch) > budget {
+                return Err(budget_error());
             }
+            budget -= slots;
+            let input = window.value.as_ref();
+            let input = input.map(|name| column(tables, name)).transpose()?;
+            let values = shared[at].values(window, input.as_ref(), count, cancel)?;
+            let bytes = values.json_size(count);
+            if bytes.saturating_add(scratch) > budget {
+                return Err(budget_error());
+            }
+            budget -= bytes;
+            Ok(values)
         };
-        // The same rows held as values, and what putting them in order takes.
-        let scratch = count
-            .saturating_mul(size_of::<usize>())
-            .saturating_add(shared[at].key_bytes);
-        let slots = count.saturating_mul(size_of::<Value>());
-        if slots.saturating_add(scratch) > budget {
-            return Ok(None);
-        }
-        budget -= slots;
-        let input = match &window.value {
-            Some(name) => match column(tables, name) {
-                Some(input) => Some(input),
-                None => return Ok(None),
-            },
-            None => None,
-        };
-        let Some(values) = shared[at].values(window, input.as_ref(), count, cancel)? else {
-            return Ok(None);
-        };
-        let bytes = values.json_size(count);
-        if bytes.saturating_add(scratch) > budget {
-            return Ok(None);
-        }
-        budget -= bytes;
-        found.push(values);
+        found.push(values().map_err(|error| {
+            let subject = format!("output:{}/window:{}", output.id, window.name);
+            tag_expr(error, subject, &window.name)
+        })?);
     }
-    Ok(Some(found))
+    Ok(found)
+}
+
+fn budget_error() -> Error {
+    Error::new(
+        "RESOURCE_LIMIT",
+        Phase::Execution,
+        "window rows exceed limits.retained_bytes",
+    )
+    .with_check("budget")
+}
+
+fn no_order(name: &str) -> Error {
+    internal_error(format!("the values of column {name} have no order"))
 }
 
 /// Column `name` of all the rows.
-fn column(tables: &[&JoinedColumns], name: &str) -> Option<Vector> {
+fn column(tables: &[&JoinedColumns], name: &str) -> Result<Vector> {
     let parts = tables.iter().map(|table| {
         let values = table.column(name)?;
         Some((values.clone(), table.rows))
     });
-    Vector::join(parts.collect::<Option<_>>()?)
+    let parts: Option<Vec<_>> = parts.collect();
+    parts
+        .and_then(Vector::join)
+        .ok_or_else(|| internal_error(format!("no column holds {name} of every row")))
 }
 
 impl<'a> Ordered<'a> {
@@ -104,7 +115,7 @@ impl<'a> Ordered<'a> {
         count: usize,
         known: &RankedColumns,
         cancel: &AtomicBool,
-    ) -> Result<Option<Self>> {
+    ) -> Result<Self> {
         let threads = threads(count);
         let partition_by = window.partition_by.iter().map(|name| (name, By::Text));
         let order_by = window.order_by.iter().map(|order| {
@@ -116,25 +127,19 @@ impl<'a> Ordered<'a> {
         });
         let names: Vec<(&String, By)> = partition_by.chain(order_by).collect();
         let columns = names.iter().map(|(name, _)| column(tables, name));
-        let Some(columns) = columns.collect::<Option<Vec<Vector>>>() else {
-            return Ok(None);
-        };
+        let columns = columns.collect::<Result<Vec<Vector>>>()?;
         let mut ranks = Vec::with_capacity(names.len());
         parallel::ordered(
             threads.min(names.len()),
-            |(values, by): (&Vector, By)| Ranks::new(values, count, by, known),
-            |submit| {
-                let mut each = columns.iter().zip(names.iter().map(|(_, by)| *by));
-                each.try_for_each(submit)
+            |(values, (name, by)): (&Vector, &(&String, By))| {
+                Ranks::new(values, count, *by, known).ok_or_else(|| no_order(name))
             },
+            |submit| columns.iter().zip(&names).try_for_each(submit),
             |ranked| {
-                ranks.extend(ranked);
+                ranks.push(ranked?);
                 Ok(())
             },
         )?;
-        if ranks.len() < names.len() {
-            return Ok(None);
-        }
         let mut order = ranks.split_off(window.partition_by.len());
         let mut partition = ranks;
         if bits(&partition) + bits(&order) > u64::BITS {
@@ -166,19 +171,23 @@ impl<'a> Ordered<'a> {
                 Ok(())
             },
         )?;
-        Ok(Some(ordered))
+        Ok(ordered)
     }
 
-    /// The value of `window`, which has this order, for each of `count` rows. None when one
-    /// fails.
+    /// The value of `window`, which has this order, for each of `count` rows. `input` has the
+    /// column that it reads.
     fn values(
         &self,
         window: &WindowColumn,
         input: Option<&Vector>,
         count: usize,
         cancel: &AtomicBool,
-    ) -> Result<Option<Vector>> {
+    ) -> Result<Vector> {
         use WindowFunction::*;
+        let given = || {
+            let name = &window.name;
+            input.ok_or_else(|| internal_error(format!("window {name} reads no column")))
+        };
         // Write something for every row of each partition.
         let each = |write: &(dyn Fn(&Partitions, std::ops::Range<usize>) + Sync)| {
             parallel::ordered(
@@ -219,12 +228,10 @@ impl<'a> Ordered<'a> {
                     }
                 })?;
                 let numbers = numbers.into_iter().map(AtomicI64::into_inner);
-                Some(integers(numbers.collect()))
+                integers(numbers.collect())
             }
             Lag | Lead | RunningMin | RunningMax => {
-                let Some(input) = input else {
-                    return Ok(None);
-                };
+                let input = given()?;
                 // The row whose value each row has.
                 let from: Vec<AtomicU32> = (0..count).map(|_| AtomicU32::new(NOWHERE)).collect();
                 if matches!(window.function, Lag | Lead) {
@@ -245,9 +252,7 @@ impl<'a> Ordered<'a> {
                         RunningMin => AggregateFunction::Min,
                         _ => AggregateFunction::Max,
                     };
-                    let Some(order) = Order::new(input, count) else {
-                        return Ok(None);
-                    };
+                    let order = Order::new(input, count).ok_or_else(|| no_order(&window.name))?;
                     each(&|part, partition| {
                         let mut best = NOWHERE;
                         for &row in &part.rows[partition] {
@@ -263,35 +268,30 @@ impl<'a> Ordered<'a> {
                     })?;
                 }
                 let from = from.into_iter().map(AtomicU32::into_inner);
-                Some(input.pick(&Arc::new(from.collect())))
+                input.pick(&Arc::new(from.collect()))
             }
-            RunningSum => match input {
-                Some(input) => self.running_sum(input, count, cancel)?,
-                None => None,
-            },
+            RunningSum => self.running_sum(given()?, count, cancel)?,
         })
     }
 
-    fn running_sum(
-        &self,
-        input: &Vector,
-        count: usize,
-        cancel: &AtomicBool,
-    ) -> Result<Option<Vector>> {
+    fn running_sum(&self, input: &Vector, count: usize, cancel: &AtomicBool) -> Result<Vector> {
         let of_integers = input.integers(count);
         let of_decimals = input.decimals(count);
         let value = |row: usize| match (&of_integers, &of_decimals) {
-            (Some(all), _) => Some(Decimal {
+            (Some(all), _) => Ok(Decimal {
                 coefficient: all[row].into(),
                 scale: 0,
             }),
-            (_, Some(all)) => Some(all[row]),
-            _ => None,
+            (_, Some(all)) => Ok(all[row]),
+            _ => Err(internal_error(
+                "a running sum of values that are not numbers",
+            )),
         };
         let nulls = input.nulls(count);
         let is_missing = |row: usize| nulls.as_ref().is_some_and(|nulls| nulls[row]);
-        // The sum up to each row of a part. The outer `None` is for one that fails.
-        let sums = |part: &Partitions| -> Option<Vec<Option<Decimal>>> {
+        // The sum up to each row of a part. Every one has to be a value of its type.
+        let sums = |part: &Partitions| -> Result<Vec<Option<Decimal>>> {
+            check(cancel)?;
             let mut sums = Vec::with_capacity(part.rows.len());
             for ends in part.starts.windows(2) {
                 let mut sum: Option<Decimal> = None;
@@ -302,41 +302,33 @@ impl<'a> Ordered<'a> {
                             coefficient: 0,
                             scale: 0,
                         };
-                        let next = sum.unwrap_or(zero).checked_add(value(row)?).ok()?;
-                        if of_integers.is_some() {
-                            i64::try_from(next.coefficient).ok()?;
+                        let next = sum.unwrap_or(zero).checked_add(value(row)?);
+                        let next = next.map_err(|e| {
+                            Error::new("ARITHMETIC_OVERFLOW", Phase::Aggregate, e.to_string())
+                        })?;
+                        if of_integers.is_some() && i64::try_from(next.coefficient).is_err() {
+                            return Err(int_sum_overflow("running sum"));
                         }
                         sum = Some(next);
                     }
                     sums.push(sum);
                 }
             }
-            Some(sums)
+            Ok(sums)
         };
         let mut all: Vec<Option<Decimal>> = vec![None; count];
-        let mut fails = false;
         parallel::ordered(
             threads(count).min(self.parts.len()),
-            |part: &Partitions| {
-                check(cancel)?;
-                Ok((part, sums(part)))
-            },
+            |part: &Partitions| sums(part).map(|sums| (part, sums)),
             |submit| self.parts.iter().try_for_each(submit),
             |made: Result<_>| {
                 let (part, sums) = made?;
-                let Some(sums) = sums else {
-                    fails = true;
-                    return Ok(());
-                };
                 for (&row, sum) in part.rows.iter().zip(sums) {
                     all[row as usize] = sum;
                 }
                 Ok(())
             },
         )?;
-        if fails {
-            return Ok(None);
-        }
         let missing: Vec<bool> = all.iter().map(Option::is_none).collect();
         let cells = if of_integers.is_some() {
             let sum = |sum: &Option<Decimal>| sum.map_or(0, |sum| sum.coefficient as i64);
@@ -352,9 +344,7 @@ impl<'a> Ordered<'a> {
             Cells::Decimal(growing.finish())
         };
         let missing = missing.contains(&true).then_some(missing);
-        Ok(Some(Vector::of(Arc::new(Column::calculated(
-            cells, missing,
-        )))))
+        Ok(Vector::of(Arc::new(Column::calculated(cells, missing))))
     }
 }
 

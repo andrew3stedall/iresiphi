@@ -375,7 +375,6 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
     l.write("customers", &format!("{CUSTOMERS}C3,700\n"));
     l.write("components", "id,line,amount\nk1,C1,100\nk2,C3,40\n");
     l.policy.limits.batch_rows = 1;
-    l.policy.limits.target_bytes = 0;
     l.add_column("cost", detail("line_components", "sum", Some("amount")));
     let report = l.run();
     assert_eq!(report.status.as_str(), "failed");
@@ -398,7 +397,6 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
             .any(|c| c["id"] == "aggregate.detail_parent" && c["status"] == "failed")
     );
 
-    l.policy.limits.target_bytes = Limits::default().target_bytes;
     let columns = l.output()["columns"].as_array_mut().unwrap();
     columns.last_mut().unwrap()["expr"]["filter"] =
         json!({"op":"less","left":field("components","amount"),"right":dec("100")});
@@ -1205,21 +1203,13 @@ fn a_detail_total_may_be_of_a_calculation() {
     assert_eq!(origin["field"], "amount");
     assert_eq!(origin["transition"], "aggregated");
 
-    // Details kept in a temporary file give the same rows.
-    l.policy.limits.target_bytes = 0;
     l.policy.limits.batch_rows = 1;
     for evidence in [
         iresiphi::model::Evidence::Full,
         iresiphi::model::Evidence::Problems,
     ] {
         l.policy.evidence = evidence;
-        let spilled = l.succeeded();
-        assert!(
-            spilled.manifest["sources"]["components"]
-                .get("spilled")
-                .is_some()
-        );
-        assert_eq!(spilled.tables, report.tables);
+        assert_eq!(l.succeeded().tables, report.tables);
     }
 
     // A component of two lines has no single line to count for.

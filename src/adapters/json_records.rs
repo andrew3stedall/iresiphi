@@ -16,11 +16,11 @@
 //! preserves diagnostic order.
 use super::{
     check_cancel,
-    decode::{CHUNK_ROWS, Decoded, Shared, Split, decode_records, runs},
+    column_rows::RowSink,
+    decode::{CHUNK_ROWS, Decoded, Refused, Shared, Split, decode_records, runs},
     err,
     formats::{Format, Formats},
     json::{invalid_json, json_pointer_tokens},
-    rows::RowSink,
     values::{misfit, value_from_text},
 };
 use crate::model::Value;
@@ -170,16 +170,12 @@ struct Decoder<'t, 'de> {
     cancel: &'t AtomicBool,
     /// The document bytes, to tell keys read from them from serde_json's own.
     input: std::ops::Range<*const u8>,
-    /// The bytes already passed a full read, so values off the projected paths
-    /// are skipped without checking their keys again.
-    revisit: bool,
     skip_unselected: bool,
     ticks: u32,
     paths: &'t [&'t str],
     levels: &'t [Level],
     steps: &'t [crate::model::ChildArray],
     depth: usize,
-    outer_start: usize,
     prefix: String,
     /// Whether the outermost array holds the lines of an NDJSON file.
     by_line: bool,
@@ -197,9 +193,6 @@ struct Decoder<'t, 'de> {
     shared: Option<Arc<Vec<Option<Converted>>>>,
     /// Takes each batch with the values of its own records.
     deliver: &'t mut dyn FnMut(Batch, Vec<Found>) -> Result<()>,
-    /// Whether the rest of the document is still checked once a record is refused.
-    check_rest: bool,
-    refused: Option<Error>,
     /// Records in the batches before this one.
     delivered: usize,
     /// Positions of the fields resolved per record.
@@ -355,16 +348,7 @@ impl<'t, 'de> Decoder<'t, 'de> {
         self.delivered += count;
         let next = Vec::with_capacity(CHUNK_ROWS * self.record_fields.len());
         let records = std::mem::replace(&mut self.records, next);
-        if self.refused.is_some() {
-            return Ok(());
-        }
-        match (self.deliver)(batch, records) {
-            Err(error) if self.check_rest => {
-                self.refused = Some(error);
-                Ok(())
-            }
-            delivered => delivered,
-        }
+        (self.deliver)(batch, records)
     }
     /// True for the key serde_json synthesizes for a number, never for a key
     /// read from the document.
@@ -502,7 +486,7 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
                     next.push(child);
                 }
             }
-            if !decoder.revisit && !seen.insert(k) {
+            if !seen.insert(k) {
                 return Err(de::Error::custom(DUPLICATE));
             }
             map.next_value_seed(Walk {
@@ -551,7 +535,7 @@ impl<'de> Visitor<'de> for Walk<'_, '_, 'de> {
                 decoder.depth += 1;
                 if parent {
                     if depth == 0 {
-                        let index = decoder.outer_start + i;
+                        let index = i;
                         push_place(&mut decoder.prefix, index, decoder.by_line);
                     } else {
                         push_place(&mut decoder.prefix, i, false);
@@ -683,8 +667,7 @@ fn json_error(error: serde_json::Error, cancel: &AtomicBool) -> Error {
     }
 }
 
-pub(super) struct Scan<'a> {
-    pub cuts: Cow<'a, [(usize, usize)]>,
+pub(super) struct Scan {
     pub max_rows: usize,
     pub skip_unselected: bool,
 }
@@ -702,17 +685,13 @@ fn push_place(location: &mut String, index: usize, by_line: bool) {
 
 /// Decode the projected records of a JSON document. The caller has checked
 /// every pointer and run the byte preflight.
-///
-/// A missing scan denotes a later read of bytes an earlier read of the same run
-/// decoded in full: the same bytes cannot fail validation they passed, so
-/// unprojected values are skipped by serde_json without visiting them.
 pub(super) fn decode(
     source: &Source,
     formats: &Formats,
     bytes: &[u8],
     reference: &SourceReference,
     cancel: &AtomicBool,
-    scan: Option<Scan<'_>>,
+    scan: Scan,
     split: Split<'_>,
     by_line: bool,
     rows: &mut dyn RowSink,
@@ -763,19 +742,12 @@ pub(super) fn decode(
     let document_fields: Vec<usize> = (0..fields.len())
         .filter(|&i| !per_record(fields[i].1))
         .collect();
-    // Bytes read before hold no error, and a speculative read that fails is repeated.
-    let check_rest = scan.is_some() && split.prepare.is_none();
     check_cancel(cancel)?;
-    let parse = |bytes: &[u8],
-                 outer_start: usize,
-                 max_rows: usize,
-                 deliver: &mut dyn FnMut(Batch, Vec<Found>) -> Result<()>|
-     -> Result<()> {
+    let parse = |deliver: &mut dyn FnMut(Batch, Vec<Found>) -> Result<()>| -> Result<()> {
         let mut decoder = Decoder {
             cancel,
             input: bytes.as_ptr_range(),
-            revisit: scan.is_none(),
-            skip_unselected: scan.as_ref().is_none_or(|s| s.skip_unselected),
+            skip_unselected: scan.skip_unselected,
             ticks: 0,
             paths: &paths,
             steps,
@@ -786,15 +758,12 @@ pub(super) fn decode(
             locations: Vec::new(),
             inherited: (0..fields.len()).map(|_| Vec::new()).collect(),
             fields: &fields,
-            max_rows,
-            outer_start,
+            max_rows: scan.max_rows,
             failure: None,
             found: (0..fields.len()).map(|_| Found::Absent).collect(),
             document_fields: &document_fields,
             shared: None,
             deliver,
-            check_rest,
-            refused: None,
             delivered: 0,
             record_fields,
             records: Vec::new(),
@@ -849,7 +818,7 @@ pub(super) fn decode(
             }
         }
         decoder.hand_over()?;
-        decoder.refused.map_or(Ok(()), Err)
+        Ok(())
     };
     let template = Shared::new(source, reference);
     let build = |batch: &Batch,
@@ -930,57 +899,17 @@ pub(super) fn decode(
                 }
             }
             emit(match filled {
-                Ok(()) => Ok(row.into()),
+                Ok(()) => Ok(row),
                 Err(error) => Err(Box::new((error, row.reference))),
             })?;
         }
         Ok(())
     };
-    // Only speculative first reads may deliver a partial document to
-    // their private collector. Absolute header pointers need the whole root.
-    if split.prepare.is_some()
-        && array == Some("")
-        && !steps.is_empty()
-        && fields.iter().all(|(_, f, _)| !f.header)
-        && let Some(scan) = &scan
-        && !scan.cuts.is_empty()
-        && scan.cuts.windows(2).all(|w| w[1].0 - w[0].0 <= 256 << 10)
-        && scan.cuts[0].0 <= 256 << 10
-        && bytes.len() - scan.cuts.last().unwrap().0 <= 256 << 10
-    {
-        return decode_records(
-            split,
-            |submit| (0..=scan.cuts.len()).try_for_each(submit),
-            |part, emit| {
-                let (start, index) = if part == 0 {
-                    (0, 0)
-                } else {
-                    scan.cuts[part - 1]
-                };
-                let end = scan.cuts.get(part).map_or(bytes.len(), |(at, _)| at + 1);
-                let mut slice = bytes[start..end].to_vec();
-                if part != 0 {
-                    slice[0] = b'[';
-                }
-                if part < scan.cuts.len() {
-                    *slice.last_mut().unwrap() = b']';
-                }
-                // Very dense fragments fall back to ordinary row-sized jobs.
-                let max_rows = scan.max_rows.min(4 * CHUNK_ROWS);
-                parse(&slice, index, max_rows, &mut |batch, own| {
-                    build(&batch, 0..batch.count, own, emit)
-                })
-            },
-            cancel,
-            rows,
-        );
-    }
-    let max_rows = scan.as_ref().map_or(usize::MAX, |s| s.max_rows);
     let width = record_fields.len();
     decode_records(
         split,
         |submit| {
-            parse(bytes, 0, max_rows, &mut |batch, own| {
+            parse(&mut |batch, own| {
                 let batch = Arc::new(batch);
                 let mut own = own.into_iter();
                 runs(batch.count).try_for_each(|run| {
@@ -991,6 +920,7 @@ pub(super) fn decode(
         },
         |(batch, run, own), emit| build(&batch, run, own, emit),
         cancel,
+        Refused::ReadOn,
         rows,
     )
 }

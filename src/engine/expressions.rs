@@ -3,7 +3,7 @@
 use super::{
     at_record, engine_error,
     lookups::Matches,
-    records::View,
+    records::Fetched,
     totals::{Sum, add_decimal},
 };
 use crate::model::*;
@@ -187,7 +187,7 @@ impl<'a> DetailAggregate<'a> {
     pub(super) fn evaluate(
         &self,
         recipe: &Recipe,
-        sources: &View<'_>,
+        records: &Fetched,
         matches: &Matches,
         row_index: usize,
     ) -> Result<Value> {
@@ -210,7 +210,7 @@ impl<'a> DetailAggregate<'a> {
         }
         let mut values = smallvec::SmallVec::<[Cow<'_, Value>; 4]>::new();
         for candidate in candidates.iter().map(|&position| position as usize) {
-            let row = sources.row(&rel.to, candidate);
+            let row = records.row(&rel.to, candidate);
             let read = |e: &Expr| {
                 crate::eval::eval_validated(e, recipe, &mut |source, f, path| {
                     if source != rel.to || !path.is_empty() {
@@ -371,7 +371,7 @@ impl<'a> OutputExpression<'a> {
         &self,
         recipe: &Recipe,
         features: &BTreeMap<&str, &Expr>,
-        (sources, matches, row_index): (&View<'_>, &Matches, usize),
+        (records, matches, row_index): (&Fetched, &Matches, usize),
         LineTotals(totals): &mut LineTotals,
         resolver: &mut impl FnMut(&str, &str, &[String]) -> Result<Value>,
     ) -> Result<Value> {
@@ -381,7 +381,7 @@ impl<'a> OutputExpression<'a> {
                 totals.resize(*slot + 1, None);
             }
             if totals[*slot].is_none() {
-                totals[*slot] = Some(aggregate.evaluate(recipe, sources, matches, row_index)?);
+                totals[*slot] = Some(aggregate.evaluate(recipe, records, matches, row_index)?);
             }
         }
         crate::eval::eval_bound(

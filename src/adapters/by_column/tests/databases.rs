@@ -343,11 +343,10 @@ fn read_both_ways(
     sources: &[serde_json::Value],
     bytes: Vec<u8>,
     policy: &Policy,
-    retention: &Retention,
     threads: usize,
 ) -> Option<usize> {
     let written = (Adapter::Sqlite, &serde_json::json!({}));
-    compare_files(sources, written, &[bytes], policy, retention, threads)
+    compare_files(sources, written, &[bytes], policy, threads)
 }
 
 #[test]
@@ -361,8 +360,7 @@ fn tables_are_read_by_column_as_sqlite_gives_them() {
                     let (sources, bytes, plain) = database(seed);
                     let threads = [1, 3][seed as usize / 16 % 2];
                     let policy = Policy::default();
-                    let retention = Retention::default();
-                    let by_column = read_both_ways(&sources, bytes, &policy, &retention, threads);
+                    let by_column = read_both_ways(&sources, bytes, &policy, threads);
                     assert!(!plain || by_column == Some(sources.len()), "seed {seed}");
                     cases += usize::from(by_column.is_some());
                     read += usize::from(by_column.is_some_and(|read| read > 0));
@@ -375,19 +373,7 @@ fn tables_are_read_by_column_as_sqlite_gives_them() {
 
 #[test]
 fn tables_count_toward_the_limits_as_they_do_one_by_one() {
-    let ids = ["flat", "other", "third"].map(String::from);
-    let retentions = [
-        Retention::default(),
-        Retention {
-            streamed: ids.clone().into(),
-            ..Retention::default()
-        },
-        Retention {
-            spillable: ids.clone().into(),
-            ..Retention::default()
-        },
-    ];
-    let mut within = [0; 7];
+    let mut within = [0; 5];
     for seed in 0..120u64 {
         let (sources, bytes, _) = database(seed);
         for (at, within) in within.iter_mut().enumerate() {
@@ -399,12 +385,9 @@ fn tables_count_toward_the_limits_as_they_do_one_by_one() {
                 1 => limits.field_bytes = size / 4,
                 2 => limits.lookup_rows = size / 50,
                 3 => limits.batch_rows = size / 100,
-                4 => limits.batch_bytes = size,
-                5 => limits.target_bytes = size,
                 _ => limits.input_bytes = size,
             }
-            let retention = &retentions[seed as usize % 3];
-            let read = read_both_ways(&sources, bytes.clone(), &policy, retention, 2);
+            let read = read_both_ways(&sources, bytes.clone(), &policy, 2);
             *within += usize::from(read.is_some_and(|read| read > 0));
         }
     }

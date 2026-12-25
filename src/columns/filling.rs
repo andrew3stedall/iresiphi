@@ -4,7 +4,7 @@ use super::spans::Spans;
 use super::texts::{self, Texts, repeat_last};
 use super::{
     Cell, Cells, Coefficients, Column, DateSystem, Day, Decimals, FilePlaces, Form, Odd, Scales,
-    SheetColumn, Written, push_usual,
+    SheetColumn, Written, push_usual, sheet_of,
 };
 use crate::model::Type;
 use crate::scalar::Decimal;
@@ -310,38 +310,32 @@ impl Filling {
         self.added(text, Form::Boolean, true)
     }
 
-    /// Add `value`, which was worked out from `text`.
-    pub(crate) fn push_cell(&mut self, value: Cell<'_>, text: &str, form: Form) -> Option<()> {
-        self.push_value(value)?;
-        let plain = match value {
-            Cell::Int64(value) => value.to_smolstr() == text,
-            Cell::Decimal(value) => value.to_smolstr() == text,
-            Cell::Date(value) => value.text() == *text.as_bytes(),
-            Cell::String(value) | Cell::Timestamp(value) => value == text,
-            Cell::Boolean(_) | Cell::Null => false,
-        };
-        self.added(text.as_bytes(), form, plain)
-    }
-
-    /// Add `value`, which was worked out from what a cell of a workbook holds: `text`. The
-    /// workbook counts days as `system`.
-    pub(crate) fn push_observed(
+    /// Add `value`, which was worked out from `text`. `system` is how a workbook counts days,
+    /// for what a cell of one holds.
+    pub(crate) fn push_cell(
         &mut self,
         value: Cell<'_>,
         text: &str,
         form: Form,
-        system: DateSystem,
+        system: Option<DateSystem>,
     ) -> Option<()> {
         self.push_value(value)?;
-        let mut usual = String::new();
-        push_usual(value, form, Some(system), &mut usual);
-        self.added(text.as_bytes(), form, usual == text)
+        let plain = match value {
+            Cell::String(value) | Cell::Timestamp(value) => value == text,
+            _ => {
+                let mut usual = String::new();
+                push_usual(value, form, system, &mut usual);
+                usual == text
+            }
+        };
+        self.added(text.as_bytes(), form, plain)
     }
 
     /// Add `value`, without saying how it is written. None when the column does not take it.
     #[inline]
     pub(super) fn push_value(&mut self, value: Cell<'_>) -> Option<()> {
         match (&mut self.growing, value) {
+            (Growing::Boolean(all), Cell::Boolean(value)) => all.push(value),
             (Growing::Int64(all), Cell::Int64(value)) => all.push(value),
             (Growing::Decimal(all, scales), Cell::Decimal(value)) => {
                 push_decimal(all, scales, value);
@@ -565,22 +559,17 @@ pub(crate) fn apart(parts: Vec<Part>) -> (Vec<Vec<Filling>>, Vec<Vec<FilePlaces>
 }
 
 impl Column {
-    /// The values of `parts` one after another.
-    pub(crate) fn join(parts: Vec<Filling>) -> Self {
-        join_column(parts, None)
-    }
-
-    /// [`Column::join`] for the values that cells of a workbook hold.
-    pub(crate) fn join_cells(parts: Vec<Filling>, sheet: SheetColumn) -> Self {
-        join_column(parts, Some(sheet))
+    /// The values of `parts` one after another. `sheets` has what those that come from the
+    /// cells of workbooks have in common, by the first record it is for.
+    pub(crate) fn join(parts: Vec<Filling>, sheets: Vec<(u32, SheetColumn)>) -> Self {
+        join_column(parts, sheets)
     }
 }
 
-fn join_column(parts: Vec<Filling>, sheet: Option<SheetColumn>) -> Column {
+fn join_column(parts: Vec<Filling>, sheets: Vec<(u32, SheetColumn)>) -> Column {
     let rows: usize = parts.iter().map(Filling::len).sum();
     let form = parts.iter().find_map(|part| part.form);
     let form = form.unwrap_or(Form::Text);
-    let system = sheet.as_ref().map(|sheet| sheet.system);
     let missing = parts.iter().find_map(|part| part.missing.clone());
     let missing = missing.unwrap_or_default();
     let mut nulls = Vec::new();
@@ -599,7 +588,9 @@ fn join_column(parts: Vec<Filling>, sheet: Option<SheetColumn>) -> Column {
         let first = odd.len();
         odd.extend(part.odd.iter().map(|(at, odd)| (before + at, odd.clone())));
         if let Some(own) = part.form.filter(|own| *own != form) {
-            let texts = part.usual_texts(own, system);
+            let texts = part.usual_texts(own, |at| {
+                Some(sheet_of(&sheets, before as usize + at)?.system)
+            });
             odd.extend(texts.map(|(at, odd)| (before + at, odd)));
         }
         if let Some(own) = part.missing.as_ref().filter(|own| **own != missing) {
@@ -617,7 +608,7 @@ fn join_column(parts: Vec<Filling>, sheet: Option<SheetColumn>) -> Column {
             form,
             missing,
             odd,
-            sheet,
+            sheets,
         },
         texts: Default::default(),
     }
@@ -646,12 +637,12 @@ impl Filling {
         })
     }
 
-    /// How each value is written that is written the usual way for `form`. `system` is that
-    /// of the workbook, for the cells of one.
+    /// How each value is written that is written the usual way for `form`. `system` gives
+    /// that of the workbook, for the cells of one.
     fn usual_texts(
         &self,
         form: Form,
-        system: Option<DateSystem>,
+        system: impl Fn(usize) -> Option<DateSystem>,
     ) -> impl Iterator<Item = (u32, Odd)> {
         let mut odd = self.odd.iter().map(|(at, _)| *at).peekable();
         (0..self.len()).filter_map(move |index| {
@@ -660,7 +651,7 @@ impl Filling {
                 return None;
             }
             let mut text = String::new();
-            push_usual(self.growing.cell(index), form, system, &mut text);
+            push_usual(self.growing.cell(index), form, system(index), &mut text);
             let text = text.into();
             Some((at, Odd { form, text }))
         })
@@ -860,7 +851,7 @@ mod tests {
             }
             filling
         });
-        join_column(parts.collect(), None)
+        join_column(parts.collect(), Vec::new())
     }
 
     fn values(column: &Column) -> Vec<String> {
@@ -913,7 +904,7 @@ mod tests {
         texts.push_number(b"4").unwrap();
         texts.push_text(b"5", Form::Text).unwrap();
         texts.repeat(2);
-        let column = join_column(vec![numbers, texts], None);
+        let column = join_column(vec![numbers, texts], Vec::new());
         assert_eq!(values(&column), ["1", "2", "3", "null", "4", "5", "5", "5"]);
         let written = serde_json::json!([1, "02", "3", null, 4, "5", "5", "5"]);
         assert_eq!(serde_json::json!(originals(&column)), written);
@@ -959,7 +950,7 @@ mod tests {
             let one_by_one = column(data_type.clone(), &[&texts]);
             let whole = Filling::of_cells(cells.clone(), nulls.clone(), Form::Text);
             assert_eq!(whole.len(), 3);
-            let whole = join_column(vec![whole], None);
+            let whole = join_column(vec![whole], Vec::new());
             assert_eq!(values(&whole), values(&one_by_one));
             assert_eq!(originals(&whole), originals(&one_by_one));
             assert!(whole.written.odd.is_empty());
@@ -974,7 +965,7 @@ mod tests {
         filling.repeat(1);
         filling.push_missing(Some("\\N"));
         filling.repeat(1);
-        let column = join_column(vec![filling], None);
+        let column = join_column(vec![filling], Vec::new());
         assert_eq!(values(&column), ["1", "7", "7", "null", "null"]);
         let written = serde_json::json!(["1", "+7", "+7", "\\N", "\\N"]);
         assert_eq!(serde_json::json!(originals(&column)), written);
@@ -994,7 +985,7 @@ mod tests {
             filled(&[Some("-"), Some(""), None, Some("-")]),
             filled(&[None, Some("")]),
         ];
-        let column = join_column(parts, None);
+        let column = join_column(parts, Vec::new());
         let written = serde_json::json!([
             "1", "1", "", "-", "", "1", "-", "", null, "-", "1", null, ""
         ]);

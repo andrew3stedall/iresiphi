@@ -1,20 +1,16 @@
 //! Produce the outputs of a recipe in order: rows and evidence go to their
 //! destination as they are made, and counts and totals stay for the manifest.
 use super::{
-    Execution,
-    batches::{BatchErrors, LINE_CHUNK, Part},
-    by_column::{self, ColumnPlan, RankedColumns, Reads},
+    Execution, LINE_CHUNK,
+    by_column::{self, ColumnLines, ColumnPlan, RankedColumns, Reads},
     check,
     checks::{ClashGroup, check_population},
     finished_rows::Finished,
-    grouped_lines::GroupedParts,
     groups::Grouper,
     key_values,
-    lines::{Allocated, Decoder, Inputs, LineJob, LinePlan, Lines},
+    lines::{Allocated, Inputs, LinePlan, Lines},
     populations::{Materialized, Members, population_activity},
     progress::Progress,
-    records::Records,
-    shared_lines::{KeptLines, SharedPlan, repeats},
     status::RowStatus,
     summaries,
     totals::ReviewTotals,
@@ -25,9 +21,8 @@ use crate::model::*;
 use crate::parallel;
 use crate::results::{Record, Results, Rows, encoding_error, size};
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Instant;
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 /// What the outputs produced so far.
 struct Written<'a, 'r> {
@@ -57,17 +52,7 @@ struct Written<'a, 'r> {
     summaries: usize,
     /// Primary evidence records that are not of a line its output selected.
     other_evidence: usize,
-    /// What the pass of the output before made for the next one.
-    ahead: Option<Ahead<'a>>,
     evidence_time: Duration,
-}
-
-/// What the pass of one output made for the next.
-struct Ahead<'a> {
-    /// The rest of the lines use it too: their groups join those already made.
-    plan: LinePlan<'a>,
-    tally: Tally,
-    kept: KeptLines,
 }
 
 /// What the lines of one output came to.
@@ -81,7 +66,7 @@ struct Tally {
     excluded_unresolved: usize,
     excluded_recorded: usize,
     /// Lines of a grouped output, to group once all of them are known.
-    grouped: GroupedParts,
+    grouped: Vec<ColumnLines>,
     locations: HashSet<String>,
     /// Selected lines whose source location was already selected.
     repeated: usize,
@@ -99,7 +84,6 @@ impl Tally {
 pub(super) fn write_outputs(
     inputs: Inputs<'_>,
     populations: &Materialized,
-    bindings: &Bindings,
     rows: &mut dyn Rows,
     diagnostics: Vec<Error>,
     executing: Instant,
@@ -108,38 +92,20 @@ pub(super) fn write_outputs(
     let started = Instant::now();
     let mut written = Written::new(inputs, populations.retained, rows, diagnostics)?;
     written.record_duplicate_groups()?;
-    std::thread::scope(|scope| {
-        let mut decoders = Decoders {
-            scope,
-            inputs,
-            ahead: None,
-        };
-        for (position, output) in inputs.records.recipe.outputs.iter().enumerate() {
-            progress.nodes.push(format!("output:{}", output.id));
-            written.results.begin(&output.id)?;
-            if inputs.records.recipe.output(&output.anchor).is_some() {
-                written.summarise(output)?;
-            } else {
-                // Each position of a JSON array is visited once and a repeated object
-                // key is rejected, so a pointer never names two records. The location of
-                // a record held by column is worked out from its position in the file. That
-                // of a member is its recipient's with the period.
-                let binding = bindings.get(inputs.checked_source(&output.anchor));
-                let members = inputs.records.populations.get(&output.anchor);
-                let unique_locations = (binding.is_some_and(|b| b.adapter.reads_json())
-                    || inputs
-                        .records
-                        .every(&output.anchor)
-                        .rows()
-                        .columns()
-                        .is_some())
-                    && members.is_none_or(Members::periods_end_locations);
-                written.lines(position, output, unique_locations, &mut decoders, progress)?;
-                written.describe_population(output, &populations.info);
-            }
+    for output in &inputs.records.recipe.outputs {
+        progress.nodes.push(format!("output:{}", output.id));
+        written.results.begin(&output.id)?;
+        if inputs.records.recipe.output(&output.anchor).is_some() {
+            written.summarise(output)?;
+        } else {
+            // The location of a record is worked out from its position in the file, so no
+            // two have the same. That of a member is its recipient's with the period.
+            let members = inputs.records.populations.get(&output.anchor);
+            let unique_locations = members.is_none_or(Members::periods_end_locations);
+            written.lines(output, unique_locations, progress)?;
+            written.describe_population(output, &populations.info);
         }
-        Ok(())
-    })?;
+    }
     let execution = written.finish(executing, progress)?;
     progress.took("outputs", started);
     Ok(execution)
@@ -178,7 +144,6 @@ impl<'a, 'r> Written<'a, 'r> {
             agreed_duplicate_recorded: 0,
             summaries: 0,
             other_evidence: 0,
-            ahead: None,
             evidence_time: Duration::ZERO,
         })
     }
@@ -248,66 +213,27 @@ impl<'a, 'r> Written<'a, 'r> {
 
     /// Write an output that has a line per record of a source or member of a
     /// population, or that groups such lines.
-    fn lines<'s>(
+    fn lines(
         &mut self,
-        position: usize,
         output: &'a Output,
         unique_locations: bool,
-        decoders: &mut Decoders<'s, '_, 'a>,
         progress: &Progress,
-    ) -> Result<()>
-    where
-        'a: 's,
-    {
+    ) -> Result<()> {
         let records = self.inputs.records;
         let held = self.finished.retained;
         let allocations = self.allocate(output)?;
         let entries = self.finished.retained - held;
-        // The destination takes the evidence of every output as it takes that of this one.
-        let columns = self.results.columns(&output.id).map(Arc::from);
-        let line_plan = |output: &'a Output, allocations| {
-            LinePlan::new(
-                self.inputs,
-                output,
-                allocations,
-                columns.clone(),
-                self.totals.kinds(&output.id),
-                self.finished.names(&output.id),
-                unique_locations,
-            )
-        };
-        let (plan, made) = match self.ahead.take() {
-            Some(Ahead { plan, tally, kept }) => (plan, Some((tally, kept))),
-            None => (line_plan(output, allocations), None),
-        };
-        let by_column = match made {
-            Some(_) => None,
-            None => ColumnPlan::new(&mut self.reads, &plan),
-        };
-        // Full evidence would soon be more than is kept for a later output, and by column
-        // the next one calculates its own lines as fast.
-        let shared = records.recipe.outputs.get(position + 1).filter(|next| {
-            made.is_none()
-                && by_column.is_none()
-                && !self.inputs.full_evidence()
-                && repeats(output, next)
-        });
-        let shared = shared.map(|next| SharedPlan::new(line_plan(next, vec![]), output));
+        let plan = LinePlan::new(
+            self.inputs,
+            output,
+            allocations,
+            self.results.columns(&output.id),
+            self.totals.kinds(&output.id),
+            self.finished.names(&output.id),
+            unique_locations,
+        );
         let recorded_before = self.results.count(Record::Primary);
-        let (mut tally, later) = self.calculate(
-            &plan,
-            by_column.as_ref(),
-            made,
-            shared.as_ref(),
-            position,
-            decoders,
-        )?;
-        let later = shared.zip(later);
-        self.ahead = later.map(|(shared, (tally, kept))| Ahead {
-            plan: shared.plan,
-            tally,
-            kept,
-        });
+        let mut tally = self.calculate(&plan)?;
         let recorded = self.results.count(Record::Primary) - recorded_before;
         let anchor_records = records.count(&output.anchor);
         check_population(
@@ -318,7 +244,7 @@ impl<'a, 'r> Written<'a, 'r> {
             tally.eligible,
             recorded - tally.excluded_recorded + tally.unrecorded,
             if plan.grouped() {
-                tally.grouped.len()
+                tally.grouped.iter().map(ColumnLines::len).sum()
             } else {
                 self.results.rows_in(&output.id)
             },
@@ -374,136 +300,46 @@ impl<'a, 'r> Written<'a, 'r> {
         Ok(allocations)
     }
 
-    /// Calculate the lines of `plan` that are not `made` yet, on worker threads, and
-    /// those of the output that shares the pass, whose result comes second. This thread
-    /// decodes the records of a streamed anchor and writes what the workers made, in
+    /// Calculate the lines of `plan` on worker threads. This thread writes what they made, in
     /// line order.
-    fn calculate<'s>(
-        &mut self,
-        plan: &LinePlan<'a>,
-        by_column: Option<&ColumnPlan<'a>>,
-        made: Option<(Tally, KeptLines)>,
-        shared: Option<&SharedPlan<'a>>,
-        position: usize,
-        decoders: &mut Decoders<'s, '_, 'a>,
-    ) -> Result<(Tally, Option<(Tally, KeptLines)>)>
-    where
-        'a: 's,
-    {
+    fn calculate(&mut self, plan: &LinePlan<'a>) -> Result<Tally> {
         let anchor = plan.output.anchor.as_str();
         let count = self.inputs.records.count(anchor);
-        let (mut tally, kept) = made.unwrap_or_default();
-        let made = kept.lines;
-        let mut errors = BatchErrors::holding(self.write_kept(plan.output, kept)?);
-        if made == count && made > 0 {
-            return Ok((tally, None));
-        }
+        let by_column = ColumnPlan::new(&mut self.reads, plan)?;
         let batch = self.inputs.policy.limits.batch_rows.max(1);
-        let (by_line, threads) = plan.jobs(batch);
-        let size = by_column.map_or(by_line, |plans| plans.chunk(plan, batch, by_line));
-        let next = position + 1 + usize::from(shared.is_some());
-        let decoder = (count > size)
-            .then(|| decoders.take(position, next, anchor, size))
-            .flatten();
+        let (size, threads) = by_column.jobs(plan, batch);
         if !plan.output.detail {
             let lines = self.resolved.entry(anchor);
             lines.or_insert_with(|| vec![None; count]);
         }
-        let mut later = shared.map(|shared| (shared, Tally::default(), KeptLines::default()));
+        let mut tally = Tally::default();
         let (limit, written) = self.results.budget();
         let unwritten = Unwritten::new(limit, written);
-        // The lines of a part that is not made by column. Those after an error are made too:
-        // it counts once every part of its batch is there.
-        let one_by_one = |part: &Part| {
-            let parts = part.split(by_line);
-            let lines = |part| plan.calculate(LineJob { batch: None, part }, &unwritten, None);
-            parts.map(lines).collect::<Vec<_>>()
-        };
-        let calculate = |job: LineJob| match by_column {
-            Some(plans) => match plans.calculate(plan, &job.part, &unwritten) {
-                Some(made) => vec![(made, None)],
-                None => one_by_one(&job.part),
-            },
-            None => vec![plan.calculate(job, &unwritten, shared)],
-        };
         parallel::ordered(
             threads,
-            calculate,
-            |submit| submit_lines(plan.inputs, anchor, (made, size), decoder, submit),
-            |mut parts| {
-                check(plan.inputs.cancel)?;
-                if let [(made, None)] = &parts[..]
-                    && !self.has_room(made)
-                {
-                    // Counted one by one, the lines say which of them goes past a limit.
-                    parts = one_by_one(&made.part);
-                }
-                for (mut made, next) in parts {
-                    let (part, failure) = (made.part.clone(), made.failure.take());
-                    let read = |batch| plan.fetch(batch);
-                    let applied = errors.apply(&part, failure, read, |failure| {
-                        self.apply(plan.output, &mut tally, made, failure)
-                    });
-                    unwritten.wrote(part.lines.start, self.results.budget().1);
-                    if let Some((shared, tally, kept)) = &mut later
-                        && let Some(next) = shared.keep(next, kept)
-                    {
-                        self.count(shared.plan.output, tally, next)?;
-                    }
-                    applied?;
-                }
+            |lines| by_column.calculate(plan, lines, &unwritten),
+            |submit| {
+                let mut starts = (0..count).step_by(size);
+                starts.try_for_each(|start| submit(start..count.min(start + size)))
+            },
+            |made| {
+                let first = made.lines.start;
+                self.apply(plan.output, &mut tally, made)?;
+                unwritten.wrote(first, self.results.budget().1);
                 Ok(())
             },
         )?;
-        errors.finish()?;
         // Workers record at the same time: count their share of the wall time.
-        let mut recording = tally.recording;
-        let later = later.map(|(_, mut tally, kept)| {
-            recording += std::mem::take(&mut tally.recording);
-            (tally, kept)
-        });
-        self.evidence_time += recording / threads.max(1) as u32;
-        Ok((tally, later))
+        self.evidence_time += tally.recording / threads.max(1) as u32;
+        Ok(tally)
     }
 
-    /// Write the evidence of the lines of `output` that were made ahead of its turn.
-    /// Returns an error of a batch whose last lines are not made yet: a failed read of
-    /// one of those would come first.
-    fn write_kept(&mut self, output: &Output, kept: KeptLines) -> Result<Option<Error>> {
-        let writing = Instant::now();
-        for chunk in kept.evidence {
-            check(self.inputs.cancel)?;
-            let items = chunk.items.into_iter().map(Ok);
-            let written = self
-                .results
-                .encoded_chunk(&output.id, items, &chunk.encoder);
-            match written {
-                Err(error) if chunk.part.batch.end > kept.lines => return Ok(Some(error)),
-                written => written?,
-            }
-        }
-        self.evidence_time += writing.elapsed();
-        Ok(None)
-    }
-
-    /// Whether what lines made by column is certainly within the limits.
-    fn has_room(&self, made: &Lines<'_, '_>) -> bool {
-        let kept = made.finished_columns.as_ref();
-        kept.is_none_or(|rows| rows.bytes() <= self.finished.budget())
-            && made
-                .rows
-                .as_ref()
-                .is_none_or(|rows| rows.fit(&self.results, &made.items))
-    }
-
-    /// Write what one chunk of lines made and count it. `failure` is the error of the
-    /// line the chunk stopped at.
+    /// Write what one chunk of lines made and count it.
     fn apply(
         &mut self,
         output: &'a Output,
         tally: &mut Tally,
         mut made: Lines<'a, '_>,
-        failure: Option<Error>,
     ) -> Result<()> {
         let cancel = self.inputs.cancel;
         check(cancel)?;
@@ -520,9 +356,8 @@ impl<'a, 'r> Written<'a, 'r> {
                 }
                 Ok(item)
             });
-        self.results
-            .encoded_chunk(&output.id, items, &made.encoder)?;
-        if let Some(error) = failure {
+        self.results.encoded(items, &made.encoder)?;
+        if let Some(error) = made.failure.take() {
             return Err(error);
         }
         self.count(output, tally, made)?;
@@ -538,10 +373,7 @@ impl<'a, 'r> Written<'a, 'r> {
         tally.excluded_unresolved += made.excluded_unresolved;
         tally.excluded_recorded += made.excluded_recorded;
         tally.recording += made.recording;
-        match made.grouped_columns {
-            Some(lines) => tally.grouped.push_columns(lines),
-            None => tally.grouped.push(made.grouped),
-        }
+        tally.grouped.extend(made.grouped);
         for (status, count) in made.statuses {
             *tally.statuses.entry(status).or_default() += count;
         }
@@ -558,11 +390,8 @@ impl<'a, 'r> Written<'a, 'r> {
                 }
             }
         }
-        for row in made.finished {
-            self.finished.keep(&output.id, row)?;
-        }
-        if let Some(rows) = made.finished_columns {
-            self.finished.keep_columns(&output.id, rows);
+        if let Some(rows) = made.finished {
+            self.finished.keep_columns(&output.id, rows)?;
         }
         self.totals.merge(&output.id, made.totals);
         self.agreed_duplicate_recorded += made.agreed_duplicate_recorded;
@@ -579,7 +408,7 @@ impl<'a, 'r> Written<'a, 'r> {
         let output = plan.output;
         let records = self.inputs.records;
         let lines = std::mem::take(&mut tally.grouped);
-        let line_count = lines.len();
+        let line_count: usize = lines.iter().map(ColumnLines::len).sum();
         let anchors = records.every(&output.anchor);
         let grouper = Grouper {
             recipe: records.recipe,
@@ -587,10 +416,9 @@ impl<'a, 'r> Written<'a, 'r> {
             reference: &|record| anchors.at(record).reference(),
             policy: self.inputs.policy,
             cancel: self.inputs.cancel,
-            ranked: &self.ranked,
         };
-        let none = &plan.grouped_lines;
-        let grouping = grouper.write(lines, none, &mut self.results, &mut self.finished)?;
+        let destination = (&mut self.results, &mut self.finished);
+        let grouping = by_column::write_groups(&grouper, &lines, &self.ranked, destination)?;
         self.ranked.forget_unused();
         let matched = tally.status(RowStatus::Matched);
         Ok(serde_json::json!({
@@ -712,95 +540,5 @@ impl<'a, 'r> Written<'a, 'r> {
         format!(
             "{coverage}: {primary} primary, {candidates} candidate and {details} detail evidence records within the declared bounds"
         )
-    }
-}
-
-/// The threads that decode streamed anchors.
-struct Decoders<'scope, 'env, 'a> {
-    scope: &'scope std::thread::Scope<'scope, 'env>,
-    inputs: Inputs<'a>,
-    /// The decoder of a later output, by its position. It starts while the output
-    /// before it still runs.
-    ahead: Option<(usize, Decoder<'scope>)>,
-}
-
-impl<'scope, 'a: 'scope> Decoders<'scope, '_, 'a> {
-    /// The decoder for the output at `position`, when its anchor is streamed. Also
-    /// starts the one for the first streamed output of more than `size` lines from
-    /// position `next` on.
-    fn take(
-        &mut self,
-        position: usize,
-        next: usize,
-        anchor: &'a str,
-        size: usize,
-    ) -> Option<Decoder<'scope>> {
-        let Records {
-            recipe,
-            sources,
-            streams,
-            ..
-        } = self.inputs.records;
-        let decoder = match self.ahead.take_if(|(at, _)| *at == position) {
-            Some((_, started)) => Some(started),
-            None if streams.contains(anchor) => self.start(anchor),
-            None => None,
-        };
-        if self.ahead.is_none() {
-            let mut later = recipe.outputs.iter().enumerate().skip(next);
-            self.ahead = later
-                .find(|(_, next)| {
-                    streams.contains(&next.anchor) && sources[&next.anchor].len() > size
-                })
-                .and_then(|(at, next)| Some((at, self.start(&next.anchor)?)));
-        }
-        decoder
-    }
-
-    fn start(&self, anchor: &'a str) -> Option<Decoder<'scope>> {
-        let Inputs {
-            records,
-            policy,
-            cancel,
-            ..
-        } = self.inputs;
-        Decoder::start(
-            self.scope,
-            records.streams,
-            anchor,
-            policy.limits.batch_rows,
-            cancel,
-        )
-    }
-}
-
-/// Submit the lines of `anchor` from `first_line` on, in chunks of `size`.
-fn submit_lines(
-    inputs: Inputs<'_>,
-    anchor: &str,
-    (first_line, size): (usize, usize),
-    decoder: Option<Decoder<'_>>,
-    submit: &mut dyn FnMut(LineJob) -> Result<()>,
-) -> Result<()> {
-    let Records { streams, .. } = inputs.records;
-    let batch_rows = inputs.policy.limits.batch_rows;
-    if !streams.contains(anchor) {
-        let count = inputs.records.count(anchor);
-        return Part::all(count, batch_rows.max(1), size)
-            .filter(|part| part.lines.start >= first_line)
-            .try_for_each(|part| submit(LineJob { batch: None, part }));
-    }
-    let mut submit_batch = |first: usize, rows: Vec<Row>| {
-        let lines = first..first + rows.len();
-        let rows = Arc::new(rows);
-        let mut parts = Part::of(lines, size).filter(|part| part.lines.start >= first_line);
-        parts.try_for_each(|part| {
-            let batch = Some((first, rows.clone()));
-            submit(LineJob { batch, part })
-        })
-    };
-    match decoder {
-        Some(decoder) => decoder.drain(submit_batch),
-        None => streams.read(anchor, batch_rows, inputs.cancel, &mut submit_batch),
     }
 }

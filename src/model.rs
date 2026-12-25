@@ -1118,11 +1118,6 @@ pub struct Limits {
     pub batch_bytes: usize,
     /// Key values one transfer may send to a source.
     pub transfer_keys: usize,
-    /// Serialized bytes of one relationship target's records held in memory,
-    /// for a lookup target or a one-to-many detail. A larger source keeps only
-    /// its key records and reads the records a batch of anchor lines needs when
-    /// it needs them.
-    pub target_bytes: usize,
     /// Connection timeout in seconds for networked database and cloud connectors.
     /// Omitted from serialized JSON when unset so the default profile is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1164,7 +1159,6 @@ impl Default for Limits {
             batch_rows: 8192,
             batch_bytes: 16 << 20,
             transfer_keys: 10_000,
-            target_bytes: 16 << 20,
             connect_timeout_secs: None,
             statement_timeout_secs: None,
         }
@@ -1214,9 +1208,9 @@ pub struct Policy {
     /// unless stated.
     #[serde(default)]
     pub evidence: Evidence,
-    /// Directory spilled lookup targets write their temporary files in. It must
-    /// lie under an allowed output root. The system temporary directory unless
-    /// stated.
+    /// Directory for the temporary files of lookups whose keys take more than
+    /// `limits.engine_bytes`. It must lie under an allowed output root. The system
+    /// temporary directory unless stated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spill_directory: Option<PathBuf>,
 }
@@ -1614,7 +1608,7 @@ pub fn default_remediation(code: &str) -> &'static str {
         }
         "RESOURCE_LIMIT" => "Reduce the selected population; results are never truncated.",
         "SPILL_NO_SPACE" => {
-            "Free space in the named directory, point policy.spill_directory at a directory under an allowed output root with room, or raise limits.target_bytes so the target is held in memory."
+            "Free space in the named directory, point policy.spill_directory at a directory under an allowed output root with room, or raise limits.engine_bytes so the keys are matched in memory."
         }
         "CANCELLED" => "Re-run when cancellation is no longer requested.",
         "UNKNOWN_SOURCE" => {

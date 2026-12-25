@@ -2,7 +2,6 @@
 use super::Formulas;
 use crate::fingerprints::{DIGITS, Fingerprint};
 use crate::model::SourceReference;
-use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 /// What the location of a record says: for each array on the way to it, the text before
@@ -75,12 +74,7 @@ impl Numbered {
         self.numbers[nth] + (index - self.starts[nth] as usize) as u64
     }
 
-    /// Where run `nth` starts, if there is one.
-    fn start(&self, nth: usize) -> Option<usize> {
-        self.starts.get(nth).map(|start| *start as usize)
-    }
-
-    fn held_bytes(&self) -> usize {
+    pub(crate) fn held_bytes(&self) -> usize {
         size_of_val(&*self.starts) + size_of_val(&*self.numbers)
     }
 }
@@ -334,98 +328,13 @@ impl Places {
         &self.left_out
     }
 
-    /// The files that the records in `rows` are from, and how many are from each. Where a
-    /// fingerprint is not known, zeros that take as much room are in its place.
-    pub(super) fn files_in(
-        &self,
-        rows: Range<usize>,
-    ) -> impl Iterator<Item = (usize, &SourceReference)> {
-        let from = self
-            .files
-            .partition_point(|(first, _)| *first <= rows.start);
-        let files = self.files.iter().enumerate().skip(from.saturating_sub(1));
-        files.map_while(move |(at, (first, file))| {
-            let end = self.files.get(at + 1).map_or(self.rows, |(next, _)| *next);
-            let own = (*first).max(rows.start)..end.min(rows.end);
-            (own.start < own.end).then_some((own.len(), &file.start))
-        })
-    }
-
-    /// Each run of the records in `rows` whose locations differ only in their last number:
-    /// its records, how long the text before the number is, and the number of the first.
-    pub(super) fn runs(
-        &self,
-        rows: Range<usize>,
-    ) -> impl Iterator<Item = (Range<usize>, usize, Option<u64>)> {
-        let mut start = rows.start;
-        let mut file = self.files.partition_point(|(first, _)| *first <= start);
-        let (_, mut group) = match start < rows.end {
-            true => self.group(start),
-            false => (0, None),
-        };
-        let mut own = self.numbered.runs_to(start);
-        let texts: usize = self.steps.before.iter().map(String::len).sum();
-        std::iter::from_fn(move || {
-            if start >= rows.end {
-                return None;
-            }
-            while self
-                .files
-                .get(file)
-                .is_some_and(|(first, _)| *first <= start)
-            {
-                file += 1;
-            }
-            let (first, reference) = &self.files[file - 1];
-            let in_file = &reference.start.location;
-            let next = self.files.get(file).map_or(self.rows, |(first, _)| *first);
-            let (before, number, end) = match group {
-                _ if self.steps.before.is_empty() => (in_file.trim_end().len(), None, start + 1),
-                None if own > 0 => {
-                    let number = self.numbered.number_in(own - 1, start);
-                    let next = self.numbered.start(own).unwrap_or(self.rows);
-                    own += 1;
-                    (in_file.len() + texts, Some(number), next)
-                }
-                None => {
-                    let number = self.steps.first + (start - first) as u64;
-                    (in_file.len() + texts, Some(number), next)
-                }
-                Some(at) => {
-                    let depth = self.steps.before.len() - 1;
-                    let around = &self.nest.around[at * depth..][..depth];
-                    let outer = super::sizes::digits(self.steps.first + u64::from(around[0]));
-                    let inner = around[1..]
-                        .iter()
-                        .map(|index| super::sizes::digits((*index).into()));
-                    let before = in_file.len() + texts + outer + inner.sum::<usize>();
-                    let from = at
-                        .checked_sub(1)
-                        .map_or(0, |last| self.nest.ends[last] as usize);
-                    group = Some(at + 1);
-                    (
-                        before,
-                        Some((start - from) as u64),
-                        self.nest.ends[at] as usize,
-                    )
-                }
-            };
-            let run = start..end.min(rows.end);
-            start = run.end;
-            Some((run, before, number))
-        })
-    }
-
-    /// The texts that every location in a file has between its numbers.
-    pub(super) fn step_texts(&self) -> impl Iterator<Item = &str> {
-        self.steps.before.iter().map(String::as_str)
-    }
-
     pub(super) fn held_bytes(&self) -> usize {
         let files = self.files.iter();
         let formulas = files.filter_map(|(_, file)| file.formulas.as_ref());
         let formulas: usize = formulas.map(|formulas| formulas.held_bytes()).sum();
-        self.nest.held_bytes() + self.numbered.held_bytes() + formulas
+        let files = self.files.iter();
+        let files = files.map(|(_, file)| size_of_val(file) + file.start.location.len());
+        self.nest.held_bytes() + self.numbered.held_bytes() + formulas + files.sum::<usize>()
     }
 }
 
@@ -445,19 +354,6 @@ mod tests {
     fn locations(places: &Places) -> Vec<String> {
         let all = (0..places.rows()).map(|index| places.reference(index).location);
         all.collect()
-    }
-
-    /// The runs of `places` say how long each location is.
-    fn lengths(places: &Places) -> Vec<usize> {
-        let runs = places
-            .runs(0..places.rows())
-            .flat_map(|(rows, before, first)| {
-                rows.enumerate().map(move |(nth, _)| match first {
-                    Some(first) => before + (first + nth as u64).to_string().len(),
-                    None => before,
-                })
-            });
-        runs.collect()
     }
 
     #[test]
@@ -485,7 +381,6 @@ mod tests {
             "file:3 record:4",
         ];
         assert_eq!(locations(&places), expected);
-        assert_eq!(lengths(&places), expected.map(str::len));
         assert_eq!(&*places.reference(1).fingerprint, "f3");
     }
 
@@ -519,7 +414,6 @@ mod tests {
             "file:2 /a/0/b/0/c/0",
         ];
         assert_eq!(locations(&places), expected);
-        assert_eq!(lengths(&places), expected.map(str::len));
     }
 
     #[test]
@@ -568,17 +462,6 @@ mod tests {
             "rowid:102",
         ];
         assert_eq!(locations(&places), expected);
-        assert_eq!(lengths(&places), expected.map(str::len));
-        for from in 0..expected.len() {
-            let runs = places.runs(from..expected.len());
-            let numbers = runs.flat_map(|(rows, _, first)| {
-                (0..rows.len() as u64).map(move |nth| first.unwrap() + nth)
-            });
-            let own: Vec<_> = (from..expected.len())
-                .map(|index| places.number(index))
-                .collect();
-            assert_eq!(numbers.collect::<Vec<_>>(), own);
-        }
     }
 
     #[test]
@@ -591,6 +474,5 @@ mod tests {
         let files = vec![file(1), file(2)];
         let places = Places::new(Steps::default(), files, vec![vec![part(0), part(1)]]);
         assert_eq!(locations(&places), ["file:1", "file:2"]);
-        assert_eq!(lengths(&places), [6, 6]);
     }
 }

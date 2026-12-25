@@ -138,6 +138,7 @@ impl SheetColumn {
             Form::Number => "number",
             Form::Boolean | Form::Bit => "boolean",
             Form::Serial => "date_serial",
+            Form::Iso => "iso_date",
             Form::Null => "blank",
         };
         // The number of a cell is binary, so a decimal is made of the text that says it.
@@ -151,13 +152,6 @@ impl SheetColumn {
             "observed": observed,
             "quantization": self.quantization,
         })
-    }
-
-    /// The size of what [`SheetColumn::cell`] gives as JSON, without the digits of the row,
-    /// the text observed and the formula.
-    pub(super) fn cell_size(&self, form: Form, is_decimal: bool) -> usize {
-        let cell = self.at(&self.label, form, "", is_decimal, None);
-        cell.to_string().len()
     }
 }
 

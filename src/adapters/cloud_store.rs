@@ -6,7 +6,7 @@
 //! Credentials come exclusively from runtime environment/identity chains or permitted
 //! files, never from `.iresiphi` recipe documents.
 use super::{
-    budgets::{charge, limit},
+    budgets::limit,
     check_cancel,
     cloud_auth::{
         AzureEntraOptions, acquire_azure_entra_token, check_output_uri, check_read_uri,
@@ -28,10 +28,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize},
-    },
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 use url::Url;
@@ -618,7 +615,6 @@ pub(crate) fn read_cloud_bytes(
     settings: &BTreeMap<String, serde_json::Value>,
     policy: &Policy,
     total: &mut usize,
-    meter: Option<&AtomicUsize>,
     cancel: &AtomicBool,
 ) -> Result<CloudObject> {
     check_read_uri(uri, policy)?;
@@ -672,12 +668,6 @@ pub(crate) fn read_cloud_bytes(
             running = running.saturating_add(n);
             limit(
                 running <= policy_owned.limits.input_bytes,
-                "aggregate encoded input bytes",
-            )?;
-            charge(
-                meter,
-                n,
-                policy_owned.limits.input_bytes,
                 "aggregate encoded input bytes",
             )?;
             bytes.extend_from_slice(&chunk);

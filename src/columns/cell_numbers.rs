@@ -329,7 +329,7 @@ mod tests {
             system: DateSystem::From1900,
             quantization: Json::Null,
         };
-        Column::join_cells(vec![filling], sheet)
+        Column::join(vec![filling], vec![(0, sheet)])
     }
 
     #[test]

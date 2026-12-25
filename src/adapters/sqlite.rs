@@ -11,10 +11,11 @@
 //! during the scan, after source-side checks over every record of the table.
 use super::{
     budgets::limit,
-    check_cancel, err,
+    check_cancel,
+    column_rows::RowSink,
+    err,
     formats::{Format, Formats},
     readings::Stored,
-    rows::RowSink,
     values::{ValueFailures, misfit, value_from_text},
 };
 use crate::model::*;
@@ -31,9 +32,6 @@ pub(super) struct Scan {
     pub total_rows: usize,
     /// Placement record for the manifest, when a predicate was planned for this source.
     pub placement: Option<serde_json::Value>,
-    /// What the source-side checks found, for a later read of the same image. None
-    /// when nothing asked for them.
-    pub checked: Option<Checked>,
 }
 
 fn sql_error(e: rusqlite::Error) -> Error {
@@ -704,70 +702,6 @@ fn record_row(
     Ok((row, failure))
 }
 
-/// Rowids bound in one fetch query; far below SQLite's parameter limit.
-const FETCH_ROWIDS: usize = 512;
-
-/// The records at `rowids` (ascending, distinct) of the bound table, read again
-/// from the open snapshot exactly as [`read`] built them. Every rowid was read
-/// before, so a missing record or a value that no longer converts means the
-/// snapshot changed.
-pub(super) fn fetch(
-    source: &Source,
-    binding: &Binding,
-    conn: &Connection,
-    reference: &SourceReference,
-    policy: &Policy,
-    cancel: &AtomicBool,
-    rowids: &[i64],
-) -> Result<Vec<Row>> {
-    let _cancellation = QueryCancellation::install(conn, cancel);
-    let table = table(conn, source, binding)?;
-    let formats = Formats::from_binding(source, binding)?;
-    let name = quoted(&table.name);
-    let selected = table
-        .columns
-        .iter()
-        .map(|(_, _, column)| quoted(column))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let rowid = table.rowid;
-    let names = crate::adapters::projected_names(source);
-    let mut rows = Vec::with_capacity(rowids.len());
-    for chunk in rowids.chunks(FETCH_ROWIDS) {
-        check_cancel(cancel)?;
-        let marks = vec!["?"; chunk.len()].join(", ");
-        let mut statement = conn
-            .prepare(&format!(
-                "SELECT {rowid}, {selected} FROM {name} AS iresiphi_target WHERE {rowid} IN ({marks}) ORDER BY {rowid}"
-            ))
-            .map_err(sql_error)?;
-        let mut records = statement
-            .query(rusqlite::params_from_iter(chunk.iter()))
-            .map_err(sql_error)?;
-        while let Some(record) = records.next().map_err(sql_error)? {
-            let (row, failure) = record_row(record, &table, &formats, &names, reference, policy)?;
-            if let Some(error) = failure {
-                return Err(err(
-                    "SOURCE_CHANGED",
-                    format!("a record read again no longer converts: {}", error.message),
-                ));
-            }
-            rows.push(row);
-        }
-    }
-    if rows.len() != rowids.len() {
-        return Err(err(
-            "SOURCE_CHANGED",
-            format!(
-                "{} of {} records read again were found",
-                rows.len(),
-                rowids.len()
-            ),
-        ));
-    }
-    Ok(rows)
-}
-
 /// Read the bound table as typed, referenced records in ascending rowid order.
 /// With `pushed`, SQLite evaluates the predicate and only passing records cross
 /// into the executor, provided the source-side checks pass over every record.
@@ -881,7 +815,6 @@ pub(super) fn read(
     Ok(Scan {
         total_rows,
         placement,
-        checked,
     })
 }
 
@@ -901,6 +834,7 @@ pub(super) fn preflight(
 
 #[cfg(test)]
 mod tests {
+    use super::super::column_rows::ColumnCollector;
     use super::*;
     use sha2::{Digest, Sha256};
 
@@ -1039,13 +973,8 @@ mod tests {
             location: String::new(),
         };
         let read = |checked: Option<&Checked>| {
-            let mut each = |_: usize, _: Vec<Row>| Ok(());
-            let mut rows = crate::adapters::rows::Batches {
-                rows: Vec::new(),
-                size: 1,
-                first: 0,
-                each: &mut each,
-            };
+            let limits = Limits::default();
+            let mut rows = ColumnCollector::new(&source, &limits);
             read(
                 &source,
                 &binding,
@@ -1060,7 +989,6 @@ mod tests {
         };
         let scan = read(Some(&Checked::Passed)).unwrap();
         assert_eq!(scan.placement.unwrap()["scan"], "source");
-        assert!(matches!(scan.checked, Some(Checked::Passed)));
         // Without an outcome the checks run, and the local read reports the value.
         let error = read(None).err().unwrap();
         assert_eq!(error.code, "INVALID_VALUE", "{error:?}");

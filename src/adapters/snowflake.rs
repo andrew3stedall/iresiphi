@@ -1,10 +1,11 @@
 //! Read an ordered projection of a Snowflake table using an authorized CLI profile.
 use super::{
     budgets::{Used, limit},
-    check_cancel, err,
+    check_cancel,
+    column_rows::{ColumnCollector, RowSink},
+    err,
     files::open_permitted,
     formats::Formats,
-    rows::{RowCollector, RowSink},
     values::{ValueFailures, blank_row, projected_names, value_from_text},
 };
 use crate::model::*;
@@ -354,7 +355,8 @@ pub(super) fn read(
     policy: &Policy,
     used: &mut Used,
     cancel: &AtomicBool,
-) -> Result<(Vec<Row>, String, usize)> {
+    rows: &mut ColumnCollector<'_>,
+) -> Result<(String, usize)> {
     run(cancel, |token| async move {
         let projection = Projection::new(source, binding)?;
         let api = connect(binding, policy)?;
@@ -372,7 +374,6 @@ pub(super) fn read(
             .split_first()
             .ok_or_else(|| err("SOURCE_ACCESS", "Snowflake returned no schema"))?;
         projection.check_columns(schema)?;
-        let mut rows = RowCollector::new(policy);
         let names = projected_names(source);
         let mut failures = ValueFailures::default();
         let mut digest = Sha256::new();
@@ -451,11 +452,8 @@ pub(super) fn read(
         }
         failures.finish(policy)?;
         let fingerprint = crate::validation::hex(&digest.finalize());
-        let shared = fingerprint.as_str().into();
-        for row in &mut rows.rows {
-            row.reference.fingerprint = std::sync::Arc::clone(&shared);
-        }
+        rows.set_fingerprint(&fingerprint);
         used.input += bytes;
-        Ok((rows.rows, fingerprint, bytes))
+        Ok((fingerprint, bytes))
     })
 }

@@ -24,13 +24,21 @@ impl Found {
             failed: None,
         }
     }
+
+    /// The values, when it fails for none of the lines but those that `left_out` marks.
+    pub(super) fn unless(self, left_out: &Nulls) -> Option<Vector> {
+        let mut failed = self.failed.iter().flatten().enumerate();
+        let is_left_out = |line: usize| left_out.as_ref().is_some_and(|marks| marks[line]);
+        let sure = failed.all(|(line, failed)| !failed || is_left_out(line));
+        sure.then_some(self.values)
+    }
 }
 
 /// Gives the values of the field of a source that is read through a path.
 pub(super) type ReadField<'e> = &'e dyn Fn(&str, &str, &[String]) -> Option<Vector>;
 
-/// Lines to calculate expressions for. What gives `None` leaves them to the calculation of
-/// one line after another: the values have types that no column holds together.
+/// Lines to calculate expressions for. What gives `None` has values of types that no column
+/// holds together.
 pub(super) struct Expressions<'e, 'a> {
     pub(super) rows: usize,
     pub(super) features: &'e BTreeMap<&'a str, &'a Expr>,

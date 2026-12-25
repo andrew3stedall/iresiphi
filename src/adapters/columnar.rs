@@ -2,11 +2,11 @@
 use super::{
     budgets::limit,
     check_cancel,
+    column_rows::RowSink,
     decode::{CHUNK_ROWS, Shared},
     err,
     formats::{Format, Formats},
     readings::Stored,
-    rows::RowSink,
     values::{ValueFailures, value_from_text},
 };
 use crate::model::*;

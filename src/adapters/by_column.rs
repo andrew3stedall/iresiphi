@@ -3,9 +3,9 @@
 //! This is the fast way to read a large source, and never the only one. It reads what
 //! large files mostly are: valid, within every limit, each record with an identity of its
 //! own. For anything else it gives a source up without saying why. The source is then read
-//! record by record, which finds what is wrong and says so. So a source that is read here
-//! has exactly the records, and counts exactly toward the limits, as the other reader has
-//! and counts them.
+//! record by record into the same columns, which finds what is wrong and says so. So a source
+//! that is read here has exactly the records, and counts exactly toward the limits, as the
+//! other reader has and counts them.
 mod arrays;
 mod cell_finder;
 mod cells;
@@ -27,12 +27,10 @@ use super::{
     bindings::{binding_identity, check_settings},
     budgets::file_sizes,
     cloud_auth::is_cloud_uri_str,
-    collector::Keep,
     csv_settings::{CSV_SETTINGS, CsvDialect},
     files::{read_into, read_large},
     formats::{DATE_FORMAT, Formats, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
     loading::{Load, SourceReader},
-    materialize::is_remote,
     micros,
     ndjson::source_of_lines,
     snapshots::{document_keys, nested_owners},
@@ -292,7 +290,6 @@ fn readable<'a>(
     };
     if !binding.settings.keys().all(|key| known(&key.as_str()))
         || !binding.path.iter().all(local)
-        || reader.keep(source, binding) == Keep::Periods
         || reader.plan.pushed.contains_key(&source.id)
         || reader.plan.transfers.contains_key(&source.id)
         || source.projection.fields.is_empty()
@@ -319,16 +316,9 @@ pub(super) fn read(
     sizes: Sizes,
     hashing: &Hashing,
 ) -> BTreeMap<String, Load> {
-    let bindings = reader
-        .recipe
-        .sources
-        .iter()
-        .map(|s| reader.bindings.get(&s.id));
-    // A database elsewhere is read only once, and reading by column may take a second try.
-    if !bindings
-        .into_iter()
-        .all(|binding| binding.is_some_and(|b| !is_remote(b)))
-    {
+    // What to say of one that is missing is up to the other reader.
+    let sources = &reader.recipe.sources;
+    if !sources.iter().all(|s| reader.bindings.contains_key(&s.id)) {
         return BTreeMap::new();
     }
     let groups = groups(reader);
