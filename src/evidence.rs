@@ -9,13 +9,14 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::Value as Json;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Reference<'a> {
     binding: &'a str,
     fingerprint: &'a str,
-    location: &'a str,
+    location: Cow<'a, str>,
     source: &'a str,
 }
 
@@ -24,7 +25,7 @@ impl<'a> From<&'a SourceReference> for Reference<'a> {
         Self {
             binding: &reference.binding,
             fingerprint: &reference.fingerprint,
-            location: &reference.location,
+            location: Cow::Borrowed(&reference.location),
             source: &reference.source,
         }
     }
@@ -172,71 +173,16 @@ fn lookups<S: serde::Serializer>(values: &[Lookup<'_>], serializer: S) -> Result
     values.serialize(serializer)
 }
 
-/// Write an evidence object's compact JSON into its CSV cell. Every evidence
-/// record has object keys, so its cell already requires quoting. Return the
-/// JSON size before CSV escaping for the result's separate byte budget.
+/// Append an evidence record as a line of its CSV file. Every record has names of fields, so
+/// its only cell always stands in quotes. Gives the size of its JSON by itself, which counts
+/// toward a limit of its own.
 pub(crate) fn write_csv_record(
     output: &mut Vec<u8>,
     record: &impl Serialize,
 ) -> Result<usize, serde_json::Error> {
-    let start = output.len();
-    let mut doubled = 0;
-    output.push(b'"');
-    let mut serializer =
-        serde_json::Serializer::with_formatter(&mut *output, CsvQuotes(&mut doubled));
-    if let Err(error) = record.serialize(&mut serializer) {
-        output.truncate(start);
-        return Err(error);
-    }
-    let json_bytes = output.len() - start - 1 - doubled;
-    output.extend_from_slice(b"\"\n");
-    Ok(json_bytes)
-}
-
-struct CsvQuotes<'a>(&'a mut usize);
-
-impl serde_json::ser::Formatter for CsvQuotes<'_> {
-    fn begin_string<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
-        *self.0 += 1;
-        writer.write_all(b"\"\"")
-    }
-
-    fn end_string<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
-        self.begin_string(writer)
-    }
-
-    fn write_char_escape<W: ?Sized + std::io::Write>(
-        &mut self,
-        writer: &mut W,
-        escape: serde_json::ser::CharEscape,
-    ) -> std::io::Result<()> {
-        if let serde_json::ser::CharEscape::Quote = escape {
-            *self.0 += 1;
-            writer.write_all(b"\\\"\"")
-        } else {
-            serde_json::ser::Formatter::write_char_escape(
-                &mut serde_json::ser::CompactFormatter,
-                writer,
-                escape,
-            )
-        }
-    }
-
-    fn write_raw_fragment<W: ?Sized + std::io::Write>(
-        &mut self,
-        writer: &mut W,
-        fragment: &str,
-    ) -> std::io::Result<()> {
-        let mut parts = fragment.split('"');
-        if let Some(first) = parts.next() {
-            writer.write_all(first.as_bytes())?;
-            for part in parts {
-                self.begin_string(writer)?;
-                writer.write_all(part.as_bytes())?;
-            }
-        }
-        Ok(())
-    }
+    let size = crate::json_cells::push_cell(output, record)?;
+    output.push(b'\n');
+    Ok(size)
 }
 
 #[cfg(test)]

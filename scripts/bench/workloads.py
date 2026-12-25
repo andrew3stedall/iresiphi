@@ -9,7 +9,7 @@ policy, the customer/month workload at its defaults, and a 400k invoice review
 with raised row and byte limits. `run` rotates through the binaries (base, A,
 B, ..., base, A, ...) for each fixture, so load drifts on the machine fall on
 every build alike. `--only` also selects the extra shapes in EXTRA (full
-evidence, small batches, spilled targets, one dominant source), and `--cpus`
+evidence, small batches, one dominant source), and `--cpus`
 pins every run to those CPUs with taskset. Each run records `run_bundle` wall time, the child's user
 and system CPU time and its peak RSS, and checks the run's status. Every build must
 write the same files, apart from the timings and memory figures in the manifest.
@@ -48,9 +48,8 @@ EXTRA = {
     "invoice-100k-full": (["--lines", "100000", "--evidence", "full", "--byte-limit", str(1 << 30)], {},
                           "succeeded_with_unresolved"),
     "invoice-100k-batch256": (["--lines", "100000"], {"batch_rows": 256}, "succeeded_with_unresolved"),
-    "customer-month-spilled": (["--workload", "customer-month"], {"target_bytes": 1 << 20}, "succeeded"),
     "customer-month-dominant": (["--workload", "customer-month", "--customers", "2000", "--transactions", "800000"],
-                                {"target_bytes": 1 << 20, "retained_bytes": 2 << 30}, "succeeded"),
+                                {"retained_bytes": 2 << 30}, "succeeded"),
 }
 
 

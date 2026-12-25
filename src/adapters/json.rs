@@ -1,9 +1,9 @@
 //! Read JSON files: check the document, find the records array and decode it.
 use super::{
-    budgets::limit, check_cancel, decode::Split, err, formats::Formats, json_records, rows::RowSink,
+    budgets::limit, check_cancel, column_rows::RowSink, decode::Split, err, formats::Formats,
+    json_records,
 };
 use crate::model::*;
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
@@ -33,15 +33,7 @@ pub(super) fn string_stop(bytes: &[u8], mut from: usize) -> usize {
 /// Bound nesting depth and token bytes before any parser allocates. A string's
 /// token is its raw content between the quotes, escapes included; any other
 /// token is a run of bytes between structural characters and whitespace.
-/// Return (byte offset of separator, next outer element index) pairs.
-pub(super) fn json_preflight(
-    bytes: &[u8],
-    limits: &Limits,
-    cancel: &AtomicBool,
-) -> Result<Vec<(usize, usize)>> {
-    let mut cuts = Vec::new();
-    let mut first = 0;
-    let mut index = 0;
+pub(super) fn json_preflight(bytes: &[u8], limits: &Limits, cancel: &AtomicBool) -> Result<()> {
     const CHECK_EVERY: usize = 65536;
     let (mut depth, mut token) = (0usize, 0usize);
     let mut next_check = 0;
@@ -79,19 +71,6 @@ pub(super) fn json_preflight(
                 depth = depth.saturating_sub(1);
                 token = 0
             }
-            b',' if depth == 1 => {
-                index += 1;
-                token = 0;
-                // Replace only separators between complete objects. This
-                // cannot hide a leading, doubled or trailing comma.
-                if i - first >= 64 << 10
-                    && bytes[..i].trim_ascii_end().ends_with(b"}")
-                    && bytes[i + 1..].trim_ascii_start().starts_with(b"{")
-                {
-                    cuts.push((i, index));
-                    first = i;
-                }
-            }
             b',' | b':' | b' ' | b'\n' | b'\r' | b'\t' => token = 0,
             _ => {
                 token += 1;
@@ -100,7 +79,7 @@ pub(super) fn json_preflight(
         }
         i += 1;
     }
-    Ok(cuts)
+    Ok(())
 }
 
 /// Split an RFC 6901 pointer into unescaped reference tokens. A path that is not a
@@ -222,12 +201,7 @@ impl crate::model::Projection {
 
 pub(super) enum JsonRead<'a> {
     Independent(&'a Limits),
-    Shared {
-        max_rows: usize,
-        validate_all: bool,
-        cuts: &'a [(usize, usize)],
-    },
-    Replay,
+    Shared { max_rows: usize, validate_all: bool },
 }
 
 /// Read the records of a JSON document. With `by_line` it is an array of the lines of an
@@ -246,23 +220,19 @@ pub(super) fn read_json(
     source.projection.check_json_projection()?;
     let scan = match read {
         JsonRead::Independent(limits) => {
-            let cuts = json_preflight(bytes, limits, cancel)?;
-            Some(json_records::Scan {
-                cuts: Cow::Owned(cuts),
+            json_preflight(bytes, limits, cancel)?;
+            json_records::Scan {
                 max_rows: limits.lookup_rows,
                 skip_unselected: false,
-            })
+            }
         }
         JsonRead::Shared {
             max_rows,
             validate_all,
-            cuts,
-        } => Some(json_records::Scan {
-            cuts: Cow::Borrowed(cuts),
+        } => json_records::Scan {
             max_rows,
             skip_unselected: !validate_all,
-        }),
-        JsonRead::Replay => None,
+        },
     };
     let formats = Formats::from_binding(source, binding)?;
     json_records::decode(

@@ -2,12 +2,12 @@
 use super::{
     budgets::limit,
     check_cancel,
+    column_rows::RowSink,
     csv_settings::CsvDialect,
-    decode::{CHUNK_ROWS, Decoded, Shared, Split, decode_records},
+    decode::{CHUNK_ROWS, Decoded, Refused, Shared, Split, decode_records},
     err,
     formats::Formats,
     leave_out::NotRecords,
-    rows::RowSink,
     values::value_from_text,
 };
 use crate::model::*;
@@ -266,7 +266,7 @@ pub(super) fn read_csv(
             row.raw
                 .insert_borrowed(name, serde_json::Value::String(original.into()));
         }
-        Ok(Ok(row.into()))
+        Ok(Ok(row))
     };
     // One job reads on from the header; several read parts of the file that end
     // with a line ending. A part that reads without error ended between two
@@ -308,6 +308,7 @@ pub(super) fn read_csv(
             Ok(())
         },
         cancel,
+        Refused::End,
         rows,
     )?;
     Ok(left_out.found())

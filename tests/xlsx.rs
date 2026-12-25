@@ -280,7 +280,7 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
 /// same tables and evidence whether its records are held as decoded, held in
 /// their spill encoding until the run ends, or spilled.
 #[test]
-fn a_large_dense_workbook_target_reads_alike_held_and_spilled() {
+fn a_large_dense_workbook_target_reads_alike_whatever_the_batch_size() {
     let root = tempfile::tempdir().unwrap();
     let lines = 30_000u32;
     // An unprojected column of text that hardly compresses makes the workbook
@@ -356,9 +356,9 @@ fn a_large_dense_workbook_target_reads_alike_held_and_spilled() {
             ),
         ),
     ]);
-    let run = |target_bytes: usize| {
+    let run = |batch_rows: usize| {
         let mut limits = Limits::default();
-        limits.target_bytes = target_bytes;
+        limits.batch_rows = batch_rows;
         let policy = Policy {
             allowed_read_roots: vec![root.path().into()],
             allowed_output_roots: vec![root.path().into()],
@@ -380,32 +380,12 @@ fn a_large_dense_workbook_target_reads_alike_held_and_spilled() {
         );
         report
     };
-    let workbook = std::fs::metadata(root.path().join("enrichment.xlsx"))
-        .unwrap()
-        .len() as usize;
-    // Far over the workbook's size, so records are held as they decode.
-    let held = run(usize::MAX);
-    // Within reach of the workbook, so a multi-threaded read hands over spill
-    // encodings, but over the decoded records, which are then held.
-    let encoded = run(workbook * 16 - 1);
-    // Under the decoded records, so they are spilled.
-    let spilled = run(workbook);
-    for (name, report) in [("encoded", &encoded), ("spilled", &spilled)] {
-        assert_eq!(report.tables, held.tables, "{name}");
-        assert_eq!(report.evidence, held.evidence, "{name}");
-        assert_eq!(report.candidate_evidence, held.candidate_evidence, "{name}");
-        assert_eq!(
-            report.manifest["sources"]["enrichment"]["rows"],
-            json!(lines),
-            "{name}"
-        );
-    }
-    let spill = |report: &iresiphi::RunReport| {
-        report.manifest["sources"]["enrichment"]
-            .get("spilled")
-            .is_some()
-    };
-    assert!(!spill(&held) && !spill(&encoded) && spill(&spilled));
+    let held = run(8192);
+    let batched = run(100);
+    assert_eq!(batched.tables, held.tables);
+    assert_eq!(batched.evidence, held.evidence);
+    assert_eq!(batched.candidate_evidence, held.candidate_evidence);
+    assert_eq!(held.manifest["sources"]["enrichment"]["rows"], json!(lines));
     let last = held
         .evidence
         .iter()

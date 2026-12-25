@@ -5,24 +5,25 @@
 //! through them.
 mod agreement;
 mod allocation_entries;
-mod batches;
+mod by_column;
 mod calculated_keys;
 mod checks;
+mod column_pairs;
 mod engine_join;
 mod expressions;
 mod finished_rows;
-mod grouped_lines;
 mod groups;
-mod key_groups;
 mod key_index;
+mod key_links;
+mod key_partitions;
 mod line;
 mod line_evidence;
 mod lines;
 mod lookups;
-mod made_rows;
 mod matched;
 mod outputs;
 mod pairs;
+mod periods;
 mod populations;
 mod progress;
 mod qualify;
@@ -30,14 +31,12 @@ mod reading;
 mod reasons;
 mod records;
 mod report;
-mod shared_lines;
 mod status;
 mod summaries;
 mod temporal;
 mod tiers;
 mod totals;
 mod unwritten;
-mod windows;
 
 use crate::admission::{RunControl, busy, run_id};
 use crate::cancel::{Cancellation, RunPhase};
@@ -61,9 +60,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-pub(crate) use {
-    batches::LINE_CHUNK, populations::recipient_eligible, report::failed, status::RowStatus,
-};
+pub(crate) use {report::failed, status::RowStatus};
+
+/// Records that a worker reads between two looks at whether the run was cancelled.
+pub(crate) const LINE_CHUNK: usize = 512;
 
 pub type Table = Vec<BTreeMap<String, Value>>;
 names! {
@@ -297,7 +297,7 @@ impl ExecutionContext {
             "version, references, types, named paths, grain and capabilities",
         );
         let expanded = crate::validation::expand(recipe);
-        match execute(
+        let ran = execute(
             recipe,
             &expanded,
             bindings,
@@ -305,7 +305,9 @@ impl ExecutionContext {
             cancel,
             &mut progress,
             rows,
-        ) {
+        );
+        progress.settle();
+        match ran {
             Ok(run) => {
                 let manifest = success_manifest(&id, recipe, policy, &progress, &run, started);
                 RunReport {
@@ -335,6 +337,15 @@ fn relationship<'a>(recipe: &'a Recipe, id: &str) -> &'a Relationship {
     recipe
         .relationship(id)
         .expect("validation resolved every relationship name")
+}
+/// Something that a validated recipe and the values of its sources rule out.
+fn internal_error(message: impl Into<String>) -> Error {
+    Error::new("INTERNAL_ERROR", Phase::Execution, message)
+}
+/// Why something was not made: the run was cancelled, or else what [`internal_error`] is for.
+fn unmade(cancel: &AtomicBool, message: impl Into<String>) -> Error {
+    let cancelled = check(cancel).err();
+    cancelled.unwrap_or_else(|| internal_error(message))
 }
 fn engine_error(error: impl std::fmt::Display) -> Error {
     Error::new("EXECUTION_ERROR", Phase::Execution, error.to_string())
@@ -458,9 +469,9 @@ fn execute(
     let mut diagnostics = vec![];
 
     let reading = Instant::now();
-    let (sources, streams) = read_sources(declared, recipe, bindings, policy, cancel, progress)?;
+    let sources = read_sources(declared, bindings, policy, cancel, progress)?;
     let validating = Instant::now();
-    let rows_read = sources.values().map(HeldRows::len).sum::<usize>() + streams.period_records();
+    let rows_read = sources.values().map(HeldRows::len).sum::<usize>();
     report_reading(rows_read, progress);
     let sources_read = declared.sources.iter();
     let nodes = sources_read.map(|source| format!("source:{}", source.id));
@@ -481,12 +492,10 @@ fn execute(
     progress.time("data_validation", validating);
     progress.took("read", reading);
 
-    let materialized =
-        materialize_populations(recipe, &sources, &streams, policy, cancel, progress)?;
+    let materialized = materialize_populations(recipe, &sources, policy, cancel, progress)?;
     let records = Records {
         recipe,
         sources: &sources,
-        streams: &streams,
         populations: &materialized.populations,
     };
 
@@ -513,7 +522,6 @@ fn execute(
     write_outputs(
         inputs,
         &materialized,
-        bindings,
         rows,
         diagnostics,
         executing,

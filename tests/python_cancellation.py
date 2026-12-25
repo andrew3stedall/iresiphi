@@ -18,8 +18,8 @@ import iresiphi
 
 import python_support as support
 
-# Five signal deliveries 200 ms apart need an active run for over a second. This many
-# lines take a release wheel about three.
+# Five signal deliveries 200 ms apart need an active run for over a second. With evidence
+# of every line, this many take a release wheel about four.
 LONG_LINES = 400_000
 # A run that passes a limit stops there, perhaps before the test cancels it.
 LONG_LIMITS = {
@@ -45,6 +45,7 @@ class Cancellation(unittest.TestCase):
         cls.long_root = root / "long"
         text, cls.long_bindings, cls.long_policy = support.generated(cls.long_root, LONG_LINES)
         cls.long_policy["limits"].update(LONG_LIMITS)
+        cls.long_policy["evidence"] = "full"
         cls.long_recipe = iresiphi.Recipe(text)
         cls.tiny_root = root / "tiny"
         cls.tiny_root.mkdir()

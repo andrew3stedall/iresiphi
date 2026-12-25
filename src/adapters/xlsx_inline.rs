@@ -208,10 +208,33 @@ fn column_number(input: &mut &[u8]) -> Option<u32> {
     (column > 0).then_some(column)
 }
 
-const HEAD: &[u8] =
+/// Whether `text` starts with a character written as `_xHHHH_`, by its code in UTF-16. Any
+/// other underscore stands for itself.
+#[inline]
+pub(super) fn is_escape(text: &[u8]) -> bool {
+    match text.first_chunk::<7>() {
+        Some([b'_', b'x', code @ .., b'_']) => code.iter().all(u8::is_ascii_hexdigit),
+        _ => false,
+    }
+}
+
+/// How much plain text `text` starts with, when something else follows it there.
+fn plain_length(text: &[u8]) -> Option<usize> {
+    let ends = |b: &u8| !(b' '..=b'~').contains(b) || matches!(b, b'<' | b'>' | b'&' | b'_');
+    let mut from = 0;
+    loop {
+        let end = from + text[from..].iter().position(ends)?;
+        if text[end] != b'_' || is_escape(&text[end..]) {
+            return Some(end);
+        }
+        from = end + 1;
+    }
+}
+
+pub(super) const HEAD: &[u8] =
     br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#;
 const TAIL: &[u8] = b"</sheetData></worksheet>";
-const ROW: &[u8] = br#"<row r=""#;
+pub(super) const ROW: &[u8; 8] = br#"<row r=""#;
 /// Smallest part of a worksheet's rows that one thread inspects.
 const PART_BYTES: usize = 1 << 20;
 
@@ -354,11 +377,8 @@ fn rows(
             consume(rest, br#"" t="inlineStr"><is><t>"#)?;
             // Only plain ASCII text without XML or OOXML escapes and without
             // whitespace at the ends is identical to a borrowed cell value.
-            let length = rest[..rest.len().min(limits.field_bytes.saturating_add(1))]
-                .iter()
-                .position(|&b| {
-                    !(b' '..=b'~').contains(&b) || matches!(b, b'<' | b'>' | b'&' | b'_')
-                })?;
+            let most = rest.len().min(limits.field_bytes.saturating_add(1));
+            let length = plain_length(&rest[..most])?;
             if length == 0
                 || length > limits.field_bytes
                 || rest[0] == b' '
@@ -470,6 +490,31 @@ mod tests {
         assert_eq!((rows, width, cells.len()), (400, 3, 1200));
         assert_eq!(cells[3..6], ["A 2", "B 2", "C 2"]);
         assert_eq!(cells[1199], "C 400");
+    }
+
+    /// The columns of most workbooks have names with underscores.
+    #[test]
+    fn an_underscore_ends_plain_text_only_where_an_escape_starts() {
+        let plain = ["customer_id", "_", "a__b_", "_x00e_", "_X0041_", "_x00g1_"];
+        for text in plain {
+            let cell = format!("{text}</t>");
+            assert_eq!(plain_length(cell.as_bytes()), Some(text.len()), "{text}");
+        }
+        for (text, length) in [("_x0041_", 0), ("a_b_x00fF_c", 3), ("__x005F_", 1)] {
+            let cell = format!("{text}</t>");
+            assert_eq!(plain_length(cell.as_bytes()), Some(length), "{text}");
+        }
+        assert_eq!(plain_length(b"cut_x00"), None);
+        let named = |name: &'static str| {
+            sheet(400, move |row, xml| match row {
+                1 => xml.replace("B 1", name),
+                _ => xml,
+            })
+        };
+        let limits = Limits::default();
+        let (cells, ..) = inspected(&named("supplier_id"), &limits, 4).unwrap();
+        assert_eq!(cells[1], "supplier_id");
+        assert_eq!(inspected(&named("supplier_x0041_"), &limits, 4), None);
     }
 
     #[test]

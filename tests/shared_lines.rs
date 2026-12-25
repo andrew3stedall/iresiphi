@@ -232,13 +232,9 @@ fn shown(diagnostics: &[Error]) -> Json {
 fn a_shared_pass_writes_the_same_files() {
     let mut case = case(quiet);
     for batch_rows in [7, 640, 4096] {
-        // Without room for the targets, a line reads them back from disk.
-        for target_bytes in [0, 16 << 20] {
-            case.policy.limits.batch_rows = batch_rows;
-            case.policy.limits.target_bytes = target_bytes;
-            let manifest = case.same_files();
-            assert_eq!(manifest["counts"]["games"]["unresolved_rows"], 4);
-        }
+        case.policy.limits.batch_rows = batch_rows;
+        let manifest = case.same_files();
+        assert_eq!(manifest["counts"]["games"]["unresolved_rows"], 4);
     }
     case.policy.evidence = Evidence::Full;
     case.same_files();

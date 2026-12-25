@@ -123,10 +123,19 @@ The workload ships on its own, before phase 6, so that hosted x86 records a base
 
 Phases 6 and 7 do not change what an allocation's quantity source costs. It is the coarse grain and is held whole. Allocation keeps one entry per member, because a partition's weights must be summed before any share is assigned. Process memory is still a measurement, not a bound.
 
+## Sources held by column
+
+This replaces what phases 3 to 7 say about streaming, spilling, key records and `limits.target_bytes`. The developer decided in December 2026 to have one way to run a recipe, and to stop writing large lookup tables to disk. What those phases say about results, evidence, errors and derived members still holds.
+
+1. A source of any adapter is read into one column for each field. Its records are decoded once and held for the whole run. Nothing is read a second time.
+2. Local files are read straight into columns on all threads. That reader reports no error. When it meets something it has no case for, or something wrong, it gives the source up. The source is then read one record at a time into the same columns, and that read gives the error, or none. Sources from a database server or cloud storage are always read that way.
+3. The columns of all sources together have to fit in `limits.retained_bytes`. A run whose sources take more fails with `RESOURCE_LIMIT` and names the limit. No source is written to a temporary file.
+4. The engine calculates lines, matches, groups, windows, graduated charges and allocations on the columns, many at a time. Lines that fail are calculated again one at a time, only to find the first error. A line that has evidence, or whose lookups did not all resolve, is also calculated by itself for its evidence and reason. An allocation divides in 128-bit integers where every number fits, and in integers of any size otherwise.
+5. A relationship whose keys do not fit in `limits.engine_bytes` is still matched with temporary files in `policy.spill_directory`. That is the only use of the directory.
+6. `limits.target_bytes` no longer exists, and a policy that sets it is refused. The read records of the manifest no longer have `streamed`, `spilled` or `periods`.
+7. `tests/by_column.rs` compares random recipes with digests of what they gave before. The first digests came from the calculation of one record at a time, before it was removed.
+
 ## Amendments (current implementation)
 
 - **Bundle table formats (phase 2).** Staged tables support `csv` (default), `parquet`, and `arrow` via `bundle_format` / `run_bundle_with_format` (`src/bundle_columnar.rs`).
-- **Streamed adapters (phase 3).** All seven local/file-backed adapters stream (`json`, `ndjson`, `parquet`, `arrow`, `csv`, `xlsx`, `sqlite`); remote database adapters (`postgres`, `snowflake`) stay held (`src/adapters/loading.rs`).
-- **Spill format and Windows (phase 4).** Spilled targets write a private positional binary format (`src/spill.rs`), not JSON. On Windows, temporary spill files use a current-user ACL and delete-on-close (`src/adapters/store.rs`) rather than Unix unlinking on open.
-- **Period sources with `unique` checks (phase 6).** A period source that also declares `unique` checks is not stripped to periods only (`src/engine/reading.rs`).
 - **CI architecture.** Hosted CI and ARM runners were removed; workloads run locally on x86_64 via `scripts/ci/local.sh` ([ci.md](../ci.md)).

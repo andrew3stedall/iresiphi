@@ -513,8 +513,8 @@ def policy(read_roots=None, output_roots=(), limits=None, diagnostic_values=Fals
     every line, or "full_compact" for every line with lookup candidate payloads
     stored only in candidate evidence.
 
-    `spill_directory` is where lookup targets over `limits.target_bytes` write
-    their temporary files. It must lie under one of `output_roots`; the system
+    `spill_directory` is where lookups whose keys take more than
+    `limits.engine_bytes` write their temporary files. It must lie under one of `output_roots`; the system
     temporary directory is used when it is not given."""
     declared = {"diagnostic_values": diagnostic_values}
     if read_roots is not None:

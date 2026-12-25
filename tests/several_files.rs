@@ -226,23 +226,9 @@ fn several_files_give_the_rows_of_one() {
     assert_eq!(found[8202], "file:5 record:701");
 
     sales.policy.limits.batch_rows = 700;
-    let streamed = sales.succeeds();
-    assert!(
-        streamed.manifest["sources"]["lines"]
-            .get("streamed")
-            .is_some()
-    );
-    sales.policy.limits.target_bytes = 0;
-    let spilled = sales.succeeds();
-    assert!(
-        spilled.manifest["sources"]["shops"]
-            .get("spilled")
-            .is_some()
-    );
-    for again in [streamed, spilled] {
-        assert_eq!(again.tables, whole.tables);
-        assert_eq!(json!(again.evidence), json!(whole.evidence));
-    }
+    let again = sales.succeeds();
+    assert_eq!(again.tables, whole.tables);
+    assert_eq!(json!(again.evidence), json!(whole.evidence));
 }
 
 /// The `n`th of many small files, with records that differ from those of the others.
@@ -298,18 +284,9 @@ fn many_small_files_give_the_rows_of_one() {
     }
 
     sales.policy.limits.batch_rows = 130;
-    let streamed = sales.succeeds();
-    sales.policy.limits.target_bytes = 40 << 10;
-    let spilled = sales.succeeds();
-    assert!(
-        spilled.manifest["sources"]["shops"]
-            .get("spilled")
-            .is_some()
-    );
-    for again in [streamed, spilled] {
-        assert_eq!(again.tables, whole.tables);
-        assert_eq!(json!(again.evidence), json!(whole.evidence));
-    }
+    let again = sales.succeeds();
+    assert_eq!(again.tables, whole.tables);
+    assert_eq!(json!(again.evidence), json!(whole.evidence));
 }
 
 /// Whatever a thread meets first, the error is that of the first file with one.
@@ -355,8 +332,7 @@ fn limits_count_many_files_as_they_count_a_few() {
     sales.succeeds();
 }
 
-/// A lookup source is held encoded once one of its files looks likely to outgrow the
-/// budget, and its records keep their order when the next file does not.
+/// Records of files that several threads read keep their order.
 #[test]
 fn a_large_lookup_source_keeps_its_order() {
     let file = |name: &str, shops: usize| {
@@ -366,11 +342,9 @@ fn a_large_lookup_source_keeps_its_order() {
     let area = "area 7 ".repeat(220);
     let mut sales = Sales::lines(&[&format!("id,shop,amount\nA1,{area},1.00\n")]);
     sales.recipe["relationships"][0]["to_keys"] = json!(["area"]);
-    sales.policy.limits.target_bytes = 5 << 20;
-    let (likely, unlikely) = (file("S", 200), file("T", 150));
-    assert!(likely.len() > (5 << 20) / 16 && unlikely.len() < (5 << 20) / 16);
-    assert!(unlikely.len() > 256 << 10, "read on several threads");
-    sales.bind("shops", "csv", json!({}), &[likely, unlikely]);
+    let (first, second) = (file("S", 200), file("T", 150));
+    assert!(second.len() > 256 << 10, "read on several threads");
+    sales.bind("shops", "csv", json!({}), &[first, second]);
     // Each file has a shop in the area, and they are found in the order of the files.
     let evidence = json!(sales.run().evidence);
     let found = evidence[0]["relationships"][0]["agreed_references"].as_array();

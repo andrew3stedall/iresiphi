@@ -12,8 +12,8 @@ use super::{
     sqlite, tag_source,
 };
 use crate::model::*;
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use bytes::Bytes;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub(super) struct SqliteSnapshot {
     pub(super) owner: String,
     pub(super) access_us: u64,
-    pub(super) bytes: Arc<Vec<u8>>,
+    pub(super) bytes: Bytes,
     pub(super) fingerprint: String,
     /// Queried by one thread at a time.
     pub(super) conn: Mutex<sqlite::ImageConnection>,
@@ -34,10 +34,13 @@ impl SqliteSnapshot {
     }
 }
 
+/// Open the databases that sources of the run read, unless the sources in `read` have read
+/// them already.
 pub(super) fn sqlite_snapshots(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
+    read: &BTreeSet<String>,
     total: &mut usize,
     cancel: &AtomicBool,
 ) -> Result<BTreeMap<Vec<u8>, SqliteSnapshot>> {
@@ -46,7 +49,7 @@ pub(super) fn sqlite_snapshots(
         let binding = bindings
             .get(&source.id)
             .ok_or_else(|| err("MISSING_BINDING", format!("missing binding {}", source.id)))?;
-        if binding.adapter != Adapter::Sqlite {
+        if binding.adapter != Adapter::Sqlite || read.contains(&source.id) {
             continue;
         }
         let path = binding.path.first();
@@ -63,9 +66,10 @@ pub(super) fn sqlite_snapshots(
         let key = path.as_os_str().as_encoded_bytes().to_vec();
         if !snapshots.contains_key(&key) {
             let accessed = std::time::Instant::now();
-            let bytes = read_bytes(&path.clone().into(), policy, total, None, cancel)
+            let bytes = read_bytes(&path.clone().into(), policy, total, cancel)
                 .map_err(|e| tag_source(e, &source.id))?;
-            let fingerprint = crate::validation::hex(&Sha256::digest(&*bytes));
+            let bytes = Bytes::from(Arc::unwrap_or_clone(bytes));
+            let fingerprint = crate::digest::sha256_hex(&bytes);
             let conn = sqlite::open(&bytes).map_err(|e| tag_source(e, &source.id))?;
             snapshots.insert(
                 key,
@@ -89,7 +93,6 @@ pub(super) struct JsonSnapshot {
     pub(super) object_version: Option<serde_json::Value>,
     /// Bytes of the file.
     pub(super) size: usize,
-    pub(super) cuts: Vec<(usize, usize)>,
     pub(super) access_us: u64,
     pub(super) bytes: Arc<Vec<u8>>,
     pub(super) fingerprint: String,
@@ -143,10 +146,13 @@ pub(crate) fn nested_owners<'a>(
         .collect()
 }
 
+/// Read each document that several sources read, one of them the elements of its nested
+/// arrays, unless the sources in `read` have read it already.
 pub(super) fn nested_snapshots(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
+    read: &BTreeSet<String>,
     total: &mut usize,
     cancel: &AtomicBool,
 ) -> Result<BTreeMap<DocumentKey, JsonSnapshot>> {
@@ -163,7 +169,8 @@ pub(super) fn nested_snapshots(
         }
     }
     let mut snapshots = BTreeMap::new();
-    for (key, owner) in nested_owners(recipe, bindings) {
+    let owners = nested_owners(recipe, bindings).into_iter();
+    for (key, owner) in owners.filter(|(_, owner)| !read.contains(&owner.id)) {
         let accessed = std::time::Instant::now();
         let binding = &bindings[&owner.id];
         let (number, path) = (1..)
@@ -171,16 +178,15 @@ pub(super) fn nested_snapshots(
             .find(|(_, path)| document_key(binding, path) == key)
             .expect("the document is a file of its owner");
         let subject = |e| tag_source(in_file(e, &binding.path, number), &owner.id);
-        let file = read_bytes_observed(path, policy, total, None, cancel).map_err(subject)?;
+        let file = read_bytes_observed(path, policy, total, cancel).map_err(subject)?;
         let size = file.bytes.len();
         let bytes = json_document(binding, file.bytes, cancel).map_err(subject)?;
-        let cuts = json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;
+        json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;
         snapshots.insert(
             key,
             JsonSnapshot {
                 object_version: file.object_version,
                 size,
-                cuts,
                 fingerprint: file.fingerprint,
                 access_us: micros(accessed),
                 bytes,

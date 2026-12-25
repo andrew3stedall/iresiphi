@@ -1,11 +1,13 @@
 //! Read the files a recipe's sources are bound to, and keep where every record came
-//! from. `files` opens a file, `json`, `ndjson`, `csv`, `xlsx`, `sqlite` and `columnar` decode it, and
-//! `rows`, `key_records` and `targets` hold what the run keeps of it.
+//! from. `by_column` reads what large files mostly are straight into columns. For anything
+//! else `files` opens a file, `json`, `ndjson`, `csv`, `xlsx`, `sqlite` and `columnar` decode
+//! it one record at a time, and `column_rows` puts the records into columns.
 mod bindings;
 mod budgets;
+mod by_column;
 pub(crate) mod cloud_auth;
 pub(crate) mod cloud_store;
-mod collector;
+mod column_rows;
 mod columnar;
 mod columnar_ipc;
 mod contents;
@@ -19,23 +21,18 @@ mod formats;
 mod identities;
 mod json;
 mod json_records;
-mod key_records;
-pub(crate) use key_records::PeriodInterval;
 mod leave_out;
 mod loading;
 mod materialize;
 mod ndjson;
 mod postgres;
 mod readings;
-mod rows;
 mod schemas;
 mod snapshots;
 #[cfg(feature = "snowflake")]
 mod snowflake;
 mod sqlite;
-mod store;
-mod streams;
-mod targets;
+mod temporary_files;
 mod values;
 mod xlsx;
 mod xlsx_inline;
@@ -43,19 +40,20 @@ mod xlsx_package;
 mod xlsx_settings;
 mod xlsx_values;
 
+#[cfg(test)]
+pub(crate) use column_rows::in_columns;
 pub use contents::{Contents, inspect, inspect_with_cancel};
 pub use contents_table::{ColumnContents, KeyContents, Note, TableContents};
 pub use materialize::{read_sources, read_sources_observed};
 pub use readings::{Nearly, Reading, Stored};
 pub use schemas::{inspect_schemas, inspect_schemas_with_cancel};
-pub(crate) use store::{read_exact_at, spill_directory, spill_file, spill_write_error};
+pub(crate) use temporary_files::{read_exact_at, spill_directory, spill_file, spill_write_error};
 pub use values::plain_value;
 pub(crate) use {
     bindings::{adapter_capabilities, declared_format, declared_format_in_words},
     files::{own_root, unreadable},
-    materialize::{Retention, read_for_run},
+    materialize::{Late, read_for_run},
     snapshots::{document_keys, nested_owners},
-    streams::Streams,
     values::{blank_row, projected_names},
 };
 
@@ -114,24 +112,13 @@ pub struct SourceRead {
     /// Where the planned predicate ran, and what the source-side checks covered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<serde_json::Value>,
-    /// Opening, reading and fingerprinting the bytes, in microseconds.
+    /// Opening, reading and fingerprinting the bytes, in microseconds. A large file is
+    /// fingerprinted while the run goes on, which is not part of this.
     #[serde(default)]
     pub access_us: u64,
     /// Decoding the bytes into typed, identity-checked observations.
     #[serde(default)]
     pub parse_us: u64,
-    /// Present when the executor streamed this source as an output anchor: the
-    /// fields it held of each record and how many times it read the source.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub streamed: Option<serde_json::Value>,
-    /// Present when this relationship target exceeded `limits.target_bytes`:
-    /// the fields it held of each record and where its records were read again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spilled: Option<serde_json::Value>,
-    /// Present when the source was read only for a population's periods: the
-    /// number of distinct periods each field gave.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub periods: Option<serde_json::Value>,
     /// Connector-specific remote metadata (e.g., query IDs, Delta table versions,
     /// cloud object ETags, or Time Travel timestamps), never containing credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]

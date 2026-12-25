@@ -1,9 +1,8 @@
 //! Lookups that found several records which agree on every field the recipe reads.
-use super::{check, matched::MatchLists, records::Records};
+use super::matched::MatchLists;
 use crate::held::{Held, HeldView};
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::AtomicBool;
 
 /// Direct fields of `rel.from` that `rel` reads to compute its keys, range
 /// values, validity date, and period key (following any dotted bridge key to
@@ -148,123 +147,33 @@ fn rows_agree_on_fields(rows: &[Held<'_>], fields: &BTreeSet<String>) -> Result<
 
 /// For each anchor line `l`, whether `rel` has more than one non-shared
 /// candidate and every candidate agrees on all fields the recipe reads from
-/// `rel`. Fetches only the duplicate candidates when `rel.to` (or its
-/// population recipient source) was spilled.
-#[allow(clippy::too_many_arguments)]
+/// `rel`. Empty when no line has several.
 pub(super) fn candidates_agree_for_rel(
-    Records {
-        sources,
-        streams,
-        populations,
-        ..
-    }: Records<'_>,
     rel: &Relationship,
     right: &HeldView<'_>,
     found: &MatchLists,
     shared: &[bool],
     read_fields: &BTreeSet<String>,
-    policy: &Policy,
-    cancel: &AtomicBool,
 ) -> Result<Vec<bool>> {
-    let mut agreed = vec![false; found.len()];
-    if rel.cardinality == Cardinality::OneToMany {
-        return Ok(agreed);
+    if rel.cardinality == Cardinality::OneToMany || matches!(found, MatchLists::Single(_)) {
+        return Ok(Vec::new());
     }
     let multi: Vec<usize> = (0..found.len())
-        .filter(|&l| !shared[l] && found[l].len() > 1)
+        .filter(|&l| shared.get(l) != Some(&true) && found[l].len() > 1)
         .collect();
     if multi.is_empty() {
-        return Ok(agreed);
+        return Ok(Vec::new());
     }
+    let mut agreed = vec![false; found.len()];
     if read_fields.is_empty() {
         for l in multi {
             agreed[l] = true;
         }
         return Ok(agreed);
     }
-    let pop = populations.get(&rel.to);
-    let spilled_target = match pop {
-        Some(members) => streams.spilled(&members.recipients),
-        None => streams.spilled(&rel.to),
-    };
-    if !spilled_target {
-        for l in multi {
-            let candidates: Vec<_> = found[l].iter().map(|&c| right.at(c as usize)).collect();
-            agreed[l] = rows_agree_on_fields(&candidates, read_fields)?;
-        }
-        return Ok(agreed);
-    }
-    let source = pop.map_or(rel.to.as_str(), |members| members.recipients.as_str());
-    let projection = streams.spill_projection(source, |field| read_fields.contains(field));
-    let batch_size = policy.limits.batch_rows.max(1);
-    for chunk in multi.chunks(batch_size) {
-        check(cancel)?;
-        match pop {
-            None => {
-                let positions: Vec<usize> = chunk
-                    .iter()
-                    .flat_map(|&l| found[l].iter().map(|&c| c as usize))
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                let fetched_rows = streams
-                    .fetch(
-                        &rel.to,
-                        &sources[&rel.to],
-                        &positions,
-                        projection.as_ref(),
-                        cancel,
-                    )
-                    .map_err(|e| {
-                        if e.code == "CANCELLED" {
-                            Error::new("CANCELLED", Phase::Execution, "run cancelled")
-                        } else {
-                            e
-                        }
-                    })?;
-                let by_pos: BTreeMap<usize, Row> =
-                    positions.into_iter().zip(fetched_rows).collect();
-                for &l in chunk {
-                    let candidates = found[l].iter().map(|&c| &by_pos[&(c as usize)]);
-                    let candidates: Vec<_> = candidates.map(Held::Whole).collect();
-                    agreed[l] = rows_agree_on_fields(&candidates, read_fields)?;
-                }
-            }
-            Some(members) => {
-                let recipient_positions: Vec<usize> = chunk
-                    .iter()
-                    .flat_map(|&l| found[l].iter().map(|&c| members.recipient(c as usize)))
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                let fetched_rows = streams
-                    .fetch(
-                        &members.recipients,
-                        &sources[&members.recipients],
-                        &recipient_positions,
-                        projection.as_ref(),
-                        cancel,
-                    )
-                    .map_err(|e| {
-                        if e.code == "CANCELLED" {
-                            Error::new("CANCELLED", Phase::Execution, "run cancelled")
-                        } else {
-                            e
-                        }
-                    })?;
-                let recipients_by_pos: BTreeMap<usize, Row> =
-                    recipient_positions.into_iter().zip(fetched_rows).collect();
-                for &l in chunk {
-                    let built: Vec<Row> = found[l]
-                        .iter()
-                        .map(|&c| c as usize)
-                        .map(|c| members.key(c, &recipients_by_pos[&members.recipient(c)]))
-                        .collect();
-                    let refs: Vec<_> = built.iter().map(Held::Whole).collect();
-                    agreed[l] = rows_agree_on_fields(&refs, read_fields)?;
-                }
-            }
-        }
+    for l in multi {
+        let candidates: Vec<_> = found[l].iter().map(|&c| right.at(c as usize)).collect();
+        agreed[l] = rows_agree_on_fields(&candidates, read_fields)?;
     }
     Ok(agreed)
 }

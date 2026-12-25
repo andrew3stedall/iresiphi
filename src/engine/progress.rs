@@ -26,6 +26,8 @@ const RUN_CHECKS: [&str; 11] = [
 pub(super) struct Progress {
     pub(super) checks: Vec<(String, String)>,
     pub(super) reads: BTreeMap<String, crate::adapters::SourceRead>,
+    /// What `reads` does not say yet.
+    pub(super) late: crate::adapters::Late,
     pub(super) nodes: Vec<String>,
     pub(super) timings: BTreeMap<&'static str, u128>,
     /// Workload phases in microseconds: static and data validation, source access,
@@ -41,6 +43,15 @@ impl Progress {
     /// Record how long `step` took, in milliseconds since `started`.
     pub(super) fn took(&mut self, step: &'static str, started: Instant) {
         self.timings.insert(step, started.elapsed().as_millis());
+    }
+    /// Wait until `reads` says everything that the manifest does.
+    pub(super) fn settle(&mut self) {
+        let late = std::mem::take(&mut self.late);
+        if !late.is_empty() {
+            let started = Instant::now();
+            late.settle(&mut self.reads);
+            self.time("source_access", started);
+        }
     }
     /// Record a check that held, and what it covered.
     pub(super) fn pass(&mut self, id: &str, coverage: impl Into<String>) {

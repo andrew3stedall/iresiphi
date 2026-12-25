@@ -9,7 +9,7 @@ use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     sync::{
-        Mutex, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -129,4 +129,225 @@ pub(crate) fn ordered<J: Send, T: Send>(
         }
         outcome
     })
+}
+
+/// Threads that do tasks, each of which can add more. Unlike [`ordered`], nothing waits for
+/// work that is not done yet: what needs several results is a task of its own, which the
+/// last of them adds.
+pub(crate) struct Crew<'env> {
+    waiting: Mutex<Waiting<'env>>,
+    changed: Condvar,
+}
+
+type Task<'env> = Box<dyn FnOnce(&Crew<'env>) + Send + 'env>;
+
+struct Waiting<'env> {
+    tasks: VecDeque<Task<'env>>,
+    running: usize,
+    panicked: Option<Box<dyn std::any::Any + Send>>,
+}
+
+/// Do the tasks that `begin` adds, and those they add, on up to `threads` threads.
+pub(crate) fn crew<'env>(threads: usize, begin: impl FnOnce(&Crew<'env>)) {
+    let crew = Crew {
+        waiting: Mutex::new(Waiting {
+            tasks: VecDeque::new(),
+            running: 0,
+            panicked: None,
+        }),
+        changed: Condvar::new(),
+    };
+    begin(&crew);
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            spawn(scope, || crew.work());
+        }
+        crew.work();
+    });
+    let waiting = crew.waiting.into_inner();
+    if let Some(panic) = waiting.unwrap_or_else(PoisonError::into_inner).panicked {
+        resume_unwind(panic);
+    }
+}
+
+impl<'env> Crew<'env> {
+    fn waiting(&self) -> MutexGuard<'_, Waiting<'env>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Add a task to do after those that wait already.
+    pub(crate) fn add(&self, task: impl FnOnce(&Crew<'env>) + Send + 'env) {
+        self.waiting().tasks.push_back(Box::new(task));
+        self.changed.notify_one();
+    }
+
+    /// Do `work` on each of `items`, and then `after` with the results in the same order.
+    pub(crate) fn each<J: Send + 'env, T: Send + 'env>(
+        &self,
+        items: Vec<J>,
+        work: impl Fn(J) -> T + Send + Sync + 'env,
+        after: impl FnOnce(&Crew<'env>, Vec<T>) + Send + 'env,
+    ) {
+        if items.is_empty() {
+            return self.add(|crew| after(crew, Vec::new()));
+        }
+        let gather = Gather::new(items.len(), after);
+        let work = Arc::new(work);
+        for (at, item) in items.into_iter().enumerate() {
+            let (gather, work) = (Arc::clone(&gather), Arc::clone(&work));
+            self.add(move |crew| gather.put(crew, at, work(item)));
+        }
+    }
+
+    /// Do tasks until none is left and none is running that could add one.
+    fn work(&self) {
+        let mut waiting = self.waiting();
+        loop {
+            let Some(task) = waiting.tasks.pop_front() else {
+                if waiting.running == 0 {
+                    return;
+                }
+                let next = self.changed.wait(waiting);
+                waiting = next.unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            waiting.running += 1;
+            drop(waiting);
+            let done = catch_unwind(AssertUnwindSafe(|| task(self)));
+            waiting = self.waiting();
+            waiting.running -= 1;
+            if let Err(panic) = done {
+                waiting.tasks.clear();
+                waiting.panicked.get_or_insert(panic);
+            }
+            if waiting.running == 0 && waiting.tasks.is_empty() {
+                self.changed.notify_all();
+            }
+        }
+    }
+}
+
+/// The results of several tasks, for work that needs all of them.
+pub(crate) struct Gather<'env, T> {
+    gathered: Mutex<Gathered<'env, T>>,
+}
+
+struct Gathered<'env, T> {
+    results: Vec<Option<T>>,
+    left: usize,
+    after: Option<After<'env, T>>,
+}
+
+type After<'env, T> = Box<dyn FnOnce(&Crew<'env>, Vec<T>) + Send + 'env>;
+
+impl<'env, T> Gather<'env, T> {
+    /// Do `after` once there are `count` results, at least one.
+    pub(crate) fn new(
+        count: usize,
+        after: impl FnOnce(&Crew<'env>, Vec<T>) + Send + 'env,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            gathered: Mutex::new(Gathered {
+                results: (0..count).map(|_| None).collect(),
+                left: count,
+                after: Some(Box::new(after)),
+            }),
+        })
+    }
+
+    fn gathered(&self) -> MutexGuard<'_, Gathered<'env, T>> {
+        self.gathered.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait for one more result, which comes after all others, and give its position. Only
+    /// for a task that still has to give a result of its own.
+    pub(crate) fn one_more(&self) -> usize {
+        let mut gathered = self.gathered();
+        gathered.results.push(None);
+        gathered.left += 1;
+        gathered.results.len() - 1
+    }
+
+    /// Give result `at`. The thread that gives the last one does the work that needs them.
+    pub(crate) fn put(&self, crew: &Crew<'env>, at: usize, result: T) {
+        let mut gathered = self.gathered();
+        gathered.results[at] = Some(result);
+        gathered.left -= 1;
+        if gathered.left > 0 {
+            return;
+        }
+        let results = std::mem::take(&mut gathered.results);
+        let after = gathered.after.take();
+        drop(gathered);
+        let results = results.into_iter().map(|one| one.expect("it was given"));
+        after.expect("one result is the last")(crew, results.collect());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crew_does_the_tasks_that_its_tasks_add() {
+        for threads in [1, 4] {
+            let sums = Mutex::new(Vec::new());
+            crew(threads, |crew| {
+                for group in 0..5usize {
+                    let sums = &sums;
+                    crew.each(
+                        (0..20).collect(),
+                        move |n: usize| n * group,
+                        move |crew, products| {
+                            assert!(products.is_sorted());
+                            let halves = products.chunks(10).map(<[usize]>::to_vec).collect();
+                            crew.each(
+                                halves,
+                                |half: Vec<usize>| half.iter().sum::<usize>(),
+                                move |_, parts| {
+                                    let sum = parts.iter().sum::<usize>();
+                                    sums.lock().unwrap().push((group, sum));
+                                },
+                            );
+                        },
+                    );
+                }
+                crew.each(Vec::<u8>::new(), |n| n, |_, none| assert!(none.is_empty()));
+            });
+            let mut sums = sums.into_inner().unwrap();
+            sums.sort_unstable();
+            assert_eq!(sums, [(0, 0), (1, 190), (2, 380), (3, 570), (4, 760)]);
+        }
+    }
+
+    #[test]
+    fn a_task_can_wait_for_more_results_than_it_knew_of() {
+        for threads in [1, 4] {
+            let all = Mutex::new(Vec::new());
+            crew(threads, |crew| {
+                let gather = Gather::new(1, |_, numbers: Vec<usize>| {
+                    all.lock().unwrap().extend(numbers);
+                });
+                crew.add(move |crew| {
+                    for number in 1..50 {
+                        let at = gather.one_more();
+                        let gather = Arc::clone(&gather);
+                        crew.add(move |crew| gather.put(crew, at, number));
+                    }
+                    gather.put(crew, 0, 0);
+                });
+            });
+            assert_eq!(all.into_inner().unwrap(), (0..50).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_panic_of_a_task_reaches_the_caller() {
+        let failing = || {
+            crew(3, |crew| {
+                crew.each(vec![1, 2, 3], |n| assert_ne!(n, 2), |_, _| {});
+            });
+        };
+        assert!(catch_unwind(failing).is_err());
+    }
 }

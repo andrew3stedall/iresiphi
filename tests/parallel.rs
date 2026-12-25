@@ -37,10 +37,10 @@ fn check_golden(case: &str, actual: Json) {
         return;
     }
     let expected = goldens
-        .get(case)
+        .remove(case)
         .unwrap_or_else(|| panic!("no golden for {case}; bless it"));
     assert_eq!(
-        &actual,
+        actual,
         expected,
         "{case}: results differ from the sequential run\nactual: {}",
         serde_json::to_string_pretty(&actual).unwrap()
@@ -124,9 +124,9 @@ fn invoice_bundle_with_uneven_batches_matches_the_sequential_run() {
 }
 
 #[test]
-fn customer_month_bundle_with_spilled_targets_matches_the_sequential_run() {
+fn customer_month_bundle_matches_the_sequential_run() {
     bundle_case(
-        "customer_month_spilled",
+        "customer_month",
         &[
             "--workload",
             "customer-month",
@@ -135,7 +135,7 @@ fn customer_month_bundle_with_spilled_targets_matches_the_sequential_run() {
             "--transactions",
             "3000",
         ],
-        json!({"batch_rows": 64, "target_bytes": 4096}),
+        json!({"batch_rows": 64}),
     );
 }
 
@@ -216,7 +216,7 @@ fn aggregate_input_bytes_fail_at_the_same_source_as_a_sequential_read() {
 #[test]
 fn retained_bytes_fail_at_the_same_source_as_a_sequential_read() {
     let mut fixture = generate(&["--lines", "300"]);
-    limits(&mut fixture, json!({"retained_bytes": 150_000}));
+    limits(&mut fixture, json!({"retained_bytes": 25_000}));
     failure_case("retained_bytes", &fixture);
 }
 

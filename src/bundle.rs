@@ -151,16 +151,9 @@ pub(crate) fn write_json_file(file: BudgetWriter<'_>, value: &impl Serialize) ->
     writer.flush().map_err(|e| writer_error(e.to_string()))
 }
 
-/// CSV text for one value: `\N` is null and a leading backslash on any non-null
-/// representation is doubled, so empty text and literal `\N` stay distinct.
-pub(crate) fn csv_text(value: &Value) -> String {
-    let mut text = Vec::new();
-    push_csv_text(&mut text, value);
-    String::from_utf8(text).expect("CSV text of a value is UTF-8")
-}
-
-/// Append [`csv_text`] of `value` to `into`.
-pub(crate) fn push_csv_text(into: &mut Vec<u8>, value: &Value) {
+/// Append one value as a field of a CSV line. `\N` is null and a leading backslash on any
+/// non-null representation is doubled, so empty text and literal `\N` stay distinct.
+pub(crate) fn push_csv_value(into: &mut Vec<u8>, value: &Value) {
     let text = match value {
         Value::Null => return into.extend_from_slice(b"\\N"),
         Value::Boolean { value: true } => "true",
@@ -171,10 +164,31 @@ pub(crate) fn push_csv_text(into: &mut Vec<u8>, value: &Value) {
         | Value::Date { value }
         | Value::Timestamp { value } => value,
     };
-    if text.starts_with('\\') {
+    push_csv_text(into, text.as_bytes());
+}
+
+/// Append a text that is not null as a field of a CSV line. It stands in quotes only when a
+/// character of it means something in CSV.
+pub(crate) fn push_csv_text(into: &mut Vec<u8>, text: &[u8]) {
+    let quoted = text
+        .iter()
+        .any(|byte| matches!(byte, b',' | b'"' | b'\n' | b'\r'));
+    if quoted {
+        into.push(b'"');
+    }
+    if text.first() == Some(&b'\\') {
         into.push(b'\\');
     }
-    into.extend_from_slice(text.as_bytes());
+    if !quoted {
+        return into.extend_from_slice(text);
+    }
+    for &byte in text {
+        if byte == b'"' {
+            into.push(b'"');
+        }
+        into.push(byte);
+    }
+    into.push(b'"');
 }
 
 pub(crate) fn schema_columns(schema: &serde_json::Value, table: &str) -> Result<Vec<String>> {

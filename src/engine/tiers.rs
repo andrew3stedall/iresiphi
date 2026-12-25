@@ -10,17 +10,17 @@ use num_traits::{Signed, Zero};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
-struct Band {
-    lower: Option<Decimal>,
-    upper: Option<Decimal>,
-    rate: Decimal,
+pub(super) struct Band {
+    pub(super) lower: Option<Decimal>,
+    pub(super) upper: Option<Decimal>,
+    pub(super) rate: Decimal,
 }
 
 impl Line<'_, '_> {
     pub(super) fn graduated(&mut self, values: &mut BTreeMap<String, Value>) -> Result<()> {
         let plan = self.plan;
         let input = plan.inputs;
-        let anchor = self.view.row(&plan.output.anchor, self.index);
+        let anchor = self.records.row(&plan.output.anchor, self.index);
         for tier in &plan.output.graduated {
             let relationship = input
                 .records
@@ -29,9 +29,11 @@ impl Line<'_, '_> {
                 .expect("validated tier relationship");
             let candidates = &input.matches.candidates[&tier.relationship][self.index];
             let quantity = anchor.fields.get(&tier.quantity).unwrap_or(&Value::Null);
+            let is_whole = matches!(quantity, Value::Int64 { .. });
+            let quantity = (decimal(quantity), is_whole);
             let schedule = candidates.iter().map(|&position| {
                 check(input.cancel)?;
-                let row = self.view.row(&relationship.to, position as usize);
+                let row = self.records.row(&relationship.to, position as usize);
                 let number = |field: &str| decimal(row.fields.get(field).unwrap_or(&Value::Null));
                 Ok(number(&tier.rate).map(|rate| Band {
                     lower: number(&tier.lower),
@@ -39,7 +41,7 @@ impl Line<'_, '_> {
                     rate,
                 }))
             });
-            let (value, evidence) = match calculate(tier, quantity, schedule)? {
+            let (value, evidence) = match calculate(tier, quantity, schedule, true)? {
                 Ok((charge, bands)) => (
                     Value::Decimal {
                         value: charge.to_string().into(),
@@ -67,15 +69,18 @@ fn decimal(value: &Value) -> Option<Decimal> {
     }
 }
 
+/// What was charged, with each band that was, or why nothing can be.
 type Charge = std::result::Result<(Decimal, Vec<Json>), (RowStatus, &'static str)>;
 
-fn calculate(
+/// The charge for a quantity, which may be a whole number of units, under a schedule of
+/// `bands`. The bands that were charged are described when `explain`.
+pub(super) fn calculate(
     tier: &GraduatedColumn,
-    quantity: &Value,
+    (quantity, discrete): (Option<Decimal>, bool),
     bands: impl Iterator<Item = Result<Option<Band>>>,
+    explain: bool,
 ) -> Result<Charge> {
-    let discrete = matches!(quantity, Value::Int64 { .. });
-    let Some(quantity) = decimal(quantity) else {
+    let Some(quantity) = quantity else {
         return Ok(Err((RowStatus::Unmatched, "quantity is null")));
     };
     if quantity.coefficient < 0 {
@@ -165,13 +170,15 @@ fn calculate(
             let units = through - &start;
             let amount = &units * BigInt::from(band.rate.coefficient);
             numerator += &amount * power(rate_scale - band.rate.scale);
-            charged.push(json!({
-                "lower":band.lower.map(|bound| bound.to_string()),
-                "upper":band.upper.map(|bound| bound.to_string()),
-                "rate":band.rate.to_string(),
-                "quantity":exact_text(&units, scale),
-                "amount":exact_text(&amount, scale + band.rate.scale),
-            }));
+            if explain {
+                charged.push(json!({
+                    "lower":band.lower.map(|bound| bound.to_string()),
+                    "upper":band.upper.map(|bound| bound.to_string()),
+                    "rate":band.rate.to_string(),
+                    "quantity":exact_text(&units, scale),
+                    "amount":exact_text(&amount, scale + band.rate.scale),
+                }));
+            }
         }
         cursor = stop;
     }

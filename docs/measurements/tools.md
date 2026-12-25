@@ -1,15 +1,16 @@
 # Iresiphi, DuckDB and dbt on the same files
 
-Recorded on 24 December 2026. The question: from the same raw files to the same rows, how
+Recorded on 25 December 2026. The question: from the same raw files to the same rows, how
 does Iresiphi compare with DuckDB SQL and with dbt in run time, memory, and the work of
 writing and keeping a pipeline?
 
-- **Speed.** On FPL data of the API's real size, Iresiphi is level with DuckDB or slightly
-  faster. On invoices it takes 1.2 to 2 times as long with four threads, and 2.8 to 4 times
-  as long with one. On 100 times the FPL data it takes about twice as long with one thread
-  and 2.3 times with four, and is slower than dbt too.
-- **Memory.** Iresiphi used less than DuckDB on three of the four sizes. On the largest it
-  used about 1.7 GiB, against 0.4 to 0.6 GiB.
+- **Speed.** Iresiphi was the fastest at every size. DuckDB took 3 to 6.5 times as long with
+  four threads, and 3.1 to 7.6 times as long with one. On 100 times the FPL data, Iresiphi
+  took 1.1 s with four threads and DuckDB 6.9 s.
+- **Memory.** Iresiphi used the least at every size: a third of what DuckDB used at the
+  smallest, and nine tenths on a million invoice lines.
+- **Not everything is this fast.** Recording evidence for every line, and reading from a
+  database or cloud storage, [take longer](#limits-of-this-evidence).
 - **Bad deliveries.** Iresiphi stopped on a renamed field, which DuckDB and dbt turned into
   empty totals without an error. dbt's tests failed the run for a missing record, which
   Iresiphi marks but does not fail.
@@ -22,7 +23,7 @@ three, along with this report, so a specialist may find faster or shorter SQL.
 
 | | |
 | --- | --- |
-| Iresiphi | 0.1.0, the manylinux cp312 release wheel that local checks built from `4715afa`. The commits up to the benchmark's do not change the library |
+| Iresiphi | 0.1.0, the manylinux cp312 release wheel, built as local checks build it from the sources that this page was updated with |
 | Others | DuckDB 2.0.1, dbt-core 1.12.8, dbt-duckdb 1.12.0, CPython 3.12.16 |
 | Machine | Intel Core i7-8750H laptop (6 cores), 15 GiB of memory, Linux 7.2.15, otherwise idle |
 
@@ -63,81 +64,86 @@ because the originals have one unmatched line and no ambiguous ones.
 
 | Threads | Tool | From start, s | Warm, s | Peak memory, MiB |
 | ---: | --- | ---: | ---: | ---: |
-| 1 | Iresiphi | 0.41 (0.41–0.43) | 0.35 (0.34–0.39) | 95 |
-| | DuckDB | 0.50 (0.47–0.52) | 0.35 (0.35–0.41) | 134 |
-| | DuckDB with statuses | 0.51 (0.48–0.52) | 0.37 (0.36–0.41) | 134 |
-| | dbt | 3.28 (3.25–4.63) | 1.06 (1.01–1.12) | 253 |
-| 4 | Iresiphi | 0.22 (0.22–0.23) | 0.15 (0.15–0.15) | 158 |
-| | DuckDB | 0.28 (0.28–0.31) | 0.17 (0.16–0.17) | 200 |
-| | DuckDB with statuses | 0.29 (0.28–0.30) | 0.17 (0.17–0.18) | 207 |
-| | dbt | 2.91 (2.87–4.24) | 0.75 (0.69–0.81) | 346 |
+| 1 | Iresiphi | 0.10 (0.10–0.10) | 0.03 (0.03–0.03) | 48 |
+| | DuckDB | 0.49 (0.48–0.49) | 0.36 (0.35–0.39) | 136 |
+| | DuckDB with statuses | 0.51 (0.48–0.55) | 0.37 (0.35–0.40) | 145 |
+| | dbt | 3.26 (3.20–4.77) | 1.06 (1.02–1.13) | 257 |
+| 4 | Iresiphi | 0.09 (0.09–0.10) | 0.03 (0.02–0.03) | 69 |
+| | DuckDB | 0.28 (0.28–0.28) | 0.16 (0.16–0.16) | 205 |
+| | DuckDB with statuses | 0.29 (0.29–0.30) | 0.17 (0.17–0.17) | 207 |
+| | dbt | 2.90 (2.85–4.28) | 0.78 (0.72–1.51) | 353 |
 
 ### FPL, 100 times
 
 | Threads | Tool | From start, s | Warm, s | Peak memory, MiB |
 | ---: | --- | ---: | ---: | ---: |
-| 1 | Iresiphi | 39.2 (38.9–40.3) | 39.1 (38.7–40.3) | 1,727 |
-| | DuckDB | 19.2 (18.9–19.6) | 19.1 (19.0–20.0) | 416 |
-| | DuckDB with statuses | 19.6 (19.5–20.1) | 19.5 (19.5–19.9) | 446 |
-| | dbt | 33.7 (33.6–35.4) | 31.8 (31.1–32.6) | 578 |
-| 4 | Iresiphi | 16.0 (15.7–16.5) | 15.4 (15.3–15.8) | 1,815 |
-| | DuckDB | 7.0 (6.8–7.2) | 7.0 (6.9–7.2) | 574 |
-| | DuckDB with statuses | 7.2 (6.9–7.7) | 7.1 (6.9–7.5) | 643 |
-| | dbt | 13.9 (13.5–14.8) | 11.4 (11.0–16.4) | 754 |
+| 1 | Iresiphi | 2.52 (2.51–2.60) | 2.45 (2.42–2.47) | 280 |
+| | DuckDB | 19.3 (19.1–19.7) | 19.4 (19.3–19.5) | 416 |
+| | DuckDB with statuses | 19.7 (19.5–20.9) | 19.4 (19.4–19.6) | 446 |
+| | dbt | 34.3 (33.5–36.4) | 31.3 (30.9–32.1) | 578 |
+| 4 | Iresiphi | 1.07 (1.07–1.10) | 1.07 (1.00–1.09) | 289 |
+| | DuckDB | 6.89 (6.83–7.12) | 6.92 (6.82–7.07) | 569 |
+| | DuckDB with statuses | 7.02 (6.95–7.14) | 6.89 (6.85–6.94) | 611 |
+| | dbt | 13.7 (13.5–14.6) | 11.4 (11.0–16.5) | 699 |
 
-In one run with four threads, Iresiphi's outputs took 9.1 of 14.4 s, and it kept most of the
-four cores busy. Part of that is repeated work: it calculates every line once for the list of
-lines and again to group them into games
-([#298](https://github.com/andrew3stedall/iresiphi/issues/298)). In an earlier check, about
-1.1 GiB of its memory was in use before the first output started.
+The version before, `48350e2`, took 34.8 s here with one thread and 14.0 s with four on the
+same day (three runs each), and used 1.7 GiB. It read, matched and calculated one record
+after another. Now Iresiphi
+[holds its sources by column](../spec/slice-7.md#sources-held-by-column): each record is
+decoded once into one column for each field, and lookups, lines and groups are calculated on
+those columns, many records at a time.
 
-The first run of this comparison, on 23 December, took 97 s with one thread and 85 s with
-four, and used 3.6 GiB. Three changes since then made the difference:
-
-- opening a file no longer checks it against the path of every other file
-  ([#286](https://github.com/andrew3stedall/iresiphi/issues/286));
-- the small files of one source are read at the same time
-  ([#292](https://github.com/andrew3stedall/iresiphi/issues/292));
-- lines being grouped take less memory, and outputs that read other outputs are made on
-  several threads ([#289](https://github.com/andrew3stedall/iresiphi/issues/289)).
-
-This size also passes Iresiphi's default limits. It needed at least `input_bytes`,
-`anchor_rows` and `output_bytes` raised, and stopped at each in turn.
+This size also passes Iresiphi's default limits. It needs `input_bytes`, `anchor_rows`,
+`output_bytes` and `retained_bytes` raised, and stops at each in turn until they are.
 
 ### Invoice, 100k lines
 
 | Threads | Tool | From start, s | Warm, s | Peak memory, MiB |
 | ---: | --- | ---: | ---: | ---: |
-| 1 | Iresiphi | 1.74 (1.73–1.83) | 1.72 (1.70–1.74) | 136 |
-| | DuckDB | 0.63 (0.62–0.69) | 0.53 (0.50–0.56) | 173 |
-| | DuckDB with statuses | 0.65 (0.65–0.69) | 0.54 (0.53–0.58) | 174 |
-| | dbt | 3.19 (3.16–4.59) | 0.93 (0.87–0.93) | 274 |
-| 4 | Iresiphi | 0.63 (0.62–0.64) | 0.59 (0.58–0.59) | 190 |
-| | DuckDB | 0.51 (0.51–0.52) | 0.39 (0.38–0.39) | 202 |
-| | DuckDB with statuses | 0.53 (0.53–0.54) | 0.42 (0.41–1.14) | 207 |
-| | dbt | 3.04 (3.03–4.42) | 0.85 (0.81–0.86) | 342 |
+| 1 | Iresiphi | 0.18 (0.18–0.21) | 0.13 (0.13–0.13) | 73 |
+| | DuckDB | 0.63 (0.62–0.68) | 0.53 (0.49–0.54) | 173 |
+| | DuckDB with statuses | 0.70 (0.66–0.72) | 0.54 (0.53–0.58) | 177 |
+| | dbt | 3.22 (3.18–4.57) | 0.93 (0.88–1.03) | 278 |
+| 4 | Iresiphi | 0.11 (0.11–0.13) | 0.06 (0.06–0.07) | 125 |
+| | DuckDB | 0.51 (0.50–0.55) | 0.39 (0.38–0.40) | 199 |
+| | DuckDB with statuses | 0.54 (0.53–0.59) | 0.43 (0.42–0.47) | 206 |
+| | dbt | 3.02 (2.99–4.41) | 0.82 (0.81–0.87) | 329 |
 
 ### Invoice, 400k lines
 
 | Threads | Tool | From start, s | Warm, s | Peak memory, MiB |
 | ---: | --- | ---: | ---: | ---: |
-| 1 | Iresiphi | 6.99 (6.89–7.09) | 7.01 (6.96–7.03) | 252 |
-| | DuckDB | 1.86 (1.84–1.89) | 1.76 (1.73–1.79) | 367 |
-| | DuckDB with statuses | 1.97 (1.95–2.00) | 1.85 (1.84–1.93) | 377 |
-| | dbt | 4.48 (4.46–5.83) | 2.18 (2.14–2.26) | 423 |
-| 4 | Iresiphi | 2.42 (2.37–2.44) | 2.41 (2.36–2.42) | 334 |
-| | DuckDB | 1.33 (1.29–1.38) | 1.19 (1.16–1.20) | 433 |
-| | DuckDB with statuses | 1.40 (1.37–1.41) | 1.27 (1.26–1.33) | 456 |
-| | dbt | 4.02 (3.99–5.39) | 1.80 (1.78–1.83) | 605 |
+| 1 | Iresiphi | 0.60 (0.58–0.61) | 0.54 (0.54–0.55) | 167 |
+| | DuckDB | 1.86 (1.82–1.92) | 1.79 (1.77–1.86) | 383 |
+| | DuckDB with statuses | 1.96 (1.94–2.03) | 1.94 (1.90–1.95) | 385 |
+| | dbt | 4.47 (4.44–5.96) | 2.21 (2.20–2.28) | 418 |
+| 4 | Iresiphi | 0.27 (0.27–0.29) | 0.26 (0.24–0.32) | 317 |
+| | DuckDB | 1.35 (1.34–1.39) | 1.25 (1.23–1.39) | 448 |
+| | DuckDB with statuses | 1.42 (1.40–1.48) | 1.34 (1.32–1.36) | 456 |
+| | dbt | 4.07 (4.02–5.40) | 1.87 (1.83–1.94) | 585 |
 
-Iresiphi gains more from extra cores but uses about four times DuckDB's processor time
-(8.5 s against 2.1 s). Adding statuses costs DuckDB little, so statuses do not explain the
-difference. Evidence, the manifest and checking every record were not timed separately.
+Iresiphi uses less processor time than DuckDB at every size, so its lead does not come from
+keeping more cores busy. Here it uses 0.8 s against 2.2 s, with four threads. Adding statuses
+costs DuckDB little.
 
 dbt runs nearly the same SQL on the same engine. On the smaller sizes, most of its extra time
 is starting up and parsing the project. On the largest, it still takes 1.6 to 1.7 times as
 long as DuckDB in a warm process. The cause was not measured. One possible reason is that its
 staging models are views, so a file that two models use is read twice.
+
+### Larger and shuffled files
+
+Iresiphi and DuckDB only, from start with four threads, after the same comparison of the rows.
+Three runs each, and five for the shuffled files.
+
+| Files | Iresiphi, s | DuckDB, s | Iresiphi, MiB | DuckDB, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| FPL, 400 times: 7,200 JSON files, 3.9 GB, 6,862,822 score lines | 4.24 (4.23–5.76) | 27.6 (27.5–27.7) | 889 | 1,391 |
+| Invoice, 1 million lines, 135 MB | 0.61 (0.60–0.65) | 2.99 (2.95–3.01) | 664 | 747 |
+| Invoice, 400k lines, shuffled | 0.29 (0.29–0.30) | 1.33 (1.32–1.38) | 364 | 436 |
+
+The standard invoice files list the lines and their components in the same order. In the
+shuffled ones, both are in random order.
 
 ## Work
 
@@ -224,12 +230,11 @@ existing examples, while the SQL was new.
 
 ## Which to use
 
-- **Iresiphi** when a wrong or doubled value matters more than speed, files arrive from
-  others and change without notice, and someone will ask where a number came from. The sizes
-  it suits today are up to several hundred thousand lines.
-- **DuckDB** when the data is large, the work is exploratory or needs window functions, or
-  the files can be trusted. It was clearly fastest everywhere except on the smallest size,
-  where Iresiphi was level or slightly faster.
+- **Iresiphi** when a wrong or doubled value matters, files arrive from others and change
+  without notice, or someone will ask where a number came from. It was also the fastest here,
+  on up to 6.9 million lines.
+- **DuckDB** when the work is exploratory or needs window functions, the files can be trusted,
+  or the fields that a recipe reads do not fit in memory. Iresiphi then stops with an error.
 - **dbt** when many models are kept by a team that knows SQL, and tests, documentation and
   scheduling matter. For one small pipeline its structure is most of the code and most of the
   run time.
@@ -237,10 +242,17 @@ existing examples, while the SQL was new.
 ## Limits of this evidence
 
 - One laptop, two workloads and invented data. The invoice lines are very regular.
-- The workloads are ones Iresiphi was built for, and its maintainers' agent chose them.
+- The workloads are ones Iresiphi was built for, and its maintainers' agent chose them. It
+  then made Iresiphi faster with these same workloads as the yardstick. The SQL has not been
+  tuned since it was written.
+- Iresiphi's lead is for what it calculates by column. With `evidence` set to `full` it also
+  goes through the lines one at a time: with four threads, the 100k invoice lines then took
+  0.98 s and wrote 804 MB, against 0.11 s and 8 MB. The
+  [preview guide](../preview.md#support-and-deferral-matrix) lists the sources that are read
+  one record at a time.
 - The one-thread and four-thread runs ran in that order, not in turns.
-- The split of the largest run's time and memory, and the shared-rule check, were each
-  measured once by hand and are not part of the runner.
+- The shared-rule check, the larger and shuffled files, and full evidence were measured by
+  hand and are not part of the runner.
 
 ## Run it again
 
@@ -251,6 +263,6 @@ python3.12 -m venv bench && bench/bin/pip install -r scripts/bench/tools/require
 bench/bin/python scripts/bench/tools/compare.py bench/work
 ```
 
-It needs about 3 GB of disk and an hour. `--sizes fpl-1 invoice-100k` takes a few
+It needs about 3 GB of disk and 40 minutes. `--sizes fpl-1 invoice-100k` takes a few
 minutes. Then `bench/bin/python scripts/bench/tools/faults.py bench/work` repeats the bad
 deliveries. DuckDB and dbt are needed only here, not by the package or the local checks.

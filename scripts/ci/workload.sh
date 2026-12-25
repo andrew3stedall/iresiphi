@@ -19,7 +19,7 @@ cp "$fixture/policy.json" "$evidence/policy.json"
 cargo run --locked --release --example workload -- \
   "$fixture/recipe.iresiphi" "$fixture/bindings.json" "$fixture/policy.json" \
   "$fixture/bundle" > "$evidence/run.json"
-IRESIPHI_CANCEL_AFTER_MS=50 cargo run --locked --release --example workload -- \
+IRESIPHI_CANCEL_AFTER_MS=10 cargo run --locked --release --example workload -- \
   "$fixture/recipe.iresiphi" "$fixture/bindings.json" "$fixture/policy.json" \
   "$fixture/cancelled-bundle" > "$evidence/cancellation.json"
 python3 - "$evidence" <<'PY'

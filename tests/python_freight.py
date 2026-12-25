@@ -42,10 +42,10 @@ class FreightBridge(unittest.TestCase):
             ])
             policy = b.policy([root], [root])
             with iresiphi.Recipe(b.recipe("freight", sources, [review], joins)) as recipe:
-                for budget in (0, 16 << 20):
-                    policy.setdefault("limits", {})["target_bytes"] = budget
-                    with self.subTest(target_bytes=budget), iresiphi.run(recipe, bindings, policy) as result:
-                        rows = {row["id"]: row for row in result.batch("review")}
+                for lines in (1, 8192):
+                    policy.setdefault("limits", {})["batch_rows"] = lines
+                    with self.subTest(batch_rows=lines), iresiphi.run(recipe, bindings, policy) as result:
+                        rows = {row["id"]: row for batch in result.batches("review") for row in batch}
                         self.assertEqual(set(rows), {"L1", "L2"})
                         clean, disputed = rows["L1"], rows["L2"]
                         self.assertEqual((clean["_status"], clean["original_charge"], clean["charge"]),
@@ -54,17 +54,11 @@ class FreightBridge(unittest.TestCase):
                         self.assertIn("z_product", disputed["_reason"])
                         self.assertEqual(disputed["original_charge"], "99")
                         self.assertIsNone(disputed["charge"])
-                        upstream = [e for e in result.evidence("candidate")
-                                    if e["relationship"] == "z_product"]
+                        upstream = [e for batch in result.evidence_batches("candidate")
+                                    for e in batch if e["relationship"] == "z_product"]
                         self.assertEqual({e["candidate"]["location"] for e in upstream},
                                          {"record:3", "record:4"})
                         self.assertTrue(all(e["status"] == "ambiguous" for e in upstream))
-                        for source in ("cities", "products", "rates"):
-                            spill = result.manifest["sources"][source].get("spilled")
-                            if budget == 0:
-                                self.assertEqual(spill["store"], "temporary_file")
-                            else:
-                                self.assertIsNone(spill)
 
     def test_reconciliation_totals_all_decimal_columns_without_currency_or_roles(self):
         import csv

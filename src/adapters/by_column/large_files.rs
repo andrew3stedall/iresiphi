@@ -1,0 +1,680 @@
+//! Read one large file on several threads.
+//!
+//! What can be read on its own differs: some lines, some elements of an array, some whole
+//! rows of a sheet, or a column of some records. One thread finds where such parts start,
+//! or decodes what the others then read, and the parts are put in order again at the end.
+use super::arrays::{self, ArrayReader};
+use super::csv::{CsvReader, Turns};
+use super::json::{Ended, JsonReader, Passed, Stop};
+use super::scan::PADDING;
+use super::sheet::{self, Book, Piece, Rows, SheetReader, Top};
+use super::tables::TableReader;
+use super::workbook::{Package, formulas};
+use super::{Done, GiveUp, Layout, Read, ReadOf, Reader, Reading, Sizes, Workbook, lock};
+use crate::adapters::{
+    check_cancel, columnar, encodings::to_utf8, loading::SourceReader, micros, sqlite,
+    xlsx_package::inspect_part, xlsx_settings::XlsxSettings,
+};
+use crate::columns::{Formulas, Part};
+use crate::model::*;
+use crate::parallel::{Crew, Gather};
+use bytes::Bytes;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// One large file, read by several threads.
+struct Large<'a> {
+    file: usize,
+    text: Bytes,
+    len: usize,
+    /// What to do with its records, once all are read.
+    after: Mutex<Option<AfterLarge<'a>>>,
+}
+
+type AfterLarge<'a> = Box<dyn FnOnce(&Crew<'a>, Read<Records>) + Send + 'a>;
+
+impl<'a> Large<'a> {
+    fn done(&self, crew: &Crew<'a>, records: Read<Records>) {
+        let after = lock(&self.after).take();
+        after.expect("a file is read once")(crew, records);
+    }
+}
+
+/// Goes through a JSON document, but not through the elements of its arrays.
+struct Walker<'a, 'r> {
+    reading: &'a Reading<'a, 'r>,
+    reader: JsonReader<'a>,
+    parts: Vec<Vec<Part>>,
+    passed: Vec<Passed>,
+}
+
+/// The records of a file, and what else a workbook says.
+struct Records {
+    parts: Vec<Vec<Part>>,
+    workbook: Option<Workbook>,
+}
+
+impl From<Vec<Vec<Part>>> for Records {
+    fn from(parts: Vec<Vec<Part>>) -> Self {
+        Self {
+            parts,
+            workbook: None,
+        }
+    }
+}
+
+/// What the tasks that read a workbook give.
+enum OfWorkbook {
+    /// The start of its sheet, and whether rows without any value are left out.
+    Top(Top, Workbook, bool),
+    /// The rows of a piece of the sheet.
+    Rows(Rows, Vec<Part>),
+    /// Another part, with nothing wrong in it.
+    Unread,
+}
+
+impl<'a, 'r> Reading<'a, 'r> {
+    /// Read one file on several threads, and give what it has to `after`.
+    pub(super) fn large(
+        &'a self,
+        crew: &Crew<'a>,
+        file: usize,
+        after: impl FnOnce(&Crew<'a>, Read<Done>) + Send + 'a,
+    ) {
+        let accessed = Instant::now();
+        let (text, len) = match self.large_text(file) {
+            Ok(read) => read,
+            Err(GiveUp) => return after(crew, Err(GiveUp)),
+        };
+        let known = self.known_fingerprint(file);
+        // Reading the records takes several threads less time than hashing the file takes
+        // one, so the run goes on without the fingerprint.
+        let fingerprint = known.unwrap_or_else(|| self.hashing.add(text.slice(..len)));
+        let (access_us, parsing) = (micros(accessed), Instant::now());
+        let size = len;
+        let Ok((text, len)) = self.in_utf8(text, len) else {
+            return after(crew, Err(GiveUp));
+        };
+        let after = move |crew: &Crew<'a>, records: Read<Records>| {
+            let done = records.map(|Records { parts, workbook }| {
+                let read = ReadOf {
+                    size,
+                    fingerprint,
+                    access_us,
+                    parse_us: micros(parsing),
+                    workbook,
+                };
+                let files = vec![read];
+                Done { parts, files }
+            });
+            after(crew, done);
+        };
+        let large = Arc::new(Large {
+            file,
+            text,
+            len,
+            after: Mutex::new(Some(Box::new(after))),
+        });
+        match self.new_reader() {
+            Reader::Csv(reader) => self.large_records(crew, large, reader),
+            Reader::Sheet(settings) => self.sheet(crew, large, settings),
+            Reader::Arrays(reader) if self.group.adapter == Adapter::Arrow => {
+                self.batches(crew, large, reader);
+            }
+            Reader::Arrays(reader) => self.arrays(crew, large, reader),
+            Reader::Tables => self.tables(crew, large),
+            Reader::Json(reader) if self.group.adapter == Adapter::Ndjson => {
+                self.large_lines(crew, large, reader);
+            }
+            Reader::Json(reader) => {
+                let walker = Walker {
+                    reading: self,
+                    reader,
+                    parts: Vec::new(),
+                    passed: Vec::new(),
+                };
+                self.large_document(crew, large, Arc::new(Mutex::new(walker)));
+            }
+        }
+    }
+
+    /// The text of a file, whose first `len` bytes are its own, as its readers take it.
+    fn in_utf8(&self, text: Bytes, len: usize) -> Read<(Bytes, usize)> {
+        match &self.group.layout {
+            Layout::Csv(dialect) if dialect.converted => {}
+            _ => return Ok((text, len)),
+        }
+        let SourceReader { policy, cancel, .. } = *self.reader;
+        let (_, binding) = self.group.sources[0];
+        let own = text[..len].to_vec();
+        drop(text);
+        let mut text = to_utf8(binding, own, policy, cancel).map_err(|_| GiveUp)?;
+        let len = text.len();
+        text.resize(len + PADDING, 0);
+        Ok((text.into(), len))
+    }
+
+    /// Read the records of a CSV file: first find where some of them start, and then read
+    /// from each of these places on, both on all threads.
+    fn large_records(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, mut reader: CsvReader<'a>) {
+        let Ok(first) = reader.header(&large.text[..large.len]) else {
+            return large.done(crew, Err(GiveUp));
+        };
+        let len = large.len;
+        let pieces = (first..len).step_by(self.sizes.part);
+        let pieces: Vec<_> = pieces
+            .map(|from| from..(from + self.sizes.part).min(len))
+            .collect();
+        let (looked, quote) = (Arc::clone(&large), reader.quote());
+        let look = move |piece| Turns::of(&looked.text, piece, quote);
+        crew.each(pieces, look, move |crew, turns| {
+            let starts = Turns::starts(first, &turns);
+            let ends = starts.iter().skip(1).copied().chain([len]);
+            let parts = starts.iter().zip(ends).map(|(&from, to)| from..to);
+            let parts = parts.map(|part| (reader.copy(), part)).collect();
+            let read = Arc::clone(&large);
+            crew.each(
+                parts,
+                move |(mut reader, part): (CsvReader<'a>, _)| {
+                    self.has_room()?;
+                    reader.records(&read.text, len, part, read.file)?;
+                    self.hold(reader.parts())
+                },
+                move |crew, parts: Vec<Read<Vec<Part>>>| {
+                    let parts = parts.into_iter().collect::<Read<Vec<_>>>();
+                    large.done(crew, parts.map(Records::from));
+                },
+            );
+        });
+    }
+
+    /// Read the sheet of a workbook: expand it here, and read its rows on all threads.
+    fn sheet(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, settings: &'a XlsxSettings) {
+        let SourceReader { policy, cancel, .. } = *self.reader;
+        let (limits, file) = (&policy.limits, large.file);
+        let done = Arc::clone(&large);
+        let after = move |crew: &Crew<'a>, all: Vec<Read<OfWorkbook>>| {
+            let all = all.into_iter().collect::<Read<Vec<_>>>();
+            let file = done.text.slice(..done.len);
+            let records = all.and_then(|all| whole_sheet(all, file, settings, (limits, cancel)));
+            done.done(crew, records);
+        };
+        let gather = Gather::new(1, after);
+        // Do `task` on a thread that has nothing else to do, when there are several.
+        type Task<'a> = Box<dyn FnOnce() -> Read<OfWorkbook> + Send + 'a>;
+        let add = |task: Task<'a>| {
+            let at = gather.one_more();
+            if !self.splits {
+                return gather.put(crew, at, task());
+            }
+            let gather = Arc::clone(&gather);
+            crew.add(move |crew| gather.put(crew, at, task()));
+        };
+        let expand = || {
+            let bytes = large.text.slice(..large.len);
+            let package = Arc::new(Package::open(bytes, &settings.sheet, limits, cancel)?);
+            // Together the workbooks of a run may expand to as much as one of them.
+            let expanded = package.expanded;
+            let all = self.expanded.fetch_add(expanded, Ordering::Relaxed) + expanded;
+            if all > limits.xlsx_bytes {
+                return Err(GiveUp);
+            }
+            for part in package.unread.clone() {
+                let package = Arc::clone(&package);
+                add(Box::new(move || {
+                    package.check(part, limits, cancel)?;
+                    Ok(OfWorkbook::Unread)
+                }));
+            }
+            let book = Book {
+                texts: package.shared_texts(limits, cancel)?,
+                styles: package.styles.clone(),
+                system: package.system,
+            };
+            let source = (self.group.sources[0].0, &self.group.formats[0]);
+            let cells = (self.sizes.part >> 8).max(24);
+            let book = Arc::new(book);
+            let mut reader = SheetReader::new(source, settings, (limits, cancel), cells, book);
+            let empty = || lock(&self.pieces).pop().unwrap_or_default();
+            let mut top: Option<Top> = None;
+            let take = |piece: Piece, last: bool| {
+                check_cancel(cancel).map_err(|_| GiveUp)?;
+                let mut from = 0;
+                if top.is_none() {
+                    let found = reader.top(&piece)?;
+                    from = found.next;
+                    top = Some(found);
+                }
+                let mut reader = reader.copy();
+                add(Box::new(move || {
+                    self.has_room()?;
+                    let rows = reader.rows(&piece, from, last, file);
+                    lock(&self.pieces).push(piece.emptied());
+                    let (rows, part) = rows?;
+                    Ok(OfWorkbook::Rows(rows, self.hold(vec![part])?))
+                }));
+                Ok(())
+            };
+            let header = settings.header_row as usize + 1;
+            package.read_sheet(|sheet, size| {
+                sheet::pieces(sheet, (size, self.sizes.part), header, empty, take)
+            })?;
+            let workbook = Workbook {
+                columns: reader.columns(),
+                expanded,
+                recalculates: package.recalculates,
+                formulas: None,
+            };
+            let leaves_out_blank = reader.leaves_out_blank();
+            Ok(OfWorkbook::Top(
+                top.ok_or(GiveUp)?,
+                workbook,
+                leaves_out_blank,
+            ))
+        };
+        gather.put(crew, 0, expand());
+    }
+
+    /// Read the columns of a Parquet file on all threads.
+    fn arrays(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, reader: ArrayReader<'a>) {
+        let Ok(file) = reader.parquet(large.text.slice(..large.len)) else {
+            return large.done(crew, Err(GiveUp));
+        };
+        let file = Arc::new(file);
+        let read = Arc::clone(&file);
+        crew.each(
+            file.pieces(),
+            move |piece| read.read(piece),
+            move |crew, taken| {
+                let taken = taken.into_iter().collect::<Read<Vec<_>>>();
+                let parts = taken.and_then(|taken| file.parts(taken, large.file));
+                let held =
+                    parts.and_then(|parts| parts.into_iter().map(|p| self.hold(p)).collect());
+                large.done(crew, held.map(|parts: Vec<_>| parts.into()));
+            },
+        );
+    }
+
+    /// Read the batches of an Arrow file: decode them here, one after another, and take over
+    /// their columns on all threads.
+    fn batches(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, reader: ArrayReader<'a>) {
+        let limits = reader.limits;
+        let file = large.file;
+        let done = Arc::clone(&large);
+        let gather = Gather::new(1, move |crew, parts: Vec<Read<Vec<Part>>>| {
+            let parts = parts.into_iter().collect::<Read<Vec<_>>>();
+            done.done(crew, parts.map(Records::from));
+        });
+        let read = move |batch: &_| self.hold(vec![reader.batch(batch, file)?]);
+        // How many batches are decoded and still held.
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let decode = || {
+            let ((source, binding), text) = (self.group.sources[0], &large.text[..large.len]);
+            let batches = columnar::open(binding, text, Some(source), false, limits, reader.cancel);
+            let mut rows = 0usize;
+            for batch in batches.map_err(|_| GiveUp)?.1 {
+                check_cancel(reader.cancel).map_err(|_| GiveUp)?;
+                let batch = batch.map_err(|_| GiveUp)?;
+                rows = rows.saturating_add(batch.num_rows());
+                if batch.get_array_memory_size() > limits.engine_bytes || rows > limits.lookup_rows
+                {
+                    return Err(GiveUp);
+                }
+                self.has_room()?;
+                let at = gather.one_more();
+                if !self.splits || waiting.load(Ordering::Relaxed) >= WAITING_BATCHES {
+                    gather.put(crew, at, read(&batch));
+                    continue;
+                }
+                waiting.fetch_add(1, Ordering::Relaxed);
+                let (gather, waiting) = (Arc::clone(&gather), Arc::clone(&waiting));
+                crew.add(move |crew| {
+                    let part = read(&batch);
+                    drop(batch);
+                    waiting.fetch_sub(1, Ordering::Relaxed);
+                    gather.put(crew, at, part);
+                });
+            }
+            Ok(vec![reader.no_records(file)])
+        };
+        let first = arrays::guarded(decode);
+        gather.put(crew, 0, first);
+    }
+
+    /// Read the tables of a database: find the pages that have their records here, and read
+    /// those on all threads.
+    fn tables(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>) {
+        let Ok(tables) = self.find_tables(&large) else {
+            return large.done(crew, Err(GiveUp));
+        };
+        let mut tasks: Vec<OfTable<'a>> = Vec::new();
+        for (at, (reader, leaves)) in tables.iter().enumerate() {
+            // One thread counts while the others read.
+            tasks.extend(reader.is_indexed.then_some(OfTable::Count(at)));
+            let leaves = leaves.chunks((self.sizes.part / reader.page_size()).max(1));
+            tasks.extend(leaves.map(|leaves| OfTable::Records(at, reader.copy(), leaves.to_vec())));
+        }
+        let read = Arc::clone(&large);
+        crew.each(
+            tasks,
+            move |task| match task {
+                OfTable::Records(at, reader, leaves) => {
+                    self.has_room()?;
+                    let part = reader.records(&read.text, &leaves, read.file)?;
+                    Ok((at, OfTableRead::Records(self.hold(vec![part])?)))
+                }
+                OfTable::Count(at) => Ok((at, OfTableRead::Count(self.count(&read, at)?))),
+            },
+            move |crew, found: Vec<Read<(usize, OfTableRead)>>| {
+                let found = found.into_iter().collect::<Read<Vec<_>>>();
+                let readers: Vec<_> = tables.iter().map(|(reader, _)| reader).collect();
+                let parts = found.and_then(|found| of_each_table(found, &readers));
+                large.done(crew, parts.map(Records::from));
+            },
+        );
+    }
+
+    /// How many records SQLite counts in the table that source `at` reads.
+    fn count(&self, large: &Large<'_>, at: usize) -> Read<usize> {
+        let (source, binding) = self.group.sources[at];
+        let conn = sqlite::open(&large.text.slice(..large.len)).map_err(|_| GiveUp)?;
+        sqlite::count(&conn, source, binding, self.reader.cancel).map_err(|_| GiveUp)
+    }
+
+    /// A reader for each source of a database, and the pages that have its records.
+    fn find_tables(&self, large: &Large<'_>) -> Read<Vec<(TableReader<'a>, Vec<u32>)>> {
+        let SourceReader { policy, cancel, .. } = *self.reader;
+        let image = large.text.slice(..large.len);
+        let conn = sqlite::open(&image).map_err(|_| GiveUp)?;
+        let sources = self.group.sources.iter().zip(&self.group.formats);
+        let tables = sources.map(|(source, formats)| {
+            TableReader::new(&image, &conn, *source, formats, &policy.limits, cancel)
+        });
+        tables.collect()
+    }
+
+    /// Read the lines of a file: the first ones here, and then the rest on all threads.
+    fn large_lines(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, mut reader: JsonReader<'a>) {
+        let text = &large.text[..large.len];
+        let end = text.trim_ascii_end().len();
+        // Where a line starts, at `from` or after it.
+        let line = |from: usize| {
+            let rest = text.get(from..end)?;
+            let ending = rest.iter().position(|byte| *byte == b'\n')?;
+            Some(from + ending + 1)
+        };
+        let mut starts: Vec<usize> = Vec::new();
+        let mut from = self.sizes.sample;
+        while let Some(start) = line(from) {
+            starts.push(start);
+            from = start + self.sizes.part;
+        }
+        let first = starts.first().copied().unwrap_or(end);
+        let sample = reader.part_of_lines(&large.text, 0, first, large.file);
+        let Ok(sample) = sample.and_then(|()| self.hold(reader.parts())) else {
+            return large.done(crew, Err(GiveUp));
+        };
+        let ends = starts.iter().skip(1).copied().chain([end]);
+        let parts = starts.iter().copied().zip(ends);
+        let parts: Vec<_> = parts.map(|(from, to)| (reader.copy(), from, to)).collect();
+        let read = Arc::clone(&large);
+        crew.each(
+            parts,
+            move |(mut reader, from, to)| {
+                self.has_room()?;
+                reader.part_of_lines(&read.text, from, to, read.file)?;
+                self.hold(reader.parts())
+            },
+            move |crew, parts: Vec<Read<Vec<Part>>>| {
+                let parts = parts.into_iter().collect::<Read<Vec<_>>>();
+                let parts = parts.map(|parts| [vec![sample], parts].concat_parts());
+                large.done(crew, parts.map(Records::from));
+            },
+        );
+    }
+
+    /// Go on with a document until the next array that is worth splitting, or its end.
+    fn large_document(
+        &'a self,
+        crew: &Crew<'a>,
+        large: Arc<Large<'a>>,
+        walking: Arc<Mutex<Walker<'a, 'r>>>,
+    ) {
+        let mut walker = lock(&walking);
+        let (object, first, starts) = match walker.walk(&large, self.sizes) {
+            Ok(Some(array)) => array,
+            Ok(None) => {
+                let parts = std::mem::take(&mut walker.parts);
+                return large.done(crew, Ok(parts.into()));
+            }
+            Err(GiveUp) => return large.done(crew, Err(GiveUp)),
+        };
+        let stops = starts.iter().skip(1).map(|start| Stop::From(*start));
+        let spans: Vec<_> = starts
+            .iter()
+            .copied()
+            .zip(stops.chain([Stop::Never]))
+            .collect();
+        let parts = spans.iter().map(|span| (walker.reader.copy(), *span));
+        let parts = parts.collect();
+        drop(walker);
+        let read = Arc::clone(&large);
+        crew.each(
+            parts,
+            move |(mut reader, (from, stop)): (JsonReader<'a>, _)| {
+                self.has_room()?;
+                let ended = reader.part(&read.text, object, from, stop, read.file)?;
+                Ok((ended, self.hold(reader.parts())?))
+            },
+            move |crew, parts: Vec<Read<(Ended, Vec<Part>)>>| {
+                let mut walker = lock(&walking);
+                match walker.follow(&large, object, &spans, parts) {
+                    Ok(end) => {
+                        walker.passed.push((first, end));
+                        drop(walker);
+                        self.large_document(crew, large, walking);
+                    }
+                    Err(GiveUp) => large.done(crew, Err(GiveUp)),
+                }
+            },
+        );
+    }
+}
+
+/// Something to find out about the table of the source at a position.
+enum OfTable<'a> {
+    /// The records in some pages.
+    Records(usize, TableReader<'a>, Vec<u32>),
+    /// How many there are.
+    Count(usize),
+}
+
+enum OfTableRead {
+    Records(Vec<Part>),
+    Count(usize),
+}
+
+/// The records that were found of the tables of `readers`, as lists of a part for each. The
+/// parts of a table come in the order of their records, and it has parts without any when
+/// another has more.
+fn of_each_table(
+    found: Vec<(usize, OfTableRead)>,
+    readers: &[&TableReader<'_>],
+) -> Read<Vec<Vec<Part>>> {
+    let mut tables: Vec<Vec<Part>> = readers.iter().map(|_| Vec::new()).collect();
+    let mut counts = vec![None; readers.len()];
+    for (at, found) in found {
+        match found {
+            OfTableRead::Records(part) => tables[at].extend(part),
+            OfTableRead::Count(count) => counts[at] = Some(count),
+        }
+    }
+    for (table, count) in tables.iter().zip(counts) {
+        let places = || table.iter().flat_map(|part| &part.files);
+        // The numbers of the records go up from one part to the next too.
+        let ends = places().filter_map(|places| places.numbered.ends(places.rows));
+        let rows: usize = places().map(|places| places.rows).sum();
+        if !ends.is_sorted_by(|(_, last), (first, _)| last < first)
+            || count.is_some_and(|count| count != rows)
+        {
+            return Err(GiveUp);
+        }
+    }
+    let most = tables.iter().map(Vec::len).max().unwrap_or(0);
+    let mut tables: Vec<_> = tables.into_iter().map(Vec::into_iter).collect();
+    let next = |_| {
+        let tables = tables.iter_mut().zip(readers);
+        let next =
+            tables.map(|(table, reader)| table.next().unwrap_or_else(|| reader.no_records()));
+        next.collect()
+    };
+    Ok((0..most).map(next).collect())
+}
+
+/// How many decoded batches of an Arrow file wait for a thread at most.
+const WAITING_BATCHES: usize = 16;
+
+/// All records of a workbook, when nothing is wrong with it.
+fn whole_sheet(
+    all: Vec<OfWorkbook>,
+    file: Bytes,
+    settings: &XlsxSettings,
+    (limits, cancel): (&Limits, &AtomicBool),
+) -> Read<Records> {
+    let (mut top, mut pieces) = (None, Vec::with_capacity(all.len()));
+    for one in all {
+        match one {
+            OfWorkbook::Top(own, workbook, blank) => top = Some((own, workbook, blank)),
+            OfWorkbook::Rows(rows, part) => pieces.push((rows, part)),
+            OfWorkbook::Unread => {}
+        }
+    }
+    let (top, mut workbook, leaves_out_blank) = top.ok_or(GiveUp)?;
+    let mut extent = top.extent;
+    let mut has_formulas = top.has_formulas;
+    // The sheet without its rows.
+    let mut sheet = top.before;
+    // The number that the next record has, and the least that the next row can have.
+    let mut next = settings.header_row + 2;
+    let mut least = next;
+    let mut parts = Vec::with_capacity(pieces.len());
+    for (rows, mut part) in pieces {
+        has_formulas |= rows.has_formulas;
+        if !rows.all.is_empty() {
+            if rows.all.start < least {
+                return Err(GiveUp);
+            }
+            least = rows.all.end;
+        }
+        if !rows.records.is_empty() {
+            if rows.records.start != next {
+                if !leaves_out_blank {
+                    return Err(GiveUp);
+                }
+                // The rows before these have no value.
+                part[0].files[0].left_out += (rows.records.start - next) as usize;
+            }
+            next = rows.records.end;
+        }
+        extent = extent.and(rows.extent);
+        sheet.extend(rows.after);
+        parts.push(part);
+    }
+    if has_formulas {
+        // Only the other reader finds out whether a field reads one of them.
+        if workbook.recalculates {
+            return Err(GiveUp);
+        }
+        let sheet = settings.sheet.clone();
+        let read = Formulas::new(file.len(), move || formulas(file, &sheet));
+        workbook.formulas = Some(Arc::new(read));
+    }
+    let checked = inspect_part("sheet.xml", &sheet, limits, cancel).map_err(|_| GiveUp)?;
+    let is_sheet = checked.is_some_and(|sheet| sheet.is_worksheet && sheet.cells == 0);
+    match is_sheet && extent.fits(limits.worksheet_cells) {
+        true => Ok(Records {
+            parts,
+            workbook: Some(workbook),
+        }),
+        false => Err(GiveUp),
+    }
+}
+
+/// Lists of parts, one after another.
+trait ConcatParts {
+    fn concat_parts(self) -> Vec<Vec<Part>>;
+}
+impl ConcatParts for [Vec<Vec<Part>>; 2] {
+    fn concat_parts(self) -> Vec<Vec<Part>> {
+        self.into_iter().flatten().collect()
+    }
+}
+
+impl Walker<'_, '_> {
+    /// Take the parts of an array that several threads read, and give where it ends. A
+    /// part that did not start at an element is read again from where one does.
+    fn follow(
+        &mut self,
+        large: &Large<'_>,
+        object: u32,
+        spans: &[(usize, Stop)],
+        parts: Vec<Read<(Ended, Vec<Part>)>>,
+    ) -> Read<usize> {
+        let mut at = spans[0].0;
+        for ((from, stop), part) in spans.iter().zip(parts) {
+            let (ended, part) = if *from == at {
+                part?
+            } else {
+                let text = &large.text;
+                let ended = self.reader.part(text, object, at, *stop, large.file)?;
+                (ended, self.reading.hold(self.reader.parts())?)
+            };
+            self.parts.push(part);
+            match ended {
+                Ended::After(end) => return Ok(end),
+                Ended::Before(next) => at = next,
+            }
+        }
+        Err(GiveUp)
+    }
+
+    /// Go on to the next array with more elements than teach how they are written: what is
+    /// known of it, where its first element is, and where to split the rest. None at the
+    /// end of the document.
+    fn walk(&mut self, large: &Large<'_>, sizes: Sizes) -> Read<Option<(u32, usize, Vec<usize>)>> {
+        loop {
+            let next = self
+                .reader
+                .next_array(&large.text, large.len, &self.passed)?;
+            let Some((object, first)) = next else {
+                let bytes = self.reader.finish(&large.text, &mut self.parts)?;
+                self.reading.hold_bytes(bytes)?;
+                return Ok(None);
+            };
+            let stop = Stop::From(first + sizes.sample);
+            let ended = self
+                .reader
+                .part(&large.text, object, first, stop, large.file)?;
+            self.parts.push(self.reading.hold(self.reader.parts())?);
+            let from = match ended {
+                Ended::After(end) => {
+                    self.passed.push((first, end));
+                    continue;
+                }
+                Ended::Before(from) => from,
+            };
+            let mut starts = vec![from];
+            let mut at = from + sizes.part;
+            while at < large.len {
+                let to = (at + sizes.part).min(large.len);
+                if let Some(start) = self.reader.element_from(&large.text, object, at, to) {
+                    starts.push(start);
+                    at = start;
+                }
+                at += sizes.part;
+            }
+            return Ok(Some((object, first, starts)));
+        }
+    }
+}

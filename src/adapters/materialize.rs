@@ -1,145 +1,143 @@
-//! Read every source of a run, independent files at the same time.
+//! Read every source of a run.
 use super::{
     SourceRead,
     bindings::in_file,
-    budgets::{CONCURRENT_BYTES, Meters, Used, decode_weight, file_sizes, limit},
+    budgets::{Used, limit},
+    by_column::{self, Sizes},
     check_cancel,
-    collector::Keep,
-    err,
+    column_rows::check_held,
     files::open_permitted,
     loading::{Load, SourceReader},
     snapshots::{SqliteSnapshot, nested_snapshots, sqlite_snapshots},
-    sqlite,
-    streams::{Deferred, Streams},
-    tag_source,
-    targets::Target,
-    values::projected_names,
+    sqlite, tag_source,
     xlsx_package::check_declared_size,
 };
+use crate::fingerprints::{Fingerprint, Hashing};
 use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-
-/// The sources a run need not hold in memory whole, by how it uses them. It holds
-/// every record of any other source.
-#[derive(Default)]
-pub(crate) struct Retention {
-    /// Read only as the anchor of outputs: the run holds the key records, and each
-    /// output reads the records again.
-    pub(crate) streamed: BTreeSet<String>,
-    /// Reached by lookups: a source larger than `limits.target_bytes` is spilled, and
-    /// the run holds its key records.
-    pub(crate) spillable: BTreeSet<String>,
-    /// Read only for a population's periods: the run holds no record of it.
-    pub(crate) periods_only: BTreeSet<String>,
-}
+use std::sync::atomic::AtomicBool;
 
 /// What reading the sources of a run produced so far.
 #[derive(Default)]
-pub(super) struct Kept {
-    pub(super) rows: BTreeMap<String, HeldRows>,
-    reads: BTreeMap<String, SourceRead>,
-    streams: Streams,
+pub(crate) struct Kept {
+    pub(crate) rows: BTreeMap<String, HeldRows>,
+    pub(crate) reads: BTreeMap<String, SourceRead>,
+    pub(crate) late: Late,
 }
 
-/// Read every source, independent files at the same time, with the results of reading
-/// them one after another. The SQLite snapshots stay open only when a later read
-/// needs them.
-pub(super) fn materialize_sources(
+/// The fingerprints of files whose records were read before they were known.
+#[derive(Default)]
+pub(crate) struct Late {
+    /// Those of the files of each source, which what was read of it does not say yet.
+    of_source: BTreeMap<String, Vec<Fingerprint>>,
+    /// The threads that find them.
+    hashing: Option<Hashing>,
+}
+
+impl Late {
+    /// Wait for the fingerprints, and add them to what was read of each source.
+    pub(crate) fn settle(self, reads: &mut BTreeMap<String, SourceRead>) {
+        for (id, files) in self.of_source {
+            if let Some(read) = reads.get_mut(&id) {
+                read.settle(&files);
+            }
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.of_source.is_empty()
+    }
+}
+
+/// Read every source: first those that the fast readers can read, all at the same time, and
+/// then the others in order.
+fn materialize_sources(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
     cancel: &AtomicBool,
-    retention: &Retention,
 ) -> Result<Kept> {
-    let mut used = Used::default();
     // Placement is decided from declarations and policy before any source opens.
     let plan = crate::placement::plan(recipe, bindings, policy)?;
-    check_sizes(recipe, bindings, policy, cancel)?;
-    let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut used.input, cancel)?;
-    let json = nested_snapshots(recipe, bindings, policy, &mut used.input, cancel)?;
-    let checked = local_groups(recipe, bindings, policy, &plan, &snapshots, cancel)?;
-    let reader = SourceReader {
+    let run = SourceReader {
         recipe,
         bindings,
         policy,
         plan: &plan,
+        snapshots: &BTreeMap::new(),
+        json: &BTreeMap::new(),
+        checked: &BTreeMap::new(),
+        cancel,
+    };
+    let threads = crate::parallel::workers();
+    // One thread does one thing after another, so it hashes each file when it has read it.
+    let hashing = Hashing::new(if threads > 1 { threads } else { 0 });
+    let by_column = by_column::read(&run, threads, Sizes::of_run(), &hashing);
+    let mut kept = read_all(&run, by_column)?;
+    kept.late.hashing = Some(hashing);
+    Ok(kept)
+}
+
+/// Read the sources of a run that are not among those `by_column`, and give all of them.
+pub(super) fn read_all(
+    run: &SourceReader<'_>,
+    mut by_column: BTreeMap<String, Load>,
+) -> Result<Kept> {
+    let SourceReader {
+        recipe,
+        bindings,
+        policy,
+        plan,
+        cancel,
+        ..
+    } = *run;
+    let read: BTreeSet<String> = by_column.keys().cloned().collect();
+    let mut used = Used::default();
+    check_sizes(recipe, bindings, policy, &read, cancel)?;
+    let snapshots = sqlite_snapshots(recipe, bindings, policy, &read, &mut used.input, cancel)?;
+    let json = nested_snapshots(recipe, bindings, policy, &read, &mut used.input, cancel)?;
+    let checked = local_groups(recipe, bindings, policy, plan, &snapshots, cancel)?;
+    let reader = SourceReader {
         snapshots: &snapshots,
         json: &json,
         checked: &checked,
-        retention,
-        cancel,
+        ..*run
     };
-    let order = reading_order(recipe, &plan);
-    let independent = |source: &Source| {
-        let binding = bindings.get(&source.id);
-        !plan.transfers.contains_key(&source.id)
-            && binding.is_some_and(|b| b.adapter != Adapter::Sqlite)
-    };
-    let files: Vec<&Binding> = order
-        .iter()
-        .filter(|source| independent(source))
-        .map(|source| &bindings[&source.id])
-        .collect();
-    let (workers, meters) = share_workers(&files, used.input);
-    // A live remote source is read once, in source order, within the remaining budgets.
-    let threads = if bindings
-        .values()
-        .any(|binding| binding.adapter.is_remote_database() || binding.adapter == Adapter::Onelake)
-    {
-        1
-    } else {
-        workers
-    };
-    // An independent file is first read as though it were the only source.
-    let read_alone = |source: &Source| -> Option<Result<Load>> {
-        (threads > 1 && independent(source)).then(|| {
-            let mut used = Used::default();
-            let binding = &bindings[&source.id];
-            let load = reader.load(source, binding, None, &mut used, Some(&meters))?;
-            Ok(Load { used, ..load })
-        })
-    };
+    let threads = crate::parallel::workers();
     let mut kept = Kept::default();
-    crate::parallel::ordered(
-        threads,
-        |source: &Source| (source, read_alone(source)),
-        |submit| order.iter().try_for_each(|source| submit(*source)),
-        |(source, alone): (&Source, Option<Result<Load>>)| {
-            check_cancel(cancel).map_err(|e| tag_source(e, &source.id))?;
-            let binding = bindings
-                .get(&source.id)
-                .ok_or_else(|| err("MISSING_BINDING", format!("missing binding {}", source.id)))?;
-            // A read that fits what is left of every budget is what reading in order
-            // would have produced. Any other, failed ones included, is done again in
-            // order for its result.
-            let load = match alone {
-                Some(Ok(load)) if fits(&used, &load.used, policy) => {
-                    count_alone(load, &mut used, policy)
-                }
-                _ => reader.load(source, binding, Some(&kept.rows), &mut used, None)?,
-            };
-            kept.add(source, binding, load, &reader);
-            Ok(())
-        },
-    )?;
-    if kept.streams.reads_snapshots() {
-        kept.streams.snapshots = snapshots;
+    for source in reading_order(recipe, plan) {
+        check_cancel(cancel).map_err(|e| tag_source(e, &source.id))?;
+        let load = match by_column.remove(&source.id) {
+            Some(load) => {
+                used.add(&load.used, &policy.limits)
+                    .map_err(|e| tag_source(e, &source.id))?;
+                load
+            }
+            None => reader.load(
+                source,
+                &bindings[&source.id],
+                &kept.rows,
+                &mut used,
+                threads,
+            )?,
+        };
+        kept.add(source, load);
     }
     Ok(kept)
 }
 
 /// Fail before any source is read when a file is larger than the policy allows, so that
 /// the last one does not fail only after the others were read. A file that cannot be
-/// opened is reported when its source is read.
+/// opened is reported when its source is read. Those in `read` are read already.
 fn check_sizes(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
+    read: &BTreeSet<String>,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    for source in &recipe.sources {
+    for source in recipe.sources.iter().filter(|s| !read.contains(&s.id)) {
         let Some(binding) = bindings.get(&source.id) else {
             continue;
         };
@@ -254,80 +252,32 @@ fn reading_order<'a>(recipe: &'a Recipe, plan: &crate::placement::Plan) -> Vec<&
     order
 }
 
-/// How many sources to read at a time, and what they share: small ones are read one
-/// after another. `input` is what the run has read already.
-fn share_workers(files: &[&Binding], input: usize) -> (usize, Meters) {
-    let total: u64 = files.iter().flat_map(|binding| file_sizes(binding)).sum();
-    let decoding = files.iter().map(|binding| decode_weight(binding)).sum();
-    let threads = if total >= CONCURRENT_BYTES {
-        crate::parallel::workers()
-    } else {
-        1
-    };
-    let meters = Meters {
-        decoding,
-        input: AtomicUsize::new(input),
-        ..Meters::default()
-    };
-    (threads, meters)
-}
-
-/// Whether a source read on its own also fits after everything in `used`.
-fn fits(used: &Used, alone: &Used, policy: &Policy) -> bool {
-    let limits = &policy.limits;
-    used.input.saturating_add(alone.input) <= limits.input_bytes
-        && used.expanded.saturating_add(alone.expanded) <= limits.xlsx_bytes
-        && used.retained.saturating_add(alone.peak) <= limits.retained_bytes
-}
-
-/// Count a source that was read on its own, and leave it with the limits it would have
-/// had when read in order.
-fn count_alone(mut load: Load, used: &mut Used, policy: &Policy) -> Load {
-    load.admission.limits.retained_bytes = policy.limits.retained_bytes - used.retained;
-    used.input += load.used.input;
-    used.expanded += load.used.expanded;
-    used.retained += load.used.retained;
-    load
+impl Used {
+    /// Count a source that was read as though it were the only one.
+    fn add(&mut self, own: &Self, limits: &Limits) -> Result<()> {
+        self.input = self.input.saturating_add(own.input);
+        limit(
+            self.input <= limits.input_bytes,
+            "aggregate encoded input bytes",
+        )?;
+        self.expanded = self.expanded.saturating_add(own.expanded);
+        limit(
+            self.expanded <= limits.xlsx_bytes,
+            "aggregate actual XLSX decompression bytes",
+        )?;
+        self.retained = self.retained.saturating_add(own.retained);
+        check_held(self.retained, limits.retained_bytes)
+    }
 }
 
 impl Kept {
-    /// Keep what the run needs of one source, and what reading it again takes.
-    fn add(&mut self, source: &Source, binding: &Binding, load: Load, reader: &SourceReader<'_>) {
+    fn add(&mut self, source: &Source, load: Load) {
         let id = || source.id.clone();
-        let mut rows = load.rows;
         self.reads.insert(id(), load.read);
-        self.streams.eligible.extend(load.eligible);
-        self.streams.periods.extend(load.periods);
-        if let Some(store) = load.spill {
-            let target = Target {
-                names: projected_names(source),
-                source: source.clone(),
-                binding: binding.clone(),
-                admission: load.admission.clone(),
-                store,
-            };
-            self.streams.targets.insert(id(), target);
+        if !load.late.is_empty() {
+            self.late.of_source.insert(id(), load.late);
         }
-        match reader.keep(source, binding) {
-            Keep::Keys => {
-                let deferred = Deferred {
-                    source: source.clone(),
-                    binding: binding.clone(),
-                    files: load.files,
-                    admission: load.admission,
-                    pushed: reader.plan.pushed.get(&source.id).cloned(),
-                    checked: load.checked,
-                    rows: rows.len(),
-                };
-                self.streams.sources.insert(id(), deferred);
-            }
-            Keep::Periods => {
-                self.streams.period_records += rows.len();
-                rows = HeldRows::Whole(Vec::new());
-            }
-            Keep::Records | Keep::RecordsOrKeys => {}
-        }
-        self.rows.insert(id(), rows);
+        self.rows.insert(id(), load.rows);
     }
 }
 
@@ -348,31 +298,29 @@ pub fn read_sources_observed(
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<(BTreeMap<String, Vec<Row>>, BTreeMap<String, SourceRead>)> {
-    let (rows, reads, _) = read_for_run(recipe, bindings, policy, cancel, &Retention::default())?;
-    let whole = rows.into_iter().map(|(id, rows)| (id, rows.into_whole()));
-    Ok((whole.collect(), reads))
+    let Kept {
+        rows,
+        mut reads,
+        late,
+    } = read_for_run(recipe, bindings, policy, cancel)?;
+    late.settle(&mut reads);
+    let mut whole = BTreeMap::new();
+    for (id, rows) in rows {
+        // Making records of columns can take longer than reading them did.
+        check_cancel(cancel)?;
+        whole.insert(id, rows.into_whole());
+    }
+    check_cancel(cancel)?;
+    Ok((whole, reads))
 }
 
-/// Read the sources of a run: the records it holds of each, or their key records when
-/// `retention` lets it read them again through [`Streams`]. Every record is checked in
-/// full either way.
+/// Read and check the sources of a run.
 pub(crate) fn read_for_run(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
     cancel: &AtomicBool,
-    retention: &Retention,
-) -> Result<(
-    BTreeMap<String, HeldRows>,
-    BTreeMap<String, SourceRead>,
-    Streams,
-)> {
+) -> Result<Kept> {
     let expanded = super::cloud_store::expand_bindings(bindings, policy, cancel)?;
-    let bindings = &expanded;
-    let Kept {
-        rows,
-        reads,
-        streams,
-    } = materialize_sources(recipe, bindings, policy, cancel, retention)?;
-    Ok((rows, reads, streams))
+    materialize_sources(recipe, &expanded, policy, cancel)
 }

@@ -2,11 +2,11 @@
 use super::{
     budgets::limit,
     check_cancel,
+    column_rows::RowSink,
     decode::{CHUNK_ROWS, Shared},
     err,
     formats::{Format, Formats},
     readings::Stored,
-    rows::RowSink,
     values::{ValueFailures, value_from_text},
 };
 use crate::model::*;
@@ -16,6 +16,7 @@ use arrow_ipc::reader::{FileReader, StreamReader};
 use arrow_schema::{ArrowError, DataType, Schema, SchemaRef};
 use bytes::Bytes;
 use parquet::arrow::{ProjectionMask, arrow_reader::ParquetRecordBatchReaderBuilder};
+use parquet::file::metadata::ParquetMetaData;
 use std::{collections::BTreeSet, fmt::Write, io::Cursor, sync::atomic::AtomicBool};
 
 type Batches<'a> = Box<dyn Iterator<Item = Result<RecordBatch>> + 'a>;
@@ -31,7 +32,8 @@ pub(super) fn invalid(adapter: Adapter) -> Error {
     )
 }
 
-fn columns(schema: &Schema, source: &Source) -> Result<Vec<usize>> {
+/// The column that each field reads.
+pub(super) fn columns(schema: &Schema, source: &Source) -> Result<Vec<usize>> {
     let mut names = BTreeSet::new();
     if schema.fields().iter().any(|f| !names.insert(f.name())) {
         return Err(err(
@@ -95,21 +97,7 @@ pub(super) fn open<'a>(
             let mask = projection.map_or_else(ProjectionMask::all, |indices| {
                 ProjectionMask::roots(builder.parquet_schema(), indices)
             });
-            for group in builder.metadata().row_groups() {
-                check_cancel(cancel)?;
-                let mut decoded = 0usize;
-                for (index, column) in group.columns().iter().enumerate() {
-                    if mask.leaf_included(index) {
-                        let size = usize::try_from(column.uncompressed_size())
-                            .map_err(|_| invalid(Adapter::Parquet))?;
-                        decoded = decoded.saturating_add(size);
-                    }
-                }
-                limit(
-                    decoded <= limits.engine_bytes,
-                    "uncompressed Parquet row group bytes",
-                )?;
-            }
+            check_row_groups(builder.metadata(), &mask, limits, cancel)?;
             let reader = builder
                 .with_projection(mask)
                 .with_batch_size(limits.batch_rows.clamp(1, CHUNK_ROWS))
@@ -148,6 +136,32 @@ pub(super) fn open<'a>(
     }
 }
 
+/// Check how much the columns of `mask` expand to, which the engine takes a row group at a
+/// time.
+pub(super) fn check_row_groups(
+    metadata: &ParquetMetaData,
+    mask: &ProjectionMask,
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    for group in metadata.row_groups() {
+        check_cancel(cancel)?;
+        let mut decoded = 0usize;
+        for (index, column) in group.columns().iter().enumerate() {
+            if mask.leaf_included(index) {
+                let size = usize::try_from(column.uncompressed_size())
+                    .map_err(|_| invalid(Adapter::Parquet))?;
+                decoded = decoded.saturating_add(size);
+            }
+        }
+        limit(
+            decoded <= limits.engine_bytes,
+            "uncompressed Parquet row group bytes",
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn inspect_schema(
     source: &Source,
     binding: &Binding,
@@ -158,7 +172,12 @@ pub(super) fn inspect_schema(
     open(binding, bytes, Some(source), true, limits, cancel).map(|_| ())
 }
 
-fn check_types(source: &Source, schema: &Schema, formats: &Formats) -> Result<Vec<usize>> {
+/// The column that each field reads, when the types of all of them go together.
+pub(super) fn check_types(
+    source: &Source,
+    schema: &Schema,
+    formats: &Formats,
+) -> Result<Vec<usize>> {
     let indices = columns(schema, source)?;
     for ((name, field), index) in source.projection.fields.iter().zip(&indices) {
         let data_type = schema.field(*index).data_type();
@@ -193,7 +212,8 @@ fn check_types(source: &Source, schema: &Schema, formats: &Formats) -> Result<Ve
     Ok(indices)
 }
 
-fn logical_type(data_type: &DataType) -> &DataType {
+/// The type of the values, whether or not they are in a dictionary.
+pub(super) fn logical_type(data_type: &DataType) -> &DataType {
     match data_type {
         DataType::Dictionary(_, value) => logical_type(value),
         _ => data_type,
@@ -222,7 +242,7 @@ pub(super) fn format_column(array: &dyn Array, adapter: Adapter) -> Result<Array
 }
 
 /// Arrow's formatter assumes coefficients fit their declared precision.
-fn validate_decimal(array: &dyn Array) -> std::result::Result<(), ArrowError> {
+pub(super) fn validate_decimal(array: &dyn Array) -> std::result::Result<(), ArrowError> {
     use arrow_array::types::{
         Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type, DecimalType,
     };
@@ -257,7 +277,7 @@ fn validate_decimal(array: &dyn Array) -> std::result::Result<(), ArrowError> {
 }
 
 /// Decode a single non-null Arrow Timestamp element into canonical UTC text.
-fn decode_arrow_timestamp(
+pub(super) fn decode_arrow_timestamp(
     array: &dyn arrow_array::Array,
     index: usize,
     timezone: Option<crate::dates::DeclaredTimeZone>,

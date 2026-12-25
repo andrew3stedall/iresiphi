@@ -375,7 +375,6 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
     l.write("customers", &format!("{CUSTOMERS}C3,700\n"));
     l.write("components", "id,line,amount\nk1,C1,100\nk2,C3,40\n");
     l.policy.limits.batch_rows = 1;
-    l.policy.limits.target_bytes = 0;
     l.add_column("cost", detail("line_components", "sum", Some("amount")));
     let report = l.run();
     assert_eq!(report.status.as_str(), "failed");
@@ -398,7 +397,6 @@ fn detail_measure_rejects_a_child_claimed_by_two_parents() {
             .any(|c| c["id"] == "aggregate.detail_parent" && c["status"] == "failed")
     );
 
-    l.policy.limits.target_bytes = Limits::default().target_bytes;
     let columns = l.output()["columns"].as_array_mut().unwrap();
     columns.last_mut().unwrap()["expr"]["filter"] =
         json!({"op":"less","left":field("components","amount"),"right":dec("100")});
@@ -586,6 +584,27 @@ fn empty_detail_sets_and_all_null_observations_follow_decision7() {
             .unwrap()
             >= 2
     );
+}
+
+/// Eligibility is about the records themselves. A total is refused also when a column has
+/// calculated the same one, but not where the condition does without it.
+#[test]
+fn eligibility_that_needs_a_total_fails() {
+    let mut l = ledger();
+    let total = detail("line_components", "sum", Some("amount"));
+    l.doc["features"] = json!([{"id": "cost", "expr": total}]);
+    let cost = json!({"op": "feature", "id": "cost"});
+    l.add_column("cost", cost.clone());
+    let known = json!({"op": "not", "expr": {"op": "is_null", "expr": cost}});
+    // A total that no line comes to is not needed.
+    let always = json!({"op": "literal", "value": {"kind": "boolean", "value": true}});
+    l.output()["eligibility"] = json!({"op": "coalesce", "values": [always, known.clone()]});
+    assert_eq!(l.succeeded().tables["review"].len(), 4);
+    l.output()["eligibility"] = known;
+    let report = l.run();
+    assert_eq!(failure(&report), "UNSUPPORTED_OPERATION");
+    let subject = report.diagnostics[0].subject.as_deref();
+    assert_eq!(subject, Some("output:review/eligibility"));
 }
 
 #[test]
@@ -1205,21 +1224,13 @@ fn a_detail_total_may_be_of_a_calculation() {
     assert_eq!(origin["field"], "amount");
     assert_eq!(origin["transition"], "aggregated");
 
-    // Details kept in a temporary file give the same rows.
-    l.policy.limits.target_bytes = 0;
     l.policy.limits.batch_rows = 1;
     for evidence in [
         iresiphi::model::Evidence::Full,
         iresiphi::model::Evidence::Problems,
     ] {
         l.policy.evidence = evidence;
-        let spilled = l.succeeded();
-        assert!(
-            spilled.manifest["sources"]["components"]
-                .get("spilled")
-                .is_some()
-        );
-        assert_eq!(spilled.tables, report.tables);
+        assert_eq!(l.succeeded().tables, report.tables);
     }
 
     // A component of two lines has no single line to count for.

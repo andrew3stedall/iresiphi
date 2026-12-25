@@ -291,7 +291,7 @@ iresiphi.build.policy(
   - `"problems"` *(default)*: records primary, candidate, and detail evidence for lines whose `_status != "matched"` and for resolved lines matched through agreeing duplicate candidates.
   - `"full"`: records full evidence (including candidate snapshots) for every selected line.
   - `"full_compact"`: records evidence for every selected line while referencing primary lookup candidates without repeating full snapshots.
-- **`spill_directory`** *(optional, default `None`)*: Directory where large lookup targets exceeding `limits["target_bytes"]` write temporary spill files. When `read_roots`/`output_roots` are declared, `spill_directory` must lie inside one of `output_roots`; when omitted, the system temporary directory is used.
+- **`spill_directory`** *(optional, default `None`)*: Directory for the temporary files of lookups whose keys take more than `limits["engine_bytes"]`. When `read_roots`/`output_roots` are declared, `spill_directory` must lie inside one of `output_roots`; when omitted, the system temporary directory is used.
 - **`allowed_read_uris`** *(keyword-only, optional)*: Sequence of cloud URI prefixes (such as `"s3://bucket/prefix/"`, `"gs://..."`, `"az://..."`, `"abfss://..."`) that remote file bindings may read.
 - **`allowed_output_uris`** *(keyword-only, optional)*: Sequence of allowed remote output URI prefixes (reserved; bundle delivery currently writes local directories only).
 - **`allowed_database_targets`** *(keyword-only, optional)*: Sequence of authorized database target endpoints required for TCP PostgreSQL bindings.
@@ -312,11 +312,10 @@ iresiphi.build.policy(
 | `lookup_rows` | `1_000_000` | Maximum rows per lookup target source. |
 | `candidate_pairs` | `10_000_000` | Maximum lookup candidate pairs evaluated. |
 | `output_bytes` | `536_870_912` (512 MiB) | Maximum serialized output bytes written. |
-| `retained_bytes` | `268_435_456` (256 MiB) | Maximum memory retained by an in-memory `RunResult`, and by source records with the rows of outputs that later outputs read. |
+| `retained_bytes` | `268_435_456` (256 MiB) | Maximum memory for all sources of a run together, with the rows of outputs that later outputs read, and for the results of an in-memory `RunResult`. |
 | `batch_rows` | `8_192` | Per-batch row limit for [`RunResult.batch`](../classes/run-result.md#batch) (clamped to `1..=MAX_BATCH_ROWS`). |
 | `batch_bytes` | `16_777_216` (16 MiB) | Per-batch decoded byte budget for Python batch copies. |
 | `transfer_keys` | `10_000` | Maximum distinct key values sent in one key transfer (`transfers="keys"`). |
-| `target_bytes` | `16_777_216` (16 MiB) | Serialized bytes of one relationship target held in memory before spilling to a temporary file. |
 | `connect_timeout_secs` | `15` (optional) | Connection timeout in seconds for remote database and cloud adapters (minimum 1). |
 | `statement_timeout_secs` | `60` (optional) | Statement or request timeout in seconds for remote database and cloud adapters (minimum 1). |
 
@@ -327,7 +326,7 @@ A runtime policy `dict`.
 ### Usage Notes
 
 - Policy never alters semantic results (output values, totals, or recipe hash); it only governs security boundaries, operational budgets, execution placement, and diagnostic/evidence verbosity.
-- Setting `limits={"target_bytes": 0}` forces target spilling to temporary files (useful for testing low-memory execution).
+- All sources of a run are held in memory. When they take more than `limits["retained_bytes"]`, the run stops with `RESOURCE_LIMIT`; raise the limit for larger sources.
 
 ### Example
 

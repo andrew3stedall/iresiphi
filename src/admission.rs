@@ -8,11 +8,9 @@
 //! Outside the engine a run reads independent sources at the same time and builds
 //! output lines and allocation entries on up to `workers` threads: the CPUs the
 //! process may use, at most six (`workers` in the manifest; 1 means the run stays
-//! on its thread). Each large file being read, and each streamed anchor being
-//! decoded, may have one more thread feeding it. At most two chunks of lines per
-//! worker wait to be written, each at most 512 lines of one batch. Sources read at
-//! the same time share the `input_bytes` and `retained_bytes` budgets, workbooks
-//! are expanded one at a time, and results, limits and diagnostics are those of
+//! on its thread). At most two chunks of lines per worker wait to be written, each
+//! at most `batch_rows` lines. Sources read at the same time share the `input_bytes`
+//! and `retained_bytes` budgets, and results, limits and diagnostics are those of
 //! reading and writing in order. Every thread ends before the run returns.
 //!
 //! These budgets are admission choices, not a process RSS ceiling: the manifest
@@ -303,22 +301,9 @@ pub(crate) fn evidence_size(value: &serde_json::Value) -> Result<usize> {
     measured(usize::try_from(json_size(value)))
 }
 
-/// A batch size, or the named error for a record that could not be measured.
-#[cfg(any(test, feature = "python"))]
-fn measured<E>(size: std::result::Result<usize, E>) -> Result<usize> {
-    size.map_err(|_| {
-        Error::new(
-            "INTERNAL_ERROR",
-            Phase::Python,
-            "an evidence record could not be measured for its batch byte limit",
-        )
-        .with_check("budget")
-    })
-}
-
 /// Compact JSON length. A tree owns its storage, and encoding expands it by
 /// at most a constant factor, so u128 can hold the count even on 64-bit hosts.
-#[inline]
+#[cfg(any(test, feature = "python"))]
 fn json_size(value: &serde_json::Value) -> u128 {
     use serde_json::Value;
     match value {
@@ -335,6 +320,19 @@ fn json_size(value: &serde_json::Value) -> u128 {
                 .map(|(key, item)| string_size(key) + 1 + json_size(item)),
         ),
     }
+}
+
+/// A batch size, or the named error for a record that could not be measured.
+#[cfg(any(test, feature = "python"))]
+fn measured<E>(size: std::result::Result<usize, E>) -> Result<usize> {
+    size.map_err(|_| {
+        Error::new(
+            "INTERNAL_ERROR",
+            Phase::Python,
+            "an evidence record could not be measured for its batch byte limit",
+        )
+        .with_check("budget")
+    })
 }
 
 // A nonempty container has one fewer comma than children, plus two delimiters.
@@ -419,33 +417,6 @@ pub(crate) fn typed_map_size<'a>(
             string_size(name) + 1 + value
         }),
     )
-}
-
-/// Size of the public JSON row representation, including original evidence.
-pub(crate) fn row_json_size(row: &Row) -> usize {
-    let raw = container_size(
-        row.raw.len(),
-        row.raw
-            .iter()
-            .map(|(name, value)| string_size(name) + 1 + json_size(value)),
-    );
-    row_json_size_with_originals(row, raw)
-}
-
-/// Size of a row whose originals have already been measured.
-pub(crate) fn row_json_size_with_originals(row: &Row, raw: u128) -> usize {
-    let fields = typed_map_size(row.fields.len(), row.fields.iter());
-    let reference = &row.reference;
-    let size =
-        br#"{"fields":,"reference":{"source":,"binding":,"fingerprint":,"location":},"raw":}"#.len()
-            as u128
-            + fields
-            + raw
-            + string_size(&reference.source)
-            + string_size(&reference.binding)
-            + string_size(&reference.fingerprint)
-            + string_size(&reference.location);
-    usize::try_from(size).unwrap_or(usize::MAX)
 }
 
 /// Size of a typed result row in the public JSON transport.

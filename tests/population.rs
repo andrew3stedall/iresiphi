@@ -261,7 +261,7 @@ fn population_members_are_derived_and_add_no_retained_bytes() {
         report.status.as_str() != "succeeded"
             && failure(&report)
                 .message
-                .contains("retained source materialization")
+                .contains("the sources take more memory")
     };
     f.policy.limits.retained_bytes = 1;
     assert!(source_limited(&f), "one byte cannot hold the sources");

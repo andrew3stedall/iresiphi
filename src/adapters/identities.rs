@@ -1,88 +1,31 @@
 //! Check that every record of a source has an identity of its own.
-use super::{
-    budgets::limit,
-    check_cancel,
-    decode::{CHUNK_ROWS, runs},
-    err, tag_source,
-    values::identity_values,
-};
+use super::{check_cancel, err, tag_source, values::identity_values};
 use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
-/// Fail when a record's identity is null or the same as another's. Also measure every
-/// record against the batch limit, and add them to `retained` when the run keeps them.
-/// `parallel` spreads the measuring over threads.
+/// Fail when a record's identity is null or the same as another's.
 pub(super) fn check_identities(
     source: &Source,
     rows: &HeldRows,
     policy: &Policy,
-    mut retained: Option<&mut usize>,
-    parallel: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
     let subject = |e: Error| tag_source(e, &source.id);
-    // Workers hand over a hash of each identity, so that its text never leaves the
-    // thread that made it. Equal hashes are looked into below.
+    // A hash of each identity. Equal hashes are looked into below.
     let hashing = ahash::RandomState::new();
     let mut seen = HashSet::with_capacity(rows.len());
     let mut repeated = false;
     let mut nulls = Vec::new();
-    let mut batch_bytes = 0usize;
     let identity = rows.fields(source.identity.iter().map(String::as_str));
-    let measure = |i: usize| {
+    for (i, row) in rows.iter().enumerate() {
         check_cancel(cancel).map_err(subject)?;
-        let row = rows.at(i);
-        let hash = crate::scalar::key_hash(&hashing, &row.values(&identity)).map_err(subject)?;
-        Ok::<_, Error>((hash, row.retained_size()))
-    };
-    crate::parallel::ordered(
-        if parallel && rows.len() > CHUNK_ROWS {
-            crate::parallel::workers()
-        } else {
-            1
-        },
-        |chunk: std::ops::Range<usize>| {
-            // An error is many times the size of a measure, so one is kept beside them.
-            let (first, mut ended) = (chunk.start, Ok(()));
-            let mut measured = Vec::with_capacity(chunk.len());
-            for i in chunk {
-                match measure(i) {
-                    Ok(one) => measured.push(one),
-                    Err(error) => {
-                        ended = Err(error);
-                        break;
-                    }
-                }
-            }
-            (first, measured, ended)
-        },
-        |submit| runs(rows.len()).try_for_each(submit),
-        |(first, measured, ended)| {
-            for (i, (hash, size)) in (first..).zip(measured) {
-                match hash {
-                    None => nulls.push(i),
-                    Some(hash) => repeated |= !seen.insert(hash),
-                }
-                let most = policy.limits.batch_bytes;
-                limit(size <= most, "single decoded record bytes")?;
-                if i % policy.limits.batch_rows.max(1) == 0 {
-                    batch_bytes = 0;
-                }
-                batch_bytes = batch_bytes.saturating_add(size);
-                limit(batch_bytes <= most, "decoded batch bytes")?;
-                if let Some(retained) = retained.as_deref_mut() {
-                    *retained = retained.saturating_add(size);
-                    limit(
-                        *retained <= policy.limits.retained_bytes,
-                        "retained source materialization bytes",
-                    )?;
-                }
-            }
-            ended
-        },
-    )?;
+        match crate::scalar::key_hash(&hashing, &row.values(&identity)).map_err(subject)? {
+            None => nulls.push(i),
+            Some(hash) => repeated |= !seen.insert(hash),
+        }
+    }
     let fail = |code, affected: &[usize], what| {
         let values = affected.iter().take(Error::SAMPLE_CAP);
         let values = values.map(|&i| identity_values(rows.at(i), &source.identity));

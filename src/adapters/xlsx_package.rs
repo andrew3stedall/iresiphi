@@ -127,17 +127,29 @@ pub(super) fn xlsx_preflight(
                 Err(data) => data,
             };
         }
-        // Malformed `.xml` parts fail; other parts only matter if they hold a worksheet.
-        let strict = name.to_ascii_lowercase().ends_with(".xml");
-        let text = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&data);
-        let starts_xml = text.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<');
-        if strict || starts_xml {
-            let part = Part::inspect(&data, strict, limits, cancel)?;
+        if let Some(part) = inspect_part(&name, &data, limits, cancel)? {
             found.has_formulas |= part.has_formulas;
             found.full_calc_on_load |= part.full_calc_on_load;
         }
     }
     Ok(found)
+}
+
+/// Check the expanded part `name`. None for one that is no XML.
+pub(super) fn inspect_part(
+    name: &str,
+    data: &[u8],
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<Option<Part>> {
+    // Malformed `.xml` parts fail; other parts only matter if they hold a worksheet.
+    let strict = name.to_ascii_lowercase().ends_with(".xml");
+    let text = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let starts_xml = text.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<');
+    match strict || starts_xml {
+        true => Part::inspect(data, strict, limits, cancel).map(Some),
+        false => Ok(None),
+    }
 }
 
 /// Fail when a workbook says it is over a limit, from the sizes of its parts and the
@@ -173,7 +185,7 @@ pub(super) fn check_declared_size(
 }
 
 /// The expanded bytes of one part that says it has `size`, counted in `expanded`.
-fn expand(
+pub(super) fn expand(
     entry: &mut impl Read,
     size: u64,
     limits: &Limits,
@@ -205,18 +217,18 @@ fn expand(
 
 /// One XML part while its elements are read.
 #[derive(Default)]
-struct Part {
+pub(super) struct Part {
     /// The part is named `.xml`, so it has to be well formed whatever it holds.
     strict: bool,
     root_seen: bool,
-    is_worksheet: bool,
+    pub(super) is_worksheet: bool,
     is_workbook: bool,
-    has_formulas: bool,
-    full_calc_on_load: bool,
+    pub(super) has_formulas: bool,
+    pub(super) full_calc_on_load: bool,
     /// Extent of the cells seen, and how many there are.
     max_row: usize,
     max_col: usize,
-    cells: usize,
+    pub(super) cells: usize,
     /// The cell being read.
     cell: Option<OpenCell>,
     in_value: bool,

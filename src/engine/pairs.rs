@@ -1,9 +1,11 @@
 //! Find, for each record on one side of a relationship, the records on the other
 //! side that match it.
 use super::{
-    batches::LINE_CHUNK,
-    calculated_keys::{self, CalculatedKeys},
-    check, engine_join, evidence_budget,
+    LINE_CHUNK,
+    calculated_keys::{CalculatedKeys, KeyValues},
+    check,
+    column_pairs::{self, ColumnIndex},
+    engine_join, evidence_budget,
     key_index::{Built, KeyIndex},
     lookups::DerivedKey,
     matched::MatchLists,
@@ -15,6 +17,7 @@ use crate::held::{Fields, HeldView, Values};
 use crate::model::*;
 use crate::parallel;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// Left records below which matching them on several threads is not worth it.
@@ -68,7 +71,7 @@ impl<'a> Sides<'a> {
     /// Key component `name` of right record `i`.
     pub(super) fn target_value(&self, i: usize, name: &str) -> ValueRef<'_> {
         match self.calculated.get(name) {
-            Some(values) => (&values[i]).into(),
+            Some(values) => values.value(i),
             None => self.right.at(i).value(name),
         }
     }
@@ -92,7 +95,7 @@ impl<'a> Sides<'a> {
         if !self.calculated.is_empty() {
             for (value, name) in key.iter_mut().zip(names(&self.rel.to_keys)) {
                 if let Some(calculated) = self.calculated.get(name) {
-                    *value = (&calculated[i]).into();
+                    *value = calculated.value(i);
                 }
             }
         }
@@ -105,7 +108,8 @@ impl<'a> Sides<'a> {
             DerivedKey::Calculated(values) => Some(values),
             DerivedKey::Bridged(_) => None,
         });
-        calculated_keys::bytes(left.chain(self.calculated.values()))
+        let all = left.chain(self.calculated.values());
+        all.map(KeyValues::bytes).fold(0, usize::saturating_add)
     }
 }
 
@@ -114,8 +118,12 @@ pub(super) struct Pairs {
     /// For each left record, the positions of the right records that match it.
     pub(super) found: MatchLists,
     /// For each left record, how many right records have an equal key. The other
-    /// conditions of the relationship then decide which of them match.
+    /// conditions of the relationship then decide which of them match. It can be empty
+    /// when there are none, and all of them do.
     pub(super) equal_keys: Vec<u32>,
+    /// The right records that no left record matches, in order. Only known when it is
+    /// certain that no right record matches several.
+    pub(super) missed: Option<Vec<u32>>,
 }
 
 /// The records a relationship looks in, and the keys it finds them by.
@@ -182,6 +190,8 @@ pub(super) struct PairFinder<'a> {
     /// Indexes that a later relationship will use. They give way to a relationship
     /// that needs their memory, and are then built again.
     kept: BTreeMap<Target<'a>, HeldIndex>,
+    /// Those of targets that were matched by column.
+    kept_columns: BTreeMap<Target<'a>, Arc<ColumnIndex>>,
     /// Targets that a relationship with dates or ranges looks in. It fails when its
     /// index does not fit, so that must not depend on the machine.
     steady: BTreeSet<Target<'a>>,
@@ -203,6 +213,7 @@ impl<'a> PairFinder<'a> {
             steady: fails_without_index.map(|rel| target(rel)).collect(),
             waiting,
             kept: BTreeMap::new(),
+            kept_columns: BTreeMap::new(),
             threads: parallel::workers(),
         }
     }
@@ -211,7 +222,8 @@ impl<'a> PairFinder<'a> {
     /// `lasting`, when a later relationship finds the same right side with the same keys,
     /// can the index be shared.
     ///
-    /// Every way of matching gives the same pairs. Long histories of dated records are
+    /// Every way of matching gives the same pairs. Large sources held by column are
+    /// matched by column where nothing can fail. Long histories of dated records are
     /// swept in date order. Otherwise an index of the right side finds them, when
     /// building it and the pairs fit in the run's memory budget. When they may not, the
     /// disk-backed sort-merge join finds them within `limits.engine_bytes`. Only a
@@ -236,15 +248,43 @@ impl<'a> PairFinder<'a> {
             }
         }
         let target = target(declared);
+        let finding = column_pairs::Finding {
+            remaining: policy.limits.candidate_pairs.saturating_sub(self.total),
+            threads: self.threads,
+            shared: lasting
+                && self
+                    .waiting
+                    .get(&target)
+                    .is_some_and(|waiting| *waiting > 1),
+            cancel,
+        };
+        let kept = self.kept_columns.remove(&target).filter(|_| lasting);
+        let by_column = column_pairs::find(sides, kept, &finding)?;
+        if by_column.is_none() {
+            // The other search needs the memory more than a later relationship does.
+            self.kept_columns.clear();
+        }
         let steady = self.steady.contains(&target);
         if !lasting {
+            if let Some(found) = by_column {
+                self.total += found.count;
+                return Ok(found.pairs);
+            }
             return Ok(self.matched(None, steady, sides, policy, cancel)?.0);
+        }
+        let waiting = self.waiting.entry(target.clone()).or_default();
+        *waiting = waiting.saturating_sub(1);
+        let is_last = *waiting == 0;
+        if let Some(found) = by_column {
+            self.total += found.count;
+            if let Some(index) = found.index.filter(|_| !is_last) {
+                self.kept_columns.insert(target, index);
+            }
+            return Ok(found.pairs);
         }
         let kept = self.kept.remove(&target);
         let (pairs, index) = self.matched(kept, steady, sides, policy, cancel)?;
-        let waiting = self.waiting.entry(target.clone()).or_default();
-        *waiting = waiting.saturating_sub(1);
-        if let Some(index) = index.filter(|_| *waiting > 0) {
+        if let Some(index) = index.filter(|_| !is_last) {
             self.kept.insert(target, index);
         }
         Ok(pairs)
@@ -297,7 +337,11 @@ impl<'a> PairFinder<'a> {
         let remaining = policy.limits.candidate_pairs.saturating_sub(self.total);
         let (found, equal_keys, count) = engine_join::join(sides, remaining, policy, cancel)?;
         self.total += count;
-        Ok(Pairs { found, equal_keys })
+        Ok(Pairs {
+            found,
+            equal_keys,
+            missed: None,
+        })
     }
 
     /// Match through an index, and give the index back if it fits in memory. Gives none
@@ -346,6 +390,7 @@ impl<'a> PairFinder<'a> {
                         let pairs = Pairs {
                             found: swept.pairs,
                             equal_keys: swept.key_counts,
+                            missed: None,
                         };
                         return Ok(Some((pairs, Some(held))));
                     }
@@ -386,6 +431,7 @@ impl<'a> PairFinder<'a> {
             let pairs = Pairs {
                 found: found.expect("keep is true"),
                 equal_keys,
+                missed: None,
             };
             return Ok(Some((pairs, Some(held))));
         }
@@ -487,7 +533,11 @@ fn scan_in_parallel(
             Ok(())
         },
     )?;
-    Ok(Pairs { found, equal_keys })
+    Ok(Pairs {
+        found,
+        equal_keys,
+        missed: None,
+    })
 }
 
 /// Match through the index, counting every pair against the limit. Without `keep`
@@ -530,6 +580,20 @@ fn scan(
         }
     }
     Ok((found, equal_keys))
+}
+
+/// What the search by record finds, to compare another with.
+#[cfg(test)]
+pub(super) fn by_record(sides: &Sides<'_>, policy: &Policy) -> Result<Pairs> {
+    let cancel = AtomicBool::new(false);
+    let index = KeyIndex::build_unlimited(sides, &cancel);
+    let (found, equal_keys) = scan(sides, &index, true, &mut 0, policy, &cancel)?;
+    let found = found.expect("the matches are kept");
+    Ok(Pairs {
+        found,
+        equal_keys,
+        missed: None,
+    })
 }
 
 #[cfg(test)]
@@ -1103,7 +1167,7 @@ mod tests {
             DerivedKey::Bridged(Bridge {
                 targets: bridge_targets,
                 field: "upstream",
-                positions: vec![1, usize::MAX, 0],
+                positions: Arc::new(vec![1, crate::columns::NOWHERE, 0]),
             }),
         );
         let left_calc = vec![
@@ -1115,17 +1179,17 @@ mod tests {
             },
             Value::Null,
         ];
-        derived.insert("calc_l", DerivedKey::Calculated(left_calc));
+        derived.insert("calc_l", DerivedKey::Calculated(KeyValues::Each(left_calc)));
 
         let mut calculated = CalculatedKeys::new();
         calculated.insert(
             "calc_r",
-            vec![
+            KeyValues::Each(vec![
                 Value::Int64 { value: "10".into() },
                 Value::Decimal {
                     value: "123456789012345678901234567890.50".into(),
                 },
-            ],
+            ]),
         );
 
         let sides = Sides::new(&rel, (&left, &right), derived, calculated, false);

@@ -132,6 +132,11 @@ workload's bundle matched phase 1 outside its manifest and its peak fell to
 [verified run](measurements/ci-x86.md#slice-7-phase-2-verified-on-both-architectures));
 source records still set the peak.
 
+Phases 3 to 7 are described here as they were delivered. Streaming and spilling have
+since been replaced: every source is now held by column, and `limits.target_bytes` is
+gone ([slice 7](spec/slice-7.md#sources-held-by-column)). The test and module names
+below are those of the time.
+
 Phase 3 streams anchors. A source read only as the anchor of outputs is checked
 in full on its first read, which keeps only each record's identity and
 relationship key fields and its reference. Lookups and the checks over every
@@ -222,6 +227,12 @@ and extended the recipe language, adapters, and delivery engine:
   disk-backed sort-merge join (`src/engine/engine_join.rs`), added parallel
   32-shard key indexing, switched Python/Node/example builds to `mimalloc`, and
   raised default row, cell, candidate-pair, and output-byte limits.
+- **Sources held by column.** Every source is read into columns, and lookups, lines,
+  groups, windows and allocations are calculated on those many records at a time
+  ([slice 7](spec/slice-7.md#sources-held-by-column)). This replaced the calculation of
+  one record after another, and with it the streaming and spilling of sources.
+  `tests/by_column.rs` compares random recipes with what the earlier calculation gave.
+  The [comparison](measurements/tools.md) has the figures.
 - **File bindings and inspection.** Added `inspect`, `date_format`,
   `timestamp_format`, `timezone`, `number_format`, CSV `encoding`/`header_row`/`leave_out`,
   and multi-file source bindings.

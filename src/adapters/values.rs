@@ -105,7 +105,7 @@ pub(crate) fn projected_names(source: &Source) -> crate::record::FieldNames {
 pub(crate) fn blank_row(names: &crate::record::FieldNames, reference: &SourceReference) -> Row {
     Row {
         fields: crate::record::FieldMap::with_names(names.clone()),
-        // Allocated on the first original; records spilled as text have none.
+        // Allocated on the first original.
         raw: crate::record::FieldMap::empty(names.clone()),
         reference: reference.clone(),
     }

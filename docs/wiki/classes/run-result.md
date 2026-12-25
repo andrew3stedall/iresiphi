@@ -69,7 +69,7 @@ result.manifest -> dict
 Returns a copied Python dictionary containing run metadata, including:
 - `run_id`, `recipe_hash`, `status`
 - `resolved_rows`, `unresolved_rows`
-- `sources` (fingerprints, row counts, scanned rows, spill store info, shared SQLite reads)
+- `sources` (fingerprints, row counts, scanned rows, shared SQLite reads)
 - `counts`, `totals` (`combined` and `by_output`, with `population`, `comparable`, `unresolved`, and `excluded` broadcast columns)
 - `reconciliation` (`status`, column totals)
 - `schema` (typed column schemas and ownership metadata)

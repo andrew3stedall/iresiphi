@@ -150,6 +150,11 @@ impl NotRecords<'_> {
         found
     }
 
+    /// The positions of the columns that say which rows these are.
+    pub(super) fn positions(&self) -> impl Iterator<Item = usize> {
+        self.columns.iter().map(|(position, _)| *position)
+    }
+
     pub(super) fn found(self) -> usize {
         self.found.into_inner()
     }

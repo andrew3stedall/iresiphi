@@ -798,7 +798,6 @@ fn multi_hop_bridges_resolve_agreeing_duplicates_and_keep_disagreeing_ambiguous(
         ),
     );
 
-    // Verify both held and spilled (target_bytes=0, batch_rows=1) match identically.
     let held_policy = test_policy(dir.path());
     let held =
         ExecutionContext::default().run(&recipe, &bindings, &held_policy, &AtomicBool::new(false));
@@ -844,32 +843,31 @@ fn multi_hop_bridges_resolve_agreeing_duplicates_and_keep_disagreeing_ambiguous(
     assert_eq!(rows["L_city_bad"]["rate"], Value::Null);
     assert_eq!(rows["L_city_bad"]["direct_class"], Value::Null);
 
-    // Spilled run matches held run byte-for-byte.
-    let mut spilled_policy = test_policy(dir.path());
-    spilled_policy.limits.target_bytes = 0;
-    spilled_policy.limits.batch_rows = 1;
-    let spilled = ExecutionContext::default().run(
+    // A line at a time gives the same.
+    let mut batched_policy = test_policy(dir.path());
+    batched_policy.limits.batch_rows = 1;
+    let batched = ExecutionContext::default().run(
         &recipe,
         &bindings,
-        &spilled_policy,
+        &batched_policy,
         &AtomicBool::new(false),
     );
-    assert_eq!(spilled.status, held.status);
-    assert_eq!(spilled.tables, held.tables);
-    assert_eq!(spilled.evidence, held.evidence);
-    assert_eq!(spilled.candidate_evidence, held.candidate_evidence);
+    assert_eq!(batched.status, held.status);
+    assert_eq!(batched.tables, held.tables);
+    assert_eq!(batched.evidence, held.evidence);
+    assert_eq!(batched.candidate_evidence, held.candidate_evidence);
     assert_eq!(
-        serde_json::to_value(&spilled.diagnostics).unwrap(),
+        serde_json::to_value(&batched.diagnostics).unwrap(),
         serde_json::to_value(&held.diagnostics).unwrap()
     );
 }
 
 // ---------------------------------------------------------------------------
-// Spilled targets, SQLite key transfer + snapshot spill, full vs
+// SQLite key transfer, full vs
 // problems evidence parity, diagnostic_values opt-in, and bundle round-trip.
 
 #[test]
-fn sqlite_target_with_key_transfer_and_spill_matches_local_for_agreeing_and_disagreeing() {
+fn sqlite_target_with_key_transfer_matches_local_for_agreeing_and_disagreeing() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("rates.sqlite");
     let conn = rusqlite::Connection::open(&db_path).unwrap();
@@ -910,26 +908,21 @@ fn sqlite_target_with_key_transfer_and_spill_matches_local_for_agreeing_and_disa
     let local =
         ExecutionContext::default().run(&recipe, &bindings, &local_policy, &AtomicBool::new(false));
 
-    let mut source_spill_policy = test_policy(dir.path());
-    source_spill_policy.placement = Placement::PreferSource;
-    source_spill_policy.transfers = Transfers::Keys;
-    source_spill_policy.limits.target_bytes = 0;
-    source_spill_policy.limits.batch_rows = 1;
-    let source_spilled = ExecutionContext::default().run(
+    let mut source_policy = test_policy(dir.path());
+    source_policy.placement = Placement::PreferSource;
+    source_policy.transfers = Transfers::Keys;
+    source_policy.limits.batch_rows = 1;
+    let at_source = ExecutionContext::default().run(
         &recipe,
         &bindings,
-        &source_spill_policy,
+        &source_policy,
         &AtomicBool::new(false),
     );
 
-    assert_eq!(source_spilled.status.as_str(), "succeeded_with_unresolved");
-    assert_eq!(source_spilled.tables, local.tables);
-    assert_eq!(source_spilled.evidence, local.evidence);
-    assert_eq!(source_spilled.candidate_evidence, local.candidate_evidence);
-    assert_eq!(
-        source_spilled.manifest["sources"]["rates"]["spilled"]["store"],
-        "source"
-    );
+    assert_eq!(at_source.status.as_str(), "succeeded_with_unresolved");
+    assert_eq!(at_source.tables, local.tables);
+    assert_eq!(at_source.evidence, local.evidence);
+    assert_eq!(at_source.candidate_evidence, local.candidate_evidence);
 }
 
 #[test]

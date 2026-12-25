@@ -1,12 +1,11 @@
 //! Calculate the keys of a relationship that are not fields of its records, one value
 //! for each record of a side.
 use super::{
-    at_record,
-    batches::LINE_CHUNK,
-    check,
+    LINE_CHUNK, at_record, check,
     lookups::{EachReads, KeyReads},
     pairs::PARALLEL_LEFT,
 };
+use crate::columns::Vector;
 use crate::held::HeldView;
 use crate::model::*;
 use crate::parallel;
@@ -87,28 +86,58 @@ pub(super) fn searched_keys<'r>(
         }
         let read = |i: usize, name: &str, _: &[String]| (right.at(i).value(name).to_value(), None);
         let (values, _) = calculate(recipe, rel, calculation, right, read, cancel)?;
-        keys.insert(key.name.as_str(), values);
+        keys.insert(key.name.as_str(), KeyValues::Each(values));
     }
     Ok(keys)
 }
 
-/// Calculated keys by name, with a value for each record.
-pub(super) type CalculatedKeys<'a> = std::collections::BTreeMap<&'a str, Vec<Value>>;
+/// Calculated keys by name.
+pub(super) type CalculatedKeys<'a> = std::collections::BTreeMap<&'a str, KeyValues>;
 
-/// Memory that calculated values hold.
-pub(super) fn bytes<'v>(columns: impl Iterator<Item = &'v Vec<Value>>) -> usize {
-    let text = |value: &Value| match value {
-        Value::String { value } | Value::Decimal { value } if value.is_heap_allocated() => {
-            value.len()
+/// The values of a calculated key, one for each record of a side.
+pub(super) enum KeyValues {
+    Each(Vec<Value>),
+    /// Held by column, and how much memory a list of them would hold.
+    Columns(Vector, usize),
+}
+
+impl KeyValues {
+    /// The value of record `i`.
+    pub(super) fn value(&self, i: usize) -> ValueRef<'_> {
+        match self {
+            Self::Each(values) => (&values[i]).into(),
+            Self::Columns(values, _) => values.value(i),
         }
-        _ => 0,
-    };
-    columns
-        .map(|values| {
-            let held = values
-                .capacity()
-                .saturating_mul(std::mem::size_of::<Value>());
-            held.saturating_add(values.iter().map(text).sum::<usize>())
-        })
-        .fold(0, usize::saturating_add)
+    }
+
+    /// The memory that they count as.
+    pub(super) fn bytes(&self) -> usize {
+        match self {
+            Self::Each(values) => {
+                let text = |value: &Value| match value {
+                    Value::String { value } | Value::Decimal { value } => text_bytes(value),
+                    _ => 0,
+                };
+                list_bytes(values.capacity(), values.iter().map(text).sum())
+            }
+            Self::Columns(_, bytes) => *bytes,
+        }
+    }
+}
+
+/// The memory that a list of values holds with room for `capacity` of them, whose texts
+/// hold `texts` besides.
+pub(super) fn list_bytes(capacity: usize, texts: usize) -> usize {
+    capacity
+        .saturating_mul(size_of::<Value>())
+        .saturating_add(texts)
+}
+
+/// The memory a text holds outside its value.
+pub(super) fn text_bytes(text: &smol_str::SmolStr) -> usize {
+    if text.is_heap_allocated() {
+        text.len()
+    } else {
+        0
+    }
 }

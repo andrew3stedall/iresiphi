@@ -4,7 +4,10 @@
 //! `sink.rs` and `sink_windows.rs` supply each table's file and the rename that
 //! publishes its name. They own the staging directory and its cleanup.
 use crate::{
-    bundle::{BudgetWriter, csv_text, fail, schema_columns, write_json_file, writer_error},
+    bundle::{
+        BudgetWriter, fail, push_csv_text, push_csv_value, schema_columns, write_json_file,
+        writer_error,
+    },
     bundle_columnar::{BundleFormat, ColumnarWriter, TableSchema},
     cancel::Cancellation,
     model::{Result, Value},
@@ -19,11 +22,58 @@ use std::{
     },
 };
 
-/// Output tables take CSV fields. Evidence tables take complete CSV rows.
+/// CSV tables take the text of complete lines.
 enum TableWriter<'a> {
     Columnar(Box<ColumnarWriter<'a>>),
-    Csv(csv::Writer<BudgetWriter<'a>>),
+    Csv(Lines<'a>),
     Evidence(BufWriter<BudgetWriter<'a>>),
+}
+
+/// The lines of an output table count toward the byte limit so many bytes at a time.
+const BLOCK_BYTES: usize = 8 * 1024;
+
+/// The file of an output table in CSV. Only whole blocks of [`BLOCK_BYTES`] are written to
+/// it, so that it makes no difference to the byte limit how many lines arrive together.
+struct Lines<'a> {
+    file: BudgetWriter<'a>,
+    /// The start of the next block.
+    waiting: Vec<u8>,
+}
+
+impl<'a> Lines<'a> {
+    fn new(file: BudgetWriter<'a>) -> Self {
+        let waiting = Vec::with_capacity(BLOCK_BYTES);
+        Self { file, waiting }
+    }
+
+    fn push(&mut self, mut lines: &[u8]) -> Result<()> {
+        // A block is written when something follows it.
+        if self.waiting.len() + lines.len() > BLOCK_BYTES {
+            let (first, rest) = lines.split_at(BLOCK_BYTES - self.waiting.len());
+            self.waiting.extend_from_slice(first);
+            self.flush()?;
+            let blocks = rest.len().saturating_sub(1) / BLOCK_BYTES * BLOCK_BYTES;
+            let (blocks, rest) = rest.split_at(blocks);
+            self.write(blocks)?;
+            lines = rest;
+        }
+        self.waiting.extend_from_slice(lines);
+        Ok(())
+    }
+
+    /// Write what waits.
+    fn flush(&mut self) -> Result<()> {
+        let waiting = std::mem::take(&mut self.waiting);
+        self.write(&waiting)?;
+        self.waiting = waiting;
+        self.waiting.clear();
+        Ok(())
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let written = self.file.write_all(bytes);
+        written.map_err(|e| writer_error(e.to_string()))
+    }
 }
 
 /// One staged table, with its column order and temporary filename.
@@ -97,12 +147,12 @@ impl<'a> StagedTables<'a> {
             return Ok(());
         }
         let (filename, budget) = self.table_file(false, new_file)?;
-        let mut writer = csv::WriterBuilder::new()
-            .terminator(csv::Terminator::Any(b'\n'))
-            .from_writer(budget);
-        writer
-            .write_record(&columns)
-            .map_err(|e| writer_error(e.to_string()))?;
+        let mut writer = Lines::new(budget);
+        let mut header = Vec::new();
+        push_line(&mut header, &columns, |to, name| {
+            push_csv_text(to, name.as_bytes());
+        });
+        writer.push(&header)?;
         self.tables.insert(
             table.to_owned(),
             TableFile {
@@ -209,12 +259,8 @@ impl<'a> StagedTables<'a> {
             _ => None,
         })
     }
-    /// Append one row, already the CSV text of each column, to a begun table.
-    pub(crate) fn row_text<'t>(
-        &mut self,
-        table: &str,
-        fields: &mut dyn Iterator<Item = &'t str>,
-    ) -> Result<()> {
+    /// Append rows, already the text of whole CSV lines, to a begun table.
+    pub(crate) fn lines(&mut self, table: &str, lines: &[u8]) -> Result<()> {
         if self.cancel.flag().load(Ordering::Acquire) {
             return Err(fail("CANCELLED", "cancelled writing CSV"));
         }
@@ -226,9 +272,7 @@ impl<'a> StagedTables<'a> {
                 format!("CSV table {table} has not begun"),
             ));
         };
-        writer
-            .write_record(fields)
-            .map_err(|e| writer_error(e.to_string()))
+        writer.push(lines)
     }
     /// Append one row to a table that has begun.
     pub(crate) fn row(&mut self, table: &str, row: &BTreeMap<String, Value>) -> Result<()> {
@@ -253,9 +297,11 @@ impl<'a> StagedTables<'a> {
         let TableWriter::Csv(writer) = &mut file.writer else {
             return Err(fail("INVALID_SCHEMA", "expected a CSV output table"));
         };
-        writer
-            .write_record(file.columns.iter().map(|column| csv_text(&row[column])))
-            .map_err(|e| writer_error(e.to_string()))
+        let mut line = Vec::new();
+        push_line(&mut line, &file.columns, |to, column| {
+            push_csv_value(to, &row[column]);
+        });
+        writer.push(&line)
     }
     /// Write one of the bundle's JSON files, within the same byte budget.
     pub(crate) fn write_json(&self, file: File, value: &impl serde::Serialize) -> Result<()> {
@@ -272,9 +318,7 @@ impl<'a> StagedTables<'a> {
         for (index, (table, file)) in std::mem::take(&mut self.tables).into_iter().enumerate() {
             match file.writer {
                 TableWriter::Columnar(writer) => writer.finish(),
-                TableWriter::Csv(mut writer) => {
-                    writer.flush().map_err(|e| writer_error(e.to_string()))
-                }
+                TableWriter::Csv(mut writer) => writer.flush(),
                 TableWriter::Evidence(mut writer) => {
                     writer.flush().map_err(|e| writer_error(e.to_string()))
                 }
@@ -299,10 +343,54 @@ impl<'a> StagedTables<'a> {
     }
 }
 
+/// Append one CSV line, with a field for each of `columns` that `push` adds.
+pub(crate) fn push_line<T>(
+    to: &mut Vec<u8>,
+    columns: impl IntoIterator<Item = T>,
+    mut push: impl FnMut(&mut Vec<u8>, T),
+) {
+    for (nth, column) in columns.into_iter().enumerate() {
+        if nth > 0 {
+            to.push(b',');
+        }
+        push(to, column);
+    }
+    to.push(b'\n');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Seek};
     use std::sync::{Barrier, atomic::AtomicBool};
+
+    #[test]
+    fn lines_count_the_same_however_many_arrive_together() {
+        let text: Vec<u8> = (0..40_000u32).map(|nth| (nth % 251) as u8).collect();
+        for together in [1, 7, 100, 8191, 8192, 8193, 16_384, 20_000, 40_000] {
+            let cancel = AtomicBool::new(false);
+            let tables = StagedTables::new(text.len(), &cancel);
+            let mut file = tempfile::tempfile().unwrap();
+            let mut lines = Lines::new(tables.budget(file.try_clone().unwrap(), false));
+            let mut pushed = 0;
+            for part in text.chunks(together) {
+                lines.push(part).unwrap();
+                pushed += part.len();
+                // The last block waits until something follows it.
+                let counted = (pushed - 1) / BLOCK_BYTES * BLOCK_BYTES;
+                assert_eq!(tables.bytes(), counted, "{together}");
+            }
+            lines.flush().unwrap();
+            assert_eq!(tables.bytes(), text.len());
+            file.rewind().unwrap();
+            let mut written = Vec::new();
+            file.read_to_end(&mut written).unwrap();
+            assert!(written == text, "{together}");
+            // Nothing more fits.
+            lines.push(b"x").unwrap();
+            assert_eq!(lines.flush().unwrap_err().code, "RESOURCE_LIMIT");
+        }
+    }
 
     #[test]
     fn evidence_charged_from_two_threads_is_all_counted() {

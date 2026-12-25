@@ -1,0 +1,68 @@
+random 0 58b664edfc830837ff8b2f785929e275
+random 1 c0741071d9927b5867176a97881c0fc7
+random 10 c955e9eb8473dfa95fc74f107142692a
+random 11 2ef74de82cc02e0fd5fced563502c864
+random 12 c8f548afcc55dd043fc614db9527ecc9
+random 13 e97af7ffcdf1d9ae2a8efdb3cdf38fe4
+random 14 576c8b6c76e3b77f4a36482fcaf42e6f
+random 15 2ab3e29a849bab8d61546274929bb18e
+random 16 73ea7c959916dd6c147d8d675f7e9dec
+random 17 0dbb4b369a73133e36c68da990f60545
+random 18 2b62f0c0fcc58c90dbbc093ee80f538f
+random 19 21ff174e5fae69eca81f17c0ba5035e6
+random 2 845b2fa1e143f10caec50bd89009f12e
+random 20 1bb15a42ac0c3e18af16535982e5bcd4
+random 21 c84e0fa2f28a1d62d619be8d48e72fa0
+random 22 3656d66dbc3c0e7e3c65024aa5d45fcc
+random 23 96f31c6fd224b2833fad7105c40b36d1
+random 24 0731a8108f0eca9cf6be3d4978485e6f
+random 25 8d9189343c6d7a4261304f1b36ae5b73
+random 26 8ad9f24d0eeceb1eb1c2460849080d87
+random 27 ac5a3c8e65d2568dcf9b78ed978844db
+random 28 f24c8b75f3fe800bfe7b60fc8f1a60c3
+random 29 8a2af7d3c5f9ce573f938bc24b876103
+random 3 3529ec05000c6274839a3af65a02515c
+random 30 e2a9129b2c8f3f09b4e266a4344cd0cc
+random 31 02e5184c26e21e96754587270ed3ee0c
+random 32 5f203e72a6cdccca8b721b2d78c562d3
+random 33 a535576679c972be620961bfa4ceeb13
+random 34 6962bcedeb88fe846284a54f26aaa505
+random 35 596e9744b0ceaa24ee30d4303bbf74a9
+random 36 797f427e4bc88a4cf67b1b9631842de9
+random 37 94f5bdfa5b9391d6a05c7fe17f89b93c
+random 38 6e445fd4434a6bfb4a902b1d999d6ae7
+random 39 9f2270a324f88d88f90a89661e7fd77f
+random 4 b24df9ce6e6a30fcb5fb4260001ac1bb
+random 5 e1d051f53b3d641ccc0ba4f23c738961
+random 6 08d1fdbb6a9c2d4a254256ff2150b390
+random 7 4c113a280fce2dc592df3a718e9540a7
+random 8 4e648d59ef7e9411d26688a1ec483028
+random 9 107f78b97b919232010ed9ca139e7a8f
+rare 2900 of many fde4c62cfd616a479d056389abf47edd
+rare 3 of many 7d33ce4cd8531e6f71e52e7daf65fd49
+rare 90 of many a4714b71c387774290377afc8dbe1746
+rare late group fails ea90672e7160b884d9ea9a4b3ecfbb4e
+rare late limit 0 35719429cf779566744d4f3317dc7111
+rare late limit 1 5993489671d441a839c4c0ffcf516655
+rare late limit 2 e4a78b521dc0e5b7ae5286d7f9cf7c7f
+rare late limit 3 95bf48f566d24db690bfaa92f5c9d628
+rare late limit 4 ba7eebb943b14bb91cbd2bc6fe74fc0a
+rare many orders 2a668e9791713304fce6e0ee79cb0a5f
+rare moments d0b1e48e856fe03085d696e9b4889176
+rare notes through a key 9123f082fe13790872d1089b668cf565
+rare shares by date, leaves out false 1de8f014c2363405895b58c4fe83f4e1
+rare shares by date, leaves out true 56ec76973248dc82c840c306fcf7d2c6
+rare shares by decimal, leaves out false 8ea407a20ef0ea46c46549fc390ae686
+rare shares by decimal, leaves out true 6a83777762e1c733c9c3c939ace60ab5
+rare shares by string, leaves out false b8953f3c108022a044e408c87596684c
+rare shares by string, leaves out true 95ece8b0ce079b333adbbcc3fff03517
+rare shares by timestamp, leaves out false 6bb6062c4e5ac8f1f9f616a4a46da8d0
+rare shares by timestamp, leaves out true b1d2f598d5bdf6e28dc773cc74636445
+rare total in a text that fails 234b910fd9135d8039963e29cfc8eb4e
+rare total in a text that nothing reads bb05d13decc6310d22a997d68c189cc6
+rare total leaves out the part c128a55555de780a9e0c681874f9f6a3
+rare total leaves out the sum ddd51264d324f3f3671798d1f77fc117
+rare total of a part that fails e41b3f6000789f1d46325d56c54e966d
+rare total of a part that nothing reads 2c171d2a967bef2c522885225a92fb79
+rare total that fails b650dd79a78ae00aa57bcd4417b245f3
+rare total that nothing reads 177ea0ee03ec8eddc1c76041d696cc21
