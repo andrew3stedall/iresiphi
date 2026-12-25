@@ -335,9 +335,6 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
     assert_eq!(load(&doc).unwrap().hash().unwrap(), base);
     let changes: Vec<(&str, Json)> = vec![
         ("/name", json!("renamed")),
-        ("/features/0/expr/rounding", json!("toward_zero")),
-        ("/features/0/expr/rounding", json!("ceiling")),
-        ("/features/0/expr/rounding", json!("away_from_zero")),
         ("/sources/0/identity", json!(["id", "supplier"])),
         ("/outputs/0/columns", {
             let mut columns = document()["outputs"][0]["columns"].clone();
@@ -360,6 +357,7 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
         let saved = recipe.to_json().unwrap();
         let reopened = Recipe::from_json(&saved).unwrap();
         assert_eq!(reopened.to_json().unwrap(), saved, "{mode}");
+        assert_eq!(reopened.hash().unwrap(), recipe.hash().unwrap(), "{mode}");
         assert!(
             hashes.insert(recipe.hash().unwrap()),
             "duplicate hash for {mode}"
@@ -370,15 +368,6 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
         *doc.pointer_mut("/features/0/expr/rounding").unwrap() = json!(unknown);
         assert_eq!(load_code(&doc), "INVALID_RECIPE", "{unknown}");
     }
-}
-
-#[test]
-fn save_reload_preserves_identity_and_is_stable() {
-    let recipe = load(&document()).unwrap();
-    let saved = recipe.to_json().unwrap();
-    let reopened = Recipe::from_json(&saved).unwrap();
-    assert_eq!(reopened.hash().unwrap(), recipe.hash().unwrap());
-    assert_eq!(reopened.to_json().unwrap(), saved);
 }
 
 #[test]
