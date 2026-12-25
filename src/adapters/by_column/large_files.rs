@@ -6,15 +6,16 @@
 use super::arrays::{self, ArrayReader};
 use super::csv::{CsvReader, Turns};
 use super::json::{Ended, JsonReader, Passed, Stop};
+use super::scan::PADDING;
 use super::sheet::{self, Book, Piece, Rows, SheetReader, Top};
 use super::tables::TableReader;
-use super::workbook::Package;
-use super::{Done, GiveUp, Read, ReadOf, Reader, Reading, Sizes, Workbook, lock};
+use super::workbook::{Package, formulas};
+use super::{Done, GiveUp, Layout, Read, ReadOf, Reader, Reading, Sizes, Workbook, lock};
 use crate::adapters::{
-    check_cancel, columnar, loading::SourceReader, micros, sqlite, xlsx_package::inspect_part,
-    xlsx_settings::XlsxSettings,
+    check_cancel, columnar, encodings::to_utf8, loading::SourceReader, micros, sqlite,
+    xlsx_package::inspect_part, xlsx_settings::XlsxSettings,
 };
-use crate::columns::Part;
+use crate::columns::{Formulas, Part};
 use crate::model::*;
 use crate::parallel::{Crew, Gather};
 use bytes::Bytes;
@@ -65,8 +66,8 @@ impl From<Vec<Vec<Part>>> for Records {
 
 /// What the tasks that read a workbook give.
 enum OfWorkbook {
-    /// The start of its sheet.
-    Top(Top, Workbook),
+    /// The start of its sheet, and whether rows without any value are left out.
+    Top(Top, Workbook, bool),
     /// The rows of a piece of the sheet.
     Rows(Rows, Vec<Part>),
     /// Another part, with nothing wrong in it.
@@ -91,10 +92,14 @@ impl<'a, 'r> Reading<'a, 'r> {
         // one, so the run goes on without the fingerprint.
         let fingerprint = known.unwrap_or_else(|| self.hashing.add(text.slice(..len)));
         let (access_us, parsing) = (micros(accessed), Instant::now());
+        let size = len;
+        let Ok((text, len)) = self.in_utf8(text, len) else {
+            return after(crew, Err(GiveUp));
+        };
         let after = move |crew: &Crew<'a>, records: Read<Records>| {
             let done = records.map(|Records { parts, workbook }| {
                 let read = ReadOf {
-                    size: len,
+                    size,
                     fingerprint,
                     access_us,
                     parse_us: micros(parsing),
@@ -132,6 +137,22 @@ impl<'a, 'r> Reading<'a, 'r> {
                 self.large_document(crew, large, Arc::new(Mutex::new(walker)));
             }
         }
+    }
+
+    /// The text of a file, whose first `len` bytes are its own, as its readers take it.
+    fn in_utf8(&self, text: Bytes, len: usize) -> Read<(Bytes, usize)> {
+        match &self.group.layout {
+            Layout::Csv(dialect) if dialect.converted => {}
+            _ => return Ok((text, len)),
+        }
+        let SourceReader { policy, cancel, .. } = *self.reader;
+        let (_, binding) = self.group.sources[0];
+        let own = text[..len].to_vec();
+        drop(text);
+        let mut text = to_utf8(binding, own, policy, cancel).map_err(|_| GiveUp)?;
+        let len = text.len();
+        text.resize(len + PADDING, 0);
+        Ok((text.into(), len))
     }
 
     /// Read the records of a CSV file: first find where some of them start, and then read
@@ -175,7 +196,8 @@ impl<'a, 'r> Reading<'a, 'r> {
         let done = Arc::clone(&large);
         let after = move |crew: &Crew<'a>, all: Vec<Read<OfWorkbook>>| {
             let all = all.into_iter().collect::<Read<Vec<_>>>();
-            let records = all.and_then(|all| whole_sheet(all, settings, (limits, cancel)));
+            let file = done.text.slice(..done.len);
+            let records = all.and_then(|all| whole_sheet(all, file, settings, (limits, cancel)));
             done.done(crew, records);
         };
         let gather = Gather::new(1, after);
@@ -238,10 +260,17 @@ impl<'a, 'r> Reading<'a, 'r> {
             package.read_sheet(|sheet, size| {
                 sheet::pieces(sheet, (size, self.sizes.part), header, empty, take)
             })?;
-            let columns = reader.columns();
+            let workbook = Workbook {
+                columns: reader.columns(),
+                expanded,
+                recalculates: package.recalculates,
+                formulas: None,
+            };
+            let leaves_out_blank = reader.leaves_out_blank();
             Ok(OfWorkbook::Top(
                 top.ok_or(GiveUp)?,
-                Workbook { columns, expanded },
+                workbook,
+                leaves_out_blank,
             ))
         };
         gather.put(crew, 0, expand());
@@ -509,26 +538,29 @@ const WAITING_BATCHES: usize = 16;
 /// All records of a workbook, when nothing is wrong with it.
 fn whole_sheet(
     all: Vec<OfWorkbook>,
+    file: Bytes,
     settings: &XlsxSettings,
     (limits, cancel): (&Limits, &AtomicBool),
 ) -> Read<Records> {
     let (mut top, mut pieces) = (None, Vec::with_capacity(all.len()));
     for one in all {
         match one {
-            OfWorkbook::Top(own, workbook) => top = Some((own, workbook)),
+            OfWorkbook::Top(own, workbook, blank) => top = Some((own, workbook, blank)),
             OfWorkbook::Rows(rows, part) => pieces.push((rows, part)),
             OfWorkbook::Unread => {}
         }
     }
-    let (top, workbook) = top.ok_or(GiveUp)?;
+    let (top, mut workbook, leaves_out_blank) = top.ok_or(GiveUp)?;
     let mut extent = top.extent;
+    let mut has_formulas = top.has_formulas;
     // The sheet without its rows.
     let mut sheet = top.before;
     // The number that the next record has, and the least that the next row can have.
     let mut next = settings.header_row + 2;
     let mut least = next;
     let mut parts = Vec::with_capacity(pieces.len());
-    for (rows, part) in pieces {
+    for (rows, mut part) in pieces {
+        has_formulas |= rows.has_formulas;
         if !rows.all.is_empty() {
             if rows.all.start < least {
                 return Err(GiveUp);
@@ -537,13 +569,26 @@ fn whole_sheet(
         }
         if !rows.records.is_empty() {
             if rows.records.start != next {
-                return Err(GiveUp);
+                if !leaves_out_blank {
+                    return Err(GiveUp);
+                }
+                // The rows before these have no value.
+                part[0].files[0].left_out += (rows.records.start - next) as usize;
             }
             next = rows.records.end;
         }
         extent = extent.and(rows.extent);
         sheet.extend(rows.after);
         parts.push(part);
+    }
+    if has_formulas {
+        // Only the other reader finds out whether a field reads one of them.
+        if workbook.recalculates {
+            return Err(GiveUp);
+        }
+        let sheet = settings.sheet.clone();
+        let read = Formulas::new(file.len(), move || formulas(file, &sheet));
+        workbook.formulas = Some(Arc::new(read));
     }
     let checked = inspect_part("sheet.xml", &sheet, limits, cancel).map_err(|_| GiveUp)?;
     let is_sheet = checked.is_some_and(|sheet| sheet.is_worksheet && sheet.cells == 0);

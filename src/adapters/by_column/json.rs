@@ -17,9 +17,10 @@ use crate::model::*;
 use smallvec::SmallVec;
 use std::collections::HashMap;
 
-/// The most keys to take notes on. Documents with more use ids as keys, which do not
-/// repeat.
-const MOST_EDGES: usize = 1 << 15;
+/// The most keys to take notes on, in one document and in all those before the last.
+/// Documents with more use ids as keys, which do not repeat.
+const MOST_EDGES: usize = 1 << 18;
+const MANY_EDGES: usize = 1 << 15;
 /// Marks a place without a note.
 const NONE: u32 = u32::MAX;
 
@@ -630,6 +631,9 @@ impl<'a> JsonReader<'a> {
     /// Read a whole document. `text` has [`scan::PADDING`] zeros after its `len` bytes.
     pub(super) fn document(&mut self, text: &[u8], len: usize, file: usize) -> Read<()> {
         self.begin();
+        if self.shapes.edges.len() > MANY_EDGES {
+            self.shapes = Shapes::default();
+        }
         if self.by_line {
             // Blank lines may end a file, and stand nowhere else.
             self.lines(text, 0, text[..len].trim_ascii_end().len())?;

@@ -4,6 +4,7 @@ use super::{Cell, Day, Form, push_text};
 use crate::scalar::Decimal;
 use serde_json::{Value as Json, json};
 use std::fmt::Write;
+use std::sync::LazyLock;
 
 /// How a workbook numbers the days.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,9 +66,43 @@ impl DateSystem {
     }
 }
 
+/// The formulas of a sheet, by the row and column of their cells, both from zero.
+pub(crate) type FormulaTexts = calamine::Range<String>;
+
+/// The formulas of a sheet whose values are the results stored with them. Only evidence
+/// shows them, so they are read when the first record of the sheet is recorded.
+#[derive(Debug)]
+pub(crate) struct Formulas {
+    texts: LazyLock<FormulaTexts, Box<dyn FnOnce() -> FormulaTexts + Send>>,
+    /// The size of the file that they are read from, which is held until then.
+    held: usize,
+}
+
+impl Formulas {
+    pub(crate) fn new(held: usize, read: impl FnOnce() -> FormulaTexts + Send + 'static) -> Self {
+        Self {
+            texts: LazyLock::new(Box::new(read)),
+            held,
+        }
+    }
+
+    pub(super) fn held_bytes(&self) -> usize {
+        self.held
+    }
+
+    /// The formula of the cell in row `row`, counted from one, and the column at `column`.
+    fn of(&self, row: u64, column: u32) -> Option<&str> {
+        let row = u32::try_from(row).ok()?.checked_sub(1)?;
+        let text = self.texts.get_value((row, column))?;
+        (!text.is_empty()).then_some(text)
+    }
+}
+
 /// What the cells of one column of a workbook have in common.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SheetColumn {
+    /// Its position among the columns of the sheet.
+    pub(crate) position: u32,
     /// The address of a cell up to the number of its row, such as `Sheet1!B`.
     pub(crate) label: String,
     pub(crate) system: DateSystem,
@@ -77,12 +112,27 @@ pub(crate) struct SheetColumn {
 
 impl SheetColumn {
     /// What reading the cell in row `row` gives, which holds the text `observed` in `form`.
-    /// `is_decimal` says that its field has decimals.
-    pub(super) fn cell(&self, row: u64, form: Form, observed: &str, is_decimal: bool) -> Json {
-        self.at(&format!("{}{row}", self.label), form, observed, is_decimal)
+    /// `is_decimal` says that its field has decimals, and `formulas` has those of the sheet.
+    pub(super) fn cell(
+        &self,
+        row: u64,
+        (form, observed): (Form, &str),
+        is_decimal: bool,
+        formulas: Option<&Formulas>,
+    ) -> Json {
+        let formula = formulas.and_then(|formulas| formulas.of(row, self.position));
+        let address = format!("{}{row}", self.label);
+        self.at(&address, form, observed, is_decimal, formula)
     }
 
-    fn at(&self, address: &str, form: Form, observed: &str, is_decimal: bool) -> Json {
+    fn at(
+        &self,
+        address: &str,
+        form: Form,
+        observed: &str,
+        is_decimal: bool,
+        formula: Option<&str>,
+    ) -> Json {
         let kind = match form {
             Form::Text => "string",
             Form::Number => "number",
@@ -97,16 +147,17 @@ impl SheetColumn {
             "cell_type": kind,
             "conversion": converted.then_some("shortest_roundtrip_decimal"),
             "date_system": self.system.name(),
-            "formula": null,
+            "formula": formula,
             "observed": observed,
             "quantization": self.quantization,
         })
     }
 
-    /// The size of what [`SheetColumn::cell`] gives as JSON, without the digits of the row
-    /// and the text observed.
+    /// The size of what [`SheetColumn::cell`] gives as JSON, without the digits of the row,
+    /// the text observed and the formula.
     pub(super) fn cell_size(&self, form: Form, is_decimal: bool) -> usize {
-        self.at(&self.label, form, "", is_decimal).to_string().len()
+        let cell = self.at(&self.label, form, "", is_decimal, None);
+        cell.to_string().len()
     }
 }
 

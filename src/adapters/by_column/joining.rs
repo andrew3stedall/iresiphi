@@ -5,6 +5,7 @@ use crate::adapters::{
     bindings::{adapter_capabilities, declared_format},
     budgets::Used,
     key_records::periods_of,
+    leave_out::LEAVE_OUT,
     loading::Load,
     micros,
     values::projected_names,
@@ -129,7 +130,9 @@ impl<'a, 'r> Reading<'a, 'r> {
                 fingerprint: Arc::clone(&unknown),
                 location: SourceReference::start_in_file(&binding.path, number),
             };
-            FileReference::new(reference, &file.fingerprint)
+            let formulas = file.workbook.as_ref();
+            let formulas = formulas.and_then(|workbook| workbook.formulas.clone());
+            FileReference::new(reference, &file.fingerprint).with_formulas(formulas)
         });
         references.collect()
     }
@@ -145,11 +148,14 @@ impl<'a, 'r> Reading<'a, 'r> {
         let (source, binding) = self.group.sources[at];
         let mut rows = vec![0; files.len()];
         table.places().count_files(&mut rows);
-        let reads = files.iter().zip(rows).map(|(file, rows)| FileRead {
+        let says = binding.settings.contains_key(LEAVE_OUT);
+        let left_out = table.places().left_out();
+        let reads = files.iter().zip(rows).zip(left_out);
+        let reads = reads.map(|((file, rows), left_out)| FileRead {
             fingerprint: String::new(),
             bytes_read: file.size,
             rows,
-            left_out: None,
+            left_out: says.then_some(*left_out),
         });
         let mut reads: Vec<_> = reads.collect();
         let document = self.group.shares_document();
@@ -178,7 +184,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             bytes_read: reads.iter().map(|file| file.bytes_read).sum(),
             shared_read: self.reader.shared_with(source, binding, document),
             rows: table.len(),
-            left_out: None,
+            left_out: says.then(|| left_out.iter().sum()),
             files: if reads.len() > 1 { reads } else { Vec::new() },
             scanned_rows: None,
             placement: None,

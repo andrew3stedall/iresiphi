@@ -7,10 +7,12 @@
 use super::super::xlsx_inline::ROW;
 use super::scan::{Digits, PADDING, any_of, block, from_byte, same, word};
 use super::shared_texts::put_beside;
+use super::sheet::is_range;
 use super::workbook::Shows;
 use super::xml_text::{decoded, element_end, raw_text, trimmed};
 use super::{GiveUp, Read, SHORT};
 use crate::columns::Span;
+use smallvec::SmallVec;
 
 /// What a cell holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub(super) enum Kind {
     Date,
     Duration,
     Boolean,
+    /// What says that a formula has no result.
+    Error,
     /// Elements that have a text, which Calamine has to read.
     Asked,
 }
@@ -128,6 +132,8 @@ enum Holds {
     Nothing,
     /// The value is what the `v` element has.
     Value(Kind),
+    /// The same after an `f` element, whose name is the last of the bytes.
+    Formula(Kind),
     /// It is what the one `t` element has. Spaces around the text may be no part of it.
     Inline { trims: bool },
     /// It is what other elements in `is` say together.
@@ -183,8 +189,11 @@ impl Way {
                 b"n" | b"s" | b"b" | b"e" | b"d" | b"str" | b"inlineStr" => Holds::Nothing,
                 _ => return Err(GiveUp),
             }
-        } else if goes_on_with(b"><v>") {
-            Holds::Value(match of_type.unwrap_or(b"n") {
+        } else if let Some(has_formula) = [(&b"><v>"[..], false), (b"><f", true)]
+            .into_iter()
+            .find_map(|(next, has_formula)| goes_on_with(next).then_some(has_formula))
+        {
+            let kind = match of_type.unwrap_or(b"n") {
                 b"n" => match shows.ok_or(GiveUp)? {
                     Shows::Number => Kind::Number,
                     Shows::Date => Kind::Date,
@@ -193,8 +202,13 @@ impl Way {
                 b"s" => Kind::Shared,
                 b"b" => Kind::Boolean,
                 b"str" => Kind::Text,
+                b"e" => Kind::Error,
                 _ => return Err(GiveUp),
-            })
+            };
+            match has_formula {
+                true => Holds::Formula(kind),
+                false => Holds::Value(kind),
+            }
         } else if of_type == Some(b"inlineStr") && goes_on_with(b"><is>") {
             if goes_on_with(TRIMMED) {
                 Holds::Inline { trims: true }
@@ -230,6 +244,7 @@ const VALUE_END: u64 = u64::from_le_bytes(*b"</v></c>");
 const TEXT_END: &[u8; 4] = b"</t>";
 const INLINE_END: &[u8; 13] = b"</t></is></c>";
 const RUNS_END: &[u8] = b"</is></c>";
+const FORMULA_END: &[u8; 4] = b"</f>";
 /// What six bytes at once are.
 const SIX: u64 = 0xffff_ffff_ffff;
 const CELL: u64 = u64::from_le_bytes(*b"<c r=\"\0\0");
@@ -255,6 +270,9 @@ pub(super) struct Finder<'a> {
     pub(super) beside: Vec<u8>,
     /// Whether it found a cell that is [`Kind::Asked`].
     pub(super) asks: bool,
+    /// The columns of the cells with a formula in the last row, and whether it found any.
+    pub(super) formulas: Vec<usize>,
+    pub(super) has_formulas: bool,
     pub(super) extent: Extent,
 }
 
@@ -269,6 +287,8 @@ impl<'a> Finder<'a> {
             last_row: 0,
             beside: Vec::new(),
             asks: false,
+            formulas: Vec::new(),
+            has_formulas: false,
             extent: Extent::default(),
         }
     }
@@ -329,6 +349,7 @@ impl<'a> Finder<'a> {
     ) -> Read<()> {
         let mut place = *at;
         let (mut next, mut count) = (0, 0);
+        self.formulas.clear();
         loop {
             let start = word(text, place);
             if start & SIX != CELL {
@@ -363,14 +384,12 @@ impl<'a> Finder<'a> {
             let start = place + len;
             let (kind, span, end) = match holds {
                 Holds::Nothing => (Kind::Blank, Span::default(), start),
-                Holds::Value(Kind::Text) => self.string(text, start)?,
-                Holds::Value(kind) => {
-                    let end = value_end(text, start);
-                    let len = end - start;
-                    if len == 0 || len > self.field_bytes || word(text, end) != VALUE_END {
-                        return Err(GiveUp);
-                    }
-                    (kind, Span::new(start, len), end + 8)
+                Holds::Value(kind) => self.value(text, start, kind)?,
+                Holds::Formula(kind) => {
+                    let start = self.after_formula(text, start)?;
+                    self.formulas.push(column);
+                    self.has_formulas = true;
+                    self.value(text, start, kind)?
                 }
                 Holds::Inline { trims } => self.inline(text, start, trims)?,
                 Holds::Runs => self.runs(text, start)?,
@@ -387,6 +406,75 @@ impl<'a> Finder<'a> {
             });
         }
         Ok(())
+    }
+
+    /// The value of a cell in its `v` element, whose content starts at byte `start`.
+    #[inline(always)]
+    fn value(&mut self, text: &[u8], start: usize, kind: Kind) -> Read<(Kind, Span, usize)> {
+        if kind == Kind::Text {
+            return self.string(text, start);
+        }
+        let end = value_end(text, start);
+        let len = end - start;
+        if len == 0 || len > self.field_bytes || word(text, end) != VALUE_END {
+            return Err(GiveUp);
+        }
+        Ok((kind, Span::new(start, len), end + 8))
+    }
+
+    /// Go past the rest of an `f` element whose name ends at byte `at`, and give where the
+    /// content of the `v` element after it starts. Calamine reads the formula later, so this
+    /// gives up on one that it could fail to read.
+    fn after_formula(&mut self, text: &[u8], at: usize) -> Read<usize> {
+        let (mut place, mut names) = (at, SmallVec::<[&[u8]; 4]>::new());
+        let (mut is_shared, mut number) = (false, None);
+        while text[place] == b' ' {
+            let rest = &text[place + 1..];
+            let name = rest.iter().take_while(|byte| byte.is_ascii_alphanumeric());
+            let (name, rest) = rest.split_at(name.count());
+            let value = rest.strip_prefix(b"=\"").ok_or(GiveUp)?;
+            let is_plain = |byte: &&u8| **byte >= b' ' && !b"\"<>&".contains(*byte);
+            let (value, rest) = value.split_at(value.iter().take_while(is_plain).count());
+            if name.is_empty() || names.contains(&name) || rest.first() != Some(&b'"') {
+                return Err(GiveUp);
+            }
+            match name {
+                b"t" => is_shared = value == b"shared",
+                b"si" => number = Some(value),
+                b"ref" if !is_range(value) => return Err(GiveUp),
+                _ => {}
+            }
+            names.push(name);
+            place += 1 + name.len() + 2 + value.len() + 1;
+        }
+        // Calamine makes room for as many formulas as the number says.
+        let is_small = |number: &[u8]| {
+            (1..=6).contains(&number.len()) && number.iter().all(u8::is_ascii_digit)
+        };
+        if is_shared && !number.is_some_and(is_small) {
+            return Err(GiveUp);
+        }
+        let end = if text[place..].starts_with(b"/>") {
+            place + 2
+        } else if text[place] == b'>' {
+            let raw = raw_text(text, place + 1)?;
+            let own = &text[place + 1..raw.end];
+            if own.len() > self.field_bytes || !text[raw.end..].starts_with(FORMULA_END) {
+                return Err(GiveUp);
+            }
+            if !raw.plain {
+                let before = self.beside.len();
+                self.decoded(own, false)?.ok_or(GiveUp)?;
+                self.beside.truncate(before);
+            }
+            raw.end + FORMULA_END.len()
+        } else {
+            return Err(GiveUp);
+        };
+        match text[end..].starts_with(b"<v>") {
+            true => Ok(end + 3),
+            false => Err(GiveUp),
+        }
     }
 
     /// How long what stands between the address of a cell and its value is, and what it says.
@@ -650,6 +738,28 @@ mod tests {
                 "<r><t>a</t></r>",
             ),
             ("<c r=\"A1\" t=\"inlineStr\"><is></is></c>", Kind::Asked, ""),
+            ("<c r=\"A1\"><f>1</f><v>1</v></c>", Kind::Number, "1"),
+            (
+                "<c r=\"A1\" t=\"str\"><f>A2&amp;\"&lt;\"</f><v>x</v></c>",
+                Kind::Text,
+                "x",
+            ),
+            (
+                "<c r=\"A1\"><f t=\"shared\" ref=\"A1:B9\" si=\"0\">A2</f><v>1</v></c>",
+                Kind::Number,
+                "1",
+            ),
+            (
+                "<c r=\"A1\"><f t=\"shared\" si=\"0\"/><v>1</v></c>",
+                Kind::Number,
+                "1",
+            ),
+            (
+                "<c r=\"A1\" t=\"e\"><f>1/0</f><v>#DIV/0!</v></c>",
+                Kind::Error,
+                "#DIV/0!",
+            ),
+            ("<c r=\"A1\" t=\"e\"><v>#N/A</v></c>", Kind::Error, "#N/A"),
             ("<c r=\"A1\"/>", Kind::Blank, ""),
             ("<c r=\"A1\" s=\"99\" />", Kind::Blank, ""),
             ("<c r=\"A1\" s=\"1\" t=\"s\"></c>", Kind::Blank, ""),
@@ -689,14 +799,24 @@ mod tests {
             "<c r=\"A1\" s=\"1\" s=\"1\"><v>1</v></c>",
             "<c r=\"A1\" s=\"x\"/>",
             "<c r=\"A1\" t=\"&x;\"/>",
-            "<c r=\"A1\"><f>1</f><v>1</v></c>",
+            "<c r=\"A1\"><f>1</f></c>",
+            "<c r=\"A1\"><f>1</f><v></v></c>",
+            "<c r=\"A1\"><f>1</f> <v>1</v></c>",
+            "<c r=\"A1\"><f>1</b><v>1</v></c>",
+            "<c r=\"A1\"><f>&x;</f><v>1</v></c>",
+            "<c r=\"A1\"><f><!-- --></f><v>1</v></c>",
+            "<c r=\"A1\"><f ca=1>1</f><v>1</v></c>",
+            "<c r=\"A1\"><f ca=\"1\" ca=\"1\">1</f><v>1</v></c>",
+            "<c r=\"A1\"><f t=\"shared\">1</f><v>1</v></c>",
+            "<c r=\"A1\"><f t=\"shared\" si=\"1000000\"/><v>1</v></c>",
+            "<c r=\"A1\"><f t=\"shared\" ref=\"A1:x\" si=\"0\">1</f><v>1</v></c>",
+            "<c r=\"A1\"><fx>1</fx><v>1</v></c>",
             "<c r=\"A1\"><v/></c>",
             "<c r=\"A1\"><v></v></c>",
             "<c r=\"A1\" t=\"s\"><v></v></c>",
             "<c r=\"A1\"><v>1</v> </c>",
             "<c r=\"A1\"><v>1</b></c>",
             "<c r=\"A1\"><v>1",
-            "<c r=\"A1\" t=\"e\"><v>#N/A</v></c>",
             "<c r=\"A1\" t=\"d\"><v>2024-01-01</v></c>",
             "<c r=\"A1\" t=\"inlineStr\"><v>1</v></c>",
             "<c r=\"A1\"><is><t>a</t></is></c>",

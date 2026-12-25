@@ -24,7 +24,7 @@ pub(crate) use building::{Building, GrowingDecimals};
 pub(crate) use cell_numbers::FromNumber;
 pub(crate) use filling::{Filling, Part, apart};
 pub(crate) use places::{FilePlaces, FileReference, Nest, Numbered, Places, Steps};
-pub(crate) use sheets::{DateSystem, SheetColumn};
+pub(crate) use sheets::{DateSystem, FormulaTexts, Formulas, SheetColumn};
 pub(crate) use sizes::digits;
 pub(crate) use spans::{Span, Spans};
 pub(crate) use texts::{PADDING, TextCells, Texts, View};
@@ -465,8 +465,14 @@ impl Column {
         self.cells.len()
     }
 
-    /// The value as its source writes it. `number` is that of its row in a workbook.
-    fn original(&self, index: usize, number: u64) -> serde_json::Value {
+    /// The value as its source writes it. `number` is that of its row in a workbook, whose
+    /// sheet may have `formulas`.
+    fn original(
+        &self,
+        index: usize,
+        number: u64,
+        formulas: Option<&Formulas>,
+    ) -> serde_json::Value {
         let odd = &self.written.odd;
         let mut buffer = String::new();
         let (form, text) = match odd.binary_search_by_key(&(index as u32), |(at, _)| *at) {
@@ -482,7 +488,7 @@ impl Column {
             }
         };
         if let Some(sheet) = &self.written.sheet {
-            return sheet.cell(number, form, text, self.is_decimal());
+            return sheet.cell(number, (form, text), self.is_decimal(), formulas);
         }
         match form {
             Form::Null => serde_json::Value::Null,
@@ -555,6 +561,7 @@ impl Table {
     /// Record `index` as reading it by itself gives it.
     pub(crate) fn row(&self, index: usize) -> Row {
         let number = self.places.number(index);
+        let formulas = self.places.formulas(index);
         Row {
             fields: self.fields(index),
             reference: self.places.reference(index),
@@ -562,7 +569,7 @@ impl Table {
                 self.names.clone(),
                 self.columns
                     .iter()
-                    .map(|column| column.original(index, number))
+                    .map(|column| column.original(index, number, formulas))
                     .collect(),
             ),
         }

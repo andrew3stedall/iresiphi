@@ -1,4 +1,5 @@
 //! Where each record of a table is in its source, worked out from its position.
+use super::Formulas;
 use crate::fingerprints::{DIGITS, Fingerprint};
 use crate::model::SourceReference;
 use std::ops::Range;
@@ -95,6 +96,10 @@ pub(crate) struct FilePlaces {
     pub(crate) nest: Nest,
     /// The numbers of its records, when they have some of their own.
     pub(crate) numbered: Numbered,
+    /// Whether these count from its first element, and not from the start of the file.
+    pub(crate) counts_elements: bool,
+    /// How many of its elements the binding says are no records.
+    pub(crate) left_out: usize,
 }
 
 impl FilePlaces {
@@ -111,6 +116,7 @@ pub(crate) struct FileReference {
     start: SourceReference,
     late: Option<Fingerprint>,
     whole: OnceLock<SourceReference>,
+    formulas: Option<Arc<Formulas>>,
 }
 
 impl FileReference {
@@ -126,7 +132,13 @@ impl FileReference {
             start: reference,
             late,
             whole: OnceLock::new(),
+            formulas: None,
         }
+    }
+
+    /// The same for a workbook with a sheet that has `formulas`.
+    pub(crate) fn with_formulas(self, formulas: Option<Arc<Formulas>>) -> Self {
+        Self { formulas, ..self }
     }
 
     /// The reference with the fingerprint of the file, which this may have to wait for.
@@ -147,6 +159,7 @@ impl From<SourceReference> for FileReference {
             start,
             late: None,
             whole: OnceLock::new(),
+            formulas: None,
         }
     }
 }
@@ -163,6 +176,8 @@ pub(crate) struct Places {
     nest: Nest,
     /// Only when the source numbers its records itself.
     numbered: Numbered,
+    /// How many elements of each file of the source are no records.
+    left_out: Vec<usize>,
     rows: usize,
 }
 
@@ -183,6 +198,7 @@ impl Places {
             around: Vec::with_capacity(nests().map(|nest| nest.around.len()).sum()),
         };
         let mut numbered = Numbered::default();
+        let mut left_out = vec![0; files.len()];
         let mut rows = 0;
         // The elements of the file that the parts before this one read.
         let (mut current, mut elements) = (None, 0);
@@ -203,7 +219,14 @@ impl Places {
             let outermost = nest.around[before..].iter_mut().step_by(depth.max(1));
             outermost.for_each(|index| *index += elements);
             let runs = part.numbered.starts.iter().zip(&part.numbered.numbers);
-            runs.for_each(|(start, number)| numbered.push(rows + *start as usize, *number));
+            let first = match part.counts_elements {
+                true => steps.first + u64::from(elements),
+                false => 0,
+            };
+            runs.for_each(|(start, number)| {
+                numbered.push(rows + *start as usize, first + number);
+            });
+            left_out[part.file] += part.left_out;
             rows += part.rows;
             elements += part.elements;
         }
@@ -213,6 +236,7 @@ impl Places {
             numbers,
             nest,
             numbered,
+            left_out,
             rows,
         }
     }
@@ -231,6 +255,11 @@ impl Places {
     /// is what every location in the file starts with.
     pub(crate) fn file(&self, index: usize) -> &SourceReference {
         self.file_of(index).1.get()
+    }
+
+    /// The formulas of the sheet that record `index` is from, if it has any.
+    pub(super) fn formulas(&self, index: usize) -> Option<&Formulas> {
+        self.file_of(index).1.formulas.as_deref()
     }
 
     /// The number the source gives record `index`, as that in its innermost array.
@@ -298,6 +327,11 @@ impl Places {
             let end = next.map_or(self.rows, |(first, _)| *first);
             counts[self.numbers[at]] += end - first;
         }
+    }
+
+    /// How many elements of each file the binding says are no records.
+    pub(crate) fn left_out(&self) -> &[usize] {
+        &self.left_out
     }
 
     /// The files that the records in `rows` are from, and how many are from each. Where a
@@ -388,7 +422,10 @@ impl Places {
     }
 
     pub(super) fn held_bytes(&self) -> usize {
-        self.nest.held_bytes() + self.numbered.held_bytes()
+        let files = self.files.iter();
+        let formulas = files.filter_map(|(_, file)| file.formulas.as_ref());
+        let formulas: usize = formulas.map(|formulas| formulas.held_bytes()).sum();
+        self.nest.held_bytes() + self.numbered.held_bytes() + formulas
     }
 }
 

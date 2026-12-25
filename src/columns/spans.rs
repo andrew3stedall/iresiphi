@@ -93,6 +93,13 @@ impl<'t> Spans<'t> {
         Self { spans, ..self }
     }
 
+    /// Only the first `count` texts.
+    pub(crate) fn first(self, count: usize) -> Self {
+        let end = self.spans.len().min(count * self.columns);
+        let spans = &self.spans[..end];
+        Self { spans, ..self }
+    }
+
     pub(crate) fn text(&self, nth: usize) -> &'t [u8] {
         let span = self.spans[nth * self.columns];
         match span.is_beside() {

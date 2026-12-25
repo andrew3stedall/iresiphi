@@ -9,14 +9,16 @@ use super::super::{
     csv::{CsvRecords, text_of},
     csv_settings::CsvDialect,
     formats::Formats,
+    leave_out::NotRecords,
 };
 use super::cells::{CellFinder, Syntax};
 use super::scan::any_of_64;
 use super::takes::{Take, Use, takes_of_columns};
 use super::{GiveUp, Read};
-use crate::columns::{FilePlaces, Form, Part, Spans};
+use crate::columns::{FilePlaces, Form, Numbered, Part, Spans};
 use crate::model::*;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// Reads files of one source, or parts of them.
@@ -30,6 +32,8 @@ pub(super) struct CsvReader<'a> {
     names: Vec<&'a str>,
     /// What becomes of the values of each column of the file being read.
     uses: Vec<Use>,
+    /// The rows of that file that the binding says are no records, if it names any.
+    leaves_out: Option<Arc<NotRecords<'a>>>,
     files: Vec<FilePlaces>,
 }
 
@@ -89,6 +93,7 @@ impl<'a> CsvReader<'a> {
             takes,
             names,
             uses: Vec::new(),
+            leaves_out: None,
             files: Vec::new(),
         }
     }
@@ -103,6 +108,7 @@ impl<'a> CsvReader<'a> {
             takes: self.takes.iter().map(Take::again).collect(),
             names: self.names.clone(),
             uses: self.uses.clone(),
+            leaves_out: self.leaves_out.clone(),
             files: Vec::new(),
             ..*self
         }
@@ -121,6 +127,11 @@ impl<'a> CsvReader<'a> {
         let header = reader.header().map_err(|_| GiveUp)?;
         let column = |name: &str| header.iter().position(|column| *column == name);
         self.uses = Use::of_columns(header.len(), column, &self.names)?;
+        let rules = &self.dialect.leave_out;
+        self.leaves_out = match rules.columns().next() {
+            Some(_) => Some(Arc::new(rules.locate(column).map_err(|_| GiveUp)?)),
+            None => None,
+        };
         Ok(before + reader.pos)
     }
 
@@ -140,23 +151,56 @@ impl<'a> CsvReader<'a> {
             delimiter: self.dialect.delimiter,
             quote: self.dialect.quote,
         };
-        let Self { takes, uses, .. } = self;
+        let Self {
+            takes,
+            uses,
+            leaves_out,
+            ..
+        } = self;
         let mut finder = CellFinder::new(text, len, range, syntax, uses.len());
-        let mut rows = 0;
+        let (mut rows, mut elements) = (0, 0);
+        let mut numbered = Numbered::default();
+        // Rows that follow each other and are records.
+        let mut runs: Vec<Range<usize>> = Vec::new();
         while let Some(found) = finder.next()? {
             if found.longest() > self.field_bytes {
                 return Err(GiveUp);
             }
-            for (column, to) in uses.iter().enumerate() {
-                let cells = found.column(column);
-                to.each(takes, |take| add_all(take, self.missing, cells))?;
+            runs.clear();
+            match leaves_out {
+                None => runs.push(0..found.records),
+                Some(rules) => {
+                    let cell = |column, row| std::str::from_utf8(found.column(column).text(row));
+                    let is_record = |row: &usize| !rules.has(|column| cell(column, *row).ok());
+                    for row in (0..found.records).filter(is_record) {
+                        match runs.last_mut() {
+                            Some(run) if run.end == row => run.end += 1,
+                            _ => runs.push(row..row + 1),
+                        }
+                    }
+                }
             }
-            rows += found.records;
+            for (column, to) in uses.iter().enumerate() {
+                for run in &runs {
+                    let cells = found.column(column).first(run.end).after(run.start);
+                    to.each(takes, |take| add_all(take, self.missing, cells))?;
+                }
+            }
+            for run in &runs {
+                if leaves_out.is_some() {
+                    numbered.push(rows, (elements + run.start) as u64);
+                }
+                rows += run.len();
+            }
+            elements += found.records;
         }
         self.files.push(FilePlaces {
             file,
             rows,
-            elements: u32::try_from(rows).map_err(|_| GiveUp)?,
+            elements: u32::try_from(elements).map_err(|_| GiveUp)?,
+            numbered,
+            counts_elements: true,
+            left_out: elements - rows,
             ..FilePlaces::default()
         });
         Ok(())

@@ -6,10 +6,12 @@
 //! closely only when it differs. The cells of some rows are found first, and then the values
 //! of one column after another are taken.
 //!
-//! A sheet with formulas or errors in its cells is given up, and so is one that is written in
-//! a way that no program known here writes.
+//! The value of a cell with a formula is the result stored with it. A sheet with an error in a
+//! cell that a field reads is given up, and so is one that is written in a way that no program
+//! known here writes.
 use super::super::{
-    formats::Formats, xlsx::column_label, xlsx_inline::ROW, xlsx_settings::XlsxSettings,
+    formats::Formats, leave_out::NotRecords, xlsx::column_label, xlsx_inline::ROW,
+    xlsx_settings::XlsxSettings,
 };
 use super::cell_finder::{Extent, Finder, Kind, Number, after_spaces};
 use super::scan::{Digits, PADDING, word};
@@ -18,9 +20,11 @@ use super::takes::{Take, Use, takes_of_columns};
 use super::workbook::{Shows, texts_of};
 use super::xml_text::{Start, start_of};
 use super::{GiveUp, Read};
-use crate::columns::{DateSystem, FilePlaces, Form, FromNumber, Part, SheetColumn, Span, Spans};
+use crate::columns::{
+    DateSystem, FilePlaces, Form, FromNumber, Numbered, Part, SheetColumn, Span, Spans,
+};
 use crate::model::*;
-use calamine::{Data, ExcelDateTime, ExcelDateTimeType};
+use calamine::{CellErrorType, Data, ExcelDateTime, ExcelDateTimeType};
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::ops::Range;
@@ -148,6 +152,8 @@ pub(super) struct SheetReader<'a> {
     names: Vec<&'a str>,
     /// What becomes of the values of each column.
     uses: Vec<Use>,
+    /// The rows that the binding says are no records, if it names any.
+    leaves_out: Option<Arc<NotRecords<'a>>>,
     /// About how many cells are found at a time.
     cells: usize,
 }
@@ -164,6 +170,8 @@ pub(super) struct Rows {
     pub(super) records: Range<u32>,
     pub(super) all: Range<u32>,
     pub(super) extent: Extent,
+    /// Whether a cell has a formula.
+    pub(super) has_formulas: bool,
     /// What stands after the rows, in the last piece.
     pub(super) after: Vec<u8>,
 }
@@ -173,6 +181,7 @@ pub(super) struct Top {
     /// What stands before the rows.
     pub(super) before: Vec<u8>,
     pub(super) extent: Extent,
+    pub(super) has_formulas: bool,
     /// Where the row after the one with the names starts.
     pub(super) next: usize,
 }
@@ -198,6 +207,7 @@ impl<'a> SheetReader<'a> {
             book,
             names,
             uses: Vec::new(),
+            leaves_out: None,
             cells,
         }
     }
@@ -213,6 +223,7 @@ impl<'a> SheetReader<'a> {
             book: Arc::clone(&self.book),
             names: self.names.clone(),
             uses: self.uses.clone(),
+            leaves_out: self.leaves_out.clone(),
             ..*self
         }
     }
@@ -265,10 +276,17 @@ impl<'a> SheetReader<'a> {
             }
         }
         let count = names.values().max().map_or(0, |column| column + 1);
-        self.uses = Use::of_columns(count, |name| names.get(name).copied(), &self.names)?;
+        let position = |name: &str| names.get(name).copied();
+        self.uses = Use::of_columns(count, position, &self.names)?;
+        let rules = &self.settings.leave_out;
+        self.leaves_out = match rules.columns().next() {
+            Some(_) => Some(Arc::new(rules.locate(position).map_err(|_| GiveUp)?)),
+            None => None,
+        };
         Ok(Top {
             before: text[..start].to_vec(),
             extent: finder.extent,
+            has_formulas: finder.has_formulas,
             next: at,
         })
     }
@@ -276,9 +294,9 @@ impl<'a> SheetReader<'a> {
     /// What the cells of the column of each field have in common, once the names of the
     /// columns are known.
     pub(super) fn columns(&self) -> Vec<SheetColumn> {
-        let mut labels = vec![String::new(); self.takes.len()];
+        let mut labels = vec![(0, String::new()); self.takes.len()];
         for (column, uses) in (0..).zip(&self.uses) {
-            let label = column_label(&self.settings.sheet, column);
+            let label = (column, column_label(&self.settings.sheet, column));
             let mut positions: Vec<usize> = (0..self.takes.len()).collect();
             let set = uses.each(&mut positions, |field| {
                 labels[*field].clone_from(&label);
@@ -286,15 +304,52 @@ impl<'a> SheetReader<'a> {
             });
             debug_assert_eq!(set, Ok(()));
         }
-        let columns = labels.into_iter().zip(&self.takes).map(|(label, own)| {
+        let labels = labels.into_iter().zip(&self.takes);
+        let columns = labels.map(|((position, label), own)| {
             let quantization = self.settings.quantization.get(own.take.name);
             SheetColumn {
+                position,
                 label,
                 system: self.book.system,
                 quantization: serde_json::json!(quantization),
             }
         });
         columns.collect()
+    }
+
+    /// Whether the binding says that rows without any value are no records.
+    pub(super) fn leaves_out_blank(&self) -> bool {
+        let rules = self.leaves_out.as_ref();
+        rules.is_some_and(|rules| rules.has(|_| Some("")))
+    }
+
+    /// Whether the binding says that the last row that was put into `block` is no record.
+    fn is_left_out(&self, block: &mut Block, finder: &mut Finder<'_>, text: &[u8]) -> Read<bool> {
+        let Some(rules) = &self.leaves_out else {
+            return Ok(false);
+        };
+        let (room, row) = (block.room, block.rows);
+        let place = |column: usize| column * room + row;
+        let mut asked = rules.positions().map(|column| block.kinds[place(column)]);
+        if asked.any(|kind| kind == Kind::Asked) {
+            self.ask(finder, text, &mut block.kinds, &mut block.spans)?;
+        }
+        let block = &*block;
+        Ok(rules.has(|column| {
+            let at = place(column);
+            // The result of a formula may be missing, and would then pass for a blank cell.
+            if finder.formulas.contains(&column) {
+                return None;
+            }
+            let span = block.spans[at];
+            let text = match block.kinds[at] {
+                Kind::Blank => &[],
+                Kind::Text => Spans::new(text, &finder.beside, &block.spans[at..=at], 1).text(0),
+                Kind::Shared => self.book.texts.text(index(text, span).ok()?)?,
+                _ => return None,
+            };
+            std::str::from_utf8(text).ok()
+        }))
     }
 
     /// Read the rows of `piece` from byte `at` on, and in the `last` piece what follows them.
@@ -312,6 +367,9 @@ impl<'a> SheetReader<'a> {
         let mut at = at;
         let mut next = Number::new(1)?;
         let (mut all, mut records) = (None, None);
+        let leaves_out_blank = self.leaves_out_blank();
+        let mut rows = 0;
+        let mut numbered = Numbered::default();
         while text[at..].starts_with(ROW) {
             let (row, has_cells) = finder.row(text, &mut at, next)?;
             next = row.next()?;
@@ -336,12 +394,20 @@ impl<'a> SheetReader<'a> {
                 continue;
             }
             // Blank rows after all others are no records. One before others is a record
-            // without an identity, which the other reader reports.
-            let records = records.get_or_insert(row.number..row.number);
-            if row.number != records.end {
+            // without an identity, which the other reader reports, or one to leave out.
+            let records: &mut Range<u32> = records.get_or_insert(row.number..row.number);
+            if row.number != records.end && !leaves_out_blank {
                 return Err(GiveUp);
             }
-            records.end += 1;
+            records.end = row.number + 1;
+            if self.is_left_out(&mut block, &mut finder, text)? {
+                block.empty_last();
+                continue;
+            }
+            if self.leaves_out.is_some() {
+                numbered.push(rows, row.number.into());
+            }
+            rows += 1;
             block.rows += 1;
         }
         self.take(&mut block, &mut finder, text)?;
@@ -353,8 +419,10 @@ impl<'a> SheetReader<'a> {
         let records = records.unwrap_or(0..0);
         let places = FilePlaces {
             file,
-            rows: records.len(),
+            rows,
             elements: records.len() as u32,
+            numbered,
+            left_out: records.len() - rows,
             ..FilePlaces::default()
         };
         let takes = self.takes.iter_mut();
@@ -366,6 +434,7 @@ impl<'a> SheetReader<'a> {
             records,
             all: all.unwrap_or(0..0),
             extent: finder.extent,
+            has_formulas: finder.has_formulas,
             after,
         };
         Ok((rows, part))
@@ -465,6 +534,14 @@ fn check_range(element: &quick_xml::events::BytesStart<'_>) -> Read<()> {
     }
     let range = element.try_get_attribute("ref").map_err(|_| GiveUp)?;
     let range = range.ok_or(GiveUp)?.value;
+    match is_range(range.as_bytes()) {
+        true => Ok(()),
+        false => Err(GiveUp),
+    }
+}
+
+/// Whether `range` is a cell or a range of cells that Calamine reads, such as `A1:C5`.
+pub(super) fn is_range(range: &[u8]) -> bool {
     let corner = |text: &str| {
         let letters = text.bytes().take_while(u8::is_ascii_uppercase).count();
         let (column, row) = text.split_at(letters);
@@ -473,12 +550,12 @@ fn check_range(element: &quick_xml::events::BytesStart<'_>) -> Read<()> {
         // A name of fewer letters comes before one of more.
         known.then(|| ((letters, column.to_owned()), row.parse::<u32>()))
     };
-    let (first, last) = range.split_once(':').unwrap_or((&range, &range));
-    let (first, last) = (corner(first).ok_or(GiveUp)?, corner(last).ok_or(GiveUp)?);
-    match first.0 <= last.0 && first.1.ok() <= last.1.ok() {
-        true => Ok(()),
-        false => Err(GiveUp),
-    }
+    let Ok(range) = std::str::from_utf8(range) else {
+        return false;
+    };
+    let (first, last) = range.split_once(':').unwrap_or((range, range));
+    let corners = corner(first).zip(corner(last));
+    corners.is_some_and(|(first, last)| first.0 <= last.0 && first.1.ok() <= last.1.ok())
 }
 
 /// The cells of some rows that follow each other, one column's after another's.
@@ -504,6 +581,13 @@ impl Block {
             kinds: vec![Kind::Blank; room * columns],
             spans: vec![Span::default(); room * columns],
             strays: Vec::new(),
+        }
+    }
+
+    /// Make the cells of the row after the last blank again.
+    fn empty_last(&mut self) {
+        for column in 0..self.columns {
+            self.kinds[column * self.room + self.rows] = Kind::Blank;
         }
     }
 
@@ -575,6 +659,7 @@ impl<'f> Found<'f> {
                     own.texts().all(|text| number(text).is_ok())
                 }
                 Kind::Boolean => own.texts().all(|text| boolean(text).is_ok()),
+                Kind::Error => own.texts().all(is_error),
             };
             if !known {
                 return Err(GiveUp);
@@ -614,6 +699,8 @@ impl CellTake<'_> {
                         self.take.boolean(boolean(text)?)?;
                     }
                 }
+                // The other reader says which cell it is.
+                Kind::Error => return Err(GiveUp),
                 Kind::Asked => unreachable!("these texts were read before"),
             }
         }
@@ -702,6 +789,12 @@ fn number(text: &[u8]) -> Read<f64> {
     (next.is_none() && number.is_finite())
         .then_some(number)
         .ok_or(GiveUp)
+}
+
+/// Whether this is an error that Calamine knows.
+fn is_error(text: &[u8]) -> bool {
+    let text = std::str::from_utf8(text);
+    text.is_ok_and(|text| text.parse::<CellErrorType>().is_ok())
 }
 
 fn boolean(text: &[u8]) -> Read<bool> {

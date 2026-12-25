@@ -10,7 +10,7 @@ use super::super::{check_cancel, xlsx_package};
 use super::scan::PADDING;
 use super::shared_texts::SharedTexts;
 use super::{GiveUp, Read};
-use crate::columns::DateSystem;
+use crate::columns::{DateSystem, FormulaTexts};
 use crate::model::*;
 use bytes::Bytes;
 use calamine::{Data, Reader as _, Xlsx};
@@ -42,6 +42,9 @@ pub(super) struct Package {
     /// How each style shows a number. A workbook may have more styles than these.
     pub(super) styles: Vec<Shows>,
     pub(super) system: DateSystem,
+    /// Whether it asks to be calculated again when it is opened, so that the results stored
+    /// with its formulas may be old.
+    pub(super) recalculates: bool,
 }
 
 /// What a part has, by its name.
@@ -101,6 +104,7 @@ impl Package {
         if expanded > limits.xlsx_bytes {
             return Err(GiveUp);
         }
+        let mut recalculates = false;
         let mut unread = Vec::new();
         let mut stand_in = StandIn::default();
         for (at, name) in parts.into_iter().enumerate() {
@@ -118,6 +122,7 @@ impl Package {
                     if content.is_sheet {
                         return Err(GiveUp);
                     }
+                    recalculates |= content.recalculates;
                     if matches!(has, Has::Other) {
                         continue;
                     }
@@ -136,6 +141,7 @@ impl Package {
             unread,
             styles: stand_in.styles(sheet, found.sheet)?,
             system: found.system,
+            recalculates,
         })
     }
 
@@ -179,6 +185,7 @@ impl Package {
 struct Checked {
     bytes: Vec<u8>,
     is_sheet: bool,
+    recalculates: bool,
 }
 
 /// Expand a part and check it. It has the size it says.
@@ -198,7 +205,8 @@ fn checked(
     match bytes.len() as u64 == size {
         true => Ok(Checked {
             bytes,
-            is_sheet: found.is_some_and(|part| part.is_worksheet),
+            is_sheet: found.as_ref().is_some_and(|part| part.is_worksheet),
+            recalculates: found.is_some_and(|part| part.full_calc_on_load),
         }),
         false => Err(GiveUp),
     }
@@ -319,6 +327,15 @@ fn open<'p>(parts: impl Iterator<Item = (&'p str, Vec<u8>)>) -> Read<Xlsx<Cursor
     }
     let bytes = package.finish().map_err(|_| GiveUp)?.into_inner();
     calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(|_| GiveUp)
+}
+
+/// The formulas of `sheet` in the workbook `file`, which was read already. They are those that
+/// Calamine makes of cells that share one.
+pub(super) fn formulas(file: Bytes, sheet: &str) -> FormulaTexts {
+    let book = calamine::open_workbook_from_rs(Cursor::new(file));
+    let mut book: Xlsx<_> = book.expect("the workbook was opened before");
+    let formulas = book.worksheet_formula(sheet);
+    formulas.expect("the cells of the sheet were read before")
 }
 
 /// What Calamine reads for texts, each given by what stands between the tags of its `si` or

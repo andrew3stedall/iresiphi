@@ -537,6 +537,7 @@ mod tests {
         let places = Places::new(steps, files.collect(), places);
         let columns = columns.into_iter().zip('A'..).map(|(parts, letter)| {
             let cells = SheetColumn {
+                position: 0,
                 label: format!("a \"sheet\"!{letter}"),
                 system: DateSystem::From1904,
                 quantization: serde_json::json!({"rounding": "half_even", "scale": 2}),

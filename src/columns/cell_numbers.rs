@@ -324,6 +324,7 @@ mod tests {
         let added = filling.push_numbers(Spans::new(&file, &[], &spans, 1), into, form);
         assert_eq!(added, texts.len());
         let sheet = SheetColumn {
+            position: 0,
             label: "S!A".into(),
             system: DateSystem::From1900,
             quantization: Json::Null,
@@ -334,7 +335,7 @@ mod tests {
     #[test]
     fn numbers_become_values_and_keep_what_the_cell_shows() {
         let observed = |column: &Column| -> Vec<Json> {
-            let cells = (0..column.len()).map(|at| column.original(at, 1));
+            let cells = (0..column.len()).map(|at| column.original(at, 1, None));
             cells.map(|cell| cell["observed"].clone()).collect()
         };
         let values = |column: &Column| -> Vec<Json> {
@@ -358,7 +359,7 @@ mod tests {
         assert_eq!(json!(values(&decimals)), expected);
         let expected = json!(["12.5", "1.1", "0.125", "0.135", "7", "-0.004"]);
         assert_eq!(json!(observed(&decimals)), expected);
-        assert_eq!(decimals.original(0, 1)["cell_type"], "number");
+        assert_eq!(decimals.original(0, 1, None)["cell_type"], "number");
 
         let texts = ["12", "5.0", "1E+3", "-7"];
         let numbers = column(&Type::Int64, &texts, FromNumber::Whole, Form::Number);
@@ -370,7 +371,7 @@ mod tests {
         let expected = json!(["2024-02-29", "1900-01-01", "1900-03-01"]);
         assert_eq!(json!(values(&days)), expected);
         assert_eq!(json!(observed(&days)), json!(["45351", "1", "61"]));
-        assert_eq!(days.original(0, 1)["cell_type"], "date_serial");
+        assert_eq!(days.original(0, 1, None)["cell_type"], "date_serial");
     }
 
     #[test]

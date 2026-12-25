@@ -39,6 +39,11 @@ pub(super) fn workbook(text: &[u8]) -> Vec<u8> {
         true => r#"<workbookPr date1904="1"/>"#,
         false => "",
     };
+    // The program that opens it is to calculate every formula again.
+    let again = match has(b'r') {
+        true => r#"<calcPr calcId="1" fullCalcOnLoad="1"/>"#,
+        false => "",
+    };
     let sheets = match has(b's') {
         true => r#"<sheet name="Other" sheetId="2" r:id="rId2"/>"#,
         false => "",
@@ -58,7 +63,7 @@ pub(super) fn workbook(text: &[u8]) -> Vec<u8> {
         (
             "xl/workbook.xml",
             format!(
-                r#"<workbook xmlns="{MAIN}" xmlns:r="{OFFICE}">{system}<sheets>{sheets}<sheet name='{SHEET}' sheetId="1" r:id="rId1"/></sheets></workbook>"#
+                r#"<workbook xmlns="{MAIN}" xmlns:r="{OFFICE}">{system}<sheets>{sheets}<sheet name='{SHEET}' sheetId="1" r:id="rId1"/></sheets>{again}</workbook>"#
             )
             .into_bytes(),
         ),
@@ -220,6 +225,10 @@ struct BookWriter<'a> {
     program: Program,
     /// The texts that cells share.
     shared: Vec<String>,
+    /// How many formulas of the sheet are shared by cells.
+    formulas: usize,
+    /// Whether some rows are totals or blank.
+    total: bool,
 }
 
 impl BookWriter<'_> {
@@ -282,7 +291,43 @@ impl BookWriter<'_> {
                 (format!("{} t=\"{of_type}\"", style(of)), content)
             }
         };
-        format!("<c r=\"{address}\"{attributes}>{content}</c>")
+        let formula = match content.starts_with("<v>") && !attributes.contains("t=\"s\"") {
+            true => self.formula(address),
+            false => String::new(),
+        };
+        format!("<c r=\"{address}\"{attributes}>{formula}{content}</c>")
+    }
+
+    /// The formula of a cell with a result, if it has one.
+    fn formula(&mut self, address: &str) -> String {
+        if self.writer.wrong() {
+            let wrong = [
+                "<f>&unknown;</f>",
+                "<f t=\"shared\"/>",
+                "<f a=\"1\" a=\"1\"/>",
+            ];
+            return self.writer.random.pick(&wrong).into();
+        }
+        if !self.writer.odd() {
+            return String::new();
+        }
+        let nth = self.formulas;
+        match self.writer.random.below(6) {
+            0 => "<f>IF(A1&lt;3,\"x &amp; y\",$B$2)</f>".into(),
+            1 => "<f/>".into(),
+            2 => format!("<f t=\"array\" ref=\"{address}\">SUM(A1:A9)</f>"),
+            3 => {
+                self.formulas += 1;
+                let letters = address.trim_end_matches(|last: char| last.is_ascii_digit());
+                let row: usize = address[letters.len()..].parse().unwrap();
+                let end = row + self.writer.random.below(20);
+                format!(
+                    "<f t=\"shared\" ref=\"{address}:{letters}{end}\" si=\"{nth}\">A{row}+$B$1</f>"
+                )
+            }
+            4 if nth > 0 => format!("<f t=\"shared\" si=\"{}\"/>", nth - 1),
+            _ => "<f>1+1</f>".into(),
+        }
     }
 
     /// The cell at `address` for the field `name`.
@@ -420,10 +465,13 @@ impl BookWriter<'_> {
                     Number(0.5, DURATION),
                     Number(-1e-7, DAY),
                     Boolean("1"),
+                    Text("Total"),
+                    Other(" t=\"e\"", "<v>#N/A</v>"),
+                    Other(" t=\"e\"", "<f>1/0</f><v>#DIV/0!</v>"),
                 ];
                 let wrong = [
-                    Other(" t=\"e\"", "<v>#N/A</v>"),
-                    Other("", "<f>1+1</f><v>2</v>"),
+                    Other(" t=\"e\"", "<v>#OTHER</v>"),
+                    Other("", "<f>1+1</f>"),
                     Other("", "<v>abc</v>"),
                     Other("", "<v></v>"),
                     Other(" t=\"s\"", "<v>99999</v>"),
@@ -498,6 +546,16 @@ impl BookWriter<'_> {
         let mut last = above + 1;
         for _ in 0..records {
             last += 1;
+            if self.total && self.writer.random.one_in(4) {
+                rows += &self.row(last, columns, |own, address, column| {
+                    let held = match names[column] {
+                        "name" => Held::Text("Total"),
+                        _ => Held::Blank,
+                    };
+                    own.cell(address, held)
+                });
+                last += 1;
+            }
             rows += &self.row(last, columns, |own, address, column| {
                 own.value(address, names[column], number)
             });
@@ -525,6 +583,7 @@ impl BookWriter<'_> {
         extras: &str,
     ) -> String {
         self.shared.clear();
+        self.formulas = 0;
         let rows = self.rows(names, above, records, number);
         let (before, after) = match self.writer.random.below(3) {
             0 => (String::new(), ""),
@@ -548,6 +607,18 @@ impl BookWriter<'_> {
     }
 }
 
+/// Which rows are no records.
+fn left_out(writer: &mut Writer) -> serde_json::Value {
+    let rules = [
+        serde_json::json!({"name": "Total"}),
+        serde_json::json!({"name": {"starts_with": ["Tot", "a"]}}),
+        serde_json::json!({"name": ["Total", ""]}),
+        serde_json::json!({"name": "Total", "unread": ["Total", "1"]}),
+        serde_json::json!({"name": "Total", "unread": ""}),
+    ];
+    writer.random.pick(&rules.each_ref()).clone()
+}
+
 /// Workbooks of nothing but texts, all of them written in the cells.
 fn plain_texts(kind: usize, writer: &mut Writer, source: &mut serde_json::Value) -> Case {
     let records = writer.random.pick(&[0, 1, 3, 12, 40]);
@@ -559,6 +630,11 @@ fn plain_texts(kind: usize, writer: &mut Writer, source: &mut serde_json::Value)
         fields.insert("again".into(), field("/name", "string"));
         // Letters of two columns, and texts that no field reads.
         names.extend(MORE);
+    }
+    let mut settings = serde_json::json!({"sheet": SHEET, "header_row": above + 1});
+    let total = writer.random.one_in(3);
+    if total {
+        settings["leave_out"] = left_out(writer);
     }
     let mut number = 0;
     let files = (0..files).map(|_| {
@@ -573,6 +649,13 @@ fn plain_texts(kind: usize, writer: &mut Writer, source: &mut serde_json::Value)
         }
         rows.push(names.iter().map(|name| (*name).to_owned()).collect());
         for _ in 0..records {
+            if total && writer.random.one_in(4) {
+                let cells = names.iter().map(|name| match *name {
+                    "name" => "Total".to_owned(),
+                    _ => String::new(),
+                });
+                rows.push(cells.collect());
+            }
             let cells = names
                 .iter()
                 .map(|name| cell_text(writer, name, &mut number));
@@ -600,7 +683,7 @@ fn plain_texts(kind: usize, writer: &mut Writer, source: &mut serde_json::Value)
         files: files.collect(),
         sources: vec![source.clone()],
         adapter: Adapter::Xlsx,
-        settings: serde_json::json!({"sheet": SHEET, "header_row": above + 1}),
+        settings,
     }
 }
 
@@ -691,6 +774,10 @@ pub(super) fn case(kind: usize, writer: &mut Writer) -> Case {
         "excel_dates": ["day", "when"],
         "timezone": writer.random.pick(&["UTC", "America/New_York"]),
     });
+    let total = writer.random.one_in(3);
+    if total {
+        settings["leave_out"] = left_out(writer);
+    }
     if writer.wrong() {
         let setting = writer
             .random
@@ -712,6 +799,8 @@ pub(super) fn case(kind: usize, writer: &mut Writer) -> Case {
         writer,
         program,
         shared: Vec::new(),
+        formulas: 0,
+        total,
     };
     let mut number = 0;
     let files = (0..files).map(|_| {
@@ -720,6 +809,9 @@ pub(super) fn case(kind: usize, writer: &mut Writer) -> Case {
             if book.writer.random.one_in(3) {
                 extras += extra;
             }
+        }
+        if book.writer.odd() {
+            extras += "r";
         }
         if book.writer.wrong() {
             extras += book.writer.random.pick(&["4", "w", "x"]);

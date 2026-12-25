@@ -224,7 +224,7 @@ pub(super) struct Part {
     pub(super) is_worksheet: bool,
     is_workbook: bool,
     pub(super) has_formulas: bool,
-    full_calc_on_load: bool,
+    pub(super) full_calc_on_load: bool,
     /// Extent of the cells seen, and how many there are.
     max_row: usize,
     max_col: usize,

@@ -39,6 +39,8 @@ struct GrowingScales {
     one: Option<u8>,
     /// The scale of each, once two differ.
     each: Vec<u8>,
+    /// The coefficients that do not fit in 64 bits, by position. Zeros are in their place.
+    wide: Vec<(u32, i128)>,
 }
 
 impl GrowingScales {
@@ -66,7 +68,9 @@ impl Filling {
         let cells = match &self.growing {
             Growing::Boolean(all) => all.len(),
             Growing::Int64(all) => size_of_val(&**all),
-            Growing::Decimal(all, scales) => size_of_val(&**all) + scales.each.len(),
+            Growing::Decimal(all, scales) => {
+                size_of_val(&**all) + scales.each.len() + size_of_val(&*scales.wide)
+            }
             Growing::Date(all) => size_of_val(&**all),
             Growing::String(all) | Growing::Timestamp(all) => all.held_bytes(),
         };
@@ -102,7 +106,7 @@ impl Filling {
             }) => {
                 let scales = GrowingScales {
                     one: Some(scale),
-                    each: Vec::new(),
+                    ..GrowingScales::default()
                 };
                 Growing::Decimal(all, scales)
             }
@@ -147,12 +151,14 @@ impl Filling {
                 all.push(value);
                 plain
             }
-            Growing::Decimal(all, scales) => {
-                let (coefficient, scale, plain) = decimal(text)?;
-                scales.push(scale, all.len());
-                all.push(coefficient);
-                plain
-            }
+            Growing::Decimal(all, scales) => match decimal(text) {
+                Some((coefficient, scale, plain)) => {
+                    scales.push(scale, all.len());
+                    all.push(coefficient);
+                    plain
+                }
+                None => long_decimal(all, scales, text)?,
+            },
             Growing::Date(all) => {
                 all.push(Day::parse(text)?);
                 true
@@ -259,9 +265,6 @@ impl Filling {
             }
             Growing::Decimal(all, scales) => {
                 for value in values {
-                    if value.unsigned_abs() > LARGEST {
-                        return None;
-                    }
                     scales.push(0, all.len());
                     all.push(value);
                 }
@@ -341,9 +344,7 @@ impl Filling {
         match (&mut self.growing, value) {
             (Growing::Int64(all), Cell::Int64(value)) => all.push(value),
             (Growing::Decimal(all, scales), Cell::Decimal(value)) => {
-                let coefficient = value.coefficient.try_into().ok()?;
-                scales.push(value.scale, all.len());
-                all.push(coefficient);
+                push_decimal(all, scales, value);
             }
             (Growing::Date(all), Cell::Date(value)) => all.push(value),
             (Growing::String(all), Cell::String(value))
@@ -418,6 +419,10 @@ impl Filling {
             Growing::Boolean(all) => repeat_last(all, count),
             Growing::Int64(all) => repeat_last(all, count),
             Growing::Decimal(all, scales) => {
+                if let Some(&(at, value)) = scales.wide.last().filter(|(at, _)| *at == last) {
+                    let repeated = 1..=count as u32;
+                    scales.wide.extend(repeated.map(|n| (at + n, value)));
+                }
                 repeat_last(all, count);
                 repeat_last(&mut scales.each, count);
             }
@@ -434,8 +439,25 @@ impl Filling {
     }
 }
 
-/// The largest coefficient of a decimal in a column.
-const LARGEST: u64 = 10u64.pow(18) - 1;
+/// Add a decimal of any size to a column of them.
+fn push_decimal(all: &mut Vec<i64>, scales: &mut GrowingScales, value: Decimal) {
+    scales.push(value.scale, all.len());
+    let narrow = i64::try_from(value.coefficient);
+    if narrow.is_err() {
+        scales.wide.push((all.len() as u32, value.coefficient));
+    }
+    all.push(narrow.unwrap_or(0));
+}
+
+/// Add the decimal that `text` says, when [`decimal`] does not read it. Gives whether it is
+/// written the way decimals are here. None for text that is no decimal.
+#[cold]
+fn long_decimal(all: &mut Vec<i64>, scales: &mut GrowingScales, text: &[u8]) -> Option<bool> {
+    let text = std::str::from_utf8(text).ok()?;
+    let value = Decimal::parse(text).ok()?;
+    push_decimal(all, scales, value);
+    Some(value.to_smolstr() == text)
+}
 
 /// The integer `text` says, and whether it is written the way integers are here. None for
 /// other text.
@@ -475,7 +497,8 @@ fn long_integer(text: &[u8]) -> Option<(i64, bool)> {
 }
 
 /// The coefficient and scale of the decimal `text` says, and whether it is written the way
-/// decimals are here. None for other text, and for a decimal of more than 18 digits.
+/// decimals are here. None for other text, and for a decimal of more than 18 digits, which
+/// [`long_decimal`] reads.
 #[inline]
 fn decimal(text: &[u8]) -> Option<(i64, u8, bool)> {
     let (negative, unsigned) = match text {
@@ -651,8 +674,11 @@ impl Growing {
             Self::Int64(all) => Cell::Int64(all[index]),
             Self::Decimal(all, scales) => {
                 let each = scales.each.get(index).copied();
+                let wide = scales
+                    .wide
+                    .binary_search_by_key(&(index as u32), |(at, _)| *at);
                 Cell::Decimal(Decimal {
-                    coefficient: all[index].into(),
+                    coefficient: wide.map_or(all[index].into(), |at| scales.wide[at].1),
                     scale: each.or(scales.one).unwrap_or(0),
                 })
             }
@@ -702,10 +728,25 @@ fn join_cells(parts: Vec<Filling>, rows: usize) -> Cells {
             let lens: Vec<usize> = coefficients.iter().map(Vec::len).collect();
             Cells::Decimal(Decimals {
                 scales: join_scales(&scales, &lens),
-                coefficients: Coefficients::Narrow(concatenate(coefficients, rows)),
+                coefficients: join_coefficients(coefficients, &scales, rows),
             })
         }
     }
+}
+
+fn join_coefficients(parts: Vec<Vec<i64>>, scales: &[GrowingScales], rows: usize) -> Coefficients {
+    if scales.iter().all(|part| part.wide.is_empty()) {
+        return Coefficients::Narrow(concatenate(parts, rows));
+    }
+    let mut all: Vec<i128> = Vec::with_capacity(rows);
+    for (part, scales) in parts.iter().zip(scales) {
+        let before = all.len();
+        all.extend(part.iter().map(|value| i128::from(*value)));
+        for (at, value) in &scales.wide {
+            all[before + *at as usize] = *value;
+        }
+    }
+    Coefficients::Wide(all)
 }
 
 fn join_scales(parts: &[GrowingScales], lens: &[usize]) -> Scales {
@@ -834,7 +875,9 @@ mod tests {
     }
 
     fn originals(column: &Column) -> Vec<serde_json::Value> {
-        (0..column.len()).map(|i| column.original(i, 0)).collect()
+        (0..column.len())
+            .map(|i| column.original(i, 0, None))
+            .collect()
     }
 
     #[test]

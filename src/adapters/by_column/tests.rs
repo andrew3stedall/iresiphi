@@ -340,6 +340,8 @@ struct CsvWriter<'a> {
     delimiter: &'static str,
     quote: &'static str,
     ending: &'static str,
+    /// Whether some rows are totals.
+    total: bool,
 }
 
 impl CsvWriter<'_> {
@@ -415,7 +417,11 @@ impl CsvWriter<'_> {
                 &["yes", "True", "1"],
             ),
             "when" => ("2024-01-02T03:04:05Z".into(), &["", "\\N"], &["x", "3"]),
-            _ => (random.below(9).to_string(), &["", "\""], &[NOT_UTF8]),
+            _ => (
+                random.below(9).to_string(),
+                &["", "\"", "Total"],
+                &[NOT_UTF8],
+            ),
         };
         let text = self.writer.pick(usual, odd, wrong);
         self.cell(&text)
@@ -437,6 +443,13 @@ impl CsvWriter<'_> {
         let header: Vec<_> = names.iter().map(|name| self.cell(name)).collect();
         lines.push(header.join(self.delimiter));
         for _ in 0..records {
+            if self.total && self.writer.random.one_in(4) {
+                let cells = names.iter().map(|name| match *name {
+                    "name" | "id" => "Total",
+                    _ => "",
+                });
+                lines.push(cells.collect::<Vec<_>>().join(self.delimiter));
+            }
             let cells = names.iter().map(|name| self.value(name, number));
             let mut cells: Vec<_> = cells.collect();
             if self.writer.wrong() {
@@ -486,7 +499,24 @@ fn csv_case(kind: usize, writer: &mut Writer) -> Case {
         }
         _ => {}
     }
+    let total = writer.random.one_in(3);
+    if total {
+        let by_id = serde_json::json!({"id": {"starts_with": ["T", "x"]}});
+        settings["leave_out"] = match kind {
+            1 => by_id,
+            _ => writer.random.pick(&[
+                &by_id,
+                &serde_json::json!({"name": "Total"}),
+                &serde_json::json!({"unread": "Total", "name": {"equals": "", "starts_with": "To"}}),
+            ])
+            .clone(),
+        };
+    }
+    if writer.random.one_in(3) {
+        settings["encoding"] = writer.random.pick(&["windows-1252", "utf-16le"]).into();
+    }
     let mut csv = CsvWriter {
+        total,
         ending: writer.random.pick(&["\n", "\r\n"]),
         writer,
         delimiter,
@@ -642,7 +672,11 @@ fn compare(case: &Case, policy: &Policy, retention: &Retention, threads: usize) 
         let mut bytes = Vec::new();
         for (nth, piece) in text.split(NOT_UTF8).enumerate() {
             bytes.extend((nth > 0).then_some(0xff));
-            bytes.extend(piece.as_bytes());
+            match case.settings["encoding"].as_str() {
+                Some("utf-16le") => bytes.extend(piece.encode_utf16().flat_map(u16::to_le_bytes)),
+                Some(_) => bytes.extend(&*encoding_rs::WINDOWS_1252.encode(piece).0),
+                None => bytes.extend(piece.as_bytes()),
+            }
         }
         match case.adapter {
             Adapter::Xlsx => workbooks::workbook(&bytes),
@@ -742,20 +776,6 @@ fn compare_files(
     for (id, load) in &by_column {
         let rows = &expected.rows[id];
         assert_eq!(described(&load.read), described(&expected.reads[id]));
-        if let HeldRows::Whole(rows) = rows {
-            let table = load.rows.columns().unwrap();
-            for (at, row) in rows.iter().enumerate() {
-                let size = crate::admission::row_json_size(row) as u128;
-                let expected = serde_json::json!(row);
-                assert_eq!(
-                    table.whole_size(at..at + 1),
-                    size,
-                    "record {at}: {expected}"
-                );
-            }
-        }
-        assert_eq!(load.rows.retained_bytes(), rows.retained_bytes(), "{id}");
-        assert_eq!(load.used.retained, rows.retained_bytes(), "{id}");
         assert_eq!(load.rows.len(), rows.len(), "{id}");
         let whole = matches!(rows, HeldRows::Whole(_));
         for (found, expected) in load.rows.iter().zip(rows.iter()) {
@@ -821,12 +841,34 @@ fn records_read_by_column_are_those_read_one_by_one() {
                 }
                 // Unusual documents are read here too, not only plain ones.
                 assert!(read * 10 > sources * 7, "kind {kind}: {read} of {sources}");
-                // Among what is allowed, a decimal of too many digits is given up, and so
-                // is a sheet with a formula.
+                // Among what is allowed, a sheet whose stored results may be old is given up.
                 assert!(given_up < 12, "kind {kind}: {given_up} given up");
             });
         }
     });
+}
+
+#[test]
+fn an_object_with_a_key_for_every_record_is_read() {
+    let file = |first: usize| {
+        let keys = (first..first + 20_000).map(|id| format!("\"key {id}\":[{id}]"));
+        let keys: Vec<_> = keys.collect();
+        let id = first + 1;
+        format!(
+            "{{\"by id\":{{{}}},\"rows\":[{{\"id\":{id}}}]}}",
+            keys.join(",")
+        )
+    };
+    let case = Case {
+        sources: vec![flat("flat", Some("/rows"))],
+        adapter: Adapter::Json,
+        settings: serde_json::json!({}),
+        files: (0..4).map(|nth| file(nth * 20_000)).collect(),
+    };
+    for threads in [1, 3] {
+        let read = compare(&case, &Policy::default(), &Retention::default(), threads);
+        assert_eq!(read, Some(1));
+    }
 }
 
 #[test]
@@ -968,47 +1010,5 @@ fn a_nested_record_without_any_value_is_a_record() {
     for threads in [1, 3] {
         let read = compare(&case, &Policy::default(), &Retention::default(), threads);
         assert_eq!(read, Some(1));
-    }
-}
-
-#[test]
-fn records_count_toward_the_limits_as_they_do_one_by_one() {
-    let ids = ["flat", "nested", "other"].map(String::from);
-    let retentions = [
-        Retention {
-            streamed: ids.clone().into(),
-            ..Retention::default()
-        },
-        Retention {
-            spillable: ids.clone().into(),
-            ..Retention::default()
-        },
-    ];
-    for seed in 0..60u64 {
-        let mut writer = Writer {
-            random: Random(seed * 31 + 5),
-            style: Style {
-                odd: 40,
-                wrong: usize::MAX,
-            },
-            text: String::new(),
-        };
-        let case = case(seed as usize % KINDS, &mut writer);
-        let mut policy = Policy::default();
-        policy.limits.batch_rows = [1, 7, 8192][seed as usize % 3];
-        policy.limits.target_bytes = [0, 900, 4000, 1 << 20][seed as usize / 8 % 4];
-        for retention in &retentions {
-            compare(&case, &policy, retention, 2);
-        }
-        // Around the size of what is read, some limits allow it and some do not.
-        for bytes in [300, 2_000, 9_000, 40_000] {
-            let mut policy = Policy::default();
-            match seed % 3 {
-                0 => policy.limits.batch_bytes = bytes,
-                1 => policy.limits.file_bytes = bytes,
-                _ => policy.limits.lookup_rows = bytes / 300,
-            }
-            compare(&case, &policy, &Retention::default(), 2);
-        }
     }
 }

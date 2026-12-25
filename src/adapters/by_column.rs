@@ -31,7 +31,6 @@ use super::{
     csv_settings::{CSV_SETTINGS, CsvDialect},
     files::{read_into, read_large},
     formats::{DATE_FORMAT, Formats, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
-    leave_out::LEAVE_OUT,
     loading::{Load, SourceReader},
     materialize::is_remote,
     micros,
@@ -39,7 +38,7 @@ use super::{
     snapshots::{document_keys, nested_owners},
     xlsx_settings::{XlsxSettings, xlsx_settings},
 };
-use crate::columns::{self, Part, SheetColumn};
+use crate::columns::{self, Formulas, Part, SheetColumn};
 use crate::digest;
 use crate::fingerprints::{Fingerprint, Hashing};
 use crate::model::*;
@@ -141,7 +140,7 @@ impl Layout {
                 let dialect = CsvDialect::from_binding(binding).ok()?;
                 // Zeros follow a text that is read here.
                 let marks = [dialect.delimiter, dialect.quote];
-                (!dialect.converted && !marks.contains(&0)).then_some(Self::Csv(dialect))
+                (!marks.contains(&0)).then_some(Self::Csv(dialect))
             }
             Adapter::Xlsx => {
                 let settings = xlsx_settings(source, binding).ok()?;
@@ -165,10 +164,12 @@ impl Group<'_> {
 
     /// Whether each file is shared out by itself, however small it is.
     fn shares_every_file(&self) -> bool {
-        matches!(
-            self.layout,
-            Layout::Sheet(_) | Layout::Arrays | Layout::Tables
-        )
+        match &self.layout {
+            Layout::Sheet(_) | Layout::Arrays | Layout::Tables => true,
+            // Its text needs room of its own.
+            Layout::Csv(dialect) => dialect.converted,
+            Layout::Json => false,
+        }
     }
 
     /// Consecutive files each, so that what the jobs read comes in the order of the source.
@@ -279,9 +280,9 @@ fn readable<'a>(
     binding: &Binding,
 ) -> Option<(Layout, Cow<'a, Source>, Formats, Arc<str>)> {
     let known = |setting: &&str| match binding.adapter {
-        Adapter::Csv => CSV_SETTINGS.contains(setting) && *setting != LEAVE_OUT,
+        Adapter::Csv => CSV_SETTINGS.contains(setting),
         // Its other settings are looked at when the binding is read.
-        Adapter::Xlsx => *setting != LEAVE_OUT,
+        Adapter::Xlsx => true,
         Adapter::Sqlite => ["table", TIMEZONE].contains(setting),
         _ => [DATE_FORMAT, TIMESTAMP_FORMAT, TIMEZONE, NUMBER_FORMAT].contains(setting),
     };
@@ -547,6 +548,10 @@ struct Workbook {
     columns: Vec<SheetColumn>,
     /// The bytes that its parts expand to.
     expanded: usize,
+    /// Whether the results of its formulas may be old.
+    recalculates: bool,
+    /// Those of its sheet, if it has any.
+    formulas: Option<Arc<Formulas>>,
 }
 
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
