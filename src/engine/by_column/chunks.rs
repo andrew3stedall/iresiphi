@@ -164,6 +164,25 @@ impl<'c, 'a> Chunk<'c, 'a> {
         expressions.evaluate(expr)
     }
 
+    /// Leave out the lines for which `predicate` is not true, before anything is calculated.
+    /// It is about the records themselves, so a line fails that needs a total for it. None
+    /// when one fails.
+    pub(super) fn keep_eligible(&mut self, predicate: &'a Expr) -> Option<()> {
+        let no_total = Found {
+            values: Vector::one(Cell::Null)?,
+            failed: Some(vec![true; self.rows]),
+        };
+        let expressions = Expressions {
+            rows: self.rows,
+            features: self.features,
+            field: &|source, field, path| self.field((source, field, path), false),
+            total: &|_| Some(no_total.clone()),
+        };
+        let eligible = self.selects(&expressions.evaluate(predicate)?)?;
+        self.keep(eligible);
+        Some(())
+    }
+
     /// What `expression` comes to. A total over details that fails, fails it also where the
     /// expression does not use the total.
     pub(super) fn whole(
@@ -198,7 +217,7 @@ impl<'c, 'a> Chunk<'c, 'a> {
         Some(selected.contains(&false).then_some(selected))
     }
 
-    /// Leave out the lines that `kept` does not mark, before anything is calculated.
+    /// Leave out the lines that `kept` does not mark.
     pub(super) fn keep(&mut self, kept: Option<Vec<bool>>) {
         if let Some(kept) = kept {
             let rows = marked(&kept);

@@ -211,8 +211,7 @@ impl<'a> ColumnPlan<'a> {
         let mut out = plan.begin(lines.clone(), unwritten);
         let mut lines = Chunk::new(&self.columns, &plan.features, &output.id, lines);
         if let Some(predicate) = &output.eligibility {
-            let eligible = lines.selects(&lines.evaluate(predicate, false)?)?;
-            lines.keep(eligible);
+            lines.keep_eligible(predicate)?;
         }
         if lines.rows == 0 {
             return Some(out);

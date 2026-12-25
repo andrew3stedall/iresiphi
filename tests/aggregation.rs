@@ -586,6 +586,26 @@ fn empty_detail_sets_and_all_null_observations_follow_decision7() {
     );
 }
 
+/// Eligibility is about the records themselves. A total is refused also when a column has
+/// calculated the same one, but not where the condition does without it.
+#[test]
+fn eligibility_that_needs_a_total_fails() {
+    let mut l = ledger();
+    let total = detail("line_components", "sum", Some("amount"));
+    l.doc["features"] = json!([{"id": "cost", "expr": total}]);
+    let cost = json!({"op": "feature", "id": "cost"});
+    l.add_column("cost", cost.clone());
+    let known = json!({"op": "not", "expr": {"op": "is_null", "expr": cost}});
+    let never = json!({"op": "literal", "value": {"kind": "boolean", "value": false}});
+    l.output()["eligibility"] = json!({"op": "and", "left": never, "right": known.clone()});
+    assert!(l.succeeded().tables["review"].is_empty());
+    l.output()["eligibility"] = known;
+    let report = l.run();
+    assert_eq!(failure(&report), "UNSUPPORTED_OPERATION");
+    let subject = report.diagnostics[0].subject.as_deref();
+    assert_eq!(subject, Some("output:review/eligibility"));
+}
+
 #[test]
 fn empty_anchor_population_succeeds_with_zero_counts_and_no_manufactured_groups() {
     let mut l = ledger();
