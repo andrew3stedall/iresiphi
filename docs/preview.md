@@ -103,6 +103,33 @@ read plus anchor eligibility pushdown, co-located lookup target reduction, and l
 JSON validation scans borrowed document spans to locate headers and the declared
 array without decoding its records; it still reads the encoded document.
 
+JSON, NDJSON, CSV, XLSX, Parquet, Arrow and SQLite files on disk, and JSON documents in
+memory, are read by column. Each record is decoded once. The
+values of each field are held next to each other, and lookups, lines, groups, windows and
+allocations are calculated on those columns, many records at a time. The read record says so under
+`by_column`, and the source is neither streamed nor spilled. Results, evidence,
+diagnostics and `retained_result_bytes` are what they are when records are read one at a
+time, and a source counts the same toward the limits.
+
+A source is read one record at a time instead, as described below, when something in it
+is wrong, so that the error says what and where. So is one with:
+
+- the `leave_out` setting;
+- a CSV file in another encoding than UTF-8;
+- an XLSX sheet with a formula or an error in a cell, or with names of XML elements that
+  have a prefix, such as `<x:row>`;
+- a decimal of more than 18 digits, or a Parquet or Arrow column of 256-bit decimals or of
+  decimals with a negative scale;
+- a SQLite table that SQLite itself has to read, as [sqlite.md](sqlite.md#how-a-table-is-read)
+  says;
+- a relationship target over `limits.target_bytes`, unless its columns take no more memory
+  than that limit and its key records together. With `target_bytes` 0 it is never held by
+  column.
+
+All sources are read so when their columns would not fit in `limits.retained_bytes` with
+what else counts there, and in a run that also reads a remote database. See
+[slice 7](spec/slice-7.md#sources-held-by-column).
+
 The executor streams a source read only as the anchor of outputs: no
 relationship reads it as a target, no detail output or allocation anchors at
 it, and no population or allocation takes recipients or a quantity from it. It
@@ -151,10 +178,10 @@ The policy sets allowed read and output roots and these limits. The values below
 | `lookup_rows` | 1,000,000 | Rows of each other source |
 | `candidate_pairs` | 10,000,000 | Qualified lookup candidates, and candidate plus detail evidence records |
 | `output_bytes` | 512 MiB | Serialized results and evidence, and bundle bytes |
-| `retained_bytes` | 256 MiB | Retained source materialization and memory results (a streamed anchor or spilled source counts the memory its key records take; a bundle run retains no results), and the rows of an output that a later output still has to read |
+| `retained_bytes` | 256 MiB | Retained source materialization and memory results (a streamed anchor or spilled source counts the memory its key records take, also when it is held by column; a bundle run retains no results), and the rows of an output that a later output still has to read |
 | `batch_rows` | 8,192 | Rows per batch |
 | `batch_bytes` | 16 MiB | Decoded bytes per batch; one larger record is rejected |
-| `target_bytes` | 16 MiB | Serialized records of one lookup target or one-to-many detail held in memory; a larger one keeps its key records and reads the rest from a temporary file in `policy.spill_directory` or its SQLite snapshot |
+| `target_bytes` | 16 MiB | Serialized records of one lookup target or one-to-many detail held in memory; a larger one is held by column when that takes no more memory, or keeps its key records and reads the rest from a temporary file in `policy.spill_directory` or its SQLite snapshot |
 | `transfer_keys` | 10,000 | Key values one transfer may send to a lookup target (see [key transfer](sqlite.md#key-transfer-to-a-lookup-target)); never more than 32,766 |
 | `connect_timeout_secs` | 15 s (optional) | Connection timeout for remote database and cloud adapters (minimum 1 s) |
 | `statement_timeout_secs` | 60 s (optional) | Statement or request timeout for remote database and cloud adapters (minimum 1 s) |

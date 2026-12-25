@@ -2,6 +2,8 @@
 //! policies, original cell evidence and bounded package admission. Every case
 //! writes a real `.xlsx` package to disk and reads it through the public
 //! adapter or run seam.
+#[path = "support/read_record.rs"]
+mod read_record;
 #[path = "support/workbook.rs"]
 mod workbook_support;
 use iresiphi::{ExecutionContext, adapters::read_sources, model::*};
@@ -400,12 +402,9 @@ fn a_large_dense_workbook_target_reads_alike_held_and_spilled() {
             "{name}"
         );
     }
-    let spill = |report: &iresiphi::RunReport| {
-        report.manifest["sources"]["enrichment"]
-            .get("spilled")
-            .is_some()
-    };
-    assert!(!spill(&held) && !spill(&encoded) && spill(&spilled));
+    let source = |report: &iresiphi::RunReport| report.manifest["sources"]["enrichment"].clone();
+    assert!(source(&held).get("spilled").is_none() && source(&encoded).get("spilled").is_none());
+    read_record::entry(&source(&spilled), "spilled");
     let last = held
         .evidence
         .iter()

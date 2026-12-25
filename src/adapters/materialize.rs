@@ -3,6 +3,7 @@ use super::{
     SourceRead,
     bindings::in_file,
     budgets::{CONCURRENT_BYTES, Meters, Used, decode_weight, file_sizes, limit},
+    by_column::{self, Sizes},
     check_cancel,
     collector::Keep,
     err,
@@ -16,6 +17,8 @@ use super::{
     values::projected_names,
     xlsx_package::check_declared_size,
 };
+use crate::columns;
+use crate::fingerprints::{Fingerprint, Hashing};
 use crate::held::HeldRows;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,10 +40,35 @@ pub(crate) struct Retention {
 
 /// What reading the sources of a run produced so far.
 #[derive(Default)]
-pub(super) struct Kept {
-    pub(super) rows: BTreeMap<String, HeldRows>,
-    reads: BTreeMap<String, SourceRead>,
-    streams: Streams,
+pub(crate) struct Kept {
+    pub(crate) rows: BTreeMap<String, HeldRows>,
+    pub(crate) reads: BTreeMap<String, SourceRead>,
+    pub(crate) late: Late,
+    pub(crate) streams: Streams,
+}
+
+/// The fingerprints of files whose records were read before they were known.
+#[derive(Default)]
+pub(crate) struct Late {
+    /// Those of the files of each source, which what was read of it does not say yet.
+    of_source: BTreeMap<String, Vec<Fingerprint>>,
+    /// The threads that find them.
+    hashing: Option<Hashing>,
+}
+
+impl Late {
+    /// Wait for the fingerprints, and add them to what was read of each source.
+    pub(crate) fn settle(self, reads: &mut BTreeMap<String, SourceRead>) {
+        for (id, files) in self.of_source {
+            if let Some(read) = reads.get_mut(&id) {
+                read.settle(&files);
+            }
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.of_source.is_empty()
+    }
 }
 
 /// Read every source, independent files at the same time, with the results of reading
@@ -53,28 +81,73 @@ pub(super) fn materialize_sources(
     cancel: &AtomicBool,
     retention: &Retention,
 ) -> Result<Kept> {
-    let mut used = Used::default();
     // Placement is decided from declarations and policy before any source opens.
     let plan = crate::placement::plan(recipe, bindings, policy)?;
-    check_sizes(recipe, bindings, policy, cancel)?;
-    let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut used.input, cancel)?;
-    let json = nested_snapshots(recipe, bindings, policy, &mut used.input, cancel)?;
-    let checked = local_groups(recipe, bindings, policy, &plan, &snapshots, cancel)?;
-    let reader = SourceReader {
+    let run = SourceReader {
         recipe,
         bindings,
         policy,
         plan: &plan,
+        snapshots: &BTreeMap::new(),
+        json: &BTreeMap::new(),
+        checked: &BTreeMap::new(),
+        retention,
+        cancel,
+    };
+    let threads = crate::parallel::workers();
+    // One thread does one thing after another, so it hashes each file when it has read it.
+    let hashing = Hashing::new(if threads > 1 { threads } else { 0 });
+    let by_column = match columns::used() {
+        true => by_column::read(&run, threads, Sizes::of_run(), &hashing),
+        false => BTreeMap::new(),
+    };
+    let mut kept = match read_all(&run, by_column)? {
+        Some(kept) => kept,
+        // Together with the others, a source read by column takes more than the limits
+        // allow. Read in order, that is an error or not.
+        None => read_all(&run, BTreeMap::new())?.expect("every source was read in order"),
+    };
+    kept.late.hashing = Some(hashing);
+    Ok(kept)
+}
+
+/// Read the sources of a run that are not among those `by_column`, and give all of them.
+/// None when one read by column does not fit the limits after those before it.
+pub(super) fn read_all(
+    run: &SourceReader<'_>,
+    mut by_column: BTreeMap<String, Load>,
+) -> Result<Option<Kept>> {
+    let SourceReader {
+        recipe,
+        bindings,
+        policy,
+        plan,
+        retention,
+        cancel,
+        ..
+    } = *run;
+    let read: BTreeSet<String> = by_column.keys().cloned().collect();
+    let mut used = Used::default();
+    check_sizes(recipe, bindings, policy, &read, cancel)?;
+    let snapshots = sqlite_snapshots(recipe, bindings, policy, &read, &mut used.input, cancel)?;
+    let json = nested_snapshots(recipe, bindings, policy, &read, &mut used.input, cancel)?;
+    let checked = local_groups(recipe, bindings, policy, plan, &snapshots, cancel)?;
+    let reader = SourceReader {
+        recipe,
+        bindings,
+        policy,
+        plan,
         snapshots: &snapshots,
         json: &json,
         checked: &checked,
         retention,
         cancel,
     };
-    let order = reading_order(recipe, &plan);
+    let order = reading_order(recipe, plan);
     let independent = |source: &Source| {
         let binding = bindings.get(&source.id);
         !plan.transfers.contains_key(&source.id)
+            && !read.contains(&source.id)
             && binding.is_some_and(|b| b.adapter != Adapter::Sqlite)
     };
     let files: Vec<&Binding> = order
@@ -84,10 +157,7 @@ pub(super) fn materialize_sources(
         .collect();
     let (workers, meters) = share_workers(&files, used.input);
     // A live remote source is read once, in source order, within the remaining budgets.
-    let threads = if bindings
-        .values()
-        .any(|binding| binding.adapter.is_remote_database() || binding.adapter == Adapter::Onelake)
-    {
+    let threads = if bindings.values().any(is_remote) {
         1
     } else {
         workers
@@ -102,7 +172,8 @@ pub(super) fn materialize_sources(
         })
     };
     let mut kept = Kept::default();
-    crate::parallel::ordered(
+    let mut outgrown = false;
+    let all = crate::parallel::ordered(
         threads,
         |source: &Source| (source, read_alone(source)),
         |submit| order.iter().try_for_each(|source| submit(*source)),
@@ -111,6 +182,14 @@ pub(super) fn materialize_sources(
             let binding = bindings
                 .get(&source.id)
                 .ok_or_else(|| err("MISSING_BINDING", format!("missing binding {}", source.id)))?;
+            let alone = match by_column.remove(&source.id) {
+                Some(load) if !fits(&used, &load.used, policy) => {
+                    outgrown = true;
+                    return Err(err("RESOURCE_LIMIT", "read in order instead"));
+                }
+                Some(load) => Some(Ok(load)),
+                None => alone,
+            };
             // A read that fits what is left of every budget is what reading in order
             // would have produced. Any other, failed ones included, is done again in
             // order for its result.
@@ -123,23 +202,33 @@ pub(super) fn materialize_sources(
             kept.add(source, binding, load, &reader);
             Ok(())
         },
-    )?;
+    );
+    if outgrown {
+        return Ok(None);
+    }
+    all?;
     if kept.streams.reads_snapshots() {
         kept.streams.snapshots = snapshots;
     }
-    Ok(kept)
+    Ok(Some(kept))
+}
+
+/// Whether a source is a database or a table elsewhere, which may change between two reads.
+pub(super) fn is_remote(binding: &Binding) -> bool {
+    binding.adapter.is_remote_database() || binding.adapter == Adapter::Onelake
 }
 
 /// Fail before any source is read when a file is larger than the policy allows, so that
 /// the last one does not fail only after the others were read. A file that cannot be
-/// opened is reported when its source is read.
+/// opened is reported when its source is read. Those in `read` are read already.
 fn check_sizes(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
+    read: &BTreeSet<String>,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    for source in &recipe.sources {
+    for source in recipe.sources.iter().filter(|s| !read.contains(&s.id)) {
         let Some(binding) = bindings.get(&source.id) else {
             continue;
         };
@@ -277,7 +366,10 @@ fn fits(used: &Used, alone: &Used, policy: &Policy) -> bool {
     let limits = &policy.limits;
     used.input.saturating_add(alone.input) <= limits.input_bytes
         && used.expanded.saturating_add(alone.expanded) <= limits.xlsx_bytes
-        && used.retained.saturating_add(alone.peak) <= limits.retained_bytes
+        && [used.held, alone.peak, alone.held]
+            .iter()
+            .fold(used.retained, |sum, more| sum.saturating_add(*more))
+            <= limits.retained_bytes
 }
 
 /// Count a source that was read on its own, and leave it with the limits it would have
@@ -287,6 +379,7 @@ fn count_alone(mut load: Load, used: &mut Used, policy: &Policy) -> Load {
     used.input += load.used.input;
     used.expanded += load.used.expanded;
     used.retained += load.used.retained;
+    used.held += load.used.held;
     load
 }
 
@@ -296,6 +389,9 @@ impl Kept {
         let id = || source.id.clone();
         let mut rows = load.rows;
         self.reads.insert(id(), load.read);
+        if !load.late.is_empty() {
+            self.late.of_source.insert(id(), load.late);
+        }
         self.streams.eligible.extend(load.eligible);
         self.streams.periods.extend(load.periods);
         if let Some(store) = load.spill {
@@ -309,6 +405,8 @@ impl Kept {
             self.streams.targets.insert(id(), target);
         }
         match reader.keep(source, binding) {
+            // Its records are all here, so no output reads the source again.
+            Keep::Keys if rows.columns().is_some() => {}
             Keep::Keys => {
                 let deferred = Deferred {
                     source: source.clone(),
@@ -348,7 +446,14 @@ pub fn read_sources_observed(
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<(BTreeMap<String, Vec<Row>>, BTreeMap<String, SourceRead>)> {
-    let (rows, reads, _) = read_for_run(recipe, bindings, policy, cancel, &Retention::default())?;
+    let retention = Retention::default();
+    let Kept {
+        rows,
+        mut reads,
+        late,
+        ..
+    } = read_for_run(recipe, bindings, policy, cancel, &retention)?;
+    late.settle(&mut reads);
     let whole = rows.into_iter().map(|(id, rows)| (id, rows.into_whole()));
     Ok((whole.collect(), reads))
 }
@@ -362,17 +467,7 @@ pub(crate) fn read_for_run(
     policy: &Policy,
     cancel: &AtomicBool,
     retention: &Retention,
-) -> Result<(
-    BTreeMap<String, HeldRows>,
-    BTreeMap<String, SourceRead>,
-    Streams,
-)> {
+) -> Result<Kept> {
     let expanded = super::cloud_store::expand_bindings(bindings, policy, cancel)?;
-    let bindings = &expanded;
-    let Kept {
-        rows,
-        reads,
-        streams,
-    } = materialize_sources(recipe, bindings, policy, cancel, retention)?;
-    Ok((rows, reads, streams))
+    materialize_sources(recipe, &expanded, policy, cancel, retention)
 }

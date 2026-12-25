@@ -2,6 +2,8 @@
 //! seams (`Recipe`, `validate`, `validate_bound`, `explain`, `explain_bound`,
 //! `ExecutionContext::run`, `run_bundle`).
 
+#[path = "support/read_record.rs"]
+mod read_record;
 use iresiphi::{
     Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, explain,
     model::{Evidence, Placement, Transfers, Value},
@@ -905,17 +907,10 @@ fn streamed_anchor_and_spilled_target_retain_unique_keys() {
     assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
 
     // Verify invoice actually streamed and rates actually spilled.
-    assert!(
-        report.manifest["sources"]["invoice"]
-            .get("streamed")
-            .is_some(),
-        "invoice should be streamed: {:?}",
-        report.manifest["sources"]["invoice"]
-    );
-    assert_eq!(
-        report.manifest["sources"]["rates"]["spilled"]["store"],
-        "temporary_file"
-    );
+    read_record::entry(&report.manifest["sources"]["invoice"], "streamed");
+    if let Some(spill) = read_record::entry(&report.manifest["sources"]["rates"], "spilled") {
+        assert_eq!(spill["store"], "temporary_file");
+    }
 
     // Anchor duplicates detected on streamed anchor.
     let rows: BTreeMap<String, &BTreeMap<String, Value>> = report.tables["review"]

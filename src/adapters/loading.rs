@@ -12,7 +12,7 @@ use super::{
     files::{Input, read_bytes_observed},
     identities::check_identities,
     json::JsonRead,
-    key_records::{PeriodKey, Periods, key_fields, period_fields},
+    key_records::{PeriodKey, Periods, key_fields, period_fields, periods_of},
     leave_out::LEAVE_OUT,
     materialize::Retention,
     micros,
@@ -26,10 +26,10 @@ use super::{
     targets::Eligible,
     values::ValueFailures,
 };
+use crate::fingerprints::Fingerprint;
 use crate::held::HeldRows;
 use crate::model::*;
 use crate::placement::{ScanAt, scan_at};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, PoisonError};
@@ -38,6 +38,8 @@ use std::sync::{Arc, PoisonError};
 pub(super) struct Load {
     pub(super) rows: HeldRows,
     pub(super) read: SourceRead,
+    /// The fingerprint of each file, when `read` was made without them.
+    pub(super) late: Vec<Fingerprint>,
     pub(super) spill: Option<Store>,
     pub(super) eligible: BTreeMap<String, Eligible>,
     pub(super) periods: BTreeMap<PeriodKey, Periods>,
@@ -204,14 +206,21 @@ impl Reading<'_> {
 }
 
 /// The fingerprint of a source from those of its files.
-fn fingerprint_of(files: &[FileRead]) -> String {
+fn fingerprint_of(files: &[&str]) -> String {
     match files {
-        [file] => file.fingerprint.clone(),
-        files => {
-            let mut all = Sha256::new();
-            files.iter().for_each(|file| all.update(&file.fingerprint));
-            crate::validation::hex(&all.finalize())
+        [file] => (*file).to_owned(),
+        files => crate::digest::sha256_hex(files.concat().as_bytes()),
+    }
+}
+
+impl SourceRead {
+    /// Say the fingerprint of each file, once it is known.
+    pub(super) fn settle(&mut self, files: &[Fingerprint]) {
+        let files: Vec<&str> = files.iter().map(|file| &**file.get()).collect();
+        for (read, fingerprint) in self.files.iter_mut().zip(&files) {
+            read.fingerprint = (*fingerprint).to_owned();
         }
+        self.fingerprint = fingerprint_of(&files);
     }
 }
 
@@ -278,12 +287,7 @@ impl SourceReader<'_> {
         // A source read only for its periods keeps none of its records.
         let counted = (keep != Keep::Periods).then_some(&mut used.retained);
         check_identities(source, &rows, policy, counted, meters.is_some(), cancel)?;
-        let mut periods = BTreeMap::new();
-        for (field, calendar, bounds) in period_fields(recipe, &source.id) {
-            periods
-                .entry((source.id.clone(), field.clone(), calendar, bounds.cloned()))
-                .or_insert_with(|| Periods::from_rows(&rows, field, calendar, bounds));
-        }
+        let periods = periods_of(recipe, &source.id, &rows);
         let document = reads.iter().any(|read| read.document);
         let sum = |of: fn(&OneRead) -> u64| reads.iter().map(of).sum::<u64>();
         let (access_us, parse_us) = (sum(|read| read.access_us), sum(|read| read.parse_us));
@@ -304,7 +308,10 @@ impl SourceReader<'_> {
             capabilities: adapter_capabilities(binding.adapter, document),
             binding: reading.identity.to_string(),
             formats: declared_format(source, binding).map_err(subject)?,
-            fingerprint: fingerprint_of(&files),
+            fingerprint: {
+                let files = files.iter().map(|file| &*file.fingerprint);
+                fingerprint_of(&files.collect::<Vec<_>>())
+            },
             bytes_read: files.iter().map(|file| file.bytes_read).sum(),
             shared_read: self.shared_with(source, binding, document),
             rows: scanned.as_ref().map_or(rows.len(), |scan| scan.total_rows),
@@ -321,12 +328,14 @@ impl SourceReader<'_> {
             spilled: spill
                 .as_ref()
                 .map(|store| store.describe(recipe, source, rows.len(), policy)),
+            by_column: None,
             periods: (keep == Keep::Periods).then(|| describe_periods(recipe, source, &periods)),
             remote,
         };
         Ok(Load {
             rows,
             read,
+            late: Vec::new(),
             spill,
             eligible,
             periods,
@@ -391,7 +400,7 @@ impl SourceReader<'_> {
             |done: Result<(OneRead, Chunk<'_>, Used)>| {
                 check_cancel(self.cancel)?;
                 number += 1;
-                let mut collect = || {
+                let collect = || {
                     let (mut read, chunk, alone) = done?;
                     used.input = used.input.saturating_add(alone.input);
                     let before = collector.count();
@@ -793,7 +802,7 @@ impl SourceReader<'_> {
     }
 
     /// The most records `source` may have, which depends on what reads it.
-    fn row_limit(&self, source: &Source) -> usize {
+    pub(super) fn row_limit(&self, source: &Source) -> usize {
         let limits = &self.policy.limits;
         let mut outputs = self.recipe.outputs.iter();
         let mut relationships = self.recipe.relationships.iter();
@@ -864,7 +873,12 @@ impl SourceReader<'_> {
     }
 
     /// The other sources of the run that read the same file as `source`.
-    fn shared_with(&self, source: &Source, binding: &Binding, document: bool) -> Vec<String> {
+    pub(super) fn shared_with(
+        &self,
+        source: &Source,
+        binding: &Binding,
+        document: bool,
+    ) -> Vec<String> {
         let own: Vec<_> = document_keys(binding).collect();
         let same_file = |other: &Binding| {
             crate::placement::colocated(binding, other)

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::held::{HeldRows, KeyTable, key_size};
 use crate::model::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicUsize;
 
 /// Source `id` and the populations that take their recipients from it. A member
@@ -118,6 +118,21 @@ pub(super) fn period_fields<'r>(
 }
 
 pub(super) type PeriodKey = (String, String, Calendar, Option<PeriodBoundaries>);
+
+/// The periods that populations take from the records of source `id`.
+pub(super) fn periods_of(
+    recipe: &Recipe,
+    id: &str,
+    rows: &HeldRows,
+) -> BTreeMap<PeriodKey, Periods> {
+    let mut periods = BTreeMap::new();
+    for (field, calendar, bounds) in period_fields(recipe, id) {
+        periods
+            .entry((id.to_owned(), field.clone(), calendar, bounds.cloned()))
+            .or_insert_with(|| Periods::from_rows(rows, field, calendar, bounds));
+    }
+    periods
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct PeriodInterval {

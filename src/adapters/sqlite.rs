@@ -19,10 +19,10 @@ use super::{
 };
 use crate::model::*;
 use crate::placement::{Pushed, ScanAt, SqlValue, column, quoted};
-use rusqlite::{Connection, config::DbConfig, types::ValueRef};
+use bytes::Bytes;
+use rusqlite::{Connection, OptionalExtension, config::DbConfig, types::ValueRef};
 use std::collections::BTreeSet;
 use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What one scan of a SQLite table produced.
@@ -99,7 +99,7 @@ impl Drop for QueryCancellation<'_> {
 pub(super) struct ImageConnection {
     // Declared first, so it is dropped, and closed, before `image` lets the bytes go.
     conn: Connection,
-    _image: Arc<Vec<u8>>,
+    _image: Bytes,
 }
 
 // There is no DerefMut: with `&mut Connection` a caller could put another database in
@@ -113,7 +113,7 @@ impl Deref for ImageConnection {
 }
 
 /// Open the image as a read-only database, which SQLite reads in place.
-pub(super) fn open(image: &Arc<Vec<u8>>) -> Result<ImageConnection> {
+pub(super) fn open(image: &Bytes) -> Result<ImageConnection> {
     if image.is_empty() {
         return Err(err("INVALID_SQLITE", "the database file is empty"));
     }
@@ -148,7 +148,7 @@ pub(super) fn open(image: &Arc<Vec<u8>>) -> Result<ImageConnection> {
         .map_err(sql_error)?;
     Ok(ImageConnection {
         conn,
-        _image: Arc::clone(image),
+        _image: image.clone(),
     })
 }
 
@@ -201,6 +201,104 @@ fn table<'a>(conn: &Connection, source: &'a Source, binding: &Binding) -> Result
         rowid,
         columns,
     })
+}
+
+/// Where the records of a table are in its database file, and what each of them holds.
+pub(super) struct StoredTable {
+    /// The number of the page from which all others of the table are found.
+    pub(super) root: u32,
+    /// The columns of a record, in its order.
+    pub(super) columns: Vec<StoredColumn>,
+    /// Whether SQLite may count the records of the table elsewhere, in an index.
+    pub(super) is_indexed: bool,
+}
+
+pub(super) struct StoredColumn {
+    pub(super) name: String,
+    /// Whether the value is the rowid, so that a record does not hold it.
+    pub(super) is_rowid: bool,
+    /// Whether SQLite may make a float of a whole number that a record holds.
+    pub(super) reads_real: bool,
+    /// Whether the value is missing in a record from before the column was added.
+    pub(super) null_before: bool,
+}
+
+/// How the table that `source` reads is stored. None when a record holds something else than
+/// the values that SQLite gives for its columns, one after another.
+pub(super) fn stored(
+    conn: &Connection,
+    source: &Source,
+    binding: &Binding,
+) -> Result<Option<StoredTable>> {
+    let table = table(conn, source, binding)?;
+    let name = &table.name;
+    let encoding: String = conn
+        .query_row("PRAGMA encoding", [], |r| r.get(0))
+        .map_err(sql_error)?;
+    let root: Option<u32> = conn
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    // Every primary key has an index, except one that is the rowid.
+    let (is_indexed, key_is_indexed): (bool, bool) = conn
+        .query_row(
+            "SELECT count(*) > 0, total(origin = 'pk') > 0 FROM pragma_index_list(?1)",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(sql_error)?;
+    let mut info = conn
+        .prepare(
+            "SELECT name, type, pk > 0, dflt_value IS NULL, hidden FROM pragma_table_xinfo(?1) ORDER BY cid",
+        )
+        .map_err(sql_error)?;
+    let mut generated = false;
+    let columns = info
+        .query_map([name], |r| {
+            let kind = r.get::<_, String>(1)?.to_ascii_uppercase();
+            let is_key: bool = r.get(2)?;
+            generated |= r.get::<_, i64>(4)? != 0;
+            Ok(StoredColumn {
+                name: r.get(0)?,
+                is_rowid: is_key && !key_is_indexed,
+                reads_real: ["REAL", "FLOA", "DOUB"]
+                    .iter()
+                    .any(|part| kind.contains(part)),
+                null_before: r.get(3)?,
+            })
+        })
+        .map_err(sql_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(sql_error)?;
+    let plain = encoding == "UTF-8" && !generated;
+    Ok(root.filter(|_| plain).map(|root| StoredTable {
+        root,
+        columns,
+        is_indexed,
+    }))
+}
+
+/// How many records the table that `source` reads has.
+pub(super) fn count(
+    conn: &Connection,
+    source: &Source,
+    binding: &Binding,
+    cancel: &AtomicBool,
+) -> Result<usize> {
+    let _cancellation = QueryCancellation::install(conn, cancel);
+    count_of(conn, &table(conn, source, binding)?)
+}
+
+fn count_of(conn: &Connection, table: &Table<'_>) -> Result<usize> {
+    let count = format!("SELECT count(*) FROM {}", quoted(&table.name));
+    let count: i64 = conn
+        .query_row(&count, [], |r| r.get(0))
+        .map_err(sql_error)?;
+    Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
 /// The columns of an ordinary table, which are the only ones that are read.
@@ -719,9 +817,7 @@ pub(super) fn read(
     }
     let filter = pushed.filter(|_| fallback.is_none());
     check_cancel(cancel)?;
-    let total_rows: i64 = conn
-        .query_row(&format!("SELECT count(*) FROM {name}"), [], |r| r.get(0))
-        .map_err(sql_error)?;
+    let total_rows = count_of(conn, &table)?;
     let selected = table
         .columns
         .iter()
@@ -783,7 +879,7 @@ pub(super) fn read(
         }),
     });
     Ok(Scan {
-        total_rows: usize::try_from(total_rows).unwrap_or(usize::MAX),
+        total_rows,
         placement,
         checked,
     })
@@ -809,7 +905,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     /// The bytes of a database with one table of `megabytes` rows, each 1 MiB.
-    fn image(megabytes: usize) -> Arc<Vec<u8>> {
+    fn image(megabytes: usize) -> Bytes {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image.db");
         let conn = Connection::open(&path).unwrap();
@@ -820,7 +916,7 @@ mod tests {
                 .unwrap();
         }
         conn.close().unwrap();
-        Arc::new(std::fs::read(path).unwrap())
+        std::fs::read(path).unwrap().into()
     }
 
     #[test]

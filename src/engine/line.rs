@@ -1,6 +1,7 @@
 //! Calculate one line of an output: its columns, how its lookups came out, whether
 //! the output selects it, and where its values go.
 use super::{
+    by_column::Note,
     caused_by_record, check,
     checks::ClashGroup,
     expressions::{LineTotals, OutputExpression},
@@ -110,7 +111,7 @@ impl<'a> LinePlan<'a> {
         index: usize,
         chunk: &Chunk<'_>,
         out: &mut Lines,
-        next: &mut Option<(&LinePlan<'a>, Lines)>,
+        next: &mut Option<(&LinePlan<'a>, Lines<'a, '_>)>,
     ) -> Result<()> {
         check(self.inputs.cancel)?;
         let Some(begun) = self.begin_line(index, chunk)? else {
@@ -172,7 +173,7 @@ impl<'a> LinePlan<'a> {
         line.allocated(&mut values.named);
         let clashes = line.clashes();
         let settled = line.settle();
-        let causes = if self.grouped() || self.kept() {
+        let mut causes = if self.grouped() || self.kept() {
             line.causes()
         } else {
             vec![]
@@ -190,6 +191,14 @@ impl<'a> LinePlan<'a> {
                 .map_err(|e| tag_filter(e, output))?,
             None => false,
         };
+        let is_apart = out.apart.is_some();
+        if let Some(apart) = &mut out.apart {
+            apart.push(Note {
+                status: settled.status,
+                reason: settled.reason.clone(),
+                causes: std::mem::take(&mut causes),
+            });
+        }
         if excluded {
             if !self.kept() || (resolved && !full_evidence) {
                 return Ok(());
@@ -222,9 +231,11 @@ impl<'a> LinePlan<'a> {
             let key: smallvec::SmallVec<[&Value; 8]> = self.key_names.iter().map(named).collect();
             let keys = self.key_names.iter().copied().zip(key.iter().copied());
             grouping = recorded.then(|| GroupInputs::new(output, keys, &inputs));
-            let standing = settled.status.into();
-            out.grouped.push(index, &key, standing, causes, inputs)?;
-        } else if !excluded {
+            if !is_apart {
+                let standing = settled.status.into();
+                out.grouped.push(index, &key, standing, causes, inputs)?;
+            }
+        } else if !excluded && !is_apart {
             self.write(values, &settled, causes, reference, out)?;
         }
         if recorded {
@@ -541,10 +552,10 @@ impl<'p> Line<'p, '_> {
     /// through a lookup, so it also reports the outcomes which that lookup carries.
     fn allocated(&mut self, values: &mut BTreeMap<String, Value>) {
         for allocated in &self.plan.allocations {
-            let assignment = &allocated.outcome.members[self.index];
+            let assignment = allocated.outcome.member(self.index);
             values.insert(allocated.declared.name.clone(), assignment.value.clone());
-            let weight = &allocated.weight_reasons[self.index];
-            self.reasons.extend(weight.iter().cloned());
+            let weight = allocated.weight_reasons.get(&self.index);
+            self.reasons.extend(weight.into_iter().flatten().cloned());
             if let Some(reason) = &assignment.unresolved {
                 self.reasons.push(Outcome {
                     status: RowStatus::Unmatched,

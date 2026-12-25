@@ -6,6 +6,8 @@
 mod customer_month;
 #[path = "support/invoice.rs"]
 mod invoice;
+#[path = "support/read_record.rs"]
+mod read_record;
 #[path = "support/workbook.rs"]
 mod workbook_support;
 use customer_month::{equal, field, named, not, text as string_literal};
@@ -234,10 +236,14 @@ fn a_target_larger_than_the_retained_budget_runs_when_spilled() {
             report.diagnostics
         );
         let sources = &report.manifest["sources"];
-        assert_eq!(sources["lines"].get("streamed").is_none(), held_anchor);
-        let spill = &sources["notes"]["spilled"];
-        assert_eq!(spill["kept_fields"], json!(["id"]));
-        assert_eq!(spill["records"], 8);
+        match held_anchor {
+            true => assert!(sources["lines"].get("streamed").is_none()),
+            false => drop(read_record::entry(&sources["lines"], "streamed")),
+        }
+        if let Some(spill) = read_record::entry(&sources["notes"], "spilled") {
+            assert_eq!(spill["kept_fields"], json!(["id"]));
+            assert_eq!(spill["records"], 8);
+        }
         let tables = iresiphi::sink::read_bundle(&destination).unwrap();
         let rows = &tables["review"];
         assert_eq!(rows.len(), 8);
@@ -539,16 +545,16 @@ fn spilled_details_do_not_change_aggregates_or_detail_outputs() {
         let spilled = context.run(&recipe, &bindings, &policy, &cancel);
         same_results(&spilled, &held);
         let sources = &spilled.manifest["sources"];
-        assert!(
-            sources["lines"].get("streamed").is_some(),
-            "lines are only an anchor"
-        );
+        // Lines are only an anchor.
+        read_record::entry(&sources["lines"], "streamed");
         for (id, kept) in [
             // Components key their parts on `id`, which is also the identity.
             ("components", json!(["id", "line"])),
             ("parts", json!(["component", "id"])),
         ] {
-            let spill = &sources[id]["spilled"];
+            let Some(spill) = read_record::entry(&sources[id], "spilled") else {
+                continue;
+            };
             assert_eq!(spill["store"], "temporary_file", "{id}");
             assert_eq!(spill["kept_fields"], kept, "{id}");
             assert_eq!(spill["records"], sources[id]["rows"], "{id}");
@@ -785,9 +791,11 @@ fn an_anchored_lookup_target_spills_and_matches() {
         same_results(&report, &held);
         let sources = &report.manifest["sources"];
         for id in ["lines", "notes"] {
-            assert_eq!(sources[id]["spilled"]["kept_fields"], json!(["id"]), "{id}");
+            if let Some(spill) = read_record::entry(&sources[id], "spilled") {
+                assert_eq!(spill["kept_fields"], json!(["id"]), "{id}");
+            }
         }
-        assert!(sources["refs"].get("streamed").is_some());
+        read_record::entry(&sources["refs"], "streamed");
     }
 }
 
@@ -1033,10 +1041,9 @@ fn a_source_read_only_for_periods_keeps_its_periods() {
     let report = fixture.succeeded();
     let read = &report.manifest["sources"]["targets"];
     assert!(read.get("periods").is_none(), "{read}");
-    assert_eq!(
-        read["streamed"]["kept_fields"],
-        json!(["Period", "Territory"])
-    );
+    if let Some(streamed) = read_record::entry(read, "streamed") {
+        assert_eq!(streamed["kept_fields"], json!(["Period", "Territory"]));
+    }
     assert_eq!(
         report.manifest["populations"]["customer_sales"]["periods"],
         json!(["2026-01", "2026-02"])

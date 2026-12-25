@@ -14,7 +14,7 @@ pub(super) const ITEMS_PER_JOB: usize = 2048;
 
 /// The threads to use for `items` items.
 pub(super) fn threads(items: usize) -> usize {
-    if items > ITEMS_PER_JOB {
+    if items > crate::columns::part_of(ITEMS_PER_JOB) {
         parallel::workers()
     } else {
         1
@@ -53,6 +53,11 @@ impl KeyGroups {
             hashing: self.hashing.clone(),
             ..Self::default()
         }
+    }
+
+    /// The number of the group of each item.
+    pub(super) fn items(&self) -> &[u32] {
+        &self.items
     }
 
     /// The text of every key together.
@@ -191,7 +196,7 @@ impl Arranged {
                 }
                 Ok(items)
             },
-            |submit| self.in_jobs(ITEMS_PER_JOB, submit),
+            |submit| self.in_jobs(ITEMS_PER_JOB, 0, submit),
             |items| {
                 sorted.extend(items?);
                 Ok(())
@@ -202,20 +207,21 @@ impl Arranged {
     }
 
     /// Give `submit` every group, those that follow each other together until they have
-    /// `items` items.
+    /// `items` items. The first ones follow others that have `before` already.
     pub(super) fn in_jobs(
         &self,
         items: usize,
+        mut before: usize,
         submit: &mut dyn FnMut(Range<usize>) -> Result<()>,
     ) -> Result<()> {
         let mut start = 0;
         while start < self.len() {
-            let end = self
-                .starts
-                .partition_point(|&at| at < self.starts[start] + items);
+            let full = (self.starts[start] + items).saturating_sub(before);
+            let end = self.starts.partition_point(|&at| at < full);
             let end = end.clamp(start + 1, self.len());
             submit(start..end)?;
             start = end;
+            before = 0;
         }
         Ok(())
     }
@@ -277,6 +283,43 @@ mod tests {
         assert_eq!(read(groups), [vec![0, 4], vec![1, 3], vec![2]]);
     }
 
+    /// Groups after some that are done already are in the jobs that all of them would have
+    /// had.
+    #[test]
+    fn jobs_after_other_groups_end_where_they_would_with_them() {
+        let sizes = [1, 5, 1, 1, 1, 9, 2, 2, 1, 3, 3, 1];
+        let arranged = |sizes: &[usize]| {
+            let mut groups = KeyGroups::default();
+            for (nth, &size) in sizes.iter().enumerate() {
+                (0..size).for_each(|_| {
+                    groups.push(&format!("{nth:02}"));
+                });
+            }
+            groups.arrange().unwrap()
+        };
+        let jobs = |sizes: &[usize], items, before| {
+            let mut jobs = vec![];
+            let mut submit = |job: Range<usize>| {
+                jobs.push(job.end);
+                Ok(())
+            };
+            arranged(sizes).in_jobs(items, before, &mut submit).unwrap();
+            jobs
+        };
+        for items in 1..8 {
+            let whole = jobs(&sizes, items, 0);
+            for done in 0..sizes.len() {
+                let before = whole.iter().rev().find(|&&end| end <= done);
+                let before = sizes[before.copied().unwrap_or(0)..done].iter().sum();
+                let rest = jobs(&sizes[done..], items, before);
+                let rest: Vec<usize> = rest.iter().map(|end| end + done).collect();
+                let expected: Vec<usize> =
+                    whole.iter().copied().filter(|&end| end > done).collect();
+                assert_eq!(rest, expected, "{items} items after {done} groups");
+            }
+        }
+    }
+
     #[test]
     fn jobs_cover_every_group_once_and_end_when_they_are_full() {
         let mut groups = KeyGroups::default();
@@ -296,7 +339,7 @@ mod tests {
                 jobs.push(job);
                 Ok(())
             };
-            arranged.in_jobs(items, &mut submit).unwrap();
+            arranged.in_jobs(items, 0, &mut submit).unwrap();
             assert_eq!(jobs, expected);
         }
     }

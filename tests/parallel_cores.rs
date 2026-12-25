@@ -30,7 +30,7 @@ fn a_bundle_run_keeps_more_than_one_core_busy() {
         eprintln!("skipped: {cores} CPUs available, the check needs 4");
         return;
     }
-    let mut fixture = generate(&["--lines", "6000"]);
+    let mut fixture = generate(&["--lines", "60000"]);
     let mut limits = fixture.policy.limits.clone();
     limits.batch_rows = 256;
     fixture.policy.limits = limits;

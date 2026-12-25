@@ -3,7 +3,7 @@
 use super::{
     agreement::{candidates_agree_for_rel, read_fields_by_relationship},
     batches::LINE_CHUNK,
-    calculated_keys::{calculate, searched_keys},
+    calculated_keys::{KeyValues, calculate, searched_keys},
     check,
     matched::{MatchLists, Outcomes},
     pairs::{PairFinder, Pairs, Sides},
@@ -16,6 +16,7 @@ use super::{
 };
 use crate::admission::RunControl;
 use crate::cancel::RunPhase;
+use crate::columns::NOWHERE;
 use crate::held::{HeldRows, HeldView};
 use crate::model::*;
 use crate::validation::{key_path, key_reads, relationship_reads};
@@ -29,24 +30,21 @@ use std::sync::atomic::AtomicBool;
 pub(super) struct Bridge<'a> {
     pub(super) targets: HeldView<'a>,
     pub(super) field: &'a str,
-    /// [`UNRESOLVED`] where a lookup on the way did not resolve.
-    pub(super) positions: Vec<usize>,
+    /// [`NOWHERE`] where a lookup on the way did not resolve.
+    pub(super) positions: Arc<Vec<u32>>,
 }
-
-const UNRESOLVED: usize = usize::MAX;
 
 /// A key of the starting side that is no field of its records.
 pub(super) enum DerivedKey<'a> {
     Bridged(Bridge<'a>),
-    /// A value for each record.
-    Calculated(Vec<Value>),
+    Calculated(KeyValues),
 }
 
 impl DerivedKey<'_> {
     pub(super) fn value(&self, i: usize) -> ValueRef<'_> {
         match self {
             Self::Bridged(bridge) => bridge.value(i),
-            Self::Calculated(values) => (&values[i]).into(),
+            Self::Calculated(values) => values.value(i),
         }
     }
 }
@@ -54,8 +52,8 @@ impl DerivedKey<'_> {
 impl Bridge<'_> {
     pub(super) fn value(&self, i: usize) -> ValueRef<'_> {
         match self.positions[i] {
-            UNRESOLVED => ValueRef::Null,
-            position => self.targets.at(position).value(self.field),
+            NOWHERE => ValueRef::Null,
+            position => self.targets.at(position as usize).value(self.field),
         }
     }
 }
@@ -70,6 +68,8 @@ pub(super) struct Matches {
     pub(super) outcomes: BTreeMap<String, Outcomes>,
     /// Detail records claimed by more than one parent.
     pub(super) shared_detail: BTreeMap<String, BTreeSet<usize>>,
+    /// Detail records that no parent claims through a one-to-many relationship, in order.
+    pub(super) missed_detail: BTreeMap<String, Vec<u32>>,
     /// Whether any lookup resolved through several agreeing records.
     pub(super) has_agreements: bool,
 }
@@ -157,6 +157,21 @@ impl<'a> KeyReads<'a> {
                 self.carried.push(outcome);
             }
         }
+    }
+
+    /// Read through the lookup `dependency`, which ended with `outcome`. Gives whether it
+    /// found a record to go on from.
+    fn pass(&mut self, outcome: &Outcome, dependency: &'a str) -> bool {
+        if outcome.status == RowStatus::Matched {
+            self.carry(outcome.carried.iter().cloned());
+            return true;
+        }
+        self.carry(outcome.each());
+        self.blocked = Some(Unresolved {
+            outcome: outcome.clone(),
+            dependency,
+        });
+        false
     }
 
     /// Add what was read after this.
@@ -371,7 +386,7 @@ impl<'a> Matcher<'a, '_> {
             self.policy,
             self.cancel,
         )?;
-        let claims = Claims::count(&sides, &pairs.found);
+        let mut claims = Claims::count(&sides, &mut pairs);
         if rel.strict && !claims.violating.is_empty() {
             return Err(self.violation(&sides, &claims.violating));
         }
@@ -385,19 +400,41 @@ impl<'a> Matcher<'a, '_> {
             self.policy,
             self.cancel,
         )?;
-        let outcomes: Outcomes = (0..sides.left.len())
-            .map(|l| {
+        let to_one = rel.cardinality != Cardinality::OneToMany;
+        let usual = Outcome::new(rel, RowStatus::Matched, None);
+        let outcomes = if to_one || !reads.is_empty() {
+            let records = sides.left.len();
+            // Without these, a record with one match has the usual outcome.
+            let asked: Box<dyn Iterator<Item = usize>> =
+                match reads.is_empty() && claims.shared.is_empty() {
+                    true => pairs.found.not_single(),
+                    false => Box::new(0..records),
+                };
+            Outcomes::new(records, usual, asked, |l| {
                 let reads = reads.get_mut(l).and_then(Option::take);
-                outcome(&sides, &pairs, l, claims.shared[l], agreed[l], reads)
+                let shared = claims.shared.get(l) == Some(&true);
+                let found = pairs.found[l].len();
+                if reads.is_none() && !shared && (found == 1 || found > 1 && !to_one) {
+                    return None;
+                }
+                let agreed = agreed.get(l) == Some(&true);
+                Some(outcome(&sides, &pairs, l, shared, agreed, reads))
             })
-            .collect();
+        } else {
+            let unmatched = Outcome::new(rel, RowStatus::Unmatched, None);
+            Outcomes::by_match(&pairs.found, usual, unmatched)
+        };
         if rel.cardinality != Cardinality::OneToMany {
             self.warn_about_lookups(&sides, &outcomes);
-        } else if !claims.violating.is_empty() {
-            self.warn_about_shared_detail(&sides, &claims.violating);
-            self.matches
-                .shared_detail
-                .insert(rel.id.clone(), claims.shared_targets());
+        } else {
+            if !claims.violating.is_empty() {
+                self.warn_about_shared_detail(&sides, &claims.violating);
+                self.matches
+                    .shared_detail
+                    .insert(rel.id.clone(), claims.shared_targets());
+            }
+            let missed = std::mem::take(&mut claims.missed);
+            self.matches.missed_detail.insert(rel.id.clone(), missed);
         }
         pairs.found.shrink();
         self.matches.candidates.insert(rel.id.clone(), pairs.found);
@@ -422,13 +459,9 @@ impl<'a> Matcher<'a, '_> {
     /// Warn once for each way the lookups of one relationship went wrong.
     fn warn_about_lookups(&mut self, sides: &Sides<'_>, outcomes: &Outcomes) {
         let Relationship { id, from, .. } = sides.rel;
-        let which = |wanted: &dyn Fn(&Outcome) -> bool| -> Vec<usize> {
-            (0..outcomes.len())
-                .filter(|&l| !outcomes[l].inherited && wanted(&outcomes[l]))
-                .collect()
-        };
-        let ambiguous = which(&|o| o.status == RowStatus::Ambiguous);
-        let unmatched = which(&|o| o.status == RowStatus::Unmatched);
+        let which = |status| outcomes.which(|o| !o.inherited && o.status == status);
+        let ambiguous = which(RowStatus::Ambiguous);
+        let unmatched = which(RowStatus::Unmatched);
         self.ambiguous += ambiguous.len();
         self.unmatched += unmatched.len();
         for (affected, code, status, check, what) in [
@@ -456,7 +489,7 @@ impl<'a> Matcher<'a, '_> {
                 self.diagnostics.push(warning.warning().with_check(check));
             }
         }
-        let agreed = which(&|o| o.agreed_duplicates);
+        let agreed = outcomes.which(|o| !o.inherited && o.agreed_duplicates);
         if !agreed.is_empty() {
             self.matches.has_agreements = true;
             self.agreed += agreed.len();
@@ -555,7 +588,7 @@ fn derive_keys<'a>(
                 };
                 let (values, met) = calculate(recipe, rel, calculation, left, read, cancel)?;
                 add_reads(&mut reads, met);
-                DerivedKey::Calculated(values)
+                DerivedKey::Calculated(KeyValues::Each(values))
             }
             None => match bridges.pop() {
                 Some((_, _, bridge, met)) => {
@@ -589,46 +622,68 @@ fn follow<'a>(
     cancel: &AtomicBool,
 ) -> Result<(Bridge<'a>, EachReads<'a>)> {
     let count = left.len();
+    let last = path.last().expect("non-empty path");
+    let reached = relationship(records.recipe, last);
+    let bridge = |positions| Bridge {
+        targets: records.every(&reached.to),
+        field,
+        positions,
+    };
+    // Where a lookup did not resolve, or carries one that did not.
+    let odd =
+        |outcome: &Outcome| outcome.status != RowStatus::Matched || !outcome.carried.is_empty();
     let lookups: Vec<_> = path
         .iter()
-        .map(|&id| (&matches.outcomes[id], &matches.candidates[id], id))
+        .map(|&id| {
+            let outcomes = &matches.outcomes[id];
+            (outcomes, outcomes.odd(odd), &matches.candidates[id], id)
+        })
         .collect();
-    let mut positions = Vec::with_capacity(count);
+    if let [(_, None, MatchLists::Single(found), _)] = lookups[..] {
+        return Ok((bridge(Arc::clone(found)), EachReads::new()));
+    }
     let mut reads = EachReads::new();
+    if let [(outcomes, Some(odd), MatchLists::Single(found), dependency)] = &lookups[..] {
+        let mut positions = found.to_vec();
+        let odd = (0..count).filter(|&i| odd[i]);
+        for (nth, i) in odd.enumerate() {
+            if nth % LINE_CHUNK == 0 {
+                check(cancel)?;
+            }
+            let mut met = KeyReads::default();
+            if !met.pass(&outcomes[i], dependency) {
+                positions[i] = NOWHERE;
+            }
+            if !met.carried.is_empty() {
+                reads.resize(count, None);
+                reads[i] = Some(Box::new(met));
+            }
+        }
+        return Ok((bridge(Arc::new(positions)), reads));
+    }
+    let mut positions = Vec::with_capacity(count);
     for i in 0..count {
         if i % LINE_CHUNK == 0 {
             check(cancel)?;
         }
         let mut position = i;
         let mut met = KeyReads::default();
-        for &(outcomes, candidates, dependency) in &lookups {
-            let outcome = &outcomes[position];
-            if outcome.status != RowStatus::Matched {
-                met.carry(outcome.each());
-                met.blocked = Some(Unresolved {
-                    outcome: outcome.clone(),
-                    dependency,
-                });
-                position = UNRESOLVED;
+        for (outcomes, odd, candidates, dependency) in &lookups {
+            if odd.as_ref().is_some_and(|odd| odd[position])
+                && !met.pass(&outcomes[position], dependency)
+            {
+                position = NOWHERE as usize;
                 break;
             }
-            met.carry(outcome.carried.iter().cloned());
             position = candidates[position][0] as usize;
         }
-        positions.push(position);
+        positions.push(position as u32);
         if !met.carried.is_empty() {
             reads.resize(count, None);
             reads[i] = Some(Box::new(met));
         }
     }
-    let last = path.last().expect("non-empty path");
-    let reached = relationship(records.recipe, last);
-    let bridge = Bridge {
-        targets: records.every(&reached.to),
-        field,
-        positions,
-    };
-    Ok((bridge, reads))
+    Ok((bridge(Arc::new(positions)), reads))
 }
 
 /// The left records with only the keys and the date of `rel`, the derived ones included.
@@ -660,36 +715,54 @@ fn with_derived_fields(
 /// How often the right records of a relationship were matched, where each belongs
 /// to at most one left record.
 struct Claims {
-    /// For each right record, the left records it matched. Empty for many-to-one,
-    /// which shares its targets.
-    uses: Vec<usize>,
-    /// For each left record, whether another one also matched one of its records.
+    /// For each right record, how many left records it matched. Empty for many-to-one,
+    /// which shares its targets, and when none matched several.
+    uses: Vec<u32>,
+    /// The right records that matched none, in order. Empty for many-to-one.
+    missed: Vec<u32>,
+    /// For each left record, whether another one also matched one of its records. Empty
+    /// when no record is shared.
     shared: Vec<bool>,
     /// Left records for which the declared cardinality does not hold.
     violating: Vec<usize>,
 }
 
 impl Claims {
-    fn count(sides: &Sides<'_>, found: &MatchLists) -> Self {
+    fn count(sides: &Sides<'_>, pairs: &mut Pairs) -> Self {
         let cardinality = &sides.rel.cardinality;
-        let exclusive = *cardinality != Cardinality::ManyToOne;
         let mut uses = Vec::new();
-        if exclusive {
-            uses.resize(sides.right.len(), 0usize);
+        let mut repeated = false;
+        let known = pairs.missed.is_some();
+        let mut missed = pairs.missed.take().unwrap_or_default();
+        let found = &pairs.found;
+        if *cardinality == Cardinality::ManyToOne {
+            missed = Vec::new();
+        } else if !known {
+            uses.resize(sides.right.len(), 0u32);
             for r in found.positions() {
+                repeated |= uses[r] > 0;
                 uses[r] += 1;
             }
+            let unused = (0..).zip(&uses).filter(|(_, uses)| **uses == 0);
+            missed.extend(unused.map(|(r, _)| r));
         }
-        let shared: Vec<bool> = found
-            .iter()
-            .map(|f| exclusive && f.iter().any(|&r| uses[r as usize] > 1))
-            .collect();
+        let mut shared = Vec::new();
+        if repeated {
+            let is_shared = |found: &[u32]| found.iter().any(|&r| uses[r as usize] > 1);
+            shared.extend(found.iter().map(is_shared));
+        }
         let to_one = *cardinality != Cardinality::OneToMany;
-        let violating = (0..found.len())
-            .filter(|&l| shared[l] || (to_one && found[l].len() > 1))
-            .collect();
+        let several = to_one && !matches!(found, MatchLists::Single(_));
+        let mut violating = Vec::new();
+        if repeated || several {
+            violating.extend(
+                (0..found.len())
+                    .filter(|&l| shared.get(l) == Some(&true) || (to_one && found[l].len() > 1)),
+            );
+        }
         Self {
             uses,
+            missed,
             shared,
             violating,
         }
@@ -753,7 +826,8 @@ fn own_outcome(sides: &Sides<'_>, pairs: &Pairs, l: usize, shared: bool, agreed:
     }
     match found {
         0 => {
-            let reason = why_unmatched(sides, l, pairs.equal_keys[l]);
+            let equal = pairs.equal_keys.get(l).copied().unwrap_or(0);
+            let reason = why_unmatched(sides, l, equal);
             Outcome::new(rel, RowStatus::Unmatched, Some(reason))
         }
         1 => Outcome::new(rel, RowStatus::Matched, None),

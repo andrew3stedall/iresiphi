@@ -38,10 +38,11 @@ assert allocated['conserved'] is True, allocated
 assert Decimal(allocated['assigned_total']) == Decimal(allocated['source_total']) == Decimal(expected['allocated_target']), allocated
 check = manifest['allocations']['customer_targets']['allocated_target']['check']
 assert check['status'] == 'passed' and check['partitions'] == expected['partitions'], check
-# The population's activity spills over limits.target_bytes, and
-# allocation keeps one entry per member.
-spilled = manifest['sources']['transactions'].get('spilled')
-assert spilled and spilled['records'] == int(expected['transactions']), manifest['sources']['transactions']
+# The population's activity is over limits.target_bytes. Its columns take less memory than
+# that, so it is held by column instead of spilled. Allocation keeps one entry per member.
+transactions = manifest['sources']['transactions']
+assert transactions.get('by_column') and 'spilled' not in transactions, transactions
+assert transactions['rows'] == int(expected['transactions']), transactions
 summary = manifest['allocations']['customer_targets']['allocated_target']
 assert summary['entries'] == expected['members'] and summary['entry_bytes'] > 0, summary
 # Members are derived from their recipient and period, not stored.

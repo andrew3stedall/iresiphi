@@ -849,8 +849,7 @@ pub struct Document {
 }
 impl Document {
     pub fn new(bytes: Vec<u8>) -> Self {
-        use sha2::Digest;
-        let fingerprint = crate::validation::hex(&sha2::Sha256::digest(&bytes));
+        let fingerprint = crate::digest::sha256_hex(&bytes);
         Self {
             name: format!("memory:{fingerprint}").into(),
             fingerprint: fingerprint.into(),

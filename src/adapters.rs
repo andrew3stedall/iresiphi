@@ -3,6 +3,7 @@
 //! `rows`, `key_records` and `targets` hold what the run keeps of it.
 mod bindings;
 mod budgets;
+mod by_column;
 pub(crate) mod cloud_auth;
 pub(crate) mod cloud_store;
 mod collector;
@@ -53,7 +54,7 @@ pub use values::plain_value;
 pub(crate) use {
     bindings::{adapter_capabilities, declared_format, declared_format_in_words},
     files::{own_root, unreadable},
-    materialize::{Retention, read_for_run},
+    materialize::{Late, Retention, read_for_run},
     snapshots::{document_keys, nested_owners},
     streams::Streams,
     values::{blank_row, projected_names},
@@ -114,7 +115,8 @@ pub struct SourceRead {
     /// Where the planned predicate ran, and what the source-side checks covered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<serde_json::Value>,
-    /// Opening, reading and fingerprinting the bytes, in microseconds.
+    /// Opening, reading and fingerprinting the bytes, in microseconds. A large file is
+    /// fingerprinted while the run goes on, which is not part of this.
     #[serde(default)]
     pub access_us: u64,
     /// Decoding the bytes into typed, identity-checked observations.
@@ -128,6 +130,10 @@ pub struct SourceRead {
     /// the fields it held of each record and where its records were read again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spilled: Option<serde_json::Value>,
+    /// Present when the source is held by column: every record, decoded once. It is then
+    /// neither streamed nor spilled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_column: Option<serde_json::Value>,
     /// Present when the source was read only for a population's periods: the
     /// number of distinct periods each field gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]

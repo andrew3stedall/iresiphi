@@ -304,7 +304,8 @@ impl RowSink for TargetCollector<'_> {
         for (population, eligible) in &mut self.populations {
             if let Ok(positions) = eligible {
                 let row = ready.row.as_ref().ok_or_else(lost)?;
-                match crate::engine::recipient_eligible(self.recipe, *population, row) {
+                let value_of = |field: &str| row.fields.get(field).cloned().unwrap_or(Value::Null);
+                match crate::engine::recipient_eligible(self.recipe, population, value_of) {
                     Ok(true) => positions.push(position),
                     Ok(false) => {}
                     Err(e) => *eligible = Err(e),

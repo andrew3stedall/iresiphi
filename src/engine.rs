@@ -6,8 +6,10 @@
 mod agreement;
 mod allocation_entries;
 mod batches;
+mod by_column;
 mod calculated_keys;
 mod checks;
+mod column_pairs;
 mod engine_join;
 mod expressions;
 mod finished_rows;
@@ -15,6 +17,8 @@ mod grouped_lines;
 mod groups;
 mod key_groups;
 mod key_index;
+mod key_links;
+mod key_partitions;
 mod line;
 mod line_evidence;
 mod lines;
@@ -297,7 +301,7 @@ impl ExecutionContext {
             "version, references, types, named paths, grain and capabilities",
         );
         let expanded = crate::validation::expand(recipe);
-        match execute(
+        let ran = execute(
             recipe,
             &expanded,
             bindings,
@@ -305,7 +309,9 @@ impl ExecutionContext {
             cancel,
             &mut progress,
             rows,
-        ) {
+        );
+        progress.settle();
+        match ran {
             Ok(run) => {
                 let manifest = success_manifest(&id, recipe, policy, &progress, &run, started);
                 RunReport {

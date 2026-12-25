@@ -49,8 +49,9 @@ pub fn inspect_schemas_with_cancel(
     let mut total = 0;
     let mut expanded = 0;
     let plan = crate::placement::plan(recipe, bindings, policy)?;
-    let snapshots = sqlite_snapshots(recipe, bindings, policy, &mut total, cancel)?;
-    let json = nested_snapshots(recipe, bindings, policy, &mut total, cancel)?;
+    let none_read = Default::default();
+    let snapshots = sqlite_snapshots(recipe, bindings, policy, &none_read, &mut total, cancel)?;
+    let json = nested_snapshots(recipe, bindings, policy, &none_read, &mut total, cancel)?;
     // Schema checks for different grains can borrow the same validated
     // root span. Keep errors in source order and check each projection.
     let mut roots = BTreeMap::new();

@@ -58,7 +58,7 @@ impl<'a> SharedPlan<'a> {
     }
 
     /// Where a worker gives what the lines of `part` make, unless sharing stopped.
-    pub(super) fn begin(&self, part: &Part) -> Option<Lines<'_>> {
+    pub(super) fn begin(&self, part: &Part) -> Option<Lines<'a, '_>> {
         let going = !self.stopped.load(Ordering::Relaxed);
         going.then(|| self.plan.begin(part.clone(), &self.unwritten))
     }
@@ -68,9 +68,9 @@ impl<'a> SharedPlan<'a> {
     /// evidence to keep.
     pub(super) fn keep<'u>(
         &self,
-        made: Option<Lines<'u>>,
+        made: Option<Lines<'a, 'u>>,
         kept: &mut KeptLines,
-    ) -> Option<Lines<'u>> {
+    ) -> Option<Lines<'a, 'u>> {
         let made = made.filter(|_| !self.stopped.load(Ordering::Relaxed));
         let chunk = made.and_then(|mut made| {
             let bytes = made.items.iter().map(Encoded::bytes).sum::<usize>();

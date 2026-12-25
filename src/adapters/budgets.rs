@@ -103,6 +103,8 @@ pub(super) struct Used {
     pub(super) retained: usize,
     /// The most a collector counted towards `limits.retained_bytes`.
     pub(super) peak: usize,
+    /// The memory that sources held by column take beyond what they count.
+    pub(super) held: usize,
 }
 
 #[cfg(test)]

@@ -61,6 +61,9 @@ cd "$worktree"
 job_rust() {
   cargo fmt --all -- --check
   cargo test --locked --all-targets
+  # The same tests one record at a time, and with even small files split over several threads.
+  IRESIPHI_COLUMNS=never cargo test --locked --all-targets
+  IRESIPHI_COLUMNS=split cargo test --locked --all-targets
   # --all-targets leaves out the examples in doc comments.
   cargo test --locked --doc
   python3 scripts/third_party_notices.py --output "$cache/THIRD_PARTY_NOTICES.md"

@@ -1,13 +1,15 @@
 //! Calculate an output's lines, a chunk at a time, on worker threads.
 use super::{
+    allocation_entries::WeightReasons,
     at_record,
     batches::{Failure, LINE_CHUNK, Part},
+    by_column::{ColumnLines, FinishedColumns, MadeRows, Note},
     checks::Uniqueness,
     evidence_budget,
     expressions::{OutputExpression, features, share_totals},
     finished_rows::FinishedRow,
     grouped_lines::{GroupedLines, key_names},
-    lookups::{Matches, Outcome, detail_parents},
+    lookups::{Matches, detail_parents},
     matched::MatchLists,
     records::{CalculationReads, Fetched, Records, View, fetch_batch, spill_projections},
     shared_lines::SharedPlan,
@@ -57,11 +59,11 @@ impl Inputs<'_> {
     }
 }
 
-/// An allocation that ran, and why the weight of each member did not resolve.
+/// An allocation that ran, and why the weights of members did not resolve.
 pub(super) struct Allocated<'a> {
     pub(super) declared: &'a Allocation,
     pub(super) outcome: crate::allocation::Outcome,
-    pub(super) weight_reasons: Vec<Vec<Outcome>>,
+    pub(super) weight_reasons: WeightReasons,
 }
 
 /// Records that the lines of one job reach through a relationship, on average.
@@ -234,12 +236,12 @@ impl<'a> LinePlan<'a> {
 
     /// The records that calculating `lines` reads and the run does not hold.
     pub(super) fn fetch(&self, lines: std::ops::Range<usize>) -> Result<Fetched> {
-        self.fetch_fields(lines, self.projections.as_ref())
+        self.fetch_fields(&lines.collect::<Vec<_>>(), self.projections.as_ref())
     }
 
     fn fetch_fields(
         &self,
-        lines: std::ops::Range<usize>,
+        lines: &[usize],
         fields: Option<&CalculationReads<'_>>,
     ) -> Result<Fetched> {
         fetch_batch(
@@ -252,7 +254,7 @@ impl<'a> LinePlan<'a> {
     }
 
     /// Nothing made yet of the lines of `part`.
-    pub(super) fn begin<'u>(&self, part: Part, unwritten: &'u Unwritten) -> Lines<'u> {
+    pub(super) fn begin<'u>(&self, part: Part, unwritten: &'u Unwritten) -> Lines<'a, 'u> {
         Lines::new(
             self.grouped_lines.part(),
             self.columns.clone(),
@@ -271,13 +273,13 @@ impl<'a> LinePlan<'a> {
         job: LineJob,
         unwritten: &'u Unwritten,
         shared: Option<&'u SharedPlan<'a>>,
-    ) -> (Lines<'u>, Option<Lines<'u>>) {
-        let lines = job.part.lines.clone();
+    ) -> (Lines<'a, 'u>, Option<Lines<'a, 'u>>) {
+        let lines: Vec<usize> = job.part.lines.clone().collect();
         let mut out = self.begin(job.part.clone(), unwritten);
         // A failure to read what only the other output needs is not this one's.
         let both = shared.and_then(|shared| {
             let made = shared.begin(&job.part)?;
-            let fetched = self.fetch_fields(lines.clone(), shared.reads.as_ref());
+            let fetched = self.fetch_fields(&lines, shared.reads.as_ref());
             Some((shared, made, fetched.ok()?))
         });
         let (fetched, whole, mut next) = match both {
@@ -285,7 +287,10 @@ impl<'a> LinePlan<'a> {
                 let next = Some((&shared.plan, made));
                 (Ok(fetched), shared.reads.is_none(), next)
             }
-            None => (self.fetch(lines.clone()), self.projections.is_none(), None),
+            None => {
+                let fetched = self.fetch_fields(&lines, self.projections.as_ref());
+                (fetched, self.projections.is_none(), None)
+            }
         };
         let fetched = match fetched {
             Ok(fetched) => fetched,
@@ -295,12 +300,13 @@ impl<'a> LinePlan<'a> {
             }
         };
         let chunk = Chunk {
-            job: &job,
+            batch: job.batch.as_ref(),
+            lines: &lines,
             fetched,
             whole,
             complete: OnceCell::new(),
         };
-        for index in lines {
+        for &index in &lines {
             if let Err(error) = self.line(index, &chunk, &mut out, &mut next) {
                 let view = chunk.view(self);
                 let reference = &view.row(&self.output.anchor, index).reference;
@@ -309,6 +315,25 @@ impl<'a> LinePlan<'a> {
             }
         }
         (out, next.map(|(_, made)| made))
+    }
+
+    /// Calculate `lines` for what they say of themselves and for their evidence, which goes
+    /// to `out` with what counts them. Their values are calculated by column. None when a
+    /// line fails or is not eligible.
+    pub(super) fn apart(&self, lines: Vec<usize>, out: &mut Lines) -> Option<Vec<Note>> {
+        let fetched = self.fetch_fields(&lines, self.projections.as_ref());
+        let chunk = Chunk {
+            batch: None,
+            lines: &lines,
+            fetched: fetched.ok()?,
+            whole: self.projections.is_none(),
+            complete: OnceCell::new(),
+        };
+        out.apart = Some(Vec::with_capacity(lines.len()));
+        for &index in &lines {
+            self.line(index, &chunk, out, &mut None).ok()?;
+        }
+        out.apart.take().filter(|said| said.len() == lines.len())
     }
 }
 
@@ -348,7 +373,9 @@ pub(super) fn calculation_reads<'a>(
 
 /// The records one chunk of lines reads.
 pub(super) struct Chunk<'j> {
-    job: &'j LineJob,
+    /// A streamed anchor's current batch.
+    batch: Option<&'j (usize, Arc<Vec<Row>>)>,
+    lines: &'j [usize],
     /// Records read back from disk, with only the fields calculating needs.
     fetched: Fetched,
     /// Whether those records have all their fields.
@@ -364,9 +391,7 @@ impl Chunk<'_> {
         View {
             held: plan.inputs.records.sources,
             batch: self
-                .job
                 .batch
-                .as_ref()
                 .map(|(first, rows)| (plan.output.anchor.as_str(), *first, rows.as_slice())),
             fetched: &self.fetched,
         }
@@ -379,7 +404,7 @@ impl Chunk<'_> {
             return Ok(view);
         }
         if self.complete.get().is_none() {
-            let read = plan.fetch_fields(self.job.part.lines.clone(), None)?;
+            let read = plan.fetch_fields(self.lines, None)?;
             let _ = self.complete.set(read);
         }
         Ok(View {
@@ -440,9 +465,11 @@ impl<'scope> Decoder<'scope> {
 }
 
 /// What a chunk of anchor lines produced, applied to the run in line order.
-pub(super) struct Lines<'u> {
+pub(super) struct Lines<'a, 'u> {
     /// Rows and evidence records in the order the lines made them.
     pub(super) items: Vec<Encoded>,
+    /// Rows made by column, which are not among the items.
+    pub(super) rows: Option<MadeRows>,
     pub(super) encoder: Encoder,
     /// The error that ended the chunk, after everything in `items`.
     pub(super) failure: Option<Failure>,
@@ -455,13 +482,20 @@ pub(super) struct Lines<'u> {
     pub(super) statuses: BTreeMap<RowStatus, usize>,
     /// Each selected line of a primary output, and whether it resolved.
     pub(super) resolved: Vec<(usize, bool)>,
+    /// Selected lines that resolved and are not among those.
+    pub(super) matched: Vec<std::ops::Range<usize>>,
     /// The source location of each selected line.
     pub(super) locations: Vec<String>,
     /// What the lines of a grouped output give to their groups.
     pub(super) grouped: GroupedLines,
+    /// The same of lines calculated by column.
+    pub(super) grouped_columns: Option<ColumnLines>,
     pub(super) totals: ScopeTotals,
     /// Rows that a later output reads.
     pub(super) finished: Vec<FinishedRow>,
+    pub(super) finished_columns: Option<FinishedColumns<'a>>,
+    /// What lines say of themselves, while others than these make their values.
+    pub(super) apart: Option<Vec<Note>>,
     /// Lines the final filter left out that did not resolve, and the evidence
     /// records of every line it left out.
     pub(super) excluded_unresolved: usize,
@@ -470,7 +504,7 @@ pub(super) struct Lines<'u> {
     recorded: Recorded<'u>,
 }
 
-impl<'u> Lines<'u> {
+impl<'u> Lines<'_, 'u> {
     fn new(
         grouped: GroupedLines,
         columns: Option<Arc<[String]>>,
@@ -480,6 +514,7 @@ impl<'u> Lines<'u> {
         Self {
             recorded: Recorded::new(unwritten, part.lines.start),
             items: Vec::new(),
+            rows: None,
             encoder: Encoder::new(columns),
             failure: None,
             part,
@@ -489,10 +524,14 @@ impl<'u> Lines<'u> {
             agreed_duplicate_recorded: 0,
             statuses: BTreeMap::new(),
             resolved: Vec::new(),
+            matched: Vec::new(),
             locations: Vec::new(),
             grouped,
+            grouped_columns: None,
             totals: ScopeTotals::default(),
             finished: Vec::new(),
+            finished_columns: None,
+            apart: None,
             excluded_unresolved: 0,
             excluded_recorded: 0,
             recording: std::time::Duration::ZERO,

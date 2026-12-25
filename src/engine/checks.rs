@@ -289,32 +289,45 @@ pub(super) fn check_population(
     .with_check("output.population"))
 }
 
+/// Keep those of `all` that `others` has as well. Both are in order.
+fn keep_common(all: &mut Vec<u32>, others: &[u32]) {
+    // A bit for each number up to the last. Comparing the numbers of both lists would be
+    // slower when they come in no pattern, because the processor could not guess the results.
+    let last = others.last().map_or(0, |last| *last as usize);
+    let mut bits = vec![0u64; last / 64 + 1];
+    for other in others {
+        bits[*other as usize / 64] |= 1 << (other % 64);
+    }
+    let mut kept = 0;
+    for at in 0..all.len() {
+        let own = all[at];
+        let word = bits.get(own as usize / 64).copied().unwrap_or(0);
+        all[kept] = own;
+        kept += (word >> (own % 64) & 1) as usize;
+    }
+    all.truncate(kept);
+}
+
 /// Detail records that no one-to-many relationship attaches to any parent are reported
 /// as source diagnostics (bounded reference samples, no values); they never become lines.
 pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Error> {
     let recipe = records.recipe;
-    let mut attached: BTreeMap<&str, Vec<bool>> = BTreeMap::new();
+    // Those that no relationship so far attaches.
+    let mut all_orphans: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     for rel in &recipe.relationships {
         if rel.cardinality != Cardinality::OneToMany {
             continue;
         }
-        let seen = attached
+        let missed = &matches.missed_detail[&rel.id];
+        all_orphans
             .entry(rel.to.as_str())
-            .or_insert_with(|| vec![false; records.count(&rel.to)]);
-        for child in matches.candidates[&rel.id].positions() {
-            seen[child] = true;
-        }
+            .and_modify(|orphans| keep_common(orphans, missed))
+            .or_insert_with(|| missed.clone());
     }
-    attached
+    all_orphans
         .into_iter()
-        .filter_map(|(detail, seen)| {
+        .filter_map(|(detail, orphans)| {
             let details = records.every(detail);
-            let orphans: Vec<_> = seen
-                .iter()
-                .enumerate()
-                .filter(|(_, attached)| !**attached)
-                .map(|(i, _)| i)
-                .collect();
             if orphans.is_empty() {
                 return None;
             }
@@ -348,7 +361,7 @@ pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Err
             let samples: Vec<_> = orphans
                 .iter()
                 .take(Error::SAMPLE_CAP)
-                .map(|&i| details.at(i).reference())
+                .map(|&i| details.at(i as usize).reference())
                 .collect();
             let mut diagnostic = Error::new(code, phase, message)
                 .warning()
@@ -427,4 +440,24 @@ pub(super) fn check_partitions(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_common;
+
+    #[test]
+    fn only_what_both_lists_have_is_kept() {
+        for (all, others, kept) in [
+            (vec![], vec![1, 2], vec![]),
+            (vec![1, 2], vec![], vec![]),
+            (vec![0, 3, 4, 9], vec![1, 3, 5, 9, 12], vec![3, 9]),
+            (vec![2, 7], vec![0, 1, 2], vec![2]),
+            (vec![5, 6, 7], vec![5, 6, 7], vec![5, 6, 7]),
+        ] {
+            let mut common = all.clone();
+            keep_common(&mut common, &others);
+            assert_eq!(common, kept, "{all:?} {others:?}");
+        }
+    }
 }

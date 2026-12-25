@@ -8,7 +8,7 @@
 pub use crate::bundle::{
     DeliveryCleanup, DeliveryFailure, Leftover, Published, Skipped, StagingCleanup, publish_bundle,
 };
-pub(crate) use crate::bundle::{leftover_context, push_csv_text};
+pub(crate) use crate::bundle::{leftover_context, push_csv_value};
 pub use crate::bundle_columnar::BundleFormat;
 pub use crate::bundle_reader::{read_bundle, visit_bundle_rows};
 use crate::{

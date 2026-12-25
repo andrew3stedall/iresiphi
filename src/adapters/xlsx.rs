@@ -96,6 +96,11 @@ pub(super) fn read_xlsx(
     Ok(left_out.found())
 }
 
+/// The address of the cells of a column, up to the number of their row.
+pub(super) fn column_label(sheet: &str, index: u32) -> String {
+    format!("{sheet}!{}", column_letters(index))
+}
+
 /// A projected field and the sheet column it is read from.
 struct Column<'a> {
     name: &'a String,
@@ -136,7 +141,7 @@ fn columns<'a>(
             let names = headers.keys().map(String::as_str);
             super::schemas::missing_column("XLSX column", name, header, source, names, policy)
         })?;
-        let label = format!("{}!{}", settings.sheet, column_letters(index));
+        let label = column_label(&settings.sheet, index);
         Ok(Column {
             name,
             field,
@@ -364,7 +369,7 @@ fn push_number(text: &mut String, n: u32) {
 }
 
 /// Letters of the zero-based column, as in `AB`.
-fn column_letters(mut col: u32) -> String {
+pub(super) fn column_letters(mut col: u32) -> String {
     let mut label = String::new();
     loop {
         label.insert(0, (b'A' + (col % 26) as u8) as char);

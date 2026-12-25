@@ -123,6 +123,17 @@ The workload ships on its own, before phase 6, so that hosted x86 records a base
 
 Phases 6 and 7 do not change what an allocation's quantity source costs. It is the coarse grain and is held whole. Allocation keeps one entry per member, because a partition's weights must be summed before any share is assigned. Process memory is still a measurement, not a bound.
 
+## Sources held by column
+
+Phases 1 to 7 say what a run does when it reads records one at a time. Local files are now mostly read another way, which keeps every rule about results and limits above.
+
+1. A JSON, NDJSON, CSV, XLSX, Parquet, Arrow or SQLite source can be read into one column for each field, on all threads. Its records are decoded once and held for the whole run. It is neither streamed nor spilled, and its read record carries `by_column` instead of `streamed` or `spilled`.
+2. The reader by column reports no error. Whatever it has no case for, and whatever is wrong with a source, makes it give that source up. The source is then read as phases 1 to 7 say, and that read gives the error, or none.
+3. A source counts toward every limit what it counts when it is read one record at a time: a source that phase 3 streams or phase 4 spills counts its key records, and any other its records whole. What its columns take beyond that has to fit in what is left of `limits.retained_bytes`. When it does not, the run reads all of its sources one record at a time.
+4. A relationship target over `limits.target_bytes` is held by column only when its columns take no more than `limits.target_bytes` and its key records together. With `target_bytes` 0 it is always spilled.
+5. The engine calculates lines, matches, groups and windows on the columns, many at a time. Lines that fail are calculated again one at a time, so that the first error is the same. An output that has graduated charges, is a detail output or records evidence for every line is calculated one line at a time from the start. The shares of an allocation are divided in 128-bit integers. One that needs larger numbers, or in which anything fails, is calculated again one member at a time in integers of any size, as phase 6 says.
+6. Results, evidence, diagnostics, bundle tables, counts, totals and `retained_result_bytes` are identical either way. `tests/by_column.rs` runs random recipes both ways and compares them.
+
 ## Amendments (current implementation)
 
 - **Bundle table formats (phase 2).** Staged tables support `csv` (default), `parquet`, and `arrow` via `bundle_format` / `run_bundle_with_format` (`src/bundle_columnar.rs`).

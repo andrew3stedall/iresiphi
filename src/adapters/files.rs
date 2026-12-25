@@ -3,14 +3,18 @@
 use super::{
     budgets::{charge, limit},
     check_cancel, err, io_error,
+    store::read_exact_at,
 };
 use crate::model::*;
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
+use std::panic::resume_unwind;
 use std::path::{Component, Path};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// How much of a file is read at a time, between looks at whether the run was cancelled.
+const READ_BYTES: usize = 1 << 20;
 
 /// Why a bound file cannot be opened. Diagnostics name the source, never its path.
 pub(crate) fn unreadable(cause: &std::io::Error) -> String {
@@ -306,7 +310,7 @@ pub(super) fn read_bytes_observed(
     let (bytes, object_version) = read_input(file, policy, total, meter, cancel)?;
     let fingerprint = match file {
         SourceFile::Document(document) => document.fingerprint().to_owned(),
-        SourceFile::Path(_) => crate::validation::hex(&Sha256::digest(&*bytes)),
+        SourceFile::Path(_) => crate::digest::sha256_hex(&bytes),
     };
     Ok(Input {
         bytes,
@@ -367,21 +371,6 @@ fn read_path(
     }
     let mut file = open_permitted(path, &policy.allowed_read_roots)?;
     let before = file.metadata().map_err(io_error)?;
-    #[cfg(unix)]
-    use std::os::unix::fs::MetadataExt;
-    #[cfg(unix)]
-    let before_signature = (
-        before.len(),
-        before.mtime(),
-        before.mtime_nsec(),
-        before.ctime(),
-        before.ctime_nsec(),
-    );
-    #[cfg(windows)]
-    let before_signature = {
-        use std::os::windows::fs::MetadataExt;
-        (before.file_size(), before.last_write_time())
-    };
     limit(
         before.len() <= policy.limits.file_bytes as u64,
         "encoded file bytes",
@@ -412,25 +401,131 @@ fn read_path(
         )?;
         bytes.extend_from_slice(&chunk[..n]);
     }
-    let after = file.metadata().map_err(io_error)?;
-    #[cfg(unix)]
-    let after_signature = (
-        after.len(),
-        after.mtime(),
-        after.mtime_nsec(),
-        after.ctime(),
-        after.ctime_nsec(),
-    );
-    #[cfg(windows)]
-    let after_signature = {
-        use std::os::windows::fs::MetadataExt;
-        (after.file_size(), after.last_write_time())
-    };
-    if before_signature != after_signature {
-        return Err(err(
-            "SOURCE_CHANGED",
-            "source changed while reading; materialization is not certified",
-        ));
-    }
+    unchanged(&file, &before)?;
     Ok((bytes, None))
+}
+
+/// Fail when a file that was read is not as it was `before`.
+fn unchanged(file: &File, before: &std::fs::Metadata) -> Result<()> {
+    #[cfg(unix)]
+    let signature = |file: &std::fs::Metadata| {
+        use std::os::unix::fs::MetadataExt;
+        (
+            file.len(),
+            file.mtime(),
+            file.mtime_nsec(),
+            file.ctime(),
+            file.ctime_nsec(),
+        )
+    };
+    #[cfg(windows)]
+    let signature = |file: &std::fs::Metadata| {
+        use std::os::windows::fs::MetadataExt;
+        (file.file_size(), file.last_write_time())
+    };
+    if signature(before) == signature(&file.metadata().map_err(io_error)?) {
+        return Ok(());
+    }
+    Err(err(
+        "SOURCE_CHANGED",
+        "source changed while reading; materialization is not certified",
+    ))
+}
+
+/// Read a large local file on up to `threads` threads, under the checks of every other read.
+/// Gives its bytes, with `padding` zeros after them, and its size.
+pub(super) fn read_large(
+    path: &Path,
+    policy: &Policy,
+    padding: usize,
+    cancel: &AtomicBool,
+    threads: usize,
+) -> Result<(Vec<u8>, usize)> {
+    let file = open_permitted(path, &policy.allowed_read_roots)?;
+    let before = file.metadata().map_err(io_error)?;
+    limit(
+        before.len() <= policy.limits.file_bytes as u64,
+        "encoded file bytes",
+    )?;
+    let size = before.len() as usize;
+    let changed = || err("SOURCE_CHANGED", "source changed while reading");
+    let ended = |cause: &std::io::Error| cause.kind() == std::io::ErrorKind::UnexpectedEof;
+    // The system gives such memory as zeros, and a thread that writes to it first takes the
+    // time that this takes.
+    let mut buffer = vec![0; size + padding];
+    let pieces = buffer[..size].chunks_mut(READ_BYTES);
+    let pieces = Mutex::new((0..).step_by(READ_BYTES).zip(pieces));
+    let next = || {
+        let mut pieces = pieces.lock().unwrap_or_else(PoisonError::into_inner);
+        pieces.next()
+    };
+    let read = || -> Result<()> {
+        while let Some((at, piece)) = next() {
+            check_cancel(cancel)?;
+            read_exact_at(&file, piece, at).map_err(|cause| match ended(&cause) {
+                true => changed(),
+                false => io_error(cause),
+            })?;
+        }
+        Ok(())
+    };
+    std::thread::scope(|scope| {
+        let others = (1..threads).map_while(|_| crate::parallel::spawn(scope, read));
+        let others: Vec<_> = others.collect();
+        let own = read();
+        others.into_iter().fold(own, |read, thread| {
+            read.and(thread.join().unwrap_or_else(|panic| resume_unwind(panic)))
+        })
+    })?;
+    // It ends where it ended before.
+    match read_exact_at(&file, &mut [0], before.len()) {
+        Err(cause) if ended(&cause) => {}
+        Err(cause) => return Err(io_error(cause)),
+        Ok(()) => return Err(changed()),
+    }
+    unchanged(&file, &before)?;
+    Ok((buffer, size))
+}
+
+/// Read a local file into `buffer` from `start` on, under the checks of every other read,
+/// and give its size. `padding` zeros follow its bytes, and then whatever the buffer had. A
+/// buffer used for one file after another costs no new memory for each.
+pub(super) fn read_into(
+    path: &Path,
+    policy: &Policy,
+    padding: usize,
+    cancel: &AtomicBool,
+    (buffer, start): (&mut Vec<u8>, usize),
+) -> Result<usize> {
+    let mut file = open_permitted(path, &policy.allowed_read_roots)?;
+    let before = file.metadata().map_err(io_error)?;
+    limit(
+        before.len() <= policy.limits.file_bytes as u64,
+        "encoded file bytes",
+    )?;
+    let size = before.len() as usize;
+    // One byte more than the file has shows that it ends there.
+    let needed = start + size + padding.max(1);
+    if buffer.len() < needed {
+        buffer.resize(needed, 0);
+    }
+    let buffer = &mut buffer[start..needed];
+    let mut end = 0;
+    loop {
+        check_cancel(cancel)?;
+        let to = (end + READ_BYTES).min(size + 1);
+        match file.read(&mut buffer[end..to]).map_err(io_error)? {
+            0 => break,
+            read => end += read,
+        }
+        if end > size {
+            break;
+        }
+    }
+    unchanged(&file, &before)?;
+    if end != size {
+        return Err(err("SOURCE_CHANGED", "source changed while reading"));
+    }
+    buffer[size..].fill(0);
+    Ok(size)
 }

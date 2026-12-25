@@ -3,7 +3,7 @@
 use super::{
     check, engine_error,
     expressions::int_sum_overflow,
-    finished_rows::{FinishedRows, in_parts, rows_at},
+    finished_rows::{FinishedRows, ROWS_PER_JOB, in_parts, rows_at},
     key_groups::{Arranged, ITEMS_PER_JOB, KeyGroups, threads},
     tag_expr,
     totals::{Sum, add_decimal},
@@ -31,7 +31,7 @@ struct Partitions<'a> {
 /// other. `budget` is what the values may take of `limits.retained_bytes`.
 pub(super) fn calculate(
     output: &Output,
-    tables: &[Arc<FinishedRows>],
+    tables: &[Arc<FinishedRows<'_>>],
     mut budget: usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<Vec<Value>>> {
@@ -63,7 +63,7 @@ pub(super) fn calculate(
     Ok(found)
 }
 
-fn count(tables: &[Arc<FinishedRows>]) -> usize {
+fn count(tables: &[Arc<FinishedRows<'_>>]) -> usize {
     tables.iter().map(|rows| rows.len()).sum()
 }
 
@@ -71,7 +71,7 @@ fn count(tables: &[Arc<FinishedRows>]) -> usize {
 /// reads is taken out of them once.
 fn columns(
     names: &[&String],
-    tables: &[Arc<FinishedRows>],
+    tables: &[Arc<FinishedRows<'_>>],
     cancel: &AtomicBool,
 ) -> Result<Vec<Vec<Value>>> {
     let count = count(tables);
@@ -80,12 +80,13 @@ fn columns(
         return Ok(columns);
     }
     in_parts(
-        count,
+        0..count,
+        ROWS_PER_JOB,
         cancel,
         |part| {
             let read = names.iter().map(|name| {
                 let rows = rows_at(tables, part.clone());
-                rows.map(|(_, row)| row.value(name).to_value()).collect()
+                rows.map(|(_, row)| row.value(name)).collect()
             });
             Ok(read.collect::<Vec<Vec<Value>>>())
         },
@@ -102,13 +103,14 @@ fn columns(
 impl<'a> Partitions<'a> {
     fn new(
         window: &'a WindowColumn,
-        tables: &[Arc<FinishedRows>],
+        tables: &[Arc<FinishedRows<'_>>],
         cancel: &AtomicBool,
     ) -> Result<Self> {
         let mut groups = KeyGroups::default();
         let empty = groups.part();
         in_parts(
-            count(tables),
+            0..count(tables),
+            ROWS_PER_JOB,
             cancel,
             |part| {
                 let mut groups = empty.part();
@@ -116,7 +118,8 @@ impl<'a> Partitions<'a> {
                 for (_, row) in rows_at(tables, part) {
                     key.clear();
                     let values = window.partition_by.iter().map(|name| row.value(name));
-                    crate::scalar::write_key_with_nulls(&mut key, values)?;
+                    let values: Vec<Value> = values.collect();
+                    crate::scalar::write_key_with_nulls(&mut key, &values)?;
                     groups.push(&key);
                 }
                 Ok(groups)
@@ -168,7 +171,7 @@ impl<'a> Partitions<'a> {
     fn values(
         &self,
         window: &WindowColumn,
-        tables: &[Arc<FinishedRows>],
+        tables: &[Arc<FinishedRows<'_>>],
         budget: &mut usize,
         cancel: &AtomicBool,
     ) -> Result<Vec<Value>> {
@@ -198,7 +201,7 @@ impl<'a> Partitions<'a> {
                 }
                 Ok((job, made, bytes))
             },
-            |submit| self.rows.in_jobs(ITEMS_PER_JOB, submit),
+            |submit| self.rows.in_jobs(ITEMS_PER_JOB, 0, submit),
             |made| {
                 let (job, made, bytes) = made?;
                 if bytes.saturating_add(scratch) > *budget {

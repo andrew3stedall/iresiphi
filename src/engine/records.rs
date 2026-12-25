@@ -148,9 +148,9 @@ pub(super) fn spill_projections<'a>(
 }
 
 /// Read the records that anchor lines `lines` of `anchor` read and the executor
-/// does not hold: the lines' own records when the anchor spilled or is a
-/// population, and those the lines reach through any chain of relationships,
-/// one-to-many details included. A member is built from its recipient's record,
+/// does not hold as rows: the lines' own records when the anchor spilled, is held by
+/// column or is a population, and those the lines reach through any chain of
+/// relationships, one-to-many details included. A member is built from its recipient's record,
 /// which a spilled recipient source reads first. Outputs, evidence and
 /// aggregates read other records only along those chains.
 pub(super) fn fetch_batch(
@@ -162,17 +162,18 @@ pub(super) fn fetch_batch(
     }: Records<'_>,
     matches: &Matches,
     (anchor, projection): (&str, Option<&CalculationReads<'_>>),
-    lines: std::ops::Range<usize>,
+    lines: &[usize],
     cancel: &AtomicBool,
 ) -> Result<Fetched> {
     let mut fetched = Fetched::new();
-    if !streams.spills() && populations.is_empty() {
+    let by_column = |id: &str| sources.get(id).and_then(HeldRows::columns);
+    let absent = |id: &str| streams.spilled(id) || by_column(id).is_some();
+    if populations.is_empty() && !sources.keys().any(|id| absent(id)) {
         return Ok(fetched);
     }
-    let lines: Vec<usize> = lines.collect();
     let mut wanted: BTreeMap<&str, std::collections::BTreeSet<usize>> =
         BTreeMap::from([(anchor, lines.iter().copied().collect())]);
-    let mut next: Vec<(&str, Vec<usize>)> = vec![(anchor, lines)];
+    let mut next: Vec<(&str, Vec<usize>)> = vec![(anchor, lines.to_vec())];
     while let Some((source, positions)) = next.pop() {
         for rel in recipe.relationships.iter().filter(|r| {
             r.from == source
@@ -203,7 +204,7 @@ pub(super) fn fetch_batch(
         })
         .collect();
     for (found, positions) in &members {
-        if streams.spilled(&found.recipients) {
+        if absent(&found.recipients) {
             wanted
                 .entry(found.recipients.as_str())
                 .or_default()
@@ -211,26 +212,29 @@ pub(super) fn fetch_batch(
         }
     }
     for (source, positions) in wanted {
-        if !streams.spilled(source) || positions.is_empty() {
+        if !absent(source) || positions.is_empty() {
             continue;
         }
         let positions: Vec<usize> = positions.into_iter().collect();
-        let rows = streams
-            .fetch(
-                source,
-                &sources[source],
-                &positions,
-                projection.and_then(|reads| reads.projections.get(source)),
-                cancel,
-            )
-            .map_err(|e| {
-                // Cancellation noticed while reading is the run's cancellation.
-                if e.code == "CANCELLED" {
-                    Error::new("CANCELLED", Phase::Execution, "run cancelled")
-                } else {
-                    e
-                }
-            })?;
+        let rows = match by_column(source) {
+            Some(table) => positions.iter().map(|&at| table.row(at)).collect(),
+            None => streams
+                .fetch(
+                    source,
+                    &sources[source],
+                    &positions,
+                    projection.and_then(|reads| reads.projections.get(source)),
+                    cancel,
+                )
+                .map_err(|e| {
+                    // Cancellation noticed while reading is the run's cancellation.
+                    if e.code == "CANCELLED" {
+                        Error::new("CANCELLED", Phase::Execution, "run cancelled")
+                    } else {
+                        e
+                    }
+                })?,
+        };
         let rows = if positions[positions.len() - 1] - positions[0] == positions.len() - 1 {
             BatchRows::Dense {
                 first: positions[0],

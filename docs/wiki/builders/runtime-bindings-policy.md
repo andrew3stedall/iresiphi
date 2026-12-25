@@ -316,7 +316,7 @@ iresiphi.build.policy(
 | `batch_rows` | `8_192` | Per-batch row limit for [`RunResult.batch`](../classes/run-result.md#batch) (clamped to `1..=MAX_BATCH_ROWS`). |
 | `batch_bytes` | `16_777_216` (16 MiB) | Per-batch decoded byte budget for Python batch copies. |
 | `transfer_keys` | `10_000` | Maximum distinct key values sent in one key transfer (`transfers="keys"`). |
-| `target_bytes` | `16_777_216` (16 MiB) | Serialized bytes of one relationship target held in memory before spilling to a temporary file. |
+| `target_bytes` | `16_777_216` (16 MiB) | Serialized bytes of one relationship target held in memory. A larger one is held by column when that takes no more memory, or else spills to a temporary file. |
 | `connect_timeout_secs` | `15` (optional) | Connection timeout in seconds for remote database and cloud adapters (minimum 1). |
 | `statement_timeout_secs` | `60` (optional) | Statement or request timeout in seconds for remote database and cloud adapters (minimum 1). |
 

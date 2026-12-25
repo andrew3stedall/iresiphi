@@ -83,6 +83,8 @@ pyo3 = { version = "=0.30.1", optional = true, features = ["extension-module"] }
 num-bigint = "=0.4.8"
 num-traits = "=0.2.19"
 sha2 = "=0.11.1"
+# Its assembly hashes what a run reads. TLS uses the same version of it.
+ring = "=0.17.14"
 chrono = "=0.4.45"
 chrono-tz = "=0.10.4"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "time", "macros", "net"] }

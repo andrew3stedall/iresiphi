@@ -1,5 +1,7 @@
 //! One source read from several files, as though they were one, with each record's file
 //! kept in its evidence.
+#[path = "support/read_record.rs"]
+mod read_record;
 #[path = "support/workbook.rs"]
 #[allow(dead_code)]
 mod workbook_support;
@@ -227,18 +229,10 @@ fn several_files_give_the_rows_of_one() {
 
     sales.policy.limits.batch_rows = 700;
     let streamed = sales.succeeds();
-    assert!(
-        streamed.manifest["sources"]["lines"]
-            .get("streamed")
-            .is_some()
-    );
+    read_record::entry(&streamed.manifest["sources"]["lines"], "streamed");
     sales.policy.limits.target_bytes = 0;
     let spilled = sales.succeeds();
-    assert!(
-        spilled.manifest["sources"]["shops"]
-            .get("spilled")
-            .is_some()
-    );
+    read_record::entry(&spilled.manifest["sources"]["shops"], "spilled");
     for again in [streamed, spilled] {
         assert_eq!(again.tables, whole.tables);
         assert_eq!(json!(again.evidence), json!(whole.evidence));

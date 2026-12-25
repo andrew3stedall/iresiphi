@@ -785,9 +785,15 @@ fn a_run_cancelled_during_a_sqlite_scan_reports_cancelled() {
          INSERT INTO orders SELECT i, 'A', '2026-01-05', '1.00', 1 FROM n",
         RECORDS + 6
     );
-    for placement in [Placement::Local, Placement::RequireSource] {
-        let mut f =
-            fixture_with(open_from_january(), &[ORDERS_DDL, ORDERS, &many]).placed(placement);
+    // Only SQLite reads texts in UTF-16. A run reads others itself, in too little time to
+    // be cancelled meanwhile.
+    let ways = [
+        (Placement::Local, "PRAGMA encoding = 'UTF-16le'"),
+        (Placement::RequireSource, "PRAGMA encoding = 'UTF-8'"),
+    ];
+    for (placement, encoding) in ways {
+        let statements = [encoding, ORDERS_DDL, ORDERS, &many];
+        let mut f = fixture_with(open_from_january(), &statements).placed(placement);
         f.policy.limits.anchor_rows = RECORDS + 10;
         f.policy.limits.retained_bytes = 1 << 30;
         f.policy.limits.output_bytes = 1 << 30;

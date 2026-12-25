@@ -343,11 +343,11 @@ Rust does the validation, planning and execution. Performance work covers comple
 
 ## Compared with DuckDB and dbt
 
-On the same files and with the same output rows, Iresiphi was as fast as DuckDB at the size
-of the live FPL API. With four threads it took 1.2 to 2 times as long on invoices. On 1.7
-million score lines it took 2.3 times as long and used about three times the memory. It
-stopped on a renamed field that the other two turned into empty totals. The
-[comparison](docs/measurements/tools.md) has the method, every figure, and when to use which.
+On the same files and with the same output rows, DuckDB took 3 to 6.5 times as long as
+Iresiphi with four threads, and used more memory. On 1.7 million score lines, Iresiphi took
+1.1 s and DuckDB 6.9 s. Iresiphi stopped on a renamed field that the other two turned into
+empty totals. The [comparison](docs/measurements/tools.md) has the method, every figure, what
+is not this fast, and when to use which.
 
 ## Benchmarks over time
 

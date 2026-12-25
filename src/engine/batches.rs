@@ -33,6 +33,15 @@ impl Part {
             .flat_map(move |first| Self::of(first..count.min(first + batch), size))
     }
 
+    /// This part in parts of at most `size` lines.
+    pub(super) fn split(&self, size: usize) -> impl Iterator<Item = Self> {
+        let (end, batch) = (self.lines.end, self.batch.clone());
+        self.lines.clone().step_by(size).map(move |from| Self {
+            lines: from..end.min(from + size),
+            batch: batch.clone(),
+        })
+    }
+
     fn last(&self) -> bool {
         self.lines.end == self.batch.end
     }
@@ -62,6 +71,12 @@ impl BatchErrors {
     /// Start in the middle of a batch that already has `error`.
     pub(super) fn holding(error: Option<Error>) -> Self {
         Self { held: error }
+    }
+
+    /// The error that is still held once every part is applied. There is none when the
+    /// last batch came to its end.
+    pub(super) fn finish(self) -> Result<()> {
+        self.held.map_or(Ok(()), Err)
     }
 
     /// Apply one part, in order, unless the batch already has an error. `apply` gets
@@ -114,6 +129,10 @@ mod tests {
             [(0..3, 0..4, false), (3..4, 0..4, true), (4..7, 4..7, true)]
         );
         assert_eq!(Part::all(0, 4, 3).count(), 0);
+        let (whole, small) = (Part::all(23, 9, 6), Part::all(23, 9, 2));
+        let split = whole.flat_map(|part| part.split(2).collect::<Vec<_>>());
+        let read = |part: Part| (part.lines, part.batch);
+        assert!(split.map(read).eq(small.map(read)));
     }
 
     #[test]
@@ -134,5 +153,11 @@ mod tests {
         errors.apply(&parts[0], line, read, fail).unwrap();
         let outcome = errors.apply(&parts[1], None, read, |_| panic!("applied after an error"));
         assert_eq!(outcome.unwrap_err().code, "LINE");
+
+        // An error is not lost with the rest of its batch.
+        let mut errors = BatchErrors::default();
+        let line = Some(Failure::Line(error("LINE")));
+        errors.apply(&parts[0], line, read, fail).unwrap();
+        assert_eq!(errors.finish().unwrap_err().code, "LINE");
     }
 }

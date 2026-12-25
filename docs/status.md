@@ -222,6 +222,12 @@ and extended the recipe language, adapters, and delivery engine:
   disk-backed sort-merge join (`src/engine/engine_join.rs`), added parallel
   32-shard key indexing, switched Python/Node/example builds to `mimalloc`, and
   raised default row, cell, candidate-pair, and output-byte limits.
+- **Sources held by column.** Local JSON, NDJSON, CSV, XLSX, Parquet, Arrow and SQLite
+  files are read straight into columns, and lookups, lines, groups, windows and
+  allocations are calculated on those many records at a time
+  ([slice 7](spec/slice-7.md#sources-held-by-column)).
+  Results, evidence and errors stay the same; `tests/by_column.rs` compares both ways
+  on random recipes. The [comparison](measurements/tools.md) has the figures.
 - **File bindings and inspection.** Added `inspect`, `date_format`,
   `timestamp_format`, `timezone`, `number_format`, CSV `encoding`/`header_row`/`leave_out`,
   and multi-file source bindings.

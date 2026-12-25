@@ -1,6 +1,6 @@
 //! JSON string escaping shared by key encoding and evidence sizing.
 
-fn needs_escape(byte: u8) -> bool {
+pub(crate) fn needs_escape(byte: u8) -> bool {
     byte < 0x20 || byte == b'"' || byte == b'\\'
 }
 
@@ -56,25 +56,27 @@ fn push_escaped_contents(output: &mut String, mut text: &str) {
     while let Some(index) = first_escape(text.as_bytes()) {
         // Only ASCII bytes require escaping, so both slice boundaries are UTF-8 boundaries.
         output.push_str(&text[..index]);
-        let byte = text.as_bytes()[index];
+        let (escape, len) = escaped(text.as_bytes()[index]);
+        output.extend(escape[..len].iter().copied().map(char::from));
         text = &text[index + 1..];
-        let escape = match byte {
-            b'"' => r#"\""#,
-            b'\\' => r"\\",
-            b'\x08' => r"\b",
-            b'\t' => r"\t",
-            b'\n' => r"\n",
-            b'\x0c' => r"\f",
-            b'\r' => r"\r",
-            control => {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                output.push_str(r"\u00");
-                output.push(char::from(HEX[usize::from(control >> 4)]));
-                output.push(char::from(HEX[usize::from(control & 0xf)]));
-                continue;
-            }
-        };
-        output.push_str(escape);
     }
     output.push_str(text);
+}
+
+/// The escape of a byte that needs one, as `serde_json` writes it, and how long it is.
+pub(crate) fn escaped(byte: u8) -> ([u8; 6], usize) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let letter = match byte {
+        b'"' | b'\\' => byte,
+        b'\x08' => b'b',
+        b'\t' => b't',
+        b'\n' => b'n',
+        b'\x0c' => b'f',
+        b'\r' => b'r',
+        control => {
+            let digits = [control >> 4, control & 0xf].map(|digit| HEX[usize::from(digit)]);
+            return ([b'\\', b'u', b'0', b'0', digits[0], digits[1]], 6);
+        }
+    };
+    ([b'\\', letter, 0, 0, 0, 0], 2)
 }

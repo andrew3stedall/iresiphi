@@ -30,11 +30,11 @@ pub(super) fn read_sources(
             .collect(),
         periods_only: period_sources(declared),
     };
-    let (sources, reads, streams) =
-        crate::adapters::read_for_run(declared, bindings, policy, cancel, &retention)?;
-    share_reading_time(&reads, started, progress);
-    progress.reads = reads;
-    Ok((sources, streams))
+    let kept = crate::adapters::read_for_run(declared, bindings, policy, cancel, &retention)?;
+    share_reading_time(&kept.reads, started, progress);
+    progress.reads = kept.reads;
+    progress.late = kept.late;
+    Ok((kept.rows, kept.streams))
 }
 
 /// Add what the reads took to the phases of the run. Sources read at the same time

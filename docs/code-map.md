@@ -104,8 +104,23 @@ lookup key transfers a database source (SQLite or PostgreSQL) can apply itself.
 - `collector.rs` passes each record to what keeps it: `rows.rs`, `key_records.rs` or
   `targets.rs`. `targets.rs` moves a large lookup source to disk, through `store.rs`.
 
-The result is a `HeldRows` for each source, from `src/held.rs`: whole records, or only
-their keys, which are packed one after another in shared buffers.
+Local files take a shorter way. `materialize.rs` first asks `by_column.rs` to read all of
+them, on every thread of the run, straight into columns: the values of a field one after
+another. `by_column/json.rs`, `csv.rs` with `cells.rs`, `sheet.rs`, `arrays.rs` (Parquet and
+Arrow) and `tables.rs` (SQLite) read the formats, `takes.rs` says which field goes into which
+column, and `checks.rs` checks the identities and limits. `large_files.rs` shares one large
+file out over several threads, and `joining.rs` makes the table of a source from the parts
+that they read. For a workbook, `workbook.rs` asks Calamine which parts of the package count
+and how styles show numbers, `shared_texts.rs` reads the texts that cells share, and
+`cell_finder.rs` finds the cells of each row, with `xml_text.rs` for texts. For a database,
+SQLite says where a table starts and which columns it has, and `pages.rs` finds the records in
+the pages of the file. None of them says what is wrong with a file. For anything invalid, too
+large or unusual they give the source up, and the modules above read it one record at a time
+and report the error, if there is one. `src/fingerprints.rs` hashes a large file on a thread of
+its own while the run goes on with the records.
+
+The result is a `HeldRows` for each source, from `src/held.rs`: columns, whole records, or
+only the keys of records, which are packed one after another in shared buffers.
 
 **4. Check the data.** `adapters/identities.rs` has already refused a source in which
 two records share an identity. `engine/checks.rs` checks declared unique keys and
@@ -127,6 +142,13 @@ one match, none or several.
   is at least the most that a build on one thread can need. Otherwise, and when such a build or
   its matches do not fit after all, one thread builds it with no other index kept. So whether
   the lookup fits depends on the records and the limit, not on the machine.
+- `column_pairs.rs` finds the same matches in less time when a side is held by column.
+  It leaves ranges and anything that could fail or need the disk to `pairs.rs`. Keys with
+  few different values are numbered (`src/columns/numbering.rs`). When both sides come in
+  about the same order, each record goes on from where the one before it found its key
+  (`src/columns/ordered.rs`). Otherwise `key_partitions.rs` writes the keys as numbers
+  (`src/columns/packed.rs`), divides both sides by them and matches part by part.
+  `key_links.rs` links the records that share a key.
 - `matched.rs` holds what the lookups found, in a few bytes for each record.
 - `calculated_keys.rs` calculates the keys that a recipe writes as expressions, before
   the records are compared.
@@ -162,6 +184,24 @@ the recipe gives.
 - `results.rs` passes rows on to memory or to the destination, and counts them
   against the limits.
 
+Those modules calculate one line after another. When the records that an output reads are
+all in memory, `engine/by_column/` calculates thousands of lines at a time instead, with one
+loop for each operation:
+
+- `by_column/lines.rs` decides whether an output can be calculated this way, and makes its
+  lines, for the records of a source or the members of a population. `chunks.rs` holds some of
+  them while expressions read them, `reads.rs` gives the columns they read, also through
+  lookups, and `details.rs` totals the detail records.
+- `by_column/allocations.rs` shares a quantity out over the members of a population.
+- `by_column/expressions.rs` calculates an expression for many lines, with the loops of
+  `src/columns/calculate.rs`. It leaves an operation without a loop to `eval.rs`.
+- `by_column/groups.rs` makes groups, `windows.rs` windows, and `rows.rs` what an output makes
+  of the rows of another, which `finished.rs` keeps. `ranks.rs` and `arranged.rs` put lines in
+  the order of their keys, and `reductions.rs` reduces their values.
+- When something in a chunk of lines cannot be calculated this way or fails, the chunk is given
+  up and `lines.rs` calculates it one line after another, so the values and the errors are the
+  same.
+
 **8. Report.** `engine/progress.rs` has noted each check and timing on the way.
 `engine/report.rs` turns that into the manifest, for a run that failed too. For a
 destination, `admission.rs` then adds the manifest and the schema, and `sink.rs` moves
@@ -181,9 +221,12 @@ the finished directory into place in one step.
 | `validation/declarations.rs`, `values.rs`, `known_names.rs` | Finding a declaration by its ID, checking one value, and suggesting a name |
 | `cancel.rs` | Stopping a run when its caller asks |
 | `record.rs` | How one whole record is held in memory |
-| `held.rs` | The records a run holds of one source: whole, or only their keys |
+| `held.rs` | The records a run holds of one source: by column, whole, or only their keys |
+| `columns.rs`, `columns/` | Records held by column: filling the columns, what the records count toward the limits, calculating and comparing many values at once, and writing them as CSV |
+| `parallel.rs` | Worker threads: work that comes back in the order it was handed out, and a crew that shares tasks which start others |
+| `digest.rs`, `fingerprints.rs` | SHA-256 of what a run reads, several files at a time, and the fingerprint of a file that is still being hashed |
 | `spill.rs` | The format of a record moved to disk, and of a key record in memory |
-| `json_string.rs` | Escaping text in JSON |
+| `json_string.rs`, `json_cells.rs` | Escaping text in JSON, and writing the JSON of an evidence record into a cell of its CSV file |
 | `names.rs` | `names!`, which declares an enum with the word each value is written as |
 | `pipeline.rs` | A run that is prepared now and started later |
 | `adapters/bindings.rs`, `schemas.rs` | What a binding says, and comparing a file's columns with the recipe |
@@ -225,6 +268,12 @@ The [Snowflake customer/month example](../examples/snowflake_customer_month.py) 
 ## Tests
 
 `tests/*.rs` go through the public API with real files, one file per subject.
+`tests/by_column.rs` compares two ways to run a recipe, by column and one record at a time. It
+makes recipes, files and limits at random with `tests/support/random_recipes.rs` and
+`random_populations.rs`, and `rare_recipes.rs` adds cases that chance rarely makes. The reports,
+the rows and the written files must be the same. In a build with debug assertions,
+`IRESIPHI_COLUMNS=never` has every run work one record at a time, and `split` has it split even
+small files over several threads.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
 compares its signatures with the package.
@@ -248,7 +297,7 @@ are in [the comparison](measurements/tools.md).
 | SQLite, and filtering inside it | [slice-3](spec/slice-3.md), [slice-4](spec/slice-4.md) |
 | Sending keys to a database | [slice-5](spec/slice-5.md) |
 | What evidence a run records | [slice-6](spec/slice-6.md) |
-| Batches, spilling and memory | [slice-7](spec/slice-7.md) |
+| Batches, spilling, columns and memory | [slice-7](spec/slice-7.md) |
 | Recipe format and hashes | [decision-08](spec/decision-08.md) |
 | Errors and checks | [decision-09](spec/decision-09.md) |
 | Limits, cancelling and delivery | [decision-13](spec/decision-13.md) |

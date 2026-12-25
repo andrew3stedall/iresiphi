@@ -111,6 +111,10 @@ impl<'a> RowMaker<'a> {
 }
 
 impl MadeRows {
+    pub(super) fn items(&self) -> &[Encoded] {
+        &self.items
+    }
+
     pub(super) fn record(&mut self, record: &evidence::Primary<'_>) -> Result<()> {
         self.items
             .push(self.encoder.record(Record::Primary, record)?);

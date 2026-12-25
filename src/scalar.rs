@@ -43,7 +43,8 @@ impl Rounding {
     /// Whether an inexact quotient moves one unit away from zero, given the
     /// truncated quotient's parity, the sign of the exact value, and how its
     /// discarded part compares with one half.
-    fn moves_away(self, odd: bool, positive: bool, discarded: Ordering) -> bool {
+    #[inline]
+    pub(crate) fn moves_away(self, odd: bool, positive: bool, discarded: Ordering) -> bool {
         match self {
             Self::TowardZero => false,
             Self::HalfEven => {
@@ -57,7 +58,7 @@ impl Rounding {
 
 /// `coefficient` divided by a positive `divisor`, rounded as declared, when
 /// both fit an i128.
-fn div_round_i128(coefficient: i128, divisor: i128, rounding: Rounding) -> i128 {
+pub(crate) fn div_round_i128(coefficient: i128, divisor: i128, rounding: Rounding) -> i128 {
     let quotient = coefficient / divisor;
     let remainder = (coefficient % divisor).abs();
     let away = remainder != 0

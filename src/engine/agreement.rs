@@ -148,8 +148,8 @@ fn rows_agree_on_fields(rows: &[Held<'_>], fields: &BTreeSet<String>) -> Result<
 
 /// For each anchor line `l`, whether `rel` has more than one non-shared
 /// candidate and every candidate agrees on all fields the recipe reads from
-/// `rel`. Fetches only the duplicate candidates when `rel.to` (or its
-/// population recipient source) was spilled.
+/// `rel`. Empty when no line has several. Fetches only the duplicate candidates when
+/// `rel.to` (or its population recipient source) was spilled.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn candidates_agree_for_rel(
     Records {
@@ -166,16 +166,16 @@ pub(super) fn candidates_agree_for_rel(
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<Vec<bool>> {
-    let mut agreed = vec![false; found.len()];
-    if rel.cardinality == Cardinality::OneToMany {
-        return Ok(agreed);
+    if rel.cardinality == Cardinality::OneToMany || matches!(found, MatchLists::Single(_)) {
+        return Ok(Vec::new());
     }
     let multi: Vec<usize> = (0..found.len())
-        .filter(|&l| !shared[l] && found[l].len() > 1)
+        .filter(|&l| shared.get(l) != Some(&true) && found[l].len() > 1)
         .collect();
     if multi.is_empty() {
-        return Ok(agreed);
+        return Ok(Vec::new());
     }
+    let mut agreed = vec![false; found.len()];
     if read_fields.is_empty() {
         for l in multi {
             agreed[l] = true;

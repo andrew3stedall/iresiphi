@@ -21,6 +21,20 @@ The run reads the file once, under the same read roots and byte limits as any ot
 
 Each record's reference location is `rowid:<n>`, and records are read in ascending rowid order.
 
+## How a table is read
+
+SQLite opens the database and says where the table starts in the file and which columns it has. The run then reads the records out of the pages of the file itself, on all threads, [by column](preview.md#support-and-deferral-matrix). This is much faster than a query, which gives one record after another.
+
+SQLite reads the table with a query instead when:
+
+- a filter, a reduction or a key transfer runs in the database, as described below;
+- the table has a generated column, or the database is not in UTF-8;
+- a record has a negative rowid, or lacks a column that was added later with a default other than null;
+- a value that a field reads is a float or a blob, a whole number in a column that SQLite converts to floats, or of a type that the field does not accept;
+- anything in the file is damaged.
+
+When SQLite reads one table of a file, it reads every table that the run takes from that file. The records, values and errors are the same either way. The manifest says which way it was: a source that was read out of the pages has a `by_column` entry.
+
 ## Types
 
 SQLite stores each value with its own storage class, whatever the column was declared as. The reader converts by that class and never through a float.

@@ -63,7 +63,8 @@ test('pre-aborted and active AbortSignals preserve cancelled reports and keep JS
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-node-cancel-'));
   try {
     const invoice = JSON.parse(fs.readFileSync(path.join(root, 'a.json'), 'utf8'));
-    invoice.lines = Array.from({length: 2000}, (_, i) => ({...invoice.lines[0], id: String(i)}));
+    // So many that the run lasts longer than the wait before it is aborted.
+    invoice.lines = Array.from({length: 200_000}, (_, i) => ({...invoice.lines[0], id: String(i)}));
     const input = path.join(directory, 'a.json');
     fs.writeFileSync(input, JSON.stringify(invoice));
     const b = {...bindings, a:{...bindings.a, path:input}};

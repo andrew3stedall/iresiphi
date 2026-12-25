@@ -1,9 +1,11 @@
 //! Reduce the lines of a grouped output to one row per group. Workers reduce the groups
 //! and make their rows; rows and errors are taken back in key order.
 use super::{
+    by_column::{GroupPlan, RankedColumns},
     check,
     expressions::reduce,
-    grouped_lines::{GroupedLines, key_names},
+    finished_rows::Finished,
+    grouped_lines::{GroupedLines, GroupedParts, key_names},
     key_groups::{Arranged, ITEMS_PER_JOB, threads},
     made_rows::{MadeRows, OutputRow, RowMaker},
     measure_subject,
@@ -11,7 +13,7 @@ use super::{
     status::{RowStatus, Standing},
     tag_expr, tag_filter, tag_measure,
 };
-use crate::{model::*, parallel, scalar::DistinctKey};
+use crate::{model::*, parallel, results::Results, scalar::DistinctKey};
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Range,
@@ -22,6 +24,7 @@ use std::{
 pub(super) type ReferenceAt<'a> = &'a (dyn Fn(usize) -> SourceReference + Sync);
 
 /// How many groups there were, and what they left out.
+#[derive(Default)]
 pub(super) struct Grouping {
     /// Groups that the final predicate kept.
     pub(super) rows: usize,
@@ -29,72 +32,123 @@ pub(super) struct Grouping {
     pub(super) null_inputs: BTreeMap<String, usize>,
 }
 
-/// Reduce eligible lines to one row per present group. Groups are never
-/// manufactured; measure input predicates have already been applied; the final
-/// predicate selects group rows afterwards and changes no measure. `reference` gives
-/// an error the records of the lines it is about. Rows go to `write` in key order while
-/// later groups are still reduced, so they are never all held.
-pub(super) fn group(
-    recipe: &Recipe,
-    output: &Output,
-    maker: &RowMaker<'_>,
-    mut lines: GroupedLines,
-    reference: ReferenceAt<'_>,
-    policy: &Policy,
-    cancel: &AtomicBool,
-    mut write: impl FnMut(MadeRows) -> Result<()>,
-) -> Result<Grouping> {
-    let groups = lines.arrange()?;
-    let threads = match groups.len() {
-        1 => 1,
-        _ => threads(lines.len()),
-    };
-    let reducer = Reducer {
-        recipe,
-        output,
-        of_groups: recipe
-            .output(&output.anchor)
-            .is_some_and(|read| !read.aggregates.is_empty()),
-        names: key_names(output),
-        lines: &lines,
-        groups: &groups,
-        reference,
-        policy,
-        cancel,
-    };
-    let mut rows = 0;
-    let mut null_inputs = BTreeMap::new();
-    parallel::ordered(
-        threads,
-        |job: Range<usize>| -> Result<(MadeRows, BTreeMap<&str, usize>)> {
-            let mut made = maker.start();
-            let mut null_inputs = BTreeMap::new();
-            for nth in job {
-                let Reduced { row, skipped } = reducer.reduce(nth)?;
-                if let Some(row) = row {
-                    maker.group(&mut made, row)?;
+/// What grouping the lines of one output needs, beside the lines.
+#[derive(Clone, Copy)]
+pub(super) struct Grouper<'g, 'a> {
+    pub(super) recipe: &'a Recipe,
+    pub(super) output: &'a Output,
+    /// Gives an error the records of the lines it is about.
+    pub(super) reference: ReferenceAt<'g>,
+    pub(super) policy: &'g Policy,
+    pub(super) cancel: &'g AtomicBool,
+    pub(super) ranked: &'g RankedColumns,
+}
+
+impl<'a> Grouper<'_, 'a> {
+    /// Reduce eligible lines to one row per present group. Groups are never
+    /// manufactured; measure input predicates have already been applied; the final
+    /// predicate selects group rows afterwards and changes no measure. Rows are written
+    /// in key order while later groups are still reduced, so they are never all held.
+    /// `none` has none of the lines.
+    pub(super) fn write(
+        &self,
+        lines: GroupedParts,
+        none: &GroupedLines,
+        results: &mut Results<'_>,
+        finished: &mut Finished<'a>,
+    ) -> Result<Grouping> {
+        let mut grouping = Grouping::default();
+        let by_column = lines.has_columns().then(|| lines.by_column());
+        let mut before = 0;
+        let lines = match by_column.flatten() {
+            Some(lines) => {
+                let plan = GroupPlan::new(self.recipe, self.output, results, finished);
+                let destination = (&mut *results, &mut *finished);
+                let left =
+                    plan.write(&lines, self.ranked, destination, self.cancel, &mut grouping)?;
+                if left.lines.is_empty() {
+                    return Ok(grouping);
                 }
+                before = left.before;
+                let mut rest = none.part();
+                lines.push_to(left.lines.into_iter().map(|line| line as usize), &mut rest)?;
+                rest
+            }
+            None => lines.into_lines(none)?,
+        };
+        let maker = RowMaker::new(self.output, results, finished);
+        self.one_by_one(&maker, lines, before, &mut grouping, |made| {
+            made.write(&self.output.id, results, finished)
+        })?;
+        Ok(grouping)
+    }
+
+    /// Reduce one group after another, and add them to `grouping`. The first ones are in one
+    /// job with others that have `before` lines and are done already.
+    fn one_by_one(
+        &self,
+        maker: &RowMaker<'_>,
+        mut lines: GroupedLines,
+        before: usize,
+        grouping: &mut Grouping,
+        mut write: impl FnMut(MadeRows) -> Result<()>,
+    ) -> Result<()> {
+        let Self {
+            recipe,
+            output,
+            reference,
+            policy,
+            cancel,
+            ..
+        } = *self;
+        let groups = lines.arrange()?;
+        let threads = match groups.len() {
+            1 => 1,
+            _ => threads(lines.len()),
+        };
+        let reducer = Reducer {
+            recipe,
+            output,
+            of_groups: recipe
+                .output(&output.anchor)
+                .is_some_and(|read| !read.aggregates.is_empty()),
+            names: key_names(output),
+            lines: &lines,
+            groups: &groups,
+            reference,
+            policy,
+            cancel,
+        };
+        parallel::ordered(
+            threads,
+            |job: Range<usize>| -> Result<(MadeRows, BTreeMap<&str, usize>)> {
+                let mut made = maker.start();
+                let mut null_inputs = BTreeMap::new();
+                for nth in job {
+                    let Reduced { row, skipped } = reducer.reduce(nth)?;
+                    if let Some(row) = row {
+                        maker.group(&mut made, row)?;
+                    }
+                    for (measure, nulls) in skipped {
+                        *null_inputs.entry(measure).or_default() += nulls;
+                    }
+                }
+                Ok((made, null_inputs))
+            },
+            |submit| groups.in_jobs(ITEMS_PER_JOB, before, submit),
+            |reduced| {
+                let (made, skipped) = reduced?;
                 for (measure, nulls) in skipped {
-                    *null_inputs.entry(measure).or_default() += nulls;
+                    let all = &mut grouping.null_inputs;
+                    *all.entry(measure.to_owned()).or_default() += nulls;
                 }
-            }
-            Ok((made, null_inputs))
-        },
-        |submit| groups.in_jobs(ITEMS_PER_JOB, submit),
-        |reduced| {
-            let (made, skipped) = reduced?;
-            for (measure, nulls) in skipped {
-                *null_inputs.entry(measure.to_owned()).or_default() += nulls;
-            }
-            rows += made.rows;
-            write(made)
-        },
-    )?;
-    Ok(Grouping {
-        rows,
-        groups: groups.len(),
-        null_inputs,
-    })
+                grouping.rows += made.rows;
+                write(made)
+            },
+        )?;
+        grouping.groups += groups.len();
+        Ok(())
+    }
 }
 
 /// What one group came to.

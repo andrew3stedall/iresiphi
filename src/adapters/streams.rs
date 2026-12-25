@@ -374,7 +374,7 @@ impl Streams {
 /// store to reach the guard.
 #[cfg(all(test, unix))]
 mod tests {
-    use super::super::{Retention, read_for_run};
+    use super::super::{Retention, materialize::Kept, read_for_run};
     use super::*;
     use std::{collections::BTreeSet, fs::File, os::unix::fs::FileExt};
 
@@ -453,7 +453,9 @@ mod tests {
             ..Policy::default()
         };
         policy.limits.target_bytes = 0;
-        let (mut rows, _, streams) = read_for_run(
+        let Kept {
+            mut rows, streams, ..
+        } = read_for_run(
             &recipe,
             &bindings,
             &policy,
@@ -552,7 +554,7 @@ mod tests {
                  INSERT INTO customers VALUES ('C1','North');",
             )
             .unwrap();
-        let bytes = Arc::new(std::fs::read(&smaller).unwrap());
+        let bytes = std::fs::read(&smaller).unwrap().into();
         for snapshot in streams.snapshots.values_mut() {
             snapshot.conn = sqlite::open(&bytes).unwrap().into();
         }

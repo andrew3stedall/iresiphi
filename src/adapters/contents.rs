@@ -114,7 +114,7 @@ pub fn inspect_with_cancel(
                 Adapter::Csv => inspection.csv(bytes),
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
-                Adapter::Sqlite => inspection.sqlite(&bytes),
+                Adapter::Sqlite => inspection.sqlite(bytes),
                 Adapter::Postgres
                 | Adapter::Snowflake
                 | Adapter::AzureSql
@@ -677,8 +677,8 @@ impl Inspection<'_> {
         Ok(())
     }
 
-    fn sqlite(&mut self, image: &Arc<Vec<u8>>) -> Result<()> {
-        let conn = sqlite::open(image)?;
+    fn sqlite(&mut self, image: Arc<Vec<u8>>) -> Result<()> {
+        let conn = sqlite::open(&Arc::unwrap_or_clone(image).into())?;
         let wanted = self.binding.settings.get("table");
         let names = match wanted {
             None => sqlite::table_names(&conn)?,

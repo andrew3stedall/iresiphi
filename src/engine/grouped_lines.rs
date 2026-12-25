@@ -4,11 +4,14 @@
 //! values that lines of a group share are kept once for the group, and what the lines
 //! differ in stands in shared lists instead of objects of their own.
 use super::{
+    by_column::{ColumnLines, Note, Notes},
     key_groups::{Arranged, KeyGroups},
     reasons::{Causes, NO_CAUSES},
     status::Standing,
 };
+use crate::columns::{At, Building, Cell, Vector};
 use crate::model::*;
+use std::sync::Arc;
 
 /// The columns `output` groups by, in the order its key text has them.
 pub(super) fn key_names(output: &Output) -> Vec<&str> {
@@ -137,6 +140,142 @@ impl GroupedLines {
             Ok(at) => &self.causes[at].1,
             Err(_) => NO_CAUSES,
         }
+    }
+}
+
+/// The lines of a grouped output in the parts that workers made: by column, or one by one
+/// where that was not possible.
+#[derive(Default)]
+pub(super) struct GroupedParts {
+    parts: Vec<LinesPart>,
+    lines: usize,
+}
+
+enum LinesPart {
+    Lines(GroupedLines),
+    Columns(ColumnLines),
+}
+
+impl GroupedParts {
+    /// The number of lines.
+    pub(super) fn len(&self) -> usize {
+        self.lines
+    }
+
+    /// Add lines after these. They are a [`GroupedLines::part`] of the same lines as the
+    /// others.
+    pub(super) fn push(&mut self, lines: GroupedLines) {
+        self.lines += lines.len();
+        match self.parts.last_mut() {
+            _ if lines.len() == 0 => {}
+            Some(LinesPart::Lines(last)) => last.append(lines),
+            _ => self.parts.push(LinesPart::Lines(lines)),
+        }
+    }
+
+    /// Add the lines of `later` after these.
+    pub(super) fn append(&mut self, later: Self) {
+        for part in later.parts {
+            match part {
+                LinesPart::Lines(lines) => self.push(lines),
+                LinesPart::Columns(lines) => self.push_columns(lines),
+            }
+        }
+    }
+
+    pub(super) fn push_columns(&mut self, lines: ColumnLines) {
+        self.lines += lines.len();
+        self.parts.push(LinesPart::Columns(lines));
+    }
+
+    /// Whether any of the lines are held by column.
+    pub(super) fn has_columns(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, LinesPart::Columns(_)))
+    }
+
+    /// All of them by column. None when a column holds values of several types.
+    pub(super) fn by_column(&self) -> Option<ColumnLines> {
+        let made: Option<Vec<_>> = self
+            .parts
+            .iter()
+            .map(|part| match part {
+                LinesPart::Lines(lines) => lines.by_column().map(Some),
+                LinesPart::Columns(_) => Some(None),
+            })
+            .collect();
+        let made = made?;
+        let parts = self.parts.iter().zip(&made);
+        let parts: Vec<&ColumnLines> = parts
+            .filter_map(|(part, made)| match part {
+                LinesPart::Lines(_) => made.as_ref(),
+                LinesPart::Columns(lines) => Some(lines),
+            })
+            .collect();
+        ColumnLines::join(&parts)
+    }
+
+    /// All of them one by one. `none` has none of the lines.
+    pub(super) fn into_lines(self, none: &GroupedLines) -> Result<GroupedLines> {
+        let mut all = none.part();
+        for part in self.parts {
+            all.append(match part {
+                LinesPart::Lines(lines) => lines,
+                LinesPart::Columns(lines) => {
+                    let mut own = all.part();
+                    lines.push_to(0..lines.len(), &mut own)?;
+                    own
+                }
+            });
+        }
+        Ok(all)
+    }
+}
+
+impl GroupedLines {
+    /// The same lines by column. None when a column holds values of several types.
+    fn by_column(&self) -> Option<ColumnLines> {
+        let rows = self.len();
+        let of = |values: &mut dyn Iterator<Item = &Value>| {
+            let mut building = Building::default();
+            for value in values {
+                building.push(Cell::of(value)?)?;
+            }
+            Some(Arc::new(building.finish()))
+        };
+        let groups = Arc::new(self.groups.items().to_vec());
+        let keys = (0..self.key_width).map(|at| {
+            let column = of(&mut self.keys.iter().skip(at).step_by(self.key_width))?;
+            Some(Vector::through(column, Arc::clone(&groups)))
+        });
+        let inputs = (0..self.measures).map(|at| {
+            let own = || self.inputs.iter().skip(at).step_by(self.measures);
+            let column = of(&mut own().map(|input| input.as_ref().unwrap_or(&Value::Null)))?;
+            let any = own().any(Option::is_none);
+            Some((
+                Vector::of(column),
+                any.then(|| own().map(Option::is_none).collect()),
+            ))
+        });
+        let mut notes = Notes::default();
+        for (line, &standing) in self.standings.iter().enumerate() {
+            if standing != Standing::Matched {
+                let note = Note {
+                    status: standing.into(),
+                    reason: Value::Null,
+                    causes: self.causes(line as u32).clone(),
+                };
+                notes.push(line, Arc::new(note));
+            }
+        }
+        Some(ColumnLines::new(
+            rows,
+            keys.collect::<Option<_>>()?,
+            inputs.collect::<Option<_>>()?,
+            At::Each(Arc::new(self.records.clone()), 0),
+            notes,
+        ))
     }
 }
 
