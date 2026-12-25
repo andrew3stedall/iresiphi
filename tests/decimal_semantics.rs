@@ -4,7 +4,7 @@
 //! in raw data rather than a library concept.
 use iresiphi::{
     Binding, Bindings, ExecutionContext, Limits, Policy, Recipe,
-    model::{Adapter, Error, Value},
+    model::{Adapter, Value},
 };
 use serde_json::json;
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
@@ -47,40 +47,6 @@ fn value_text(v: &Value) -> String {
         Value::Boolean { value } => value.to_string(),
         Value::Null => "null".into(),
     }
-}
-
-#[test]
-fn field_role_attribute_is_rejected_from_recipe_format() {
-    let doc = json!({
-        "format_version": "0.1",
-        "name": "legacy role rejected",
-        "sources": [{
-            "id": "lines",
-            "identity": ["id"],
-            "grain": ["id"],
-            "projection": {
-                "fields": {
-                    "id": {"path": "id", "data_type": {"kind": "string"}},
-                    "billed": {
-                        "path": "billed",
-                        "data_type": {"kind": "decimal"},
-                        "role": "amount"
-                    }
-                }
-            }
-        }],
-        "outputs": [{
-            "id": "review",
-            "anchor": "lines",
-            "columns": [
-                {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
-                {"name": "billed", "expr": {"op": "field", "source": "lines", "field": "billed"}}
-            ]
-        }]
-    });
-    let err: Error = Recipe::from_json(&doc.to_string())
-        .expect_err("`role` is removed from recipe format 0.1 and must be rejected");
-    assert_eq!(err.code, "INVALID_RECIPE");
 }
 
 #[test]
@@ -418,99 +384,6 @@ fn allocation_ignores_currency_and_omits_by_currency_summary() {
 }
 
 #[test]
-fn agreeing_candidates_ignore_unread_currency_and_respect_read_currency() {
-    let dir = tempfile::tempdir().unwrap();
-    let (bindings, policy) = csv_bindings(
-        dir.path(),
-        &[
-            ("lines", "id,sku\nL1,S1\n"),
-            (
-                "rates",
-                "id,sku,rate,currency\nR1,S1,50.00,AUD\nR2,S1,50.00,USD\n",
-            ),
-        ],
-    );
-    let base = |read_currency: bool| {
-        let mut columns = vec![
-            json!({"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}}),
-            json!({"name": "rate", "expr": {"op": "field", "source": "rates", "field": "rate", "path": ["line_rate"]}}),
-        ];
-        if read_currency {
-            columns.push(json!({"name": "rate_ccy", "expr": {"op": "field", "source": "rates", "field": "currency", "path": ["line_rate"]}}));
-        }
-        json!({
-            "format_version": "0.1",
-            "name": "agreeing candidates currency",
-            "sources": [
-                {
-                    "id": "lines",
-                    "identity": ["id"],
-                    "grain": ["id"],
-                    "projection": {
-                        "fields": {
-                            "id": {"path": "id", "data_type": {"kind": "string"}},
-                            "sku": {"path": "sku", "data_type": {"kind": "string"}}
-                        }
-                    }
-                },
-                {
-                    "id": "rates",
-                    "identity": ["id"],
-                    "grain": ["id"],
-                    "projection": {
-                        "fields": {
-                            "id": {"path": "id", "data_type": {"kind": "string"}},
-                            "sku": {"path": "sku", "data_type": {"kind": "string"}},
-                            "rate": {"path": "rate", "data_type": {"kind": "decimal"}},
-                            "currency": {"path": "currency", "data_type": {"kind": "string"}}
-                        }
-                    }
-                }
-            ],
-            "relationships": [{
-                "id": "line_rate",
-                "from": "lines",
-                "to": "rates",
-                "from_keys": ["sku"],
-                "to_keys": ["sku"],
-                "cardinality": "many_to_one"
-            }],
-            "outputs": [{
-                "id": "review",
-                "anchor": "lines",
-                "columns": columns
-            }]
-        })
-    };
-
-    // When currency is NOT read by the recipe, candidates that agree on rate resolve.
-    let unread = Recipe::from_json(&base(false).to_string()).unwrap();
-    let report =
-        ExecutionContext::default().run(&unread, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(
-        report.status.as_str(),
-        "succeeded",
-        "{:?}",
-        report.diagnostics
-    );
-    assert_eq!(
-        value_text(&report.tables["review"][0]["_status"]),
-        "matched"
-    );
-    assert_eq!(value_text(&report.tables["review"][0]["rate"]), "50.00");
-
-    // When currency IS read by the recipe, differing currencies stay ambiguous.
-    let read = Recipe::from_json(&base(true).to_string()).unwrap();
-    let report =
-        ExecutionContext::default().run(&read, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(report.status.as_str(), "succeeded_with_unresolved");
-    assert_eq!(
-        value_text(&report.tables["review"][0]["_status"]),
-        "ambiguous"
-    );
-}
-
-#[test]
 fn reconciliation_and_manifest_totals_cover_all_decimal_columns_without_currency() {
     let dir = tempfile::tempdir().unwrap();
     let (bindings, policy) = csv_bindings(
@@ -655,95 +528,6 @@ fn reconciliation_and_manifest_totals_cover_all_decimal_columns_without_currency
 
 // ---------------------------------------------------------------------------
 // Precisionless exact decimals (settled product decision)
-
-#[test]
-fn decimal_declaration_rejects_legacy_precision_and_scale_keys() {
-    // Field data_type with precision/scale must be rejected.
-    let doc = json!({
-        "format_version": "0.1",
-        "name": "legacy decimal rejected",
-        "sources": [{
-            "id": "lines",
-            "identity": ["id"],
-            "grain": ["id"],
-            "projection": {
-                "fields": {
-                    "id": {"path": "id", "data_type": {"kind": "string"}},
-                    "billed": {"path": "billed", "data_type": {"kind": "decimal", "precision": 18, "scale": 2}}
-                }
-            }
-        }],
-        "outputs": [{
-            "id": "review",
-            "anchor": "lines",
-            "columns": [
-                {"name": "id", "expr": {"op": "field", "source": "lines", "field": "id"}},
-                {"name": "billed", "expr": {"op": "field", "source": "lines", "field": "billed"}}
-            ]
-        }]
-    });
-    assert_eq!(
-        Recipe::from_json(&doc.to_string()).unwrap_err().code,
-        "INVALID_RECIPE"
-    );
-
-    // Literal with precision/scale must be rejected.
-    let lit_doc = json!({
-        "format_version": "0.1",
-        "name": "legacy literal rejected",
-        "sources": [{
-            "id": "lines",
-            "identity": ["id"],
-            "grain": ["id"],
-            "projection": {"fields": {"id": {"path": "id", "data_type": {"kind": "string"}}}}
-        }],
-        "outputs": [{
-            "id": "review",
-            "anchor": "lines",
-            "columns": [
-                {"name": "x", "expr": {"op": "literal", "value": {"kind": "decimal", "value": "1.50", "precision": 10, "scale": 2}}}
-            ]
-        }]
-    });
-    assert_eq!(
-        Recipe::from_json(&lit_doc.to_string()).unwrap_err().code,
-        "INVALID_RECIPE"
-    );
-
-    // Quantize with precision must be rejected.
-    let quant_doc = json!({
-        "format_version": "0.1",
-        "name": "legacy quantize rejected",
-        "sources": [{
-            "id": "lines",
-            "identity": ["id"],
-            "grain": ["id"],
-            "projection": {
-                "fields": {
-                    "id": {"path": "id", "data_type": {"kind": "string"}},
-                    "x": {"path": "x", "data_type": {"kind": "decimal"}}
-                }
-            }
-        }],
-        "outputs": [{
-            "id": "review",
-            "anchor": "lines",
-            "columns": [
-                {"name": "q", "expr": {
-                    "op": "quantize",
-                    "expr": {"op": "field", "source": "lines", "field": "x"},
-                    "precision": 18,
-                    "scale": 2,
-                    "rounding": "half_even"
-                }}
-            ]
-        }]
-    });
-    assert_eq!(
-        Recipe::from_json(&quant_doc.to_string()).unwrap_err().code,
-        "INVALID_RECIPE"
-    );
-}
 
 #[test]
 fn mixed_scale_csv_reads_exact_computes_full_precision_sums_and_roundtrips_bundle() {

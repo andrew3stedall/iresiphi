@@ -312,7 +312,7 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
 
 /// Leave out what differs from run to run, and what says how a source was read.
 fn stable(value: &mut Json) {
-    const LEFT_OUT: [&str; 13] = [
+    const LEFT_OUT: [&str; 10] = [
         "run_id",
         "bundle",
         "cleanup",
@@ -324,9 +324,6 @@ fn stable(value: &mut Json) {
         "admission",
         // The manifest is one of the files, and says how long the run took.
         "bytes_written",
-        "streamed",
-        "spilled",
-        "by_column",
     ];
     match value {
         Json::Object(map) => {

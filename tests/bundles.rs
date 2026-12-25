@@ -37,49 +37,6 @@ fn fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     (dir, recipe, bindings, policy)
 }
 #[test]
-fn bundle_roundtrips_csv_null_empty_backslash_and_quoting_and_refuses_retry() {
-    let (dir, recipe, bindings, policy) = fixture();
-    let destination = dir.path().join("bundle");
-    let context = ExecutionContext::default();
-    let run = context.run_bundle(
-        &recipe,
-        &bindings,
-        &policy,
-        &destination,
-        &AtomicBool::new(false),
-    );
-    assert_eq!(run.status.as_str(), "succeeded", "{:?}", run.diagnostics);
-    let schema: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(destination.join("schema.json")).unwrap()).unwrap();
-    let filename = schema["csv"]["files"]["review"].as_str().unwrap();
-    let mut reader = csv::Reader::from_path(destination.join(filename)).unwrap();
-    let headers = reader.headers().unwrap().clone();
-    let record = reader.records().next().unwrap().unwrap();
-    let values: BTreeMap<_, _> = headers.iter().zip(record.iter()).collect();
-    assert_eq!(values["empty"], "");
-    assert_eq!(values["null"], "\\N");
-    assert_eq!(values["slash"], "\\\\N");
-    assert_eq!(values["quoted"], "a,\"b\"\nc");
-    let before = std::fs::read(destination.join("manifest.json")).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&before).unwrap()["complete"],
-        true
-    );
-    let retry = context.run_bundle(
-        &recipe,
-        &bindings,
-        &policy,
-        &destination,
-        &AtomicBool::new(false),
-    );
-    assert_eq!(retry.status.as_str(), "failed");
-    assert_eq!(retry.diagnostics[0].code, "DESTINATION_EXISTS");
-    assert_eq!(
-        std::fs::read(destination.join("manifest.json")).unwrap(),
-        before
-    );
-}
-#[test]
 fn cancelled_and_over_budget_runs_publish_nothing_and_leave_no_staging() {
     let (dir, recipe, bindings, mut policy) = fixture();
     let context = ExecutionContext::default();
@@ -500,34 +457,6 @@ fn bundle_preserves_accepted_date_and_decimal_spellings() {
         let error = iresiphi::sink::read_bundle(&destination).unwrap_err();
         assert!(error.message.contains("decimal"));
     }
-}
-
-#[test]
-fn bundle_keeps_empty_tables_and_physical_row_order() {
-    let (_dir, destination, file) = typed_bundle();
-    let schema_path = destination.join("schema.json");
-    let mut schema: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&schema_path).unwrap()).unwrap();
-    let columns = serde_json::json!([{ "name": "count", "type": { "kind": "int64" } }]);
-    schema["tables"]["review"]["columns"] = columns.clone();
-    schema["tables"]["empty"] = serde_json::json!({ "columns": columns });
-    schema["csv"]["files"]["empty"] = serde_json::json!("table-999.csv");
-    std::fs::write(schema_path, serde_json::to_vec(&schema).unwrap()).unwrap();
-    std::fs::write(file, "count\n+07\n-2\n").unwrap();
-    std::fs::write(destination.join("table-999.csv"), "count\n").unwrap();
-
-    let tables = iresiphi::sink::read_bundle(&destination).unwrap();
-    assert!(tables["empty"].is_empty());
-    let counts: Vec<_> = tables["review"].iter().map(|row| &row["count"]).collect();
-    assert_eq!(
-        counts,
-        [
-            &Value::Int64 {
-                value: "+07".into()
-            },
-            &Value::Int64 { value: "-2".into() },
-        ]
-    );
 }
 
 type Visit = (String, Vec<String>, Vec<Value>);

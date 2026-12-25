@@ -149,8 +149,7 @@ fn agreeing_candidates_resolve_record_all_candidates_and_emit_warning() {
              L2,SKU_ONE,40.00,AUD\n",
         ),
     );
-    // Two rate rows for SKU_DUP agree on rate (50.00) and currency (AUD),
-    // differing only on unread fields (row_id, note).
+    // Both rows agree on the rate and differ on unread fields, including currency.
     bindings.insert(
         "rates".into(),
         csv_binding(
@@ -158,7 +157,7 @@ fn agreeing_candidates_resolve_record_all_candidates_and_emit_warning() {
             "rates",
             "row_id,sku,rate,currency,note\n\
              R1,SKU_DUP,50.00,AUD,statement-1\n\
-             R2,SKU_DUP,50.00,AUD,statement-2\n\
+             R2,SKU_DUP,50.00,USD,statement-2\n\
              R3,SKU_ONE,40.00,AUD,unique\n",
         ),
     );
@@ -371,24 +370,35 @@ fn disagreeing_on_any_read_field_stays_ambiguous_whether_via_column_feature_or_f
             "rates",
             "row_id,sku,rate,currency,note\n\
              R1,SKU_DUP,50.00,AUD,note-a\n\
-             R2,SKU_DUP,50.00,AUD,note-b\n",
+             R2,SKU_DUP,50.00,USD,note-b\n",
         ),
     );
     let policy = test_policy(dir.path());
     let ctx = ExecutionContext::default();
 
-    // 1. Reading `note` in an output column makes R1 vs R2 disagree.
-    let via_col = recipe_from(rate_card_recipe(vec![json!({
-        "name": "rate_note",
-        "expr": {"op": "field", "source": "rates", "field": "note", "path": ["sku_rate"]}
-    })]));
-    let r_col = ctx.run(&via_col, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(r_col.status.as_str(), "succeeded_with_unresolved");
-    assert_eq!(
-        str_val(&r_col.tables["review"][0]["_status"]),
-        Some("ambiguous")
-    );
-    assert_eq!(r_col.tables["review"][0]["expected"], Value::Null);
+    // 1. Each extra field makes R1 and R2 disagree when read by the output.
+    for field in ["note", "currency"] {
+        let via_col = recipe_from(rate_card_recipe(vec![json!({
+            "name": format!("rate_{field}"),
+            "expr": {"op": "field", "source": "rates", "field": field, "path": ["sku_rate"]}
+        })]));
+        let r_col = ctx.run(&via_col, &bindings, &policy, &AtomicBool::new(false));
+        assert_eq!(
+            r_col.status.as_str(),
+            "succeeded_with_unresolved",
+            "{field}"
+        );
+        assert_eq!(
+            str_val(&r_col.tables["review"][0]["_status"]),
+            Some("ambiguous"),
+            "{field}"
+        );
+        assert_eq!(
+            r_col.tables["review"][0]["expected"],
+            Value::Null,
+            "{field}"
+        );
+    }
 
     // 2. Reading `note` through a named feature makes R1 vs R2 disagree.
     let mut via_feat_json = rate_card_recipe(vec![json!({

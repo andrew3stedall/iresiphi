@@ -8,7 +8,7 @@ mod invoice;
 #[path = "support/workbook.rs"]
 mod workbook_support;
 use customer_month::{equal, field, named, not, text as string_literal};
-use iresiphi::{ExecutionContext, RunReport, model::*, validation::DataChecks};
+use iresiphi::{ExecutionContext, Pipeline, RunReport, model::*, validation::DataChecks};
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
 
@@ -64,7 +64,12 @@ fn results_do_not_depend_on_the_batch_size() {
         let mut expected = None;
         for batch_rows in [8192, 2, 1] {
             policy.limits.batch_rows = batch_rows;
-            let report = context.run(&recipe, &bindings, &policy, &cancel);
+            let report = if batch_rows == 1 {
+                Pipeline::new(recipe.clone(), bindings.clone(), policy.clone())
+                    .collect(&context, &cancel)
+            } else {
+                context.run(&recipe, &bindings, &policy, &cancel)
+            };
             assert_ne!(report.status.as_str(), "failed", "{:?}", report.diagnostics);
             let destination = root.path().join(format!("{evidence:?}-{batch_rows}"));
             let bundle = context.run_bundle(&recipe, &bindings, &policy, &destination, &cancel);

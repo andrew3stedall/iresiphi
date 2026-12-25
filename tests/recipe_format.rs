@@ -198,6 +198,28 @@ fn numeric_literals_must_be_tagged_strings() {
 }
 
 #[test]
+fn removed_decimal_properties_are_rejected() {
+    let mut doc = document();
+    doc["sources"][0]["projection"]["fields"]["quantity"]["role"] = json!("amount");
+    assert_eq!(load_code(&doc), "INVALID_RECIPE");
+
+    let mut doc = document();
+    doc["sources"][0]["projection"]["fields"]["quantity"]["data_type"] =
+        json!({"kind":"decimal","precision":18,"scale":2});
+    assert_eq!(load_code(&doc), "INVALID_RECIPE");
+
+    for expr in [
+        json!({"op":"literal","value":{"kind":"decimal","value":"1.50","precision":10,"scale":2}}),
+        json!({"op":"quantize","expr":{"op":"field","source":"lines","field":"quantity"},
+            "precision":18,"scale":2,"rounding":"half_even"}),
+    ] {
+        let mut doc = document();
+        doc["outputs"][0]["columns"][1]["expr"] = expr;
+        assert_eq!(load_code(&doc), "INVALID_RECIPE");
+    }
+}
+
+#[test]
 fn internal_bundle_table_names_are_rejected_before_execution() {
     for name in [
         "_evidence",
@@ -471,7 +493,7 @@ fn an_unknown_aggregate_function_is_refused_when_the_recipe_loads() {
             error.message,
             format!(
                 "aggregate function {function} at {at} is not supported in format 0.1; use one of count_records, count_non_null, count_distinct, sum, min, max, median, percentile{}",
-                if function == "average" {
+                if matches!(function, "average" | "avg" | "mean") {
                     "; write an average as a sum divided by count_non_null, with the scale it keeps"
                 } else {
                     ""
@@ -479,7 +501,21 @@ fn an_unknown_aggregate_function_is_refused_when_the_recipe_loads() {
             )
         );
     };
-    for function in ["average", "distinct_count", "allocate", "SUM", ""] {
+    for function in [
+        "average",
+        "avg",
+        "mean",
+        "distinct_count",
+        "window_sum",
+        "running_sum",
+        "last",
+        "first",
+        "custom",
+        "allocate",
+        "allocation",
+        "SUM",
+        "",
+    ] {
         let mut doc = document();
         doc["outputs"][0]["aggregates"] = json!([{"name":"agg","function":function,"expr":{"op":"field","source":"lines","field":"quantity"}}]);
         doc["outputs"][0]["group_by"] = json!(["id"]);
@@ -751,6 +787,13 @@ fn deferred_operations_and_types_fail_explicitly() {
     for op in ["window", "udf", "python", "regex", "average"] {
         let mut doc = document();
         doc["features"][0]["expr"] = json!({"op":op,"left":{"op":"literal","value":{"kind":"int64","value":"1"}},"right":{"op":"literal","value":{"kind":"int64","value":"0"}}});
+        assert_eq!(load_code(&doc), "UNSUPPORTED_OPERATION", "{op}");
+    }
+    for op in ["allocate", "allocation", "window"] {
+        let mut doc = document();
+        doc["outputs"][0]["columns"][1]["expr"] = json!({"op":op,
+            "measure":{"op":"field","source":"lines","field":"quantity"},
+            "relationship":"rate","weights":"rate"});
         assert_eq!(load_code(&doc), "UNSUPPORTED_OPERATION", "{op}");
     }
     for kind in ["time", "float64"] {

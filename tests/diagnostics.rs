@@ -6,7 +6,7 @@ mod workbook_support;
 use invoice::*;
 use iresiphi::{
     model::*,
-    validation::{DataChecks, validate, validate_bound},
+    validation::{DataChecks, explain_bound, validate, validate_bound},
 };
 use serde_json::json;
 
@@ -210,8 +210,15 @@ fn bound_validation_inspects_source_schemas_without_scanning_data() {
         "a.json",
         &A_JSON.replace(r#""quantity":"2""#, r#""quantity":"two""#),
     );
-    assert!(validate_bound(&recipe, &bindings, &policy, DataChecks::None).valid);
-    assert!(!validate_bound(&recipe, &bindings, &policy, DataChecks::Full).valid);
+    let none = validate_bound(&recipe, &bindings, &policy, DataChecks::None);
+    assert!(none.valid);
+    assert_eq!(check(&none, "data").status.as_str(), "not-run");
+    assert_eq!(check(&none, "source_schema").status.as_str(), "passed");
+    let full = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
+    assert!(!full.valid);
+    assert_eq!(check(&full, "data").status.as_str(), "failed");
+    let explained = explain_bound(&recipe, &bindings, &policy);
+    assert_eq!(explained["bound"]["source_access"], "not-run");
     write(root.path(), "a.json", A_JSON);
     let failing = |bindings: &Bindings| {
         let report = validate_bound(&recipe, bindings, &policy, DataChecks::None);

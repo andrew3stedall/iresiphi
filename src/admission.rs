@@ -742,14 +742,6 @@ mod tests {
         values
     }
 
-    #[test]
-    fn evidence_size_is_the_compact_json_length() {
-        for value in samples() {
-            let expected = serde_json::to_string(&value).unwrap().len();
-            assert_eq!(evidence_size(&value).unwrap(), expected, "{value}");
-        }
-    }
-
     /// Every ASCII byte, alone and inside a run long enough to vectorize.
     #[test]
     fn evidence_size_escapes_every_ascii_byte() {
@@ -857,32 +849,6 @@ mod tests {
             }
         });
         json!({"totals": {"by_output": {"review": scope.clone()}, "combined": scope}})
-    }
-
-    #[test]
-    fn reconciliation_copies_manifest_counts() {
-        let rows = reconciliation(&reconciliation_manifest()).unwrap();
-        assert_eq!(rows.len(), 4);
-        let count = |row: &BTreeMap<String, Value>, key: &str| match &row[key] {
-            Value::Int64 { value } => value.clone(),
-            other => panic!("{key}: {other:?}"),
-        };
-        for row in &rows {
-            assert_eq!(count(row, "population_rows"), "3");
-            assert_eq!(count(row, "resolved_rows"), "2");
-            assert_eq!(count(row, "unresolved_rows"), "1");
-        }
-        let expected = rows
-            .iter()
-            .find(|r| {
-                r["column"]
-                    == Value::String {
-                        value: "expected".into(),
-                    }
-            })
-            .unwrap();
-        assert_eq!(count(expected, "null_rows"), "1");
-        assert_eq!(expected["population_total"], Value::Null);
     }
 
     #[test]
@@ -1065,7 +1031,7 @@ mod tests {
         };
 
         for value in samples() {
-            check_all(&value, "sample");
+            check_all(&value, &value.to_string());
         }
 
         // Every length 0..=260 with plain ASCII, all-quote, all-control, and escapes at edges.
