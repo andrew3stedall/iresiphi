@@ -234,26 +234,6 @@ impl Filling {
         }
     }
 
-    /// Add the value of the JSON number `text`, which is whole, and `value` without its sign.
-    #[inline]
-    pub(crate) fn push_small_number(&mut self, text: &[u8], value: u32) -> Option<()> {
-        let negative = text.first() == Some(&b'-');
-        let value = if negative {
-            -i64::from(value)
-        } else {
-            i64::from(value)
-        };
-        match &mut self.growing {
-            Growing::Int64(all) => all.push(value),
-            Growing::Decimal(all, scales) => {
-                scales.push(0, all.len());
-                all.push(value);
-            }
-            _ => return None,
-        }
-        self.added(text, Form::Number, !(negative && value == 0))
-    }
-
     /// Add numbers that the source holds as such, which are whole, and 0 and 1 where a boolean
     /// is. None when the column does not take one of them.
     pub(crate) fn push_integers(&mut self, values: impl Iterator<Item = i64>) -> Option<()> {

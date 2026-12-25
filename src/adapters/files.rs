@@ -347,14 +347,7 @@ fn read_path(
         .to_str()
         .filter(|uri| super::cloud_auth::is_cloud_uri_str(uri))
     {
-        return super::cloud_store::read_cloud_bytes(
-            uri,
-            &Default::default(),
-            policy,
-            total,
-            cancel,
-        )
-        .map(|object| {
+        return super::cloud_store::read_cloud_bytes(uri, policy, total, cancel).map(|object| {
             let version = serde_json::json!({"etag": object.etag, "version": object.version});
             (object.bytes, Some(version))
         });

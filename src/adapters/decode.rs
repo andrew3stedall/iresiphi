@@ -2,12 +2,7 @@
 use super::{
     check_cancel,
     column_rows::RowSink,
-    csv::read_csv,
-    err,
-    json::{JsonRead, read_json},
-    ndjson::source_of_lines,
     values::{ValueFailures, blank_row, projected_names},
-    xlsx::read_xlsx,
 };
 use crate::model::*;
 use std::sync::atomic::AtomicBool;
@@ -17,55 +12,6 @@ use std::sync::atomic::AtomicBool;
 pub(super) const CHUNK_ROWS: usize = 512;
 
 pub(super) const SPLIT_BYTES: usize = 256 << 10;
-
-/// Decode a JSON, NDJSON, CSV or XLSX file and push its records into `rows`. `json` says what
-/// is known of a JSON document already, and `expanded` counts what workbooks expand to.
-/// Returns how many rows the binding left out.
-pub(super) fn read_file(
-    source: &Source,
-    binding: &Binding,
-    bytes: &[u8],
-    reference: &SourceReference,
-    policy: &Policy,
-    json: JsonRead<'_>,
-    expanded: &mut usize,
-    cancel: &AtomicBool,
-    split: Split<'_>,
-    rows: &mut dyn RowSink,
-) -> Result<usize> {
-    match binding.adapter {
-        Adapter::Json => read_json(
-            source, binding, bytes, reference, json, cancel, split, false, rows,
-        )
-        .map(|()| 0),
-        Adapter::Ndjson => {
-            let source = source_of_lines(source)?;
-            read_json(
-                &source, binding, bytes, reference, json, cancel, split, true, rows,
-            )
-            .map(|()| 0)
-        }
-        Adapter::Csv => read_csv(
-            source, binding, bytes, reference, policy, cancel, split, rows,
-        ),
-        Adapter::Xlsx => read_xlsx(
-            source, binding, bytes, reference, policy, expanded, cancel, split, rows,
-        ),
-        Adapter::Arrow | Adapter::Parquet => {
-            super::columnar::read(source, binding, bytes, reference, policy, cancel, rows)?;
-            Ok(0)
-        }
-        Adapter::Sqlite
-        | Adapter::Postgres
-        | Adapter::Snowflake
-        | Adapter::AzureSql
-        | Adapter::Mssql
-        | Adapter::Onelake => Err(err(
-            "UNSUPPORTED_CAPABILITY",
-            "a database or Delta table is read through its connector, not decoded from raw bytes",
-        )),
-    }
-}
 
 /// What to do once the sink has refused a record.
 #[derive(Clone, Copy, PartialEq, Eq)]

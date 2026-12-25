@@ -5,9 +5,10 @@
 //! Credentials, tokens, and passphrases are never stored inside `.iresiphi` recipes
 //! and are never written into error messages or binding identities.
 use super::{budgets::limit, check_cancel, err, files::open_permitted};
-use crate::model::{Error, Phase, Policy, Result};
+use crate::model::{Policy, Result};
 use chrono::Utc;
-use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use ring::hmac;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -57,11 +58,6 @@ pub(crate) fn is_snowflake_uri_str(path: &str) -> bool {
     SNOWFLAKE_SCHEMES
         .iter()
         .any(|scheme| lower.starts_with(scheme))
-}
-
-/// Whether `path` is a Snowflake URI.
-pub(crate) fn is_snowflake_uri(path: &Path) -> bool {
-    path.to_str().is_some_and(is_snowflake_uri_str)
 }
 
 /// Whether `path` is any remote URI that must never be canonicalized as a local filesystem path.
@@ -168,30 +164,6 @@ pub(crate) fn check_read_uri(uri: &str, policy: &Policy) -> Result<()> {
         )
         .with_remediation(
             "Add the URI or its container/bucket prefix to policy.allowed_read_uris.",
-        ))
-    }
-}
-
-/// Enforce `policy.allowed_output_uris` for a cloud output destination URI (deny-all when empty).
-pub(crate) fn check_output_uri(uri: &str, policy: &Policy) -> Result<()> {
-    let _ = normalize_cloud_uri(uri).map_err(|mut e| {
-        e.phase = Phase::Delivery;
-        e
-    })?;
-    if policy
-        .allowed_output_uris
-        .iter()
-        .any(|prefix| uri_matches_prefix(uri, prefix))
-    {
-        Ok(())
-    } else {
-        Err(Error::new(
-            "POLICY_DENIED",
-            Phase::Delivery,
-            "cloud destination URI lies outside allowed_output_uris",
-        )
-        .with_remediation(
-            "Add the destination URI or its container/bucket prefix to policy.allowed_output_uris.",
         ))
     }
 }
@@ -433,23 +405,13 @@ pub(crate) async fn acquire_azure_entra_token(
     if let (Some(tenant), Some(cid), Some(secret)) = (&tenant_id, &client_id, &client_secret) {
         check_cancel(cancel)?;
         let url = format!("{authority}/{tenant}/oauth2/v2.0/token");
-        let resp = client
-            .post(&url)
-            .form(&[
-                ("grant_type", "client_credentials"),
-                ("client_id", cid.as_str()),
-                ("client_secret", secret.as_str()),
-                ("scope", scope),
-            ])
-            .send()
-            .await
-            .map_err(|_| {
-                err(
-                    "SOURCE_ACCESS",
-                    "Azure Entra ID service principal token request failed",
-                )
-            })?;
-        return parse_oauth_token_response(resp, "Azure Entra ID service principal").await;
+        let request = client.post(&url).form(&[
+            ("grant_type", "client_credentials"),
+            ("client_id", cid.as_str()),
+            ("client_secret", secret.as_str()),
+            ("scope", scope),
+        ]);
+        return request_token(request, "Azure Entra ID service principal").await;
     }
 
     // 3. Workload Identity (federated token assertion)
@@ -464,27 +426,17 @@ pub(crate) async fn acquire_azure_entra_token(
             .map_err(|_| err("SOURCE_ACCESS", "could not read AZURE_FEDERATED_TOKEN_FILE"))?;
         let assertion = assertion.trim();
         let url = format!("{authority}/{tenant}/oauth2/v2.0/token");
-        let resp = client
-            .post(&url)
-            .form(&[
-                ("grant_type", "client_credentials"),
-                ("client_id", cid.as_str()),
-                (
-                    "client_assertion_type",
-                    "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-                ),
-                ("client_assertion", assertion),
-                ("scope", scope),
-            ])
-            .send()
-            .await
-            .map_err(|_| {
-                err(
-                    "SOURCE_ACCESS",
-                    "Azure Entra ID workload identity token request failed",
-                )
-            })?;
-        return parse_oauth_token_response(resp, "Azure Entra ID workload identity").await;
+        let request = client.post(&url).form(&[
+            ("grant_type", "client_credentials"),
+            ("client_id", cid.as_str()),
+            (
+                "client_assertion_type",
+                "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+            ),
+            ("client_assertion", assertion),
+            ("scope", scope),
+        ]);
+        return request_token(request, "Azure Entra ID workload identity").await;
     }
 
     // 4a. App Service / Container Apps Managed Identity
@@ -502,13 +454,7 @@ pub(crate) async fn acquire_azure_entra_token(
         if let Some(cid) = &client_id {
             req = req.query(&[("client_id", cid.as_str())]);
         }
-        let resp = req.send().await.map_err(|_| {
-            err(
-                "SOURCE_ACCESS",
-                "Azure Managed Identity token request failed",
-            )
-        })?;
-        return parse_oauth_token_response(resp, "Azure Managed Identity").await;
+        return request_token(req, "Azure Managed Identity").await;
     }
 
     // 4b. IMDS Managed Identity (when explicitly configured or running on Azure VM)
@@ -530,11 +476,7 @@ pub(crate) async fn acquire_azure_entra_token(
         if let Some(cid) = &client_id {
             req = req.query(&[("client_id", cid.as_str())]);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|_| err("SOURCE_ACCESS", "Azure IMDS token request failed"))?;
-        return parse_oauth_token_response(resp, "Azure IMDS").await;
+        return request_token(req, "Azure IMDS").await;
     }
 
     // 5. Azure CLI fallback (`az account get-access-token`)
@@ -569,7 +511,12 @@ pub(crate) async fn acquire_azure_entra_token(
     ))
 }
 
-async fn parse_oauth_token_response(resp: reqwest::Response, provider: &str) -> Result<String> {
+/// The access token that `provider` answers `request` with.
+async fn request_token(request: reqwest::RequestBuilder, provider: &str) -> Result<String> {
+    let resp = request
+        .send()
+        .await
+        .map_err(|_| err("SOURCE_ACCESS", format!("{provider} token request failed")))?;
     if !resp.status().is_success() {
         return Err(err(
             "SOURCE_ACCESS",
@@ -631,63 +578,19 @@ pub(crate) fn generate_aws_rds_iam_token(
     ))
 }
 
-const AWS_ENCODE_SET: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'!')
-    .add(b'"')
-    .add(b'#')
-    .add(b'$')
-    .add(b'%')
-    .add(b'&')
-    .add(b'\'')
-    .add(b'(')
-    .add(b')')
-    .add(b'*')
-    .add(b'+')
-    .add(b',')
-    .add(b'/')
-    .add(b':')
-    .add(b';')
-    .add(b'<')
-    .add(b'=')
-    .add(b'>')
-    .add(b'?')
-    .add(b'@')
-    .add(b'[')
-    .add(b'\\')
-    .add(b']')
-    .add(b'^')
-    .add(b'`')
-    .add(b'{')
-    .add(b'|')
-    .add(b'}');
+/// What AWS leaves as it is: letters, digits and these four.
+const AWS_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 fn aws_encode(value: &str) -> String {
     utf8_percent_encode(value, AWS_ENCODE_SET).to_string()
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut k_pad = [0u8; 64];
-    if key.len() > 64 {
-        let digest = Sha256::digest(key);
-        k_pad[..32].copy_from_slice(&digest);
-    } else {
-        k_pad[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= k_pad[i];
-        opad[i] ^= k_pad[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    outer.finalize().into()
+fn hmac_sha256(key: &[u8], data: &[u8]) -> hmac::Tag {
+    hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), data)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -732,106 +635,12 @@ fn sign_aws_rds_iam_token(
         format!("AWS4{secret_key}").as_bytes(),
         date_stamp.as_bytes(),
     );
-    let k_region = hmac_sha256(&k_date, region.as_bytes());
-    let k_service = hmac_sha256(&k_region, b"rds-db");
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
-    let signature = crate::validation::hex(&hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    let k_region = hmac_sha256(k_date.as_ref(), region.as_bytes());
+    let k_service = hmac_sha256(k_region.as_ref(), b"rds-db");
+    let k_signing = hmac_sha256(k_service.as_ref(), b"aws4_request");
+    let signature =
+        crate::validation::hex(hmac_sha256(k_signing.as_ref(), string_to_sign.as_bytes()).as_ref());
     format!("{authority}/?{canonical_query}&X-Amz-Signature={signature}")
-}
-
-/// Acquire a GCP OAuth2 access token from ADC / metadata server for workload identity / OAuth flows.
-pub(crate) async fn acquire_gcp_token(
-    scope: &str,
-    policy: &Policy,
-    cancel: &AtomicBool,
-) -> Result<String> {
-    check_cancel(cancel)?;
-    if let Ok(token) = std::env::var("IRESIPHI_GCP_ACCESS_TOKEN")
-        && !token.is_empty()
-    {
-        return Ok(token);
-    }
-    let timeout = policy.limits.connect_timeout();
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|_| {
-            err(
-                "SOURCE_ACCESS",
-                "could not initialize GCP authentication HTTP client",
-            )
-        })?;
-
-    if let Ok(host) = std::env::var("GCE_METADATA_HOST")
-        && !host.is_empty()
-    {
-        let base = if host.starts_with("http://") || host.starts_with("https://") {
-            host
-        } else {
-            format!("http://{host}")
-        };
-        let url = format!(
-            "{}/computeMetadata/v1/instance/service-accounts/default/token",
-            base.trim_end_matches('/')
-        );
-        let resp = client
-            .get(&url)
-            .header("Metadata-Flavor", "Google")
-            .query(&[("scopes", scope)])
-            .send()
-            .await
-            .map_err(|_| err("SOURCE_ACCESS", "GCP metadata token request failed"))?;
-        return parse_oauth_token_response(resp, "GCP metadata server").await;
-    }
-
-    // Standard authorized_user ADC JSON via GOOGLE_APPLICATION_CREDENTIALS
-    if let Ok(path) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
-        && !path.is_empty()
-    {
-        let text = std::fs::read_to_string(&path).map_err(|_| {
-            err(
-                "SOURCE_ACCESS",
-                "could not read GOOGLE_APPLICATION_CREDENTIALS",
-            )
-        })?;
-        let cred: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
-            err(
-                "SOURCE_ACCESS",
-                "GOOGLE_APPLICATION_CREDENTIALS is not valid JSON",
-            )
-        })?;
-        if cred.get("type").and_then(serde_json::Value::as_str) == Some("authorized_user")
-            && let (Some(cid), Some(secret), Some(refresh)) = (
-                cred.get("client_id").and_then(serde_json::Value::as_str),
-                cred.get("client_secret")
-                    .and_then(serde_json::Value::as_str),
-                cred.get("refresh_token")
-                    .and_then(serde_json::Value::as_str),
-            )
-        {
-            let token_uri = cred
-                .get("token_uri")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("https://oauth2.googleapis.com/token");
-            let resp = client
-                .post(token_uri)
-                .form(&[
-                    ("grant_type", "refresh_token"),
-                    ("client_id", cid),
-                    ("client_secret", secret),
-                    ("refresh_token", refresh),
-                ])
-                .send()
-                .await
-                .map_err(|_| err("SOURCE_ACCESS", "GCP ADC refresh token exchange failed"))?;
-            return parse_oauth_token_response(resp, "GCP ADC").await;
-        }
-    }
-
-    Err(err(
-        "SOURCE_ACCESS",
-        "could not acquire a GCP access token from Application Default Credentials",
-    ))
 }
 
 #[cfg(test)]
@@ -902,11 +711,10 @@ mod tests {
             "20261220T000000Z",
             "20261220",
         );
-        assert!(token.starts_with(
-            "mydb.example.us-east-1.rds.amazonaws.com:5432/?Action=connect&DBUser=reader&"
-        ));
-        assert!(token.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"));
-        assert!(token.contains("X-Amz-Signature="));
-        assert_eq!(token.split("X-Amz-Signature=").nth(1).unwrap().len(), 64);
+        // Calculated apart from this code, with Python's `hmac` and `urllib.parse.quote`.
+        assert_eq!(
+            token,
+            "mydb.example.us-east-1.rds.amazonaws.com:5432/?Action=connect&DBUser=reader&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261220%2Fus-east-1%2Frds-db%2Faws4_request&X-Amz-Date=20261220T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=c5038bdd4d3344cf59e90b342e5167da88a5ed1ac18592c6a4cee11d00dc4175"
+        );
     }
 }

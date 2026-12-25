@@ -3,29 +3,21 @@
 //!
 //! Enforces `Policy::allowed_read_uris`, streaming `file_bytes` / `input_bytes` limits,
 //! cancellation, and ETag/version `SOURCE_CHANGED` checks on concurrent modifications.
-//! Credentials come exclusively from runtime environment/identity chains or permitted
-//! files, never from `.iresiphi` recipe documents.
+//! Credentials come from the environment only, never from `.iresiphi` recipe documents.
 use super::{
     budgets::limit,
     check_cancel,
-    cloud_auth::{
-        AzureEntraOptions, acquire_azure_entra_token, check_output_uri, check_read_uri,
-        normalize_cloud_uri, read_secret_env,
-    },
+    cloud_auth::{check_read_uri, normalize_cloud_uri},
     err,
 };
-use crate::model::{Binding, Bindings, Error, Phase, Policy, Result, SourceFile};
+use crate::model::{Binding, Bindings, Error, Policy, Result, SourceFile};
 use futures::TryStreamExt;
 use object_store::{
-    ClientOptions, GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload,
-    aws::{AmazonS3Builder, S3ConditionalPut},
-    azure::MicrosoftAzureBuilder,
-    gcp::GoogleCloudStorageBuilder,
-    path::Path as ObjectPath,
+    ClientOptions, GetOptions, ObjectStore, ObjectStoreExt, aws::AmazonS3Builder,
+    azure::MicrosoftAzureBuilder, gcp::GoogleCloudStorageBuilder, path::Path as ObjectPath,
 };
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -65,7 +57,7 @@ pub(crate) struct CloudLocation {
 
 impl CloudLocation {
     /// Parse an `az://`, `abfss://`, `s3://`, or `gs://` URI into container/bucket and key.
-    pub(crate) fn parse(raw: &str, settings: &BTreeMap<String, serde_json::Value>) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         let _ = normalize_cloud_uri(raw)?;
         let parsed = Url::parse(raw).map_err(|_| {
             err(
@@ -119,9 +111,7 @@ impl CloudLocation {
                     ));
                 };
                 let fabric = host.to_ascii_lowercase().contains("fabric.microsoft.com");
-                let account = setting_str(settings, "account")
-                    .map(str::to_owned)
-                    .or_else(|| host.split('.').next().map(str::to_owned));
+                let account = host.split('.').next().map(str::to_owned);
                 Ok(Self {
                     scheme,
                     account,
@@ -134,12 +124,10 @@ impl CloudLocation {
             CloudScheme::Az => {
                 // Supported forms:
                 // 1. az://<container>@<account>[.blob.core.windows.net]/<key>
-                // 2. az://<account>/<container>/<key> (when no explicit account setting/env)
-                // 3. az://<container>/<key> (when account is set via settings or AZURE_STORAGE_ACCOUNT_NAME)
+                // 2. az://<account>/<container>/<key> (when no account is in the environment)
+                // 3. az://<container>/<key> (when AZURE_STORAGE_ACCOUNT_NAME names the account)
                 if !parsed.username().is_empty() {
-                    let account = setting_str(settings, "account")
-                        .map(str::to_owned)
-                        .or_else(|| host.split('.').next().map(str::to_owned));
+                    let account = host.split('.').next().map(str::to_owned);
                     return Ok(Self {
                         scheme,
                         account,
@@ -149,15 +137,7 @@ impl CloudLocation {
                         raw_authority,
                     });
                 }
-                let explicit_account =
-                    setting_str(settings, "account")
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            std::env::var("AZURE_STORAGE_ACCOUNT_NAME")
-                                .ok()
-                                .filter(|s| !s.is_empty())
-                        });
-                if let Some(account) = explicit_account {
+                if let Some(account) = env("AZURE_STORAGE_ACCOUNT_NAME") {
                     Ok(Self {
                         scheme,
                         account: Some(account),
@@ -266,51 +246,18 @@ pub(crate) fn run_async<T: Send>(
     })
 }
 
-fn setting_str<'a>(
-    settings: &'a BTreeMap<String, serde_json::Value>,
-    key: &str,
-) -> Option<&'a str> {
-    settings
-        .get(key)
-        .and_then(serde_json::Value::as_str)
-        .or_else(|| {
-            settings
-                .get("storage")
-                .and_then(serde_json::Value::as_object)
-                .and_then(|map| map.get(key))
-                .and_then(serde_json::Value::as_str)
-        })
-        .filter(|s| !s.is_empty())
+/// Whether every location of `binding` is a prefix, however it is written.
+fn names_prefixes(binding: &Binding) -> bool {
+    binding.settings.get(super::bindings::PREFIX) == Some(&serde_json::Value::Bool(true))
 }
 
-fn setting_bool(settings: &BTreeMap<String, serde_json::Value>, key: &str) -> bool {
-    settings
-        .get(key)
-        .and_then(serde_json::Value::as_bool)
-        .or_else(|| {
-            settings
-                .get("storage")
-                .and_then(serde_json::Value::as_object)
-                .and_then(|map| map.get(key))
-                .and_then(serde_json::Value::as_bool)
-        })
-        .unwrap_or(false)
+/// The value of an environment variable, unless it is empty.
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-fn parse_sas_pairs(sas: &str) -> Vec<(String, String)> {
-    let trimmed = sas.trim().trim_start_matches('?');
-    url::form_urlencoded::parse(trimmed.as_bytes())
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect()
-}
-
-/// Build an [`ObjectStore`] client for `loc` using non-recipe credentials from settings/env.
-pub(crate) async fn build_store(
-    loc: &CloudLocation,
-    settings: &BTreeMap<String, serde_json::Value>,
-    policy: &Policy,
-    cancel: &AtomicBool,
-) -> Result<Arc<dyn ObjectStore>> {
+/// Build an [`ObjectStore`] client for `loc` with the credentials that the environment gives.
+fn build_store(loc: &CloudLocation, policy: &Policy) -> Result<Arc<dyn ObjectStore>> {
     let timeout = policy.limits.statement_timeout();
     let connect_timeout = policy.limits.connect_timeout();
     let base_client = ClientOptions::new()
@@ -327,15 +274,8 @@ pub(crate) async fn build_store(
             if loc.fabric_endpoint {
                 builder = builder.with_use_fabric_endpoint(true);
             }
-            let endpoint = setting_str(settings, "endpoint")
-                .map(str::to_owned)
-                .or_else(|| {
-                    std::env::var("AZURE_STORAGE_ENDPOINT")
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                });
             let mut allow_http = false;
-            if let Some(ep) = endpoint {
+            if let Some(ep) = env("AZURE_STORAGE_ENDPOINT") {
                 if ep.starts_with("http://") {
                     allow_http = true;
                 }
@@ -353,46 +293,6 @@ pub(crate) async fn build_store(
             }
             builder = builder.with_client_options(base_client.with_allow_http(allow_http));
 
-            let auth_mode = setting_str(settings, "auth_mode");
-            if setting_bool(settings, "anonymous") {
-                builder = builder.with_skip_signature(true);
-            } else if let Some(sas_env) = setting_str(settings, "sas_token_env") {
-                let sas = read_secret_env(sas_env)?;
-                builder = builder.with_sas_authorization(parse_sas_pairs(&sas));
-            } else if let Some(key_env) = setting_str(settings, "account_key_env") {
-                let key = read_secret_env(key_env)?;
-                builder = builder.with_access_key(key);
-            } else if auth_mode.is_some_and(|m| {
-                matches!(
-                    m.to_ascii_lowercase().as_str(),
-                    "entra_id"
-                        | "azure_entra"
-                        | "default_azure_credential"
-                        | "managed_identity"
-                        | "workload_identity"
-                )
-            }) || setting_str(settings, "token_env").is_some()
-                || setting_str(settings, "token_file").is_some()
-            {
-                let options = AzureEntraOptions {
-                    tenant_id: setting_str(settings, "tenant_id").map(str::to_owned),
-                    client_id: setting_str(settings, "client_id").map(str::to_owned),
-                    client_secret_env: setting_str(settings, "client_secret_env")
-                        .map(str::to_owned),
-                    token_env: setting_str(settings, "token_env").map(str::to_owned),
-                    token_file: setting_str(settings, "token_file").map(PathBuf::from),
-                    authority_host: setting_str(settings, "authority_host").map(str::to_owned),
-                    imds_endpoint: setting_str(settings, "imds_endpoint").map(str::to_owned),
-                };
-                let token = acquire_azure_entra_token(
-                    "https://storage.azure.com/.default",
-                    &options,
-                    policy,
-                    cancel,
-                )
-                .await?;
-                builder = builder.with_bearer_token_authorization(token);
-            }
             let store = builder.build().map_err(|_| {
                 err(
                     "SOURCE_ACCESS",
@@ -402,24 +302,9 @@ pub(crate) async fn build_store(
             Ok(Arc::new(store))
         }
         CloudScheme::S3 => {
-            let mut builder = AmazonS3Builder::from_env()
-                .with_bucket_name(&loc.bucket_or_container)
-                .with_conditional_put(S3ConditionalPut::ETagMatch);
-            if let Some(region) = setting_str(settings, "region") {
-                builder = builder.with_region(region);
-            }
-            let endpoint = setting_str(settings, "endpoint")
-                .map(str::to_owned)
-                .or_else(|| {
-                    std::env::var("AWS_ENDPOINT_URL")
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                })
-                .or_else(|| {
-                    std::env::var("AWS_ENDPOINT_URL_S3")
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                });
+            let mut builder =
+                AmazonS3Builder::from_env().with_bucket_name(&loc.bucket_or_container);
+            let endpoint = env("AWS_ENDPOINT_URL").or_else(|| env("AWS_ENDPOINT_URL_S3"));
             let mut allow_http = false;
             if let Some(ep) = endpoint {
                 if ep.starts_with("http://") {
@@ -433,9 +318,6 @@ pub(crate) async fn build_store(
                 builder = builder.with_allow_http(true);
             }
             builder = builder.with_client_options(base_client.with_allow_http(allow_http));
-            if setting_bool(settings, "anonymous") {
-                builder = builder.with_skip_signature(true);
-            }
             let store = builder
                 .build()
                 .map_err(|_| err("SOURCE_ACCESS", "could not initialize AWS S3 object store"))?;
@@ -444,15 +326,8 @@ pub(crate) async fn build_store(
         CloudScheme::Gs => {
             let mut builder =
                 GoogleCloudStorageBuilder::from_env().with_bucket_name(&loc.bucket_or_container);
-            let endpoint = setting_str(settings, "endpoint")
-                .map(str::to_owned)
-                .or_else(|| {
-                    std::env::var("STORAGE_EMULATOR_HOST")
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                });
             let mut allow_http = false;
-            if let Some(ep) = endpoint {
+            if let Some(ep) = env("STORAGE_EMULATOR_HOST") {
                 let normalized = if ep.starts_with("http://") || ep.starts_with("https://") {
                     ep
                 } else {
@@ -462,8 +337,6 @@ pub(crate) async fn build_store(
                     allow_http = true;
                 }
                 builder = builder.with_url(normalized).with_skip_signature(true);
-            } else if setting_bool(settings, "anonymous") {
-                builder = builder.with_skip_signature(true);
             }
             builder = builder.with_client_options(base_client.with_allow_http(allow_http));
             let store = builder
@@ -498,12 +371,8 @@ pub(super) fn expand_binding<'a>(
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<Cow<'a, Binding>> {
-    let prefix_mode = setting_bool(&binding.settings, "prefix");
-    if binding.adapter.is_remote_database()
-        || matches!(
-            binding.adapter,
-            crate::model::Adapter::Sqlite | crate::model::Adapter::Onelake
-        )
+    let prefix_mode = names_prefixes(binding);
+    if !super::bindings::reads_objects(binding.adapter)
         || !binding.path.iter().any(|file| {
             file.path().and_then(Path::to_str).is_some_and(|uri| {
                 super::cloud_auth::is_cloud_uri_str(uri) && (prefix_mode || uri.ends_with('/'))
@@ -526,7 +395,7 @@ fn expand_cloud_paths(
     policy: &Policy,
     cancel: &AtomicBool,
 ) -> Result<Vec<SourceFile>> {
-    let prefix_mode = setting_bool(&binding.settings, "prefix");
+    let prefix_mode = names_prefixes(binding);
     let mut expanded = Vec::new();
     for path in binding.path.iter() {
         let Some(raw) = path.path().and_then(Path::to_str) else {
@@ -543,11 +412,10 @@ fn expand_cloud_paths(
             expanded.push(path.clone());
             continue;
         }
-        let settings = BTreeMap::new();
-        let loc = CloudLocation::parse(raw, &settings)?;
+        let loc = CloudLocation::parse(raw)?;
         let policy_owned = policy.clone();
         let uris = run_async(cancel, async move {
-            let store = build_store(&loc, &settings, &policy_owned, cancel).await?;
+            let store = build_store(&loc, &policy_owned)?;
             ordered_object_uris(store.as_ref(), &loc, &policy_owned, cancel).await
         })?;
         for uri in uris {
@@ -612,24 +480,22 @@ async fn ordered_object_uris(
 /// detection via ETag / version comparison.
 pub(crate) fn read_cloud_bytes(
     uri: &str,
-    settings: &BTreeMap<String, serde_json::Value>,
     policy: &Policy,
     total: &mut usize,
     cancel: &AtomicBool,
 ) -> Result<CloudObject> {
     check_read_uri(uri, policy)?;
-    let loc = CloudLocation::parse(uri, settings)?;
+    let loc = CloudLocation::parse(uri)?;
     if loc.key.is_empty() {
         return Err(err(
             "INVALID_BINDING",
             "cloud storage URI must name an object path",
         ));
     }
-    let settings = settings.clone();
     let policy_owned = policy.clone();
     let start_total = *total;
     let obj = run_async(cancel, async move {
-        let store = build_store(&loc, &settings, &policy_owned, cancel).await?;
+        let store = build_store(&loc, &policy_owned)?;
         let obj_path = ObjectPath::from_url_path(&loc.key)
             .map_err(|_| err("INVALID_BINDING", "invalid cloud object path"))?;
         let before = store.head(&obj_path).await.map_err(map_read_error)?;
@@ -694,61 +560,6 @@ pub(crate) fn read_cloud_bytes(
     Ok(obj)
 }
 
-/// List object keys relative to a cloud prefix URI (used by OneLake Delta log reader).
-pub(crate) fn list_cloud_prefix(
-    uri: &str,
-    settings: &BTreeMap<String, serde_json::Value>,
-    policy: &Policy,
-    cancel: &AtomicBool,
-) -> Result<Vec<String>> {
-    check_read_uri(uri, policy)?;
-    let loc = CloudLocation::parse(uri, settings)?;
-    let settings = settings.clone();
-    let policy_owned = policy.clone();
-    run_async(cancel, async move {
-        let store = build_store(&loc, &settings, &policy_owned, cancel).await?;
-        let prefix = if loc.key.is_empty() {
-            None
-        } else {
-            Some(ObjectPath::from(loc.key.as_str()))
-        };
-        let mut stream = store.list(prefix.as_ref());
-        let mut keys = Vec::new();
-        while let Some(meta) = stream.try_next().await.map_err(map_read_error)? {
-            check_cancel(cancel)?;
-            keys.push(meta.location.to_string());
-        }
-        keys.sort();
-        Ok(keys)
-    })
-}
-
-/// Write an object atomically without overwriting (`PutMode::Create`).
-pub(crate) async fn put_new_object(
-    store: &Arc<dyn ObjectStore>,
-    path: &ObjectPath,
-    bytes: Vec<u8>,
-) -> Result<()> {
-    let opts = PutOptions {
-        mode: PutMode::Create,
-        ..Default::default()
-    };
-    store
-        .put_opts(path, PutPayload::from(bytes), opts)
-        .await
-        .map_err(map_write_error)?;
-    Ok(())
-}
-
-/// Check that a destination cloud URI is permitted and return its parsed location.
-pub(crate) fn parse_output_location(uri: &str, policy: &Policy) -> Result<CloudLocation> {
-    check_output_uri(uri, policy)?;
-    CloudLocation::parse(uri, &BTreeMap::new()).map_err(|mut e| {
-        e.phase = Phase::Delivery;
-        e
-    })
-}
-
 fn map_read_error(cause: object_store::Error) -> Error {
     match cause {
         object_store::Error::NotFound { .. } => {
@@ -767,37 +578,13 @@ fn map_read_error(cause: object_store::Error) -> Error {
     }
 }
 
-fn map_write_error(cause: object_store::Error) -> Error {
-    match cause {
-        object_store::Error::AlreadyExists { .. } | object_store::Error::Precondition { .. } => {
-            Error::new(
-                "OUTPUT_EXISTS",
-                Phase::Delivery,
-                "cloud destination already exists; bundles never overwrite",
-            )
-        }
-        object_store::Error::PermissionDenied { .. }
-        | object_store::Error::Unauthenticated { .. } => Error::new(
-            "OUTPUT_IO",
-            Phase::Delivery,
-            "cloud storage write authentication or permission failed",
-        ),
-        _ => Error::new(
-            "OUTPUT_IO",
-            Phase::Delivery,
-            "could not write bundle object to cloud storage",
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parses_azure_adls_s3_and_gcs_uris() {
-        let empty = BTreeMap::new();
-        let az = CloudLocation::parse("az://myacct/mycontainer/dir/file.csv", &empty).unwrap();
+        let az = CloudLocation::parse("az://myacct/mycontainer/dir/file.csv").unwrap();
         assert_eq!(az.scheme, CloudScheme::Az);
         assert_eq!(az.account.as_deref(), Some("myacct"));
         assert_eq!(az.bucket_or_container, "mycontainer");
@@ -809,7 +596,6 @@ mod tests {
 
         let abfss = CloudLocation::parse(
             "abfss://lake@myacct.dfs.core.windows.net/tables/sales/part-0.parquet",
-            &empty,
         )
         .unwrap();
         assert_eq!(abfss.scheme, CloudScheme::Abfss);
@@ -820,17 +606,16 @@ mod tests {
 
         let fabric = CloudLocation::parse(
             "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse.Lakehouse/Tables/items",
-            &empty,
         )
         .unwrap();
         assert!(fabric.fabric_endpoint);
         assert_eq!(fabric.bucket_or_container, "workspace");
 
-        let s3 = CloudLocation::parse("s3://acme-bucket/2026/a.json", &empty).unwrap();
+        let s3 = CloudLocation::parse("s3://acme-bucket/2026/a.json").unwrap();
         assert_eq!(s3.bucket_or_container, "acme-bucket");
         assert_eq!(s3.key, "2026/a.json");
 
-        let gs = CloudLocation::parse("gs://gcp-bucket/data/x.parquet", &empty).unwrap();
+        let gs = CloudLocation::parse("gs://gcp-bucket/data/x.parquet").unwrap();
         assert_eq!(gs.bucket_or_container, "gcp-bucket");
         assert_eq!(gs.key, "data/x.parquet");
     }
@@ -850,7 +635,7 @@ mod prefix_tests {
                 .await
                 .unwrap();
         }
-        let location = CloudLocation::parse("s3://bucket/data/", &BTreeMap::new()).unwrap();
+        let location = CloudLocation::parse("s3://bucket/data/").unwrap();
         let uris = ordered_object_uris(
             &store,
             &location,

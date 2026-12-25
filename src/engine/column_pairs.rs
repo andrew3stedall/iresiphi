@@ -1,8 +1,7 @@
 //! Match the two sides of a relationship by the values of whole columns. This finds what
 //! the search by one record after another in `pairs.rs` finds, in less time and memory.
 //!
-//! Keys that have small numbers are found by these. When the keys of one side come in an
-//! order that the other side about follows, as in files written from the same report, each
+//! When the keys of one side come in an order that the other side about follows, each
 //! record goes on from where the one before it found its key. For everything else
 //! `key_partitions.rs` divides both sides into parts that match each other.
 //!
@@ -20,7 +19,6 @@ use super::{
     temporal,
 };
 use crate::admission::{MemoryReservation, RunControl};
-use crate::columns::numbering::{Numbering, go_on, is_quick};
 use crate::columns::ordered::{Ordered, ascending};
 use crate::columns::{Building, Cell, Cells, NOWHERE, Vector, part_of};
 use crate::held::{HeldRows, HeldView};
@@ -33,38 +31,6 @@ use std::sync::atomic::AtomicBool;
 /// Records that say together how well a side follows the order of the other: so many in
 /// each of so many places.
 const FOLLOWING: [usize; 2] = [128, 8];
-
-/// The records of one side by their keys, when these have small numbers. That of a right
-/// side can be used for several relationships.
-pub(super) struct ColumnIndex {
-    /// The numbers of each part of the keys.
-    parts: Vec<Numbering>,
-    /// The first record of each key, at the place that these numbers give.
-    first: Vec<u32>,
-    links: Arc<KeyLinks>,
-    /// What an index that is kept for a later relationship takes.
-    _reservation: Option<MemoryReservation>,
-}
-
-impl ColumnIndex {
-    /// Finds the records here that have the keys of the left side of `compared`.
-    fn search<'s>(&'s self, compared: &'s Compared) -> Search<'s> {
-        let parts = self.parts.iter().zip(&compared.left);
-        let numbers = parts.map(|(part, values)| part.numbers(values, compared.records[0]));
-        let numbers: Vec<_> = numbers.collect();
-        let firsts = move |asked: Range<usize>| {
-            let mut places = vec![0; asked.len()];
-            for numbers in &numbers {
-                numbers.add(asked.clone(), &mut places);
-            }
-            for place in &mut places {
-                *place = self.first.get(*place as usize).copied().unwrap_or(NOWHERE);
-            }
-            places
-        };
-        Search::new(firsts, Arc::clone(&self.links))
-    }
-}
 
 /// The values of field `name` of every record.
 fn field_vector(records: &HeldView<'_>, name: &str) -> Option<Vector> {
@@ -266,44 +232,6 @@ fn is_followed(ordered: Ordered, compared: &Compared) -> bool {
     true
 }
 
-/// The right side of `compared` by its keys, when all that there can be are not many more
-/// than the records, and no record's text has to be looked up for its number.
-fn index_numbers(compared: &Compared) -> Option<ColumnIndex> {
-    let [left, records] = compared.records;
-    let is_quick = |parts: &[Vector], records| parts.iter().all(|part| is_quick(part, records));
-    if !is_quick(&compared.left, left) || !is_quick(&compared.right, records) {
-        return None;
-    }
-    let most = records.saturating_mul(4).clamp(1 << 12, NOWHERE as usize);
-    let mut size = 1;
-    let mut parts = Vec::with_capacity(compared.right.len());
-    let mut places = vec![0; records];
-    for values in &compared.right {
-        let (numbering, numbers) = Numbering::new(values, records, most / size)?;
-        let count = numbering.count();
-        for (place, number) in places.iter_mut().zip(numbers) {
-            *place = go_on(*place, count as u32, number);
-        }
-        size *= count;
-        parts.push(numbering);
-    }
-    let mut first = vec![NOWHERE; size];
-    let links = KeyLinks::default();
-    // From the last on, so that each is followed by the records after it.
-    for (record, place) in places.into_iter().enumerate().rev() {
-        if let Some(first) = first.get_mut(place as usize) {
-            let after = std::mem::replace(first, record as u32);
-            links.link(records, record as u32, after);
-        }
-    }
-    Some(ColumnIndex {
-        parts,
-        first,
-        links: Arc::new(links),
-        _reservation: None,
-    })
-}
-
 /// The matches of some left records that follow each other.
 struct Found {
     lists: PartLists,
@@ -381,8 +309,6 @@ pub(super) struct ByColumn {
     pub(super) pairs: Pairs,
     /// How many pairs there are.
     pub(super) count: usize,
-    /// The index of the right side, if it was used.
-    pub(super) index: Option<Arc<ColumnIndex>>,
 }
 
 /// What [`find`] needs to know beside the two sides.
@@ -390,18 +316,11 @@ pub(super) struct Finding<'a> {
     /// How many pairs the run may still find.
     pub(super) remaining: usize,
     pub(super) threads: usize,
-    /// Whether a later relationship needs the index of the right side.
-    pub(super) shared: bool,
     pub(super) cancel: &'a RunControl<'a>,
 }
 
-/// The matches of `sides`, and the index of the right side. `kept` is that index when an
-/// earlier relationship made it. None when `pairs.rs` has to find them.
-pub(super) fn find(
-    sides: &Sides<'_>,
-    kept: Option<Arc<ColumnIndex>>,
-    how: &Finding<'_>,
-) -> Result<Option<ByColumn>> {
+/// The matches of `sides`, or None when `pairs.rs` has to find them.
+pub(super) fn find(sides: &Sides<'_>, how: &Finding<'_>) -> Result<Option<ByColumn>> {
     let by_column = |side: &HeldView<'_>| side.rows().columns().is_some() && side.len() > 0;
     if !(by_column(sides.left) || by_column(sides.right))
         || !sides.rel.range_keys.is_empty()
@@ -417,72 +336,21 @@ pub(super) fn find(
     } else {
         1
     };
-    let Some(index) = kept else {
-        // Whichever way is taken, a run then ends the same.
-        let Some(reservation) = reserve_index(sides.right.len(), how.cancel) else {
-            return Ok(None);
-        };
-        let found = matched(&compared, None, threads, how)?;
-        return Ok(found.map(|(mut found, index)| {
-            found.index = index.map(|index| {
-                Arc::new(ColumnIndex {
-                    _reservation: Some(reservation),
-                    ..index
-                })
-            });
-            found
-        }));
+    let Some(_reservation) = reserve_index(sides.right.len(), how.cancel) else {
+        return Ok(None);
     };
-    let found = matched(&compared, Some(&index), threads, how)?;
-    Ok(found.map(|(mut found, _)| {
-        found.index = Some(index);
-        found
-    }))
-}
-
-/// [`find`] by the columns of both sides. Gives the index of the right side as well when it
-/// made one.
-fn matched(
-    compared: &Compared,
-    kept: Option<&ColumnIndex>,
-    threads: usize,
-    how: &Finding<'_>,
-) -> Result<Option<(ByColumn, Option<ColumnIndex>)>> {
-    if let Some(kept) = kept {
-        let found = find_through(compared, &kept.search(compared), threads, how)?;
-        return Ok(found.map(|found| (found, None)));
-    }
     let [left, right] = compared.records;
     let turned = compared.dates.is_none().then(|| compared.turned());
-    // Looking in the side with fewer records takes less.
-    let mut smaller = turned.as_ref().filter(|_| left < right);
-    // Only an index of the right side can be used again.
-    let own = smaller.filter(|_| !how.shared);
-    let indexed = own.unwrap_or(compared);
-    if let Some(index) = index_numbers(indexed) {
-        let search = index.search(indexed);
-        let Some(turned) = own else {
-            let found = find_through(compared, &search, threads, how)?;
-            drop(search);
-            return Ok(found.map(|found| (found, Some(index))));
-        };
-        if let Some(found) = find_turned(turned, &search, threads, how)? {
-            return Ok(Some((found, None)));
-        }
-        smaller = None;
-    } else {
-        if let Some(turned) = &turned
-            && let Some(ordered) = in_order(turned, threads, how.cancel)?
-            && let Some(found) =
-                find_turned(turned, &ordered_search(ordered, turned), threads, how)?
-        {
-            return Ok(Some((found, None)));
-        }
-        if let Some(ordered) = in_order(compared, threads, how.cancel)? {
-            let search = ordered_search(ordered, compared);
-            let found = find_through(compared, &search, threads, how)?;
-            return Ok(found.map(|found| (found, None)));
-        }
+    let smaller = turned.as_ref().filter(|_| left < right);
+    if let Some(turned) = &turned
+        && let Some(ordered) = in_order(turned, threads, how.cancel)?
+        && let Some(found) = find_turned(turned, &ordered_search(ordered, turned), threads, how)?
+    {
+        return Ok(Some(found));
+    }
+    if let Some(ordered) = in_order(&compared, threads, how.cancel)? {
+        let search = ordered_search(ordered, &compared);
+        return find_through(&compared, &search, threads, how);
     }
     if let Some(turned) = smaller {
         let found = if key_partitions::are_many(left) {
@@ -493,14 +361,13 @@ fn matched(
             None
         };
         if let Some(found) = found {
-            return Ok(Some((found, None)));
+            return Ok(Some(found));
         }
     }
     let Some(search) = key_partitions::search(compared.sides(), threads, how.cancel)? else {
         return Ok(None);
     };
-    let found = find_through(compared, &search, threads, how)?;
-    Ok(found.map(|found| (found, None)))
+    find_through(&compared, &search, threads, how)
 }
 
 /// [`find`] by looking for the right records with the key of each left one.
@@ -563,7 +430,6 @@ fn find_through(
             missed: None,
         },
         count,
-        index: None,
     }))
 }
 
@@ -642,11 +508,7 @@ fn find_turned(
         equal_keys: Vec::new(),
         missed: (!repeated).then_some(missed),
     };
-    Ok(Some(ByColumn {
-        pairs,
-        count,
-        index: None,
-    }))
+    Ok(Some(ByColumn { pairs, count }))
 }
 
 /// [`find_turned`] for a left side with many records, which `key_partitions.rs` divides.
@@ -700,11 +562,7 @@ fn find_divided(turned: &Compared, threads: usize, how: &Finding<'_>) -> Result<
         equal_keys: Vec::new(),
         missed: has_missed.then_some(all_missed),
     };
-    Ok(Some(ByColumn {
-        pairs,
-        count,
-        index: None,
-    }))
+    Ok(Some(ByColumn { pairs, count }))
 }
 
 /// What right records found when each looked for the first left record with its key.
@@ -924,24 +782,11 @@ mod tests {
         let how = Finding {
             remaining: most,
             threads,
-            shared: false,
             cancel: &control,
         };
         let lists = |found: &MatchLists| found.iter().map(<[u32]>::to_vec).collect::<Vec<_>>();
-        let first = find(sides, None, &how).unwrap();
-        // An index of the right side finds the same, and can be used again.
-        let shared = Finding {
-            shared: true,
-            ..how
-        };
-        let other = find(sides, None, &shared).unwrap();
-        assert_eq!(first.is_some(), other.is_some());
-        if let (Some(first), Some(other)) = (&first, other) {
-            let again = find(sides, other.index, &how).unwrap().unwrap();
-            for other in [&other.pairs, &again.pairs] {
-                assert_eq!(lists(&other.found), lists(&first.pairs.found));
-                assert_eq!(other.equal_keys, first.pairs.equal_keys);
-            }
+        let first = find(sides, &how).unwrap();
+        if let Some(first) = &first {
             if let Some(missed) = &first.pairs.missed {
                 let matched: Vec<usize> = first.pairs.found.positions().collect();
                 let mut all: Vec<_> = missed.iter().map(|&at| at as usize).collect();
@@ -1037,7 +882,6 @@ mod tests {
         let how = |threads| Finding {
             remaining: 4_000_000,
             threads,
-            shared: false,
             cancel: &control,
         };
         let mut by_order = [0; 2];

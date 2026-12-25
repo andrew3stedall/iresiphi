@@ -5,17 +5,21 @@ use super::{
     bindings::{adapter_capabilities, binding_identity, check_settings, declared_format, in_file},
     budgets::Used,
     column_rows::{ColumnCollector, RowSink, check_held},
-    decode::{SPLIT_BYTES, Split, read_file},
+    csv::read_csv,
+    decode::{SPLIT_BYTES, Split},
     encodings::to_utf8,
     err,
     files::{Input, read_bytes_observed},
+    formats::Formats,
     identities::check_identities,
-    json::JsonRead,
+    json::json_preflight,
+    json_records,
     leave_out::LEAVE_OUT,
     micros,
-    ndjson::json_document,
+    ndjson::{json_document, source_of_lines},
     snapshots::{DocumentKey, JsonSnapshot, SqliteSnapshot, document_key, document_keys},
     sqlite, tag_source,
+    xlsx::read_xlsx,
 };
 use crate::fingerprints::Fingerprint;
 use crate::held::{ColumnRows, HeldRows};
@@ -281,28 +285,49 @@ impl SourceReader<'_> {
         let Reading {
             source,
             binding,
-            admission,
+            admission: policy,
             ..
         } = *reading;
-        let json = match opened.document {
-            Some(doc) => JsonRead::Shared {
-                max_rows: admission.limits.lookup_rows,
-                validate_all: doc.owner == source.id,
-            },
-            None => JsonRead::Independent(&admission.limits),
-        };
-        read_file(
-            source,
-            binding,
-            opened.bytes(),
-            reference,
-            admission,
-            json,
-            &mut used.expanded,
-            self.cancel,
-            split,
-            rows,
-        )
+        let (bytes, cancel) = (opened.bytes(), self.cancel);
+        match binding.adapter {
+            Adapter::Json | Adapter::Ndjson => {
+                let by_line = binding.adapter == Adapter::Ndjson;
+                let source = match by_line {
+                    true => &source_of_lines(source)?,
+                    false => source,
+                };
+                source.projection.check_json_projection()?;
+                let formats = Formats::from_binding(source, binding)?;
+                let scan = json_records::Scan {
+                    max_rows: policy.limits.lookup_rows,
+                    // The source that owns the document checks all of it.
+                    skip_unselected: opened.read_by_another(source),
+                    by_line,
+                };
+                json_records::decode(
+                    source, &formats, bytes, reference, cancel, scan, split, rows,
+                )?;
+                Ok(0)
+            }
+            Adapter::Csv => read_csv(
+                source, binding, bytes, reference, policy, cancel, split, rows,
+            ),
+            Adapter::Xlsx => read_xlsx(
+                source,
+                binding,
+                bytes,
+                reference,
+                policy,
+                &mut used.expanded,
+                cancel,
+                split,
+                rows,
+            ),
+            _ => {
+                super::columnar::read(source, binding, bytes, reference, policy, cancel, rows)?;
+                Ok(0)
+            }
+        }
     }
 
     /// Read one file of a source into `collector`, after the files before it.
@@ -566,7 +591,12 @@ impl SourceReader<'_> {
                 let file = Arc::unwrap_or_clone(file);
                 Arc::new(to_utf8(binding, file, self.policy, self.cancel)?)
             }
-            _ => json_document(binding, file, self.cancel)?,
+            Adapter::Json | Adapter::Ndjson => {
+                let file = json_document(binding, file, self.cancel)?;
+                json_preflight(&file, &self.policy.limits, self.cancel)?;
+                file
+            }
+            _ => file,
         };
         Ok(Opened {
             object_version,

@@ -16,7 +16,7 @@ const REMOTE_ALLOWLISTS: [&str; 3] = [
 ];
 /// Binding settings that name a local credential/certificate/service file when no
 /// explicit policy allowlist is supplied.
-const LOCAL_FILE_SETTINGS: [&str; 8] = [
+const LOCAL_FILE_SETTINGS: [&str; 7] = [
     "sslrootcert",
     "sslcert",
     "sslkey",
@@ -24,7 +24,6 @@ const LOCAL_FILE_SETTINGS: [&str; 8] = [
     "service_file",
     "password_file",
     "token_file",
-    "private_key_passphrase_file",
 ];
 
 /// A run's files and the policy they are used under.

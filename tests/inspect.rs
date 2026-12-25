@@ -481,7 +481,12 @@ fn a_workbook_is_read_whole_or_by_the_sheet_that_is_named() {
     );
     assert_eq!(codes(second), ["HEADER_ROW"]);
 
-    let one = json!({"sheet": "Notes", "header_row": 2});
+    let one = json!({
+        "sheet": "Notes",
+        "header_row": 2,
+        "timestamp_format": "%Y-%m-%d %H:%M:%S",
+        "timezone": "UTC",
+    });
     let report = files.report("xlsx", one, &[], &[&bytes]);
     assert_eq!(report["tables"].as_array().unwrap().len(), 1);
     assert_eq!(reads_as(&report["tables"][0], "text"), ["string"]);

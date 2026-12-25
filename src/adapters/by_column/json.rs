@@ -1045,13 +1045,6 @@ impl<'a> JsonReader<'a> {
                 Ok(end + 1)
             }
             b'0'..=b'9' | b'-' => {
-                let first = at + usize::from(text[at] == b'-');
-                let digits = scan::Digits::of(scan::word(text, first));
-                if digits.end_before(b',') || digits.end_before(b'}') {
-                    let end = first + digits.count();
-                    self.takes[column].small_number(&text[at..end], digits.value())?;
-                    return Ok(end);
-                }
                 let end = self.number(text, at)?;
                 self.takes[column].number(&text[at..end])?;
                 Ok(end)

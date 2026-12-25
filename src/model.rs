@@ -819,14 +819,6 @@ impl Adapter {
     pub(crate) fn reads_json(self) -> bool {
         matches!(self, Adapter::Json | Adapter::Ndjson)
     }
-    /// Whether this adapter reads through a live remote database connection rather
-    /// than raw local or cloud object files.
-    pub(crate) fn is_remote_database(self) -> bool {
-        matches!(
-            self,
-            Adapter::Postgres | Adapter::Snowflake | Adapter::AzureSql | Adapter::Mssql
-        )
-    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

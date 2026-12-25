@@ -3,9 +3,7 @@
 use super::{
     LINE_CHUNK,
     calculated_keys::{CalculatedKeys, KeyValues},
-    check,
-    column_pairs::{self, ColumnIndex},
-    engine_join, evidence_budget,
+    check, column_pairs, engine_join, evidence_budget,
     key_index::{Built, KeyIndex},
     lookups::DerivedKey,
     matched::MatchLists,
@@ -17,7 +15,6 @@ use crate::held::{Fields, HeldView, Values};
 use crate::model::*;
 use crate::parallel;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// Left records below which matching them on several threads is not worth it.
@@ -190,8 +187,6 @@ pub(super) struct PairFinder<'a> {
     /// Indexes that a later relationship will use. They give way to a relationship
     /// that needs their memory, and are then built again.
     kept: BTreeMap<Target<'a>, HeldIndex>,
-    /// Those of targets that were matched by column.
-    kept_columns: BTreeMap<Target<'a>, Arc<ColumnIndex>>,
     /// Targets that a relationship with dates or ranges looks in. It fails when its
     /// index does not fit, so that must not depend on the machine.
     steady: BTreeSet<Target<'a>>,
@@ -213,7 +208,6 @@ impl<'a> PairFinder<'a> {
             steady: fails_without_index.map(|rel| target(rel)).collect(),
             waiting,
             kept: BTreeMap::new(),
-            kept_columns: BTreeMap::new(),
             threads: parallel::workers(),
         }
     }
@@ -251,19 +245,9 @@ impl<'a> PairFinder<'a> {
         let finding = column_pairs::Finding {
             remaining: policy.limits.candidate_pairs.saturating_sub(self.total),
             threads: self.threads,
-            shared: lasting
-                && self
-                    .waiting
-                    .get(&target)
-                    .is_some_and(|waiting| *waiting > 1),
             cancel,
         };
-        let kept = self.kept_columns.remove(&target).filter(|_| lasting);
-        let by_column = column_pairs::find(sides, kept, &finding)?;
-        if by_column.is_none() {
-            // The other search needs the memory more than a later relationship does.
-            self.kept_columns.clear();
-        }
+        let by_column = column_pairs::find(sides, &finding)?;
         let steady = self.steady.contains(&target);
         if !lasting {
             if let Some(found) = by_column {
@@ -277,9 +261,6 @@ impl<'a> PairFinder<'a> {
         let is_last = *waiting == 0;
         if let Some(found) = by_column {
             self.total += found.count;
-            if let Some(index) = found.index.filter(|_| !is_last) {
-                self.kept_columns.insert(target, index);
-            }
             return Ok(found.pairs);
         }
         let kept = self.kept.remove(&target);
@@ -1167,7 +1148,7 @@ mod tests {
             DerivedKey::Bridged(Bridge {
                 targets: bridge_targets,
                 field: "upstream",
-                positions: Arc::new(vec![1, crate::columns::NOWHERE, 0]),
+                positions: std::sync::Arc::new(vec![1, crate::columns::NOWHERE, 0]),
             }),
         );
         let left_calc = vec![
