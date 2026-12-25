@@ -37,12 +37,12 @@ npm run typecheck
 ```
 
 The Unix-only filesystem and `/proc` tests are excluded on Windows. The
-remaining Rust suite exercises source reads, spill, bundle delivery, cleanup,
+remaining Rust suite exercises source reads, temporary files, bundle delivery, cleanup,
 and the public Python parity cases. A successful `cargo check` from Linux is
 not a substitute for these Windows runs.
 
 Windows source reads reject reparse points in approved paths and verify the
-opened file's final path. Staging directories and spill files receive an ACL
-for the current user. Windows spill files have a temporary directory entry
+opened file's final path. Staging directories and temporary files receive an ACL
+for the current user. Temporary files on Windows have a directory entry
 while open and are deleted when their handle closes. Directory publication
 uses a same-volume move that fails if the destination already exists.

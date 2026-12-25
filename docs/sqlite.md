@@ -33,7 +33,7 @@ SQLite reads the table with a query instead when:
 - a value that a field reads is a float or a blob, a whole number in a column that SQLite converts to floats, or of a type that the field does not accept;
 - anything in the file is damaged.
 
-When SQLite reads one table of a file, it reads every table that the run takes from that file. The records, values and errors are the same either way. The manifest says which way it was: a source that was read out of the pages has a `by_column` entry.
+When SQLite reads one table of a file, it reads every table that the run takes from that file. The records, values and errors are the same either way.
 
 ## Types
 

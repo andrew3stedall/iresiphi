@@ -596,9 +596,10 @@ fn eligibility_that_needs_a_total_fails() {
     let cost = json!({"op": "feature", "id": "cost"});
     l.add_column("cost", cost.clone());
     let known = json!({"op": "not", "expr": {"op": "is_null", "expr": cost}});
-    let never = json!({"op": "literal", "value": {"kind": "boolean", "value": false}});
-    l.output()["eligibility"] = json!({"op": "and", "left": never, "right": known.clone()});
-    assert!(l.succeeded().tables["review"].is_empty());
+    // A total that no line comes to is not needed.
+    let always = json!({"op": "literal", "value": {"kind": "boolean", "value": true}});
+    l.output()["eligibility"] = json!({"op": "coalesce", "values": [always, known.clone()]});
+    assert_eq!(l.succeeded().tables["review"].len(), 4);
     l.output()["eligibility"] = known;
     let report = l.run();
     assert_eq!(failure(&report), "UNSUPPORTED_OPERATION");

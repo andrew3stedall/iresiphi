@@ -96,69 +96,35 @@ are experimental there.
 Unsupported bindings and operations fail with a diagnostic (`UNSUPPORTED_OPERATION`, `UNSUPPORTED_CAPABILITY`, `INVALID_BINDING`). The library never switches to another executor and never collects data some other way.
 
 Bound explanations and run source-read records report each adapter's capabilities.
-File adapters give typed reads (local files, or cloud object URIs when allowed by policy) with bounded materialization, no pushdown, and no streaming. JSON projections of the same exact file path share one immutable
+File adapters give typed reads (local files, or cloud object URIs when allowed by policy) with bounded materialization and no pushdown. JSON projections of the same exact file path share one immutable
 snapshot when any of them declares `each`. The run charges its encoded bytes
 once, on the deepest projection, and lists the other projections in `shared_read`. The SQLite adapter adds a snapshot of the bytes
 read plus anchor eligibility pushdown, co-located lookup target reduction, and lookup key transfer. PostgreSQL supports anchor eligibility pushdown and lookup key transfer over a read-only repeatable-read transaction. Run fingerprints identify the bytes actually read. Schema-only
 JSON validation scans borrowed document spans to locate headers and the declared
 array without decoding its records; it still reads the encoded document.
 
-JSON, NDJSON, CSV, XLSX, Parquet, Arrow and SQLite files on disk, and JSON documents in
-memory, are read by column. Each record is decoded once. The
-values of each field are held next to each other, and lookups, lines, groups, windows and
-allocations are calculated on those columns, many records at a time. The read record says so under
-`by_column`, and the source is neither streamed nor spilled. Results, evidence,
-diagnostics and `retained_result_bytes` are what they are when records are read one at a
-time, and a source counts the same toward the limits.
+Every source is held by column: the values of each field next to each other. Lookups, lines,
+groups, windows and allocations are calculated on those columns, many records at a time. All
+sources of a run stay in memory until it ends, and together they have to fit in
+`limits.retained_bytes`. A run whose sources take more stops with `RESOURCE_LIMIT` and names
+that limit. Raise it for larger sources.
 
-A source is read one record at a time instead, as described below, when something in it
-is wrong, so that the error says what and where. So is one with:
+Local JSON, NDJSON, CSV, XLSX, Parquet, Arrow and SQLite files, and JSON documents in memory,
+are read straight into columns on several threads. These are read one record at a time
+instead, into the same columns. That takes longer and gives the same results:
 
-- the `leave_out` setting;
-- a CSV file in another encoding than UTF-8;
-- an XLSX sheet with a formula or an error in a cell, or with names of XML elements that
-  have a prefix, such as `<x:row>`;
-- a decimal of more than 18 digits, or a Parquet or Arrow column of 256-bit decimals or of
-  decimals with a negative scale;
+- a file in cloud storage, and a table in PostgreSQL or Snowflake;
+- an XLSX sheet with an error in a cell, or with names of XML elements that have a prefix,
+  such as `<x:row>`;
+- a Parquet or Arrow column of 256-bit decimals, or of decimals with a negative scale;
 - a SQLite table that SQLite itself has to read, as [sqlite.md](sqlite.md#how-a-table-is-read)
   says;
-- a relationship target over `limits.target_bytes`, unless its columns take no more memory
-  than that limit and its key records together. With `target_bytes` 0 it is never held by
-  column.
+- a source with something wrong in it, so that the error says what and where.
 
-All sources are read so when their columns would not fit in `limits.retained_bytes` with
-what else counts there, and in a run that also reads a remote database. See
+A population's members are not stored. They are built from their recipient and period when
+something reads them. An allocation keeps one entry for each member until it has shared out
+every partition, and `limits.retained_bytes` counts these entries. See
 [slice 7](spec/slice-7.md#sources-held-by-column).
-
-The executor streams a source read only as the anchor of outputs: no
-relationship reads it as a target, no detail output or allocation anchors at
-it, and no population or allocation takes recipients or a quantity from it. It
-keeps each record's identity and relationship key fields and its reference, and each output decodes the
-source's bytes again in batches of `limits.batch_rows`. The read record says so
-under `streamed`. See [slice 7, phase 3](spec/slice-7.md#contract-for-phase-3).
-
-A relationship target, either a lookup target or a one-to-many detail, is held
-until its records' serialized bytes pass `limits.target_bytes`. Over that budget
-it keeps only each record's identity and relationship key fields and its
-reference, the same as a streamed anchor. On Unix, its records are written to a
-temporary file that has no name in any directory. On Windows, a temporary file
-uses a current-user ACL and delete-on-close. Each batch of anchor lines reads
-back the records it reaches. An output anchored at such a source, a detail
-output included, reads its own records back in the same batches. Under placement
-`prefer_source` or `require_source`, a SQLite source is queried again at its
-snapshot by rowid instead. The read record says so under `spilled`. Outputs
-anchored at an explicit population read spilled sources the same way, and
-allocation reads its members in the same batches. A source read only for a
-population's periods keeps only its distinct periods, and its read record
-counts them under `periods`. Population members are not stored: each batch
-builds the members it reads from their recipient and period. A population's
-recipient source spills over the same budget unless an allocation takes a
-quantity from it; its first read evaluates the population filter on every
-full record. Allocation quantities are still held whole. See slice 7,
-[phase 4](spec/slice-7.md#contract-for-phase-4),
-[phase 5](spec/slice-7.md#contract-for-phase-5),
-[phase 6](spec/slice-7.md#contract-for-phase-6) and
-[phase 7](spec/slice-7.md#contract-for-phase-7).
 
 ## Resource profile
 
@@ -178,19 +144,18 @@ The policy sets allowed read and output roots and these limits. The values below
 | `lookup_rows` | 1,000,000 | Rows of each other source |
 | `candidate_pairs` | 10,000,000 | Qualified lookup candidates, and candidate plus detail evidence records |
 | `output_bytes` | 512 MiB | Serialized results and evidence, and bundle bytes |
-| `retained_bytes` | 256 MiB | Retained source materialization and memory results (a streamed anchor or spilled source counts the memory its key records take, also when it is held by column; a bundle run retains no results), and the rows of an output that a later output still has to read |
+| `retained_bytes` | 256 MiB | The memory of all sources together, and memory results (a bundle run retains no results), the entries of allocations, and the rows of an output that a later output still has to read |
 | `batch_rows` | 8,192 | Rows per batch |
-| `batch_bytes` | 16 MiB | Decoded bytes per batch; one larger record is rejected |
-| `target_bytes` | 16 MiB | Serialized records of one lookup target or one-to-many detail held in memory; a larger one is held by column when that takes no more memory, or keeps its key records and reads the rest from a temporary file in `policy.spill_directory` or its SQLite snapshot |
+| `batch_bytes` | 16 MiB | Decoded bytes per batch of results in Python, and per batch read from PostgreSQL or Snowflake |
 | `transfer_keys` | 10,000 | Key values one transfer may send to a lookup target (see [key transfer](sqlite.md#key-transfer-to-a-lookup-target)); never more than 32,766 |
 | `connect_timeout_secs` | 15 s (optional) | Connection timeout for remote database and cloud adapters (minimum 1 s) |
 | `statement_timeout_secs` | 60 s (optional) | Statement or request timeout for remote database and cloud adapters (minimum 1 s) |
 
-`policy.spill_directory` names the directory those temporary files are created in. It must be an absolute path under an allowed output root and is opened without following symlinks or Windows reparse points; without it the files go to the system temporary directory. Windows spill files use a current-user ACL and are deleted when closed. A spill that runs out of disk space or quota fails with `SPILL_NO_SPACE` naming the directory.
+`policy.spill_directory` names the directory for the temporary files of a disk-backed join, the only ones a run writes beside its bundle. It must be an absolute path under an allowed output root and is opened without following symlinks or Windows reparse points; without it the files go to the system temporary directory. On Windows they use a current-user ACL and are deleted when closed. A run whose temporary file runs out of disk space or quota fails with `SPILL_NO_SPACE` naming the directory.
 
 A run that exceeds a limit fails with `RESOURCE_LIMIT` and publishes nothing. Each execution context runs one run at a time, and another attempt gets `RUN_BUSY`. Independent sources are read, large files decoded, large key indexes sharded (32 shards), output lines built and groups reduced on worker threads, up to six for each of those jobs (fewer on smaller machines); the bundle, limits and diagnostics are the same as on one thread.
 
-These limits do not cap process memory. A recipe whose lines all match the same million records reaches about 2.8 GB within the defaults. Engine reservations cover lookup workspace and selected state, the adapters hold each held source's rows and each streamed source's encoded bytes in memory, and a spilled source writes its records to a temporary file, and Python owns any values it copies out. The manifest reports the tracked engine reservation peak (`engine_peak_reservation`) separately from the process's peak resident set (`peak_rss`, read from `/proc/self/status` on Linux and `GetProcessMemoryInfo` on Windows). That peak covers the whole process lifetime, not one run. If you need a hard memory ceiling, run Iresiphi in an OS-isolated process with its own limits. [The 100,000-line measurement](measurements/workload-100k.md) shows what one complete run used on one machine. That measurement recorded evidence for every line (now `evidence: full`), which at that size produces 757 MB and needs `output_bytes` raised to 1 GiB, and `retained_bytes` as well for a run without a bundle. Under the default evidence level the same workload runs within the default limits.
+These limits do not cap process memory. A recipe whose lines all match the same million records reaches about 2.8 GB within the defaults. Engine reservations cover lookup workspace and selected state, `retained_bytes` covers the columns of the sources, a file's encoded bytes are in memory while it is read, and Python owns any values it copies out. The manifest reports the tracked engine reservation peak (`engine_peak_reservation`) separately from the process's peak resident set (`peak_rss`, read from `/proc/self/status` on Linux and `GetProcessMemoryInfo` on Windows). That peak covers the whole process lifetime, not one run. If you need a hard memory ceiling, run Iresiphi in an OS-isolated process with its own limits. [The 100,000-line measurement](measurements/workload-100k.md) shows what one complete run used on one machine. That measurement recorded evidence for every line (now `evidence: full`), which at that size produces 757 MB and needs `output_bytes` raised to 1 GiB, and `retained_bytes` as well for a run without a bundle. Under the default evidence level the same workload runs within the default limits.
 
 ## Explicit populations and allocation
 
@@ -202,7 +167,7 @@ Decimal fields are declared as `{"kind": "decimal"}` with no precision or scale;
 
 - **Reading and trailing zeros.** CSV text, JSON and NDJSON numbers and strings, SQLite `TEXT`/`INTEGER`, XLSX text cells, Parquet/Arrow exact decimals, PostgreSQL `NUMERIC`, and Snowflake fixed-point columns parse exact digits as written without binary floating point. Each value preserves its written fractional digits, including trailing zeros (`10.50` stays `"10.50"`, `10` stays `"10"`), while canonicalizing leading `+`, leading integer zeros, and negative zero (`-0.00` becomes `"0.00"`). A number written with an exponent, such as `1.5E2`, fails with `INVALID_DECIMAL`: write `150`. Comparisons, joins, identity checks, unique checks, and `group_by` keys compare decimals by numeric value, so `10.5` and `10.50` match.
 - **Arithmetic and aggregation.** `add`, `subtract`, and `sum` keep the larger scale of their inputs; `multiply` keeps the full product scale (`s1 + s2`); `case` and `coalesce` combine any decimal branches without rescaling. Use `quantize(expr, scale, rounding)` whenever an explicit output scale is required. Integer sums are exact: only the final total must fit a 64-bit integer; cast to decimal for larger totals. A zero divisor in a line that a measure's filter leaves out does not fail the run.
-- **Internal representation and limits.** Each decimal value is stored as an exact `(coefficient: i128, scale: u8)` pair holding up to 38 significant digits and scale `0..=38`. Per-value scale lets the executor stream, spill, join, and write bundles without a two-pass full-column scale scan. Any input or literal exceeding 38 significant digits or scale 38 fails with `PRECISION_OVERFLOW`; any arithmetic, sum, total, cast, quantize, or allocation exceeding that limit fails with `ARITHMETIC_OVERFLOW`, naming the field or expression.
+- **Internal representation and limits.** Each decimal value is stored as an exact `(coefficient: i128, scale: u8)` pair holding up to 38 significant digits and scale `0..=38`. Per-value scale lets the executor read, join, and write bundles without a two-pass full-column scale scan. Any input or literal exceeding 38 significant digits or scale 38 fails with `PRECISION_OVERFLOW`; any arithmetic, sum, total, cast, quantize, or allocation exceeding that limit fails with `ARITHMETIC_OVERFLOW`, naming the field or expression.
 
 ## XLSX: quantization, cached values and limits
 

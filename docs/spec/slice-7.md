@@ -125,19 +125,17 @@ Phases 6 and 7 do not change what an allocation's quantity source costs. It is t
 
 ## Sources held by column
 
-Phases 1 to 7 say what a run does when it reads records one at a time. Local files are now mostly read another way, which keeps every rule about results and limits above.
+This replaces what phases 3 to 7 say about streaming, spilling, key records and `limits.target_bytes`. The developer decided in December 2026 to have one way to run a recipe, and to stop writing large lookup tables to disk. What those phases say about results, evidence, errors and derived members still holds.
 
-1. A JSON, NDJSON, CSV, XLSX, Parquet, Arrow or SQLite source can be read into one column for each field, on all threads. Its records are decoded once and held for the whole run. It is neither streamed nor spilled, and its read record carries `by_column` instead of `streamed` or `spilled`.
-2. The reader by column reports no error. Whatever it has no case for, and whatever is wrong with a source, makes it give that source up. The source is then read as phases 1 to 7 say, and that read gives the error, or none.
-3. A source counts toward every limit what it counts when it is read one record at a time: a source that phase 3 streams or phase 4 spills counts its key records, and any other its records whole. What its columns take beyond that has to fit in what is left of `limits.retained_bytes`. When it does not, the run reads all of its sources one record at a time.
-4. A relationship target over `limits.target_bytes` is held by column only when its columns take no more than `limits.target_bytes` and its key records together. With `target_bytes` 0 it is always spilled.
-5. The engine calculates lines, matches, groups and windows on the columns, many at a time. Lines that fail are calculated again one at a time, so that the first error is the same. An output that has graduated charges, is a detail output or records evidence for every line is calculated one line at a time from the start. The shares of an allocation are divided in 128-bit integers. One that needs larger numbers, or in which anything fails, is calculated again one member at a time in integers of any size, as phase 6 says.
-6. Results, evidence, diagnostics, bundle tables, counts, totals and `retained_result_bytes` are identical either way. `tests/by_column.rs` runs random recipes both ways and compares them.
+1. A source of any adapter is read into one column for each field. Its records are decoded once and held for the whole run. Nothing is read a second time.
+2. Local files are read straight into columns on all threads. That reader reports no error. When it meets something it has no case for, or something wrong, it gives the source up. The source is then read one record at a time into the same columns, and that read gives the error, or none. Sources from a database server or cloud storage are always read that way.
+3. The columns of all sources together have to fit in `limits.retained_bytes`. A run whose sources take more fails with `RESOURCE_LIMIT` and names the limit. No source is written to a temporary file.
+4. The engine calculates lines, matches, groups, windows, graduated charges and allocations on the columns, many at a time. Lines that fail are calculated again one at a time, only to find the first error. A line that has evidence, or whose lookups did not all resolve, is also calculated by itself for its evidence and reason. An allocation divides in 128-bit integers where every number fits, and in integers of any size otherwise.
+5. A relationship whose keys do not fit in `limits.engine_bytes` is still matched with temporary files in `policy.spill_directory`. That is the only use of the directory.
+6. `limits.target_bytes` no longer exists, and a policy that sets it is refused. The read records of the manifest no longer have `streamed`, `spilled` or `periods`.
+7. `tests/by_column.rs` compares random recipes with digests of what they gave before. The first digests came from the calculation of one record at a time, before it was removed.
 
 ## Amendments (current implementation)
 
 - **Bundle table formats (phase 2).** Staged tables support `csv` (default), `parquet`, and `arrow` via `bundle_format` / `run_bundle_with_format` (`src/bundle_columnar.rs`).
-- **Streamed adapters (phase 3).** All seven local/file-backed adapters stream (`json`, `ndjson`, `parquet`, `arrow`, `csv`, `xlsx`, `sqlite`); remote database adapters (`postgres`, `snowflake`) stay held (`src/adapters/loading.rs`).
-- **Spill format and Windows (phase 4).** Spilled targets write a private positional binary format (`src/spill.rs`), not JSON. On Windows, temporary spill files use a current-user ACL and delete-on-close (`src/adapters/store.rs`) rather than Unix unlinking on open.
-- **Period sources with `unique` checks (phase 6).** A period source that also declares `unique` checks is not stripped to periods only (`src/engine/reading.rs`).
 - **CI architecture.** Hosted CI and ARM runners were removed; workloads run locally on x86_64 via `scripts/ci/local.sh` ([ci.md](../ci.md)).
