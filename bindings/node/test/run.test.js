@@ -132,13 +132,8 @@ test('duplicate identity and a division without a scale match shared error golde
     const output = doc.outputs.find(o => o.id === 'a_review');
     output.columns.find(c => c.name === 'variance').expr = {op:'divide', left:{op:'field',source:'a',field:'billed'}, right:{op:'field',source:'a',field:'quantity'}};
     const expected = golden.errors.division;
-    if (expected.stage === 'load') assert.throws(() => new api.Recipe(doc), {code:expected.code,phase:expected.phase});
-    else {
-      const report = new api.Recipe(doc).validate();
-      assert.equal(report.valid, false);
-      const diagnostic = report.checks.find(c => c.diagnostic)?.diagnostic;
-      assert.equal(diagnostic.code, expected.code); assert.equal(diagnostic.phase, expected.phase);
-    }
+    assert.equal(expected.stage, 'load');
+    assert.throws(() => new api.Recipe(doc), {code:expected.code,phase:expected.phase});
   } finally { fs.rmSync(directory,{recursive:true,force:true}); }
 });
 test('default evidence level keeps results and records only unresolved lines', async () => {

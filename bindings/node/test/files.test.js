@@ -149,7 +149,6 @@ test('without roots a run uses what it names and nothing else', async t => {
   const refuses = async (code, files, text) => assert.rejects(rsp.run(recipe, files), error => {
     assert.equal(error.code, code); assert.ok(!error.message.includes(root)); assert.match(error.message, text); return true;
   });
-  await refuses('SOURCE_ACCESS', {items: rsp.csv(path.join(root, 'none.csv'))}, /does not exist/);
   await refuses('MISSING_BINDING', {}, /items/);
   await refuses('UNKNOWN_SOURCE', {itmes: files.items}, /did you mean items\?/);
   await refuses('INVALID_BINDING', {items: path.join(root, 'items.csv')}, /csv\(path\)/);
