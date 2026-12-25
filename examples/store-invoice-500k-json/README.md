@@ -16,9 +16,8 @@ inherits its invoice, product, and store keys from the levels above it. The
 recipe checks line charges against the rate card, and invoice totals and store
 subtotals against their lines.
 
-`invoices.json` and the bindings and policy files are not checked in. In a new
-clone, generate `examples/store-invoice-500k` first, then generate this fixture
-from it. Run from the repository root:
+In a new clone, generate `examples/store-invoice-500k` first. Then generate the
+JSON inputs, bindings and policy from the repository root:
 
 ```sh
 python3 scripts/generate_nested_store_invoice_fixture.py \
