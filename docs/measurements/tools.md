@@ -9,9 +9,8 @@ writing and keeping a pipeline?
   took 1.1 s with four threads and DuckDB 6.9 s.
 - **Memory.** Iresiphi used the least at every size: a third of what DuckDB used at the
   smallest, and nine tenths on a million invoice lines.
-- **Not everything is this fast.** Iresiphi calculates these recipes many records at a time.
-  Some recipes and files it still handles one record at a time, which is
-  [much slower](#limits-of-this-evidence).
+- **Not everything is this fast.** Recording evidence for every line, and reading from a
+  database or cloud storage, [take longer](#limits-of-this-evidence).
 - **Bad deliveries.** Iresiphi stopped on a renamed field, which DuckDB and dbt turned into
   empty totals without an error. dbt's tests failed the run for a missing record, which
   Iresiphi marks but does not fail.
@@ -235,8 +234,7 @@ existing examples, while the SQL was new.
   without notice, or someone will ask where a number came from. It was also the fastest here,
   on up to 6.9 million lines.
 - **DuckDB** when the work is exploratory or needs window functions, the files can be trusted,
-  or the fields that a recipe reads do not fit in memory. Iresiphi then goes back to one
-  record at a time.
+  or the fields that a recipe reads do not fit in memory. Iresiphi then stops with an error.
 - **dbt** when many models are kept by a team that knows SQL, and tests, documentation and
   scheduling matter. For one small pipeline its structure is most of the code and most of the
   run time.
@@ -247,11 +245,11 @@ existing examples, while the SQL was new.
 - The workloads are ones Iresiphi was built for, and its maintainers' agent chose them. It
   then made Iresiphi faster with these same workloads as the yardstick. The SQL has not been
   tuned since it was written.
-- Iresiphi's lead is for what it calculates by column. With `evidence` set to `full` it goes
-  one line at a time: with four threads, the 100k invoice lines then took 0.98 s and wrote
-  804 MB, against 0.11 s and 8 MB. [Slice 7](../spec/slice-7.md#sources-held-by-column) lists
-  the outputs that are calculated this way, and the
-  [preview guide](../preview.md#support-and-deferral-matrix) the files that are read this way.
+- Iresiphi's lead is for what it calculates by column. With `evidence` set to `full` it also
+  goes through the lines one at a time: with four threads, the 100k invoice lines then took
+  0.98 s and wrote 804 MB, against 0.11 s and 8 MB. The
+  [preview guide](../preview.md#support-and-deferral-matrix) lists the sources that are read
+  one record at a time.
 - The one-thread and four-thread runs ran in that order, not in turns.
 - The shared-rule check, the larger and shuffled files, and full evidence were measured by
   hand and are not part of the runner.
