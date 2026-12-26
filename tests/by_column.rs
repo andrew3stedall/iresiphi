@@ -158,7 +158,22 @@ fn run(folder: &Path, to: &Path) -> Vec<Json> {
     policy["allowed_read_roots"] = json!([folder]);
     policy["allowed_output_roots"] = json!([to]);
     policy["spill_directory"] = json!(to);
-    let policy: Policy = serde_json::from_value(policy).unwrap();
+    // Keep random-case manifests independent of the host machine's available memory.
+    let mut policy: Policy = serde_json::from_value(policy).unwrap();
+    let batch_rows = policy.limits.batch_rows;
+    policy.limits = Limits {
+        engine_bytes: 256 << 20,
+        file_bytes: 256 << 20,
+        input_bytes: 256 << 20,
+        anchor_rows: 1_000_000,
+        component_rows: 10_000_000,
+        lookup_rows: 1_000_000,
+        candidate_pairs: 10_000_000,
+        output_bytes: 512 << 20,
+        retained_bytes: 256 << 20,
+        batch_rows,
+        ..Limits::default()
+    };
     // The other files that a bundle can have are not the same in every version of what
     // writes them. The values in them are those of the results in memory.
     let in_memory = part("delivery.json") != "csv";
