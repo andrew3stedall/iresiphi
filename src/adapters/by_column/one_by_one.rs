@@ -5,7 +5,7 @@ use super::super::{loading::Panic, values::ValueFailures};
 use super::Checked;
 use super::pieces::{Failure, Place, Progress};
 use super::takes::Take;
-use crate::columns::{FilePlaces, Part, part_of};
+use crate::columns::{FilePlaces, Numbered, Part, part_of};
 use crate::model::*;
 
 /// About how many records come in one part.
@@ -19,6 +19,13 @@ pub(super) enum Wrong {
     Rest(Box<Error>),
 }
 
+/// Which of the fields of a record are looked at after one whose value failed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum After {
+    Every,
+    None,
+}
+
 /// The records of a file so far.
 pub(super) struct OneByOne<'a, 'p> {
     takes: Vec<Take<'a>>,
@@ -30,6 +37,8 @@ pub(super) struct OneByOne<'a, 'p> {
     /// `parts`.
     rows: usize,
     cut: usize,
+    /// The numbers of the others, when they have some of their own.
+    numbered: Numbered,
     /// Those that can be used.
     usable: usize,
     failures: ValueFailures<usize>,
@@ -45,6 +54,7 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             parts: Vec::new(),
             rows: 0,
             cut: 0,
+            numbered: Numbered::default(),
             usable: 0,
             failures: ValueFailures::default(),
         }
@@ -55,10 +65,21 @@ impl<'a, 'p> OneByOne<'a, 'p> {
         self.rows
     }
 
-    /// Add a record, whose values `add` adds: each to the field at a position, up to the
-    /// first that fails. Fails when nothing more can be read.
+    /// How many of them can be used.
+    pub(super) fn usable(&self) -> usize {
+        self.usable
+    }
+
+    /// Say the number that the next record has in the file.
+    pub(super) fn number(&mut self, number: u64) {
+        self.numbered.push(self.rows - self.cut, number);
+    }
+
+    /// Add a record, whose values `add` adds: each to the field at a position. Fails when
+    /// nothing more can be read.
     pub(super) fn record(
         &mut self,
+        after: After,
         mut add: impl FnMut(usize, &mut Take<'a>) -> std::result::Result<(), Wrong>,
     ) -> Checked<()> {
         let row = self.rows;
@@ -79,9 +100,12 @@ impl<'a, 'p> OneByOne<'a, 'p> {
                 refused.get_or_insert(error);
                 continue;
             }
-            failed = Some(error);
-            self.stand_in(at);
-            break;
+            failed.get_or_insert(error);
+            if after == After::None {
+                self.stand_in(at);
+                break;
+            }
+            self.takes[at].failed();
         }
         if let Some(error) = failed {
             let recorded = self.failures.record(*error, &row);
@@ -112,6 +136,7 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             file,
             rows,
             elements: rows as u32,
+            numbered: std::mem::take(&mut self.numbered),
             ..FilePlaces::default()
         };
         let part = Part {

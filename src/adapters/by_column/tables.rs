@@ -2,8 +2,10 @@
 //!
 //! SQLite itself opens the database, and says where a table starts in the file and what
 //! columns it has. The pages with its records are then read here, by several threads at
-//! once. Anything there is no case for, such as a float, is given up: SQLite then reads the
-//! table, or says what is wrong with it.
+//! once. When there is no case for something in a table, such as a float, all of it is read by
+//! [`by_record`] instead.
+pub(super) mod by_record;
+
 use super::super::{check_cancel, formats::Formats, sqlite};
 use super::pages::{Cell, Pages, varint};
 use super::takes::{Take, Use, takes_of_columns};
@@ -144,18 +146,6 @@ impl<'a> TableReader<'a> {
         self.pages.size()
     }
 
-    /// A part of the table without records.
-    pub(super) fn no_records(&self) -> Part {
-        Part {
-            columns: self
-                .takes
-                .iter()
-                .map(|take| take.again().filled())
-                .collect(),
-            files: Vec::new(),
-        }
-    }
-
     /// Read the records in `leaves`. More than sixteen bytes follow the file in `text`.
     pub(super) fn records(mut self, text: &[u8], leaves: &[u32], file: usize) -> Read<Part> {
         check_cancel(self.cancel).map_err(|_| GiveUp)?;
@@ -165,8 +155,8 @@ impl<'a> TableReader<'a> {
         self.block.left = pages.count();
         for leaf in leaves {
             pages.records(text, *leaf, |cell| {
-                // Locations count from zero, and the records are in the order of their rowids.
-                if cell.rowid < 0 || last.replace(cell.rowid) >= Some(cell.rowid) {
+                // The records are in the order of their rowids.
+                if last.replace(cell.rowid) >= Some(cell.rowid) {
                     return Err(GiveUp);
                 }
                 numbered.push(rows, cell.rowid as u64);

@@ -11,6 +11,8 @@ pub(crate) struct Steps {
     pub(crate) before: Vec<String>,
     /// The number of the first element of the outermost array.
     pub(crate) first: u64,
+    /// Whether the source has numbers below zero, as those that are too large for others.
+    pub(crate) is_signed: bool,
 }
 
 /// The records of nested arrays: for each innermost array that has any, where it is.
@@ -311,7 +313,11 @@ impl Places {
             return in_file.trim_end().to_owned();
         }
         let (_, group) = self.group(index);
-        format!("{in_file}{}{}", self.before(group), self.number(index))
+        let before = self.before(group);
+        match self.number(index) {
+            number if self.steps.is_signed => format!("{in_file}{before}{}", number as i64),
+            number => format!("{in_file}{before}{number}"),
+        }
     }
 
     /// Add the records of each file to its entry in `counts`.
@@ -361,6 +367,7 @@ mod tests {
         let steps = Steps {
             before: vec!["record:".into()],
             first: 2,
+            is_signed: false,
         };
         let part = |file, rows| FilePlaces {
             file,
@@ -389,6 +396,7 @@ mod tests {
         let steps = Steps {
             before: vec!["/a/".into(), "/b/".into(), "/c/".into()],
             first: 0,
+            is_signed: false,
         };
         let part = |file, elements, ends: &[u32], around: &[u32]| FilePlaces {
             file,
@@ -421,6 +429,7 @@ mod tests {
         let steps = Steps {
             before: vec!["rowid:".into()],
             first: 1,
+            is_signed: false,
         };
         let part = |numbers: &[u64]| {
             let mut numbered = Numbered::default();

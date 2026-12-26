@@ -64,10 +64,8 @@ impl<'a> ArrayReader<'a> {
     }
 
     /// A part without records, for a file that has none.
-    pub(super) fn no_records(&self, file: usize) -> Part {
-        let columns = self.fields().map(|(_, field)| field);
-        let columns = columns.map(|field| Filling::new(&field.data_type));
-        part(columns.collect(), file, 0)
+    pub(super) fn no_records(&self) -> Part {
+        Part::without_records(self.source.projection.fields.values())
     }
 
     /// The records of a batch of an Arrow file.
@@ -293,7 +291,7 @@ impl<'a> ParquetColumns<'a> {
             return Err(GiveUp);
         }
         if taken.is_empty() {
-            return Ok(vec![vec![self.reader.no_records(file)]]);
+            return Ok(vec![vec![self.reader.no_records()]]);
         }
         let mut taken = taken.into_iter().map(|taken| taken.filling);
         let parts = self.runs.iter().map(|run| {

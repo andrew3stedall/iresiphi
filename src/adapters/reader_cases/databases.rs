@@ -251,6 +251,13 @@ pub(in crate::adapters) fn database(seed: u64) -> (Vec<serde_json::Value>, Vec<u
         text: String::new(),
     };
     (0..3).for_each(|_| _ = writer.random.next());
+    let (sources, bytes) = made(&mut writer, if seed % 4 == 3 { 2 } else { usize::MAX }, "");
+    (sources, bytes, odd == usize::MAX)
+}
+
+/// A random database, one in `damaged` of which has some wrong bytes, and sources that read
+/// its tables. `more` is done with the database last.
+fn made(writer: &mut Writer, damaged: usize, more: &str) -> (Vec<serde_json::Value>, Vec<u8>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("made.db");
     let conn = Connection::open(&path).unwrap();
@@ -280,8 +287,9 @@ pub(in crate::adapters) fn database(seed: u64) -> (Vec<serde_json::Value>, Vec<u
     .unwrap();
     let ids = &["flat", "other", "third"][..writer.random.pick(&[1, 1, 2, 3])];
     for id in ids {
-        table(&mut writer, &conn, id);
+        table(writer, &conn, id);
     }
+    conn.execute_batch(more).unwrap();
     conn.execute_batch("COMMIT").unwrap();
     if writer.random.one_in(4) {
         conn.execute_batch("VACUUM").unwrap();
@@ -291,7 +299,7 @@ pub(in crate::adapters) fn database(seed: u64) -> (Vec<serde_json::Value>, Vec<u
     }
     conn.close().unwrap();
     let mut bytes = std::fs::read(&path).unwrap();
-    if seed % 4 == 3 && writer.random.one_in(2) {
+    if damaged < usize::MAX && writer.random.one_in(damaged) {
         damage(&mut writer.random, &mut bytes, size);
     }
     let sources = ids.iter().map(|id| {
@@ -312,7 +320,104 @@ pub(in crate::adapters) fn database(seed: u64) -> (Vec<serde_json::Value>, Vec<u
         }
         source
     });
-    (sources.collect(), bytes, odd == usize::MAX)
+    (sources.collect(), bytes)
+}
+
+/// A database in which much is wrong, and what reads it.
+pub(in crate::adapters) struct TablesCase {
+    pub(in crate::adapters) sources: Vec<serde_json::Value>,
+    pub(in crate::adapters) settings: serde_json::Value,
+    pub(in crate::adapters) file: Vec<u8>,
+}
+
+/// What a source can be bound to beside an ordinary table: something that has no rowids, or
+/// hides them.
+const OTHERS: [&str; 4] = [
+    "CREATE VIEW \"flat view\" AS SELECT * FROM flat",
+    "CREATE TABLE \"rowless\" (id INTEGER PRIMARY KEY, name TEXT) WITHOUT ROWID",
+    "CREATE TABLE \"hidden\" (id INTEGER, rowid TEXT, _rowid_ TEXT, oid TEXT)",
+    "CREATE TABLE \"half hidden\" (id INTEGER, rowid TEXT);
+     INSERT INTO \"half hidden\" VALUES (3, 'x'), (4, NULL)",
+];
+
+/// A database in which much is wrong, and limits that some of them are beyond.
+pub(in crate::adapters) fn faulty_tables(seed: u64) -> (TablesCase, Vec<(&'static str, usize)>) {
+    let mut random = Random((seed + 1) * 32_452_843);
+    (0..3).for_each(|_| _ = random.next());
+    let wrong = random.pick(&[20, 100, 1000, 100_000]);
+    let mut writer = Writer {
+        random,
+        style: Style { odd: 12, wrong },
+        text: String::new(),
+    };
+    let more = writer.random.pick(&OTHERS);
+    let (mut sources, mut file) = made(&mut writer, 4, more);
+    let random = &mut writer.random;
+    for source in &mut sources {
+        let fields = source["projection"]["fields"].as_object_mut().unwrap();
+        for field in fields.values_mut() {
+            if random.one_in(12) {
+                field["nullable"] = (field["nullable"] != true).into();
+            }
+            if random.one_in(60) {
+                let kind = ["string", "int64", "decimal", "date", "boolean", "timestamp"];
+                field["data_type"]["kind"] = random.pick(&kind).into();
+            }
+            if random.one_in(300) {
+                field["header"] = true.into();
+            }
+            if random.one_in(300) {
+                field["path"] = "missing".into();
+            }
+        }
+        if random.one_in(100) {
+            source["projection"]["array"] = "/items".into();
+        }
+    }
+    if random.one_in(12) {
+        let id = more.split('"').nth(1).unwrap();
+        let mut source = flat(random.pick(&[id, id, "none"]), None);
+        let id = field("id", "int64");
+        source["projection"]["fields"] = serde_json::json!({ "id": id });
+        let at = random.below(sources.len() + 1);
+        sources.insert(at, source);
+    }
+    match random.below(80) {
+        0 => file.clear(),
+        1 => file.truncate(random.below(file.len()).max(1)),
+        2 => file[..16].copy_from_slice(b"not a database, "),
+        _ => {}
+    }
+    let mut limits = Vec::new();
+    if random.one_in(2) {
+        limits.push(random.pick(&[
+            ("field_bytes", 4),
+            ("field_bytes", 9),
+            ("field_bytes", 16),
+            ("field_bytes", 100),
+            ("field_bytes", 1000),
+            ("lookup_rows", 2),
+            ("lookup_rows", 20),
+            ("lookup_rows", 100),
+            ("file_bytes", file.len().saturating_sub(1)),
+            ("batch_rows", 7),
+        ]));
+        if random.one_in(8) {
+            limits.push(("input_bytes", file.len().saturating_sub(1)));
+        }
+    }
+    let settings = match random.below(20) {
+        0 => serde_json::json!({"unknown": 1}),
+        1 => serde_json::json!({"timezone": "Europe/Nowhere"}),
+        2..6 => serde_json::json!({"timezone": "Europe/Amsterdam"}),
+        _ => serde_json::json!({}),
+    };
+    let case = TablesCase {
+        sources,
+        settings,
+        file,
+    };
+    (case, limits)
 }
 
 /// Change a few bytes of a database, mostly those that say where other things are.

@@ -5,17 +5,7 @@
 //! every other source, into one image. Every connection of the run queries that image
 //! read-only and in place. The fingerprint therefore identifies exactly the data the
 //! queries saw.
-//!
-//! Values are converted by their own storage class and never through a float.
-use super::{
-    budgets::limit,
-    check_cancel,
-    column_rows::RowSink,
-    err,
-    formats::{Format, Formats},
-    readings::Stored,
-    values::{ValueFailures, misfit, value_from_text},
-};
+use super::{budgets::limit, check_cancel, err, formats::Formats, readings::Stored};
 use crate::model::*;
 use crate::placement::{column, quoted};
 use bytes::Bytes;
@@ -143,7 +133,7 @@ pub(super) fn open(image: &Bytes) -> Result<ImageConnection> {
 struct Table<'a> {
     name: String,
     rowid: &'static str,
-    columns: Vec<(&'a String, &'a Field, &'a str)>,
+    columns: Vec<&'a str>,
 }
 
 fn table<'a>(conn: &Connection, source: &'a Source, binding: &Binding) -> Result<Table<'a>> {
@@ -169,11 +159,11 @@ fn table<'a>(conn: &Connection, source: &'a Source, binding: &Binding) -> Result
     let columns = source
         .projection
         .fields
-        .iter()
-        .map(|(field, declared)| {
+        .values()
+        .map(|declared| {
             let column = column(Adapter::Sqlite, declared);
             if present.iter().any(|name| name == column) {
-                Ok((field, declared, column))
+                Ok(column)
             } else {
                 Err(err(
                     "INVALID_PROJECTION",
@@ -403,135 +393,38 @@ pub(super) fn inspect(source: &Source, binding: &Binding, conn: &Connection) -> 
     Ok(())
 }
 
-/// Convert one stored value by its own storage class. The outer error is
-/// structural (a budget); the inner one is a value failure of this record.
-fn convert(
-    value: ValueRef<'_>,
-    field_name: &str,
-    field: &Field,
-    format: Format<'_>,
-    limits: &Limits,
-) -> Result<(Result<Value>, serde_json::Value)> {
-    let bad = |stored: &str, value: String| misfit(field_name, field, stored, value);
-    Ok(match value {
-        ValueRef::Null => (
-            value_from_text(None, field_name, field, Format::Plain),
-            serde_json::Value::Null,
-        ),
-        ValueRef::Integer(n) => {
-            let converted = match field.data_type {
-                Type::Int64 | Type::Decimal => {
-                    value_from_text(Some(&n.to_string()), field_name, field, Format::Plain)
-                }
-                Type::Boolean if n == 0 || n == 1 => Ok(Value::Boolean { value: n == 1 }),
-                _ => Err(bad("an INTEGER", n.to_string())),
-            };
-            (converted, serde_json::Value::Number(n.into()))
-        }
-        ValueRef::Text(bytes) => {
-            limit(
-                bytes.len() <= limits.field_bytes,
-                "single SQLite text value bytes",
-            )?;
-            match std::str::from_utf8(bytes) {
-                Ok(text) => {
-                    let converted = match field.data_type {
-                        Type::String | Type::Date | Type::Decimal | Type::Timestamp => {
-                            value_from_text(Some(text), field_name, field, format)
-                        }
-                        _ => Err(bad("TEXT", text.into())),
-                    };
-                    (converted, serde_json::Value::String(text.into()))
-                }
-                Err(_) => (
-                    Err(bad("text that is not UTF-8", "<invalid text>".into())),
-                    serde_json::Value::String("<invalid text>".into()),
-                ),
-            }
-        }
-        // REAL has no exact decimal value, so it is never converted.
-        ValueRef::Real(n) => (
-            Err(bad("a REAL, which is not exact", n.to_string())),
-            serde_json::Value::String("<real>".into()),
-        ),
-        ValueRef::Blob(_) => (
-            Err(bad("a BLOB", "<blob>".into())),
-            serde_json::Value::String("<blob>".into()),
-        ),
-    })
-}
-
-/// One stored record as the executor sees it, and the first value that failed
-/// to convert. The first column of `record` is the rowid.
-fn record_row(
-    record: &rusqlite::Row<'_>,
-    table: &Table<'_>,
-    formats: &Formats,
-    names: &crate::record::FieldNames,
-    reference: &SourceReference,
-    policy: &Policy,
-) -> Result<(Row, Option<Error>)> {
-    let id: i64 = record.get(0).map_err(sql_error)?;
-    let mut row = crate::adapters::blank_row(names, reference);
-    row.reference.location = format!("rowid:{id}");
-    let mut failure = None;
-    for (i, (field, declared, _)) in table.columns.iter().enumerate() {
-        let stored = record.get_ref(i + 1).map_err(sql_error)?;
-        let (converted, raw) = convert(stored, field, declared, formats.of(field), &policy.limits)?;
-        row.raw.insert((*field).clone(), raw);
-        match converted {
-            Ok(value) => {
-                row.fields.insert((*field).clone(), value);
-            }
-            Err(error) => {
-                failure.get_or_insert(error);
-            }
-        }
-    }
-    Ok((row, failure))
-}
-
-/// Read the bound table as typed, referenced records in ascending rowid order.
+/// Pass every record of the table that `source` reads to `each`, in the order of their
+/// rowids, up to one for which it gives false: the rowid, and what gives the value of the
+/// field at a position. Gives how many records SQLite counts.
 pub(super) fn read(
+    conn: &Connection,
     source: &Source,
     binding: &Binding,
-    conn: &Connection,
-    reference: &SourceReference,
-    policy: &Policy,
     cancel: &AtomicBool,
-    rows: &mut dyn RowSink,
+    mut each: impl for<'r> FnMut(i64, &dyn Fn(usize) -> Result<ValueRef<'r>>) -> Result<bool>,
 ) -> Result<usize> {
     let _cancellation = QueryCancellation::install(conn, cancel);
     let table = table(conn, source, binding)?;
-    let formats = Formats::from_binding(source, binding)?;
-    let name = quoted(&table.name);
+    Formats::from_binding(source, binding)?;
     check_cancel(cancel)?;
-    let total_rows = count_of(conn, &table)?;
-    let selected = table
-        .columns
-        .iter()
-        .map(|(_, _, column)| quoted(column))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let rowid = table.rowid;
+    let count = count_of(conn, &table)?;
+    let selected = table.columns.iter().map(|column| quoted(column));
+    let selected = selected.collect::<Vec<_>>().join(", ");
+    let (name, rowid) = (quoted(&table.name), table.rowid);
     let mut statement = conn
         .prepare(&format!(
             "SELECT {rowid}, {selected} FROM {name} ORDER BY {rowid}"
         ))
         .map_err(sql_error)?;
     let mut records = statement.query([]).map_err(sql_error)?;
-    let names = crate::adapters::projected_names(source);
-    let mut failures = ValueFailures::default();
     while let Some(record) = records.next().map_err(sql_error)? {
         check_cancel(cancel)?;
-        let (row, failure) = record_row(record, &table, &formats, &names, reference, policy)?;
-        match failure {
-            None => rows.push(row)?,
-            Some(error) => failures.record(error, &row.reference)?,
+        let id = record.get(0).map_err(sql_error)?;
+        if !each(id, &|at| record.get_ref(at + 1).map_err(sql_error))? {
+            break;
         }
     }
-    failures.finish(policy)?;
-    Ok(total_rows)
+    Ok(count)
 }
 
 #[cfg(test)]

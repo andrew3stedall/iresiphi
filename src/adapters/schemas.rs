@@ -11,7 +11,7 @@ use super::{
     formats::Formats,
     json::{JSON_PATH_HINT, json_preflight, json_root, raw_json_lookup},
     ndjson::{json_document, source_of_lines},
-    snapshots::{document_key, nested_snapshots, sqlite_snapshots},
+    snapshots::{document_key, nested_snapshots, open_databases},
     sqlite, tag_source,
     xlsx::xlsx_reader_error,
     xlsx_package::xlsx_preflight,
@@ -49,7 +49,7 @@ pub fn inspect_schemas_with_cancel(
     let mut expanded = 0;
     let _plan = crate::placement::plan(recipe, bindings, policy)?;
     let none_read = Default::default();
-    let snapshots = sqlite_snapshots(recipe, bindings, policy, &none_read, &mut total, cancel)?;
+    let databases = open_databases(recipe, bindings, policy, &none_read, &mut total, cancel)?;
     let json = nested_snapshots(
         recipe,
         bindings,
@@ -90,7 +90,7 @@ pub fn inspect_schemas_with_cancel(
             sqlite::inspect(
                 source,
                 binding,
-                &snapshots[binding.path.first().as_os_str().as_encoded_bytes()].conn(),
+                &databases[binding.path.first().as_os_str().as_encoded_bytes()],
             )
             .map_err(|e| tag_source(e, &source.id).with_check("source_schema"))?;
             continue;
@@ -115,7 +115,7 @@ pub fn inspect_schemas_with_cancel(
     Ok(recipe.sources.len())
 }
 
-/// Compare one source that is not read through a SQLite snapshot with one of its files.
+/// Compare one source that is not a database with one of its files.
 /// `shared` is the parsed root of a JSON document that several sources read.
 fn inspect_schema(
     source: &Source,

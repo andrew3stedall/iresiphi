@@ -230,6 +230,7 @@ impl<'a> ColumnCollector<'a> {
                 vec![]
             },
             first: 0,
+            is_signed: false,
         };
         let columns = self.columns.into_iter().zip(self.sheets);
         let columns = columns.map(|(column, sheets)| Column::join(vec![column], sheets));

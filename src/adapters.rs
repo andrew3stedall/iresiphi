@@ -53,7 +53,6 @@ pub(crate) use {
     files::{own_root, unreadable},
     materialize::{Late, read_for_run},
     snapshots::{document_keys, nested_owners},
-    values::{blank_row, projected_names},
 };
 
 use crate::model::{Adapter, Error, Phase, Result};

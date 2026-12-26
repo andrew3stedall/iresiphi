@@ -8,7 +8,7 @@ use super::super::super::{
     formats::{Format, Formats},
     readings::Stored,
 };
-use super::super::one_by_one::{OneByOne, Wrong};
+use super::super::one_by_one::{After, OneByOne, Wrong};
 use super::super::pieces::{Failure, Progress};
 use super::super::takes::{Take, boxed};
 use super::super::{Checked, GiveUp, Read};
@@ -87,7 +87,7 @@ impl ArrayReader<'_> {
         for index in 0..batch.num_rows() {
             check_cancel(self.cancel).map_err(boxed)?;
             limit(records.rows() < most, "source row count").map_err(boxed)?;
-            records.record(|at, take| {
+            records.record(After::None, |at, take| {
                 let column = &columns[at];
                 let text = column.text(index, adapter, self.limits.field_bytes);
                 let text = text.map_err(|error| Wrong::Rest(boxed(error)))?;

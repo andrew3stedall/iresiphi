@@ -6,7 +6,7 @@ use super::{
     Cell, Cells, Coefficients, Column, DateSystem, Day, Decimals, FilePlaces, Form, Odd, Scales,
     SheetColumn, Written, push_usual, sheet_of,
 };
-use crate::model::Type;
+use crate::model::{Field, Type};
 use crate::scalar::Decimal;
 use smol_str::ToSmolStr;
 
@@ -523,6 +523,19 @@ pub(crate) struct Part {
 }
 
 impl Part {
+    /// One without records, for these fields.
+    pub(crate) fn without_records<'a>(fields: impl Iterator<Item = &'a Field>) -> Self {
+        Self {
+            columns: fields.map(|field| Filling::new(&field.data_type)).collect(),
+            files: Vec::new(),
+        }
+    }
+
+    /// How many records it has.
+    pub(crate) fn rows(&self) -> usize {
+        self.files.iter().map(|places| places.rows).sum()
+    }
+
     /// About how much memory it takes.
     pub(crate) fn held_bytes(&self) -> usize {
         let columns = self.columns.iter().map(Filling::held_bytes);
