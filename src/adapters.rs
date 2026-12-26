@@ -14,7 +14,6 @@ mod contents;
 mod contents_table;
 mod csv;
 mod csv_settings;
-mod decode;
 mod encodings;
 mod files;
 mod formats;

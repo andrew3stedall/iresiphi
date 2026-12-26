@@ -1,5 +1,7 @@
 //! Parts of a sheet that are read by column.
+use super::cuts::Files;
 use super::*;
+use crate::adapters::reader_cases::SHEETS;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
@@ -59,4 +61,31 @@ fn a_range_is_read_without_what_is_around_it() {
         // Both ways to read it find the same, and the faster one did not give it up.
         assert_eq!(compare(&case, &Policy::default(), threads), Some(1));
     }
+}
+
+/// Something that the faster way to read a sheet has no case for changes nothing.
+#[test]
+fn whole_columns_hold_what_single_records_do() {
+    let mut read = 0;
+    for kind in SHEETS..KINDS {
+        for seed in 0..60 {
+            let mut case = seeded(kind, seed);
+            let files = |case: &Case| {
+                let (written, encoded) = ((case.adapter, case.settings.clone()), case.encoded());
+                let encoded: Vec<_> = encoded.iter().map(Vec::as_slice).collect();
+                Files::new(written, &case.sources, &encoded)
+            };
+            let columns = files(&case).read(1 << 20, 1);
+            for text in &mut case.files {
+                *text = text.replacen("<sheetData>", "<sheetData><!-- one -->", 1);
+            }
+            let records = files(&case).read(1 << 20, 1);
+            read += usize::from(columns.is_ok());
+            // What is said of a file that is broken can name a place in it.
+            if columns.is_ok() || records.is_ok() {
+                assert_eq!(columns, records, "kind {kind}, seed {seed}");
+            }
+        }
+    }
+    assert!(read > 250, "{read}");
 }

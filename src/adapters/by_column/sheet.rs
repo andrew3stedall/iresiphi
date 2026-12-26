@@ -6,9 +6,11 @@
 //! closely only when it differs. The cells of some rows are found first, and then the values
 //! of one column after another are taken.
 //!
-//! The value of a cell with a formula is the result stored with it. A sheet with an error in a
-//! cell that a field reads is given up, and so is one that is written in a way that no program
-//! known here writes.
+//! The value of a cell with a formula is the result stored with it. A workbook with an error in
+//! a cell that a field reads is read by `by_record` instead, and so is one that is written in a
+//! way that no program known here writes.
+pub(super) mod by_record;
+
 use super::super::{
     formats::Formats, leave_out::NotRecords, xlsx::column_label, xlsx_place::Place,
     xlsx_settings::XlsxSettings,
@@ -409,7 +411,7 @@ impl<'a> SheetReader<'a> {
                 continue;
             }
             // Blank rows after all others are no records. One before others is a record
-            // without an identity, which the other reader reports, or one to leave out.
+            // without an identity, or one to leave out, which reading by record tells.
             let records: &mut Range<u32> = records.get_or_insert(row.number..row.number);
             if row.number != records.end && !leaves_out_blank {
                 return Err(GiveUp);
@@ -712,7 +714,7 @@ impl CellTake<'_> {
                         self.take.boolean(boolean(text)?)?;
                     }
                 }
-                // The other reader says which cell it is.
+                // Reading by record says which cell it is.
                 Kind::Error => return Err(GiveUp),
                 Kind::Asked => unreachable!("these texts were read before"),
             }

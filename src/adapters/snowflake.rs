@@ -2,7 +2,7 @@
 use super::{
     budgets::{Used, limit},
     check_cancel,
-    column_rows::{ColumnCollector, RowSink},
+    column_rows::ColumnCollector,
     err,
     files::open_permitted,
     formats::Formats,

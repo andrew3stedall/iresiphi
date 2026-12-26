@@ -10,9 +10,9 @@ mod by_record;
 use super::super::{
     check_cancel,
     columnar::{
-        self, check_row_groups, check_types, decode_arrow_timestamp, logical_type, validate_decimal,
+        self, CHUNK_ROWS, check_row_groups, check_types, decode_arrow_timestamp, logical_type,
+        validate_decimal,
     },
-    decode::CHUNK_ROWS,
     formats::Formats,
 };
 use super::takes::Take;

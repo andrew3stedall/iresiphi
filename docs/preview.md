@@ -109,17 +109,17 @@ sources of a run stay in memory until it ends, and together they have to fit in
 `limits.retained_bytes`. A run whose sources take more stops with `RESOURCE_LIMIT` and names
 that limit. Raise it for larger sources.
 
-Local JSON, NDJSON, CSV, XLSX, Parquet, Arrow and SQLite files, and JSON documents in memory,
-are read straight into columns on several threads. These are read one record at a time
+JSON, NDJSON, CSV, XLSX, Parquet, Arrow and SQLite files, and JSON documents in memory, are
+read straight into columns on several threads. These are read one record at a time
 instead, into the same columns. That takes longer and gives the same results:
 
-- a file in cloud storage, and a table in PostgreSQL or Snowflake;
+- a table in PostgreSQL or Snowflake;
 - an XLSX sheet with an error in a cell, or with names of XML elements that have a prefix,
   such as `<x:row>`;
 - a Parquet or Arrow column of 256-bit decimals, or of decimals with a negative scale;
 - a SQLite table that SQLite itself has to read, as [sqlite.md](sqlite.md#how-a-table-is-read)
   says;
-- a source with something wrong in it, so that the error says what and where.
+- a file with something wrong in it, so that the error says what and where.
 
 A population's members are not stored. They are built from their recipient and period when
 something reads them. An allocation keeps one entry for each member until it has shared out

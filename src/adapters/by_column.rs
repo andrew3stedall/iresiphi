@@ -1,14 +1,10 @@
 //! Read whole sources into columns, on all threads of a run.
 //!
-//! All files but workbooks are only read here, and what is wrong with one is found and said
-//! here.
-//!
-//! For workbooks this is the fast way to read a large source, and not the only one.
-//! It reads what large files mostly are: valid, within every limit, each record with an
-//! identity of its own. For anything else it gives a source up without saying why. The source
-//! is then read record by record into the same columns, which finds what is wrong and says
-//! so. So a source that is read here has exactly the records, and counts exactly toward the
-//! limits, as the other reader has and counts them.
+//! All files are read here, and what is wrong with one is found and said here. What large files
+//! mostly are, which is valid and written in a usual way, is read many records at a time. When
+//! there is anything else in a part of a file, the same records are read one after another into
+//! the same columns, which tells what is wrong with which. So it never matters to what comes
+//! out how a file was read.
 mod arrays;
 mod cell_finder;
 mod cells;
@@ -159,7 +155,8 @@ enum Layout {
     Json(Option<Box<Unfit>>),
     /// What is wrong with the binding is said of the first file that is read as it says.
     Csv(Result<CsvDialect>, Box<Result<Formats>>),
-    Sheet(XlsxSettings),
+    /// What is wrong with the binding is said once the first file is read.
+    Sheet(Result<XlsxSettings>),
     /// The file itself says it.
     Arrays,
     /// The file is a database, and says it too.
@@ -186,10 +183,7 @@ impl Layout {
                     Box::new(formats),
                 ))
             }
-            Adapter::Xlsx => {
-                let settings = xlsx_settings(source, binding).ok()?;
-                Some(Self::Sheet(settings))
-            }
+            Adapter::Xlsx => Some(Self::Sheet(xlsx_settings(source, binding))),
             Adapter::Parquet | Adapter::Arrow => Some(Self::Arrays),
             Adapter::Sqlite => Some(Self::Tables),
             _ => None,
@@ -287,8 +281,11 @@ impl Group<'_> {
 
 /// Whether files of an adapter are only read here.
 pub(super) fn has_one_reader(adapter: Adapter) -> bool {
-    use Adapter::{Arrow, Csv, Json, Ndjson, Parquet, Sqlite};
-    matches!(adapter, Csv | Json | Ndjson | Parquet | Arrow | Sqlite)
+    use Adapter::{Arrow, Csv, Json, Ndjson, Parquet, Sqlite, Xlsx};
+    matches!(
+        adapter,
+        Csv | Json | Ndjson | Parquet | Arrow | Sqlite | Xlsx
+    )
 }
 
 /// The sources of a run that may be read by column, by the files they read. Adds those that
@@ -390,14 +387,13 @@ fn readable<'a>(
         // It has formats of its own.
         Layout::Csv(..) => {}
         // What is wrong with them is said once the first file is open.
-        Layout::Arrays | Layout::Tables => {
+        Layout::Arrays | Layout::Tables | Layout::Sheet(_) => {
             formats = Formats::from_binding(source, binding).unwrap_or_default()
         }
         Layout::Json(unfit) => match fit(source, binding) {
             Ok(read) => (projected, formats) = read,
             Err(error) => *unfit = Some(Box::new(error)),
         },
-        _ => formats = Formats::from_binding(source, binding).ok()?,
     }
     let identity = binding_identity(binding).ok()?;
     Some((layout, projected, formats, identity.into()))
@@ -490,7 +486,7 @@ fn read_groups(
     // Threads that read several large files at a time have one each.
     let large = jobs.iter().flatten().filter(|job| job.shared).count();
     let readers = threads.div_ceil(large.max(1));
-    let expanded = AtomicUsize::new(0);
+    let (expanded, by_record) = (AtomicUsize::new(0), Mutex::default());
     let mut before = 0;
     let all = groups.iter().zip(&wanted).zip(&jobs);
     let readings = all.map(|((group, wanted), jobs)| {
@@ -515,6 +511,7 @@ fn read_groups(
             pieces: Mutex::default(),
             held: AtomicUsize::new(0),
             expanded: &expanded,
+            by_record: &by_record,
             progress,
         }
     });
@@ -601,6 +598,9 @@ struct Reading<'a, 'r> {
     held: AtomicUsize,
     /// What all workbooks of the run expand to.
     expanded: &'a AtomicUsize,
+    /// Held while a workbook is read one record after another. That takes memory for all cells
+    /// of its sheet, so the run does it with one at a time.
+    by_record: &'a Mutex<()>,
     /// Which pieces still count, for a group with one reader.
     progress: Progress,
 }
@@ -647,6 +647,7 @@ impl ReadOf {
 }
 
 /// What a workbook says beside its values.
+#[derive(Default)]
 struct Workbook {
     /// The sheet that was read, which can have another name in each file.
     sheet: String,
@@ -725,7 +726,10 @@ impl<'a, 'r> Reading<'a, 'r> {
                 let dialect = dialect.as_ref().map_err(|error| boxed(error.clone()))?;
                 Reader::Csv(CsvReader::new(source, dialect, formats, policy, cancel))
             }
-            Layout::Sheet(settings) => Reader::Sheet(settings),
+            Layout::Sheet(settings) => {
+                let settings = settings.as_ref();
+                Reader::Sheet(settings.map_err(|error| boxed(error.clone()))?)
+            }
             Layout::Arrays => Reader::Arrays(ArrayReader {
                 source,
                 formats,

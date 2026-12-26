@@ -12,7 +12,9 @@ use super::sheet::{self, Book, Piece, Rows, SheetReader, Top};
 use super::tables::{TableReader, by_record};
 use super::takes::boxed;
 use super::workbook::{Package, formulas};
-use super::{Checked, Done, GiveUp, Layout, Read, ReadOf, Reader, Reading, Sizes, Workbook, lock};
+use super::{
+    Checked, Done, GiveUp, Layout, Read, ReadOf, Reader, Reading, SHORT, Sizes, Workbook, lock,
+};
 use crate::adapters::{
     budgets::no_room,
     check_cancel, columnar,
@@ -319,16 +321,27 @@ impl<'a, 'r> Reading<'a, 'r> {
         });
     }
 
-    /// Read the sheet of a workbook: expand it here, and read its rows on all threads.
+    /// Read the sheet of a workbook: expand it here, and read its rows on all threads. One that
+    /// cannot be read this way is then read one record after another.
     fn sheet(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, settings: &'a XlsxSettings) {
         let SourceReader { policy, cancel, .. } = *self.reader;
         let (limits, file) = (&policy.limits, large.file);
+        let (source, binding) = self.group.sources[0];
+        // The length of a value is not compared with so low a limit there.
+        let is_usual = limits.field_bytes >= SHORT
+            && !source.projection.fields.is_empty()
+            && Formats::from_binding(source, binding).is_ok();
+        if !is_usual {
+            return self.sheet_by_record(crew, &large, settings);
+        }
         let done = Arc::clone(&large);
         let after = move |crew: &Crew<'a>, all: Vec<Read<OfWorkbook>>| {
             let all = all.into_iter().collect::<Read<Vec<_>>>();
             let file = done.text.slice(..done.len);
-            let records = all.and_then(|all| whole_sheet(all, file, (limits, cancel)));
-            done.done(crew, records);
+            match all.and_then(|all| whole_sheet(all, file, (limits, cancel))) {
+                Ok(records) => done.done(crew, Ok(records)),
+                Err(GiveUp) => self.sheet_by_record(crew, &done, settings),
+            }
         };
         let gather = Gather::new(1, after);
         // Do `task` on a thread that has nothing else to do, when there are several.
@@ -367,7 +380,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                 styles: package.styles.clone(),
                 system: package.system,
             };
-            let source = (self.group.sources[0].0, &self.group.formats[0]);
+            let source = (source, &self.group.formats[0]);
             let cells = (self.sizes.part >> 8).max(24);
             let book = Arc::new(book);
             let mut reader = SheetReader::new(
@@ -379,6 +392,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             );
             let empty = || lock(&self.pieces).pop().unwrap_or_default();
             let mut top: Option<Top> = None;
+            let mut pieces = 0;
             let take = |piece: Piece, last: bool| {
                 check_cancel(cancel).map_err(|_| GiveUp)?;
                 let mut from = 0;
@@ -388,12 +402,17 @@ impl<'a, 'r> Reading<'a, 'r> {
                     top = Some(found);
                 }
                 let mut reader = reader.copy();
+                let place = (file, pieces);
+                pieces += 1;
                 add(Box::new(move || {
-                    self.has_room()?;
+                    if !self.progress.needs(place) {
+                        return Err(GiveUp);
+                    }
                     let rows = reader.rows(&piece, from, last, file);
                     lock(&self.pieces).push(piece.emptied());
                     let (rows, part) = rows?;
-                    Ok(OfWorkbook::Rows(rows, self.hold(vec![part])?))
+                    self.progress.read(place, std::slice::from_ref(&part));
+                    Ok(OfWorkbook::Rows(rows, vec![part]))
                 }));
                 Ok(())
             };
@@ -416,6 +435,36 @@ impl<'a, 'r> Reading<'a, 'r> {
             ))
         };
         gather.put(crew, 0, expand());
+    }
+
+    /// Read the sheet of a workbook on this thread, one record after another.
+    fn sheet_by_record(&self, crew: &Crew<'a>, large: &Large<'a>, settings: &XlsxSettings) {
+        let SourceReader { policy, cancel, .. } = *self.reader;
+        let file = large.file;
+        self.progress.again(file, 0..usize::MAX);
+        let alone = lock(self.by_record);
+        // Calamine holds the whole sheet too, so the room kept for its text goes first.
+        *lock(&self.pieces) = Vec::new();
+        let read = sheet::by_record::by_record(
+            self.group.sources[0],
+            (settings, &self.group.formats[0]),
+            &large.text[..large.len],
+            (policy, cancel),
+            self.group.most[0],
+            (file, &self.progress),
+        );
+        drop(alone);
+        let records = read.map(|(parts, workbook, failure)| {
+            if failure.is_some() {
+                self.progress.wrong((file, usize::MAX));
+            }
+            let parts = parts.into_iter().map(|part| vec![part]);
+            Records {
+                workbook: Some(workbook),
+                ..Records::of_one(parts.collect(), failure)
+            }
+        });
+        large.done(crew, records);
     }
 
     /// Read the columns of a Parquet file on all threads.
@@ -891,7 +940,7 @@ fn whole_sheet(
         parts.push(part);
     }
     if has_formulas {
-        // Only the other reader finds out whether a field reads one of them.
+        // Reading by record finds out whether a field reads one of them.
         if workbook.recalculates {
             return Err(GiveUp);
         }

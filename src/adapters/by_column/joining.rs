@@ -85,8 +85,9 @@ impl<'a, 'r> Reading<'a, 'r> {
                 }
                 Unjoined::Column(field, parts) => {
                     let cells = read.iter().zip(&*firsts).filter_map(|(file, start)| {
+                        // Nothing is known of them in a workbook that cannot be read.
                         let columns = &file.workbook.as_ref()?.columns;
-                        Some((*start, columns[field].clone()))
+                        Some((*start, columns.get(field)?.clone()))
                     });
                     Joined::Column(Column::join(parts, cells.collect()))
                 }
@@ -161,7 +162,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         };
         let error = tag_source(in_file(error, &binding.path, file + 1), &source.id);
         let outcome = Outcome {
-            files: self.uses(at, files),
+            files: self.uses(at, &files[..=file]),
             held: table.map_or(0, |(table, _)| table.held_bytes()),
             load: Err(error),
             panic: failure.panic,

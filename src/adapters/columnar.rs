@@ -1,8 +1,6 @@
 //! Open Parquet and Arrow files, check how their columns go with the fields of a source, and
 //! give single values of them.
-use super::{
-    budgets::limit, check_cancel, decode::CHUNK_ROWS, err, formats::Formats, readings::Stored,
-};
+use super::{budgets::limit, check_cancel, err, formats::Formats, readings::Stored};
 use crate::model::*;
 use arrow_array::{Array, PrimitiveArray, RecordBatch, cast::AsArray};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
@@ -25,6 +23,9 @@ pub(super) fn invalid(adapter: Adapter) -> Error {
         format!("cannot decode the {adapter} source"),
     )
 }
+
+/// The most records that a batch of a Parquet file is decoded into.
+pub(super) const CHUNK_ROWS: usize = 512;
 
 /// The column that each field reads.
 pub(super) fn columns(schema: &Schema, source: &Source) -> Result<Vec<usize>> {
