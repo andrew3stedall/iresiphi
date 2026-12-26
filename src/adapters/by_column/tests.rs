@@ -742,7 +742,6 @@ fn compare_files(
         plan: &plan,
         snapshots: &BTreeMap::new(),
         json: &BTreeMap::new(),
-        checked: &BTreeMap::new(),
         cancel: &AtomicBool::new(false),
     };
     let hashing = Hashing::new(threads - 1);

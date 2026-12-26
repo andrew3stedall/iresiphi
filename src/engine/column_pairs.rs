@@ -5,8 +5,7 @@
 //! record goes on from where the one before it found its key. For everything else
 //! `key_partitions.rs` divides both sides into parts that match each other.
 //!
-//! It does the common part of that work. Ranges and anything that could fail or need the
-//! disk are left to `pairs.rs`, which then says what is wrong.
+//! It does the common part of that work. Ranges and anything that could fail are left to `pairs.rs`, which then says what is wrong.
 use super::{
     calculated_keys::KeyValues,
     check,

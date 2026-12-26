@@ -1,6 +1,6 @@
 //! Open and read a bound file: only below an allowed root, never through a symlink,
 //! and never more bytes than the limits allow.
-use super::{budgets::limit, check_cancel, err, io_error, temporary_files::read_exact_at};
+use super::{budgets::limit, check_cancel, err, io_error};
 use crate::model::*;
 use std::fs::File;
 use std::io::Read;
@@ -597,4 +597,24 @@ pub(super) fn read_into(
     }
     buffer[size..].fill(0);
     Ok(size)
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buffer, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buffer.is_empty() {
+        let read = file.seek_read(buffer, offset)?;
+        if read == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        }
+        offset += read as u64;
+        buffer = &mut buffer[read..];
+    }
+    Ok(())
 }

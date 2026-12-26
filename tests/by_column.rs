@@ -157,7 +157,6 @@ fn run(folder: &Path, to: &Path) -> Vec<Json> {
     let mut policy = part("policy.json");
     policy["allowed_read_roots"] = json!([folder]);
     policy["allowed_output_roots"] = json!([to]);
-    policy["spill_directory"] = json!(to);
     // Keep random-case manifests independent of the host machine's available memory.
     let mut policy: Policy = serde_json::from_value(policy).unwrap();
     let batch_rows = policy.limits.batch_rows;

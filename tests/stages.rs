@@ -93,7 +93,6 @@ fn fixture(outputs: &[Json]) -> Fixture {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Evidence::Problems,
-        spill_directory: None,
         ..Policy::default()
     };
     Fixture {

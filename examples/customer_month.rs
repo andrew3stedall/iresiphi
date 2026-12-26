@@ -106,7 +106,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Default::default(),
-        spill_directory: None,
         ..Policy::default()
     };
     let alternate = recipe_file.map(std::fs::read_to_string).transpose()?;

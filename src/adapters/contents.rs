@@ -71,15 +71,6 @@ pub fn inspect_with_cancel(
             "Snowflake requires the snowflake build feature",
         ));
     }
-    if matches!(
-        binding.adapter,
-        Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake
-    ) {
-        return Err(err(
-            "UNSUPPORTED_CAPABILITY",
-            "inspect for this remote connector is not yet wired",
-        ));
-    }
     let mut inspection = Inspection {
         binding,
         key,
@@ -115,11 +106,7 @@ pub fn inspect_with_cancel(
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
                 Adapter::Sqlite => inspection.sqlite(bytes),
-                Adapter::Postgres
-                | Adapter::Snowflake
-                | Adapter::AzureSql
-                | Adapter::Mssql
-                | Adapter::Onelake => {
+                Adapter::Postgres | Adapter::Snowflake => {
                     unreachable!("database bindings are handled before reading local files")
                 }
                 Adapter::Arrow | Adapter::Parquet => inspection.columnar(&bytes),

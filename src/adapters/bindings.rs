@@ -34,12 +34,7 @@ fn check_files(binding: &Binding) -> Result<()> {
     if binding.path.count() > 1
         && matches!(
             binding.adapter,
-            Adapter::Sqlite
-                | Adapter::Postgres
-                | Adapter::Snowflake
-                | Adapter::AzureSql
-                | Adapter::Mssql
-                | Adapter::Onelake
+            Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake
         )
     {
         return Err(err(
@@ -113,8 +108,6 @@ pub(super) fn check_settings(binding: &Binding) -> Result<()> {
         Adapter::Sqlite => &["table", TIMEZONE],
         Adapter::Postgres => super::postgres::SETTINGS,
         Adapter::Snowflake => &["profile", "database", "schema", "table", TIMEZONE],
-        // Their readers say that they are not there.
-        Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake => return Ok(()),
     };
     let objects = expands_cloud_prefixes(binding.adapter);
     let known = |key: &&String| {
@@ -239,38 +232,12 @@ pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json
             "streaming": false, "materialization": "bounded",
             "snapshot": "repeatable_read", "source_identity": "fingerprint_projected_records",
         }),
-        Adapter::AzureSql | Adapter::Mssql => serde_json::json!({
-            "location": binding_location(adapter), "typed_read": true,
-            "pushdown": true,
-            "pushdown_operations": ["anchor_eligibility_filter"],
-            "pushdown_types": ["int64", "string", "date", "boolean"],
-            "streaming": false, "materialization": "bounded",
-            "snapshot": "statement", "source_identity": "fingerprint_projected_records",
-        }),
-        Adapter::Onelake => serde_json::json!({
-            "location": "onelake", "typed_read": true,
-            "pushdown": false, "streaming": false, "materialization": "bounded",
-            "snapshot": "delta_version", "source_identity": "fingerprint_bytes_read",
-        }),
         Adapter::Sqlite => serde_json::json!({
             "location": "local", "typed_read": true,
-            "pushdown": true,
-            "pushdown_operations": ["anchor_eligibility_filter", "relationship_target_reduction", "relationship_target_key_transfer"],
-            "transfers_accepted": ["keys"],
-            "co_location": "equal declared path spelling, byte-for-byte",
-            "pushdown_types": ["int64", "string", "date", "boolean"],
-            "streaming": false,
+            "pushdown": false, "streaming": false,
             "materialization": "bounded", "snapshot": "bytes_read",
             "source_identity": "fingerprint_bytes_read",
         }),
-    }
-}
-
-fn binding_location(adapter: Adapter) -> &'static str {
-    match adapter {
-        Adapter::AzureSql => "azure_sql",
-        Adapter::Mssql => "mssql",
-        _ => "local",
     }
 }
 

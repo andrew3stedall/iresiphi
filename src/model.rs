@@ -809,9 +809,6 @@ names! {
         Sqlite = "sqlite",
         Postgres = "postgres",
         Snowflake = "snowflake",
-        AzureSql = "azure_sql",
-        Mssql = "mssql",
-        Onelake = "onelake",
     }
 }
 impl Adapter {
@@ -1196,11 +1193,6 @@ pub struct Policy {
     /// unless stated.
     #[serde(default)]
     pub evidence: Evidence,
-    /// Directory for the temporary files of lookups whose keys take more than
-    /// `limits.engine_bytes`. It must lie under an allowed output root. The system
-    /// temporary directory unless stated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spill_directory: Option<PathBuf>,
 }
 /// How much per-line evidence a run records. It is run policy, never recipe
 /// meaning: output rows, counts, totals and diagnostics are the same either way.
@@ -1503,7 +1495,7 @@ pub fn default_check(code: &str, phase: Phase) -> String {
         "INVALID_PROJECTION" | "INVALID_BINDING" => "source_schema".into(),
         "POLICY_DENIED" | "SOURCE_ACCESS" | "MISSING_BINDING" | "UNKNOWN_SOURCE"
         | "SOURCE_CHANGED" => "access".into(),
-        "RESOURCE_LIMIT" | "SPILL_NO_SPACE" => "budget".into(),
+        "RESOURCE_LIMIT" => "budget".into(),
         "CANCELLED" => "cancellation".into(),
         _ => phase.as_str().into(),
     }
@@ -1595,9 +1587,6 @@ pub fn default_remediation(code: &str) -> &'static str {
             "Add the missing quantity records; affected recipients keep a null allocation and are unresolved."
         }
         "RESOURCE_LIMIT" => "Reduce the selected population; results are never truncated.",
-        "SPILL_NO_SPACE" => {
-            "Free space in the named directory, point policy.spill_directory at a directory under an allowed output root with room, or raise limits.engine_bytes so the keys are matched in memory."
-        }
         "CANCELLED" => "Re-run when cancellation is no longer requested.",
         "UNKNOWN_SOURCE" => {
             "Give each file the name that its source has in the recipe, and leave out files the recipe does not read."

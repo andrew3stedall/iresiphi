@@ -241,7 +241,6 @@ fn default_policy(root: &Path) -> Policy {
         placement: Placement::Local,
         transfers: Transfers::None,
         evidence: Evidence::Problems,
-        spill_directory: None,
         ..Policy::default()
     }
 }
@@ -1431,15 +1430,29 @@ fn sqlite_placement_keeps_sources_with_unique_checks_local_so_results_match() {
         ]
     );
 
-    // RequireSource refuses honestly rather than silently weakening uniqueness checks.
-    assert_eq!(require_run.status.as_str(), "failed");
-    assert_eq!(require_run.diagnostics[0].code, "PLACEMENT_INFEASIBLE");
-
-    // explain_bound reports local placement with uniqueness reason.
+    // SQLite declares no filter pushdown, so explain_bound reports local placement.
     let exp = explain_bound(&recipe, &bindings, &prefer_policy);
     let ops = exp["bound"]["placement"]["operations"].as_array().unwrap();
     assert!(
         ops.iter().all(|op| op["placement"] == "local"),
         "expected all operations local: {ops:?}"
     );
+    assert_eq!(require_run.status.as_str(), "succeeded_with_unresolved");
+
+    // For a database source that supports filter pushdown (PostgreSQL), RequireSource
+    // refuses honestly rather than silently weakening uniqueness checks.
+    let mut pg_bindings = bindings.clone();
+    pg_bindings.insert(
+        "invoice".into(),
+        Binding {
+            path: "postgresql://db.example.com:5432/analytics".into(),
+            adapter: iresiphi::model::Adapter::Postgres,
+            settings: BTreeMap::from([("table".into(), json!("invoice"))]),
+        },
+    );
+    require_policy.allowed_database_targets = vec!["db.example.com:5432".into()];
+    let pg_require =
+        ExecutionContext::default().run(&recipe, &pg_bindings, &require_policy, &cancel);
+    assert_eq!(pg_require.status.as_str(), "failed");
+    assert_eq!(pg_require.diagnostics[0].code, "PLACEMENT_INFEASIBLE");
 }

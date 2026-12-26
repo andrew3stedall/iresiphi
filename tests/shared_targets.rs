@@ -158,7 +158,6 @@ fn run(recipe: &Recipe, bindings: &Bindings, root: &Path, limits: Limits) -> Run
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     };
     let bindings = bindings
@@ -188,7 +187,7 @@ fn sharing_an_index_changes_no_result_at_any_memory_limit() {
     );
     let (mut failed, mut finished) = (0, 0);
     let mut engine_bytes = 1 << 10;
-    while engine_bytes < 2 << 20 {
+    while engine_bytes < 4 << 20 {
         let limits = Limits {
             engine_bytes,
             ..Limits::default()

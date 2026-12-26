@@ -115,7 +115,7 @@ iresiphi.build.binding(
 | `"ndjson"` | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | One JSON value on each line, and each line is a row. Give the source no `array` or `header`; `nested` starts from `""`. Blank lines may only end the file, and a value may not be split over lines (`INVALID_JSON`, with the line). Evidence locates a record as `line:2`. |
 | `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `timestamp_format`, `timezone`, `number_format` | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
 | `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date/timestamp-serial handling), `leave_out`, `date_format`, `timestamp_format`, `timezone`, `number_format` (for text cells or offset-free timestamps) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
-| `"sqlite"` | `table` (`str`, ordinary rowid table name) | `timezone` (for offset-free timestamp text) | Views, virtual tables, and `WITHOUT ROWID` tables are rejected (`INVALID_BINDING`). Supports source-side eligibility filtering (`placement`), co-located target reduction, and key transfers (`transfers="keys"`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
+| `"sqlite"` | `table` (`str`, ordinary rowid table name) | `timezone` (for offset-free timestamp text) | Views, virtual tables, and `WITHOUT ROWID` tables are rejected (`INVALID_BINDING`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
 | `"parquet"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | Parquet file(s) with flat column projection. Holds the encoded file in memory, twice while decoding; see [support matrix](../../support.md#parquet-and-arrow-limits). |
 | `"arrow"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | Arrow IPC file(s) or streams with flat column projection. Also used by `arrow_table(...)`. |
 | `"postgres"` *(experimental)* | `database`, `user`, `table` | `schema` (default `"public"`), `timezone`, `sslmode`, `password_env`, `password_file`, `pgpass_file`, and cloud IAM/Entra auth settings | `path` is a `postgresql://` URI, or a Unix socket on Linux. See the [support matrix](../../support.md#postgresql-limits). |
@@ -264,7 +264,6 @@ iresiphi.build.policy(
     placement: str | None = None,
     transfers: str | None = None,
     evidence: str | None = None,
-    spill_directory: str | os.PathLike | None = None,
     *,
     allowed_read_uris: Sequence[str] | None = None,
     allowed_output_uris: Sequence[str] | None = None,
@@ -282,7 +281,7 @@ iresiphi.build.policy(
 - **`diagnostic_values`** *(optional, default `False`)*: When `False`, diagnostic records never include raw source data values. Set `True` to opt in to populating `record["values"]` on diagnostics. An error that has them prints the first three on a `Found:` line.
 - **`placement`** *(optional, default `None`, effective `"local"`)*: Where eligible operations may run (never changes recipe meaning):
   - `"local"` *(default)*: every operation runs in the local Rust executor.
-  - `"prefer_source"`: pushes eligible operations (such as SQLite or PostgreSQL `eligibility` filters, or SQLite co-located target reduction) to the source when supported, otherwise runs locally.
+  - `"prefer_source"`: pushes eligible operations (such as PostgreSQL `eligibility` filters) to the source when supported, otherwise runs locally.
   - `"require_source"`: eligibility on a capable source must run at the source, or planning fails.
 - **`transfers`** *(optional, default `None`, effective `"none"`)*: Whether lookup keys may be sent to a lookup target's source to reduce transferred rows:
   - `"none"` *(default)*: nothing moves between sources.
@@ -291,7 +290,6 @@ iresiphi.build.policy(
   - `"problems"` *(default)*: records primary, candidate, and detail evidence for lines whose `_status != "matched"` and for resolved lines matched through agreeing duplicate candidates.
   - `"full"`: records full evidence (including candidate snapshots) for every selected line.
   - `"full_compact"`: records evidence for every selected line while referencing primary lookup candidates without repeating full snapshots.
-- **`spill_directory`** *(optional, default `None`)*: Directory for the temporary files of lookups whose keys take more than `limits["engine_bytes"]`. When `read_roots`/`output_roots` are declared, `spill_directory` must lie inside one of `output_roots`; when omitted, the system temporary directory is used.
 - **`allowed_read_uris`** *(keyword-only, optional)*: Sequence of cloud URI prefixes (such as `"s3://bucket/prefix/"`, `"gs://..."`, `"az://..."`, `"abfss://..."`) that remote file bindings may read.
 - **`allowed_output_uris`** *(keyword-only, optional)*: Sequence of allowed remote output URI prefixes (reserved; bundle delivery currently writes local directories only).
 - **`allowed_database_targets`** *(keyword-only, optional)*: Sequence of authorized database target endpoints required for TCP PostgreSQL bindings.

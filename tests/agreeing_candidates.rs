@@ -35,7 +35,6 @@ fn test_policy(root: &Path) -> Policy {
         placement: Placement::Local,
         transfers: Transfers::None,
         evidence: Evidence::Problems,
-        spill_directory: None,
         ..Policy::default()
     }
 }

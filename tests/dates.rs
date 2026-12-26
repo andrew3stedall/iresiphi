@@ -95,7 +95,6 @@ fn run(document: &Json, invoices: &str, customers: &str) -> RunReport {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Default::default(),
-        spill_directory: None,
         ..Policy::default()
     };
     ExecutionContext::default().run(&load(document), &bindings, &policy, &AtomicBool::new(false))

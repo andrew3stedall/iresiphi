@@ -16,7 +16,7 @@ use crate::{
         MANIFEST_FILE, SCHEMA_FILE, bundle_file_name, fail, io_error, lexical, under_output_root,
     },
     cancel::{Cancellation, RunPhase},
-    model::{Error, Phase, Policy, Result},
+    model::{Error, Policy, Result},
     staged_tables::StagedTables,
 };
 use std::{
@@ -109,31 +109,6 @@ fn missing_directory(error: Error, path: &Path) -> Error {
             "Create the directory {} before the run, or give a destination inside a directory that exists.",
             path.display()
         ))
-}
-/// Check that `policy.spill_directory`, when stated, is an absolute path
-/// under an allowed output root. Nothing on disk is read.
-pub(crate) fn check_spill_directory(policy: &Policy, phase: Phase) -> Result<()> {
-    match &policy.spill_directory {
-        Some(directory) if !lexical(directory) || !under_output_root(directory, policy) => {
-            Err(Error::new(
-                "POLICY_DENIED",
-                phase,
-                format!(
-                    "spill_directory {} must be an absolute path without parent traversal under an allowed output root",
-                    directory.display()
-                ),
-            ))
-        }
-        _ => Ok(()),
-    }
-}
-/// Open the stated spill directory without following any symlink.
-pub(crate) fn open_spill_directory(directory: &Path, policy: &Policy) -> Result<File> {
-    approved_directory(directory, policy).map_err(|mut e| {
-        e.phase = Phase::Source;
-        e.message = format!("spill_directory {}: {}", directory.display(), e.message);
-        e
-    })
 }
 fn approved_parent(destination: &Path, policy: &Policy) -> Result<(File, CString)> {
     let parent = destination
