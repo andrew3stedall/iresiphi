@@ -10,7 +10,8 @@
 //! cell that a field reads is given up, and so is one that is written in a way that no program
 //! known here writes.
 use super::super::{
-    formats::Formats, leave_out::NotRecords, xlsx::column_label, xlsx_settings::XlsxSettings,
+    formats::Formats, leave_out::NotRecords, xlsx::column_label, xlsx_place::Place,
+    xlsx_settings::XlsxSettings,
 };
 use super::cell_finder::{Extent, Finder, Kind, Number, ROW, after_spaces};
 use super::scan::{Digits, PADDING, word};
@@ -143,6 +144,8 @@ pub(super) struct Book {
 /// Reads rows of one sheet.
 pub(super) struct SheetReader<'a> {
     settings: &'a XlsxSettings,
+    /// Which cells of the sheet are read.
+    place: Arc<Place>,
     limits: &'a Limits,
     cancel: &'a AtomicBool,
     book: Arc<Book>,
@@ -177,6 +180,8 @@ pub(super) struct Rows {
 
 /// What a sheet has up to its records.
 pub(super) struct Top {
+    /// The row that has the names of the columns, from zero.
+    pub(super) row: u32,
     /// What stands before the rows.
     pub(super) before: Vec<u8>,
     pub(super) extent: Extent,
@@ -188,7 +193,7 @@ pub(super) struct Top {
 impl<'a> SheetReader<'a> {
     pub(super) fn new(
         (source, formats): (&'a Source, &'a Formats),
-        settings: &'a XlsxSettings,
+        (settings, place): (&'a XlsxSettings, Place),
         (limits, cancel): (&'a Limits, &'a AtomicBool),
         cells: usize,
         book: Arc<Book>,
@@ -200,6 +205,7 @@ impl<'a> SheetReader<'a> {
         });
         Self {
             settings,
+            place: Arc::new(place),
             limits,
             cancel,
             takes: takes.collect(),
@@ -219,6 +225,7 @@ impl<'a> SheetReader<'a> {
         });
         Self {
             takes: takes.collect(),
+            place: Arc::clone(&self.place),
             book: Arc::clone(&self.book),
             names: self.names.clone(),
             uses: self.uses.clone(),
@@ -230,7 +237,7 @@ impl<'a> SheetReader<'a> {
     /// Read the start of a sheet: its first piece up to the row that has the names of the
     /// columns.
     pub(super) fn top(&mut self, piece: &Piece) -> Read<Top> {
-        let row = self.settings.header_row + 1;
+        let row = self.place.header_row + 1;
         let text = piece.checked()?;
         let Start::Open(start) = start_of(piece.text(), "sheetData", check_range)? else {
             return Err(GiveUp);
@@ -261,6 +268,9 @@ impl<'a> SheetReader<'a> {
         self.found(text, &finder.beside, &kinds, &spans).check()?;
         let mut names: BTreeMap<String, usize> = BTreeMap::new();
         for nth in of_last..kinds.len() {
+            if !self.place.has_column(columns[nth] as u32) {
+                continue;
+            }
             let span = &spans[nth..nth + 1];
             let name = match kinds[nth] {
                 Kind::Text => Spans::new(text, &finder.beside, span, 1).text(0),
@@ -283,6 +293,7 @@ impl<'a> SheetReader<'a> {
             None => None,
         };
         Ok(Top {
+            row: self.place.header_row,
             before: text[..start].to_vec(),
             extent: finder.extent,
             has_formulas: finder.has_formulas,
@@ -295,7 +306,7 @@ impl<'a> SheetReader<'a> {
     pub(super) fn columns(&self) -> Vec<SheetColumn> {
         let mut labels = vec![(0, String::new()); self.takes.len()];
         for (column, uses) in (0..).zip(&self.uses) {
-            let label = (column, column_label(&self.settings.sheet, column));
+            let label = (column, column_label(&self.place.sheet, column));
             let mut positions: Vec<usize> = (0..self.takes.len()).collect();
             let set = uses.each(&mut positions, |field| {
                 labels[*field].clone_from(&label);
@@ -367,6 +378,7 @@ impl<'a> SheetReader<'a> {
         let mut next = Number::new(1)?;
         let (mut all, mut records) = (None, None);
         let leaves_out_blank = self.leaves_out_blank();
+        let place = Arc::clone(&self.place);
         let mut rows = 0;
         let mut numbered = Numbered::default();
         while text[at..].starts_with(ROW) {
@@ -384,7 +396,11 @@ impl<'a> SheetReader<'a> {
                 self.take(&mut block, &mut finder, text)?;
             }
             let mut has_value = false;
+            let is_inside = row.number - 1 <= place.last_row;
             finder.cells(text, &mut at, row, |column, kind, span| {
+                if !is_inside || !place.has_column(column as u32) {
+                    return block.strays.push((kind, span));
+                }
                 has_value |= kind != Kind::Blank;
                 block.put(column, kind, span);
             })?;
@@ -403,9 +419,7 @@ impl<'a> SheetReader<'a> {
                 block.empty_last();
                 continue;
             }
-            if self.leaves_out.is_some() {
-                numbered.push(rows, row.number.into());
-            }
+            numbered.push(rows, row.number.into());
             rows += 1;
             block.rows += 1;
         }
@@ -455,7 +469,7 @@ impl<'a> SheetReader<'a> {
         }
     }
 
-    /// Check the cells that stand to the right of the named columns.
+    /// Check the cells that stand to the right of the named columns, or outside of the range.
     #[inline(always)]
     fn check_strays(&self, block: &mut Block, finder: &Finder<'_>, text: &[u8]) -> Read<()> {
         if block.strays.is_empty() {
@@ -566,7 +580,7 @@ struct Block {
     rows: usize,
     kinds: Vec<Kind>,
     spans: Vec<Span>,
-    /// The cells of the last row that no column has room for.
+    /// The cells of the last row that no column has room for, or that are not to be read.
     strays: Vec<(Kind, Span)>,
 }
 
@@ -647,7 +661,7 @@ impl<'f> Found<'f> {
             rest = more;
             let known = match kind {
                 Kind::Blank | Kind::Text => true,
-                // One to the right of the named columns.
+                // One that no field can read.
                 Kind::Asked => false,
                 Kind::Shared => {
                     let count = own.book.texts.len();

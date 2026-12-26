@@ -368,7 +368,8 @@ unique: True
 the options the file then needs. These dates fit two formats, and the file does not say
 which is right, so ask whoever sent it.
 
-Leave out the sheet of a workbook or the table of a database to see them all. In a nested
+Leave out the sheet of a workbook or the table of a database to see them all. Each sheet
+lists its named ranges and tables as `ranges`. In a nested
 JSON file, each level is a table. The report has no values of the file, unless the
 policy sets `diagnostic_values`. [The reference](wiki/functions/README.md#inspect) lists
 everything in it.
@@ -383,7 +384,8 @@ that the recipe does not have is an error:
 | `rsp.csv(path)` | A CSV file in UTF-8, with the column names on line 1. An empty cell is null, except in a text field, where it is empty text. `\N` is null in any field. `null_tokens` names other texts instead, and `""` among them makes blank text null too. |
 | `rsp.json(path)` | A JSON file. The source's `array` says where its rows are. It also takes [JSON held in memory](#json-from-an-api). |
 | `rsp.ndjson(path)` | An NDJSON file: one JSON value on each line, and each line is a row. The source needs no `array`. |
-| `rsp.xlsx(path, sheet="Review")` | One sheet. The column names are in row 1 unless you pass `header_row`. |
+| `rsp.xlsx(path, sheet="Review")` | One sheet, by its name or its position: `sheet=1` is the first. The column names are in row 1 unless you pass `header_row`, and what is above them is not read. |
+| `rsp.xlsx(path, range="Orders")` | A [named range or table](preview.md#xlsx-quantization-cached-values-and-limits) of a workbook, wherever it is on its sheet. |
 | `rsp.sqlite(path, table="orders")` | One ordinary rowid table (views, virtual tables and `WITHOUT ROWID` tables are rejected). |
 
 ### JSON from an API

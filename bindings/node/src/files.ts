@@ -154,18 +154,22 @@ export const csv = (path: Files, {headerRow, encoding, delimiter, quote, nullTok
   header_row: headerRow, encoding, delimiter, quote, null_tokens: nullTokens, leave_out: leaveOut, ...written(formats)});
 
 /**
- * One sheet of an Excel workbook, with its column names in `headerRow`.
+ * One sheet of an Excel workbook, or a range in it, with its column names in `headerRow`.
+ *
+ * `sheet` is a name, or a position among the worksheets, where the first is 1. `range` is
+ * the name of a named range or an Excel table, and nothing outside of it is a record.
+ * `headerRow` counts from 1 at the top of the sheet, or of the range when there is one.
  *
  * Excel stores numbers as binary, so a decimal field read from numeric cells needs an entry
  * in `decimalQuantization`. `excelDates` lists the date fields stored as Excel dates and not
  * as text. `dateFormat` and `numberFormat` are for the cells that hold text.
  */
-export function xlsx(path: Files, options: {sheet: string} & Sheet): Binding;
-/** Every sheet of a workbook, for `inspect`. A run needs the name of one. */
-export function xlsx(path: Files, options?: {sheet?: undefined} & Sheet): Unnamed;
-export function xlsx(path: Files, {sheet, headerRow = 1, decimalQuantization, excelDates, leaveOut, ...formats}: {sheet?: string} & Sheet = {}): Binding | Unnamed {
+export function xlsx(path: Files, options: ({sheet: string | number; range?: string} | {sheet?: undefined; range: string}) & Sheet): Binding;
+/** Every sheet of a workbook, for `inspect`. A run needs one, or a range. */
+export function xlsx(path: Files, options?: {sheet?: undefined; range?: undefined} & Sheet): Unnamed;
+export function xlsx(path: Files, {sheet, range, headerRow = 1, decimalQuantization, excelDates, leaveOut, ...formats}: {sheet?: string | number; range?: string} & Sheet = {}): Binding | Unnamed {
   return file(path, 'xlsx', {
-    sheet, header_row: headerRow, decimal_quantization: decimalQuantization, excel_dates: excelDates, leave_out: leaveOut, ...written(formats)});
+    sheet, range, header_row: headerRow, decimal_quantization: decimalQuantization, excel_dates: excelDates, leave_out: leaveOut, ...written(formats)});
 }
 type Sheet = {
   headerRow?: number; decimalQuantization?: {[field: string]: {scale: number | bigint; rounding: Rounding}}; excelDates?: string[];
