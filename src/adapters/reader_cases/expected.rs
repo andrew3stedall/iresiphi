@@ -17,7 +17,7 @@
 use super::{
     Case, KINDS, SHEETS,
     arrays::{ArraysCase, arrays_case, faulty_arrays},
-    databases::database,
+    databases::{TablesCase, database, faulty_tables},
     faulty, faulty_json, seeded,
 };
 use crate::adapters::{
@@ -90,6 +90,7 @@ fn input_of(name: &str) -> Input {
         "faulty arrays" => faulty_arrays(seed).0.into(),
         "faulty csv" => faulty(seed).0.into(),
         "faulty json" => faulty_json(seed).0.into(),
+        "faulty tables" => faulty_tables(seed).0.into(),
         "tables" => {
             let (sources, bytes, _) = database(seed);
             Input {
@@ -121,6 +122,17 @@ impl From<ArraysCase> for Input {
             adapter: case.adapter,
             settings: case.settings,
             files: case.files,
+        }
+    }
+}
+
+impl From<TablesCase> for Input {
+    fn from(case: TablesCase) -> Self {
+        Self {
+            sources: case.sources,
+            adapter: Adapter::Sqlite,
+            settings: case.settings,
+            files: vec![case.file],
         }
     }
 }
@@ -406,6 +418,11 @@ fn faulty_json_files_are_refused_as_they_were() {
 #[test]
 fn faulty_arrays_are_refused_as_they_were() {
     check_faulty("faulty arrays", |seed| faulty_arrays(seed).1);
+}
+
+#[test]
+fn faulty_tables_are_refused_as_they_were() {
+    check_faulty("faulty tables", |seed| faulty_tables(seed).1);
 }
 
 #[test]
