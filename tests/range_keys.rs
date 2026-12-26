@@ -2,18 +2,18 @@
 //! through public seams (`Recipe`, `validate`, `validate_bound`, `explain`,
 //! `explain_bound`, `ExecutionContext::run`, `run_bundle`).
 
+#[path = "support/csv_recipe.rs"]
+mod csv_recipe;
+
+use csv_recipe::{csv_binding, recipe_from, str_val};
 use iresiphi::{
-    Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, explain,
+    Binding, Bindings, ExecutionContext, Policy, Recipe, explain,
     model::{Placement, Transfers, Value},
     validate,
     validation::{DataChecks, explain_bound, validate_bound},
 };
 use serde_json::{Value as Json, json};
-use std::{collections::BTreeMap, fs, path::Path, sync::atomic::AtomicBool};
-
-fn recipe_from(value: Json) -> Recipe {
-    Recipe::from_json(&value.to_string()).expect("valid recipe document")
-}
+use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
 
 fn weight_break_recipe(bounds: Option<&str>) -> Json {
     let mut rk = json!({
@@ -323,27 +323,10 @@ fn range_key_schema_canonical_json_explain_and_static_validation() {
     );
 }
 
-fn csv_binding(dir: &Path, name: &str, contents: &str) -> Binding {
-    let path = dir.join(format!("{name}.csv"));
-    fs::write(&path, contents).unwrap();
-    Binding {
-        path: path.into(),
-        adapter: iresiphi::model::Adapter::Csv,
-        settings: BTreeMap::new(),
-    }
-}
-
 fn test_policy(dir: &Path) -> Policy {
     Policy {
-        allowed_read_roots: vec![dir.to_path_buf()],
-        allowed_output_roots: vec![dir.to_path_buf()],
-        limits: Limits::default(),
         diagnostic_values: true,
-        placement: Default::default(),
-        transfers: Default::default(),
-        evidence: Default::default(),
-        spill_directory: None,
-        ..Policy::default()
+        ..csv_recipe::test_policy(dir)
     }
 }
 
@@ -360,16 +343,6 @@ fn row_by_id<'a>(
         .iter()
         .find(|row| row.get("id") == Some(&Value::String { value: id.into() }))
         .unwrap_or_else(|| panic!("missing row {id} in {table}"))
-}
-
-fn str_val(v: &Value) -> Option<&str> {
-    match v {
-        Value::String { value } => Some(value.as_str()),
-        Value::Decimal { value, .. } => Some(value.as_str()),
-        Value::Int64 { value } => Some(value.as_str()),
-        Value::Null => None,
-        other => panic!("unexpected value {other:?}"),
-    }
 }
 
 #[test]

@@ -5,50 +5,16 @@
 //! Verified through public seams (`ExecutionContext::run`, `run_bundle`,
 //! `read_bundle`).
 
+#[path = "support/csv_recipe.rs"]
+mod csv_recipe;
+
+use csv_recipe::{csv_binding, recipe_from, str_val, test_policy};
 use iresiphi::{
-    Binding, Bindings, ExecutionContext, Limits, Policy, Recipe,
+    Binding, Bindings, ExecutionContext,
     model::{Evidence, Placement, Transfers, Value},
 };
 use serde_json::{Value as Json, json};
-use std::{collections::BTreeMap, fs, path::Path, sync::atomic::AtomicBool};
-
-fn recipe_from(value: Json) -> Recipe {
-    Recipe::from_json(&value.to_string()).expect("valid recipe document")
-}
-
-fn csv_binding(dir: &Path, name: &str, contents: &str) -> Binding {
-    let path = dir.join(format!("{name}.csv"));
-    fs::write(&path, contents).unwrap();
-    Binding {
-        path: path.into(),
-        adapter: iresiphi::model::Adapter::Csv,
-        settings: BTreeMap::new(),
-    }
-}
-
-fn test_policy(root: &Path) -> Policy {
-    Policy {
-        allowed_read_roots: vec![root.to_path_buf()],
-        allowed_output_roots: vec![root.to_path_buf()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Placement::Local,
-        transfers: Transfers::None,
-        evidence: Evidence::Problems,
-        spill_directory: None,
-        ..Policy::default()
-    }
-}
-
-fn str_val(v: &Value) -> Option<&str> {
-    match v {
-        Value::String { value }
-        | Value::Decimal { value, .. }
-        | Value::Int64 { value }
-        | Value::Date { value } => Some(value.as_str()),
-        _ => None,
-    }
-}
+use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 fn rows_by_id<'a>(
     report: &'a iresiphi::RunReport,
