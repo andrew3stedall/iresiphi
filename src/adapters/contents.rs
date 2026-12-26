@@ -425,20 +425,8 @@ impl Inspection<'_> {
     }
 
     fn xlsx(&mut self, bytes: &[u8], expanded: &mut usize) -> Result<()> {
-        const KNOWN: [&str; 7] = [
-            "sheet",
-            "header_row",
-            "decimal_quantization",
-            "excel_dates",
-            "leave_out",
-            "date_format",
-            "number_format",
-        ];
         let settings = &self.binding.settings;
         let invalid = |message: String| err("INVALID_BINDING", message);
-        if let Some(key) = settings.keys().find(|key| !KNOWN.contains(&key.as_str())) {
-            return Err(invalid(format!("unknown XLSX binding setting {key}")));
-        }
         let header_row = match settings.get("header_row") {
             None => 1,
             Some(row) => row

@@ -146,8 +146,7 @@ one match, none or several.
   its matches do not fit after all, one thread builds it with no other index kept. So whether
   the lookup fits depends on the records and the limit, not on the machine.
 - `column_pairs.rs` finds the same matches in less time from whole columns of keys.
-  It leaves ranges and anything that could fail or need the disk to `pairs.rs`. Keys with
-  few different values are numbered (`src/columns/numbering.rs`). When both sides come in
+  It leaves ranges and anything that could fail or need the disk to `pairs.rs`. When both sides come in
   about the same order, each record goes on from where the one before it found its key
   (`src/columns/ordered.rs`). Otherwise `key_partitions.rs` writes the keys as numbers
   (`src/columns/packed.rs`), divides both sides by them and matches part by part.

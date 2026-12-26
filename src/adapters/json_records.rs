@@ -11,9 +11,8 @@
 //! the document still outranks any error about a record: a read in order goes on
 //! checking after a record was refused.
 //!
-//! Speculative reads can parse disjoint ranges of a root array in parallel.
-//! A failed speculation is retried in order on the original document, which
-//! preserves diagnostic order.
+//! The document is parsed on the caller's thread. Others turn the projected values of its
+//! records into those of the fields.
 use super::{
     check_cancel,
     column_rows::RowSink,
@@ -670,6 +669,9 @@ fn json_error(error: serde_json::Error, cancel: &AtomicBool) -> Error {
 pub(super) struct Scan {
     pub max_rows: usize,
     pub skip_unselected: bool,
+    /// Whether the document is an array of the lines of an NDJSON file, so that a record is
+    /// located by its line.
+    pub by_line: bool,
 }
 
 /// Add the place of element `index` of an array: the next step of a JSON pointer, or the
@@ -693,7 +695,6 @@ pub(super) fn decode(
     cancel: &AtomicBool,
     scan: Scan,
     split: Split<'_>,
-    by_line: bool,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     let fields: Vec<(&String, &Field, Format<'_>)> = source
@@ -754,7 +755,7 @@ pub(super) fn decode(
             levels: &levels,
             depth: 0,
             prefix: array.unwrap_or("").to_owned(),
-            by_line,
+            by_line: scan.by_line,
             locations: Vec::new(),
             inherited: (0..fields.len()).map(|_| Vec::new()).collect(),
             fields: &fields,
@@ -861,7 +862,7 @@ pub(super) fn decode(
                 };
                 location.reserve(array.len() + 21);
                 location.push_str(array);
-                push_place(location, index, by_line && steps.is_empty());
+                push_place(location, index, scan.by_line && steps.is_empty());
             } else {
                 // The document is the record, so the file is all there is to name.
                 let file = row.reference.location.trim_end().len();

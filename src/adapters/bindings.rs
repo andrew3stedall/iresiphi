@@ -6,6 +6,7 @@ use super::{
     formats::{DATE_FORMAT, Formats, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
     io_error,
     leave_out::{LEAVE_OUT, LeaveOut},
+    xlsx_settings::XLSX_SETTINGS,
 };
 use crate::model::*;
 use sha2::{Digest, Sha256};
@@ -74,6 +75,13 @@ fn check_files(binding: &Binding) -> Result<()> {
     Ok(())
 }
 
+/// The setting that makes every location a prefix, however it is written.
+pub(super) const PREFIX: &str = "prefix";
+
+/// How the values of a file are written, which is all that the binding of a file that says
+/// the rest itself has to say.
+const VALUE_SETTINGS: &[&str] = &[DATE_FORMAT, TIMESTAMP_FORMAT, TIMEZONE, NUMBER_FORMAT];
+
 const WRAP_A_LIST: &str = "A list is read as several documents, one for each item. If the list is itself one parsed response, wrap it in a list: json([response]).";
 
 /// What `e` says, of file `number` of a source that has several.
@@ -94,150 +102,53 @@ pub(super) fn in_file(mut e: Error, files: &SourceFiles, number: usize) -> Error
     e
 }
 
-/// JSON and CSV dialects are explicit: an unknown (for example misspelt) setting fails
-/// rather than silently falling back to a default.
+/// A binding says no more than its reader uses: an unknown (for example misspelt) setting
+/// fails rather than being ignored.
 pub(super) fn check_settings(binding: &Binding) -> Result<()> {
     check_files(binding)?;
-    let allowed: &[&str] = match binding.adapter {
-        Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => &[
-            DATE_FORMAT,
-            TIMESTAMP_FORMAT,
-            TIMEZONE,
-            NUMBER_FORMAT,
-            "storage",
-            "prefix",
-            "endpoint",
-            "region",
-            "account",
-            "anonymous",
-            "auth_mode",
-            "sas_token_env",
-            "account_key_env",
-            "tenant_id",
-            "client_id",
-            "client_secret_env",
-            "token_env",
-            "token_file",
-            "authority_host",
-            "imds_endpoint",
-        ],
-        Adapter::Csv => return check_csv_settings(binding),
-        Adapter::Sqlite => &[
-            "table",
-            TIMEZONE,
-            "storage",
-            "endpoint",
-            "region",
-            "account",
-            "anonymous",
-        ],
+    let known: &[&str] = match binding.adapter {
+        Adapter::Json | Adapter::Ndjson | Adapter::Parquet | Adapter::Arrow => VALUE_SETTINGS,
+        Adapter::Csv => CSV_SETTINGS,
+        Adapter::Xlsx => XLSX_SETTINGS,
+        Adapter::Sqlite => &["table", TIMEZONE],
         Adapter::Postgres => super::postgres::SETTINGS,
-        Adapter::Snowflake => &[
-            "profile",
-            "database",
-            "schema",
-            "table",
-            TIMEZONE,
-            "as_of",
-            "authenticator",
-            "private_key_passphrase_env",
-            "private_key_passphrase_file",
-            "token_env",
-            "token_file",
-            "workload_provider",
-            "tenant_id",
-            "client_id",
-            "client_secret_env",
-            "authority_host",
-            "imds_endpoint",
-        ],
-        Adapter::AzureSql | Adapter::Mssql => &[
-            "server",
-            "host",
-            "port",
-            "database",
-            "schema",
-            "table",
-            TIMEZONE,
-            "user",
-            "auth_mode",
-            "password_env",
-            "password_file",
-            "encrypt",
-            "trust_server_certificate",
-            "ca_cert",
-            "tenant_id",
-            "client_id",
-            "client_secret_env",
-            "token_env",
-            "token_file",
-            "authority_host",
-            "imds_endpoint",
-        ],
-        Adapter::Onelake => &[
-            "version",
-            DATE_FORMAT,
-            NUMBER_FORMAT,
-            "storage",
-            "endpoint",
-            "account",
-            "anonymous",
-            "auth_mode",
-            "sas_token_env",
-            "account_key_env",
-            "tenant_id",
-            "client_id",
-            "client_secret_env",
-            "token_env",
-            "token_file",
-            "authority_host",
-            "imds_endpoint",
-        ],
-        Adapter::Xlsx => return Ok(()),
+        Adapter::Snowflake => &["profile", "database", "schema", "table", TIMEZONE],
+        // Their readers say that they are not there.
+        Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake => return Ok(()),
     };
-    match binding
-        .settings
-        .keys()
-        .find(|k| !allowed.contains(&k.as_str()))
-    {
+    let objects = expands_cloud_prefixes(binding.adapter);
+    let known = |key: &&String| {
+        known.contains(&key.as_str())
+            || objects
+                && match key.as_str() {
+                    PREFIX => binding.settings[PREFIX].is_boolean(),
+                    "storage" => binding.settings["storage"]
+                        .as_object()
+                        .is_some_and(|storage| {
+                            storage.len() == 1
+                                && storage
+                                    .get(PREFIX)
+                                    .is_some_and(serde_json::Value::is_boolean)
+                        }),
+                    _ => false,
+                }
+    };
+    match binding.settings.keys().find(|key| !known(key)) {
         Some(key) => Err(err(
             "INVALID_BINDING",
             format!("unsupported {} setting {key}", binding.adapter),
+        )
+        .with_remediation(
+            "Remove the setting, or correct its name. Credentials for cloud storage come from the environment.",
         )),
         None => Ok(()),
     }
 }
 
-fn check_csv_settings(binding: &Binding) -> Result<()> {
-    const CLOUD_EXTRA: &[&str] = &[
-        "storage",
-        "prefix",
-        "endpoint",
-        "region",
-        "account",
-        "anonymous",
-        "auth_mode",
-        "sas_token_env",
-        "account_key_env",
-        "tenant_id",
-        "client_id",
-        "client_secret_env",
-        "token_env",
-        "token_file",
-        "authority_host",
-        "imds_endpoint",
-    ];
-    match binding
-        .settings
-        .keys()
-        .find(|k| !CSV_SETTINGS.contains(&k.as_str()) && !CLOUD_EXTRA.contains(&k.as_str()))
-    {
-        Some(key) => Err(err(
-            "INVALID_BINDING",
-            format!("unsupported {} setting {key}", binding.adapter),
-        )),
-        None => Ok(()),
-    }
+/// Whether the locations of a source can be prefixes of several cloud objects.
+pub(super) fn expands_cloud_prefixes(adapter: Adapter) -> bool {
+    use Adapter::{Arrow, Csv, Json, Ndjson, Parquet, Xlsx};
+    matches!(adapter, Json | Ndjson | Csv | Xlsx | Parquet | Arrow)
 }
 
 /// Everything `binding` says about how its file is written, for the manifest. None when it

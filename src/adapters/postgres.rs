@@ -1348,12 +1348,15 @@ impl PgParam {
 fn bind_placeholders(sql: &str, start_index: usize) -> String {
     let mut out = String::with_capacity(sql.len() + 16);
     let mut index = start_index;
-    let mut in_quote = false;
+    let mut quote = None;
     for ch in sql.chars() {
-        if ch == '\'' {
-            in_quote = !in_quote;
+        if quote == Some(ch) {
+            quote = None;
             out.push(ch);
-        } else if ch == '?' && !in_quote {
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            out.push(ch);
+        } else if ch == '?' && quote.is_none() {
             out.push('$');
             out.push_str(&index.to_string());
             index += 1;
@@ -1588,8 +1591,11 @@ host = stage.db.internal
     #[test]
     fn placeholder_rewriting_respects_quotes() {
         assert_eq!(
-            bind_placeholders("(src.\"a\" = ? AND src.\"b\" = 'a?b' AND src.\"c\" < ?)", 4),
-            "(src.\"a\" = $4 AND src.\"b\" = 'a?b' AND src.\"c\" < $5)"
+            bind_placeholders(
+                "(src.\"a?'\" = ? AND src.\"b\" = 'a?b' AND src.\"c\" < ?)",
+                4
+            ),
+            "(src.\"a?'\" = $4 AND src.\"b\" = 'a?b' AND src.\"c\" < $5)"
         );
     }
 }

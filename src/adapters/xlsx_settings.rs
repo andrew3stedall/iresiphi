@@ -9,6 +9,18 @@ use crate::model::*;
 use crate::scalar::Rounding;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) const XLSX_SETTINGS: &[&str] = &[
+    "sheet",
+    "header_row",
+    "decimal_quantization",
+    "excel_dates",
+    LEAVE_OUT,
+    DATE_FORMAT,
+    TIMESTAMP_FORMAT,
+    TIMEZONE,
+    NUMBER_FORMAT,
+];
+
 /// Declared conversion rule for binary-double numeric cells of an XLSX decimal field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub(super) struct XlsxQuantization {
@@ -30,22 +42,6 @@ pub(super) struct XlsxSettings {
 
 pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSettings> {
     let invalid = |message: String| err("INVALID_BINDING", message);
-    for key in binding.settings.keys() {
-        let known = [
-            "sheet",
-            "header_row",
-            "decimal_quantization",
-            "excel_dates",
-            LEAVE_OUT,
-            DATE_FORMAT,
-            TIMESTAMP_FORMAT,
-            TIMEZONE,
-            NUMBER_FORMAT,
-        ];
-        if !known.contains(&key.as_str()) {
-            return Err(invalid(format!("unknown XLSX binding setting {key}")));
-        }
-    }
     let sheet = binding
         .settings
         .get("sheet")

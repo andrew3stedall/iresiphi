@@ -3,6 +3,7 @@
 //! Nothing here is guessed. Without a declared format a date is `2026-12-31` and a number
 //! is `-1234.50`, and text written any other way is refused.
 use super::err;
+use crate::dates::DeclaredTimeZone;
 use crate::model::*;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -21,7 +22,7 @@ pub(super) enum Format<'a> {
     Date(&'a DateFormat),
     Timestamp {
         format: Option<&'a DateFormat>,
-        timezone: Option<crate::dates::DeclaredTimeZone>,
+        timezone: Option<DeclaredTimeZone>,
     },
     Number(&'a NumberFormat),
 }
@@ -31,7 +32,7 @@ pub(super) enum Format<'a> {
 pub(super) struct Formats {
     dates: BTreeMap<String, DateFormat>,
     timestamps: BTreeMap<String, DateFormat>,
-    timezones: BTreeMap<String, (String, crate::dates::DeclaredTimeZone)>,
+    timezones: BTreeMap<String, (String, DeclaredTimeZone)>,
     numbers: BTreeMap<String, NumberFormat>,
 }
 
@@ -75,8 +76,8 @@ impl Formats {
                     let name = value.as_str().ok_or_else(|| {
                         "expected a time zone such as \"UTC\" or \"America/New_York\"".to_owned()
                     })?;
-                    let parsed = crate::dates::DeclaredTimeZone::parse(name, Phase::Binding)
-                        .map_err(|e| e.message)?;
+                    let parsed =
+                        DeclaredTimeZone::parse(name, Phase::Binding).map_err(|e| e.message)?;
                     Ok((name.to_owned(), parsed))
                 },
             )?,
@@ -118,7 +119,7 @@ impl Formats {
         }
     }
 
-    pub(super) fn timezone(&self, name: &str) -> Option<crate::dates::DeclaredTimeZone> {
+    pub(super) fn timezone(&self, name: &str) -> Option<DeclaredTimeZone> {
         self.timezones.get(name).map(|(_, tz)| *tz)
     }
 
@@ -388,8 +389,14 @@ impl DateFormat {
 
     /// The date `text` says, written `2026-12-31`.
     pub(super) fn read(&self, text: &str) -> Option<String> {
+        let date = self.said_by(text)?.date()?;
+        Some(date.format("%Y-%m-%d").to_string())
+    }
+
+    /// What each part of the pattern says in `text`. None when the text does not follow it.
+    fn said_by<'t>(&self, text: &'t str) -> Option<Said<'t>> {
+        let mut said = Said::default();
         let mut rest = text;
-        let (mut year, mut month, mut day) = (0, 0, 0);
         for &part in &self.parts {
             if let Some((least, most)) = part.digits() {
                 let digits = rest.bytes().take(most);
@@ -401,16 +408,18 @@ impl DateFormat {
                 rest = after;
                 let number: u32 = digits.parse().ok()?;
                 match part {
-                    Part::Year => year = number,
-                    Part::ShortYear => year = 2000 + number,
-                    Part::Month(_) => month = number,
-                    Part::Day(_) => day = number,
-                    Part::Hour(_) if number > 23 => return None,
-                    Part::HalfDayHour(_) if !(1..=12).contains(&number) => return None,
-                    Part::Minute if number > 59 => return None,
+                    Part::Year => said.year = number,
+                    Part::ShortYear => said.year = 2000 + number,
+                    Part::Month(_) => said.month = number,
+                    Part::Day(_) => said.day = number,
+                    Part::Hour(_) if number <= 23 => said.hour = number,
+                    // Twelve is the first hour of each half.
+                    Part::HalfDayHour(_) if (1..=12).contains(&number) => said.hour = number % 12,
+                    Part::Minute if number <= 59 => said.minute = number,
                     // The sixtieth is a leap second.
-                    Part::Second if number > 60 => return None,
-                    _ => {}
+                    Part::Second if number <= 60 => said.second = number,
+                    Part::Fraction => said.nanos = number * 10u32.pow(9 - length as u32),
+                    _ => return None,
                 }
                 continue;
             }
@@ -422,17 +431,26 @@ impl DateFormat {
                     let (at, after) = names
                         .enumerate()
                         .find_map(|(at, name)| Some((at, strip_word(rest, name)?)))?;
-                    month = at as u32 + 1;
+                    said.month = at as u32 + 1;
                     after
                 }
-                Part::HalfDay => strip_word(rest, "AM").or_else(|| strip_word(rest, "PM"))?,
-                Part::Offset => strip_offset(rest)?,
+                Part::HalfDay => match strip_word(rest, "AM") {
+                    Some(after) => after,
+                    None => {
+                        said.afternoon = true;
+                        strip_word(rest, "PM")?
+                    }
+                },
+                Part::Offset => {
+                    let after = strip_offset(rest)?;
+                    said.offset = Some(&rest[..rest.len() - after.len()]);
+                    after
+                }
                 Part::Text(c) => rest.strip_prefix(c)?,
                 _ => unreachable!("a number was read above"),
             };
         }
-        let date = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?;
-        rest.is_empty().then(|| date.format("%Y-%m-%d").to_string())
+        rest.is_empty().then_some(said)
     }
 
     /// Parse a timestamp matching this pattern into canonical UTC text. Requires an
@@ -440,145 +458,50 @@ impl DateFormat {
     pub(super) fn read_timestamp(
         &self,
         text: &str,
-        timezone: Option<crate::dates::DeclaredTimeZone>,
+        timezone: Option<DeclaredTimeZone>,
     ) -> std::result::Result<smol_str::SmolStr, Option<Error>> {
-        use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
-        let mut rest = text;
-        let (mut year, mut month, mut day) = (0u32, 0u32, 0u32);
-        let (mut hour, mut minute, mut second, mut nanos) = (0u32, 0u32, 0u32, 0u32);
-        let mut half_day_pm: Option<bool> = None;
-        let mut is_half_day = false;
-        let mut offset: Option<FixedOffset> = None;
-        for &part in &self.parts {
-            if let Some((least, most)) = part.digits() {
-                let digits = rest.bytes().take(most);
-                let length = digits.take_while(u8::is_ascii_digit).count();
-                if length < least {
-                    return Err(None);
-                }
-                let (digits, after) = rest.split_at(length);
-                rest = after;
-                if part == Part::Fraction {
-                    let mut scale = 100_000_000u32;
-                    for b in digits.bytes() {
-                        nanos += u32::from(b - b'0') * scale;
-                        scale /= 10;
-                    }
-                    continue;
-                }
-                let number: u32 = digits.parse().map_err(|_| None)?;
-                match part {
-                    Part::Year => year = number,
-                    Part::ShortYear => year = 2000 + number,
-                    Part::Month(_) => month = number,
-                    Part::Day(_) => day = number,
-                    Part::Hour(_) if number > 23 => return Err(None),
-                    Part::Hour(_) => hour = number,
-                    Part::HalfDayHour(_) if !(1..=12).contains(&number) => return Err(None),
-                    Part::HalfDayHour(_) => {
-                        hour = number;
-                        is_half_day = true;
-                    }
-                    Part::Minute if number > 59 => return Err(None),
-                    Part::Minute => minute = number,
-                    Part::Second if number > 59 => return Err(None),
-                    Part::Second => second = number,
-                    _ => {}
-                }
-                continue;
+        let said = self.said_by(text).ok_or(None)?;
+        let hour = said.hour + if said.afternoon { 12 } else { 0 };
+        let local = said
+            .date()
+            .and_then(|date| date.and_hms_nano_opt(hour, said.minute, said.second, said.nanos));
+        let local = local.ok_or(None)?;
+        let zone = match said.offset {
+            Some(offset) => {
+                let offset = crate::dates::parse_offset_suffix(offset, true);
+                Some(DeclaredTimeZone::Fixed(offset.ok_or(None)?))
             }
-            rest = match part {
-                Part::MonthName { whole } => {
-                    let names = MONTHS
-                        .iter()
-                        .map(|name| if whole { name } else { &name[..3] });
-                    let (at, after) = names
-                        .enumerate()
-                        .find_map(|(at, name)| Some((at, strip_word(rest, name)?)))
-                        .ok_or(None)?;
-                    month = at as u32 + 1;
-                    after
-                }
-                Part::HalfDay => {
-                    if let Some(after) = strip_word(rest, "AM") {
-                        half_day_pm = Some(false);
-                        after
-                    } else if let Some(after) = strip_word(rest, "PM") {
-                        half_day_pm = Some(true);
-                        after
-                    } else {
-                        return Err(None);
-                    }
-                }
-                Part::Offset => {
-                    let after = strip_offset(rest).ok_or(None)?;
-                    let token = &rest[..rest.len() - after.len()];
-                    offset = Some(parse_pattern_offset(token).ok_or(None)?);
-                    after
-                }
-                Part::Text(c) => rest.strip_prefix(c).ok_or(None)?,
-                _ => unreachable!("a number was read above"),
-            };
-        }
-        if !rest.is_empty() {
-            return Err(None);
-        }
-        if is_half_day {
-            hour = match (hour, half_day_pm) {
-                (12, Some(false)) => 0,
-                (12, Some(true)) => 12,
-                (h, Some(true)) => h + 12,
-                (h, Some(false)) => h,
-                _ => return Err(None),
-            };
-        }
-        let date = NaiveDate::from_ymd_opt(year as i32, month, day).ok_or(None)?;
-        let time = NaiveTime::from_hms_nano_opt(hour, minute, second, nanos).ok_or(None)?;
-        let naive = NaiveDateTime::new(date, time);
-        let utc = if let Some(off) = offset {
-            off.from_local_datetime(&naive)
-                .single()
-                .ok_or(None)?
-                .with_timezone(&Utc)
-        } else if let Some(tz) = timezone {
-            tz.local_to_utc(naive, Phase::Source).map_err(Some)?
-        } else {
-            return Err(Some(err(
+            None => timezone,
+        };
+        let zone = zone.ok_or_else(|| {
+            Some(err(
                 "INVALID_TIMESTAMP",
                 "timestamp format has no UTC offset; include Z in timestamp_format or declare timezone in the binding",
-            )));
-        };
+            ))
+        })?;
+        let utc = zone.local_to_utc(local, Phase::Source).map_err(Some)?;
         crate::dates::format_timestamp_utc(utc, Phase::Source).map_err(Some)
     }
 }
 
-fn parse_pattern_offset(token: &str) -> Option<chrono::FixedOffset> {
-    if token == "Z" {
-        return chrono::FixedOffset::east_opt(0);
+/// What a text says that follows a pattern.
+#[derive(Default)]
+struct Said<'t> {
+    year: u32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    nanos: u32,
+    afternoon: bool,
+    offset: Option<&'t str>,
+}
+
+impl Said<'_> {
+    fn date(&self) -> Option<chrono::NaiveDate> {
+        chrono::NaiveDate::from_ymd_opt(self.year as i32, self.month, self.day)
     }
-    let bytes = token.as_bytes();
-    let sign = match *bytes.first()? {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
-    let rest = &token[1..];
-    let (h, m) = match rest.len() {
-        2 => (rest.parse::<u32>().ok()?, 0u32),
-        4 => (
-            rest[..2].parse::<u32>().ok()?,
-            rest[2..].parse::<u32>().ok()?,
-        ),
-        5 if rest.as_bytes()[2] == b':' => (
-            rest[..2].parse::<u32>().ok()?,
-            rest[3..].parse::<u32>().ok()?,
-        ),
-        _ => return None,
-    };
-    if h > 23 || m > 59 {
-        return None;
-    }
-    chrono::FixedOffset::east_opt(sign * (i32::from(h as i16) * 3600 + i32::from(m as i16) * 60))
 }
 
 /// What follows `word` in `text`, whatever the case of its letters.

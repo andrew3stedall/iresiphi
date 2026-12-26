@@ -27,9 +27,9 @@ use super::{
     bindings::{binding_identity, check_settings},
     budgets::file_sizes,
     cloud_auth::is_cloud_uri_str,
-    csv_settings::{CSV_SETTINGS, CsvDialect},
+    csv_settings::CsvDialect,
     files::{read_into, read_large},
-    formats::{DATE_FORMAT, Formats, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
+    formats::Formats,
     loading::{Load, SourceReader},
     micros,
     ndjson::source_of_lines,
@@ -277,19 +277,11 @@ fn readable<'a>(
     source: &'a Source,
     binding: &Binding,
 ) -> Option<(Layout, Cow<'a, Source>, Formats, Arc<str>)> {
-    let known = |setting: &&str| match binding.adapter {
-        Adapter::Csv => CSV_SETTINGS.contains(setting),
-        // Its other settings are looked at when the binding is read.
-        Adapter::Xlsx => true,
-        Adapter::Sqlite => ["table", TIMEZONE].contains(setting),
-        _ => [DATE_FORMAT, TIMESTAMP_FORMAT, TIMEZONE, NUMBER_FORMAT].contains(setting),
-    };
     let local = |file: &SourceFile| {
         let path = file.path().and_then(std::path::Path::to_str);
         file.document().is_some() || path.is_some_and(|path| !is_cloud_uri_str(path))
     };
-    if !binding.settings.keys().all(|key| known(&key.as_str()))
-        || !binding.path.iter().all(local)
+    if !binding.path.iter().all(local)
         || reader.plan.pushed.contains_key(&source.id)
         || reader.plan.transfers.contains_key(&source.id)
         || source.projection.fields.is_empty()
@@ -350,9 +342,6 @@ pub(super) fn read(
     // Threads that read several large files at a time have one each.
     let large = jobs.iter().flatten().filter(|job| job.shared).count();
     let readers = threads.div_ceil(large.max(1));
-    let files = groups.iter().filter(|group| !group.shares_every_file());
-    let files = files.flat_map(|group| group.jobs(sizes));
-    let buffers = Buffers::new(files.filter(|job| !(job.shared && splits)));
     let expanded = AtomicUsize::new(0);
     let all = groups.iter().zip(&wanted).zip(&jobs);
     let readings = all.filter_map(|((group, wanted), jobs)| {
@@ -366,7 +355,6 @@ pub(super) fn read(
             splits,
             readers,
             hashing,
-            buffers: &buffers,
             idle: Mutex::default(),
             pieces: Mutex::default(),
             held: AtomicUsize::new(0),
@@ -404,58 +392,6 @@ struct Job {
     /// Their size together.
     bytes: u64,
     shared: bool,
-}
-
-/// Room for the bytes of files. The threads of a run pass it on to each other, because new
-/// memory costs more than the bytes that are read into it.
-struct Buffers {
-    held: Mutex<HeldBuffers>,
-    /// The most that the files of a job take.
-    size: usize,
-}
-
-struct HeldBuffers {
-    free: Vec<Vec<u8>>,
-    /// How many jobs still have to take one.
-    jobs: usize,
-}
-
-impl Buffers {
-    /// Room for each of `jobs`.
-    fn new(jobs: impl Iterator<Item = Job>) -> Self {
-        let sizes = jobs.map(|job| {
-            let bytes = usize::try_from(job.bytes).unwrap_or(0);
-            bytes + job.files.len() * scan::PADDING
-        });
-        let (jobs, size) = sizes.fold((0, 0), |(jobs, most), size| (jobs + 1, most.max(size)));
-        let free = Vec::new();
-        Self {
-            held: Mutex::new(HeldBuffers { free, jobs }),
-            size,
-        }
-    }
-
-    fn take(&self) -> Vec<u8> {
-        let mut held = lock(&self.held);
-        held.jobs = held.jobs.saturating_sub(1);
-        let own = held.free.pop();
-        held.drop_unneeded();
-        drop(held);
-        own.unwrap_or_else(|| Vec::with_capacity(self.size))
-    }
-
-    fn give(&self, buffer: Vec<u8>) {
-        let mut held = lock(&self.held);
-        held.free.push(buffer);
-        held.drop_unneeded();
-    }
-}
-
-impl HeldBuffers {
-    /// The columns that are made last go where the last files were.
-    fn drop_unneeded(&mut self) {
-        self.free.truncate(self.jobs);
-    }
 }
 
 /// Reads the files of a group.
@@ -506,7 +442,6 @@ struct Reading<'a, 'r> {
     /// How many of them read its bytes.
     readers: usize,
     hashing: &'a Hashing,
-    buffers: &'a Buffers,
     /// Readers that know how the files are written, for the next task that reads some.
     idle: Mutex<Vec<Reader<'a>>>,
     /// Buffers for pieces of a sheet that nothing uses.
@@ -642,7 +577,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         let files = job.files.clone();
         let accessed = Instant::now();
         let count = files.len();
-        let mut text = self.buffers.take();
+        let mut text = Vec::new();
         // Where each file is in it.
         let mut places = Vec::with_capacity(count);
         let mut start = 0;
@@ -665,7 +600,6 @@ impl<'a, 'r> Reading<'a, 'r> {
         let parts = reader.parts();
         let parse_us = micros(parsing) / count as u64;
         lock(&self.idle).push(reader);
-        self.buffers.give(text);
         let files = places.iter().zip(fingerprints);
         let files = files.map(|(place, fingerprint)| ReadOf {
             size: place.len(),
