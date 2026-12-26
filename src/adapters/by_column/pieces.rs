@@ -163,6 +163,11 @@ impl Progress {
         lock(&self.0).held.insert(place, least);
     }
 
+    /// Forget the pieces of a file, which is read again.
+    pub(super) fn again(&self, file: usize) {
+        lock(&self.0).held.retain(|place, _| place.0 != file);
+    }
+
     /// Note what else was found in a piece.
     pub(super) fn found(&self, (file, piece): Place, scanned: &Scanned) {
         if scanned.stop.is_some() {

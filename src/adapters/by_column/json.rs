@@ -7,483 +7,53 @@
 //! read key by key, and what it teaches is noted too.
 //!
 //! Every byte is still checked, also of values no field reads: the whole document must be
-//! valid, without a repeated key and within the limits. A document that is not, or that
-//! this reader has no case for, is given up, and another reader reads it or says what is
-//! wrong with it.
-use super::super::{formats::Formats, json::json_pointer_tokens};
-use super::{GiveUp, Read, scan, takes::Take};
+//! valid, without a repeated key and within the limits. What the notes have no case for is
+//! read by `unnoted.rs`. When a value is not what its field expects, the reader notes which
+//! record that is and goes on, because the document can still have something worse.
+mod notes;
+mod scalars;
+mod unnoted;
+mod wanted;
+mod wrong;
+
+use super::super::{err, formats::Formats};
+use super::failed_rows::{FailedRows, Verdict};
+use super::pieces::Failure;
+use super::takes::{Take, boxed};
+use super::{SHORT, scan};
 use crate::columns::{FilePlaces, Form, Nest, Part};
 use crate::model::*;
+use notes::{MANY_EDGES, NONE, SLOW, Shapes, Use, Walk, pass};
+use scalars::{Found, Kind, astray, escape, unescape, word};
 use smallvec::SmallVec;
-use std::collections::HashMap;
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use wanted::Cursor;
+pub(super) use wanted::Wanted;
+pub(super) use wrong::Rules;
 
-/// The most keys to take notes on, in one document and in all those before the last.
-/// Documents with more use ids as keys, which do not repeat.
-const MOST_EDGES: usize = 1 << 18;
-const MANY_EDGES: usize = 1 << 15;
-/// Marks a place without a note.
-const NONE: u32 = u32::MAX;
-
-/// What one source reads of its documents.
-pub(super) struct Wanted<'a> {
-    fields: Vec<(&'a String, &'a Field)>,
-    /// The pointers of the source, as steps from one value to the next.
-    nodes: Vec<Node>,
-    /// The node that the document is at, and the one that an element of each array is at.
-    /// The last array has the records.
-    root: usize,
-    elements: Vec<usize>,
-    /// The fields read around the records: once in a document, and once in an element of
-    /// each array before the last.
-    document: Vec<usize>,
-    around: Vec<Vec<usize>>,
-    /// How many fields are read in the record itself.
-    own: usize,
+/// Why a document is not read on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Halt {
+    /// It is not valid here, has a key twice, or is beyond a limit.
+    Invalid,
+    /// An element does not have the array inside it that has the records.
+    NoArray,
+    /// It has more records than a source may have.
+    TooMany,
+    Cancelled,
+    /// It has to be read on one thread.
+    Whole,
 }
 
-#[derive(Default)]
-struct Node {
-    /// The fields whose value stands here.
-    fields: Vec<usize>,
-    /// The array whose elements stand here, counted from the outermost.
-    array: Option<usize>,
-    next: Vec<(String, usize)>,
-}
-
-impl<'a> Wanted<'a> {
-    /// None when the source reads something this reader has no case for.
-    pub(super) fn new(source: &'a Source) -> Option<Self> {
-        let projection = &source.projection;
-        projection.check_json_projection().ok()?;
-        let mut wanted = Self {
-            fields: projection.fields.iter().collect(),
-            nodes: vec![Node::default()],
-            root: 0,
-            elements: Vec::new(),
-            document: Vec::new(),
-            around: projection.each.iter().map(|_| Vec::new()).collect(),
-            own: 0,
-        };
-        let arrays = projection.array.iter().map(String::as_str);
-        let arrays: Vec<&str> = arrays
-            .chain(projection.each.iter().map(|step| step.path.as_str()))
-            .collect();
-        let mut from = 0;
-        for (depth, path) in arrays.iter().enumerate() {
-            let at = wanted.node(from, path)?;
-            wanted.nodes[at].array = Some(depth);
-            wanted.nodes.push(Node::default());
-            from = wanted.nodes.len() - 1;
-            wanted.elements.push(from);
-        }
-        for (at, (name, field)) in projection.fields.iter().enumerate() {
-            let mut steps = projection.each.iter();
-            let from = if arrays.is_empty() {
-                wanted.own += 1;
-                0
-            } else if field.header {
-                wanted.document.push(at);
-                0
-            } else if let Some(depth) = steps.position(|step| step.inherit.contains(name)) {
-                wanted.around[depth].push(at);
-                wanted.elements[depth]
-            } else {
-                wanted.own += 1;
-                *wanted.elements.last()?
-            };
-            let node = wanted.node(from, &field.path)?;
-            wanted.nodes[node].fields.push(at);
-        }
-        Some(wanted)
-    }
-
-    /// The node that `pointer` leads to from node `at`.
-    fn node(&mut self, mut at: usize, pointer: &str) -> Option<usize> {
-        for token in json_pointer_tokens(pointer).ok()? {
-            let next = self.nodes[at].next.iter().find(|(key, _)| *key == token);
-            at = match next {
-                Some((_, next)) => *next,
-                None => {
-                    self.nodes.push(Node::default());
-                    let next = self.nodes.len() - 1;
-                    self.nodes[at].next.push((token, next));
-                    next
-                }
-            };
-        }
-        Some(at)
-    }
-
-    /// Whether the records are the elements of an array, and not whole documents.
-    pub(super) fn has_array(&self) -> bool {
-        !self.elements.is_empty()
-    }
-
-    /// Whether field `at` is read in the record itself.
-    fn is_own(&self, at: usize) -> bool {
-        !self.document.contains(&at) && !self.around.iter().any(|fields| fields.contains(&at))
+impl Halt {
+    /// Whether the document can be read on, but only in one piece.
+    pub(super) fn needs_one_thread(self) -> bool {
+        self == Self::Whole
     }
 }
 
-/// A node of one of the sources.
-type Cursor = (usize, usize);
-
-/// What to do with the value of a key.
-#[derive(Clone, Copy)]
-enum Use {
-    /// Check it.
-    Skip,
-    /// Add it to a column of a source: it belongs to the record being read.
-    Column { source: u16, column: u32 },
-    /// Keep it until the records around which it stands are read.
-    Later(u32),
-    /// Read the records of the array it is. The number says what it is to each source.
-    Records(u32),
-    /// Go on to the fields inside the object it is.
-    Enter(u32),
-    /// Several of these.
-    Several(u32),
-}
-
-/// A key as one object wrote it, with what follows it. What nearly every key needs comes
-/// first, in one line of the processor's cache.
-#[derive(Clone)]
-#[repr(C, align(64))]
-struct Edge {
-    /// The text after the brace or comma before the key, up to its value: its first bytes,
-    /// and the bits of those that are past its end.
-    start: [u8; 32],
-    past_start: u32,
-    len: u32,
-    /// Tells the keys of all objects apart. A key that came later has a higher number.
-    key: u32,
-    /// The edge that last followed it, with [`SLOW`] when it needs a closer look.
-    next: u32,
-    /// The last object that had it.
-    seen: u64,
-    to: Use,
-    /// The next bytes of a text longer than that, and then the rest.
-    more: [u8; 32],
-    past_more: u32,
-    /// Another edge that followed it.
-    other_next: u32,
-    /// Another edge of the same key, when it is written in several ways. They go round.
-    twin: u32,
-    /// What is known of the objects its value can be, and of the elements of the arrays.
-    object: u32,
-    array: u32,
-    /// How deep the value is.
-    depth: u32,
-    rest: Option<Box<Box<[u8]>>>,
-}
-
-/// Where a reader is in an object. Its parts are read and written one by one, which a
-/// processor does faster than copying all of them.
-struct Walk {
-    /// Where the next key starts, and the edge that is expected there, with [`SLOW`] when
-    /// it needs a closer look.
-    at: usize,
-    expected: u32,
-    /// The edge before it.
-    last: u32,
-    /// Higher than the number of every key so far. A key with this number or a higher one
-    /// is new to the object.
-    fresh: u32,
-}
-
-/// Added to the number of an expected edge that [`pass`] has no case for.
-const SLOW: u32 = 1 << 31;
-
-/// The longest text of an edge that [`pass`] has a case for. In 64 bytes, a short value can
-/// follow it.
-const PASSED: u32 = 48;
-
-/// Go past the keys of object `this` that come as expected and have a short value that no
-/// field reads. This is what most of a large document is. Gives where the object ends, when
-/// it does.
-///
-/// None of these keys and values has a comma inside, so the next comma ends each. Going from
-/// comma to comma, and only checking that the value ends there too, lets a processor look at
-/// several keys at once: where a key starts does not depend on the value before it.
-#[inline(never)]
-fn pass(edges: &mut [Edge], text: &[u8], this: u64, walk: &mut Walk) -> Option<usize> {
-    let (mut at, mut last, mut expected) = (walk.at, walk.last, walk.expected);
-    if edges.get(expected as usize)?.key < walk.fresh {
-        return None;
-    }
-    let end = text.len().checked_sub(scan::PADDING)?;
-    let mut commas = scan::Marks::new(text, at.min(end), end, [b',']);
-    let mut ended = false;
-    // An edge that is not marked as slow is one that no field reads, its text has no comma,
-    // and its key is newer than that of the edge before it.
-    while let Some(window) = text.get(at..).and_then(<[u8]>::first_chunk::<64>)
-        && let Some(edge) = edges.get_mut(expected as usize)
-        && let Some((value, len)) = edge.value_in(window)
-    {
-        let comma = commas.next();
-        let digits = scan::digits(value);
-        let mut after = at + len + digits;
-        if after != comma || !scan::is_whole(value, digits) {
-            let Some(size) = scan::other_short_value(value, digits) else {
-                break;
-            };
-            after = at + len + size;
-            // Then it ends at a closing brace.
-            ended = after != comma;
-        }
-        edge.seen = this;
-        last = expected;
-        expected = edge.next;
-        at = after + 1;
-        if ended {
-            break;
-        }
-    }
-    if last != walk.last {
-        walk.fresh = edges[last as usize].key + 1;
-    }
-    walk.at = at;
-    walk.last = last;
-    walk.expected = expected;
-    ended.then_some(at)
-}
-
-impl Edge {
-    fn new(text: &[u8], key: u32, to: Use, depth: u32) -> Read<Self> {
-        let block = |from: usize| {
-            let text = text.get(from..).unwrap_or_default();
-            let len = text.len().min(32);
-            let mut block = [0; 32];
-            block[..len].copy_from_slice(&text[..len]);
-            (block, scan::from_byte(len))
-        };
-        let ((start, past_start), (more, past_more)) = (block(0), block(32));
-        Ok(Self {
-            start,
-            past_start,
-            len: u32::try_from(text.len()).map_err(|_| GiveUp)?,
-            key,
-            next: NONE,
-            seen: 0,
-            to,
-            more,
-            past_more,
-            other_next: NONE,
-            twin: NONE,
-            object: NONE,
-            array: NONE,
-            depth,
-            rest: text.get(64..).map(|rest| Box::new(rest.into())),
-        })
-    }
-
-    /// Whether its text stands at `at`.
-    #[inline(always)]
-    fn stands(&self, text: &[u8], at: usize) -> bool {
-        let Some((start, after)) = text.get(at..).and_then(<[u8]>::split_first_chunk) else {
-            return false;
-        };
-        self.starts(start) && (self.len <= 32 || self.goes_on(after))
-    }
-
-    /// Whether `text` has the first bytes of its text.
-    #[inline(always)]
-    fn starts(&self, text: &[u8; 32]) -> bool {
-        scan::same(&self.start, text) | self.past_start == u32::MAX
-    }
-
-    /// The 16 bytes after its text and where they start, when `window` starts with its text
-    /// and that is not longer than [`PASSED`].
-    #[inline(always)]
-    fn value_in<'t>(&self, window: &'t [u8; 64]) -> Option<(&'t [u8; 16], usize)> {
-        let len = self.len as usize;
-        if len > PASSED as usize || !self.starts(window.first_chunk()?) {
-            return None;
-        }
-        let more = window.last_chunk()?;
-        if len > 32 && scan::same(&self.more, more) | self.past_more != u32::MAX {
-            return None;
-        }
-        Some((window[len..len + 16].try_into().ok()?, len))
-    }
-
-    /// Whether [`pass`] has no case for it after the edge with key `before`.
-    fn is_slow(&self, before: Option<u32>) -> bool {
-        !matches!(self.to, Use::Skip)
-            || self.len > PASSED
-            || self.start.contains(&b',')
-            || self.more.contains(&b',')
-            || before.is_some_and(|before| before >= self.key)
-    }
-
-    /// Whether `text` starts with what follows the first bytes of its text.
-    #[inline(always)]
-    fn goes_on(&self, text: &[u8]) -> bool {
-        let Some((more, after)) = text.split_first_chunk() else {
-            return false;
-        };
-        scan::same(&self.more, more) | self.past_more == u32::MAX
-            && (self.len <= 64 || after.starts_with(self.rest()))
-    }
-
-    /// Whether its text is `text`.
-    fn is(&self, text: &[u8]) -> bool {
-        let len = |from: usize| text.len().saturating_sub(from).min(32);
-        self.len as usize == text.len()
-            && self.start[..len(0)] == text[..len(0)]
-            && self.more[..len(32)] == text[len(0)..][..len(32)]
-            && *self.rest() == text[len(0) + len(32)..]
-    }
-
-    /// The text after its first 64 bytes.
-    fn rest(&self) -> &[u8] {
-        self.rest.as_deref().map_or(&[], |rest| rest)
-    }
-}
-
-/// What is known of the objects that stand at one place in the documents.
-#[derive(Clone, Default)]
-struct Object {
-    /// The edges its first key had.
-    first: [u32; 2],
-    /// The number and the edges of each key.
-    keys: HashMap<Box<[u8]>, (u32, SmallVec<[u32; 2]>), ahash::RandomState>,
-    cursors: SmallVec<[Cursor; 2]>,
-    /// The sources that read a record here, or something around their records, and the
-    /// array each is an element of.
-    records: SmallVec<[(usize, usize); 2]>,
-    depth: u32,
-}
-
-/// What the documents read so far taught. Another thread can go on from a copy.
-#[derive(Clone, Default)]
-pub(super) struct Shapes {
-    edges: Vec<Edge>,
-    objects: Vec<Object>,
-    /// The nodes that the values of some edges are at.
-    cursors: Vec<SmallVec<[Cursor; 2]>>,
-    keys: u32,
-}
-
-impl Shapes {
-    /// Note a new edge whose value is at `cursors`.
-    fn edge(
-        &mut self,
-        wanted: &[Wanted<'_>],
-        text: &[u8],
-        key: u32,
-        cursors: &[Cursor],
-        depth: u32,
-    ) -> Read<u32> {
-        if self.edges.len() >= MOST_EDGES {
-            return Err(GiveUp);
-        }
-        let to = self.use_of(wanted, cursors);
-        self.edges.push(Edge::new(text, key, to, depth)?);
-        Ok(self.edges.len() as u32 - 1)
-    }
-
-    /// Whether object `this` had the key of `edge` before.
-    #[cold]
-    fn has_seen(&self, edge: u32, this: u64) -> bool {
-        let mut at = edge;
-        loop {
-            let noted = &self.edges[at as usize];
-            if noted.seen == this {
-                return true;
-            }
-            at = noted.twin;
-            if at == NONE || at == edge {
-                return false;
-            }
-        }
-    }
-
-    /// What to do with a value at `cursors`.
-    fn use_of(&mut self, wanted: &[Wanted<'_>], cursors: &[Cursor]) -> Use {
-        let node = |&(source, node): &Cursor| &wanted[source].nodes[node];
-        if cursors.is_empty() {
-            return Use::Skip;
-        }
-        if let [cursor @ (source, _)] = cursors
-            && let ([field], None, []) = {
-                let node = node(cursor);
-                (&node.fields[..], node.array, &node.next[..])
-            }
-        {
-            let before = wanted[..*source].iter().map(|w| w.fields.len());
-            let column = (before.sum::<usize>() + field) as u32;
-            return match wanted[*source].is_own(*field) {
-                true => Use::Column {
-                    source: *source as u16,
-                    column,
-                },
-                false => Use::Later(column),
-            };
-        }
-        self.cursors.push(cursors.into());
-        let uses = self.cursors.len() as u32 - 1;
-        let all = |is: fn(&Node) -> bool| cursors.iter().all(|cursor| is(node(cursor)));
-        if all(|node| node.fields.is_empty() && node.array.is_none()) {
-            Use::Enter(uses)
-        } else if all(|node| node.fields.is_empty() && node.next.is_empty()) {
-            Use::Records(uses)
-        } else {
-            Use::Several(uses)
-        }
-    }
-
-    /// Note the objects that are the value of `edge`.
-    fn object(
-        &mut self,
-        edge: u32,
-        cursors: SmallVec<[Cursor; 2]>,
-        records: SmallVec<[(usize, usize); 2]>,
-        deepest: u32,
-    ) -> Read<u32> {
-        let depth = self.edges[edge as usize].depth + 1;
-        if depth > deepest {
-            return Err(GiveUp);
-        }
-        self.objects.push(Object {
-            first: [NONE; 2],
-            cursors,
-            records,
-            depth,
-            ..Object::default()
-        });
-        let object = self.objects.len() as u32 - 1;
-        self.edges[edge as usize].object = object;
-        Ok(object)
-    }
-}
-
-/// Where a value stands in the document being read.
-#[derive(Clone, Copy, Default)]
-struct Found {
-    kind: Kind,
-    start: usize,
-    end: usize,
-}
-
-impl Found {
-    /// Where the value ends, its closing quote included.
-    fn after(self) -> usize {
-        self.end + usize::from(matches!(self.kind, Kind::Text | Kind::Escaped))
-    }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Kind {
-    #[default]
-    Nothing,
-    Text,
-    /// A string with escapes.
-    Escaped,
-    Number,
-    True,
-    False,
-}
+pub(super) type Walked<T> = std::result::Result<T, Halt>;
 
 /// The records of one source that are being read.
 #[derive(Default)]
@@ -504,6 +74,14 @@ struct Records {
     /// The records before the innermost array.
     before: usize,
     nest: Nest,
+    /// What is wrong with the record being read: for its first field that failed, where that
+    /// is among all fields, and why.
+    failure: Option<(u32, Box<Error>)>,
+    /// The records that failed in this document, then those in the element being read of
+    /// each array around the innermost.
+    failed: Vec<FailedRows>,
+    /// Why the pointer of the outermost array leads nowhere.
+    astray: Option<Kind>,
 }
 
 #[derive(Default, Clone)]
@@ -537,14 +115,37 @@ pub(super) enum Ended {
 /// follows its last bracket.
 pub(super) type Passed = (usize, usize);
 
+/// What reading a document, or a piece of one, came to beside the columns.
+pub(super) struct Reached {
+    /// For each source its records, the elements of its outermost array, and which failed.
+    sources: Vec<(usize, u64, FailedRows)>,
+    /// Why it was not read to its end, and in which element of each array.
+    halt: Option<(Halt, Vec<u32>)>,
+}
+
+/// Which records of a source it is that a reader reads.
+#[derive(Clone, Copy)]
+pub(super) struct Task<'a> {
+    pub(super) wanted: &'a [Wanted<'a>],
+    pub(super) formats: &'a [Formats],
+    /// How many records each source may have.
+    pub(super) most: &'a [usize],
+    pub(super) rules: Rules<'a>,
+    /// For each file, whether another source checks what this one does not read of it.
+    pub(super) skips: &'a [bool],
+}
+
 /// Reads documents, one after another, on one thread.
 pub(super) struct JsonReader<'a> {
+    task: Task<'a>,
     wanted: &'a [Wanted<'a>],
     shapes: Shapes,
     /// How many objects were read. Their keys note the number of the last one.
     objects: u64,
     longest: usize,
     deepest: u32,
+    /// Whether what no field reads of this file is checked by another source.
+    skips: bool,
     /// Whether each record is on a line of its own.
     by_line: bool,
     records: Vec<Records>,
@@ -554,19 +155,62 @@ pub(super) struct JsonReader<'a> {
     later: Vec<Found>,
     files: Vec<Vec<FilePlaces>>,
     scratch: Vec<u8>,
+    /// The keys that there was no room to note, of the objects around the place being read,
+    /// by the number of each.
+    unnoted: Vec<(u64, HashSet<Box<[u8]>>)>,
     /// Set to stop at an outermost array, unless it is one of `passed`.
     stops: bool,
     passed: Vec<Passed>,
     stopped: Option<(u32, usize)>,
+    /// How many arrays are around the element that has none inside it.
+    lost: usize,
+}
+
+/// How many elements are read between two looks at whether to stop.
+const CANCEL_EVERY: u32 = 256;
+
+/// What stands where an object can have a key.
+enum Key {
+    /// A key with this note, and where its value starts.
+    Noted(u32, usize),
+    /// A key that there is no more room for, which is left in `scratch`, and where its value
+    /// starts.
+    Unnoted(usize),
+    /// The end of the object.
+    None,
+}
+
+/// Why a document without the array that a source reads its records from has none.
+fn no_array(pointer: &str, why: Option<Kind>) -> Error {
+    match why {
+        Some(kind) => err("INVALID_VALUE", astray(pointer, kind)),
+        None => err(
+            "INVALID_PROJECTION",
+            format!("declared JSON array is missing or not an array at {pointer:?}"),
+        ),
+    }
+}
+
+impl Records {
+    fn new(first_column: usize, own: usize, around: usize) -> Self {
+        Self {
+            first_column,
+            own,
+            around: vec![Around::default(); around],
+            failed: (0..=around).map(|_| FailedRows::default()).collect(),
+            ..Self::default()
+        }
+    }
 }
 
 impl<'a> JsonReader<'a> {
-    pub(super) fn new(
-        wanted: &'a [Wanted<'a>],
-        formats: &'a [Formats],
-        limits: &Limits,
-        by_line: bool,
-    ) -> Self {
+    pub(super) fn new(task: Task<'a>) -> Self {
+        let Task {
+            wanted,
+            formats,
+            rules,
+            ..
+        } = task;
         let takes = wanted.iter().zip(formats).flat_map(|(wanted, formats)| {
             let fields = wanted.fields.iter();
             fields.map(|(name, field)| Take::new(name, field, formats))
@@ -574,104 +218,256 @@ impl<'a> JsonReader<'a> {
         let takes: Vec<_> = takes.collect();
         let mut first_column = 0;
         let records = wanted.iter().map(|wanted| {
-            let records = Records {
-                first_column,
-                own: wanted.own,
-                around: vec![Around::default(); wanted.around.len()],
-                ..Records::default()
-            };
+            let records = Records::new(first_column, wanted.own, wanted.around.len());
             first_column += wanted.fields.len();
             records
         });
         Self {
+            task,
             records: records.collect(),
             shapes: Shapes::default(),
             objects: 0,
-            longest: limits.field_bytes,
-            // Deeper documents would overflow the stack of another reader.
-            deepest: limits.json_depth.min(100) as u32,
-            by_line,
+            longest: rules.limits.field_bytes,
+            // The library that says what is wrong with a document goes no deeper.
+            deepest: rules.limits.json_depth.min(127) as u32,
+            skips: false,
+            by_line: rules.by_line,
             later: vec![Found::default(); takes.len()],
             takes,
             files: wanted.iter().map(|_| Vec::new()).collect(),
             wanted,
             scratch: Vec::new(),
+            unnoted: Vec::new(),
             stops: false,
             passed: Vec::new(),
             stopped: None,
+            lost: 0,
         }
     }
 
     /// Another reader that knows what this one knows, for another thread.
     pub(super) fn copy(&self) -> Self {
-        let records = self.records.iter().map(|records| Records {
-            first_column: records.first_column,
-            own: records.own,
-            around: vec![Around::default(); records.around.len()],
-            ..Records::default()
-        });
+        let records = self
+            .records
+            .iter()
+            .map(|records| Records::new(records.first_column, records.own, records.around.len()));
         Self {
-            wanted: self.wanted,
             shapes: self.shapes.clone(),
             objects: self.objects,
-            longest: self.longest,
-            deepest: self.deepest,
-            by_line: self.by_line,
             records: records.collect(),
             takes: self.takes.iter().map(Take::again).collect(),
             later: vec![Found::default(); self.later.len()],
             files: self.files.iter().map(|_| Vec::new()).collect(),
             scratch: Vec::new(),
+            unnoted: Vec::new(),
             stops: false,
             passed: Vec::new(),
             stopped: None,
+            ..*self
         }
     }
 
-    /// Read a whole document. `text` has [`scan::PADDING`] zeros after its `len` bytes.
-    pub(super) fn document(&mut self, text: &[u8], len: usize, file: usize) -> Read<()> {
-        self.begin();
+    /// Read a whole document. `text` has [`scan::PADDING`] zeros after its `len` bytes. Gives
+    /// what is wrong with it.
+    pub(super) fn document(&mut self, text: &[u8], len: usize, file: usize) -> Option<Failure> {
+        self.begin(file);
         if self.shapes.edges.len() > MANY_EDGES {
             self.shapes = Shapes::default();
         }
-        if self.by_line {
+        let read = self.admit(&text[..len]).and_then(|()| match self.by_line {
             // Blank lines may end a file, and stand nowhere else.
-            self.lines(text, 0, text[..len].trim_ascii_end().len())?;
-        } else {
-            self.whole(text, len)?;
+            true => self.lines(text, 0, text[..len].trim_ascii_end().len()),
+            false => self.whole(text, len),
+        });
+        if read.is_ok() {
+            for source in 0..self.wanted.len() {
+                let rows = self.records[source].rows;
+                let failure = self.fill_document(text, source, rows);
+                if let Some((order, error)) = failure {
+                    self.records[source].failed[0].all(0..rows, order, error);
+                }
+            }
         }
-        self.end(text, file)
+        let reached = self.reached(file, read);
+        self.verdict(&text[..len], vec![reached])
     }
 
-    fn begin(&mut self) {
+    /// Whether the values of a text are short enough, when the limit is so low that values are
+    /// not compared with it.
+    fn admit(&self, text: &[u8]) -> Walked<()> {
+        match self.longest >= SHORT || self.task.rules.admit(text).is_ok() {
+            true => Ok(()),
+            false => Err(Halt::Invalid),
+        }
+    }
+
+    /// Note what was read of `file` since [`JsonReader::begin`].
+    fn reached(&mut self, file: usize, read: Walked<()>) -> Reached {
+        let mut indexes = Vec::new();
+        let sources = (0..self.wanted.len()).map(|source| {
+            let records = &mut self.records[source];
+            if read == Err(Halt::NoArray) && indexes.is_empty() {
+                let around = records.around.iter().take(self.lost);
+                indexes.extend(around.map(|around| around.index));
+            }
+            let rows = records.rows;
+            let own = (
+                rows,
+                u64::from(records.elements),
+                std::mem::take(&mut records.failed[0]),
+            );
+            if read.is_err() {
+                self.complete(source);
+            }
+            self.note_file(source, file);
+            own
+        });
+        let sources = sources.collect();
+        Reached {
+            sources,
+            halt: read.err().map(|halt| (halt, indexes)),
+        }
+    }
+
+    /// Fill the columns of a source up where reading stopped inside a record, so that they are
+    /// equally long and what they hold can be measured like that of any table.
+    #[cold]
+    fn complete(&mut self, source: usize) {
+        let records = &mut self.records[source];
+        let takes = &mut self.takes[records.first_column..];
+        let takes = &mut takes[..self.wanted[source].fields.len()];
+        let before: usize = self.files[source].iter().map(|file| file.rows).sum();
+        let longest = takes.iter().map(|take| take.filling.len()).max();
+        let all = longest.unwrap_or(0).max(before + records.rows);
+        for take in takes {
+            let lacks = all - take.filling.len();
+            if lacks > 0 {
+                take.failed();
+                take.filling.repeat(lacks - 1);
+            }
+        }
+        records.rows = all - before;
+        let ends = &mut records.nest.ends;
+        let is_nested = !records.around.is_empty() && records.rows > 0;
+        if is_nested && ends.last().is_none_or(|end| *end < records.rows as u32) {
+            ends.push(records.rows as u32);
+            let around = records.around.iter().map(|around| around.index);
+            records.nest.around.extend(around);
+        }
+    }
+
+    /// What is wrong with a document that was read in `pieces`, if anything is. When several
+    /// sources read it, only that something is, because each has to be read by itself then.
+    pub(super) fn verdict(&self, text: &[u8], pieces: Vec<Reached>) -> Option<Failure> {
+        let mut all: Vec<_> = self
+            .wanted
+            .iter()
+            .map(|_| (0, FailedRows::default()))
+            .collect();
+        let mut elements = 0;
+        for piece in pieces {
+            let mut halt = piece.halt;
+            let before = elements;
+            for (at, (rows, own, failed)) in piece.sources.into_iter().enumerate() {
+                let (all_rows, all_failed) = &mut all[at];
+                all_failed.append(failed, *all_rows);
+                *all_rows += rows;
+                elements = before + own;
+                if self.wanted[at].arrays.len() > 1 && *all_rows > self.task.most[at] {
+                    halt = Some((Halt::TooMany, Vec::new()));
+                }
+            }
+            if halt.is_some() && self.wanted.len() > 1 {
+                return Some(self.something());
+            }
+            if let Some((halt, indexes)) = halt {
+                let rules = &self.task.rules;
+                let skips = self.skips.then(|| &self.wanted[0]);
+                let other = || match halt {
+                    Halt::NoArray => self.no_inner_array(&indexes, before),
+                    _ => err("RESOURCE_LIMIT", "source row count"),
+                };
+                return Some(Failure::of(boxed(rules.why(text, skips, halt, other))));
+            }
+        }
+        for (wanted, records) in self.wanted.iter().zip(&self.records) {
+            if wanted.has_array() && !records.found {
+                return Some(Failure::of(boxed(no_array(
+                    wanted.arrays[0],
+                    records.astray,
+                ))));
+            }
+        }
+        let wrong = all.into_iter().find(|(_, failed)| !failed.is_empty());
+        let (rows, failed) = wrong?;
+        if self.wanted.len() > 1 {
+            return Some(self.something());
+        }
+        Some(match failed.verdict()? {
+            Verdict::Refused(error) => Failure::of(error),
+            Verdict::Values(failures) => Failure {
+                usable: rows - failures.count(),
+                failures,
+                stop: None,
+            },
+        })
+    }
+
+    /// That something is wrong with a document for one of several sources. Nobody reads this.
+    fn something(&self) -> Failure {
+        let what = "a JSON document has to be read for each source by itself";
+        Failure::of(boxed(err("INTERNAL_ERROR", what)))
+    }
+
+    /// The error for an element that lacks the array with its records, at these `indexes` of
+    /// each array around it, where the outermost has `before` elements in other pieces.
+    fn no_inner_array(&self, indexes: &[u32], before: u64) -> Error {
+        use std::fmt::Write;
+        let wanted = &self.wanted[0];
+        let mut at = wanted.arrays[0].to_owned();
+        for (depth, index) in indexes.iter().enumerate() {
+            let index = u64::from(*index) + if depth == 0 { before } else { 0 };
+            let _ = match self.by_line && depth == 0 {
+                true => write!(at, "line:{}", index + 1),
+                false => write!(at, "/{index}"),
+            };
+            at += wanted.arrays[depth + 1];
+        }
+        let what = format!("missing or invalid JSON array at {at}");
+        err("INVALID_PROJECTION", what)
+    }
+
+    fn begin(&mut self, file: usize) {
+        self.skips = self.task.skips[file];
+        self.unnoted.clear();
         for records in &mut self.records {
             records.rows = 0;
             records.elements = 0;
+            // A document that is one record has no array to find.
             records.found = false;
+            records.astray = None;
+            records.failure = None;
+            records.failed.fill_with(FailedRows::default);
         }
         // Their positions go too, because those of a longer text are not in this one.
         self.later.fill(Found::default());
     }
 
     /// The edge whose value is the document. For lines it is the array of them all.
-    fn root(&mut self) -> Read<u32> {
+    fn root(&mut self) -> u32 {
         if self.shapes.edges.is_empty() {
             let wanted = self.wanted.iter().enumerate();
             let cursors: Vec<Cursor> = wanted.map(|(at, wanted)| (at, wanted.root)).collect();
-            self.shapes.edge(self.wanted, &[], 0, &cursors, 0)?;
+            let edge = self.shapes.edge(self.wanted, &[], 0, &cursors, 0);
+            edge.expect("there is room for the first note");
         }
-        Ok(0)
+        0
     }
 
     /// Read the value that the document is, up to its end.
-    fn whole(&mut self, text: &[u8], len: usize) -> Read<()> {
-        let root = self.root()?;
+    fn whole(&mut self, text: &[u8], len: usize) -> Walked<()> {
+        let root = self.root();
         let at = self.space(text, 0)?;
-        // A source without an array reads each document as one record.
-        let alone = self.wanted.iter().any(|wanted| wanted.elements.is_empty());
-        if alone && text[at] != b'{' {
-            return Err(GiveUp);
-        }
         for records in &mut self.records {
             records.filled = 0;
         }
@@ -680,28 +476,14 @@ impl<'a> JsonReader<'a> {
             return Ok(());
         }
         if self.space(text, at)? != len {
-            return Err(GiveUp);
+            return Err(Halt::Invalid);
         }
         for source in 0..self.wanted.len() {
-            if self.wanted[source].elements.is_empty() {
-                self.records[source].found = true;
+            // A source without an array reads each document as one record.
+            if !self.wanted[source].has_array() {
                 self.records[source].elements = 1;
-                self.end_record(source)?;
+                self.end_record(source);
             }
-        }
-        Ok(())
-    }
-
-    /// Finish the records of a document: those of each source, with the fields read once
-    /// for all.
-    fn end(&mut self, text: &[u8], file: usize) -> Read<()> {
-        for source in 0..self.wanted.len() {
-            if !self.records[source].found {
-                return Err(GiveUp);
-            }
-            let rows = self.records[source].rows;
-            self.fill_document(text, source, rows)?;
-            self.note_file(source, file);
         }
         Ok(())
     }
@@ -717,20 +499,29 @@ impl<'a> JsonReader<'a> {
         });
     }
 
-    /// Give `rows` records the fields that the document has once.
-    fn fill_document(&mut self, text: &[u8], source: usize, rows: usize) -> Read<()> {
-        let wanted = &self.wanted[source];
-        for &field in &wanted.document {
+    /// Give `rows` records the fields that the document has once. Gives the first of these
+    /// that failed, and why.
+    fn fill_document(
+        &mut self,
+        text: &[u8],
+        source: usize,
+        rows: usize,
+    ) -> Option<(u32, Box<Error>)> {
+        // Nothing reads them when there are no records.
+        if rows > 0 {
+            let wanted = self.wanted;
+            self.fill_later(text, source, &wanted[source].document, rows);
+        }
+        self.records[source].failure.take()
+    }
+
+    /// Give `rows` records the values of `fields` that waited for them.
+    fn fill_later(&mut self, text: &[u8], source: usize, fields: &[usize], rows: usize) {
+        for field in fields {
             let column = self.records[source].first_column + field;
-            let found = self.later[column];
-            // Nothing reads it when there are no records.
-            if rows == 0 {
-                continue;
-            }
-            self.give(text, column, found)?;
+            self.give(text, source, column, self.later[column]);
             self.takes[column].filling.repeat(rows - 1);
         }
-        Ok(())
     }
 
     /// Everything read since the last call, for each source.
@@ -750,10 +541,10 @@ impl<'a> JsonReader<'a> {
 
     /// Skip white space. Within a line it has no line ending.
     #[inline]
-    fn space(&self, text: &[u8], mut at: usize) -> Read<usize> {
+    fn space(&self, text: &[u8], mut at: usize) -> Walked<usize> {
         while matches!(text[at], b' ' | b'\n' | b'\r' | b'\t') {
             if self.by_line && text[at] == b'\n' {
-                return Err(GiveUp);
+                return Err(Halt::Invalid);
             }
             at += 1;
         }
@@ -769,7 +560,7 @@ impl<'a> JsonReader<'a> {
     }
 
     /// Read the object whose first key is at `at`, and give where it ends.
-    fn object(&mut self, text: &[u8], object: u32, at: usize) -> Read<usize> {
+    fn object(&mut self, text: &[u8], object: u32, at: usize) -> Walked<usize> {
         self.objects += 1;
         let this = self.objects;
         let mut walk = Walk {
@@ -785,24 +576,31 @@ impl<'a> JsonReader<'a> {
                 return Ok(end);
             }
             let expected = walk.expected & !SLOW;
-            let edge = if self.stands(text, expected, walk.at) {
-                expected
+            let (edge, value) = if self.stands(text, expected, walk.at) {
+                let len = self.shapes.edges[expected as usize].len as usize;
+                (expected, walk.at + len)
             } else {
                 match self.unexpected(text, object, walk.last, walk.at)? {
-                    Some(edge) => edge,
-                    None => return Ok(self.space(text, walk.at)? + 1),
+                    Key::Noted(edge, value) => (edge, value),
+                    Key::Unnoted(value) => {
+                        let (next, goes_on) = self.unnoted(text, object, this, value)?;
+                        if !goes_on {
+                            return Ok(next);
+                        }
+                        walk.at = next;
+                        continue;
+                    }
+                    Key::None => return Ok(self.space(text, walk.at)? + 1),
                 }
             };
             let key = self.shapes.edges[edge as usize].key;
             if key < walk.fresh && self.shapes.has_seen(edge, this) {
-                return Err(GiveUp);
+                return Err(Halt::Invalid);
             }
-            let noted = &mut self.shapes.edges[edge as usize];
-            noted.seen = this;
-            let mut at = walk.at + noted.len as usize;
+            self.shapes.edges[edge as usize].seen = this;
             walk.last = edge;
             walk.fresh = walk.fresh.max(key + 1);
-            at = self.value(text, edge, at)?;
+            let mut at = self.value(text, edge, value)?;
             if self.stopped.is_some() {
                 return Ok(at);
             }
@@ -813,46 +611,99 @@ impl<'a> JsonReader<'a> {
                 match text[at] {
                     b',' => {}
                     b'}' => return Ok(at + 1),
-                    _ => return Err(GiveUp),
+                    _ => return Err(Halt::Invalid),
                 }
             }
             walk.at = at + 1;
         }
     }
 
-    /// The edge at `at` when it is not the expected one. None when an empty object ends
-    /// there.
-    fn unexpected(&mut self, text: &[u8], object: u32, last: u32, at: usize) -> Read<Option<u32>> {
+    /// Read the value at `at` of a key in object `this` that there was no room to note, which
+    /// is in `scratch`. Gives what follows, and whether the object goes on there.
+    #[cold]
+    fn unnoted(&mut self, text: &[u8], object: u32, this: u64, at: usize) -> Walked<(usize, bool)> {
+        // Objects that began later have ended.
+        while self.unnoted.last().is_some_and(|(of, _)| *of > this) {
+            self.unnoted.pop();
+        }
+        if self.unnoted.last().is_none_or(|(of, _)| *of < this) {
+            self.unnoted.push((this, HashSet::new()));
+        }
+        let depth = self.shapes.objects[object as usize].depth;
+        let cursors = self.inside(object, &self.scratch);
+        let (_, keys) = self.unnoted.last_mut().expect("this object is there");
+        if !keys.insert(self.scratch.as_slice().into()) {
+            return Err(Halt::Invalid);
+        }
+        let after = self.any(text, at, &cursors, depth)?;
+        if self.stopped.is_some() {
+            return Ok((after, false));
+        }
+        self.after_value(text, after)
+    }
+
+    /// Go past the comma or the closing brace after the value that ends at `at`. Gives whether
+    /// the object goes on.
+    fn after_value(&self, text: &[u8], at: usize) -> Walked<(usize, bool)> {
+        let at = self.space(text, at)?;
+        match text[at] {
+            b',' => Ok((at + 1, true)),
+            b'}' => Ok((at + 1, false)),
+            _ => Err(Halt::Invalid),
+        }
+    }
+
+    /// Read the key at `at`, up to its value. Gives where its text is, whether that has
+    /// escapes, and where the value starts. None when there is no key.
+    fn key(&self, text: &[u8], at: usize) -> Walked<Option<(std::ops::Range<usize>, bool, usize)>> {
+        let quote = self.space(text, at)?;
+        if text[quote] != b'"' {
+            return Ok(None);
+        }
+        let (end, escaped) = self.string(text, quote + 1)?;
+        let colon = self.space(text, end + 1)?;
+        if text[colon] != b':' {
+            return Err(Halt::Invalid);
+        }
+        let value = self.space(text, colon + 1)?;
+        Ok(Some((quote + 1..end, escaped, value)))
+    }
+
+    /// The key at `at` when it is not the expected one.
+    fn unexpected(&mut self, text: &[u8], object: u32, last: u32, at: usize) -> Walked<Key> {
         let other = match self.shapes.edges.get(last as usize) {
             Some(edge) => edge.other_next,
             None => self.shapes.objects[object as usize].first[1],
         };
         let other = other & !SLOW;
         if self.stands(text, other, at) {
-            return Ok(Some(other));
+            let len = self.shapes.edges[other as usize].len as usize;
+            return Ok(Key::Noted(other, at + len));
         }
-        let quote = self.space(text, at)?;
-        if text[quote] != b'"' {
-            return match text[quote] {
-                b'}' if last == NONE => Ok(None),
-                _ => Err(GiveUp),
+        let Some((place, escaped, value)) = self.key(text, at)? else {
+            return match text[self.space(text, at)?] {
+                b'}' if last == NONE => Ok(Key::None),
+                _ => Err(Halt::Invalid),
             };
-        }
-        let (end, escaped) = self.string(text, quote + 1)?;
-        let colon = self.space(text, end + 1)?;
-        if text[colon] != b':' {
-            return Err(GiveUp);
-        }
-        let value = self.space(text, colon + 1)?;
+        };
         let mut key = std::mem::take(&mut self.scratch);
         key.clear();
         match escaped {
-            true => unescape(text, quote + 1, end, &mut key)?,
-            false => key.extend_from_slice(&text[quote + 1..end]),
+            true => unescape(text, place.start, place.end, &mut key)?,
+            false => key.extend_from_slice(&text[place]),
         }
         let edge = self.edge(object, &key, &text[at..value]);
+        let Some(edge) = edge else {
+            let known = self.shapes.objects[object as usize].keys.get(&*key);
+            // It has the note of the same key when that is written in another way.
+            let found = match known.and_then(|(_, edges)| edges.first()) {
+                Some(edge) => Key::Noted(*edge, value),
+                None => Key::Unnoted(value),
+            };
+            self.scratch = key;
+            return Ok(found);
+        };
         self.scratch = key;
-        let edge = edge?;
         let before = self.shapes.edges.get(last as usize).map(|edge| edge.key);
         let slow = self.shapes.edges[edge as usize].is_slow(before);
         let expected = if slow { edge | SLOW } else { edge };
@@ -866,39 +717,42 @@ impl<'a> JsonReader<'a> {
                 *first = [expected, first[0]];
             }
         }
-        Ok(Some(edge))
+        Ok(Key::Noted(edge, value))
     }
 
-    /// The edge of `key` written as `text` in an object, noted now if it is new.
-    fn edge(&mut self, object: u32, key: &[u8], text: &[u8]) -> Read<u32> {
-        let noted = &mut self.shapes.objects[object as usize];
-        let depth = noted.depth;
-        if let Some((_, edges)) = noted.keys.get(key) {
+    /// Where the value of `key` is in what the sources read, in the objects that `object` is.
+    fn inside(&self, object: u32, key: &[u8]) -> SmallVec<[Cursor; 2]> {
+        let cursors = self.shapes.objects[object as usize].cursors.iter();
+        let next = cursors.filter_map(|&(source, node)| {
+            let next = self.wanted[source].next(node, key)?;
+            Some((source, next))
+        });
+        next.collect()
+    }
+
+    /// The edge of `key` written as `text` in an object, noted now if it is new. None when
+    /// there is no room for that.
+    fn edge(&mut self, object: u32, key: &[u8], text: &[u8]) -> Option<u32> {
+        let noted = &self.shapes.objects[object as usize];
+        let (depth, known) = (noted.depth, noted.keys.get(key));
+        if let Some((_, edges)) = known {
             let mut edges = edges.iter().copied();
             if let Some(edge) = edges.find(|&edge| self.shapes.edges[edge as usize].is(text)) {
-                return Ok(edge);
+                return Some(edge);
             }
         }
-        let number = match noted.keys.get(key) {
-            Some((number, _)) => *number,
-            None => {
-                self.shapes.keys += 1;
-                let number = self.shapes.keys - 1;
-                noted.keys.insert(key.into(), (number, SmallVec::new()));
-                number
-            }
-        };
-        let cursors = noted.cursors.iter().filter_map(|&(source, node)| {
-            let mut next = self.wanted[source].nodes[node].next.iter();
-            let next = next.find(|(token, _)| token.as_bytes() == key);
-            next.map(|(_, next)| (source, *next))
-        });
-        let cursors: SmallVec<[Cursor; 2]> = cursors.collect();
+        let number = known.map_or(self.shapes.keys, |(number, _)| *number);
+        let is_new = known.is_none();
+        let cursors = self.inside(object, key);
         let edge = self
             .shapes
             .edge(self.wanted, text, number, &cursors, depth)?;
-        let noted = &mut self.shapes.objects[object as usize];
-        let (_, edges) = noted.keys.get_mut(key).expect("the key was just added");
+        let keys = &mut self.shapes.objects[object as usize].keys;
+        if is_new {
+            self.shapes.keys += 1;
+            keys.insert(key.into(), (number, SmallVec::new()));
+        }
+        let (_, edges) = keys.get_mut(key).expect("the key is there");
         edges.push(edge);
         // Go round from the first to the last, which is this one, and back.
         let first = edges[0];
@@ -906,26 +760,30 @@ impl<'a> JsonReader<'a> {
             self.shapes.edges[before as usize].twin = edge;
             self.shapes.edges[edge as usize].twin = first;
         }
-        Ok(edge)
+        Some(edge)
     }
 
     /// Read the value of `edge`, and give where it ends.
     #[inline]
-    fn value(&mut self, text: &[u8], edge: u32, at: usize) -> Read<usize> {
+    fn value(&mut self, text: &[u8], edge: u32, at: usize) -> Walked<usize> {
         match self.shapes.edges[edge as usize].to {
             Use::Skip => self.skip(text, edge, at),
             Use::Column { source, column } => {
                 self.records[source as usize].filled += 1;
-                self.column(text, column as usize, at)
+                self.column(text, edge, (source as usize, column as usize), at)
             }
             Use::Later(column) => {
+                if matches!(text[at], b'{' | b'[') {
+                    self.later[column as usize] = Found::of(Kind::Composite);
+                    return self.composite(text, edge, at);
+                }
                 let found = self.scalar(text, at)?;
                 self.later[column as usize] = found;
                 Ok(found.after())
             }
             Use::Records(uses) => match text[at] {
                 b'[' => self.array_of_records(text, edge, uses, at + 1),
-                _ => Err(GiveUp),
+                _ => self.unusual(text, edge, uses, at),
             },
             Use::Enter(uses) => match text[at] {
                 b'{' => {
@@ -940,18 +798,27 @@ impl<'a> JsonReader<'a> {
                 }
                 // Nothing is inside a value that is missing.
                 b'n' => Ok(word(text, at)?.end),
-                _ => Err(GiveUp),
+                _ => self.unusual(text, edge, uses, at),
             },
-            Use::Several(uses) => self.several(text, uses, at),
+            Use::Several(uses) => self.unusual(text, edge, uses, at),
         }
+    }
+
+    /// Read a value that is not what the sources expect at the nodes that `uses` says.
+    #[cold]
+    fn unusual(&mut self, text: &[u8], edge: u32, uses: u32, at: usize) -> Walked<usize> {
+        let cursors = self.shapes.cursors[uses as usize].clone();
+        let depth = self.shapes.edges[edge as usize].depth;
+        self.any(text, at, &cursors, depth)
     }
 
     /// Check a value that no field reads.
     #[inline]
-    fn skip(&mut self, text: &[u8], edge: u32, at: usize) -> Read<usize> {
+    fn skip(&mut self, text: &[u8], edge: u32, at: usize) -> Walked<usize> {
         match text[at] {
             b'0'..=b'9' if matches!(text[at + 1], b',' | b'}') => Ok(at + 1),
             b'0'..=b'9' | b'-' => self.number(text, at),
+            b'"' | b'{' | b'[' if self.skips => self.unread(text, at),
             b'"' => Ok(self.string(text, at + 1)?.0 + 1),
             b'{' => {
                 let object = match self.shapes.edges[edge as usize].object {
@@ -965,20 +832,37 @@ impl<'a> JsonReader<'a> {
         }
     }
 
-    fn new_object(&mut self, edge: u32, cursors: SmallVec<[Cursor; 2]>) -> Read<u32> {
-        let records = SmallVec::new();
-        self.shapes.object(edge, cursors, records, self.deepest)
+    /// Check an object or an array that stands where a field expects another value.
+    #[cold]
+    fn composite(&mut self, text: &[u8], edge: u32, at: usize) -> Walked<usize> {
+        if self.skips && text[at] == b'{' {
+            // It is what this source reads, so its keys are checked here too.
+            let depth = self.shapes.edges[edge as usize].depth;
+            return self.any_object(text, at + 1, &[], depth + 1);
+        }
+        self.skip(text, edge, at)
+    }
+
+    fn new_object(&mut self, edge: u32, cursors: SmallVec<[Cursor; 2]>) -> Walked<u32> {
+        let depth = self.shapes.edges[edge as usize].depth + 1;
+        if depth > self.deepest {
+            return Err(Halt::Invalid);
+        }
+        self.shapes.object(edge, cursors, SmallVec::new(), depth);
+        Ok(self.shapes.edges[edge as usize].object)
     }
 
     /// Check an array that no field reads anything of.
-    fn array(&mut self, text: &[u8], edge: u32, at: usize) -> Read<usize> {
+    fn array(&mut self, text: &[u8], edge: u32, at: usize) -> Walked<usize> {
         let element = match self.shapes.edges[edge as usize].array {
             NONE => {
                 let depth = self.shapes.edges[edge as usize].depth + 1;
                 if depth > self.deepest {
-                    return Err(GiveUp);
+                    return Err(Halt::Invalid);
                 }
-                let element = self.shapes.edge(self.wanted, &[], 0, &[], depth)?;
+                let Some(element) = self.shapes.edge(self.wanted, &[], 0, &[], depth) else {
+                    return self.any(text, at - 1, &[], depth - 1);
+                };
                 self.shapes.edges[edge as usize].array = element;
                 element
             }
@@ -994,42 +878,21 @@ impl<'a> JsonReader<'a> {
             match text[at] {
                 b',' => at = self.space(text, at + 1)?,
                 b']' => return Ok(at + 1),
-                _ => return Err(GiveUp),
+                _ => return Err(Halt::Invalid),
             }
         }
     }
 
-    /// A value that several fields read, or a field and something inside it.
-    #[cold]
-    fn several(&mut self, text: &[u8], uses: u32, at: usize) -> Read<usize> {
-        let cursors = self.shapes.cursors[uses as usize].clone();
-        let node = |&(source, node): &Cursor| &self.wanted[source].nodes[node];
-        let found = self.scalar(text, at)?;
-        let leads_on = cursors.iter().any(|cursor| !node(cursor).next.is_empty());
-        let has_array = cursors.iter().any(|cursor| node(cursor).array.is_some());
-        // Nothing is inside a value that is missing.
-        if has_array || leads_on && found.kind != Kind::Nothing {
-            return Err(GiveUp);
-        }
-        for (source, node) in cursors {
-            let wanted = &self.wanted[source];
-            for &field in &wanted.nodes[node].fields {
-                let column = self.records[source].first_column + field;
-                if wanted.is_own(field) {
-                    self.records[source].filled += 1;
-                    self.give(text, column, found)?;
-                } else {
-                    self.later[column] = found;
-                }
-            }
-        }
-        Ok(found.after())
-    }
-
-    /// Add the value at `at` to a column.
+    /// Add the value at `at` to a column of a source.
     #[inline]
-    fn column(&mut self, text: &[u8], column: usize, at: usize) -> Read<usize> {
-        match text[at] {
+    fn column(
+        &mut self,
+        text: &[u8],
+        edge: u32,
+        (source, column): (usize, usize),
+        at: usize,
+    ) -> Walked<usize> {
+        let (added, end) = match text[at] {
             b'"' => {
                 let (end, escaped) = self.string(text, at + 1)?;
                 if escaped {
@@ -1038,28 +901,34 @@ impl<'a> JsonReader<'a> {
                         start: at + 1,
                         end,
                     };
-                    self.give(text, column, found)?;
-                } else {
-                    self.takes[column].text(&text[at + 1..end], Form::Text)?;
+                    self.give(text, source, column, found);
+                    return Ok(end + 1);
                 }
-                Ok(end + 1)
+                let written = &text[at + 1..end];
+                (self.takes[column].text(written, Form::Text), end + 1)
             }
             b'0'..=b'9' | b'-' => {
                 let end = self.number(text, at)?;
-                self.takes[column].number(&text[at..end])?;
-                Ok(end)
+                (self.takes[column].number(&text[at..end]), end)
             }
-            b'{' | b'[' => Err(GiveUp),
+            b'{' | b'[' => {
+                self.give(text, source, column, Found::of(Kind::Composite));
+                return self.composite(text, edge, at);
+            }
             _ => {
                 let found = word(text, at)?;
-                self.give(text, column, found)?;
-                Ok(found.end)
+                self.give(text, source, column, found);
+                return Ok(found.end);
             }
+        };
+        if let Err(error) = added {
+            self.failed(source, column, error);
         }
+        Ok(end)
     }
 
     /// The value at `at`, which is no object or array.
-    fn scalar(&self, text: &[u8], at: usize) -> Read<Found> {
+    fn scalar(&self, text: &[u8], at: usize) -> Walked<Found> {
         match text[at] {
             b'"' => {
                 let (end, escaped) = self.string(text, at + 1)?;
@@ -1074,31 +943,47 @@ impl<'a> JsonReader<'a> {
                 start: at,
                 end: self.number(text, at)?,
             }),
-            b'{' | b'[' => Err(GiveUp),
             _ => word(text, at),
         }
     }
 
-    /// Add a value found before to a column.
-    fn give(&mut self, text: &[u8], column: usize, found: Found) -> Read<()> {
+    /// Add a value found before to a column of a source.
+    fn give(&mut self, text: &[u8], source: usize, column: usize, found: Found) {
         let take = &mut self.takes[column];
         let written = &text[found.start..found.end];
-        match found.kind {
-            Kind::Nothing => Ok(take.missing(None)?),
-            Kind::Text => Ok(take.text(written, Form::Text)?),
+        let added = match found.kind {
+            Kind::Text => take.text(written, Form::Text),
             Kind::Number => take.number(written),
-            Kind::True => take.boolean(true),
-            Kind::False => take.boolean(false),
             Kind::Escaped => {
                 self.scratch.clear();
-                unescape(text, found.start, found.end, &mut self.scratch)?;
-                Ok(take.text(&self.scratch, Form::Text)?)
+                let read = unescape(text, found.start, found.end, &mut self.scratch);
+                read.expect("the string is checked");
+                take.text(&self.scratch, Form::Text)
             }
+            kind => take.other(kind),
+        };
+        if let Err(error) = added {
+            self.failed(source, column, error);
+        }
+    }
+
+    /// Note that a column does not take the value it has for the record being read.
+    #[cold]
+    #[inline(never)]
+    fn failed(&mut self, source: usize, column: usize, error: Box<Error>) {
+        self.takes[column].failed();
+        let records = &mut self.records[source];
+        // A value that is right but has no room is found once all values are known.
+        let is_late = matches!(error.code.as_str(), "RESOURCE_LIMIT" | "INTERNAL_ERROR");
+        let order = (column - records.first_column) as u32 | u32::from(is_late) << 31;
+        let known = records.failure.as_ref();
+        if known.is_none_or(|(known, _)| order < *known) {
+            records.failure = Some((order, error));
         }
     }
 
     /// Read the elements of an array of records, from after its bracket.
-    fn array_of_records(&mut self, text: &[u8], edge: u32, uses: u32, at: usize) -> Read<usize> {
+    fn array_of_records(&mut self, text: &[u8], edge: u32, uses: u32, at: usize) -> Walked<usize> {
         let object = match self.shapes.edges[edge as usize].object {
             NONE => self.new_records(edge, uses)?,
             object => object,
@@ -1119,12 +1004,12 @@ impl<'a> JsonReader<'a> {
         }
         match self.elements(text, object, &mut at, Stop::Never)? {
             Ended::After(end) => Ok(end),
-            Ended::Before(_) => Err(GiveUp),
+            Ended::Before(_) => unreachable!("there is nowhere to stop"),
         }
     }
 
     /// Note the elements of the array that is the value of `edge`.
-    fn new_records(&mut self, edge: u32, uses: u32) -> Read<u32> {
+    fn new_records(&mut self, edge: u32, uses: u32) -> Walked<u32> {
         let cursors = self.shapes.cursors[uses as usize].clone();
         let records = cursors.iter().filter_map(|&(source, node)| {
             let depth = self.wanted[source].nodes[node].array?;
@@ -1134,12 +1019,19 @@ impl<'a> JsonReader<'a> {
         let elements = records.iter();
         let elements =
             elements.map(|&(source, depth)| (source, self.wanted[source].elements[depth]));
-        let elements = elements.collect();
+        let elements: SmallVec<[Cursor; 2]> = elements.collect();
+        let mut nodes = elements.iter();
+        let is_taken =
+            nodes.any(|&(source, node)| !self.wanted[source].nodes[node].fields.is_empty());
         // The array is one level, and its elements are the next.
-        self.shapes.edges[edge as usize].depth += 1;
-        let object = self.shapes.object(edge, elements, records, self.deepest);
-        self.shapes.edges[edge as usize].depth -= 1;
-        object
+        let depth = self.shapes.edges[edge as usize].depth + 1;
+        if depth > self.deepest {
+            return Err(Halt::Invalid);
+        }
+        let is_wrong = is_taken || depth == self.deepest;
+        let object = self.shapes.object(edge, elements, records, depth + 1);
+        object.is_wrong = is_wrong;
+        Ok(self.shapes.edges[edge as usize].object)
     }
 
     /// The source that reads something of the elements that are at `object`, and the depth
@@ -1162,19 +1054,37 @@ impl<'a> JsonReader<'a> {
     #[inline]
     fn begin_arrays(&mut self, object: u32) {
         let mut nth = 0;
-        while let Some((source, depth)) = self.reads(object, nth) {
+        while let Some(array) = self.reads(object, nth) {
             nth += 1;
-            let records = &mut self.records[source];
-            match depth.checked_sub(1) {
-                None => records.found = true,
-                Some(around) => records.around[around].found = true,
-            }
-            records.before = records.rows;
+            self.begin_array(array);
+        }
+    }
+
+    /// Note that an array of a source starts, which is at `depth` among those of its records.
+    fn begin_array(&mut self, (source, depth): (usize, usize)) {
+        let records = &mut self.records[source];
+        match depth.checked_sub(1) {
+            None => records.found = true,
+            Some(around) => records.around[around].found = true,
+        }
+        records.before = records.rows;
+    }
+
+    /// Note that an array ends of which `count` elements were read.
+    fn end_array(&mut self, (source, depth): (usize, usize), count: u32) {
+        let records = &mut self.records[source];
+        if depth == 0 {
+            records.elements += count;
+        }
+        if depth > 0 && depth == records.around.len() && records.rows > records.before {
+            records.nest.ends.push(records.rows as u32);
+            let around = records.around.iter().map(|around| around.index);
+            records.nest.around.extend(around);
         }
     }
 
     /// Read elements from the one at `at` until the array ends, or up to `stop`.
-    fn elements(&mut self, text: &[u8], object: u32, at: &mut usize, stop: Stop) -> Read<Ended> {
+    fn elements(&mut self, text: &[u8], object: u32, at: &mut usize, stop: Stop) -> Walked<Ended> {
         let stop = match stop {
             Stop::From(place) => place,
             Stop::Never => usize::MAX,
@@ -1184,8 +1094,8 @@ impl<'a> JsonReader<'a> {
             if *at >= stop {
                 break Ended::Before(*at);
             }
-            if text[*at] != b'{' {
-                return Err(GiveUp);
+            if index % CANCEL_EVERY == 0 && self.task.rules.cancel.load(Ordering::Relaxed) {
+                return Err(Halt::Cancelled);
             }
             *at = self.element(text, object, index, *at)?;
             index += 1;
@@ -1194,7 +1104,7 @@ impl<'a> JsonReader<'a> {
                 match text[*at] {
                     b',' => {}
                     b']' => break Ended::After(*at + 1),
-                    _ => return Err(GiveUp),
+                    _ => return Err(Halt::Invalid),
                 }
             }
             *at += 1;
@@ -1203,67 +1113,93 @@ impl<'a> JsonReader<'a> {
             }
         };
         let mut nth = 0;
-        while let Some((source, depth)) = self.reads(object, nth) {
+        while let Some(array) = self.reads(object, nth) {
             nth += 1;
-            let records = &mut self.records[source];
-            if depth == 0 {
-                records.elements += index;
-            }
-            if depth > 0 && depth == records.around.len() && records.rows > records.before {
-                records.nest.ends.push(records.rows as u32);
-                let around = records.around.iter().map(|around| around.index);
-                records.nest.around.extend(around);
-            }
+            self.end_array(array, index);
         }
         Ok(ended)
     }
 
-    /// Read element `index`, whose brace is at `at`, and give where it ends.
+    /// Read element `index`, which starts at `at`, and give where it ends.
     #[inline]
-    fn element(&mut self, text: &[u8], object: u32, index: u32, at: usize) -> Read<usize> {
+    fn element(&mut self, text: &[u8], object: u32, index: u32, at: usize) -> Walked<usize> {
         let mut nth = 0;
-        while let Some((source, depth)) = self.reads(object, nth) {
+        while let Some(array) = self.reads(object, nth) {
             nth += 1;
-            let records = &mut self.records[source];
-            if depth == records.around.len() {
-                records.filled = 0;
-                continue;
-            }
-            records.around[depth] = Around {
-                rows: records.rows,
-                index,
-                found: false,
-            };
-            let first = records.first_column;
-            for field in &self.wanted[source].around[depth] {
-                self.later[first + field] = Found::default();
-            }
+            self.begin_element(array, index);
         }
-        let end = self.object(text, object, at + 1)?;
-        let mut nth = 0;
-        while let Some((source, depth)) = self.reads(object, nth) {
-            nth += 1;
-            if depth == self.records[source].around.len() {
-                self.end_record(source)?;
-            } else {
-                self.end_around(text, source, depth)?;
+        let end = match text[at] {
+            b'{' if !self.shapes.objects[object as usize].is_wrong => {
+                self.object(text, object, at + 1)?
             }
+            _ => {
+                let noted = &self.shapes.objects[object as usize];
+                let (cursors, depth) = (noted.cursors.clone(), noted.depth - 1);
+                self.any(text, at, &cursors, depth)?
+            }
+        };
+        let mut nth = 0;
+        while let Some(array) = self.reads(object, nth) {
+            nth += 1;
+            self.end_element(text, array)?;
         }
         Ok(end)
     }
 
-    /// Finish a record: a field without a value is missing.
-    #[inline]
-    fn end_record(&mut self, source: usize) -> Read<()> {
+    /// Start an element of an array of a source.
+    #[inline(always)]
+    fn begin_element(&mut self, (source, depth): (usize, usize), index: u32) {
         let records = &mut self.records[source];
-        records.rows += 1;
-        if records.filled < records.own {
-            return self.fill_missing(source);
+        if depth == records.around.len() {
+            records.filled = 0;
+            return;
         }
+        records.around[depth] = Around {
+            rows: records.rows,
+            index,
+            found: false,
+        };
+        let first = records.first_column;
+        for field in &self.wanted[source].around[depth] {
+            self.later[first + field] = Found::default();
+        }
+    }
+
+    /// Finish an element of an array of a source: a record, or something with records inside.
+    #[inline(always)]
+    fn end_element(&mut self, text: &[u8], (source, depth): (usize, usize)) -> Walked<()> {
+        if depth < self.records[source].around.len() {
+            return self.end_around(text, source, depth);
+        }
+        self.end_record(source);
         Ok(())
     }
 
-    fn fill_missing(&mut self, source: usize) -> Read<()> {
+    /// Finish a record: a field without a value is missing.
+    #[inline]
+    fn end_record(&mut self, source: usize) {
+        let records = &mut self.records[source];
+        records.rows += 1;
+        if records.filled < records.own {
+            self.fill_missing(source);
+        }
+        if self.records[source].failure.is_some() {
+            self.end_failed(source);
+        }
+    }
+
+    /// Finish a record of which a value failed.
+    #[cold]
+    #[inline(never)]
+    fn end_failed(&mut self, source: usize) {
+        let records = &mut self.records[source];
+        if let Some((order, error)) = records.failure.take() {
+            let failed = records.failed.last_mut().expect("it has one at least");
+            failed.add(records.rows - 1, order, error);
+        }
+    }
+
+    fn fill_missing(&mut self, source: usize) {
         let first = self.records[source].first_column;
         let wanted = &self.wanted[source];
         // The columns of the record's own fields have as many values as each other.
@@ -1281,29 +1217,32 @@ impl<'a> JsonReader<'a> {
         };
         for column in own {
             if len(&self.takes[column]) < to {
-                self.takes[column].missing(None)?;
+                self.give(&[], source, column, Found::default());
             }
         }
-        Ok(())
     }
 
     /// Finish an element that has records inside it: they all have its fields.
-    fn end_around(&mut self, text: &[u8], source: usize, depth: usize) -> Read<()> {
+    fn end_around(&mut self, text: &[u8], source: usize, depth: usize) -> Walked<()> {
         let records = &self.records[source];
         let around = &records.around[depth];
         if !around.found {
-            return Err(GiveUp);
+            self.lost = depth + 1;
+            return Err(Halt::NoArray);
         }
-        let rows = records.rows - around.rows;
-        if rows == 0 {
+        let rows = around.rows..records.rows;
+        if rows.is_empty() {
             return Ok(());
         }
-        let first = records.first_column;
-        let wanted = &self.wanted[source];
-        for &field in &wanted.around[depth] {
-            let column = first + field;
-            self.give(text, column, self.later[column])?;
-            self.takes[column].filling.repeat(rows - 1);
+        let wanted = self.wanted;
+        self.fill_later(text, source, &wanted[source].around[depth], rows.len());
+        let records = &mut self.records[source];
+        if let Some((order, error)) = records.failure.take() {
+            records.failed[depth + 1].all(rows, order, error);
+        }
+        if !records.failed[depth + 1].is_empty() {
+            let inner = std::mem::take(&mut records.failed[depth + 1]);
+            records.failed[depth].append(inner, 0);
         }
         Ok(())
     }
@@ -1311,7 +1250,7 @@ impl<'a> JsonReader<'a> {
     /// Where the string that starts at `start` has its closing quote, and whether it has
     /// escapes.
     #[inline]
-    fn string(&self, text: &[u8], start: usize) -> Read<(usize, bool)> {
+    fn string(&self, text: &[u8], start: usize) -> Walked<(usize, bool)> {
         let mut at = start;
         let (mut escaped, mut foreign) = (false, false);
         loop {
@@ -1330,19 +1269,19 @@ impl<'a> JsonReader<'a> {
                     escaped = true;
                     at = escape(text, at + 1)?.1;
                 }
-                _ => return Err(GiveUp),
+                _ => return Err(Halt::Invalid),
             }
         }
         let valid = !foreign || std::str::from_utf8(&text[start..at]).is_ok();
         match valid && at - start <= self.longest {
             true => Ok((at, escaped)),
-            false => Err(GiveUp),
+            false => Err(Halt::Invalid),
         }
     }
 
     /// Where the number at `at` ends.
     #[inline]
-    fn number(&self, text: &[u8], at: usize) -> Read<usize> {
+    fn number(&self, text: &[u8], at: usize) -> Walked<usize> {
         let first = at + usize::from(text[at] == b'-');
         let digits = scan::Digits::of(scan::word(text, first));
         let end = first + digits.count();
@@ -1353,18 +1292,22 @@ impl<'a> JsonReader<'a> {
     }
 
     /// [`JsonReader::number`] for any number: its digits, a fraction and an exponent.
-    fn any_number(&self, text: &[u8], start: usize) -> Read<usize> {
+    fn any_number(&self, text: &[u8], start: usize) -> Walked<usize> {
         let digits = |mut at: usize| {
             let from = at;
             while text[at].is_ascii_digit() {
                 at += 1;
             }
-            if at == from { Err(GiveUp) } else { Ok(at) }
+            if at == from {
+                Err(Halt::Invalid)
+            } else {
+                Ok(at)
+            }
         };
         let first = start + usize::from(text[start] == b'-');
         let mut at = digits(first)?;
         if text[first] == b'0' && at > first + 1 {
-            return Err(GiveUp);
+            return Err(Halt::Invalid);
         }
         if text[at] == b'.' {
             at = digits(at + 1)?;
@@ -1375,89 +1318,20 @@ impl<'a> JsonReader<'a> {
         }
         match at - start <= self.longest {
             true => Ok(at),
-            false => Err(GiveUp),
+            false => Err(Halt::Invalid),
         }
     }
-}
-
-/// `true`, `false` or `null` at `at`.
-#[inline]
-fn word(text: &[u8], at: usize) -> Read<Found> {
-    let found = |kind, len| Found {
-        kind,
-        start: at,
-        end: at + len,
-    };
-    match &text[at..at + 5] {
-        [b'n', b'u', b'l', b'l', _] => Ok(found(Kind::Nothing, 4)),
-        [b't', b'r', b'u', b'e', _] => Ok(found(Kind::True, 4)),
-        b"false" => Ok(found(Kind::False, 5)),
-        _ => Err(GiveUp),
-    }
-}
-
-/// The character that the escape after the backslash before `at` stands for, and where the
-/// escape ends.
-#[cold]
-fn escape(text: &[u8], at: usize) -> Read<(char, usize)> {
-    let hex = |at: usize| -> Read<u32> {
-        text[at..at + 4].iter().try_fold(0, |code, &byte| {
-            let digit = char::from(byte).to_digit(16).ok_or(GiveUp)?;
-            Ok(code << 4 | digit)
-        })
-    };
-    let found = match text[at] {
-        byte @ (b'"' | b'\\' | b'/') => char::from(byte),
-        b'b' => '\u{8}',
-        b'f' => '\u{c}',
-        b'n' => '\n',
-        b'r' => '\r',
-        b't' => '\t',
-        b'u' => {
-            let first = hex(at + 1)?;
-            if let Some(found) = char::from_u32(first) {
-                return Ok((found, at + 5));
-            }
-            // Half of a pair, which must be followed by the other half.
-            let paired = first < 0xdc00 && text[at + 5] == b'\\' && text[at + 6] == b'u';
-            let second = if paired { hex(at + 7)? } else { 0 };
-            if !(0xdc00..0xe000).contains(&second) {
-                return Err(GiveUp);
-            }
-            let code = 0x10000 + ((first - 0xd800) << 10 | (second - 0xdc00));
-            let found = char::from_u32(code).ok_or(GiveUp)?;
-            return Ok((found, at + 11));
-        }
-        _ => return Err(GiveUp),
-    };
-    Ok((found, at + 1))
-}
-
-/// Add the string between `start` and `end` to `to`, without its escapes.
-fn unescape(text: &[u8], start: usize, end: usize, to: &mut Vec<u8>) -> Read<()> {
-    let mut at = start;
-    while at < end {
-        if text[at] != b'\\' {
-            to.push(text[at]);
-            at += 1;
-            continue;
-        }
-        let (found, after) = escape(text, at + 1)?;
-        to.extend_from_slice(found.encode_utf8(&mut [0; 4]).as_bytes());
-        at = after;
-    }
-    Ok(())
 }
 
 /// Lines of records, each a JSON value of its own.
 impl JsonReader<'_> {
     /// Read the lines of `text` from `at` to `end`, where a line ends or the file does.
-    fn lines(&mut self, text: &[u8], at: usize, end: usize) -> Read<()> {
-        let root = self.root()?;
+    fn lines(&mut self, text: &[u8], at: usize, end: usize) -> Walked<()> {
+        let root = self.root();
         let object = match self.shapes.edges[root as usize].object {
             NONE => match self.shapes.edges[root as usize].to {
                 Use::Records(uses) => self.new_records(root, uses)?,
-                _ => return Err(GiveUp),
+                _ => unreachable!("the lines are the records"),
             },
             object => object,
         };
@@ -1466,8 +1340,8 @@ impl JsonReader<'_> {
         let mut index = 0;
         while at < end {
             at = self.space(text, at)?;
-            if text[at] != b'{' {
-                return Err(GiveUp);
+            if index % CANCEL_EVERY == 0 && self.task.rules.cancel.load(Ordering::Relaxed) {
+                return Err(Halt::Cancelled);
             }
             at = self.element(text, object, index, at)?;
             index += 1;
@@ -1475,7 +1349,7 @@ impl JsonReader<'_> {
             match text[at] {
                 b'\n' => at += 1,
                 _ if at == end => {}
-                _ => return Err(GiveUp),
+                _ => return Err(Halt::Invalid),
             }
         }
         let mut nth = 0;
@@ -1493,17 +1367,15 @@ impl JsonReader<'_> {
         at: usize,
         end: usize,
         file: usize,
-    ) -> Read<()> {
-        self.begin();
-        self.lines(text, at, end)?;
-        for source in 0..self.wanted.len() {
-            self.note_file(source, file);
-        }
-        Ok(())
+    ) -> Reached {
+        self.begin(file);
+        let read = self.admit(&text[at..end]);
+        let read = read.and_then(|()| self.lines(text, at, end));
+        self.reached(file, read)
     }
 
     /// The line ending that only white space precedes.
-    fn line_end(&self, text: &[u8], mut at: usize) -> Read<usize> {
+    fn line_end(&self, text: &[u8], mut at: usize) -> Walked<usize> {
         while matches!(text[at], b' ' | b'\r' | b'\t') {
             at += 1;
         }
@@ -1520,17 +1392,24 @@ impl<'a> JsonReader<'a> {
         &mut self,
         text: &[u8],
         len: usize,
+        file: usize,
         passed: &[Passed],
-    ) -> Read<Option<(u32, usize)>> {
-        self.begin();
+    ) -> Next {
+        self.begin(file);
         self.stops = true;
         self.stopped = None;
         self.passed = passed.to_vec();
-        self.whole(text, len)?;
-        Ok(self.stopped.take())
+        let read = self.whole(text, len);
+        self.stops = false;
+        match (read, self.stopped.take()) {
+            (Err(halt), _) => Next::Halt(halt),
+            (Ok(()), Some((object, first))) => Next::Array(object, first),
+            (Ok(()), None) => Next::End,
+        }
     }
 
-    /// Read the elements of an outermost array from the one at `at`.
+    /// Read the elements of an outermost array from the one at `at`. Gives where they ended,
+    /// unless something is wrong before that.
     pub(super) fn part(
         &mut self,
         text: &[u8],
@@ -1538,15 +1417,12 @@ impl<'a> JsonReader<'a> {
         at: usize,
         stop: Stop,
         file: usize,
-    ) -> Read<Ended> {
-        self.begin();
+    ) -> (Option<Ended>, Reached) {
+        self.begin(file);
         self.begin_arrays(object);
         let mut at = at;
-        let ended = self.elements(text, object, &mut at, stop)?;
-        for source in 0..self.wanted.len() {
-            self.note_file(source, file);
-        }
-        Ok(ended)
+        let ended = self.elements(text, object, &mut at, stop);
+        (ended.ok(), self.reached(file, ended.map(drop)))
     }
 
     /// Where an element seems to start, at `from` or after it: an object with the first
@@ -1602,26 +1478,46 @@ impl<'a> JsonReader<'a> {
         }
     }
 
-    /// Whether every source found its array in the document that [`JsonReader::next_array`]
-    /// read, and the fields it has once, for the records in `parts`. Gives how much memory
-    /// these take.
-    pub(super) fn finish(&mut self, text: &[u8], parts: &mut [Vec<Part>]) -> Read<usize> {
-        let mut bytes = 0;
+    /// Give the records in `parts` the fields that the document has once, which
+    /// [`JsonReader::next_array`] read when it came to the end.
+    pub(super) fn finish(&mut self, text: &[u8], parts: &mut [Vec<Part>], reached: &mut [Reached]) {
         for source in 0..self.wanted.len() {
-            if !self.records[source].found {
-                return Err(GiveUp);
-            }
             let first = self.records[source].first_column;
-            for part in parts.iter_mut().map(|part| &mut part[source]) {
+            for (part, reached) in parts.iter_mut().zip(&mut *reached) {
+                let part = &mut part[source];
                 let rows = part.files.iter().map(|file| file.rows).sum();
-                self.fill_document(text, source, rows)?;
+                if let Some((order, error)) = self.fill_document(text, source, rows) {
+                    reached.sources[source].2.all(0..rows, order, error);
+                }
                 for &field in &self.wanted[source].document {
-                    let filling = self.takes[first + field].filled();
-                    bytes += filling.held_bytes();
-                    part.columns[field] = filling;
+                    part.columns[field] = self.takes[first + field].filled();
                 }
             }
         }
-        Ok(bytes)
+    }
+
+    /// Forget what the document has once, because it cannot be read to its end.
+    pub(super) fn forget(&mut self) {
+        self.later.fill(Found::default());
+    }
+
+    /// Why the document cannot be read on from outside of its arrays, as a piece of its own.
+    pub(super) fn halted(&mut self, halt: Halt, file: usize) -> Reached {
+        self.reached(file, Err(halt))
+    }
+}
+
+/// What [`JsonReader::next_array`] came to.
+pub(super) enum Next {
+    /// What is known of the elements of the array, and where the first one starts.
+    Array(u32, usize),
+    End,
+    Halt(Halt),
+}
+
+impl Reached {
+    /// Whether nothing after it can be read.
+    pub(super) fn is_last(&self) -> bool {
+        self.halt.is_some()
     }
 }

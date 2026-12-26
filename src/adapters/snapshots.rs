@@ -86,19 +86,6 @@ pub(super) fn sqlite_snapshots(
     Ok(snapshots)
 }
 
-/// Projections of the same nested document must see identical bytes.
-/// The deepest projection validates every subtree. Other projections can
-/// skip unselected subtrees because publication requires all reads to pass.
-pub(super) struct JsonSnapshot {
-    pub(super) object_version: Option<serde_json::Value>,
-    /// Bytes of the file.
-    pub(super) size: usize,
-    pub(super) access_us: u64,
-    pub(super) bytes: Arc<Vec<u8>>,
-    pub(super) fingerprint: String,
-    pub(super) owner: String,
-}
-
 /// What tells the documents of a run apart: the file, and how it is read.
 pub(crate) type DocumentKey = (Adapter, Vec<u8>);
 
@@ -146,17 +133,8 @@ pub(crate) fn nested_owners<'a>(
         .collect()
 }
 
-/// Read each document that several sources read, one of them the elements of its nested
-/// arrays, unless the sources in `read` have read it already.
-pub(super) fn nested_snapshots(
-    recipe: &Recipe,
-    bindings: &Bindings,
-    policy: &Policy,
-    read: &BTreeSet<String>,
-    total: &mut usize,
-    cancel: &AtomicBool,
-    cloud: &CloudInputs,
-) -> Result<BTreeMap<DocumentKey, JsonSnapshot>> {
+/// Fail when a source reads the elements of nested arrays from files that have none.
+pub(super) fn check_nested(recipe: &Recipe, bindings: &Bindings) -> Result<()> {
     for source in &recipe.sources {
         let binding = &bindings[&source.id];
         if !source.projection.each.is_empty() && !binding.adapter.reads_json() {
@@ -169,10 +147,25 @@ pub(super) fn nested_snapshots(
             ));
         }
     }
+    Ok(())
+}
+
+/// Read each document that several sources read, one of them the elements of its nested
+/// arrays, unless the sources in `read` have read it already. Its brackets and the length of
+/// its values are within the limits then.
+pub(super) fn nested_snapshots(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    read: &BTreeSet<String>,
+    total: &mut usize,
+    cancel: &AtomicBool,
+    cloud: &CloudInputs,
+) -> Result<BTreeMap<DocumentKey, Arc<Vec<u8>>>> {
+    check_nested(recipe, bindings)?;
     let mut snapshots = BTreeMap::new();
     let owners = nested_owners(recipe, bindings).into_iter();
     for (key, owner) in owners.filter(|(_, owner)| !read.contains(&owner.id)) {
-        let accessed = std::time::Instant::now();
         let binding = &bindings[&owner.id];
         let (number, path) = (1..)
             .zip(binding.path.iter())
@@ -180,20 +173,9 @@ pub(super) fn nested_snapshots(
             .expect("the document is a file of its owner");
         let subject = |e| tag_source(in_file(e, &binding.path, number), &owner.id);
         let file = cloud.read(path, policy, total, cancel).map_err(subject)?;
-        let size = file.bytes.len();
         let bytes = json_document(binding, file.bytes, cancel).map_err(subject)?;
         json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;
-        snapshots.insert(
-            key,
-            JsonSnapshot {
-                object_version: file.object_version,
-                size,
-                fingerprint: file.fingerprint,
-                access_us: micros(accessed),
-                bytes,
-                owner: owner.id.clone(),
-            },
-        );
+        snapshots.insert(key, bytes);
     }
     Ok(snapshots)
 }

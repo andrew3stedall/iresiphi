@@ -85,7 +85,7 @@ have to fit in `limits.retained_bytes`.
 
 Most files are read by `adapters/by_column.rs`, all of them on every thread of the run:
 
-- `by_column/json.rs`, `csv.rs` with `cells.rs`, `sheet.rs`, `arrays.rs` (Parquet and Arrow)
+- `by_column/json.rs` with `json/`, `csv.rs` with `cells.rs`, `sheet.rs`, `arrays.rs` (Parquet and Arrow)
   and `tables.rs` (SQLite) read the formats, `takes.rs` says which field goes into which
   column, and `checks.rs` checks the identities and limits.
 - `large_files.rs` shares one large file out over several threads, and `joining.rs` makes the
@@ -98,10 +98,20 @@ Most files are read by `adapters/by_column.rs`, all of them on every thread of t
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 
-A CSV file has no other reader. Its pieces are read at the same time and `pieces.rs` puts them
-in order, so what is wrong first in the source is reported, whichever thread was faster.
-`csv.rs` reads many records at once, and one at a time where some are not written right or have
-to be left out. `joining.rs` and `checks.rs` say what is wrong with the table.
+CSV, JSON and NDJSON files have no other reader. Their pieces are read at the same time and put
+in order, by `pieces.rs` for CSV files and by `json.rs` for documents, so what is wrong first in
+the source is reported, whichever thread was faster. `joining.rs` and `checks.rs` say what is
+wrong with the table.
+
+- `csv.rs` reads many records at once, and one at a time where some are not written right or
+  have to be left out.
+- `json.rs` knows most keys from its notes on the objects before (`json/notes.rs`), and
+  `json/wanted.rs` says what the sources take from a document. `json/unnoted.rs` reads any
+  value that the notes have no case for, and `json/scalars.rs` the ones without others inside.
+- `failed_rows.rs` keeps the records of a document whose values are wrong until the document is
+  known to be valid. When it is not, `json/wrong.rs` goes through it again to say why.
+- Sources with the same documents read them together. When something is wrong, each source reads
+  them again by itself, because the same document can be right for another.
 
 The readers of the other formats do not say what is wrong with a file. When one meets anything
 invalid or unusual it gives the source up, and the modules below read it one record at a time.
@@ -117,15 +127,15 @@ the order of the recipe and file by file, although they were read at the same ti
 - `loading.rs` reads one source's files in order, and `files.rs` opens each file or takes
   the bytes of a `Document` as they are. `decode.rs` collects decoded records and their
   value errors in file order, and `budgets.rs` checks the byte limits shared across sources.
-- `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it. `csv.rs` takes a CSV
-  file apart one record at a time, for `by_column/csv.rs` and for `inspect`.
+- `xlsx.rs` or `sqlite.rs` decodes it. `csv.rs` takes a CSV file apart one record at a time, for
+  `by_column/csv.rs` and for `inspect`, and `json.rs` has what both know of JSON documents.
   A SQLite file is held once and shared by every connection.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection
   and executes pushed eligibility filters and lookup key transfers.
   `columnar.rs` decodes Parquet and Arrow IPC into the same typed records.
   `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates.
   The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile (it does not currently execute pushed filters at the source).
-  `ndjson.rs` first turns lines into a JSON array, and `encodings.rs` turns the text of a
+  `ndjson.rs` turns lines into a JSON array for `inspect` and for errors, and `encodings.rs` turns the text of a
   CSV file into UTF-8.
 - `xlsx_place.rs` finds the cells of a workbook that a binding names by a sheet, a named
   range or a table, for both ways to read it.

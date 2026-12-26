@@ -22,7 +22,7 @@ pub(super) fn json_document(
 /// The lines of `file` as one JSON array. Each stays on its own line there, so that an
 /// error of the JSON reader names the line of the file. Blank lines may only end the
 /// file: skipping one elsewhere would hide a record that was lost.
-fn array_of_lines(file: &[u8], cancel: &AtomicBool) -> Result<Vec<u8>> {
+pub(super) fn array_of_lines(file: &[u8], cancel: &AtomicBool) -> Result<Vec<u8>> {
     const CHECK_EVERY: usize = 1024;
     let lines = file.trim_ascii_end();
     let mut array = Vec::with_capacity(lines.len() + lines.len() / 32 + 2);

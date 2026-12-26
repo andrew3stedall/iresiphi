@@ -3,7 +3,7 @@ use super::{
     budgets::limit,
     check_cancel,
     column_rows::RowSink,
-    decode::{Decoded, Refused, Shared, decode_records},
+    decode::{Decoded, Shared, decode_records},
     err,
     formats::{Format, Formats},
     values::value_from_text,
@@ -67,7 +67,7 @@ pub(super) fn read_xlsx(
     };
     let shared = Shared::new(source, reference);
     let first = place.header_row.saturating_add(1);
-    decode_records(policy, Refused::End, rows, |emit| {
+    decode_records(policy, rows, |emit| {
         for row in first..=end_row {
             check_cancel(cancel)?;
             if left_out.has(|column| sheet.plain_text(row, column as u32)) {

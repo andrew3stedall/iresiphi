@@ -156,36 +156,15 @@ impl Texts {
     /// The texts of `parts` one after another.
     pub(crate) fn join(parts: Vec<Filling>) -> Self {
         let rows: usize = parts.iter().map(Filling::len).sum();
-        let starts: Vec<usize> = parts
-            .iter()
-            .scan(0, |end, part| {
-                let start = *end;
-                *end += part.bytes.len();
-                Some(start)
-            })
-            .collect();
+        if let Some(texts) = Self::coded(&parts, rows) {
+            return texts;
+        }
         let size = parts.iter().map(|part| part.bytes.len()).sum::<usize>();
         let mut bytes = Vec::with_capacity(size + PADDING);
-        for part in &parts {
-            bytes.extend_from_slice(&part.bytes);
-        }
-        let arena = Arc::new(Arena::new(bytes));
-        if let Some((values, codes)) = shared_codes(&parts, &starts, &arena, rows) {
-            let mut all = Vec::with_capacity(rows);
-            for (part, codes) in parts.iter().zip(codes) {
-                let Cells::Coded(own) = &part.cells else {
-                    unreachable!("every part has codes")
-                };
-                all.extend(own.iter().map(|&code| codes[code as usize]));
-            }
-            let values = Arc::new(values);
-            return Self {
-                arena,
-                cells: TextCells::Coded { codes: all, values },
-            };
-        }
         let mut views = Vec::with_capacity(rows);
-        for (part, &start) in parts.iter().zip(&starts) {
+        for part in &parts {
+            let start = bytes.len();
+            bytes.extend_from_slice(&part.bytes);
             match &part.cells {
                 Cells::Coded(codes) => {
                     let values: Vec<_> = part.values.iter().map(|v| v.after(start)).collect();
@@ -195,50 +174,50 @@ impl Texts {
             }
         }
         Self {
-            arena,
+            arena: Arc::new(Arena::new(bytes)),
             cells: TextCells::Viewed(views),
         }
     }
-}
 
-/// The texts of `parts` with one code for each, and what the codes of each part become.
-/// None when a part has no codes, or when together they have too many texts.
-fn shared_codes(
-    parts: &[Filling],
-    starts: &[usize],
-    arena: &Arena,
-    rows: usize,
-) -> Option<(Vec<View>, Vec<Vec<u32>>)> {
-    if !parts
-        .iter()
-        .all(|part| matches!(part.cells, Cells::Coded(_)))
-    {
-        return None;
-    }
-    let mut known = Known::default();
-    let mut values = Vec::new();
-    let mut codes = Vec::with_capacity(parts.len());
-    for (part, &start) in parts.iter().zip(starts) {
-        let mut own = Vec::with_capacity(part.values.len());
-        for view in &part.values {
-            let view = view.after(start);
-            let text = arena.text(view).as_bytes();
-            let key = Known::key(text);
-            let same = |code: u32| arena.text(values[code as usize]).as_bytes() == text;
-            own.push(match known.find(key, same) {
-                Ok(code) => code,
-                Err(slot) => {
-                    if too_many(values.len(), rows) {
-                        return None;
+    /// The texts of `parts`, which have so many `rows`, each held once however many parts have
+    /// it. None when a part has no codes, or when together they have too many texts.
+    fn coded(parts: &[Filling], rows: usize) -> Option<Self> {
+        let codes = parts.iter().map(|part| match &part.cells {
+            Cells::Coded(codes) => Some(codes),
+            Cells::Viewed(_) => None,
+        });
+        let codes = codes.collect::<Option<Vec<_>>>()?;
+        let mut known = Known::default();
+        let (mut bytes, mut values) = (Vec::new(), Vec::new());
+        let mut all = Vec::with_capacity(rows);
+        for (part, codes) in parts.iter().zip(codes) {
+            // What the codes of this part become.
+            let mut own = Vec::with_capacity(part.values.len());
+            for view in &part.values {
+                let text = &part.bytes[view.start()..][..view.len()];
+                let key = Known::key(text);
+                let same = |code: u32| is_text(&bytes, values[code as usize], text);
+                own.push(match known.find(key, same) {
+                    Ok(code) => code,
+                    Err(slot) => {
+                        if too_many(values.len(), rows) {
+                            return None;
+                        }
+                        values.push(append(&mut bytes, text)?);
+                        known.add(slot, key)
                     }
-                    values.push(view);
-                    known.add(slot, key)
-                }
-            });
+                });
+            }
+            all.extend(codes.iter().map(|&code| own[code as usize]));
         }
-        codes.push(own);
+        Some(Self {
+            arena: Arc::new(Arena::new(bytes)),
+            cells: TextCells::Coded {
+                codes: all,
+                values: Arc::new(values),
+            },
+        })
     }
-    Some((values, codes))
 }
 
 /// Most different texts of a column that are looked up even when few of them are repeated.
