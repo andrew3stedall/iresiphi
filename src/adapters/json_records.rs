@@ -10,20 +10,17 @@
 //! that a large file's values are never all held at once. An error in the rest of
 //! the document still outranks any error about a record: a read in order goes on
 //! checking after a record was refused.
-//!
-//! The document is parsed on the caller's thread. Others turn the projected values of its
-//! records into those of the fields.
 use super::{
     check_cancel,
     column_rows::RowSink,
-    decode::{CHUNK_ROWS, Decoded, Refused, Shared, Split, decode_records, runs},
+    decode::{CHUNK_ROWS, Decoded, Refused, Shared, decode_records},
     err,
     formats::{Format, Formats},
     json::{invalid_json, json_pointer_tokens},
     values::{misfit, value_from_text},
 };
 use crate::model::Value;
-use crate::model::{Error, Field, Result, Source, SourceReference, Type};
+use crate::model::{Error, Field, Policy, Result, Source, SourceReference, Type};
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::{
     borrow::Cow,
@@ -692,9 +689,9 @@ pub(super) fn decode(
     formats: &Formats,
     bytes: &[u8],
     reference: &SourceReference,
+    policy: &Policy,
     cancel: &AtomicBool,
     scan: Scan,
-    split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<()> {
     let fields: Vec<(&String, &Field, Format<'_>)> = source
@@ -822,25 +819,18 @@ pub(super) fn decode(
         Ok(())
     };
     let template = Shared::new(source, reference);
-    let build = |batch: &Batch,
-                 run: std::ops::Range<usize>,
-                 own: Vec<Found>,
-                 emit: &mut dyn FnMut(Decoded) -> Result<()>| {
+    let build = |batch: &Batch, own: Vec<Found>, emit: &mut dyn FnMut(Decoded) -> Result<()>| {
         let Batch {
             first,
             locations,
             parents,
             shared,
-            ..
+            count,
         } = batch;
-        let template = template.copy();
         let mut own = own.into_iter();
-        let mut group = locations.partition_point(|(end, _)| *end <= run.start);
-        let mut positions: Vec<_> = parents
-            .iter()
-            .map(|values| values.partition_point(|(end, _)| *end <= run.start))
-            .collect();
-        for index in run {
+        let mut group = 0;
+        let mut positions = vec![0; parents.len()];
+        for index in 0..*count {
             if index % 256 == 0 {
                 check_cancel(cancel)?;
             }
@@ -906,22 +896,7 @@ pub(super) fn decode(
         }
         Ok(())
     };
-    let width = record_fields.len();
-    decode_records(
-        split,
-        |submit| {
-            parse(&mut |batch, own| {
-                let batch = Arc::new(batch);
-                let mut own = own.into_iter();
-                runs(batch.count).try_for_each(|run| {
-                    let own = own.by_ref().take(run.len() * width).collect();
-                    submit((Arc::clone(&batch), run, own))
-                })
-            })
-        },
-        |(batch, run, own), emit| build(&batch, run, own, emit),
-        cancel,
-        Refused::ReadOn,
-        rows,
-    )
+    decode_records(policy, Refused::ReadOn, rows, |emit| {
+        parse(&mut |batch, own| build(&batch, own, emit))
+    })
 }

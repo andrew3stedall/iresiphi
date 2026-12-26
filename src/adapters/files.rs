@@ -5,7 +5,7 @@ use crate::model::*;
 use std::fs::File;
 use std::io::Read;
 use std::panic::resume_unwind;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -275,12 +275,104 @@ fn is_windows_reparse(metadata: &std::fs::Metadata) -> bool {
 }
 
 /// The bytes of one input, with what identifies them.
+#[derive(Clone)]
 pub(super) struct Input {
     pub(super) bytes: Arc<Vec<u8>>,
     /// SHA-256 of `bytes`.
     pub(super) fingerprint: String,
     /// The version identifiers supplied by an object store.
     pub(super) object_version: Option<serde_json::Value>,
+}
+
+/// The cloud inputs already opened by the fast readers, retained for a diagnostic retry.
+#[derive(Default)]
+pub(super) struct CloudInputs(Mutex<CloudReads>);
+
+#[derive(Default)]
+struct CloudReads {
+    files: std::collections::BTreeMap<PathBuf, Result<Input>>,
+    total: usize,
+}
+
+pub(super) fn cloud_uri(file: &SourceFile) -> Option<&str> {
+    file.path()?
+        .to_str()
+        .filter(|uri| super::cloud_auth::is_cloud_uri_str(uri))
+}
+
+impl CloudInputs {
+    pub(super) fn open(
+        &self,
+        file: &SourceFile,
+        policy: &Policy,
+        cancel: &AtomicBool,
+    ) -> Result<Input> {
+        if let Some(cached) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .files
+            .get(file.name())
+            .cloned()
+        {
+            return cached;
+        }
+        let mut own_total = 0;
+        let read = read_bytes_observed(file, policy, &mut own_total, cancel);
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cache.files.get(file.name()) {
+            return cached.clone();
+        }
+        match &read {
+            Ok(input) => {
+                let next = cache.total.saturating_add(input.bytes.len());
+                // The ordered reader accounts against the aggregate budget in source order.
+                limit(
+                    next <= policy.limits.input_bytes,
+                    "aggregate encoded input bytes",
+                )?;
+                cache.total = next;
+                cache.files.insert(file.name().clone(), read.clone());
+            }
+            Err(error) if !matches!(error.code.as_str(), "RESOURCE_LIMIT" | "CANCELLED") => {
+                cache.files.insert(file.name().clone(), read.clone());
+            }
+            Err(_) => {}
+        }
+        read
+    }
+
+    pub(super) fn read(
+        &self,
+        file: &SourceFile,
+        policy: &Policy,
+        total: &mut usize,
+        cancel: &AtomicBool,
+    ) -> Result<Input> {
+        check_cancel(cancel)?;
+        if cloud_uri(file).is_some() {
+            let cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(input) = cache.files.get(file.name()) {
+                let input = input.clone()?;
+                *total = total.saturating_add(input.bytes.len());
+                limit(
+                    *total <= policy.limits.input_bytes,
+                    "aggregate encoded input bytes",
+                )?;
+                return Ok(input);
+            }
+        }
+        read_bytes_observed(file, policy, total, cancel)
+    }
+
+    /// Keep only the objects that may still be needed by the ordered readers.
+    pub(super) fn keep(&self, needed: &std::collections::BTreeSet<&PathBuf>) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .files
+            .retain(|file, _| needed.contains(file));
+    }
 }
 
 /// The bytes of one input, for a caller that needs no fingerprint.

@@ -6,7 +6,7 @@ use super::{
     by_column::{self, Sizes},
     check_cancel,
     column_rows::check_held,
-    files::open_permitted,
+    files::{CloudInputs, cloud_uri, open_permitted},
     loading::{Load, SourceReader},
     snapshots::{SqliteSnapshot, nested_snapshots, sqlite_snapshots},
     sqlite, tag_source,
@@ -69,6 +69,7 @@ fn materialize_sources(
         json: &BTreeMap::new(),
         checked: &BTreeMap::new(),
         cancel,
+        cloud: &CloudInputs::default(),
     };
     let threads = crate::parallel::workers();
     // One thread does one thing after another, so it hashes each file when it has read it.
@@ -93,10 +94,26 @@ pub(super) fn read_all(
         ..
     } = *run;
     let read: BTreeSet<String> = by_column.keys().cloned().collect();
+    let remote = bindings
+        .iter()
+        .filter(|(source, _)| !read.contains(*source))
+        .flat_map(|(_, binding)| binding.path.iter())
+        .filter(|file| cloud_uri(file).is_some())
+        .map(SourceFile::name)
+        .collect();
+    run.cloud.keep(&remote);
     let mut used = Used::default();
     check_sizes(recipe, bindings, policy, &read, cancel)?;
     let snapshots = sqlite_snapshots(recipe, bindings, policy, &read, &mut used.input, cancel)?;
-    let json = nested_snapshots(recipe, bindings, policy, &read, &mut used.input, cancel)?;
+    let json = nested_snapshots(
+        recipe,
+        bindings,
+        policy,
+        &read,
+        &mut used.input,
+        cancel,
+        run.cloud,
+    )?;
     let checked = local_groups(recipe, bindings, policy, plan, &snapshots, cancel)?;
     let reader = SourceReader {
         snapshots: &snapshots,
@@ -104,7 +121,6 @@ pub(super) fn read_all(
         checked: &checked,
         ..*run
     };
-    let threads = crate::parallel::workers();
     let mut kept = Kept::default();
     for source in reading_order(recipe, plan) {
         check_cancel(cancel).map_err(|e| tag_source(e, &source.id))?;
@@ -114,13 +130,7 @@ pub(super) fn read_all(
                     .map_err(|e| tag_source(e, &source.id))?;
                 load
             }
-            None => reader.load(
-                source,
-                &bindings[&source.id],
-                &kept.rows,
-                &mut used,
-                threads,
-            )?,
+            None => reader.load(source, &bindings[&source.id], &kept.rows, &mut used)?,
         };
         kept.add(source, load);
     }

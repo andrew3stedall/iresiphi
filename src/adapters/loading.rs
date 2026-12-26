@@ -6,10 +6,9 @@ use super::{
     budgets::Used,
     column_rows::{ColumnCollector, RowSink, check_held},
     csv::read_csv,
-    decode::{SPLIT_BYTES, Split},
     encodings::to_utf8,
     err,
-    files::{Input, read_bytes_observed},
+    files::{CloudInputs, Input},
     formats::Formats,
     identities::check_identities,
     json::json_preflight,
@@ -50,6 +49,7 @@ pub(super) struct SourceReader<'a> {
     /// What the source-side checks of each reduced group found, by source.
     pub(super) checked: &'a BTreeMap<String, sqlite::Checked>,
     pub(super) cancel: &'a AtomicBool,
+    pub(super) cloud: &'a CloudInputs,
 }
 
 /// The bytes of one file of a source, and what opening them took.
@@ -185,7 +185,7 @@ impl SourceRead {
 }
 
 impl SourceReader<'_> {
-    /// Read and check `source` on up to `threads` threads, counting on from `used`.
+    /// Read and check `source`, counting on from `used`.
     /// `delivered` holds the records a transfer takes its keys from.
     pub(super) fn load(
         &self,
@@ -193,7 +193,6 @@ impl SourceReader<'_> {
         binding: &Binding,
         delivered: &BTreeMap<String, HeldRows>,
         used: &mut Used,
-        threads: usize,
     ) -> Result<Load> {
         let SourceReader { policy, cancel, .. } = *self;
         let subject = |e: Error| tag_source(e, &source.id);
@@ -213,14 +212,7 @@ impl SourceReader<'_> {
         let mut reads = Vec::with_capacity(binding.path.count());
         for (number, path) in (1..).zip(binding.path.iter()) {
             let of_file = (number, path);
-            let read = self.read_one(
-                &reading,
-                of_file,
-                &mut transfer,
-                used,
-                &mut collector,
-                threads,
-            );
+            let read = self.read_one(&reading, of_file, &mut transfer, used, &mut collector);
             reads.push(read.map_err(|e| subject(in_file(e, &binding.path, number)))?);
         }
         let finishing = std::time::Instant::now();
@@ -278,7 +270,6 @@ impl SourceReader<'_> {
         reading: &Reading<'_>,
         opened: &Opened<'_>,
         reference: &SourceReference,
-        split: Split<'_>,
         used: &mut Used,
         rows: &mut dyn RowSink,
     ) -> Result<usize> {
@@ -308,13 +299,11 @@ impl SourceReader<'_> {
                     by_line,
                 };
                 json_records::decode(
-                    source, &formats, bytes, reference, cancel, scan, split, rows,
+                    source, &formats, bytes, reference, policy, cancel, scan, rows,
                 )?;
                 Ok(0)
             }
-            Adapter::Csv => read_csv(
-                source, binding, bytes, reference, policy, cancel, split, rows,
-            ),
+            Adapter::Csv => read_csv(source, binding, bytes, reference, policy, cancel, rows),
             Adapter::Xlsx => read_xlsx(
                 source,
                 binding,
@@ -323,7 +312,6 @@ impl SourceReader<'_> {
                 policy,
                 &mut used.expanded,
                 cancel,
-                split,
                 rows,
             ),
             _ => {
@@ -341,7 +329,6 @@ impl SourceReader<'_> {
         transfer: &mut Option<KeyTransfer>,
         used: &mut Used,
         collector: &mut ColumnCollector<'_>,
-        threads: usize,
     ) -> Result<OneRead> {
         let Reading {
             source,
@@ -383,14 +370,7 @@ impl SourceReader<'_> {
                 of_source, database, &reference, admission, transfer, collector,
             )?);
         } else {
-            let split = Split {
-                policy: self.policy,
-                threads: match opened.file.len() < SPLIT_BYTES {
-                    true => 1,
-                    false => threads,
-                },
-            };
-            left_out = self.decode(reading, &opened, &reference, split, used, collector)?;
+            left_out = self.decode(reading, &opened, &reference, used, collector)?;
         }
         let mut read = opened.into_read(source, binding, left_out, parsing);
         read.file.rows = collector.count() - before;
@@ -586,7 +566,9 @@ impl SourceReader<'_> {
             bytes: file,
             fingerprint,
             object_version,
-        } = read_bytes_observed(path, self.policy, &mut used.input, self.cancel)?;
+        } = self
+            .cloud
+            .read(path, self.policy, &mut used.input, self.cancel)?;
         let size = file.len();
         let file = match binding.adapter {
             Adapter::Csv => {

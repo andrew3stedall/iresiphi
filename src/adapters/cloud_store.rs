@@ -509,6 +509,10 @@ pub(crate) fn read_cloud_bytes(
             before.size <= policy_owned.limits.file_bytes as u64,
             "encoded file bytes",
         )?;
+        limit(
+            before.size <= policy_owned.limits.input_bytes.saturating_sub(start_total) as u64,
+            "aggregate encoded input bytes",
+        )?;
         let get_opts = GetOptions {
             if_match: before.e_tag.clone(),
             ..Default::default()

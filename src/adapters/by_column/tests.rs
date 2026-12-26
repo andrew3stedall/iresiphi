@@ -735,6 +735,7 @@ fn compare_files(
     };
     let plan = crate::placement::plan(&recipe, &bindings, &policy).unwrap();
     let run = SourceReader {
+        cloud: &crate::adapters::files::CloudInputs::default(),
         recipe: &recipe,
         bindings: &bindings,
         policy: &policy,

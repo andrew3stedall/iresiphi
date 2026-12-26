@@ -51,7 +51,15 @@ pub fn inspect_schemas_with_cancel(
     let plan = crate::placement::plan(recipe, bindings, policy)?;
     let none_read = Default::default();
     let snapshots = sqlite_snapshots(recipe, bindings, policy, &none_read, &mut total, cancel)?;
-    let json = nested_snapshots(recipe, bindings, policy, &none_read, &mut total, cancel)?;
+    let json = nested_snapshots(
+        recipe,
+        bindings,
+        policy,
+        &none_read,
+        &mut total,
+        cancel,
+        &super::files::CloudInputs::default(),
+    )?;
     // Schema checks for different grains can borrow the same validated
     // root span. Keep errors in source order and check each projection.
     let mut roots = BTreeMap::new();
@@ -161,7 +169,7 @@ fn inspect_schema(
         Adapter::Xlsx => {
             let settings = xlsx_settings(source, binding)?;
             let bytes = read()?;
-            xlsx_preflight(&bytes, &policy.limits, expanded, cancel, None)?;
+            xlsx_preflight(&bytes, &policy.limits, expanded, cancel)?;
             inspect_xlsx(source, &bytes, &settings, policy)
         }
         Adapter::Json | Adapter::Ndjson => {
