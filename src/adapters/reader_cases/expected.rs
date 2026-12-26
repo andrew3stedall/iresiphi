@@ -1,7 +1,8 @@
 //! Random files read as they were before. What each came to is kept in
 //! `tests/fixtures/expected_reads.txt`: a digest of every record with its place and what was
 //! written for it, or of every word of the error. The first ones come from reading one record
-//! after another, so they do not depend on how a file is split between threads.
+//! after another, so they do not depend on how a file is split between threads. What inspecting
+//! a file finds is kept in the same way.
 //!
 //! A line has the digest of what was read, and then that of what came out. After a change that
 //! is meant to give something else, run this with `IRESIPHI_WRITE_EXPECTED=1` to write the
@@ -17,6 +18,7 @@ use super::{KINDS, SHEETS, arrays::arrays_case, databases::database, seeded};
 use crate::adapters::{
     bindings::binding_identity,
     by_column::{self, Sizes},
+    contents::inspect,
     files::CloudInputs,
     loading::SourceReader,
     materialize::read_all,
@@ -112,14 +114,49 @@ impl Input {
 
     /// What reading the files gives, on so many threads, or one record after another.
     fn read(&self, limits: &Limits, threads: Option<usize>) -> Json {
-        let shown = self.read_with(limits, true, threads);
-        match shown[0] == "error" {
-            true => json!([shown, self.read_with(limits, false, threads)]),
-            false => shown,
+        let read = |values| {
+            self.with_files(limits, values, |recipe, bindings, policy| {
+                read_with(recipe, bindings, policy, threads)
+            })
+        };
+        match read(true) {
+            shown if shown[0] == "error" => json!([shown, read(false)]),
+            shown => shown,
         }
     }
 
-    fn read_with(&self, limits: &Limits, values: bool, threads: Option<usize>) -> Json {
+    /// What is found in the files without a recipe. With `keyed`, also what is found when the
+    /// first column of the table with the most rows is its key.
+    fn inspect(&self, limits: &Limits, keyed: bool) -> Json {
+        let inspect = |values| {
+            self.with_files(limits, values, |_, bindings, policy| {
+                let mut binding = bindings.values().next().unwrap().clone();
+                binding.settings.remove("table");
+                let whole = inspect(&binding, &[], policy)?;
+                let largest = whole.tables.iter().max_by_key(|table| table.rows);
+                let column = largest.and_then(|table| table.columns.first());
+                let again = column.filter(|_| keyed).map(|column| {
+                    match inspect(&binding, std::slice::from_ref(&column.name), policy) {
+                        Ok(contents) => json!(contents),
+                        Err(error) => json!(error),
+                    }
+                });
+                Ok(json!([whole, again]))
+            })
+        };
+        match inspect(true) {
+            shown if shown[0] == "error" => json!([shown, inspect(false)]),
+            shown => shown,
+        }
+    }
+
+    /// What `act` gives when the files are there, without what differs from run to run.
+    fn with_files(
+        &self,
+        limits: &Limits,
+        values: bool,
+        act: impl FnOnce(&Recipe, &Bindings, &Policy) -> Result<Json>,
+    ) -> Json {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let size = self.files.iter().map(Vec::len).sum::<usize>();
@@ -157,44 +194,14 @@ impl Input {
             limits: limits.clone(),
             ..Policy::default()
         };
-        let plan = crate::placement::plan(&recipe, &bindings, &policy).unwrap();
-        let run = SourceReader {
-            cloud: &CloudInputs::default(),
-            recipe: &recipe,
-            bindings: &bindings,
-            policy: &policy,
-            plan: &plan,
-            snapshots: &BTreeMap::new(),
-            json: &BTreeMap::new(),
-            cancel: &AtomicBool::new(false),
-        };
-        let hashing = Hashing::new(threads.unwrap_or(1) - 1);
-        let read = || {
-            let by_column = threads.map_or_else(BTreeMap::new, |threads| {
-                by_column::read(&run, threads, Sizes::SMALL, &hashing)
-            });
-            read_all(&run, by_column)
-        };
-        let found = match catch_unwind(AssertUnwindSafe(read)) {
+        let found = match catch_unwind(AssertUnwindSafe(|| act(&recipe, &bindings, &policy))) {
             // The libraries that decode such files panic for some that are broken.
             Err(_) if matches!(self.adapter, Adapter::Parquet | Adapter::Arrow) => {
                 json!(["panic"])
             }
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(Err(error)) => json!(["error", error]),
-            Ok(Ok(mut kept)) => {
-                kept.late.settle(&mut kept.reads);
-                let sources = recipe.sources.iter().map(|source| {
-                    let mut read = json!(kept.reads[&source.id]);
-                    for volatile in ["access_us", "parse_us"] {
-                        read.as_object_mut().unwrap().remove(volatile);
-                    }
-                    let rows = kept.rows[&source.id].iter();
-                    let rows = rows.map(|row| json!([row.reference(), row.location(), row.row()]));
-                    json!([source.id, read, rows.collect::<Vec<_>>()])
-                });
-                json!(["read", sources.collect::<Vec<_>>()])
-            }
+            Ok(Ok(found)) => json!(["read", found]),
         };
         // What says where the files are differs from run to run.
         let mut text = found.to_string();
@@ -207,6 +214,42 @@ impl Input {
         text = text.replace(root.to_str().unwrap(), "<root>");
         serde_json::from_str(&text).unwrap()
     }
+}
+
+/// Every record that `recipe` reads, on so many threads, or one record after another.
+fn read_with(
+    recipe: &Recipe,
+    bindings: &Bindings,
+    policy: &Policy,
+    threads: Option<usize>,
+) -> Result<Json> {
+    let plan = crate::placement::plan(recipe, bindings, policy).unwrap();
+    let run = SourceReader {
+        cloud: &CloudInputs::default(),
+        recipe,
+        bindings,
+        policy,
+        plan: &plan,
+        snapshots: &BTreeMap::new(),
+        json: &BTreeMap::new(),
+        cancel: &AtomicBool::new(false),
+    };
+    let hashing = Hashing::new(threads.unwrap_or(1) - 1);
+    let by_column = threads.map_or_else(BTreeMap::new, |threads| {
+        by_column::read(&run, threads, Sizes::SMALL, &hashing)
+    });
+    let mut kept = read_all(&run, by_column)?;
+    kept.late.settle(&mut kept.reads);
+    let sources = recipe.sources.iter().map(|source| {
+        let mut read = json!(kept.reads[&source.id]);
+        for volatile in ["access_us", "parse_us"] {
+            read.as_object_mut().unwrap().remove(volatile);
+        }
+        let rows = kept.rows[&source.id].iter();
+        let rows = rows.map(|row| json!([row.reference(), row.location(), row.row()]));
+        json!([source.id, read, rows.collect::<Vec<_>>()])
+    });
+    Ok(sources.collect())
 }
 
 /// The first half of a digest of `value`.
@@ -325,6 +368,18 @@ fn tables_are_read_as_they_were() {
 }
 
 #[test]
+fn inspections_find_what_they_found() {
+    let kinds = (0..KINDS).flat_map(|kind| names(&format!("inspected kind {kind}"), 20));
+    let others = names("inspected arrays", 80).chain(names("inspected tables", 40));
+    check_all("inspected ", kinds.chain(others).collect(), |name, _| {
+        let input = input_of(name.strip_prefix("inspected ").unwrap());
+        let found = input.inspect(&limits(), true);
+        leave(name, "found", &found);
+        format!("{} {}", input.digest(), short(&found))
+    });
+}
+
+#[test]
 fn limits_are_kept_as_they_were() {
     let sets: [Set; 6] = [
         |limits, to| limits.engine_bytes = to,
@@ -369,16 +424,25 @@ fn the_least_that_each_limit_allows_is_what_it_was() {
             })
         });
         let name = plain.next().unwrap();
-        LIMITS.map(|(limit, _)| format!("least {name} {limit}"))
+        let ways = [format!("least {name}"), format!("least inspected {name}")];
+        ways.into_iter()
+            .flat_map(|name| LIMITS.map(|(limit, _)| format!("{name} {limit}")))
     });
     check_all("least ", kinds.collect(), |name, line| {
         let (of, limit) = name.rsplit_once(' ').unwrap();
-        let input = input_of(of.strip_prefix("least ").unwrap());
+        let of = of.strip_prefix("least ").unwrap();
+        let inspected = of.strip_prefix("inspected ");
+        let input = input_of(inspected.unwrap_or(of));
         let (_, set) = LIMITS.iter().find(|(own, _)| *own == limit).unwrap();
         let read = |to: usize| {
             let mut limits = limits();
             set(&mut limits, to);
             let name = format!("{name} {to}");
+            if inspected.is_some() {
+                let found = input.inspect(&limits, false);
+                leave(&name, "found", &found);
+                return found;
+            }
             let one = input.read(&limits, Some(1));
             leave(&name, "one thread", &one);
             // How much memory the records take depends on how the file is split.
@@ -391,9 +455,12 @@ fn the_least_that_each_limit_allows_is_what_it_was() {
         let least = match line.filter(|_| !writes()) {
             Some(line) => line.split(' ').nth(1).unwrap().parse().unwrap(),
             None => {
-                let (mut refused, mut enough) = (0, 1 << 28);
                 if passes(&read(0)) {
                     return format!("{} 0 any", input.digest());
+                }
+                let (mut refused, mut enough) = (0, 1);
+                while !passes(&read(enough)) {
+                    (refused, enough) = (enough, enough * 2);
                 }
                 while enough - refused > 1 {
                     let middle = (refused + enough) / 2;
@@ -448,6 +515,7 @@ fn broken_files_are_refused_as_they_were() {
         }
         for (name, case) in &mut kept {
             case["gives"] = read_every_way(name, &input(case), &limits());
+            case["finds"] = json!(short(&input(case).inspect(&limits(), true)));
         }
         std::fs::write(&file, serde_json::to_string_pretty(&kept).unwrap() + "\n").unwrap();
     }
@@ -455,6 +523,8 @@ fn broken_files_are_refused_as_they_were() {
     for (name, case) in &kept {
         let found = read_every_way(name, &input(case), &limits());
         assert_eq!(found, case["gives"], "{name}");
+        let found = short(&input(case).inspect(&limits(), true));
+        assert_eq!(found, case["finds"], "{name}, inspected");
     }
 }
 

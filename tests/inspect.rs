@@ -691,6 +691,255 @@ fn a_run_agrees_with_every_reading() {
     assert!(checked[0] > 60 && checked[1] > 60, "{checked:?}");
 }
 
+/// The name that the report gives a column of the records of a file.
+fn named(binding: &Binding, name: &str) -> String {
+    match binding.adapter {
+        Adapter::Json | Adapter::Ndjson => format!("/{name}"),
+        _ => name.into(),
+    }
+}
+
+/// Read `id` as text and `amount` as a decimal that can be missing.
+fn read(files: &Files, binding: &Binding) -> Result<Vec<[Value; 2]>> {
+    let mut projection = json!({"fields": {
+        "id": {"path": named(binding, "id"), "data_type": {"kind": "string"}},
+        "amount": {"path": named(binding, "amount"), "data_type": {"kind": "decimal"},
+            "nullable": true}}});
+    if named(binding, "").starts_with('/') {
+        projection["array"] = json!("");
+    }
+    let recipe = json!({"format_version": "0.1", "name": "check", "outputs": [],
+        "sources": [{"id": "rows", "identity": ["id"], "grain": ["id"], "projection": projection}]});
+    let recipe = Recipe::from_json(&recipe.to_string()).unwrap();
+    let bindings = Bindings::from([("rows".into(), binding.clone())]);
+    let policy = files.policy(false);
+    let mut rows =
+        iresiphi::adapters::read_sources(&recipe, &bindings, &policy, &AtomicBool::new(false))?;
+    let rows = rows.remove("rows").unwrap().into_iter();
+    let field = |row: &Row, name: &str| row.fields.get(name).cloned().unwrap();
+    Ok(rows
+        .map(|row| [field(&row, "id"), field(&row, "amount")])
+        .collect())
+}
+
+/// A database with a table `t` that `sql` makes and fills.
+fn made(files: &Files, sql: &str) -> Vec<u8> {
+    let path = files.root.join("cells.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(sql).unwrap();
+    drop(conn);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    bytes
+}
+
+fn said(error: Error) -> String {
+    format!("{} {}", error.code, error.message)
+}
+
+/// A file has the same cells for an inspection as for a run, and what neither can read is
+/// refused by both.
+#[test]
+fn an_inspection_and_a_run_find_the_same_cells() {
+    let files = Files::new();
+    let lines = made(
+        &files,
+        "CREATE TABLE t (id TEXT, amount TEXT); INSERT INTO t VALUES ('a', '1.250'), ('b', NULL);
+         CREATE VIEW v AS SELECT * FROM t;",
+    );
+    let book = workbook(
+        &sheet(&[&["=id", "=amount"], &["=a", "=1.250"], &["=b", ""]]),
+        "",
+    );
+    let review = json!({"sheet": "Review", "header_row": 1});
+    let array = br#"[{"id": "a", "amount": "1.250"}, {"id": "b", "amount": null}]"#;
+    let objects =
+        b"{\"id\": \"a\", \"amount\": \"1.250\"}\r\n{\"id\": \"b\", \"amount\": null}\r\n\r\n";
+    for (adapter, settings, bytes) in [
+        ("json", json!({}), &array[..]),
+        ("ndjson", json!({}), objects),
+        ("csv", json!({}), b"id,amount\na,\"1.250\"\nb,\\N\n"),
+        ("sqlite", json!({"table": "t"}), &lines),
+        ("xlsx", review.clone(), &book),
+    ] {
+        let binding = files.binding(adapter, settings, &[bytes]);
+        let report = files.contents(&binding, &[&named(&binding, "id")]);
+        let table = &json!(report.unwrap())["tables"][0];
+        let column = &table["columns"][1];
+        assert_eq!((&table["rows"], &column["blank"]), (&json!(2), &json!(1)));
+        assert_eq!(table["key"]["unique"], true, "{adapter}");
+        assert_eq!(column["reads_as"][0]["type"], "decimal", "{adapter}");
+        let rows = json!(read(&files, &binding).unwrap());
+        let amount = json!({"kind": "decimal", "value": "1.250"});
+        assert_eq!(
+            (&rows[0][1], &rows[1][1]),
+            (&amount, &json!({"kind": "null"}))
+        );
+        assert_eq!(
+            (&rows[0][0]["value"], &rows[1][0]["value"]),
+            (&json!("a"), &json!("b"))
+        );
+    }
+
+    let formula = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="inlineStr"><is><t>amount</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>a</t></is></c><c r="B2"><f>1+1</f></c></row>"#;
+    let uncached = workbook(formula, "");
+    let blank = "INVALID_JSON line 2 is blank";
+    let quote = "INVALID_CSV unterminated quoted field at byte 15";
+    let view = "INVALID_BINDING v is not an ordinary rowid table; views, virtual tables and WITHOUT ROWID tables are not supported";
+    let cache = "FORMULA_CACHE_MISSING formula requires an unambiguous stored cached value; formulas are not evaluated";
+    let twice = br#"[{"id": "a", "amount": "1", "\u0061mount": "2"}]"#;
+    for (adapter, settings, bytes, found, read_as) in [
+        (
+            "ndjson",
+            json!({}),
+            &b"{\"id\": \"a\", \"amount\": \"1\"}\n\n{\"id\": \"b\", \"amount\": \"2\"}\n"[..],
+            blank,
+            blank,
+        ),
+        (
+            "json",
+            json!({}),
+            twice,
+            "DUPLICATE_JSON_KEY duplicate JSON key at line 1 column 40",
+            "DUPLICATE_JSON_KEY duplicate JSON key at line 1 column 41",
+        ),
+        ("csv", json!({}), b"id,amount\na,\"1\n", quote, quote),
+        ("sqlite", json!({"table": "v"}), &lines, view, view),
+        ("xlsx", review, &uncached, cache, cache),
+    ] {
+        let binding = files.binding(adapter, settings, &[bytes]);
+        assert_eq!(said(files.contents(&binding, &[]).unwrap_err()), found);
+        assert_eq!(said(read(&files, &binding).unwrap_err()), read_as);
+    }
+}
+
+/// An inspection describes what a run refuses, so that its reader can set it right.
+#[test]
+fn an_inspection_notes_what_a_run_refuses() {
+    let files = Files::new();
+    let review = json!({"sheet": "Review", "header_row": 1});
+    let twice = workbook(&sheet(&[&["=id", "=id"], &["=a", "=1"]]), "");
+    let blank = workbook("", "");
+    let none = made(
+        &files,
+        "CREATE TABLE t (id TEXT PRIMARY KEY, amount TEXT) WITHOUT ROWID;",
+    );
+    let header = &["DUPLICATE_HEADER"][..];
+    // The tables that are found, with the rows and notes of each, and what a run says.
+    for (adapter, settings, bytes, tables, run) in [
+        (
+            "csv",
+            json!({}),
+            &b"id,id\na,1\n"[..],
+            vec![(1, header)],
+            "INVALID_CSV duplicate header",
+        ),
+        (
+            "csv",
+            json!({}),
+            b"id,amount\n\nx,1,2\n",
+            vec![(0, &["BLANK_LINE", "UNEVEN_ROW"])],
+            "INVALID_CSV record 2 has 1 fields; header declares 2",
+        ),
+        (
+            "xlsx",
+            review.clone(),
+            &twice,
+            vec![(1, header)],
+            "INVALID_XLSX duplicate worksheet header",
+        ),
+        (
+            "xlsx",
+            review,
+            &blank,
+            vec![(0, &[])],
+            "INVALID_PROJECTION worksheet has no header",
+        ),
+        (
+            "xlsx",
+            json!({}),
+            &blank,
+            vec![(0, &[]), (0, &[])],
+            "INVALID_BINDING XLSX sheet must be explicitly named",
+        ),
+        (
+            "sqlite",
+            json!({}),
+            &none,
+            vec![],
+            "INVALID_BINDING a sqlite binding names one table in settings.table",
+        ),
+    ] {
+        let binding = files.binding(adapter, settings, &[bytes]);
+        let report = json!(files.contents(&binding, &[]).unwrap());
+        let found = report["tables"].as_array().unwrap().iter();
+        let found = found.map(|table| (table["rows"].as_u64().unwrap(), codes(table)));
+        let expected = tables
+            .into_iter()
+            .map(|(rows, notes)| (rows, notes.to_vec()));
+        assert!(found.eq(expected), "{report}");
+        assert_eq!(said(read(&files, &binding).unwrap_err()), run);
+    }
+
+    // Text that is left empty is blank, and a run keeps it unless it is another type.
+    let binding = files.binding("csv", json!({}), &[b"id,amount\n,\n"]);
+    let report = json!(files.contents(&binding, &[]).unwrap());
+    let blank = &report["tables"][0]["columns"];
+    assert_eq!(
+        (&blank[0]["blank"], &blank[1]["blank"]),
+        (&json!(1), &json!(1))
+    );
+    let rows = json!(read(&files, &binding).unwrap());
+    assert_eq!(rows[0][0], json!({"kind": "string", "value": ""}));
+    assert_eq!(rows[0][1], json!({"kind": "null"}));
+}
+
+/// A report stays small, whatever is in the file.
+#[test]
+fn a_report_has_limits_of_its_own() {
+    let files = Files::new();
+    let long = |first: char| format!("{first}{}", "é".repeat(80));
+    let text: String = ['a', 'b', 'c', 'd']
+        .map(|first| long(first) + "\n")
+        .concat();
+    let binding = files.binding("csv", json!({}), &[format!("code\n{text}").as_bytes()]);
+    let shown = json!(inspect(&binding, &[], &files.policy(true)).unwrap());
+    let cut = ['a', 'b', 'c'].map(|first| format!("{first}{}…", "é".repeat(79)));
+    let column = &shown["tables"][0]["columns"][0];
+    assert_eq!(
+        (&column["samples"], &column["distinct"]),
+        (&json!(cut), &json!(4))
+    );
+
+    // The document is a table of its own.
+    let tables = |count: usize| {
+        let arrays = (1..count).map(|n| (format!("a{n}"), json!([{"b": 1}])));
+        Json::Object(arrays.collect()).to_string()
+    };
+    let columns = |count: usize| {
+        let fields = (0..count).map(|n| (format!("c{n}"), Json::Null));
+        json!([Json::Object(fields.collect())]).to_string()
+    };
+    for (what, most, text) in [
+        ("tables", 1_000, &tables as &dyn Fn(usize) -> String),
+        ("columns", 10_000, &columns),
+    ] {
+        let inspected = |count| {
+            let binding = files.binding("json", json!({}), &[text(count).as_bytes()]);
+            files.contents(&binding, &[])
+        };
+        let report = json!(inspected(most).unwrap());
+        let tables = report["tables"].as_array().unwrap();
+        let found = match what {
+            "tables" => tables.len(),
+            _ => tables.last().unwrap()["columns"].as_array().unwrap().len(),
+        };
+        assert_eq!(found, most);
+        let error = said(inspected(most + 1).unwrap_err());
+        assert_eq!(error, format!("RESOURCE_LIMIT {what} of a file"));
+    }
+}
+
 #[test]
 fn a_cancelled_or_forbidden_inspection_reports_nothing() {
     let files = Files::new();
