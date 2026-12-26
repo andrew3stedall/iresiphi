@@ -7403,7 +7403,7 @@ least arrays 0 file_bytes: 11c49230b18c72a9 95583 1b0afea9acefdc62
 least arrays 0 input_bytes: 11c49230b18c72a9 95583 3730e459e9b5c3c1
 least arrays 0 json_depth: 11c49230b18c72a9 0 any
 least arrays 0 lookup_rows: 11c49230b18c72a9 300 405b4499b6d5af9c
-least arrays 0 retained_bytes: 11c49230b18c72a9 20008 a4747215f331f1c5
+least arrays 0 retained_bytes: 11c49230b18c72a9 19976 a4747215f331f1c5
 least arrays 0 worksheet_cells: 11c49230b18c72a9 0 any
 least arrays 0 xlsx_bytes: 11c49230b18c72a9 0 any
 least arrays 28 field_bytes: cf7de67a8c4f1909 10 d8a777abb288dc23
@@ -7411,7 +7411,7 @@ least arrays 28 file_bytes: cf7de67a8c4f1909 11784 db6beb1253e031cb
 least arrays 28 input_bytes: cf7de67a8c4f1909 13584 e38431ea499531a3
 least arrays 28 json_depth: cf7de67a8c4f1909 0 any
 least arrays 28 lookup_rows: cf7de67a8c4f1909 300 b568b7a60e5457c1
-least arrays 28 retained_bytes: cf7de67a8c4f1909 20140 a4747215f331f1c5
+least arrays 28 retained_bytes: cf7de67a8c4f1909 20115 a4747215f331f1c5
 least arrays 28 worksheet_cells: cf7de67a8c4f1909 0 any
 least arrays 28 xlsx_bytes: cf7de67a8c4f1909 0 any
 least arrays 4 field_bytes: 7a0cead314b6d3fd 20 2ea7526e25213836
@@ -7419,7 +7419,7 @@ least arrays 4 file_bytes: 7a0cead314b6d3fd 18658 1b0afea9acefdc62
 least arrays 4 input_bytes: 7a0cead314b6d3fd 18658 3730e459e9b5c3c1
 least arrays 4 json_depth: 7a0cead314b6d3fd 0 any
 least arrays 4 lookup_rows: 7a0cead314b6d3fd 300 405b4499b6d5af9c
-least arrays 4 retained_bytes: 7a0cead314b6d3fd 13140 a4747215f331f1c5
+least arrays 4 retained_bytes: 7a0cead314b6d3fd 13108 a4747215f331f1c5
 least arrays 4 worksheet_cells: 7a0cead314b6d3fd 0 any
 least arrays 4 xlsx_bytes: 7a0cead314b6d3fd 0 any
 least inspected arrays 0 field_bytes: 11c49230b18c72a9 20 01c5b9ad369485e6

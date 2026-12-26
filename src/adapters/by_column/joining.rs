@@ -54,17 +54,14 @@ impl<'a, 'r> Reading<'a, 'r> {
             for part in places.iter().flatten() {
                 rows[part.file] += part.rows;
             }
-            let failure = match self.group.has_one_reader() {
+            let mut failure = match self.group.has_one_reader() {
                 true => self.beyond_rows(at, &rows, failure.take()),
                 false => None,
             };
             let count = rows.iter().sum::<usize>();
-            if let Some((_, failure)) = &failure
-                && (count == 0 || count >= NOWHERE as usize)
-            {
-                let error = failure.stop.clone().expect("no record can have failed");
-                let (table, file) = (None, files.len() - 1);
-                self.fail(at, table, (file, Failure::of(error)), &files, done);
+            let is_alone = count == 0 || count >= NOWHERE as usize;
+            if let Some((_, failure)) = failure.take_if(|_| is_alone) {
+                self.fail(at, None, (files.len() - 1, failure), &files, done);
                 continue;
             }
             // The position of the first record of each file.
@@ -163,6 +160,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             files: self.uses(at, files),
             held: table.map_or(0, |(table, _)| table.held_bytes()),
             load: Err(error),
+            panic: failure.panic,
         };
         lock(done).insert(source.id.clone(), outcome);
     }

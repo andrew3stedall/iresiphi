@@ -184,6 +184,13 @@ impl<'a> Take<'a> {
         added.ok_or_else(|| refused(original.as_bytes()))
     }
 
+    /// Add a timestamp, in the text that every one is kept as.
+    pub(super) fn timestamp(&mut self, text: &str) -> Checked<()> {
+        let cell = Cell::Timestamp(text);
+        let added = self.filling.push_cell(cell, text, Form::Text, None);
+        added.ok_or_else(|| refused(text.as_bytes()))
+    }
+
     /// Stand in for a value that failed, so that the columns stay equally long.
     #[cold]
     pub(super) fn failed(&mut self) {

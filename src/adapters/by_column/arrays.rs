@@ -2,9 +2,11 @@
 //! after another already, so a thread takes one column of many records at a time: numbers
 //! as whole arrays, and a text that the file holds once for many records only once.
 //!
-//! The files are opened and checked as the reader of single records does it. That reader
-//! limits the memory of its own small batches, so a file is given up when one of them could
-//! come near the limit.
+//! This takes files with nothing wrong in them. Any other file is then read from its start by
+//! [`by_record`], one record after another. That limits the memory of its own small batches,
+//! so a file goes there too when one of them could come near the limit.
+mod by_record;
+
 use super::super::{
     check_cancel,
     columnar::{
@@ -16,7 +18,7 @@ use super::super::{
 use super::takes::Take;
 use super::{GiveUp, Read};
 use crate::columns::{
-    Cell, Cells, Coefficients, Day, Decimals, FilePlaces, Filling, Form, Part, Scales, part_of,
+    Cells, Coefficients, Day, Decimals, FilePlaces, Filling, Form, Part, Scales, part_of,
 };
 use crate::dates::DeclaredTimeZone;
 use crate::model::*;
@@ -52,6 +54,8 @@ pub(super) struct ArrayReader<'a> {
     pub(super) formats: &'a Formats,
     pub(super) limits: &'a Limits,
     pub(super) cancel: &'a AtomicBool,
+    /// Whether whole arrays may be taken over. If not, files are read record by record.
+    pub(super) takes_arrays: bool,
 }
 
 impl<'a> ArrayReader<'a> {
@@ -134,7 +138,7 @@ impl<'a> ArrayReader<'a> {
 }
 
 /// What `read` gives, or nothing when it panics, as the libraries that decode these files do
-/// for some broken ones. What becomes of such a file is up to the other reader.
+/// for some broken ones. Such a file is then read record by record.
 pub(super) fn guarded<T>(read: impl FnOnce() -> Read<T>) -> Read<T> {
     catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(GiveUp))
 }
@@ -216,7 +220,7 @@ pub(super) struct ParquetColumns<'a> {
 /// What a thread read of one column.
 pub(super) struct Taken {
     filling: Filling,
-    /// The most memory that the values take in one batch of the reader of single records.
+    /// The most memory that the values take in one batch when the file is read record by record.
     batch: usize,
 }
 
@@ -549,11 +553,7 @@ impl<'a> Taking<'a> {
             }
             let timestamp = decode_arrow_timestamp(array.as_ref(), at, self.timezone);
             let (_, text) = timestamp.map_err(|_| GiveUp)?;
-            let cell = Cell::Timestamp(&text);
-            let filling = &mut self.take.filling;
-            filling
-                .push_cell(cell, &text, Form::Text, None)
-                .ok_or(GiveUp)?;
+            self.take.timestamp(&text)?;
         }
         Ok(())
     }

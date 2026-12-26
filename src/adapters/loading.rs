@@ -39,7 +39,12 @@ pub(super) struct Outcome {
     pub(super) held: usize,
     /// The records, or what is wrong.
     pub(super) load: Result<Load>,
+    /// How a library that decodes files panicked, which counts instead.
+    pub(super) panic: Option<Panic>,
 }
+
+/// What a panic was raised with.
+pub(super) type Panic = Box<dyn std::any::Any + Send>;
 
 impl Outcome {
     /// A source of which no file can be read.
@@ -48,6 +53,7 @@ impl Outcome {
             files: Vec::new(),
             held: 0,
             load: Err(error),
+            panic: None,
         }
     }
 
@@ -65,6 +71,9 @@ impl Outcome {
             counted.map_err(|e| subject(in_file(e, &binding.path, number)))?;
         }
         used.hold(self.held, limits).map_err(subject)?;
+        if let Some(panic) = self.panic {
+            std::panic::resume_unwind(panic);
+        }
         self.load
     }
 }
@@ -287,9 +296,6 @@ impl SourceReader<'_> {
         } = *reading;
         let (bytes, cancel) = (opened.bytes(), self.cancel);
         match binding.adapter {
-            Adapter::Csv | Adapter::Json | Adapter::Ndjson => {
-                unreachable!("such files are read by column")
-            }
             Adapter::Xlsx => read_xlsx(
                 source,
                 binding,
@@ -300,10 +306,7 @@ impl SourceReader<'_> {
                 cancel,
                 rows,
             ),
-            _ => {
-                super::columnar::read(source, binding, bytes, reference, policy, cancel, rows)?;
-                Ok(0)
-            }
+            _ => unreachable!("such files are read by column"),
         }
     }
 

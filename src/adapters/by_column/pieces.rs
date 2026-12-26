@@ -1,7 +1,7 @@
 //! The pieces of a source that several threads read at the same time, as though they had been
 //! read one after another: what is wrong first in the source is what is wrong with it, and
 //! what comes after that does not count. So it never matters which thread was faster.
-use super::super::values::ValueFailures;
+use super::super::{loading::Panic, values::ValueFailures};
 use super::lock;
 use crate::columns::Part;
 use crate::model::*;
@@ -41,6 +41,9 @@ pub(super) struct Failure {
     pub(super) failures: ValueFailures<usize>,
     /// Why the rest of it cannot be read, which is worse than a value that failed.
     pub(super) stop: Option<Box<Error>>,
+    /// How a library panicked that decoded it, with a `stop` that says so. Only when the turn
+    /// of the file comes is it known whether that counts.
+    pub(super) panic: Option<Panic>,
 }
 
 impl Failure {
@@ -50,6 +53,7 @@ impl Failure {
             usable: 0,
             failures: ValueFailures::default(),
             stop: Some(error),
+            panic: None,
         }
     }
 
@@ -60,6 +64,7 @@ impl Failure {
             usable: scanned.usable,
             failures: scanned.failures,
             stop: scanned.stop.map(|stop| stop(0)),
+            panic: None,
         })
     }
 }
@@ -74,6 +79,7 @@ pub(super) fn in_order(
         usable: 0,
         failures: ValueFailures::default(),
         stop: None,
+        panic: None,
     };
     let (mut rows, mut elements) = (0, 0);
     for piece in pieces {

@@ -51,7 +51,12 @@ impl<'a, 'r> Reading<'a, 'r> {
             let load = checked.and_then(|()| self.load(at, all, &read));
             if only || load.is_ok() {
                 let files = self.uses(at, &read);
-                let outcome = Outcome { files, held, load };
+                let outcome = Outcome {
+                    files,
+                    held,
+                    load,
+                    panic: None,
+                };
                 lock(done).insert(source.id.clone(), outcome);
             }
         };

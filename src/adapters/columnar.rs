@@ -1,13 +1,7 @@
-//! Read flat Arrow and Parquet columns through the same typed record decoder.
+//! Open Parquet and Arrow files, check how their columns go with the fields of a source, and
+//! give single values of them.
 use super::{
-    budgets::limit,
-    check_cancel,
-    column_rows::RowSink,
-    decode::{CHUNK_ROWS, Shared},
-    err,
-    formats::{Format, Formats},
-    readings::Stored,
-    values::{ValueFailures, value_from_text},
+    budgets::limit, check_cancel, decode::CHUNK_ROWS, err, formats::Formats, readings::Stored,
 };
 use crate::model::*;
 use arrow_array::{Array, PrimitiveArray, RecordBatch, cast::AsArray};
@@ -17,7 +11,7 @@ use arrow_schema::{ArrowError, DataType, Schema, SchemaRef};
 use bytes::Bytes;
 use parquet::arrow::{ProjectionMask, arrow_reader::ParquetRecordBatchReaderBuilder};
 use parquet::file::metadata::ParquetMetaData;
-use std::{collections::BTreeSet, fmt::Write, io::Cursor, sync::atomic::AtomicBool};
+use std::{collections::BTreeSet, io::Cursor, sync::atomic::AtomicBool};
 
 type Batches<'a> = Box<dyn Iterator<Item = Result<RecordBatch>> + 'a>;
 
@@ -327,123 +321,4 @@ pub(super) fn decode_arrow_timestamp(
     let canonical = crate::dates::format_timestamp_utc(utc, Phase::Source)?;
     let raw = canonical.to_string();
     Ok((Value::Timestamp { value: canonical }, raw))
-}
-
-pub(super) fn read(
-    source: &Source,
-    binding: &Binding,
-    bytes: &[u8],
-    reference: &SourceReference,
-    policy: &Policy,
-    cancel: &AtomicBool,
-    rows: &mut dyn RowSink,
-) -> Result<()> {
-    check_cancel(cancel)?;
-    let (_, batches) = open(binding, bytes, Some(source), false, &policy.limits, cancel)?;
-    let shared = Shared::new(source, reference);
-    let formats = Formats::from_binding(source, binding)?;
-    let mut failures = ValueFailures::default();
-    let mut number = 0;
-    for batch in batches {
-        check_cancel(cancel)?;
-        let batch = batch?;
-        limit(
-            batch.get_array_memory_size() <= policy.limits.engine_bytes,
-            "decoded columnar batch bytes",
-        )?;
-        let columns = columns(&batch.schema(), source)?;
-        let readers = columns
-            .iter()
-            .map(|index| {
-                let array = batch.column(*index);
-                Ok((
-                    format_column(array.as_ref(), binding.adapter)?,
-                    array.logical_nulls(),
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        for index in 0..batch.num_rows() {
-            check_cancel(cancel)?;
-            number += 1;
-            limit(number <= policy.limits.lookup_rows, "source row count")?;
-            let mut row = shared.blank();
-            let _ = write!(row.reference.location, "record:{number}");
-            let mut valid = true;
-            for (((name, field), column), (reader, nulls)) in
-                source.projection.fields.iter().zip(&columns).zip(&readers)
-            {
-                let array = batch.column(*column);
-                let kind = stored(array.data_type());
-                let is_null = nulls.as_ref().is_some_and(|nulls| nulls.is_null(index));
-                if matches!(logical_type(array.data_type()), DataType::Timestamp(_, _))
-                    && field.data_type == Type::Timestamp
-                {
-                    let decoded = if is_null {
-                        value_from_text(None, name, field, Format::Plain)
-                            .map(|value| (value, serde_json::Value::Null))
-                    } else {
-                        decode_arrow_timestamp(array.as_ref(), index, formats.timezone(name))
-                            .map(|(value, raw)| (value, raw.into()))
-                    };
-                    match decoded {
-                        Ok((value, raw)) => {
-                            row.fields.insert_borrowed(name, value);
-                            row.raw.insert_borrowed(name, raw);
-                        }
-                        Err(error) => {
-                            failures.record(error, &row.reference)?;
-                            valid = false;
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                let text = if is_null {
-                    None
-                } else {
-                    Some(
-                        reader
-                            .value(index)
-                            .try_to_string()
-                            .map_err(|_| invalid(binding.adapter))?,
-                    )
-                };
-                limit(
-                    text.as_ref()
-                        .is_none_or(|text| text.len() <= policy.limits.field_bytes),
-                    "columnar field bytes",
-                )?;
-                let format = if kind == Stored::Text {
-                    formats.of(name)
-                } else {
-                    Format::Plain
-                };
-                match value_from_text(text.as_deref(), name, field, format) {
-                    Ok(value) => {
-                        let raw = match (kind, text) {
-                            (Stored::Boolean, Some(text)) => {
-                                serde_json::Value::Bool(text == "true")
-                            }
-                            (Stored::Number, Some(text)) => {
-                                serde_json::from_str(&text).unwrap_or(text.into())
-                            }
-                            (_, Some(text)) => text.into(),
-                            (_, None) => serde_json::Value::Null,
-                        };
-                        row.fields.insert_borrowed(name, value);
-                        row.raw.insert_borrowed(name, raw);
-                    }
-                    Err(error) => {
-                        failures.record(error, &row.reference)?;
-                        valid = false;
-                        break;
-                    }
-                }
-            }
-            if valid {
-                rows.push(row)?;
-            }
-        }
-    }
-    failures.finish(policy)
 }

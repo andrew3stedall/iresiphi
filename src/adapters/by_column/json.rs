@@ -409,6 +409,7 @@ impl<'a> JsonReader<'a> {
                 usable: rows - failures.count(),
                 failures,
                 stop: None,
+                panic: None,
             },
         })
     }

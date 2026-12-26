@@ -407,20 +407,32 @@ impl<'a, 'r> Reading<'a, 'r> {
 
     /// Read the columns of a Parquet file on all threads.
     fn arrays(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, reader: ArrayReader<'a>) {
-        let Ok(file) = reader.parquet(large.text.slice(..large.len)) else {
-            return large.done(crew, Err(GiveUp));
+        let opened = match reader.takes_arrays && self.progress.needs((large.file, 0)) {
+            true => reader.parquet(large.text.slice(..large.len)),
+            false => Err(GiveUp),
+        };
+        let Ok(file) = opened else {
+            return self.by_record(crew, &large, reader);
         };
         let file = Arc::new(file);
-        let read = Arc::clone(&file);
+        let (read, at) = (Arc::clone(&file), large.file);
         crew.each(
             file.pieces(),
-            move |piece| read.read(piece),
+            move |piece| match self.progress.needs((at, 0)) {
+                true => read.read(piece),
+                false => Err(GiveUp),
+            },
             move |crew, taken| {
                 let taken = taken.into_iter().collect::<Read<Vec<_>>>();
-                let parts = taken.and_then(|taken| file.parts(taken, large.file));
-                let held =
-                    parts.and_then(|parts| parts.into_iter().map(|p| self.hold(p)).collect());
-                large.done(crew, held.map(|parts: Vec<_>| parts.into()));
+                match taken.and_then(|taken| file.parts(taken, large.file)) {
+                    Ok(parts) => {
+                        for (nth, parts) in parts.iter().enumerate() {
+                            self.progress.read((large.file, nth), parts);
+                        }
+                        large.done(crew, Ok(parts.into()));
+                    }
+                    Err(GiveUp) => self.by_record(crew, &large, reader),
+                }
             },
         );
     }
@@ -428,14 +440,23 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// Read the batches of an Arrow file: decode them here, one after another, and take over
     /// their columns on all threads.
     fn batches(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, reader: ArrayReader<'a>) {
+        if !reader.takes_arrays {
+            return self.by_record(crew, &large, reader);
+        }
         let limits = reader.limits;
         let file = large.file;
         let done = Arc::clone(&large);
         let gather = Gather::new(1, move |crew, parts: Vec<Read<Vec<Part>>>| {
-            let parts = parts.into_iter().collect::<Read<Vec<_>>>();
-            done.done(crew, parts.map(Records::from));
+            match parts.into_iter().collect::<Read<Vec<_>>>() {
+                Ok(parts) => done.done(crew, Ok(parts.into())),
+                Err(GiveUp) => self.by_record(crew, &done, reader),
+            }
         });
-        let read = move |batch: &_| self.hold(vec![reader.batch(batch, file)?]);
+        let read = move |at: usize, batch: &_| {
+            let parts = vec![reader.batch(batch, file)?];
+            self.progress.read((file, at), &parts);
+            Ok(parts)
+        };
         // How many batches are decoded and still held.
         let waiting = Arc::new(AtomicUsize::new(0));
         let decode = || {
@@ -450,16 +471,19 @@ impl<'a, 'r> Reading<'a, 'r> {
                 {
                     return Err(GiveUp);
                 }
-                self.has_room()?;
                 let at = gather.one_more();
+                if !self.progress.needs((file, at)) {
+                    gather.put(crew, at, Err(GiveUp));
+                    return Err(GiveUp);
+                }
                 if !self.splits || waiting.load(Ordering::Relaxed) >= WAITING_BATCHES {
-                    gather.put(crew, at, read(&batch));
+                    gather.put(crew, at, read(at, &batch));
                     continue;
                 }
                 waiting.fetch_add(1, Ordering::Relaxed);
                 let (gather, waiting) = (Arc::clone(&gather), Arc::clone(&waiting));
                 crew.add(move |crew| {
-                    let part = read(&batch);
+                    let part = read(at, &batch);
                     drop(batch);
                     waiting.fetch_sub(1, Ordering::Relaxed);
                     gather.put(crew, at, part);
@@ -469,6 +493,26 @@ impl<'a, 'r> Reading<'a, 'r> {
         };
         let first = arrays::guarded(decode);
         gather.put(crew, 0, first);
+    }
+
+    /// Read a Parquet or Arrow file on this thread, one record after another.
+    fn by_record(&self, crew: &Crew<'a>, large: &Large<'a>, reader: ArrayReader<'a>) {
+        let file = large.file;
+        self.progress.again(file);
+        let (_, binding) = self.group.sources[0];
+        let opened = (binding, &large.text[..large.len]);
+        let read = reader.by_record(opened, file, self.group.most[0], &self.progress);
+        let records = read.map(|(parts, failure)| {
+            if failure.is_some() {
+                self.progress.wrong((file, usize::MAX));
+            }
+            Records {
+                parts: parts.into_iter().map(|part| vec![part]).collect(),
+                failure,
+                workbook: None,
+            }
+        });
+        large.done(crew, records);
     }
 
     /// Read the tables of a database: find the pages that have their records here, and read
