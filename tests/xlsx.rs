@@ -1189,3 +1189,225 @@ fn cancellation_stops_an_in_progress_workbook_read() {
     setter.join().unwrap();
     assert_eq!(result.unwrap_err().code, "CANCELLED");
 }
+
+const RELATED: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+/// A workbook with a cover sheet, and a sheet `Review` that has titles, two tables beside
+/// each other, totals and a remark. Its cells have the names that `defined` gives them, and
+/// `C4:E7` is an Excel table with a row of totals.
+fn report(defined: &str, table: &str) -> Parts {
+    let row = |row: usize, cells: &[(&str, &str)]| {
+        let cells = cells.iter();
+        let cells = cells.map(|(column, text)| inline(&format!("{column}{row}"), text));
+        format!(r#"<row r="{row}">{}</row>"#, cells.collect::<String>())
+    };
+    let rows = [
+        row(1, &[("A", "Monthly report")]),
+        row(2, &[("A", "Prepared by"), ("B", "Finance")]),
+        row(
+            4,
+            &[
+                ("C", "id"),
+                ("D", "amount"),
+                ("E", "supplier"),
+                ("G", "id"),
+                ("H", "amount"),
+                ("I", "supplier"),
+            ],
+        ),
+        row(
+            5,
+            &[
+                ("C", "x"),
+                ("D", "1.50"),
+                ("E", "A"),
+                ("G", "p"),
+                ("H", "7.00"),
+                ("I", "B"),
+            ],
+        ),
+        row(6, &[("C", "y"), ("D", "2.50"), ("E", "A")]),
+        row(7, &[("C", "Total"), ("D", "4.00")]),
+        row(9, &[("C", "a remark")]),
+    ];
+    let mut parts = workbook_parts(&sheet_xml(None, &rows.concat()), false);
+    set_part(
+        &mut parts,
+        "xl/workbook.xml",
+        format!(
+            r#"<workbook xmlns="{MAIN}" xmlns:r="{RELATED}"><sheets><sheet name="Cover" sheetId="2" r:id="rId2"/><sheet name="Review" sheetId="1" r:id="rId1"/></sheets><definedNames>{defined}</definedNames></workbook>"#
+        ),
+    );
+    let relations = "http://schemas.openxmlformats.org/package/2006/relationships";
+    set_part(
+        &mut parts,
+        "xl/_rels/workbook.xml.rels",
+        format!(
+            r#"<Relationships xmlns="{relations}"><Relationship Id="rId1" Type="{RELATED}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{RELATED}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#
+        ),
+    );
+    let cover = row(1, &[("A", "Cover")]);
+    set_part(
+        &mut parts,
+        "xl/worksheets/sheet2.xml",
+        sheet_xml(None, &cover),
+    );
+    set_part(
+        &mut parts,
+        "xl/worksheets/_rels/sheet1.xml.rels",
+        format!(
+            r#"<Relationships xmlns="{relations}"><Relationship Id="rId1" Type="{RELATED}/table" Target="../tables/table1.xml"/></Relationships>"#
+        ),
+    );
+    set_part(
+        &mut parts,
+        "xl/tables/table1.xml",
+        format!(
+            r#"<table xmlns="{MAIN}" id="1" name="Lines" displayName="Lines" {table}><tableColumns count="3"><tableColumn id="1" name="id"/><tableColumn id="2" name="amount"/><tableColumn id="3" name="supplier"/></tableColumns></table>"#
+        ),
+    );
+    parts
+}
+
+const TABLE: &str = r#"ref="C4:E7" totalsRowCount="1""#;
+
+/// A binding of `parts` with these settings and no others.
+fn bound(parts: &Parts, settings: serde_json::Value) -> Case {
+    let mut case = Case::new(parts);
+    case.bindings.get_mut("lines").unwrap().settings = serde_json::from_value(settings).unwrap();
+    case
+}
+
+/// The place of each record and its identity.
+fn placed(case: &Case) -> Vec<(String, Value)> {
+    let rows = case.read().unwrap_or_else(|e| panic!("{e:?}"));
+    let rows = rows.into_iter();
+    rows.map(|row| (row.reference.location.clone(), row.fields["id"].clone()))
+        .collect()
+}
+
+fn text(value: &str) -> Value {
+    Value::String {
+        value: value.into(),
+    }
+}
+
+#[test]
+fn a_sheet_can_be_given_by_its_position() {
+    let mut parts = report("", TABLE);
+    let rows = format!(
+        "{}{}",
+        header(),
+        one_row(&inline("B2", "1")).replace(&header(), "")
+    );
+    set_part(
+        &mut parts,
+        "xl/worksheets/sheet1.xml",
+        sheet_xml(None, &rows),
+    );
+    let second = bound(&parts, json!({"sheet": 2, "header_row": 1}));
+    assert_eq!(placed(&second), [("Review!2".to_owned(), text("x"))]);
+    let error = |settings| bound(&parts, settings).read().unwrap_err();
+    let past = error(json!({"sheet": 3, "header_row": 1}));
+    assert_eq!(past.code, "INVALID_BINDING");
+    assert!(
+        past.message
+            .ends_with("sheet 3 does not exist; the workbook has 2"),
+        "{past:?}"
+    );
+    for wrong in [json!(0), json!(-1), json!(1.5), json!(true)] {
+        let wrong = error(json!({"sheet": wrong, "header_row": 1}));
+        assert!(
+            wrong.message.contains("a position counted from 1"),
+            "{wrong:?}"
+        );
+    }
+    let near = error(json!({"sheet": "Revew", "header_row": 1}));
+    assert!(near.message.ends_with("did you mean Review?"), "{near:?}");
+}
+
+#[test]
+fn a_position_finds_the_sheet_of_each_file_whatever_its_name() {
+    let parts = standard(&inline("B2", "1"));
+    let mut other = parts.clone();
+    for (_, content) in &mut other {
+        *content = content
+            .replace("\"Review\"", "\"February\"")
+            .replace("<t>x</t>", "<t>y</t>");
+    }
+    let mut case = bound(&parts, json!({"sheet": 1, "header_row": 1}));
+    let second = case._dir.path().join("second.xlsx");
+    std::fs::write(&second, package(&other)).unwrap();
+    let binding = case.bindings.get_mut("lines").unwrap();
+    let first = case._dir.path().join("input.xlsx");
+    binding.path = vec![first, second].try_into().unwrap();
+    let places: Vec<_> = placed(&case).into_iter().map(|(place, _)| place).collect();
+    assert_eq!(places.len(), 2);
+    assert!(
+        places[0].ends_with("Review!2") && places[1].ends_with("February!2"),
+        "{places:?}"
+    );
+}
+
+#[test]
+fn a_named_range_or_table_is_read_without_what_is_around_it() {
+    let defined = r#"<definedName name="Right">Review!$G$4:$I$20</definedName><definedName name="Titled">'Review'!$C$2:$E$6</definedName><definedName name="Columns">Review!$G:$I</definedName>"#;
+    let parts = report(defined, TABLE);
+    let left = [
+        ("Review!5".to_owned(), text("x")),
+        ("Review!6".to_owned(), text("y")),
+    ];
+    let right = [("Review!5".to_owned(), text("p"))];
+    // The table ends before its totals.
+    let read = |settings| placed(&bound(&parts, settings));
+    assert_eq!(read(json!({"range": "Lines", "header_row": 1})), left);
+    assert_eq!(
+        read(json!({"range": "Lines", "sheet": 2, "header_row": 1})),
+        left
+    );
+    // The rows of a range count from its first.
+    assert_eq!(read(json!({"range": "Titled", "header_row": 3})), left);
+    assert_eq!(read(json!({"range": "Right", "header_row": 1})), right);
+    assert_eq!(read(json!({"range": "Columns", "header_row": 4})), right);
+    let cell = &bound(&parts, json!({"range": "Right", "header_row": 1}))
+        .read()
+        .unwrap()[0];
+    assert_eq!(cell.raw["amount"]["cell"], "Review!H5");
+}
+
+#[test]
+fn a_range_that_cannot_be_read_says_why() {
+    let defined = r#"<definedName name="Moving">OFFSET(Review!$C$4,0,0,3,3)</definedName><definedName name="Gone">#REF!</definedName><definedName name="Twice" localSheetId="0">Cover!$A$1:$C$5</definedName><definedName name="Twice" localSheetId="1">Review!$C$4:$E$6</definedName>"#;
+    let parts = report(defined, TABLE);
+    let refused = |parts: &Parts, settings| {
+        let error = bound(parts, settings).read().unwrap_err();
+        assert_eq!(error.code, "INVALID_BINDING", "{error:?}");
+        error.message
+    };
+    let of = |name: &str| refused(&parts, json!({"range": name, "header_row": 1}));
+    assert!(of("Line").ends_with("no named range or table Line; did you mean Lines?"));
+    assert!(of("Moving").contains("not the name of one block of cells"));
+    assert!(of("Gone").contains("not the name of one block of cells"));
+    assert!(of("Twice").contains("several ranges named Twice"));
+    let one = bound(
+        &parts,
+        json!({"range": "Twice", "sheet": "Review", "header_row": 1}),
+    );
+    assert_eq!(placed(&one).len(), 2);
+    let on_cover = refused(
+        &parts,
+        json!({"range": "Lines", "sheet": "Cover", "header_row": 1}),
+    );
+    assert!(on_cover.contains("Lines on sheet Cover"), "{on_cover}");
+    let below = refused(&parts, json!({"range": "Lines", "header_row": 9}));
+    assert!(below.contains("below the last row of Lines"), "{below}");
+    let headless = report("", r#"ref="C5:E6" headerRowCount="0""#);
+    let headless = refused(&headless, json!({"range": "Lines", "header_row": 1}));
+    assert!(headless.contains("no header row"), "{headless}");
+    let broken = report("", r#"ref="nowhere""#);
+    let error = bound(&broken, json!({"range": "Lines", "header_row": 1}))
+        .read()
+        .unwrap_err();
+    assert_eq!(error.code, "INVALID_XLSX");
+}

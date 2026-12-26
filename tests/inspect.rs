@@ -426,6 +426,60 @@ fn workbook(review: &str, notes: &str) -> Vec<u8> {
     package(&parts)
 }
 
+#[test]
+fn a_workbook_says_which_ranges_it_has_and_one_can_be_read() {
+    let titled = sheet(&[
+        &["=Monthly report"],
+        &[],
+        &["", "=id", "=place"],
+        &["", "=a", "=x"],
+        &["", "=b", "=y"],
+        &["", "=c", "=z"],
+    ]);
+    let names = r#"</sheets><definedNames><definedName name="Rows">Review!$B$3:$C$5</definedName><definedName name="Titled">Review!$B$2:$C$6</definedName><definedName name="_xlnm.Print_Area">Review!$A$1:$C$6</definedName><definedName name="Rate">0.2</definedName></definedNames>"#;
+    let bytes = {
+        use std::io::{Read, Write};
+        let made = workbook(&titled, &sheet(&[&["=topic"], &["=x"]]));
+        let mut made = zip::ZipArchive::new(std::io::Cursor::new(made)).unwrap();
+        let mut named = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for at in 0..made.len() {
+            let mut part = made.by_index(at).unwrap();
+            let mut text = String::new();
+            part.read_to_string(&mut text).unwrap();
+            let name = part.name().unwrap().into_owned();
+            named
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            named
+                .write_all(text.replace("</sheets>", names).as_bytes())
+                .unwrap();
+        }
+        named.finish().unwrap().into_inner()
+    };
+    let files = Files::new();
+    let table = |settings| {
+        let report = files.report("xlsx", settings, &[], &[&bytes]);
+        report["tables"].as_array().unwrap().clone()
+    };
+    let all = table(json!({}));
+    assert_eq!(all[0]["ranges"], json!(["Rows", "Titled"]));
+    assert_eq!(all[1].get("ranges"), None);
+    let note = |table: &Json| table["notes"][0]["message"].as_str().unwrap().to_owned();
+    assert!(note(&all[0]).ends_with("may be on row 3"));
+    // Those of a range count from its first row.
+    let titled = table(json!({"range": "Titled"}));
+    assert!(note(&titled[0]).ends_with("from row 1, and may be on row 2"));
+    let rows = table(json!({"range": "Rows"}));
+    let names = rows[0]["columns"].as_array().unwrap().iter();
+    let names: Vec<_> = names.map(|column| &column["name"]).collect();
+    assert_eq!(
+        (names, &rows[0]["rows"]),
+        (vec![&json!("id"), &json!("place")], &json!(2))
+    );
+    let second = table(json!({"sheet": 2}));
+    assert_eq!((second.len(), &second[0]["sheet"]), (1, &json!("Notes")));
+}
+
 /// Rows of cells: `=text` is text, `@serial` a date, and anything else a number.
 fn sheet(rows: &[&[&str]]) -> String {
     let mut sheet = String::new();

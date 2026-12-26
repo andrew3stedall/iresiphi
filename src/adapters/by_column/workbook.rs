@@ -6,7 +6,10 @@
 //! it. It is asked about small workbooks: they have the parts of the real one that it looks
 //! at first, and short parts in the place of those that take long to read. What such a part
 //! holds says which one it stands for.
-use super::super::{check_cancel, xlsx_package};
+use super::super::{
+    check_cancel, xlsx_package,
+    xlsx_place::{Place, Wanted},
+};
 use super::scan::PADDING;
 use super::shared_texts::SharedTexts;
 use super::{GiveUp, Read};
@@ -36,6 +39,8 @@ pub(super) struct Package {
     pub(super) expanded: usize,
     /// The part that is the sheet, and the one that has the texts its cells share.
     sheet: usize,
+    /// Which of its cells are read.
+    pub(super) place: Place,
     shared: Option<usize>,
     /// Parts that no one has looked at.
     pub(super) unread: Vec<usize>,
@@ -82,10 +87,10 @@ impl Has {
 }
 
 impl Package {
-    /// Open a workbook and find out what it says about `sheet`.
+    /// Open a workbook and find out what it says about the sheet with the cells that are `wanted`.
     pub(super) fn open(
         file: Bytes,
-        sheet: &str,
+        wanted: &Wanted,
         limits: &Limits,
         cancel: &AtomicBool,
     ) -> Read<Self> {
@@ -131,7 +136,7 @@ impl Package {
             };
             stand_in.parts.push((name, content));
         }
-        let found = stand_in.parts_of(sheet)?;
+        let found = stand_in.parts_of(wanted)?;
         unread.retain(|at| *at != found.sheet && Some(*at) != found.shared);
         Ok(Self {
             archive,
@@ -139,7 +144,8 @@ impl Package {
             sheet: found.sheet,
             shared: found.shared,
             unread,
-            styles: stand_in.styles(sheet, found.sheet)?,
+            styles: stand_in.styles(&found.place.sheet, found.sheet)?,
+            place: found.place,
             system: found.system,
             recalculates,
         })
@@ -230,13 +236,14 @@ enum Content {
 /// What Calamine takes for the sheet, the texts that cells share, and the first day.
 struct Found {
     sheet: usize,
+    place: Place,
     shared: Option<usize>,
     system: DateSystem,
 }
 
 impl StandIn {
-    /// Open the workbook that has the rows that `rows` gives for each sheet.
-    fn open(&self, rows: impl Fn(usize) -> String) -> Read<Xlsx<Cursor<Vec<u8>>>> {
+    /// The workbook that has the rows that `rows` gives for each sheet.
+    fn packed(&self, rows: impl Fn(usize) -> String) -> Read<Vec<u8>> {
         let parts = self.parts.iter().map(|(name, content)| {
             let bytes = match content {
                 Content::Same(bytes) => bytes.clone(),
@@ -245,21 +252,23 @@ impl StandIn {
             };
             (name.as_str(), bytes)
         });
-        open(parts)
+        packed(parts)
     }
 
-    /// Find the parts of the sheet named `sheet`.
-    fn parts_of(&self, sheet: &str) -> Read<Found> {
+    /// Find the parts of the sheet with the cells that are `wanted`.
+    fn parts_of(&self, wanted: &Wanted) -> Read<Found> {
         let mut parts = self.parts.iter();
         let shares = parts.any(|(_, content)| matches!(content, Content::SharedTexts(_)));
-        let mut book = self.open(|at| {
+        let package = self.packed(|at| {
             let shared = match shares {
                 true => "<c r=\"B1\" t=\"s\"><v>0</v></c>",
                 false => "",
             };
             format!("<row r=\"1\"><c r=\"A1\"><v>{at}</v></c>{shared}</row>")
         })?;
-        let cells = book.worksheet_range(sheet).map_err(|_| GiveUp)?;
+        let mut book = opened(package.clone())?;
+        let place = wanted.find(&mut book, &package).map_err(|_| GiveUp)?;
+        let cells = book.worksheet_range(&place.sheet).map_err(|_| GiveUp)?;
         let Some(Data::Float(part)) = cells.get_value((0, 0)) else {
             return Err(GiveUp);
         };
@@ -269,6 +278,7 @@ impl StandIn {
         };
         Ok(Found {
             sheet: *part as usize,
+            place,
             shared,
             system: match book.has_1904_epoch() {
                 true => DateSystem::From1904,
@@ -291,13 +301,14 @@ impl StandIn {
         if count > MOST_STYLES {
             return Err(GiveUp);
         }
-        let mut book = self.open(|at| {
+        let package = self.packed(|at| {
             let rows = (0..if at == part { count } else { 0 }).map(|style| {
                 let row = style + 1;
                 format!("<row r=\"{row}\"><c r=\"A{row}\" s=\"{style}\"><v>1</v></c></row>")
             });
             rows.collect()
         })?;
+        let mut book = opened(package)?;
         let cells = book.worksheet_range(sheet).map_err(|_| GiveUp)?;
         let shows = (0..count).map(|style| match cells.get_value((style as u32, 0)) {
             Some(Data::Float(_)) => Ok(Shows::Number),
@@ -319,14 +330,22 @@ fn shared_of(items: &str) -> String {
 
 /// Open a workbook of these parts.
 fn open<'p>(parts: impl Iterator<Item = (&'p str, Vec<u8>)>) -> Read<Xlsx<Cursor<Vec<u8>>>> {
+    opened(packed(parts)?)
+}
+
+fn opened(package: Vec<u8>) -> Read<Xlsx<Cursor<Vec<u8>>>> {
+    calamine::open_workbook_from_rs(Cursor::new(package)).map_err(|_| GiveUp)
+}
+
+/// The package that has these parts.
+fn packed<'p>(parts: impl Iterator<Item = (&'p str, Vec<u8>)>) -> Read<Vec<u8>> {
     let mut package = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     for (name, bytes) in parts {
         package.start_file(name, options).map_err(|_| GiveUp)?;
         package.write_all(&bytes).map_err(|_| GiveUp)?;
     }
-    let bytes = package.finish().map_err(|_| GiveUp)?.into_inner();
-    calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(|_| GiveUp)
+    Ok(package.finish().map_err(|_| GiveUp)?.into_inner())
 }
 
 /// The formulas of `sheet` in the workbook `file`, which was read already. They are those that

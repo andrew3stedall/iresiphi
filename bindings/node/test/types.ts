@@ -15,7 +15,7 @@ async function example(document: string) {
   result.close(); recipe.close();
 }
 async function files(recipe: Recipe) {
-  const named = {orders: csv('orders.csv', {nullTokens: ['']}), review: xlsx('a.xlsx', {sheet: 'Review'})};
+  const named = {orders: csv('orders.csv', {nullTokens: ['']}), review: xlsx('a.xlsx', {sheet: 'Review'}), second: xlsx('a.xlsx', {sheet: 2}), block: xlsx('a.xlsx', {range: 'Orders'})};
   await run(recipe, named);
   await run(recipe, named, {destination: 'out', policy: {limits: {batch_rows: 10}}});
   for (const row of (await plan(load('a.iresiphi'), named).collect()).rows('review')) { const value: Scalar = row.amount; void value; }

@@ -129,7 +129,7 @@ const result = await rsp.run(recipe, {
 for (const row of result.rows('review')) console.log(row.id, row.variance, row._status);
 ```
 
-`rsp.json`, `rsp.ndjson`, `rsp.xlsx(path, {sheet})` and `rsp.sqlite(path, {table})` name
+`rsp.json`, `rsp.ndjson`, `rsp.xlsx(path, {sheet})` or `rsp.xlsx(path, {range})`, and `rsp.sqlite(path, {table})` name
 the other supported file types. Experimental bindings `rsp.parquet(path)`,
 `rsp.arrow(path)`, `rsp.postgres(address, {database, user, table, schema?})` and
 `rsp.snowflake(config, {profile, database, table, schema?})` are also exported; see the [support matrix](support.md#sources) for their limits. `recipe.save(path)` writes a new `.iresiphi` file, indented one field or

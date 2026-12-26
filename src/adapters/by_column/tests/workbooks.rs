@@ -4,6 +4,13 @@ use super::*;
 /// The sheet's name has characters that JSON escapes.
 const SHEET: &str = "Re\"view\\";
 
+/// The ranges of the sheet that have a name.
+const RANGES: [(&str, &str); 3] = [
+    ("Top", "$A$1:$Z$30"),
+    ("Below", "$A$3:$H$30"),
+    ("Middle", "$C$4:$E$8"),
+];
+
 /// Stands between the parts of a workbook in the text that has all of them: the sheet, the
 /// texts that its cells share, its styles, and what [`extras`] adds.
 const NEXT_PART: &str = "\u{f8fe}";
@@ -48,6 +55,10 @@ pub(super) fn workbook(text: &[u8]) -> Vec<u8> {
         true => r#"<sheet name="Other" sheetId="2" r:id="rId2"/>"#,
         false => "",
     };
+    let names = RANGES.map(|(name, cells)| {
+        format!(r#"<definedName name="{name}">'{SHEET}'!{cells}</definedName>"#)
+    });
+    let names = format!("<definedNames>{}</definedNames>", names.concat());
     let related = |id: &str, kind: &str, target: &str| {
         format!(r#"<Relationship Id="{id}" Type="{OFFICE}/{kind}" Target="{target}"/>"#)
     };
@@ -63,7 +74,7 @@ pub(super) fn workbook(text: &[u8]) -> Vec<u8> {
         (
             "xl/workbook.xml",
             format!(
-                r#"<workbook xmlns="{MAIN}" xmlns:r="{OFFICE}">{system}<sheets>{sheets}<sheet name='{SHEET}' sheetId="1" r:id="rId1"/></sheets>{again}</workbook>"#
+                r#"<workbook xmlns="{MAIN}" xmlns:r="{OFFICE}">{system}<sheets>{sheets}<sheet name='{SHEET}' sheetId="1" r:id="rId1"/></sheets>{names}{again}</workbook>"#
             )
             .into_bytes(),
         ),
@@ -779,6 +790,15 @@ pub(super) fn case(kind: usize, writer: &mut Writer) -> Case {
     if total {
         settings["leave_out"] = left_out(writer);
     }
+    // Some of the records can be below the range.
+    if writer.random.one_in(3) {
+        settings.as_object_mut().unwrap().remove("sheet");
+        settings["range"] = "Top".into();
+        if above == 2 {
+            settings["range"] = "Below".into();
+            settings["header_row"] = 1.into();
+        }
+    }
     if writer.wrong() {
         let setting = writer
             .random
@@ -824,5 +844,63 @@ pub(super) fn case(kind: usize, writer: &mut Writer) -> Case {
         sources: vec![source],
         adapter: Adapter::Xlsx,
         settings,
+    }
+}
+
+/// A range in the middle of a sheet, with other things on every side of it.
+#[test]
+fn a_range_is_read_without_what_is_around_it() {
+    let text = |at: &str, text: &str| format!("<c r=\"{at}\" t=\"str\"><v>{text}</v></c>");
+    let number = |at: &str, number: &str| format!("<c r=\"{at}\"><v>{number}</v></c>");
+    let row = |row: usize, cells: &[String]| format!("<row r=\"{row}\">{}</row>", cells.concat());
+    let rows = [
+        row(1, &[text("A1", "Report"), text("H1", "id")]),
+        // The names of another table have the same texts as those of the range.
+        row(
+            4,
+            &[
+                text("A4", "id"),
+                text("C4", "id"),
+                text("D4", "name"),
+                text("E4", "count"),
+                text("G4", "name"),
+            ],
+        ),
+        row(
+            5,
+            &[
+                number("A5", "9"),
+                text("C5", "a"),
+                text("D5", "one"),
+                number("E5", "1"),
+                text("G5", "x"),
+            ],
+        ),
+        row(6, &[text("C6", "b"), number("E6", "2"), text("G6", "y")]),
+        // Nothing of the range is in these.
+        row(7, &[text("G7", "z")]),
+        row(8, &[text("A8", "z")]),
+        row(9, &[text("C9", "below"), text("E9", "no number")]),
+    ];
+    let sheet = format!(
+        "<worksheet xmlns=\"{MAIN}\"><sheetData>{}</sheetData></worksheet>",
+        rows.concat()
+    );
+    let mut name = field("name", "string");
+    name["nullable"] = true.into();
+    let fields = serde_json::json!({
+        "id": field("id", "string"), "name": name, "count": field("count", "int64"),
+    });
+    let case = Case {
+        files: vec![sheet],
+        sources: vec![
+            serde_json::json!({"id": "flat", "projection": {"fields": fields}, "identity": ["id"], "grain": ["id"]}),
+        ],
+        adapter: Adapter::Xlsx,
+        settings: serde_json::json!({"range": "Middle", "header_row": 1}),
+    };
+    for threads in [1, 3] {
+        // Both ways to read it find the same, and the faster one did not give it up.
+        assert_eq!(compare(&case, &Policy::default(), threads), Some(1));
     }
 }
