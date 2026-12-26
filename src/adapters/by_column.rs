@@ -26,9 +26,8 @@ mod xml_text;
 use super::{
     bindings::{binding_identity, check_settings},
     budgets::file_sizes,
-    cloud_auth::is_cloud_uri_str,
     csv_settings::CsvDialect,
-    files::{read_into, read_large},
+    files::{cloud_uri, read_into, read_large},
     formats::Formats,
     loading::{Load, SourceReader},
     micros,
@@ -174,7 +173,8 @@ impl Group<'_> {
     fn jobs(&self, sizes: Sizes) -> Vec<Job> {
         let mut jobs: Vec<Job> = Vec::new();
         for (at, &size) in self.sizes.iter().enumerate() {
-            let shared = self.shares_every_file() || size > sizes.whole;
+            let remote = cloud_uri(self.files[at]).is_some();
+            let shared = remote || self.shares_every_file() || size > sizes.whole;
             match jobs.last_mut() {
                 Some(job)
                     if !shared
@@ -277,11 +277,9 @@ fn readable<'a>(
     source: &'a Source,
     binding: &Binding,
 ) -> Option<(Layout, Cow<'a, Source>, Formats, Arc<str>)> {
-    let local = |file: &SourceFile| {
-        let path = file.path().and_then(std::path::Path::to_str);
-        file.document().is_some() || path.is_some_and(|path| !is_cloud_uri_str(path))
-    };
-    if !binding.path.iter().all(local)
+    let remote_sqlite = binding.adapter == Adapter::Sqlite
+        && binding.path.iter().any(|file| cloud_uri(file).is_some());
+    if remote_sqlite
         || reader.plan.pushed.contains_key(&source.id)
         || reader.plan.transfers.contains_key(&source.id)
         || source.projection.fields.is_empty()
@@ -320,7 +318,14 @@ pub(super) fn read(
         return BTreeMap::new();
     }
     let worth = usize::try_from(total / sizes.thread).unwrap_or(usize::MAX);
-    let threads = threads.min(worth.saturating_add(1));
+    let remote = groups
+        .iter()
+        .any(|group| group.files.iter().any(|file| cloud_uri(file).is_some()));
+    let threads = if remote {
+        threads
+    } else {
+        threads.min(worth.saturating_add(1))
+    };
     // Several files are hashed at once, so a large run reads many at a time. Every thread
     // still gets several turns, so that all are done at about the same time.
     let turns = total / (8 * threads.max(1) as u64);
@@ -465,6 +470,7 @@ struct ReadOf {
     parse_us: u64,
     /// Only of a workbook.
     workbook: Option<Workbook>,
+    object_version: Option<serde_json::Value>,
 }
 
 /// What a workbook says beside its values.
@@ -494,7 +500,8 @@ impl<'a, 'r> Reading<'a, 'r> {
             let gather = Arc::clone(&gather);
             let files = job.files.clone();
             crew.add(move |crew| {
-                match self.group.shares_every_file() || job.shared && self.splits() {
+                let remote = cloud_uri(self.group.files[files.start]).is_some();
+                match remote || self.group.shares_every_file() || job.shared && self.splits() {
                     true => self.large(crew, files.start, move |crew, read| {
                         gather.put(crew, at, read);
                     }),
@@ -607,6 +614,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             access_us,
             parse_us,
             workbook: None,
+            object_version: None,
         });
         Ok(Done {
             files: files.collect(),

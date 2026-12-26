@@ -4,7 +4,7 @@ use super::{
     check_cancel,
     column_rows::RowSink,
     csv_settings::CsvDialect,
-    decode::{CHUNK_ROWS, Decoded, Refused, Shared, Split, decode_records},
+    decode::{Decoded, Refused, Shared, decode_records},
     err,
     formats::Formats,
     leave_out::NotRecords,
@@ -206,7 +206,6 @@ pub(super) fn read_csv(
     reference: &SourceReference,
     policy: &Policy,
     cancel: &AtomicBool,
-    split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<usize> {
     let dialect = CsvDialect::from_binding(binding)?;
@@ -268,146 +267,15 @@ pub(super) fn read_csv(
         }
         Ok(Ok(row))
     };
-    // One job reads on from the header; several read parts of the file that end
-    // with a line ending. A part that reads without error ended between two
-    // records, which is where the next one starts.
-    let jobs = if split.threads < 2 {
-        vec![(reader, 0, None)]
-    } else {
-        let data = &reader.bytes[reader.pos..];
-        csv_parts(data, dialect.quote, cancel)?
-            .into_iter()
-            .map(|part| {
-                let reader = CsvRecords {
-                    bytes: &data[part.bytes],
-                    pos: 0,
-                    dialect: &dialect,
-                    field_bytes: policy.limits.field_bytes,
-                    cancel,
-                    next_check: 0,
-                };
-                (reader, part.first, Some(part.records))
-            })
-            .collect()
-    };
-    decode_records(
-        split,
-        |submit| jobs.into_iter().try_for_each(submit),
-        |(mut reader, first, records): (CsvRecords<'_>, usize, Option<usize>), emit| {
-            let shared = shared.copy();
-            let mut read = 0;
-            while let Some(record) = reader.next_record()? {
-                read += 1;
-                if !leave_out(&record) {
-                    emit(decode(&shared, dialect.header_row + first + read, record)?)?;
-                }
+    decode_records(policy, Refused::End, rows, |emit| {
+        let mut read = 0;
+        while let Some(record) = reader.next_record()? {
+            read += 1;
+            if !leave_out(&record) {
+                emit(decode(&shared, dialect.header_row + read, record)?)?;
             }
-            if records.is_some_and(|records| records != read) {
-                return Err(reader.invalid("a part of the file did not split into its records"));
-            }
-            Ok(())
-        },
-        cancel,
-        Refused::End,
-        rows,
-    )?;
+        }
+        Ok(())
+    })?;
     Ok(left_out.found())
-}
-
-/// A run of whole records of a CSV file.
-pub(super) struct CsvPart {
-    pub(super) bytes: std::ops::Range<usize>,
-    /// Position of its first record among all data records, and how many it has.
-    pub(super) first: usize,
-    pub(super) records: usize,
-}
-
-/// Cut `data` into parts of [`CHUNK_ROWS`] records. A line ending outside quotes ends a
-/// record; in a file [`CsvRecords`] rejects the parts may be wrong, and reading
-/// them fails.
-fn csv_parts(data: &[u8], quote: u8, cancel: &AtomicBool) -> Result<Vec<CsvPart>> {
-    let mut parts = Vec::new();
-    let (mut start, mut first, mut records) = (0, 0, 0);
-    let mut quoted = false;
-    for (n, block) in data.chunks(1 << 16).enumerate() {
-        check_cancel(cancel)?;
-        for (i, &b) in block.iter().enumerate() {
-            if b == quote {
-                quoted = !quoted;
-            } else if b == b'\n' && !quoted {
-                records += 1;
-                if records == CHUNK_ROWS {
-                    let end = (n << 16) + i + 1;
-                    parts.push(CsvPart {
-                        bytes: start..end,
-                        first,
-                        records,
-                    });
-                    (start, first, records) = (end, first + records, 0);
-                }
-            }
-        }
-    }
-    if start < data.len() {
-        // The last record may have no line ending.
-        records += usize::from(data.last() != Some(&b'\n'));
-        parts.push(CsvPart {
-            bytes: start..data.len(),
-            first,
-            records,
-        });
-    }
-    Ok(parts)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn csv_parts_read_the_records_of_one_pass() {
-        let dialect = CsvDialect {
-            delimiter: b',',
-            quote: b'"',
-            nulls: Vec::new(),
-            header_row: 1,
-            converted: false,
-            leave_out: Default::default(),
-        };
-        let cancel = AtomicBool::new(false);
-        let records = |bytes: &[u8]| {
-            let mut reader = CsvRecords {
-                bytes,
-                pos: 0,
-                dialect: &dialect,
-                field_bytes: 100,
-                cancel: &cancel,
-                next_check: 0,
-            };
-            std::iter::from_fn(move || reader.next_record().unwrap())
-                .map(|record| record.into_iter().map(Cow::into_owned).collect::<Vec<_>>())
-                .collect::<Vec<_>>()
-        };
-        // Quoted line endings and quotes fall on either side of a part's end,
-        // and the last record has no line ending of its own.
-        let mut data = String::new();
-        for i in 0..3 * CHUNK_ROWS + 7 {
-            match i % 3 {
-                0 => data.push_str(&format!("{i},\"a\nb\r\n\"\"c\"\r\n")),
-                1 => data.push_str(&format!("{i},\u{feff}plain\n")),
-                _ => data.push_str(&format!("\"{i}\n\",\n")),
-            }
-        }
-        data.push_str("last,\"x\"");
-        let parts = csv_parts(data.as_bytes(), b'"', &cancel).unwrap();
-        assert_eq!(parts.len(), 4);
-        let mut read = Vec::new();
-        for part in parts {
-            assert_eq!(part.first, read.len());
-            let found = records(&data.as_bytes()[part.bytes]);
-            assert_eq!(found.len(), part.records);
-            read.extend(found);
-        }
-        assert_eq!(read, records(data.as_bytes()));
-    }
 }

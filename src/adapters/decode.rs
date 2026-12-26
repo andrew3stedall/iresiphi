@@ -1,17 +1,12 @@
-//! Decode a large file on several threads, with its records in file order.
+//! Decode a file's records in file order and report field failures together.
 use super::{
-    check_cancel,
     column_rows::RowSink,
     values::{ValueFailures, blank_row, projected_names},
 };
 use crate::model::*;
-use std::sync::atomic::AtomicBool;
 
-/// Records of one source a worker decodes at a time, and the smallest file
-/// decoded on more than one thread.
+/// Records of one source buffered together during batch decoding.
 pub(super) const CHUNK_ROWS: usize = 512;
-
-pub(super) const SPLIT_BYTES: usize = 256 << 10;
 
 /// What to do once the sink has refused a record.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,16 +18,7 @@ pub(super) enum Refused {
     ReadOn,
 }
 
-/// How one read of a source spreads over threads.
-#[derive(Clone, Copy)]
-pub(super) struct Split<'a> {
-    pub(super) policy: &'a Policy,
-    /// Threads decoding records.
-    pub(super) threads: usize,
-}
-
-/// What the records of one source share. Each job's records share a copy of
-/// their own, so that workers do not contend for one set of reference counts.
+/// What the records of one source share.
 pub(super) struct Shared {
     pub(super) names: crate::record::FieldNames,
     pub(super) reference: SourceReference,
@@ -45,12 +31,6 @@ impl Shared {
             reference: reference.clone(),
         }
     }
-    pub(super) fn copy(&self) -> Self {
-        Self {
-            names: std::sync::Arc::new(self.names.to_vec()),
-            reference: self.reference.own_file(),
-        }
-    }
     pub(super) fn blank(&self) -> Row {
         blank_row(&self.names, &self.reference)
     }
@@ -59,18 +39,12 @@ impl Shared {
 /// A record, or why it is none and where it is.
 pub(super) type Decoded = std::result::Result<Row, Box<(Error, SourceReference)>>;
 
-/// Decode the records of the jobs `produce` submits, consecutive parts of one
-/// source, on up to `split.threads` threads and hand them to `sink` in source
-/// order. Whatever a job decoded reaches the sink before the error that ended it,
-/// so a source fails as it does when one thread decodes it. `produce` runs on the
-/// caller's thread and waits while enough jobs are under way.
-pub(super) fn decode_records<J: Send>(
-    split: Split<'_>,
-    produce: impl FnOnce(&mut dyn FnMut(J) -> Result<()>) -> Result<()>,
-    decode: impl Fn(J, &mut dyn FnMut(Decoded) -> Result<()>) -> Result<()> + Sync,
-    cancel: &AtomicBool,
+/// Decode records handed out by `run` in source order and pass them to `sink`.
+pub(super) fn decode_records(
+    policy: &Policy,
     when_refused: Refused,
     sink: &mut dyn RowSink,
+    run: impl FnOnce(&mut dyn FnMut(Decoded) -> Result<()>) -> Result<()>,
 ) -> Result<()> {
     let mut failures = ValueFailures::default();
     let mut refused = None;
@@ -90,36 +64,9 @@ pub(super) fn decode_records<J: Send>(
             }
         }
     };
-    if split.threads < 2 {
-        produce(&mut |job| decode(job, &mut take))?;
-    } else {
-        crate::parallel::ordered(
-            split.threads,
-            |job| {
-                let mut records = Vec::with_capacity(CHUNK_ROWS);
-                let ended = decode(job, &mut |record| {
-                    records.push(record);
-                    Ok(())
-                });
-                (records, ended)
-            },
-            produce,
-            |(records, ended): (Vec<Decoded>, Result<()>)| {
-                check_cancel(cancel)?;
-                records.into_iter().try_for_each(&mut take)?;
-                ended
-            },
-        )?;
-    }
+    run(&mut take)?;
     match refused {
         Some(error) => Err(error),
-        None => failures.finish(split.policy),
+        None => failures.finish(policy),
     }
-}
-
-/// Positions `0..count` cut into runs of at most [`CHUNK_ROWS`].
-pub(super) fn runs(count: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
-    (0..count)
-        .step_by(CHUNK_ROWS)
-        .map(move |first| first..count.min(first.saturating_add(CHUNK_ROWS)))
 }

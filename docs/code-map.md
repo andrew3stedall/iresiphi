@@ -83,7 +83,7 @@ the values of a field one after another. The result is a `HeldRows` for each, fr
 `src/held.rs`. It stays in memory for the whole run, and the columns of all sources together
 have to fit in `limits.retained_bytes`.
 
-Most local files are read by `adapters/by_column.rs`, all of them on every thread of the run:
+Most files are read by `adapters/by_column.rs`, all of them on every thread of the run:
 
 - `by_column/json.rs`, `csv.rs` with `cells.rs`, `sheet.rs`, `arrays.rs` (Parquet and Arrow)
   and `tables.rs` (SQLite) read the formats, `takes.rs` says which field goes into which
@@ -101,15 +101,14 @@ Most local files are read by `adapters/by_column.rs`, all of them on every threa
 None of them says what is wrong with a file. When one meets anything invalid or unusual it
 gives the source up, and the modules below read it one record at a time. They report the
 error, if there is one, with the record and the field. They also read what comes from
-elsewhere: a database server, or a file in cloud storage. `column_rows.rs` puts their records
+elsewhere, such as a database server. Cloud files are fetched once and their bytes are
+reused if the fast reader gives up. `column_rows.rs` puts their records
 into the same columns, so nothing after this step depends on which way a source was read.
 
 - `adapters.rs` defines the shared `SourceRead`, `FileRead`, and `inspect` entry points.
-- `loading.rs` reads one source, and `files.rs` opens each of its files, or takes the
-  bytes of a `Document` as they are. Many small JSON or CSV files are read at the same time,
-  a whole file on each thread. Larger ones are read one after another, and `decode.rs`
-  splits each over the threads. `budgets.rs` decides which. Records arrive in
-  file order either way.
+- `loading.rs` reads one source's files in order, and `files.rs` opens each file or takes
+  the bytes of a `Document` as they are. `decode.rs` collects decoded records and their
+  value errors in file order, and `budgets.rs` checks the byte limits shared across sources.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
   A SQLite file is held once and shared by every connection.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection
@@ -226,9 +225,9 @@ the finished directory into place in one step.
 | `adapters/contents.rs`, `contents_table.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each, and trying every type and format on a column |
 | `adapters/cloud_auth.rs`, `cloud_store.rs` | Remote allowlists, credentials, ordered prefix expansion, and bounded cloud object reads |
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
-| `adapters/decode.rs` | Decoding a large file on several threads |
+| `adapters/decode.rs` | Collecting decoded records and value errors in file order |
 | `adapters/temporary_files.rs` | The temporary files of a relationship whose keys do not fit in `limits.engine_bytes` |
-| `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_values.rs`, `xlsx_inline.rs` | Checking a workbook, its settings, its cells, and a fast reader for plain sheets |
+| `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_values.rs` | Checking a workbook, its settings, and its cells |
 | `engine/totals.rs` | Totals of every numeric column |
 | `engine/unwritten.rs` | Stopping workers once evidence is certain to exceed its limit |
 

@@ -179,6 +179,11 @@ impl<'a, 'r> Reading<'a, 'r> {
             }
             _ => 0,
         };
+        let objects: Vec<_> = (1..).zip(files).filter_map(|(number, file)| {
+            file.object_version.as_ref().map(|version| {
+                serde_json::json!({"file": number, "etag": version["etag"], "version": version["version"]})
+            })
+        }).collect();
         let read = SourceRead {
             adapter: binding.adapter,
             capabilities: adapter_capabilities(binding.adapter, document),
@@ -194,7 +199,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             placement: None,
             access_us,
             parse_us: wall - access_us,
-            remote: None,
+            remote: (!objects.is_empty()).then(|| serde_json::json!({"objects": objects})),
         };
         Ok(Load {
             rows: HeldRows::Columns(ColumnRows::new(table)),

@@ -443,7 +443,7 @@ impl Inspection<'_> {
             ),
         };
         let limits = &self.policy.limits;
-        let preflight = xlsx_preflight(bytes, limits, expanded, self.cancel, None)?;
+        let preflight = xlsx_preflight(bytes, limits, expanded, self.cancel)?;
         let mut book: Xlsx<_> =
             calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(xlsx_reader_error)?;
         // A chart on a sheet of its own has no cells.

@@ -1,6 +1,5 @@
-//! Check the parts of a workbook before anything expands them: their sizes, their
-//! XML, and whether the sheet has a layout the fast reader can take.
-use super::{budgets::limit, check_cancel, err, xlsx_inline};
+//! Check the parts of a workbook before anything expands them: their sizes and XML.
+use super::{budgets::limit, check_cancel, err};
 use crate::model::*;
 use std::borrow::Cow;
 use std::io::{Cursor, Read};
@@ -65,7 +64,6 @@ pub(super) struct XlsxPreflight {
     /// A workbook part asks consumers to recalculate on load, so stored formula
     /// results are placeholders whose presence cannot be trusted.
     pub(super) full_calc_on_load: bool,
-    pub(super) inline_sheet: Option<xlsx_inline::InlineSheet>,
 }
 
 /// Decoded byte length of an XML entity or character reference.
@@ -92,16 +90,12 @@ pub(super) fn xlsx_preflight(
     limits: &Limits,
     expanded: &mut usize,
     cancel: &AtomicBool,
-    selected_sheet: Option<&str>,
 ) -> Result<XlsxPreflight> {
     let mut archive =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| err("INVALID_XLSX", e.to_string()))?;
-    let inline = selected_sheet
-        .is_some_and(|sheet| xlsx_inline::selects_inline_part(&mut archive, sheet, limits));
     let mut found = XlsxPreflight {
         has_formulas: false,
         full_calc_on_load: false,
-        inline_sheet: None,
     };
     for i in 0..archive.len() {
         check_cancel(cancel)?;
@@ -117,16 +111,7 @@ pub(super) fn xlsx_preflight(
             .map_err(|e| err("INVALID_XLSX", e.to_string()))?
             .into_owned();
         let size = entry.size();
-        let mut data = expand(&mut entry, size, limits, expanded, cancel)?;
-        if inline && name == xlsx_inline::SHEET_PART {
-            data = match xlsx_inline::InlineSheet::inspect(data, limits, cancel) {
-                Ok(sheet) => {
-                    found.inline_sheet = Some(sheet);
-                    continue;
-                }
-                Err(data) => data,
-            };
-        }
+        let data = expand(&mut entry, size, limits, expanded, cancel)?;
         if let Some(part) = inspect_part(&name, &data, limits, cancel)? {
             found.has_formulas |= part.has_formulas;
             found.full_calc_on_load |= part.full_calc_on_load;

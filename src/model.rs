@@ -1061,16 +1061,6 @@ impl SourceReference {
             file => format!("file {file}, {at}"),
         }
     }
-    /// The same file with texts of its own. Threads that each make references from one
-    /// of these do not contend for one set of reference counts.
-    pub(crate) fn own_file(&self) -> Self {
-        Self {
-            source: (*self.source).into(),
-            binding: (*self.binding).into(),
-            fingerprint: (*self.fingerprint).into(),
-            location: self.location.clone(),
-        }
-    }
     /// What a location in one of several files starts with. No sheet name has a colon.
     const FILE: &str = "file:";
     /// The start of every location in file `number`, counted from 1, of a source.

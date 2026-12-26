@@ -35,7 +35,6 @@ mod sqlite;
 mod temporary_files;
 mod values;
 mod xlsx;
-mod xlsx_inline;
 mod xlsx_package;
 mod xlsx_settings;
 mod xlsx_values;

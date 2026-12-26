@@ -83,14 +83,33 @@ impl<'a, 'r> Reading<'a, 'r> {
         after: impl FnOnce(&Crew<'a>, Read<Done>) + Send + 'a,
     ) {
         let accessed = Instant::now();
-        let (text, len) = match self.large_text(file) {
+        let source = self.group.files[file];
+        let body = if super::cloud_uri(source).is_some() {
+            self.reader
+                .cloud
+                .open(source, self.reader.policy, self.reader.cancel)
+                .map_err(|_| GiveUp)
+                .map(|input| {
+                    let len = input.bytes.len();
+                    let mut text = Vec::with_capacity(len + PADDING);
+                    text.extend_from_slice(&input.bytes);
+                    text.resize(len + PADDING, 0);
+                    let fingerprint = crate::fingerprints::Fingerprint::known(input.fingerprint);
+                    (Bytes::from(text), len, fingerprint, input.object_version)
+                })
+        } else {
+            self.large_text(file).map(|(text, len)| {
+                // Hash a large local file while the workers parse it.
+                let fingerprint = self
+                    .known_fingerprint(file)
+                    .unwrap_or_else(|| self.hashing.add(text.slice(..len)));
+                (text, len, fingerprint, None)
+            })
+        };
+        let (text, len, fingerprint, object_version) = match body {
             Ok(read) => read,
             Err(GiveUp) => return after(crew, Err(GiveUp)),
         };
-        let known = self.known_fingerprint(file);
-        // Reading the records takes several threads less time than hashing the file takes
-        // one, so the run goes on without the fingerprint.
-        let fingerprint = known.unwrap_or_else(|| self.hashing.add(text.slice(..len)));
         let (access_us, parsing) = (micros(accessed), Instant::now());
         let size = len;
         let Ok((text, len)) = self.in_utf8(text, len) else {
@@ -104,6 +123,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     access_us,
                     parse_us: micros(parsing),
                     workbook,
+                    object_version,
                 };
                 let files = vec![read];
                 Done { parts, files }
@@ -126,6 +146,11 @@ impl<'a, 'r> Reading<'a, 'r> {
             Reader::Tables => self.tables(crew, large),
             Reader::Json(reader) if self.group.adapter == Adapter::Ndjson => {
                 self.large_lines(crew, large, reader);
+            }
+            Reader::Json(mut reader) if !self.splits() => {
+                let read = reader.document(&large.text, large.len, large.file);
+                let parts = read.and_then(|()| self.hold(reader.parts()));
+                large.done(crew, parts.map(|parts| vec![parts].into()));
             }
             Reader::Json(reader) => {
                 let walker = Walker {

@@ -3,11 +3,10 @@ use super::{
     budgets::limit,
     check_cancel,
     column_rows::RowSink,
-    decode::{Decoded, Refused, Shared, Split, decode_records, runs},
+    decode::{Decoded, Refused, Shared, decode_records},
     err,
     formats::{Format, Formats},
     values::value_from_text,
-    xlsx_inline,
     xlsx_package::{xlsx_preflight, xlsx_xml_error},
     xlsx_settings::{XlsxSettings, xlsx_settings},
     xlsx_values::{cell_value, xlsx_observed},
@@ -29,12 +28,11 @@ pub(super) fn read_xlsx(
     policy: &Policy,
     expanded: &mut usize,
     cancel: &AtomicBool,
-    split: Split<'_>,
     rows: &mut dyn RowSink,
 ) -> Result<usize> {
     let settings = xlsx_settings(source, binding)?;
     let name = settings.sheet.as_str();
-    let preflight = xlsx_preflight(bytes, &policy.limits, expanded, cancel, Some(name))?;
+    let preflight = xlsx_preflight(bytes, &policy.limits, expanded, cancel)?;
     let mut book: Xlsx<_> =
         calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(xlsx_reader_error)?;
     if !book.sheet_names().iter().any(|sheet| sheet == name) {
@@ -46,15 +44,12 @@ pub(super) fn read_xlsx(
     // The date system of the workbook part calamine actually designates and reads.
     let epoch1904 = book.has_1904_epoch();
     check_cancel(cancel)?;
-    let (cells, formulas) = if preflight.has_formulas {
-        let (range, formulas) = xlsx_cells(&mut book, bytes, name, cancel, split.threads > 1)?;
-        (Cells::Range(range), Some(formulas))
-    } else if let Some(inline) = preflight.inline_sheet {
-        (Cells::Inline(inline), None)
+    let cells = book.worksheet_range(name).map_err(xlsx_reader_error)?;
+    check_cancel(cancel)?;
+    let formulas = if preflight.has_formulas {
+        Some(book.worksheet_formula(name).map_err(xlsx_reader_error)?)
     } else {
-        let range = book.worksheet_range(name).map_err(xlsx_reader_error)?;
-        check_cancel(cancel)?;
-        (Cells::Range(range), None)
+        None
     };
     let Some((end_row, end_col)) = cells.end() else {
         return Err(err("INVALID_PROJECTION", "worksheet has no header"));
@@ -76,25 +71,16 @@ pub(super) fn read_xlsx(
     };
     let shared = Shared::new(source, reference);
     let first = settings.header_row.saturating_add(1);
-    let count = (end_row as usize + 1).saturating_sub(settings.header_row as usize + 1);
-    decode_records(
-        split,
-        |submit| runs(count).try_for_each(submit),
-        |mut run, emit| {
-            let shared = shared.copy();
-            run.try_for_each(|n| {
-                check_cancel(cancel)?;
-                let row = first + n as u32;
-                if left_out.has(|column| sheet.plain_text(row, column as u32)) {
-                    return Ok(());
-                }
-                emit(sheet.record(&shared, row))
-            })
-        },
-        cancel,
-        Refused::End,
-        rows,
-    )?;
+    decode_records(policy, Refused::End, rows, |emit| {
+        for row in first..=end_row {
+            check_cancel(cancel)?;
+            if left_out.has(|column| sheet.plain_text(row, column as u32)) {
+                continue;
+            }
+            emit(sheet.record(&shared, row))?;
+        }
+        Ok(())
+    })?;
     Ok(left_out.found())
 }
 
@@ -115,11 +101,15 @@ struct Column<'a> {
 }
 
 /// The position of each column by its name in the header row.
-fn headers(cells: &Cells, settings: &XlsxSettings, end_col: u32) -> Result<BTreeMap<String, u32>> {
+fn headers(
+    cells: &calamine::Range<Data>,
+    settings: &XlsxSettings,
+    end_col: u32,
+) -> Result<BTreeMap<String, u32>> {
     let mut headers = BTreeMap::new();
     for col in 0..=end_col {
-        if let Cell::Text(name) = cells.get(settings.header_row, col)
-            && headers.insert(name.to_owned(), col).is_some()
+        if let Some(Data::String(name)) = cells.get_value((settings.header_row, col))
+            && headers.insert(name.clone(), col).is_some()
         {
             return Err(err("INVALID_XLSX", "duplicate worksheet header"));
         }
@@ -156,7 +146,7 @@ fn columns<'a>(
 /// A worksheet, and how to read records from its rows.
 struct Sheet<'a> {
     settings: &'a XlsxSettings,
-    cells: Cells,
+    cells: calamine::Range<Data>,
     /// The formula of each cell, when the workbook has any.
     formulas: Option<calamine::Range<String>>,
     /// The workbook asks to be recalculated when it is opened, so the results stored
@@ -189,22 +179,20 @@ impl Sheet<'_> {
                 format,
                 ..
             } = *column;
-            let cell = self.cells.get(row_index, column.index);
+            let cell = self
+                .cells
+                .get_value((row_index, column.index))
+                .unwrap_or(&Data::Empty);
             let formula = self.formula(row_index, column, cell)?;
             let (value, conversion) = match cell {
-                Cell::Text(text) => {
+                Data::String(text) => {
                     limit(text.len() <= self.field_bytes, "XLSX field bytes")?;
                     (value_from_text(Some(text), name, field, format)?, None)
                 }
-                Cell::Data(data) => {
-                    cell_value((name, field), data, format, self.settings, self.epoch1904)?
-                }
+                data => cell_value((name, field), data, format, self.settings, self.epoch1904)?,
             };
             row.fields.insert_borrowed(name, value);
-            let (kind, observed) = match cell {
-                Cell::Text(text) => ("string", text.to_owned()),
-                Cell::Data(data) => xlsx_observed(data),
-            };
+            let (kind, observed) = xlsx_observed(cell);
             use serde_json::Value as Json;
             let address = address(&column.label, row_index);
             let formula = formula.map_or(Json::Null, |s| Json::String(s.clone()));
@@ -228,15 +216,10 @@ impl Sheet<'_> {
 
     /// The formula of a cell, if it has one. Formulas are never evaluated, so the
     /// workbook must hold a result for it that can be relied on.
-    fn formula(
-        &self,
-        row_index: u32,
-        column: &Column<'_>,
-        cell: Cell<'_>,
-    ) -> Result<Option<&String>> {
+    fn formula(&self, row_index: u32, column: &Column<'_>, cell: &Data) -> Result<Option<&String>> {
         let formula = self.formula_text(row_index, column.index);
         if formula.is_some() {
-            if matches!(cell, Cell::Data(Data::Empty)) {
+            if matches!(cell, Data::Empty) {
                 return Err(err(
                     "FORMULA_CACHE_MISSING",
                     format!(
@@ -268,10 +251,10 @@ impl Sheet<'_> {
         if self.formula_text(row_index, col).is_some() {
             return None;
         }
-        match self.cells.get(row_index, col) {
-            Cell::Text(text) => Some(text),
-            Cell::Data(Data::Empty) => Some(""),
-            Cell::Data(_) => None,
+        match self.cells.get_value((row_index, col)) {
+            Some(Data::String(text)) => Some(text),
+            Some(Data::Empty) | None => Some(""),
+            Some(_) => None,
         }
     }
 
@@ -293,41 +276,6 @@ fn push_address(text: &mut String, label: &str, row_index: u32) {
     let _ = write!(text, "{}", row_index + 1);
 }
 
-/// The cells of the declared worksheet: calamine's range, or a dense sheet
-/// of plain text read in place.
-pub(super) enum Cells {
-    Range(calamine::Range<Data>),
-    Inline(xlsx_inline::InlineSheet),
-}
-
-/// One cell of [`Cells`]. Text cells of either kind are [`Cell::Text`].
-#[derive(Clone, Copy)]
-pub(super) enum Cell<'a> {
-    Text(&'a str),
-    Data(&'a Data),
-}
-
-impl Cells {
-    pub(super) fn end(&self) -> Option<(u32, u32)> {
-        match self {
-            Cells::Range(range) => range.end(),
-            Cells::Inline(sheet) => Some(sheet.end()),
-        }
-    }
-    pub(super) fn get(&self, row: u32, col: u32) -> Cell<'_> {
-        match self {
-            Cells::Range(range) => match range.get_value((row, col)) {
-                Some(Data::String(text)) => Cell::Text(text),
-                Some(data) => Cell::Data(data),
-                None => Cell::Data(&Data::Empty),
-            },
-            Cells::Inline(sheet) => sheet
-                .text(row, col)
-                .map_or(Cell::Data(&Data::Empty), Cell::Text),
-        }
-    }
-}
-
 /// Letters of the zero-based column, as in `AB`.
 pub(super) fn column_letters(mut col: u32) -> String {
     let mut label = String::new();
@@ -339,40 +287,6 @@ pub(super) fn column_letters(mut col: u32) -> String {
         col = col / 26 - 1;
     }
     label
-}
-
-/// The cells and formulas of `sheet`. With `beside` the formulas are taken from
-/// a reader of their own at the same time; the cells' error still reports first.
-fn xlsx_cells(
-    book: &mut Xlsx<Cursor<&[u8]>>,
-    bytes: &[u8],
-    sheet: &str,
-    cancel: &AtomicBool,
-    beside: bool,
-) -> Result<(calamine::Range<Data>, calamine::Range<String>)> {
-    std::thread::scope(|scope| {
-        let ahead = beside
-            .then(|| {
-                crate::parallel::spawn(scope, move || {
-                    let mut book: Xlsx<_> = calamine::open_workbook_from_rs(Cursor::new(bytes))
-                        .map_err(xlsx_reader_error)?;
-                    book.worksheet_formula(sheet).map_err(xlsx_reader_error)
-                })
-            })
-            .flatten();
-        let range = book.worksheet_range(sheet).map_err(xlsx_reader_error);
-        let formulas = ahead.map(|thread| match thread.join() {
-            Ok(formulas) => formulas,
-            Err(panic) => std::panic::resume_unwind(panic),
-        });
-        let range = range?;
-        check_cancel(cancel)?;
-        let formulas = match formulas {
-            Some(formulas) => formulas?,
-            None => book.worksheet_formula(sheet).map_err(xlsx_reader_error)?,
-        };
-        Ok((range, formulas))
-    })
 }
 
 pub(super) fn xlsx_reader_error(error: calamine::XlsxError) -> Error {
