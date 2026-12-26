@@ -520,30 +520,6 @@ pub(crate) fn key_hash(
     Ok((!has_null).then(|| hasher.finish()))
 }
 
-/// Whether [`canonical_key`] gives the same text for both keys, neither with a null.
-pub(crate) fn same_key(
-    a: &[ValueRef<'_>],
-    b: &[ValueRef<'_>],
-) -> Result<bool, crate::model::Error> {
-    for (a, b) in a.iter().zip(b) {
-        if !same_key_value(*a, *b)? {
-            return Ok(false);
-        }
-    }
-    Ok(a.len() == b.len())
-}
-
-fn same_key_value(a: ValueRef<'_>, b: ValueRef<'_>) -> Result<bool, crate::model::Error> {
-    let (ValueRef::Decimal(a_text), ValueRef::Decimal(b_text)) = (a, b) else {
-        return Ok(a == b);
-    };
-    if a_text == b_text {
-        return Ok(true);
-    }
-    let parts = |text| decimal_key_parts(text).map_err(invalid_component);
-    Ok(parts(a_text)? == parts(b_text)?)
-}
-
 /// Append a JSON object whose prefix includes the string value's opening quote.
 fn push_text(key: &mut String, prefix: &str, text: &str) {
     key.push_str(prefix);
@@ -701,7 +677,6 @@ mod canonical_key_tests {
             let hashing = ahash::RandomState::new();
             for error in [
                 super::key_hash(&hashing, &key).err(),
-                super::same_key(&key, &[ValueRef::Decimal("1")]).err(),
                 super::distinct_key(&decimal(bad)).err(),
             ] {
                 let error = error.expect("an unparseable decimal must not become a key");
@@ -770,11 +745,6 @@ mod canonical_key_tests {
             );
             for (other, b) in written() {
                 let equal = group == other;
-                assert_eq!(
-                    super::same_key(&[ValueRef::Decimal(a)], &[ValueRef::Decimal(b)]).unwrap(),
-                    equal,
-                    "{a} and {b}"
-                );
                 assert_eq!(
                     super::distinct_key(&decimal(a)).unwrap()
                         == super::distinct_key(&decimal(b)).unwrap(),

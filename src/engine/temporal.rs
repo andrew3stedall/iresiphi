@@ -4,10 +4,12 @@
 
 use super::{
     LINE_CHUNK, check,
+    key_links::KeyLinks,
     matched::MatchLists,
     qualify::{TemporalKey, qualified, ranges_qualified, temporal_key},
 };
 use crate::admission::MemoryReservation;
+use crate::columns::NOWHERE;
 use crate::held::HeldView;
 use crate::model::{Error, Relationship, Result, Validity, ValueRef};
 use std::sync::atomic::AtomicBool;
@@ -28,19 +30,18 @@ struct Boundary<'a> {
 
 /// Check reached buckets in source order and stop at the first long history.
 pub(super) fn reaches_long_history(
-    rows: usize,
-    lookup: impl Fn(usize) -> Result<Option<usize>>,
+    firsts: &[u32],
+    links: &KeyLinks,
     cancel: &AtomicBool,
 ) -> Result<bool> {
-    for i in 0..rows {
+    for (i, &first) in firsts.iter().enumerate() {
         if i % LINE_CHUNK == 0 {
             check(cancel)?;
         }
-        if matches!(lookup(i), Ok(Some(len)) if len >= MIN_HISTORY) {
+        if first != NOWHERE && links.count(first) as usize >= MIN_HISTORY {
             return Ok(true);
         }
     }
-    // The full join still reports key errors in source order.
     Ok(false)
 }
 
@@ -88,10 +89,10 @@ impl Sweeping {
 /// validation. Return the qualified pair limit error as soon as the count
 /// exceeds it. None signals that the reservation was refused and the caller
 /// can release it and try the existing join.
-pub(super) fn sweep<'a>(
+pub(super) fn sweep(
     (rel, validity): (&Relationship, &Validity),
     (left, right): (&HeldView<'_>, &HeldView<'_>),
-    lookup: impl Fn(usize) -> Result<Option<&'a [u32]>>,
+    (firsts, links): (&[u32], &KeyLinks),
     budget: Budget<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Swept>> {
@@ -112,22 +113,28 @@ pub(super) fn sweep<'a>(
         if i % LINE_CHUNK == 0 {
             check(cancel)?;
         }
-        let Some(bucket) = lookup(i)? else { continue };
-        key_counts[i] = bucket.len() as u32;
-        if bucket.len() >= MIN_HISTORY {
+        let first = firsts[i];
+        if first == NOWHERE {
+            continue;
+        }
+        let count = links.count(first) as usize;
+        key_counts[i] = count as u32;
+        if count >= MIN_HISTORY {
             // Each target belongs to one bucket, so its first position names it.
             probes.push(Probe {
-                bucket: bucket[0] as usize,
+                bucket: first as usize,
                 date: temporal_key(row, &validity.date)?,
                 row: i,
             });
-            largest_probed = largest_probed.max(bucket.len());
+            largest_probed = largest_probed.max(count);
         } else {
             let mut hits = smallvec::SmallVec::<[u32; MIN_HISTORY]>::new();
-            for &position in bucket {
+            let mut position = first;
+            while position != NOWHERE {
                 if qualified(rel, row, right.at(position as usize))? {
                     hits.push(position);
                 }
+                position = links.next(position);
             }
             if !found.add(i, &hits, &budget)? {
                 return Ok(None);
@@ -137,8 +144,9 @@ pub(super) fn sweep<'a>(
 
     // Reserve the reusable event buffers for one reached bucket at a time.
     let has_ranges = !rel.range_keys.is_empty();
-    let target_bytes =
-        2 * size_of::<Boundary>() + (3 + usize::from(has_ranges)) * size_of::<usize>();
+    let target_bytes = 2 * size_of::<Boundary>()
+        + (3 + usize::from(has_ranges)) * size_of::<usize>()
+        + size_of::<u32>();
     if budget
         .reservation
         .try_grow(largest_probed.saturating_mul(target_bytes))
@@ -148,6 +156,7 @@ pub(super) fn sweep<'a>(
     }
     probes.sort_unstable_by_key(|probe| (probe.bucket, probe.date, probe.row));
     check(cancel)?;
+    let mut bucket = Vec::with_capacity(largest_probed);
     let mut events = Vec::with_capacity(largest_probed.saturating_mul(2));
     let mut active = Vec::with_capacity(largest_probed);
     // active_slots maps a bucket slot to its current index in the active list
@@ -158,7 +167,12 @@ pub(super) fn sweep<'a>(
     for group in probes.chunk_by(|a, b| a.bucket == b.bucket) {
         let first_date = group[0].date;
         let last_date = group[group.len() - 1].date;
-        let bucket = lookup(group[0].row)?.expect("probe already found its bucket");
+        bucket.clear();
+        let mut position = group[0].bucket as u32;
+        while position != NOWHERE {
+            bucket.push(position);
+            position = links.next(position);
+        }
         events.clear();
         for (slot, &position) in bucket.iter().enumerate() {
             if slot % LINE_CHUNK == 0 {

@@ -1,15 +1,14 @@
-//! Match the two sides of a relationship by the values of whole columns. This finds what
-//! the search by one record after another in `pairs.rs` finds, in less time and memory.
+//! Match the two sides of a relationship by the values of whole columns.
 //!
 //! When the keys of one side come in an order that the other side about follows, each
 //! record goes on from where the one before it found its key. For everything else
 //! `key_partitions.rs` divides both sides into parts that match each other.
 //!
-//! It does the common part of that work. Ranges and anything that could fail are left to `pairs.rs`, which then says what is wrong.
+//! Ranges, timestamp validity, long histories and error reporting reuse the same search
+//! in `pairs.rs`.
 use super::{
     calculated_keys::KeyValues,
     check,
-    key_index::KeyIndex,
     key_links::{KeyLinks, Search},
     key_partitions::{self, Keyed, MATCHED_ROWS},
     lookups::DerivedKey,
@@ -54,22 +53,22 @@ fn vector_of<'a>(values: impl Iterator<Item = ValueRef<'a>>) -> Option<Vector> {
 fn key_vector(values: &KeyValues) -> Option<Vector> {
     match values {
         KeyValues::Each(values) => vector_of(values.iter().map(ValueRef::from)),
-        KeyValues::Columns(values, _) => Some(values.clone()),
+        KeyValues::Columns(values) => Some(values.clone()),
     }
 }
 
 /// What both sides are matched by: a column for each key, and the dates of a validity.
-struct Compared {
+pub(super) struct Compared {
     left: Vec<Vector>,
     right: Vec<Vector>,
     /// The date of the left side, and the first and the last date of the right side.
-    dates: Option<[Vector; 3]>,
-    records: [usize; 2],
+    pub(super) dates: Option<[Vector; 3]>,
+    pub(super) records: [usize; 2],
 }
 
 impl Compared {
-    /// None when a side has values that columns do not hold.
-    fn new(sides: &Sides<'_>) -> Option<Self> {
+    /// None when a key column has values that columns do not hold.
+    pub(super) fn new(sides: &Sides<'_>) -> Option<Self> {
         let rel = sides.rel;
         let left = |name: &str| match sides.derived.get(name) {
             None => field_vector(sides.left, name),
@@ -87,9 +86,11 @@ impl Compared {
             .map(|(from, to)| Some((left(&from.name)?, right(&to.name)?)))
             .collect();
         let (left_keys, right_keys) = keys?.into_iter().unzip();
-        let dates = match &rel.validity {
-            None => None,
-            Some(validity) => {
+        let dates = rel
+            .validity
+            .as_ref()
+            .filter(|_| rel.range_keys.is_empty())
+            .and_then(|validity| {
                 let of = |records, name| {
                     let read = field_vector(records, name)?;
                     let missing = || (0..read.column.len()).all(|at| read.column.is_null(at));
@@ -101,8 +102,7 @@ impl Compared {
                     of(sides.right, &validity.valid_from)?,
                     of(sides.right, &validity.valid_to)?,
                 ])
-            }
-        };
+            });
         Some(Self {
             left: left_keys,
             right: right_keys,
@@ -112,7 +112,7 @@ impl Compared {
     }
 
     /// The keys of both sides.
-    fn sides(&self) -> [Keyed<'_>; 2] {
+    pub(super) fn sides(&self) -> [Keyed<'_>; 2] {
         let [left, right] = self.records;
         [(&self.left, left), (&self.right, right)]
     }
@@ -149,7 +149,7 @@ impl Compared {
 
 /// Split `0..count` into about as many parts as keep `threads` threads busy. Each starts
 /// after a multiple of [`MATCHED_ROWS`].
-fn parts(count: usize, threads: usize) -> impl Iterator<Item = Range<usize>> {
+pub(super) fn parts(count: usize, threads: usize) -> impl Iterator<Item = Range<usize>> {
     let size = match threads {
         1 => count.max(1),
         _ => part_of(MATCHED_ROWS),
@@ -160,19 +160,41 @@ fn parts(count: usize, threads: usize) -> impl Iterator<Item = Range<usize>> {
 }
 
 /// Finds the right records of `compared` by the order that their keys come in.
-fn ordered_search(ordered: Ordered, compared: &Compared) -> Search<'_> {
+fn ordered_search<'a>(
+    ordered: Ordered,
+    compared: &'a Compared,
+    cancel: &RunControl<'_>,
+) -> Search<'a> {
     let held = (&*compared.right, compared.records[1]);
     let firsts = move |asked| ordered.find(held, &compared.left, asked).0;
     // Keys in order are all different.
-    Search::new(firsts, Arc::default())
+    Search::new(
+        firsts,
+        Arc::default(),
+        cancel.memory_pool().reserve("local relationship index"),
+        0,
+    )
 }
 
-/// Memory for the index of `records` records of a right side: what the index of `pairs.rs`
-/// might need, so that a run ends the same way with either. None when there is less.
-fn reserve_index(records: usize, cancel: &RunControl<'_>) -> Option<MemoryReservation> {
-    let reservation = cancel.memory_pool().reserve("local relationship index");
-    let most = KeyIndex::most_build_bytes(records);
-    reservation.try_resize(most).is_ok().then_some(reservation)
+/// A search for a range-only relationship with no equality keys: every right record
+/// belongs to one chain in source order.
+fn empty_keys_search(right: usize, cancel: &RunControl<'_>) -> Option<Search<'static>> {
+    let bytes = right.saturating_mul(size_of::<u64>()).max(1);
+    let memory = cancel.memory_pool().reserve("local relationship index");
+    if memory.try_resize(bytes).is_err() {
+        return None;
+    }
+    let links = Arc::new(KeyLinks::default());
+    for record in (0..right.saturating_sub(1)).rev() {
+        links.link(right, record as u32, record as u32 + 1);
+    }
+    let first = if right == 0 { NOWHERE } else { 0 };
+    Some(Search::new(
+        move |range| vec![first; range.len()],
+        links,
+        memory,
+        bytes,
+    ))
 }
 
 /// The order that the keys of the right side of `compared` come in, if the left side follows
@@ -318,55 +340,97 @@ pub(super) struct Finding<'a> {
     pub(super) cancel: &'a RunControl<'a>,
 }
 
-/// The matches of `sides`, or None when `pairs.rs` has to find them.
-pub(super) fn find(sides: &Sides<'_>, how: &Finding<'_>) -> Result<Option<ByColumn>> {
-    let by_column = |side: &HeldView<'_>| side.rows().columns().is_some() && side.len() > 0;
-    if !(by_column(sides.left) || by_column(sides.right))
-        || !sides.rel.range_keys.is_empty()
-        || sides.rel.from_keys.is_empty()
-    {
-        return Ok(None);
-    }
-    let Some(compared) = Compared::new(sides) else {
-        return Ok(None);
-    };
-    let threads = if sides.left.len().max(sides.right.len()) > part_of(MATCHED_ROWS) {
+/// What [`match_sides`] produced.
+pub(super) enum Step<'a> {
+    /// Matched completely by column.
+    Done(ByColumn),
+    /// A search is built and ready for `qualify` or `temporal::sweep`.
+    Qualify(Search<'a>),
+    /// Building the index exceeded `limits.engine_bytes`.
+    OverBudget,
+}
+
+/// Match `compared` by column when possible, or return a built [`Search`] for
+/// qualification, long-history sweep, or exact error reporting in `pairs.rs`.
+pub(super) fn match_sides<'a>(
+    compared: &'a Compared,
+    sides: &Sides<'_>,
+    how: &Finding<'_>,
+) -> Result<Step<'a>> {
+    let [left, right] = compared.records;
+    let threads = if left.max(right) > part_of(MATCHED_ROWS) {
         how.threads
     } else {
         1
     };
-    let Some(_reservation) = reserve_index(sides.right.len(), how.cancel) else {
-        return Ok(None);
-    };
-    let [left, right] = compared.records;
-    let turned = compared.dates.is_none().then(|| compared.turned());
-    let smaller = turned.as_ref().filter(|_| left < right);
-    if let Some(turned) = &turned
-        && let Some(ordered) = in_order(turned, threads, how.cancel)?
-        && let Some(found) = find_turned(turned, &ordered_search(ordered, turned), threads, how)?
-    {
-        return Ok(Some(found));
+    if sides.rel.from_keys.is_empty() {
+        return Ok(match empty_keys_search(right, how.cancel) {
+            Some(search) => Step::Qualify(search),
+            None => Step::OverBudget,
+        });
     }
-    if let Some(ordered) = in_order(&compared, threads, how.cancel)? {
-        let search = ordered_search(ordered, &compared);
-        return find_through(&compared, &search, threads, how);
-    }
-    if let Some(turned) = smaller {
-        let found = if key_partitions::are_many(left) {
-            find_divided(turned, threads, how)?
-        } else if let Some(search) = key_partitions::search(turned.sides(), 1, how.cancel)? {
-            find_turned(turned, &search, threads, how)?
-        } else {
-            None
-        };
-        if let Some(found) = found {
-            return Ok(Some(found));
+    let needs_qualify = !sides.rel.range_keys.is_empty()
+        || (sides.rel.validity.is_some() && compared.dates.is_none());
+    if !needs_qualify {
+        let turned = compared.dates.is_none().then(|| compared.turned());
+        let smaller = turned.as_ref().filter(|_| left < right);
+        if let Some(turned) = &turned
+            && let Some(ordered) = in_order(turned, threads, how.cancel)?
+            && let Some(found) = find_turned(
+                turned,
+                &ordered_search(ordered, turned, how.cancel),
+                threads,
+                how,
+            )?
+        {
+            return Ok(Step::Done(found));
+        }
+        if let Some(ordered) = in_order(compared, threads, how.cancel)? {
+            let search = ordered_search(ordered, compared, how.cancel);
+            return match find_through(compared, &search, threads, how)? {
+                Some(found) => Ok(Step::Done(found)),
+                None => Ok(Step::Qualify(search)),
+            };
+        }
+        if let Some(turned) = smaller {
+            let found = if key_partitions::are_many(left) {
+                find_divided(turned, threads, how)?
+            } else if let Some(search) = key_partitions::search(turned.sides(), 1, how.cancel)? {
+                find_turned(turned, &search, threads, how)?
+            } else {
+                None
+            };
+            if let Some(found) = found {
+                return Ok(Step::Done(found));
+            }
         }
     }
     let Some(search) = key_partitions::search(compared.sides(), threads, how.cancel)? else {
+        return Ok(Step::OverBudget);
+    };
+    if !needs_qualify && let Some(found) = find_through(compared, &search, threads, how)? {
+        return Ok(Step::Done(found));
+    }
+    Ok(Step::Qualify(search))
+}
+
+#[cfg(test)]
+fn find(sides: &Sides<'_>, how: &Finding<'_>) -> Result<Option<ByColumn>> {
+    if sides.left.len() == 0 || sides.right.len() == 0 {
+        let pairs = Pairs {
+            found: MatchLists::Single(Arc::new(vec![NOWHERE; sides.left.len()])),
+            equal_keys: Vec::new(),
+            missed: None,
+        };
+        return Ok(Some(ByColumn { pairs, count: 0 }));
+    }
+    let Some(compared) = Compared::new(sides) else {
         return Ok(None);
     };
-    find_through(&compared, &search, threads, how)
+    match match_sides(&compared, sides, how)? {
+        Step::Done(found) => Ok(Some(found)),
+        Step::Qualify(_) | Step::OverBudget => Ok(None),
+    }
 }
 
 /// [`find`] by looking for the right records with the key of each left one.
@@ -833,7 +897,7 @@ mod tests {
             let [left, right] =
                 counts.map(|count| HeldView::Owned(records(&mut random, count, &kinds, keys)));
             let none = (BTreeMap::new(), BTreeMap::new());
-            let sides = Sides::new(&rel, (&left, &right), none.0, none.1, false);
+            let sides = Sides::new(&rel, (&left, &right), none.0, none.1);
             let [by_column, by_record] = both(&sides, 3, 4_000_000);
             if let Some(by_column) = by_column {
                 found += 1;
@@ -915,13 +979,7 @@ mod tests {
             let [left, right] = [0, 1].map(|nth| HeldView::Owned(numbered(kind, &numbers[nth])));
             let keys = if matches!(kind, 0 | 4) { 1 } else { 2 };
             let rel = relationship(keys, false);
-            let sides = Sides::new(
-                &rel,
-                (&left, &right),
-                BTreeMap::new(),
-                BTreeMap::new(),
-                false,
-            );
+            let sides = Sides::new(&rel, (&left, &right), BTreeMap::new(), BTreeMap::new());
             let [by_column, by_record] = both(&sides, 3, 4_000_000);
             assert!(by_column.is_some(), "round {round}");
             assert_eq!(by_column, by_record, "round {round}");
@@ -957,7 +1015,7 @@ mod tests {
             let [left, right] =
                 counts.map(|count| HeldView::Owned(numbered(0, &Vec::from_iter(0..count))));
             let none = (BTreeMap::new(), BTreeMap::new());
-            let sides = Sides::new(&rel, (&left, &right), none.0, none.1, false);
+            let sides = Sides::new(&rel, (&left, &right), none.0, none.1);
             let [by_column, by_record] = both(&sides, 3, 100);
             assert_eq!(by_column.unwrap(), (vec![vec![]; counts[0] as usize], 0));
             assert!(by_record.is_some());
@@ -993,7 +1051,7 @@ mod tests {
                 calculated.insert("k1", KeyValues::Each(other));
             }
             let rel = relationship(1 + round % 2, false);
-            let sides = Sides::new(&rel, (&left, &right), derived, calculated, false);
+            let sides = Sides::new(&rel, (&left, &right), derived, calculated);
             let [by_column, by_record] = both(&sides, 1, 1_000_000);
             assert_eq!(by_column.unwrap(), by_record.unwrap());
         }
@@ -1006,15 +1064,7 @@ mod tests {
         let [left, right] =
             [40, 40].map(|count| HeldView::Owned(records(&mut random, count, &same, 1)));
         let rel = relationship(1, false);
-        let sides = |rel| {
-            Sides::new(
-                rel,
-                (&left, &right),
-                BTreeMap::new(),
-                BTreeMap::new(),
-                false,
-            )
-        };
+        let sides = |rel| Sides::new(rel, (&left, &right), BTreeMap::new(), BTreeMap::new());
         let [all, expected] = both(&sides(&rel), 1, 1600);
         assert_eq!(all, expected);
         let count = all.unwrap().1;
@@ -1027,7 +1077,7 @@ mod tests {
         rel.validity.as_mut().unwrap().valid_from = "until".into();
         rel.validity.as_mut().unwrap().valid_to = "since".into();
         let few = HeldView::Owned(records(&mut random, 9, &same, 1));
-        let sides = Sides::new(&rel, (&left, &few), BTreeMap::new(), BTreeMap::new(), false);
+        let sides = Sides::new(&rel, (&left, &few), BTreeMap::new(), BTreeMap::new());
         let [found, error] = both(&sides, 1, 1600);
         assert!(found.is_none() && error.is_none());
     }

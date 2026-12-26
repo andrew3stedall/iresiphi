@@ -97,8 +97,8 @@ pub(super) type CalculatedKeys<'a> = std::collections::BTreeMap<&'a str, KeyValu
 /// The values of a calculated key, one for each record of a side.
 pub(super) enum KeyValues {
     Each(Vec<Value>),
-    /// Held by column, and how much memory a list of them would hold.
-    Columns(Vector, usize),
+    /// Held by column.
+    Columns(Vector),
 }
 
 impl KeyValues {
@@ -106,38 +106,7 @@ impl KeyValues {
     pub(super) fn value(&self, i: usize) -> ValueRef<'_> {
         match self {
             Self::Each(values) => (&values[i]).into(),
-            Self::Columns(values, _) => values.value(i),
+            Self::Columns(values) => values.value(i),
         }
-    }
-
-    /// The memory that they count as.
-    pub(super) fn bytes(&self) -> usize {
-        match self {
-            Self::Each(values) => {
-                let text = |value: &Value| match value {
-                    Value::String { value } | Value::Decimal { value } => text_bytes(value),
-                    _ => 0,
-                };
-                list_bytes(values.capacity(), values.iter().map(text).sum())
-            }
-            Self::Columns(_, bytes) => *bytes,
-        }
-    }
-}
-
-/// The memory that a list of values holds with room for `capacity` of them, whose texts
-/// hold `texts` besides.
-pub(super) fn list_bytes(capacity: usize, texts: usize) -> usize {
-    capacity
-        .saturating_mul(size_of::<Value>())
-        .saturating_add(texts)
-}
-
-/// The memory a text holds outside its value.
-pub(super) fn text_bytes(text: &smol_str::SmolStr) -> usize {
-    if text.is_heap_allocated() {
-        text.len()
-    } else {
-        0
     }
 }
