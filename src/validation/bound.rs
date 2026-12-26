@@ -492,8 +492,6 @@ fn scan_of(plan: &crate::placement::Plan, source: &str) -> String {
             "reduced at the source to keys transferred from `{}`",
             transfer.from
         )
-    } else if let Some(from) = plan.reductions.get(source) {
-        format!("reduced at the source to keys of `{from}`")
     } else if plan.pushed.contains_key(source) {
         "filtered at the source".into()
     } else {

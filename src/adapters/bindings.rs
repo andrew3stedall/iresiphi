@@ -234,21 +234,10 @@ pub(crate) fn adapter_capabilities(adapter: Adapter, shared: bool) -> serde_json
         }),
         Adapter::Sqlite => serde_json::json!({
             "location": "local", "typed_read": true,
-            "pushdown": true,
-            "pushdown_operations": ["anchor_eligibility_filter", "relationship_target_reduction", "relationship_target_key_transfer"],
-            "transfers_accepted": ["keys"],
-            "co_location": "equal declared path spelling, byte-for-byte",
-            "pushdown_types": ["int64", "string", "date", "boolean"],
-            "streaming": false,
+            "pushdown": false, "streaming": false,
             "materialization": "bounded", "snapshot": "bytes_read",
             "source_identity": "fingerprint_bytes_read",
         }),
-    }
-}
-
-fn binding_location(adapter: Adapter) -> &'static str {
-    match adapter {
-        _ => "local",
     }
 }
 

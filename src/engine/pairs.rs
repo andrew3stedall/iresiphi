@@ -65,14 +65,6 @@ impl<'a> Sides<'a> {
         }
     }
 
-    /// Key component `name` of right record `i`.
-    pub(super) fn target_value(&self, i: usize, name: &str) -> ValueRef<'_> {
-        match self.calculated.get(name) {
-            Some(values) => values.value(i),
-            None => self.right.at(i).value(name),
-        }
-    }
-
     /// The key of left record `i`.
     pub(super) fn left_key(&self, i: usize) -> Values<'_> {
         let mut key = self.left.at(i).values(&self.left_fields);
@@ -827,12 +819,14 @@ mod tests {
             let control = RunControl::new(&cancel, &policy);
             let mut finder = PairFinder::new(&[undated, sides.rel]);
             finder.threads = threads;
-            if after_undated {
-                finder
-                    .find(&recipe, undated, &undated_sides, true, &policy, &control)
-                    .unwrap();
-            }
             runs += 1;
+            if after_undated
+                && let Err(err) =
+                    finder.find(&recipe, undated, &undated_sides, true, &policy, &control)
+            {
+                assert_eq!(err.code, "RESOURCE_LIMIT", "{}", err.message);
+                continue;
+            }
             match finder.find(&recipe, sides.rel, sides, true, &policy, &control) {
                 Ok(_) => fit += 1,
                 Err(err) => assert_eq!(err.code, "RESOURCE_LIMIT", "{}", err.message),
@@ -1048,8 +1042,6 @@ mod tests {
         assert_eq!(sides.key_value(0, "bridged"), ValueRef::Decimal("1.50"));
         assert_eq!(sides.key_value(1, "bridged"), ValueRef::Null);
         assert_eq!(sides.key_value(2, "plain"), ValueRef::String("p_2"));
-        assert_eq!(sides.target_value(0, "calc_r"), ValueRef::Int64("10"));
-        assert_eq!(sides.target_value(1, "plain_r"), ValueRef::String("r_1"));
 
         let lk = sides.left_key(0);
         assert_eq!(

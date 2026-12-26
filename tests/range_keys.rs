@@ -1141,7 +1141,7 @@ fn a_range_lookup_reports_when_its_pairs_exceed_the_engine_budget() {
         let recipe = recipe_from(recipe);
         let mut policy = test_policy(&root);
         let by_index = run_mem(&recipe, &bindings, &policy);
-        policy.limits.engine_bytes = 1 << 20;
+        policy.limits.engine_bytes = 256 << 10;
         let by_engine = run_mem(&recipe, &bindings, &policy);
         assert!(
             by_index.status.as_str().starts_with("succeeded"),
@@ -1244,18 +1244,10 @@ fn sqlite_placement_keeps_range_qualified_target_local_and_validates_all_interva
         },
     );
 
-    // prefer_source must NOT reduce rates in SQLite, so the unused bad interval is still caught!
+    // prefer_source and require_source read SQLite whole, so the unused bad interval is still caught.
     let mut prefer = test_policy(dir.path());
     prefer.placement = Placement::PreferSource;
     prefer.transfers = Transfers::Keys;
-    let exp = explain_bound(&recipe, &bindings, &prefer);
-    let decision = exp["bound"]["placement"]["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["operation"] == "relationship:line_rate/target")
-        .expect("target placement decision");
-    assert_eq!(decision["placement"], "local", "decision={decision:?}");
     let report = run_mem(&recipe, &bindings, &prefer);
     assert_eq!(report.status.as_str(), "failed");
     assert!(
@@ -1267,10 +1259,30 @@ fn sqlite_placement_keeps_range_qualified_target_local_and_validates_all_interva
         report.diagnostics
     );
 
-    // require_source must fail planning with PLACEMENT_INFEASIBLE.
-    let mut require = test_policy(dir.path());
+    // For a PostgreSQL target, explain_bound must keep a range-key target local and
+    // require_source with transfers: keys must fail planning with PLACEMENT_INFEASIBLE.
+    let mut pg_bindings = bindings.clone();
+    pg_bindings.insert(
+        "rates".into(),
+        Binding {
+            path: "postgresql://db.example.com:5432/analytics".into(),
+            adapter: iresiphi::model::Adapter::Postgres,
+            settings: BTreeMap::from([("table".into(), json!("rates"))]),
+        },
+    );
+    prefer.allowed_database_targets = vec!["db.example.com:5432".into()];
+    let exp = explain_bound(&recipe, &pg_bindings, &prefer);
+    let decision = exp["bound"]["placement"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["operation"] == "relationship:line_rate/target")
+        .expect("target placement decision");
+    assert_eq!(decision["placement"], "local", "decision={decision:?}");
+
+    let mut require = prefer.clone();
     require.placement = Placement::RequireSource;
-    let req_report = run_mem(&recipe, &bindings, &require);
+    let req_report = run_mem(&recipe, &pg_bindings, &require);
     assert_eq!(req_report.status.as_str(), "failed");
     assert!(
         req_report

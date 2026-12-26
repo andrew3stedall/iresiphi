@@ -57,8 +57,6 @@ pub struct Plan {
     pub pushed: BTreeMap<String, Pushed>,
     /// One record per output eligibility, for explain and the manifest.
     pub decisions: Vec<serde_json::Value>,
-    pub reductions: BTreeMap<String, String>,
-    pub candidates: Vec<(String, String)>,
     /// Key transfers by target source ID. The target's condition is built at
     /// run time from the delivered from records.
     pub transfers: BTreeMap<String, Transfer>,
@@ -74,7 +72,6 @@ pub struct Transfer {
     pub stage: String,
     /// Transfer ID: `relationship:<id>/keys`.
     pub id: String,
-    pub adapter: Adapter,
     pub from: String,
     pub from_keys: Vec<String>,
     /// Target key operands, stripped of affinity and collation.
@@ -124,13 +121,7 @@ impl Transfer {
                     })?),
                     ValueRef::String(value) => SqlValue::Text(value.to_string()),
                     ValueRef::Date(value) => SqlValue::Date(value.to_string()),
-                    ValueRef::Boolean(value) => {
-                        if self.adapter == Adapter::Sqlite {
-                            SqlValue::Integer(value.into())
-                        } else {
-                            SqlValue::Boolean(value)
-                        }
-                    }
+                    ValueRef::Boolean(value) => SqlValue::Boolean(value),
                     // Null keys match nothing. Decimal keys are never planned.
                     _ => continue 'rows,
                 });
@@ -146,11 +137,7 @@ impl Transfer {
     /// The target condition selecting exactly the records whose key is in `keys`.
     pub(crate) fn pushed(&self, keys: std::collections::BTreeSet<Vec<SqlValue>>) -> Pushed {
         let sql = if keys.is_empty() {
-            if self.adapter == Adapter::Sqlite {
-                "0".to_string()
-            } else {
-                "FALSE".to_string()
-            }
+            "FALSE".to_string()
         } else if self.target_keys.len() == 1 {
             format!(
                 "({} IN ({}))",
@@ -175,10 +162,7 @@ impl Transfer {
 
 /// True when `adapter` can evaluate a negotiated filter during its scan.
 pub(crate) fn filter_pushdown(adapter: Adapter) -> bool {
-    matches!(
-        adapter,
-        Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake
-    )
+    matches!(adapter, Adapter::Postgres | Adapter::Snowflake)
 }
 
 /// Quote an SQL identifier.
@@ -198,7 +182,6 @@ pub(crate) fn column(adapter: Adapter, field: &Field) -> &str {
 fn target_key_expr(adapter: Adapter, field: &Field) -> String {
     let col = column(adapter, field);
     match adapter {
-        Adapter::Sqlite => format!("+iresiphi_target.{} COLLATE BINARY", quoted(col)),
         Adapter::Postgres => match field.data_type {
             Type::String => format!("src.{} COLLATE pg_catalog.\"C\"", quoted(col)),
             Type::Date => format!("src.{}::pg_catalog.text", quoted(col)),
@@ -247,25 +230,7 @@ impl Translator<'_> {
                     .get(field)
                     .ok_or_else(|| format!("unknown field {field}"))?;
                 let kind = kind(&declared.data_type, self.adapter)?;
-                let col = column(self.adapter, declared);
-                let sql = match self.adapter {
-                    Adapter::Sqlite => {
-                        // Unary plus removes the column's declared affinity and COLLATE
-                        // BINARY its declared collation, so SQLite compares the stored
-                        // values themselves: integers numerically and text bytewise.
-                        format!("+{} COLLATE BINARY", quoted(col))
-                    }
-                    Adapter::Postgres => match declared.data_type {
-                        Type::String => format!("src.{} COLLATE pg_catalog.\"C\"", quoted(col)),
-                        Type::Date => format!("src.{}::pg_catalog.text", quoted(col)),
-                        _ => format!("src.{}", quoted(col)),
-                    },
-                    Adapter::Snowflake => match declared.data_type {
-                        Type::Date => format!("TO_CHAR({}, 'YYYY-MM-DD')", quoted(col)),
-                        _ => quoted(col),
-                    },
-                    _ => quoted(col),
-                };
+                let sql = target_key_expr(self.adapter, declared);
                 Ok((sql, kind))
             }
             Expr::Literal { value } => {
@@ -279,22 +244,8 @@ impl Translator<'_> {
                         Kind::Integer,
                     ),
                     Value::String { value } => (SqlValue::Text(value.to_string()), Kind::Text),
-                    Value::Date { value } => (
-                        if self.adapter == Adapter::Sqlite {
-                            SqlValue::Text(value.to_string())
-                        } else {
-                            SqlValue::Date(value.to_string())
-                        },
-                        Kind::Date,
-                    ),
-                    Value::Boolean { value } => (
-                        if self.adapter == Adapter::Sqlite {
-                            SqlValue::Integer((*value).into())
-                        } else {
-                            SqlValue::Boolean(*value)
-                        },
-                        Kind::Boolean,
-                    ),
+                    Value::Date { value } => (SqlValue::Date(value.to_string()), Kind::Date),
+                    Value::Boolean { value } => (SqlValue::Boolean(*value), Kind::Boolean),
                     Value::Decimal { .. } => return Err(decimal_reason(self.adapter)),
                     Value::Timestamp { .. } => return Err(timestamp_reason()),
                     Value::Null => {
@@ -487,22 +438,18 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
                     matches!(
                         source.projection.fields.get(id).map(|f| &f.data_type),
                         Some(Type::Timestamp)
-                    ) || (adapter == Some(Adapter::Sqlite)
-                        && matches!(
-                            source.projection.fields.get(id).map(|f| &f.data_type),
-                            Some(Type::Decimal)
-                        ))
+                    )
                 }) =>
                 {
                     Err(format!(
-                        "source {} has a decimal or timestamp identity, whose uniqueness sqlite cannot check exactly",
+                        "source {} has a timestamp identity, whose uniqueness the source cannot check with exact executor equality",
                         source.id
                     ))
                 }
                 None => {
                     let mut translator = Translator {
                         source,
-                        adapter: adapter.unwrap_or(Adapter::Sqlite),
+                        adapter: adapter.expect("capable binding has an adapter"),
                         parameters: vec![],
                     };
                     translator.condition(predicate, 0).map(|sql| Pushed {
@@ -550,100 +497,11 @@ pub fn plan(recipe: &Recipe, bindings: &Bindings, policy: &Policy) -> Result<Pla
         plan.decisions.push(decision);
     }
     for r in &recipe.relationships {
-        let (Some(a), Some(b)) = (bindings.get(&r.from), bindings.get(&r.to)) else {
+        let (Some(_), Some(b)) = (bindings.get(&r.from), bindings.get(&r.to)) else {
             continue;
         };
-        if r.from != r.to
-            && matches!(b.adapter, Adapter::Sqlite | Adapter::Postgres)
-            && !colocated(a, b)
-        {
+        if r.from != r.to && b.adapter == Adapter::Postgres {
             plan_transfer(&mut plan, recipe, r, b.adapter, policy)?;
-            continue;
-        }
-        if r.from == r.to || !colocated(a, b) {
-            continue;
-        }
-        plan.candidates.push((r.from.clone(), r.to.clone()));
-        let stage = format!("relationship:{}/target", r.id);
-        let (Some(from), Some(to)) = (recipe.source(&r.from), recipe.source(&r.to)) else {
-            return Err(Error::new(
-                "INVALID_RELATIONSHIP",
-                Phase::Planning,
-                "reduction endpoints must be declared sources",
-            ));
-        };
-        if r.to_keys
-            .iter()
-            .any(|k| k.calculation.is_none() && !to.projection.fields.contains_key(&k.name))
-        {
-            return Err(Error::new(
-                "INVALID_RELATIONSHIP",
-                Phase::Planning,
-                "target keys must be declared fields",
-            ));
-        }
-        let reason = if policy.placement == Placement::Local {
-            Some("the policy places every operation in the local executor".to_string())
-        } else {
-            reduction_reason(recipe, r, from, to)
-        };
-        if let Some(reason) = reason {
-            if policy.placement == Placement::RequireSource {
-                return Err(Error::new(
-                    "PLACEMENT_INFEASIBLE",
-                    Phase::Planning,
-                    format!("policy placement require_source cannot be met for {stage}: {reason}"),
-                )
-                .with_subject(stage)
-                .with_remediation(
-                    "Use placement prefer_source or local; the policy is not overridden.",
-                ));
-            }
-            plan.decisions.push(json!({"operation":stage,"source":format!("source:{}",r.to),"policy":policy.placement,"placement":"local","reason":reason}));
-        } else {
-            // IN materializes the from keys once instead of rescanning them for
-            // each target. Unary plus and BINARY retain exact key semantics.
-            let from_keys = r
-                .from_keys
-                .iter()
-                .map(|f| {
-                    format!(
-                        "+iresiphi_from.{} COLLATE BINARY",
-                        quoted(column(Adapter::Sqlite, &from.projection.fields[&f.name]))
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let target_keys = r
-                .to_keys
-                .iter()
-                .map(|t| {
-                    format!(
-                        "+iresiphi_target.{} COLLATE BINARY",
-                        quoted(column(Adapter::Sqlite, &to.projection.fields[&t.name]))
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let filter = plan.pushed.get(&r.from);
-            let sql = format!(
-                "({target_keys}) IN (SELECT {from_keys} FROM (SELECT * FROM {}{}) AS iresiphi_from)",
-                quoted(a.settings["table"].as_str().unwrap_or("")),
-                filter
-                    .map(|p| format!(" WHERE {}", p.sql))
-                    .unwrap_or_default()
-            );
-            let parameters = filter.map(|p| p.parameters.clone()).unwrap_or_default();
-            plan.pushed.insert(
-                r.to.clone(),
-                Pushed {
-                    stage: stage.clone(),
-                    sql,
-                    parameters,
-                },
-            );
-            plan.reductions.insert(r.to.clone(), r.from.clone());
-            plan.decisions.push(json!({"operation":stage,"source":format!("source:{}",r.to),"policy":policy.placement,"placement":"source","coverage":"whole-table source checks; text formats and valid UTF-8 checked for scanned records only"}));
         }
     }
     if let Some(error) = eligibility_error {
@@ -801,7 +659,6 @@ fn plan_transfer(
         Transfer {
             stage,
             id,
-            adapter,
             from: r.from.clone(),
             from_keys: r.from_keys.iter().map(|k| k.name.clone()).collect(),
             target_keys: r
@@ -814,13 +671,6 @@ fn plan_transfer(
     Ok(())
 }
 
-/// Declared spellings, deliberately without Path component equality.
-pub(crate) fn colocated(a: &Binding, b: &Binding) -> bool {
-    a.adapter == Adapter::Sqlite
-        && b.adapter == Adapter::Sqlite
-        && a.path.first().as_os_str() == b.path.first().as_os_str()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,7 +681,6 @@ mod tests {
         Transfer {
             stage: "relationship:customer/target".into(),
             id: "relationship:customer/keys".into(),
-            adapter: Adapter::Sqlite,
             from: "orders".into(),
             from_keys: vec!["CustNo".into()],
             target_keys: vec!["CustNo".into()],

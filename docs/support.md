@@ -87,7 +87,7 @@ Cloud file bindings use the existing file helpers. For example,
 order. Pass an explicit `allowed_read_uris` entry for the prefix, and configure credentials
 in the runtime environment. A URI without a trailing slash names one object by default.
 
-The supported sources are all local files, or JSON that the caller holds in memory. Contents of the other file types cannot be read from memory. SQL text, Azure SQL, MSSQL, OneLake (unwired `Adapter` stubs in `src/model.rs` that return `UNSUPPORTED_CAPABILITY`), and other database servers are not supported.
+The supported sources are all local files, or JSON that the caller holds in memory. Contents of the other file types cannot be read from memory. SQL text, Azure SQL, MSSQL, OneLake, and other database servers are not supported.
 
 ### Parquet and Arrow limits
 

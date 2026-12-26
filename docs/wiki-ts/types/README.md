@@ -90,7 +90,7 @@ export interface PolicyOptions {
 | `allowed_database_targets` | `[]` | Authorized database endpoints required for TCP PostgreSQL bindings. |
 | `limits` | *(Rust defaults)* | Overrides for resource and timeout budgets (`engine_bytes`, `file_bytes`, `input_bytes`, `xlsx_bytes`, `worksheet_cells`, `field_bytes`, `json_depth`, `anchor_rows`, `component_rows`, `lookup_rows`, `candidate_pairs`, `output_bytes`, `retained_bytes`, `batch_rows`, `batch_bytes`, `transfer_keys`, `connect_timeout_secs`, `statement_timeout_secs`). |
 | `diagnostic_values` | `false` | When `true`, diagnostic records may include raw source values (`record.values`, and up to 3 shown on `Found:` in `error.message`). |
-| `placement` | `'local'` | `'local'`, `'prefer_source'`, or `'require_source'` (SQLite and PostgreSQL eligibility pushdown, SQLite co-located target reduction). |
+| `placement` | `'local'` | `'local'`, `'prefer_source'`, or `'require_source'` (PostgreSQL eligibility pushdown). |
 | `transfers` | `'none'` | `'none'` or `'keys'` (send lookup key values to capable SQLite or PostgreSQL targets up to `limits.transfer_keys`). |
 | `evidence` | `'problems'` | `'problems'` (unresolved lines and agreeing duplicate candidates), `'full'` (every selected row with full candidate snapshots), or `'full_compact'` (every selected row with candidate references). |
 

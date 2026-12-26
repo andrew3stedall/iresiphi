@@ -76,9 +76,9 @@ what only follows from another:
 
 The remaining steps are the body of `execute` in `src/engine.rs`.
 
-**3. Read the sources.** `placement.rs` decides which anchor eligibility filters,
-co-located SQLite target reductions, and lookup key transfers a database source (SQLite or
-PostgreSQL) can apply itself. `adapters/materialize.rs` then reads every source into columns:
+**3. Read the sources.** `placement.rs` decides which anchor eligibility filters and
+lookup key transfers a remote database source (PostgreSQL) can apply itself.
+`adapters/materialize.rs` then reads every source into columns:
 the values of a field one after another. The result is a `HeldRows` for each, from
 `src/held.rs`. It stays in memory for the whole run, and the columns of all sources together
 have to fit in `limits.retained_bytes`.

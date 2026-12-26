@@ -46,8 +46,6 @@ pub(super) struct SourceReader<'a> {
     pub(super) plan: &'a crate::placement::Plan,
     pub(super) snapshots: &'a BTreeMap<Vec<u8>, SqliteSnapshot>,
     pub(super) json: &'a BTreeMap<DocumentKey, JsonSnapshot>,
-    /// What the source-side checks of each reduced group found, by source.
-    pub(super) checked: &'a BTreeMap<String, sqlite::Checked>,
     pub(super) cancel: &'a AtomicBool,
     pub(super) cloud: &'a CloudInputs,
 }
@@ -112,7 +110,7 @@ impl Opened<'_> {
 struct KeyTransfer {
     pushed: crate::placement::Pushed,
     /// Why the keys were not sent, so that the source is scanned whole.
-    fallback: Option<sqlite::Fallback>,
+    fallback: bool,
     /// What was sent, for the manifest.
     sent: Option<serde_json::Value>,
 }
@@ -355,11 +353,19 @@ impl SourceReader<'_> {
         let mut scanned = None;
         let mut left_out = 0;
         if let Some(database) = opened.database {
-            let transfer = transfer.take();
-            let of_source = (source, binding);
-            scanned = Some(self.scan(
-                of_source, database, &reference, admission, transfer, collector,
-            )?);
+            let total_rows = sqlite::read(
+                source,
+                binding,
+                &database.conn(),
+                &reference,
+                admission,
+                self.cancel,
+                collector,
+            )?;
+            scanned = Some(Scanned {
+                total_rows,
+                placement: None,
+            });
         } else {
             left_out = self.decode(reading, &opened, &reference, used, collector)?;
         }
@@ -377,10 +383,7 @@ impl SourceReader<'_> {
         collector: &mut ColumnCollector<'_>,
     ) -> Result<OneRead> {
         let reference = reading.unread();
-        let pushed_from_transfer = transfer
-            .as_ref()
-            .filter(|t| t.fallback.is_none())
-            .map(|t| &t.pushed);
+        let pushed_from_transfer = transfer.as_ref().filter(|t| !t.fallback).map(|t| &t.pushed);
         let pushed = pushed_from_transfer.or_else(|| self.plan.pushed.get(&reading.source.id));
         let start = std::time::Instant::now();
         let pg = super::postgres::read(
@@ -486,7 +489,7 @@ impl SourceReader<'_> {
                     "mechanism": "bound query parameters on the in-memory snapshot; nothing was written or staged",
                 })),
                 pushed: transfer.pushed(keys),
-                fallback: None,
+                fallback: false,
             }));
         }
         let reason = format!(
@@ -510,7 +513,7 @@ impl SourceReader<'_> {
         }
         Ok(Some(KeyTransfer {
             pushed: transfer.pushed(Default::default()),
-            fallback: Some(sqlite::Fallback::Data(reason)),
+            fallback: true,
             sent: None,
         }))
     }
@@ -597,44 +600,6 @@ impl SourceReader<'_> {
         }
     }
 
-    /// Query the records of a SQLite source.
-    fn scan(
-        &self,
-        (source, binding): (&Source, &Binding),
-        database: &SqliteSnapshot,
-        reference: &SourceReference,
-        admission: &Policy,
-        transfer: Option<KeyTransfer>,
-        rows: &mut dyn RowSink,
-    ) -> Result<Scanned> {
-        let pushed = transfer.as_ref().map(|t| &t.pushed);
-        let fallback = transfer.as_ref().and_then(|t| t.fallback.clone());
-        let fallback = fallback.map(sqlite::Checked::Fallback);
-        let read = sqlite::read(
-            source,
-            binding,
-            &database.conn(),
-            reference,
-            admission,
-            self.cancel,
-            pushed.or(self.plan.pushed.get(&source.id)),
-            fallback.as_ref().or(self.checked.get(&source.id)),
-            rows,
-        )?;
-        let mut placement = read.placement;
-        if let Some(sent) = transfer.and_then(|t| t.sent)
-            && let Some(placement) = &mut placement
-            && scan_at(placement) == Some(ScanAt::Source)
-        {
-            placement["reduction"] = serde_json::json!("transferred_keys");
-            placement["transfer"] = sent;
-        }
-        Ok(Scanned {
-            total_rows: read.total_rows,
-            placement,
-        })
-    }
-
     /// The other sources of the run that read the same file as `source`.
     pub(super) fn shared_with(
         &self,
@@ -643,9 +608,13 @@ impl SourceReader<'_> {
         document: bool,
     ) -> Vec<String> {
         let own: Vec<_> = document_keys(binding).collect();
+        let same_sqlite = |other: &Binding| {
+            binding.adapter == Adapter::Sqlite
+                && other.adapter == Adapter::Sqlite
+                && binding.path.first().as_os_str() == other.path.first().as_os_str()
+        };
         let same_file = |other: &Binding| {
-            crate::placement::colocated(binding, other)
-                || (document && document_keys(other).any(|key| own.contains(&key)))
+            same_sqlite(other) || (document && document_keys(other).any(|key| own.contains(&key)))
         };
         let others = self.recipe.sources.iter().filter(|s| s.id != source.id);
         others

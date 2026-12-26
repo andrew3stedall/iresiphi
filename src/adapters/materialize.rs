@@ -8,8 +8,8 @@ use super::{
     column_rows::check_held,
     files::{CloudInputs, cloud_uri, open_permitted},
     loading::{Load, SourceReader},
-    snapshots::{SqliteSnapshot, nested_snapshots, sqlite_snapshots},
-    sqlite, tag_source,
+    snapshots::{nested_snapshots, sqlite_snapshots},
+    tag_source,
     xlsx_package::check_declared_size,
 };
 use crate::fingerprints::{Fingerprint, Hashing};
@@ -67,7 +67,6 @@ fn materialize_sources(
         plan: &plan,
         snapshots: &BTreeMap::new(),
         json: &BTreeMap::new(),
-        checked: &BTreeMap::new(),
         cancel,
         cloud: &CloudInputs::default(),
     };
@@ -114,11 +113,9 @@ pub(super) fn read_all(
         cancel,
         run.cloud,
     )?;
-    let checked = local_groups(recipe, bindings, policy, plan, &snapshots, cancel)?;
     let reader = SourceReader {
         snapshots: &snapshots,
         json: &json,
-        checked: &checked,
         ..*run
     };
     let mut kept = Kept::default();
@@ -179,78 +176,6 @@ fn check_sizes(
         }
     }
     Ok(())
-}
-
-/// What the source-side checks of every source of a reduced group found. Sources whose
-/// reductions depend on each other are decided together: every one of them is checked
-/// before any record is delivered, also one that planning kept local, and one failure
-/// keeps them all from being reduced at the source.
-fn local_groups(
-    recipe: &Recipe,
-    bindings: &Bindings,
-    policy: &Policy,
-    plan: &crate::placement::Plan,
-    snapshots: &BTreeMap<Vec<u8>, SqliteSnapshot>,
-    cancel: &AtomicBool,
-) -> Result<BTreeMap<String, sqlite::Checked>> {
-    let mut checked = BTreeMap::new();
-    for group in connected(plan.candidates.clone()) {
-        let mut reduced = group.iter().filter(|id| plan.reductions.contains_key(*id));
-        if reduced.clone().next().is_none() {
-            continue;
-        }
-        let mut fallback = None;
-        for source in recipe.sources.iter().filter(|s| group.contains(&s.id)) {
-            check_cancel(cancel)?;
-            let binding = &bindings[&source.id];
-            let snapshot = &snapshots[binding.path.first().as_os_str().as_encoded_bytes()];
-            let found = sqlite::preflight(&snapshot.conn(), source, binding, policy, cancel)
-                .map_err(|e| tag_source(e, &source.id))?;
-            let Some(reason) = found else { continue };
-            if policy.placement == Placement::RequireSource && reason.is_encoding() {
-                let stage = &reduced
-                    .find_map(|id| plan.pushed.get(id))
-                    .expect("a reduced source has a pushed condition")
-                    .stage;
-                return Err(Error::new(
-                    "PLACEMENT_INFEASIBLE",
-                    Phase::Source,
-                    format!("policy placement require_source cannot be met for {stage}: {reason}"),
-                )
-                .with_subject(stage.clone())
-                .with_remediation(
-                    "Use placement prefer_source or local; the policy is not overridden.",
-                ));
-            }
-            fallback.get_or_insert(reason);
-        }
-        let outcome = sqlite::Checked::from(fallback);
-        checked.extend(group.into_iter().map(|id| (id, outcome.clone())));
-    }
-    Ok(checked)
-}
-
-/// The groups of names that `pairs` connect, directly or through other names.
-fn connected(mut pairs: Vec<(String, String)>) -> Vec<BTreeSet<String>> {
-    let mut groups = vec![];
-    while let Some((a, b)) = pairs.pop() {
-        let mut group = BTreeSet::from([a, b]);
-        loop {
-            let before = group.len();
-            pairs.retain(|(a, b)| {
-                let joins = group.contains(a) || group.contains(b);
-                if joins {
-                    group.extend([a.clone(), b.clone()]);
-                }
-                !joins
-            });
-            if group.len() == before {
-                break;
-            }
-        }
-        groups.push(group);
-    }
-    groups
 }
 
 /// Sources in recipe order, except that those reduced by the keys of another source
