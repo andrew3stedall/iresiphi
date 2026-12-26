@@ -39,10 +39,6 @@ impl One {
             policy: Policy {
                 allowed_read_roots: vec![root.clone()],
                 allowed_output_roots: vec![root.clone()],
-                limits: Limits::default(),
-                diagnostic_values: false,
-                placement: Default::default(),
-                transfers: Default::default(),
                 evidence: Evidence::Full,
                 ..Policy::default()
             },

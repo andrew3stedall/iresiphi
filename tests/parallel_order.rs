@@ -2,6 +2,10 @@
 //! sequential executor; an earlier attempt at several threads reported a later
 //! failure, or hung. Every run has a watchdog, so a deadlock fails the test
 //! instead of the suite.
+#[path = "support/workbook.rs"]
+#[allow(dead_code)]
+mod workbook_support;
+
 use iresiphi::{Cancellation, ExecutionContext, RunReport, model::*};
 use serde_json::{Value as Json, json};
 use std::{
@@ -28,11 +32,6 @@ fn policy(root: &Path) -> Policy {
     Policy {
         allowed_read_roots: vec![root.to_owned()],
         allowed_output_roots: vec![root.to_owned()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
-        evidence: Evidence::Problems,
         ..Policy::default()
     }
 }
@@ -61,14 +60,17 @@ fn casting(rows: usize, bad_n: usize, bad_flag: usize, anchor_sql: bool, rates_s
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_owned();
     let db = root.join("data.db");
-    let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE lines (id TEXT, code TEXT, n TEXT, flag TEXT);
-         CREATE TABLE rates (id TEXT, code TEXT, rate TEXT);
-         INSERT INTO rates VALUES ('r1','A','1.5'),('r2','B','2');
-         BEGIN;",
-    )
-    .unwrap();
+    let conn = (anchor_sql || rates_sql).then(|| {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE lines (id TEXT, code TEXT, n TEXT, flag TEXT);
+             CREATE TABLE rates (id TEXT, code TEXT, rate TEXT);
+             INSERT INTO rates VALUES ('r1','A','1.5'),('r2','B','2');
+             BEGIN;",
+        )
+        .unwrap();
+        conn
+    });
     let mut csv = String::from("id,code,n,flag\n");
     for i in 0..rows {
         let (id, code) = (format!("L{i:05}"), ["A", "B", "C"][i % 3]);
@@ -79,14 +81,17 @@ fn casting(rows: usize, bad_n: usize, bad_flag: usize, anchor_sql: bool, rates_s
         };
         let flag = if i == bad_flag { "maybe" } else { "true" };
         csv.push_str(&format!("{id},{code},{n},{flag}\n"));
-        conn.execute(
-            "INSERT INTO lines VALUES (?1,?2,?3,?4)",
-            rusqlite::params![id, code, n, flag],
-        )
-        .unwrap();
+        if let Some(conn) = &conn {
+            conn.execute(
+                "INSERT INTO lines VALUES (?1,?2,?3,?4)",
+                rusqlite::params![id, code, n, flag],
+            )
+            .unwrap();
+        }
     }
-    conn.execute_batch("COMMIT").unwrap();
-    drop(conn);
+    if let Some(conn) = conn {
+        conn.execute_batch("COMMIT").unwrap();
+    }
     std::fs::write(root.join("lines.csv"), csv).unwrap();
     std::fs::write(root.join("rates.csv"), "id,code,rate\nr1,A,1.5\nr2,B,2\n").unwrap();
     let recipe = Recipe::from_json(
@@ -133,13 +138,17 @@ fn casting(rows: usize, bad_n: usize, bad_flag: usize, anchor_sql: bool, rates_s
 fn run_with(fx: Fx, control: impl Cancellation + Send + 'static) -> String {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
+        let bundle = fx.dir.path().join("bundle");
         let report = ExecutionContext::default().run_bundle(
             &fx.recipe,
             &fx.bindings,
             &fx.policy,
-            &fx.dir.path().join("bundle"),
+            &bundle,
             &control,
         );
+        if report.status.as_str() == "failed" {
+            assert!(!bundle.exists(), "failed run must not leave a bundle");
+        }
         let _ = send.send(describe(&report));
     });
     receive
@@ -190,6 +199,34 @@ fn the_first_failing_batch_of_a_sqlite_anchor_decides_the_error() {
 }
 
 #[test]
+fn the_first_failing_line_decides_the_error_across_batches() {
+    for (bad_n, bad_flag, expected) in [
+        // The Int64 failure is on an earlier line, in an earlier batch.
+        (
+            250,
+            1450,
+            "failed INVALID_CAST output:cast/column:n | invalid Int64 text (lines record 252)",
+        ),
+        // The Boolean failure is on an earlier line; the later one is cheap to reach.
+        (
+            1450,
+            250,
+            "failed INVALID_CAST output:cast/column:flag | flag: invalid Boolean cast (lines record 252)",
+        ),
+        // Failures on the first and the last line.
+        (
+            1999,
+            0,
+            "failed INVALID_CAST output:cast/column:flag | flag: invalid Boolean cast (lines record 2)",
+        ),
+    ] {
+        let mut fx = casting(2000, bad_n, bad_flag, false, false);
+        limits(&mut fx, json!({"batch_rows": 32}));
+        assert_eq!(run(fx), expected);
+    }
+}
+
+#[test]
 fn an_output_budget_spent_before_a_bad_line_wins() {
     let mut fx = casting(2000, 60, NONE, false, false);
     limits(&mut fx, json!({"output_bytes": 3000}));
@@ -199,7 +236,6 @@ fn an_output_budget_spent_before_a_bad_line_wins() {
 
 /// A one-sheet workbook of inline strings.
 fn workbook(path: &Path, sheet: &str, rows: usize, prefix: &str) {
-    use std::io::Write;
     let mut data = String::from(
         r#"<row r="1"><c r="A1" t="inlineStr"><is><t>id</t></is></c><c r="B1" t="inlineStr"><is><t>v</t></is></c></row>"#,
     );
@@ -209,21 +245,15 @@ fn workbook(path: &Path, sheet: &str, rows: usize, prefix: &str) {
             r#"<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>{prefix}{i:05}</t></is></c><c r="B{r}" t="inlineStr"><is><t>value {i} of {prefix}</t></is></c></row>"#
         ));
     }
-    let parts = [
-        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#.to_owned()),
-        ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.to_owned()),
-        ("xl/workbook.xml", format!(r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="{sheet}" sheetId="1" r:id="rId1"/></sheets></workbook>"#)),
-        ("xl/_rels/workbook.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.to_owned()),
-        ("xl/worksheets/sheet1.xml", format!(r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{data}</sheetData></worksheet>"#)),
-    ];
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for (name, content) in parts {
-        zip.start_file(name, options).unwrap();
-        zip.write_all(content.as_bytes()).unwrap();
-    }
-    zip.finish().unwrap();
+    let mut parts =
+        workbook_support::workbook_parts(&workbook_support::sheet_xml(None, &data), false);
+    let wb = &mut parts
+        .iter_mut()
+        .find(|(n, _)| n == "xl/workbook.xml")
+        .unwrap()
+        .1;
+    *wb = wb.replace(r#"name="Review""#, &format!(r#"name="{sheet}""#));
+    std::fs::write(path, workbook_support::package(&parts)).unwrap();
 }
 
 fn expanded(path: &Path) -> usize {

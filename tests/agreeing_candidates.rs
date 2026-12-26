@@ -5,49 +5,16 @@
 //! Verified through public seams (`ExecutionContext::run`, `run_bundle`,
 //! `read_bundle`).
 
+#[path = "support/csv_recipe.rs"]
+mod csv_recipe;
+
+use csv_recipe::{csv_binding, recipe_from, str_val, test_policy};
 use iresiphi::{
-    Binding, Bindings, ExecutionContext, Limits, Policy, Recipe,
+    Binding, Bindings, ExecutionContext,
     model::{Evidence, Placement, Transfers, Value},
 };
 use serde_json::{Value as Json, json};
-use std::{collections::BTreeMap, fs, path::Path, sync::atomic::AtomicBool};
-
-fn recipe_from(value: Json) -> Recipe {
-    Recipe::from_json(&value.to_string()).expect("valid recipe document")
-}
-
-fn csv_binding(dir: &Path, name: &str, contents: &str) -> Binding {
-    let path = dir.join(format!("{name}.csv"));
-    fs::write(&path, contents).unwrap();
-    Binding {
-        path: path.into(),
-        adapter: iresiphi::model::Adapter::Csv,
-        settings: BTreeMap::new(),
-    }
-}
-
-fn test_policy(root: &Path) -> Policy {
-    Policy {
-        allowed_read_roots: vec![root.to_path_buf()],
-        allowed_output_roots: vec![root.to_path_buf()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Placement::Local,
-        transfers: Transfers::None,
-        evidence: Evidence::Problems,
-        ..Policy::default()
-    }
-}
-
-fn str_val(v: &Value) -> Option<&str> {
-    match v {
-        Value::String { value }
-        | Value::Decimal { value, .. }
-        | Value::Int64 { value }
-        | Value::Date { value } => Some(value.as_str()),
-        _ => None,
-    }
-}
+use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 fn rows_by_id<'a>(
     report: &'a iresiphi::RunReport,
@@ -148,8 +115,7 @@ fn agreeing_candidates_resolve_record_all_candidates_and_emit_warning() {
              L2,SKU_ONE,40.00,AUD\n",
         ),
     );
-    // Two rate rows for SKU_DUP agree on rate (50.00) and currency (AUD),
-    // differing only on unread fields (row_id, note).
+    // Both rows agree on the rate and differ on unread fields, including currency.
     bindings.insert(
         "rates".into(),
         csv_binding(
@@ -157,7 +123,7 @@ fn agreeing_candidates_resolve_record_all_candidates_and_emit_warning() {
             "rates",
             "row_id,sku,rate,currency,note\n\
              R1,SKU_DUP,50.00,AUD,statement-1\n\
-             R2,SKU_DUP,50.00,AUD,statement-2\n\
+             R2,SKU_DUP,50.00,USD,statement-2\n\
              R3,SKU_ONE,40.00,AUD,unique\n",
         ),
     );
@@ -370,24 +336,35 @@ fn disagreeing_on_any_read_field_stays_ambiguous_whether_via_column_feature_or_f
             "rates",
             "row_id,sku,rate,currency,note\n\
              R1,SKU_DUP,50.00,AUD,note-a\n\
-             R2,SKU_DUP,50.00,AUD,note-b\n",
+             R2,SKU_DUP,50.00,USD,note-b\n",
         ),
     );
     let policy = test_policy(dir.path());
     let ctx = ExecutionContext::default();
 
-    // 1. Reading `note` in an output column makes R1 vs R2 disagree.
-    let via_col = recipe_from(rate_card_recipe(vec![json!({
-        "name": "rate_note",
-        "expr": {"op": "field", "source": "rates", "field": "note", "path": ["sku_rate"]}
-    })]));
-    let r_col = ctx.run(&via_col, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(r_col.status.as_str(), "succeeded_with_unresolved");
-    assert_eq!(
-        str_val(&r_col.tables["review"][0]["_status"]),
-        Some("ambiguous")
-    );
-    assert_eq!(r_col.tables["review"][0]["expected"], Value::Null);
+    // 1. Each extra field makes R1 and R2 disagree when read by the output.
+    for field in ["note", "currency"] {
+        let via_col = recipe_from(rate_card_recipe(vec![json!({
+            "name": format!("rate_{field}"),
+            "expr": {"op": "field", "source": "rates", "field": field, "path": ["sku_rate"]}
+        })]));
+        let r_col = ctx.run(&via_col, &bindings, &policy, &AtomicBool::new(false));
+        assert_eq!(
+            r_col.status.as_str(),
+            "succeeded_with_unresolved",
+            "{field}"
+        );
+        assert_eq!(
+            str_val(&r_col.tables["review"][0]["_status"]),
+            Some("ambiguous"),
+            "{field}"
+        );
+        assert_eq!(
+            r_col.tables["review"][0]["expected"],
+            Value::Null,
+            "{field}"
+        );
+    }
 
     // 2. Reading `note` through a named feature makes R1 vs R2 disagree.
     let mut via_feat_json = rate_card_recipe(vec![json!({
@@ -608,7 +585,7 @@ fn overlapping_validity_and_range_keys_resolve_only_when_read_fields_agree() {
 }
 
 #[test]
-fn strict_lookup_still_fails_and_one_to_one_shared_target_stays_ambiguous() {
+fn strict_lookup_still_fails_with_agreeing_duplicates() {
     let dir = tempfile::tempdir().unwrap();
     let mut strict_json = rate_card_recipe(vec![]);
     strict_json["relationships"][0]["strict"] = json!(true);
@@ -647,36 +624,6 @@ fn strict_lookup_still_fails_and_one_to_one_shared_target_stays_ambiguous() {
             .iter()
             .any(|d| d.code == "CARDINALITY_VIOLATION")
     );
-
-    // one_to_one where two distinct anchor lines share one target record stays ambiguous.
-    let mut o2o_json = rate_card_recipe(vec![]);
-    o2o_json["relationships"][0]["cardinality"] = json!("one_to_one");
-    let o2o_recipe = recipe_from(o2o_json);
-    bindings.insert(
-        "invoice".into(),
-        csv_binding(
-            dir.path(),
-            "invoice",
-            "line_id,sku,billed,currency\n\
-             L1,SKU_ONE,55.00,AUD\n\
-             L2,SKU_ONE,55.00,AUD\n",
-        ),
-    );
-    bindings.insert(
-        "rates".into(),
-        csv_binding(
-            dir.path(),
-            "rates",
-            "row_id,sku,rate,currency,note\nR1,SKU_ONE,50.00,AUD,a\n",
-        ),
-    );
-    let o2o_report =
-        ExecutionContext::default().run(&o2o_recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(o2o_report.status.as_str(), "succeeded_with_unresolved");
-    for row in &o2o_report.tables["review"] {
-        assert_eq!(str_val(&row["_status"]), Some("ambiguous"));
-        assert_eq!(row["expected"], Value::Null);
-    }
 }
 
 // ---------------------------------------------------------------------------

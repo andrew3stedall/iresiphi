@@ -84,10 +84,6 @@ fn policy(root: &Path) -> Policy {
     Policy {
         allowed_read_roots: vec![root.to_owned()],
         allowed_output_roots: vec![root.to_owned()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: Evidence::Full,
         ..Policy::default()
     }
@@ -205,6 +201,27 @@ fn one_run_stacks_nested_json_and_flat_csv_into_one_detail_and_summary() {
             ("b", "record:3"),
         ]
     );
+
+    let totals = &report.manifest["totals"];
+    assert!(totals["by_output"].get("lines").is_none(), "{totals}");
+    assert!(totals.get("combined_withheld_reason").is_none(), "{totals}");
+    assert_eq!(
+        totals["combined"]["columns"]["charge"]["population"],
+        "26.75"
+    );
+
+    let page = iresiphi::draw(&recipe, None, None).unwrap();
+    let (_, rest) = page.split_once(r#"id="data">"#).unwrap();
+    let data: Json = serde_json::from_str(rest.split_once("</script>").unwrap().0).unwrap();
+    let mut into_lines: Vec<&str> = data["graph"]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|link| link["to"] == "output:lines")
+        .map(|link| link["from"].as_str().unwrap())
+        .collect();
+    into_lines.sort_unstable();
+    assert_eq!(into_lines, ["output:a_lines", "output:b_lines"]);
 }
 
 #[test]
@@ -253,31 +270,40 @@ fn a_recipe_without_a_stack_keeps_its_hash() {
 }
 
 #[test]
-fn a_value_repeated_in_one_part_is_not_added_up_in_the_stack() {
-    // A's fuel surcharge is per invoice, so it repeats on each of the invoice's lines.
-    let mut doc = document();
-    for (output, source) in [(0, "a"), (1, "b"), (2, "a_lines")] {
-        let columns = doc["outputs"][output]["columns"].as_array_mut().unwrap();
-        columns.push(json!({"name": "fuel", "expr": of(source, "fuel")}));
+fn a_value_repeated_in_one_part_is_not_added_up_in_the_stack_without_affecting_its_parts() {
+    // A's fuel surcharge is per invoice, so it repeats on each of the invoice's lines,
+    // while B's is per line. Stacking them in either order keeps B's fuel summable on
+    // its own and refuses summing the stacked fuel.
+    for (anchor, part) in [("a_lines", "b_lines"), ("b_lines", "a_lines")] {
+        let mut doc = document();
+        for (output, source) in [(0, "a"), (1, "b"), (2, "a_lines")] {
+            let columns = doc["outputs"][output]["columns"].as_array_mut().unwrap();
+            columns.push(json!({"name": "fuel", "expr": of(source, "fuel")}));
+        }
+        doc["outputs"][2]["anchor"] = json!(anchor);
+        doc["outputs"][2]["stack"] = json!([part]);
+        doc["outputs"][2]["columns"] = columns(
+            anchor,
+            &["carrier", "invoice", "period", "line", "charge", "fuel"],
+        );
+        doc["outputs"][3] = json!({"id": "b_fuel", "anchor": "b_lines",
+        "group_by": ["carrier", "period"], "columns": columns("b_lines", &["carrier", "period"]),
+        "aggregates": [
+            {"name": "charge", "function": "sum", "expr": of("b_lines", "charge")},
+            {"name": "lines", "function": "count_records", "expr": of("b_lines", "line")},
+            {"name": "fuel", "function": "sum", "expr": of("b_lines", "fuel")},
+        ]});
+        let report = validate(&load(&doc));
+        assert!(report.valid, "{anchor}: {report:?}");
+
+        doc["outputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "all_fuel", "anchor": "lines",
+                "group_by": ["carrier"], "columns": columns("lines", &["carrier"]),
+                "aggregates": [{"name": "fuel", "function": "sum", "expr": of("lines", "fuel")}]}));
+        assert_eq!(first_code(&doc), "GRAIN_VIOLATION", "{anchor}");
     }
-    let summary = &mut doc["outputs"][3];
-    summary["aggregates"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"name": "fuel", "function": "sum", "expr": of("lines", "fuel")}));
-    assert_eq!(first_code(&doc), "GRAIN_VIOLATION");
-    // Alone, B's fuel is its own line's and adds up.
-    let mut b_only = doc.clone();
-    b_only["outputs"][3]["anchor"] = json!("b_lines");
-    b_only["outputs"][3]["columns"] = columns("b_lines", &["carrier", "period"]);
-    b_only["outputs"][3]["aggregates"][2]["expr"] = of("b_lines", "fuel");
-    b_only["outputs"][3]["aggregates"][0]["expr"] = of("b_lines", "charge");
-    b_only["outputs"][3]["aggregates"][1]["expr"] = of("b_lines", "line");
-    assert!(
-        validate(&load(&b_only)).valid,
-        "{:?}",
-        validate(&load(&b_only))
-    );
 }
 
 #[test]
@@ -443,36 +469,6 @@ fn a_fault_in_one_layout_names_the_stack_and_its_summary() {
 }
 
 #[test]
-fn a_stack_does_not_change_how_its_parts_are_read_by_others() {
-    // A's fuel repeats per invoice and B's is per line. Stacking them must not make
-    // B's own fuel a repeated value for an output that reads only B.
-    let mut doc = document();
-    for (output, source) in [(0, "a"), (1, "b"), (2, "a_lines")] {
-        let columns = doc["outputs"][output]["columns"].as_array_mut().unwrap();
-        columns.push(json!({"name": "fuel", "expr": of(source, "fuel")}));
-    }
-    doc["outputs"][2]["anchor"] = json!("b_lines");
-    doc["outputs"][2]["stack"] = json!(["a_lines"]);
-    doc["outputs"][2]["columns"] = columns(
-        "b_lines",
-        &["carrier", "invoice", "period", "line", "charge", "fuel"],
-    );
-    doc["outputs"][3] = json!({"id": "b_fuel", "anchor": "b_lines", "group_by": ["carrier"],
-        "columns": columns("b_lines", &["carrier"]),
-        "aggregates": [{"name": "fuel", "function": "sum", "expr": of("b_lines", "fuel")}]});
-    let report = validate(&load(&doc));
-    assert!(report.valid, "{report:?}");
-    // The stack itself still holds A's repeated fuel.
-    doc["outputs"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "all_fuel", "anchor": "lines",
-        "group_by": ["carrier"], "columns": columns("lines", &["carrier"]),
-        "aggregates": [{"name": "fuel", "function": "sum", "expr": of("lines", "fuel")}]}));
-    assert_eq!(first_code(&doc), "GRAIN_VIOLATION");
-}
-
-#[test]
 fn a_stack_takes_rows_of_records_as_they_are() {
     let stack_of = |doc: &mut Json, anchor: &str, parts: Json| {
         doc["outputs"][2]["anchor"] = json!(anchor);
@@ -554,37 +550,6 @@ fn a_stack_takes_rows_of_records_as_they_are() {
         aggregate["expr"]["source"] = json!("lines");
     }
     assert!(validate(&load(&doc)).valid);
-}
-
-#[test]
-fn a_stack_is_not_totalled_again_and_is_drawn_from_every_part() {
-    let root = tempfile::tempdir().unwrap();
-    let recipe = load(&document());
-    let report = run(
-        &recipe,
-        &bindings(root.path(), A_JSON, B_CSV),
-        &policy(root.path()),
-    );
-    let totals = &report.manifest["totals"];
-    assert!(totals["by_output"].get("lines").is_none(), "{totals}");
-    assert!(totals.get("combined_withheld_reason").is_none(), "{totals}");
-    assert_eq!(
-        totals["combined"]["columns"]["charge"]["population"],
-        "26.75"
-    );
-
-    let page = iresiphi::draw(&recipe, None, None).unwrap();
-    let (_, rest) = page.split_once(r#"id="data">"#).unwrap();
-    let data: Json = serde_json::from_str(rest.split_once("</script>").unwrap().0).unwrap();
-    let mut into_lines: Vec<&str> = data["graph"]["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|link| link["to"] == "output:lines")
-        .map(|link| link["from"].as_str().unwrap())
-        .collect();
-    into_lines.sort_unstable();
-    assert_eq!(into_lines, ["output:a_lines", "output:b_lines"]);
 }
 
 /// Workers read a long stack in parts, which start and end anywhere in the outputs it

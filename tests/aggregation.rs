@@ -117,10 +117,6 @@ fn ledger() -> Ledger {
     let policy = Policy {
         allowed_read_roots: vec![root.path().into()],
         allowed_output_roots: vec![root.path().into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         ..Policy::default()
     };
@@ -1709,47 +1705,6 @@ fn duplicate_detail_identity_fails_instead_of_deduplicating_amounts() {
         report.diagnostics[0].subject.as_deref(),
         Some("source:components")
     );
-}
-
-// --- Unsupported operations ------------------------------------------------------
-
-#[test]
-fn deferred_aggregations_and_allocation_do_not_load() {
-    for function in [
-        "average",
-        "avg",
-        "mean",
-        "distinct_count",
-        "window_sum",
-        "running_sum",
-        "last",
-        "first",
-        "custom",
-        "allocate",
-        "allocation",
-    ] {
-        let refused = |l: &Ledger| Recipe::from_json(&l.doc.to_string()).unwrap_err().code;
-        let mut l = ledger();
-        l.group(
-            &["currency"],
-            vec![measure("m", function, field("lines", "billed"))],
-        );
-        assert_eq!(refused(&l), "UNSUPPORTED_OPERATION", "{function}");
-        let mut l = ledger();
-        l.add_column("m", detail("line_components", function, Some("amount")));
-        assert_eq!(refused(&l), "UNSUPPORTED_OPERATION", "{function}");
-    }
-    // An allocation of the invoice total across components by weight is deferred:
-    // the document fails to load instead of producing invented shares.
-    for op in ["allocate", "allocation", "window"] {
-        let mut l = ledger();
-        l.add_column(
-            "share",
-            json!({"op":op,"measure":field("lines","billed"),"relationship":"line_components","weights":"amount"}),
-        );
-        let error = Recipe::from_json(&l.doc.to_string()).unwrap_err();
-        assert_eq!(error.code, "UNSUPPORTED_OPERATION", "{op}");
-    }
 }
 
 // --- Explain and schema ----------------------------------------------------------

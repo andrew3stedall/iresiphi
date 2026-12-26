@@ -140,9 +140,6 @@ fn new(doc: Json) -> Fixture {
             anchor_rows: 1_000_000,
             ..Limits::default()
         },
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         ..Policy::default()
     };

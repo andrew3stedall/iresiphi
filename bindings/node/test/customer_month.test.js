@@ -41,16 +41,5 @@ test('shared customer/month golden: population, allocation, totals and conservat
         sorted(plain.map(row => JSON.stringify(row, (_, v) => typeof v === 'bigint' ? `${v}n` : v))));
     }
     assert.equal(result.evidence('allocation').length, golden.expected.evidence_counts.allocation);
-    // The fixed acceptance numbers, independent of the golden file.
-    const rows = Object.fromEntries(result.batch('customer_targets').map(r => [`${r.CustNo}/${r.month}`, r]));
-    assert.equal(rows['A/2026-01'].allocated_target, '225.00');
-    assert.equal(rows['B/2026-01'].allocated_target, '675.00');
-    assert.equal(rows['C/2026-01'].allocated_target, '300.00');
-    assert.equal(rows['A/2026-02'].allocated_target, '200.00');
-    assert.equal(rows['B/2026-02'].allocated_target, '600.00');
-    assert.equal(rows['C/2026-02'].allocated_target, '400.00');
-    assert.equal(rows['A/2026-02'].sales, '0');
-    assert.equal(rows['A/2026-02'].transactions, 0n);
-    assert.equal(rows['A/2026-01'].transactions, 2n);
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 });

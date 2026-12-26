@@ -154,8 +154,6 @@ fn run(recipe: &Json, root: &Path, limits: Limits) -> RunReport {
         allowed_output_roots: vec![root.to_owned()],
         limits,
         diagnostic_values: true,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: Evidence::Full,
         ..Policy::default()
     };
@@ -212,6 +210,25 @@ fn a_calculated_key_finds_what_a_prepared_file_would() {
     assert_ne!(results(&plain), expected);
     let found = run(&recipe(true), &files.messy, Limits::default());
     assert_eq!(results(&found), expected);
+    let reason = match &found.tables["review"][7]["_reason"] {
+        Value::String { value } => value.to_string(),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        reason.contains("customer unmatched: null key component upper(trim(lines.code))"),
+        "{reason}"
+    );
+    let unmatched = found
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "LOOKUP_UNMATCHED")
+        .unwrap();
+    let shown = serde_json::to_string(unmatched).unwrap();
+    assert!(
+        shown.contains(r#""upper(trim(lines.code))":"C40""#),
+        "{shown}"
+    );
+
     let limits = Limits {
         batch_rows: 64,
         ..Limits::default()
@@ -242,30 +259,6 @@ fn memory_limits_change_how_it_matches_and_not_what() {
         engine_bytes += engine_bytes / 2;
     }
     assert!(failed > 2 && finished > 5, "{failed} and {finished} runs");
-}
-
-#[test]
-fn a_reason_names_the_calculation() {
-    let files = files();
-    let report = run(&recipe(true), &files.messy, Limits::default());
-    let reason = match &report.tables["review"][7]["_reason"] {
-        Value::String { value } => value.to_string(),
-        other => panic!("{other:?}"),
-    };
-    assert!(
-        reason.contains("customer unmatched: null key component upper(trim(lines.code))"),
-        "{reason}"
-    );
-    let unmatched = report
-        .diagnostics
-        .iter()
-        .find(|d| d.code == "LOOKUP_UNMATCHED")
-        .unwrap();
-    let shown = serde_json::to_string(unmatched).unwrap();
-    assert!(
-        shown.contains(r#""upper(trim(lines.code))":"C40""#),
-        "{shown}"
-    );
 }
 
 #[test]

@@ -13,8 +13,7 @@ The generated `policy.json` sets explicit `anchor_rows`, `candidate_pairs`,
 `output_bytes`, and `retained_bytes` (raising `retained_bytes` to 512 MB above
 the 256 MiB default for in-memory runs). The sales lines file is about 29 MiB.
 
-`sales_lines.csv`, `bindings.json`, and `policy.json` are not checked in.
-Regenerate this fixture from the repository root:
+Generate the CSV inputs, recipe, bindings and policy from the repository root:
 
 ```sh
 python3 scripts/generate_store_invoice_fixture.py examples/store-invoice-500k \

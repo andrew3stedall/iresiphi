@@ -23,42 +23,6 @@
     ],
     "status": "failed"
   },
-  "cast_first_and_last": {
-    "diagnostics": [
-      {
-        "affected_count": null,
-        "code": "INVALID_CAST",
-        "message": "flag: invalid Boolean cast (lines /0)",
-        "phase": "execution",
-        "subject": "output:cast/column:flag"
-      }
-    ],
-    "status": "failed"
-  },
-  "cast_flag_then_n": {
-    "diagnostics": [
-      {
-        "affected_count": null,
-        "code": "INVALID_CAST",
-        "message": "flag: invalid Boolean cast (lines /250)",
-        "phase": "execution",
-        "subject": "output:cast/column:flag"
-      }
-    ],
-    "status": "failed"
-  },
-  "cast_n_then_flag": {
-    "diagnostics": [
-      {
-        "affected_count": null,
-        "code": "INVALID_CAST",
-        "message": "invalid Int64 text (lines /250)",
-        "phase": "execution",
-        "subject": "output:cast/column:n"
-      }
-    ],
-    "status": "failed"
-  },
   "customer_month": {
     "diagnostics": [],
     "files": {

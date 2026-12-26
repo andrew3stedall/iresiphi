@@ -6,7 +6,7 @@ use arrow_schema::{DataType, Field as ArrowField, Schema, TimeUnit};
 use iresiphi::{
     ExecutionContext, Recipe, RunStatus,
     eval::eval,
-    model::{Adapter, Binding, Bindings, Expr, Limits, Policy, Result, Value},
+    model::{Adapter, Binding, Bindings, Expr, Policy, Result, Value},
     sink::{BundleFormat, read_bundle},
 };
 use parquet::arrow::ArrowWriter;
@@ -32,34 +32,52 @@ fn whole(n: i64) -> Json {
 fn null_lit() -> Json {
     json!({"op":"literal","value":{"kind":"null"}})
 }
-fn dummy_recipe() -> Recipe {
-    serde_json::from_value(json!({
+fn col(path: &str, kind: &str) -> Json {
+    json!({"path": path, "data_type": {"kind": kind}})
+}
+fn event_field(field: &str) -> Json {
+    json!({"op": "field", "source": "events", "field": field})
+}
+fn events_recipe(name: &str, fields: Json, output: Json) -> Json {
+    json!({
         "format_version": "0.1",
-        "name": "ts_eval",
-        "sources": [{
-            "id": "events",
-            "identity": ["id"],
-            "grain": ["id"],
-            "projection": {
-                "fields": {
-                    "id": {"path": "id", "data_type": {"kind": "string"}},
-                    "at": {"path": "at", "data_type": {"kind": "timestamp"}, "nullable": true},
-                    "day": {"path": "day", "data_type": {"kind": "date"}, "nullable": true}
-                }
-            }
-        }],
-        "outputs": [{
-            "id": "out",
-            "anchor": "events",
-            "columns": [{"name": "id", "expr": {"op": "field", "source": "events", "field": "id"}}]
-        }]
-    }))
+        "name": name,
+        "sources": [{"id": "events", "identity": ["id"], "grain": ["id"], "projection": {"fields": fields}}],
+        "outputs": [output],
+    })
+}
+fn dummy_recipe() -> Recipe {
+    serde_json::from_value(events_recipe(
+        "ts_eval",
+        json!({
+            "id": col("id", "string"),
+            "at": {"path": "at", "data_type": {"kind": "timestamp"}, "nullable": true},
+            "day": {"path": "day", "data_type": {"kind": "date"}, "nullable": true},
+        }),
+        json!({"id": "out", "anchor": "events", "columns": [{"name": "id", "expr": event_field("id")}]}),
+    ))
     .unwrap()
 }
 
 fn eval_json(expr: &Json) -> Result<Value> {
     let e: Expr = serde_json::from_value(expr.clone()).unwrap();
     eval(&e, &dummy_recipe(), &mut |_, _, _| panic!("no source"))
+}
+
+fn assert_eval_text(cases: &[(Json, &str)]) {
+    for (expr, expected) in cases {
+        assert_eq!(
+            as_text(&eval_json(expr).unwrap()),
+            Some(*expected),
+            "{expr}"
+        );
+    }
+}
+
+fn assert_eval_err(cases: &[(Json, &str)]) {
+    for (expr, code) in cases {
+        assert_eq!(eval_json(expr).unwrap_err().code, *code, "{expr}");
+    }
 }
 
 fn as_text(v: &Value) -> Option<&str> {
@@ -79,11 +97,7 @@ fn policy_for(dir: &std::path::Path) -> Policy {
     Policy {
         allowed_read_roots: vec![dir.into()],
         allowed_output_roots: vec![dir.into()],
-        limits: Limits::default(),
         diagnostic_values: true,
-        placement: Default::default(),
-        transfers: Default::default(),
-        evidence: Default::default(),
         ..Policy::default()
     }
 }
@@ -92,27 +106,14 @@ fn policy_for(dir: &std::path::Path) -> Policy {
 fn canonical_timestamp_literals_preserve_equal_hash() {
     let make = |literal: &str| {
         Recipe::from_json(
-            &json!({
-                "format_version": "0.1",
-                "name": "canonical_ts",
-                "sources": [{
-                    "id": "events",
-                    "identity": ["id"],
-                    "grain": ["id"],
-                    "projection": {"fields": {
-                        "id": {"path": "id", "data_type": {"kind": "string"}},
-                        "at": {"path": "at", "data_type": {"kind": "timestamp"}}
-                    }}
-                }],
-                "outputs": [{
-                    "id": "out",
-                    "anchor": "events",
-                    "columns": [{
-                        "name": "after",
-                        "expr": {"op": "less", "left": ts(literal), "right": {"op": "field", "source": "events", "field": "at"}}
-                    }]
-                }]
-            })
+            &events_recipe(
+                "canonical_ts",
+                json!({"id": col("id", "string"), "at": col("at", "timestamp")}),
+                json!({"id": "out", "anchor": "events", "columns": [{
+                    "name": "after",
+                    "expr": {"op": "less", "left": ts(literal), "right": event_field("at")}
+                }]}),
+            )
             .to_string(),
         )
         .unwrap()
@@ -125,21 +126,11 @@ fn canonical_timestamp_literals_preserve_equal_hash() {
 
     // Naive timestamp literal is rejected.
     let err = Recipe::from_json(
-        &json!({
-            "format_version": "0.1",
-            "name": "naive_ts",
-            "sources": [{
-                "id": "events",
-                "identity": ["id"],
-                "grain": ["id"],
-                "projection": {"fields": {"id": {"path": "id", "data_type": {"kind": "string"}}}}
-            }],
-            "outputs": [{
-                "id": "out",
-                "anchor": "events",
-                "columns": [{"name": "t", "expr": ts("2026-03-15T10:30:45")}]
-            }]
-        })
+        &events_recipe(
+            "naive_ts",
+            json!({"id": col("id", "string")}),
+            json!({"id": "out", "anchor": "events", "columns": [{"name": "t", "expr": ts("2026-03-15T10:30:45")}]}),
+        )
         .to_string(),
     )
     .unwrap_err();
@@ -148,266 +139,166 @@ fn canonical_timestamp_literals_preserve_equal_hash() {
 
 #[test]
 fn conversions_dst_boundaries_and_leap_days() {
-    // Leap day UTC instant lands on March 1 in Sydney (+11:00) and Feb 29 in New York (-05:00).
     let leap = ts("2024-02-29T23:30:00Z");
-    assert_eq!(
-        as_text(
-            &eval_json(&json!({"op":"to_date","expr":leap,"timezone":"Australia/Sydney"})).unwrap()
+    assert_eval_text(&[
+        // Leap day UTC instant lands on March 1 in Sydney (+11:00) and Feb 29 in New York (-05:00).
+        (
+            json!({"op":"to_date","expr":leap,"timezone":"Australia/Sydney"}),
+            "2024-03-01",
         ),
-        Some("2024-03-01")
-    );
-    assert_eq!(
-        as_text(
-            &eval_json(&json!({"op":"to_date","expr":leap,"timezone":"America/New_York"})).unwrap()
+        (
+            json!({"op":"to_date","expr":leap,"timezone":"America/New_York"}),
+            "2024-02-29",
         ),
-        Some("2024-02-29")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"to_date","expr":leap,"timezone":"+10:30"})).unwrap()),
-        Some("2024-03-01")
-    );
-
-    // DST spring-forward in America/New_York (2026-03-08): 00:00 EST = 05:00Z, next day 00:00 EDT = 04:00Z (23h day).
-    let d1 = eval_json(
-        &json!({"op":"to_timestamp","expr":day("2026-03-08"),"timezone":"America/New_York"}),
-    )
-    .unwrap();
-    let d2 = eval_json(
-        &json!({"op":"to_timestamp","expr":day("2026-03-09"),"timezone":"America/New_York"}),
-    )
-    .unwrap();
-    assert_eq!(as_text(&d1), Some("2026-03-08T05:00:00Z"));
-    assert_eq!(as_text(&d2), Some("2026-03-09T04:00:00Z"));
-    let diff = eval_json(&json!({
-        "op": "seconds_between",
-        "start": {"op":"to_timestamp","expr":day("2026-03-08"),"timezone":"America/New_York"},
-        "end": {"op":"to_timestamp","expr":day("2026-03-09"),"timezone":"America/New_York"}
-    }))
-    .unwrap();
-    assert_eq!(as_text(&diff), Some("82800")); // 23 * 3600
-
-    // Nonexistent local time during spring-forward gap fails.
-    let gap = eval_json(&json!({
-        "op": "to_timestamp",
-        "expr": lit("string", "2026-03-08T02:30:00"),
-        "timezone": "America/New_York"
-    }))
-    .unwrap_err();
-    assert_eq!(gap.code, "INVALID_TIMESTAMP");
-
-    // Ambiguous local time during fall-back overlap (2026-11-01 01:30 America/New_York) fails.
-    let overlap = eval_json(&json!({
-        "op": "to_timestamp",
-        "expr": lit("string", "2026-11-01T01:30:00"),
-        "timezone": "America/New_York"
-    }))
-    .unwrap_err();
-    assert_eq!(overlap.code, "INVALID_TIMESTAMP");
-
-    // Truncate to hour during fall-back preserves exact offset (EDT vs EST).
-    assert_eq!(
-        as_text(
-            &eval_json(&json!({
-                "op": "truncate",
-                "expr": ts("2026-11-01T05:30:00Z"), // 01:30 EDT (-04:00)
-                "unit": "hour",
-                "timezone": "America/New_York"
-            }))
-            .unwrap()
+        (
+            json!({"op":"to_date","expr":leap,"timezone":"+10:30"}),
+            "2024-03-01",
         ),
-        Some("2026-11-01T05:00:00Z")
-    );
-    assert_eq!(
-        as_text(
-            &eval_json(&json!({
-                "op": "truncate",
-                "expr": ts("2026-11-01T06:30:00Z"), // 01:30 EST (-05:00)
-                "unit": "hour",
-                "timezone": "America/New_York"
-            }))
-            .unwrap()
+        // DST spring-forward in America/New_York (2026-03-08): 00:00 EST = 05:00Z, next day 00:00 EDT = 04:00Z (23h day).
+        (
+            json!({"op":"to_timestamp","expr":day("2026-03-08"),"timezone":"America/New_York"}),
+            "2026-03-08T05:00:00Z",
         ),
-        Some("2026-11-01T06:00:00Z")
-    );
+        (
+            json!({"op":"to_timestamp","expr":day("2026-03-09"),"timezone":"America/New_York"}),
+            "2026-03-09T04:00:00Z",
+        ),
+        (
+            json!({
+                "op": "seconds_between",
+                "start": {"op":"to_timestamp","expr":day("2026-03-08"),"timezone":"America/New_York"},
+                "end": {"op":"to_timestamp","expr":day("2026-03-09"),"timezone":"America/New_York"}
+            }),
+            "82800", // 23 * 3600
+        ),
+        // Truncate to hour during fall-back preserves exact offset (EDT -04:00 vs EST -05:00).
+        (
+            json!({"op":"truncate","expr":ts("2026-11-01T05:30:00Z"),"unit":"hour","timezone":"America/New_York"}),
+            "2026-11-01T05:00:00Z",
+        ),
+        (
+            json!({"op":"truncate","expr":ts("2026-11-01T06:30:00Z"),"unit":"hour","timezone":"America/New_York"}),
+            "2026-11-01T06:00:00Z",
+        ),
+    ]);
 
     // Nulls propagate cleanly.
-    assert_eq!(
-        eval_json(&json!({"op":"to_date","expr":null_lit(),"timezone":"UTC"})).unwrap(),
-        Value::Null
-    );
-    assert_eq!(
-        eval_json(&json!({"op":"to_timestamp","expr":null_lit(),"timezone":"UTC"})).unwrap(),
-        Value::Null
-    );
-    assert_eq!(
-        eval_json(
-            &json!({"op":"add_seconds","expr":ts("2026-01-01T00:00:00Z"),"seconds":null_lit()})
-        )
-        .unwrap(),
-        Value::Null
-    );
+    for expr in [
+        json!({"op":"to_date","expr":null_lit(),"timezone":"UTC"}),
+        json!({"op":"to_timestamp","expr":null_lit(),"timezone":"UTC"}),
+        json!({"op":"add_seconds","expr":ts("2026-01-01T00:00:00Z"),"seconds":null_lit()}),
+    ] {
+        assert_eq!(eval_json(&expr).unwrap(), Value::Null, "{expr}");
+    }
 
-    // Invalid timezone fails validation.
-    let bad_tz = eval_json(
-        &json!({"op":"to_date","expr":ts("2026-01-01T00:00:00Z"),"timezone":"Mars/Olympus"}),
-    )
-    .unwrap_err();
-    assert_eq!(bad_tz.code, "INVALID_TIMEZONE");
-
-    // Direct cast between date and timestamp without timezone is rejected.
-    let bad_cast = eval_json(
-        &json!({"op":"cast","expr":ts("2026-01-01T00:00:00Z"),"data_type":{"kind":"date"}}),
-    )
-    .unwrap_err();
-    assert_eq!(bad_cast.code, "INVALID_CAST");
+    assert_eval_err(&[
+        // Nonexistent local time during spring-forward gap fails.
+        (
+            json!({"op":"to_timestamp","expr":lit("string","2026-03-08T02:30:00"),"timezone":"America/New_York"}),
+            "INVALID_TIMESTAMP",
+        ),
+        // Ambiguous local time during fall-back overlap (2026-11-01 01:30 America/New_York) fails.
+        (
+            json!({"op":"to_timestamp","expr":lit("string","2026-11-01T01:30:00"),"timezone":"America/New_York"}),
+            "INVALID_TIMESTAMP",
+        ),
+        // Invalid timezone fails validation.
+        (
+            json!({"op":"to_date","expr":ts("2026-01-01T00:00:00Z"),"timezone":"Mars/Olympus"}),
+            "INVALID_TIMEZONE",
+        ),
+        // Direct cast between date and timestamp without timezone is rejected.
+        (
+            json!({"op":"cast","expr":ts("2026-01-01T00:00:00Z"),"data_type":{"kind":"date"}}),
+            "INVALID_CAST",
+        ),
+    ]);
 }
 
 #[test]
 fn date_and_timestamp_parts_truncation_and_arithmetic() {
     let d = day("2024-02-29"); // Thursday (ISO weekday 4), week 9, Q1
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"year","expr":d})).unwrap()),
-        Some("2024")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"quarter","expr":d})).unwrap()),
-        Some("1")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"month","expr":d})).unwrap()),
-        Some("2")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"week","expr":d})).unwrap()),
-        Some("9")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"day","expr":d})).unwrap()),
-        Some("29")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"day_of_week","expr":d})).unwrap()),
-        Some("4")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"truncate","expr":d,"unit":"year"})).unwrap()),
-        Some("2024-01-01")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"truncate","expr":d,"unit":"quarter"})).unwrap()),
-        Some("2024-01-01")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"truncate","expr":d,"unit":"month"})).unwrap()),
-        Some("2024-02-01")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"truncate","expr":d,"unit":"week"})).unwrap()),
-        Some("2024-02-26")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"truncate","expr":d,"unit":"day"})).unwrap()),
-        Some("2024-02-29")
-    );
+    let instant = ts("2026-07-05T22:15:30.25Z"); // Sunday in UTC; Monday 08:15:30 in Australia/Sydney (+10:00)
+    assert_eval_text(&[
+        (json!({"op":"year","expr":d}), "2024"),
+        (json!({"op":"quarter","expr":d}), "1"),
+        (json!({"op":"month","expr":d}), "2"),
+        (json!({"op":"week","expr":d}), "9"),
+        (json!({"op":"day","expr":d}), "29"),
+        (json!({"op":"day_of_week","expr":d}), "4"),
+        (
+            json!({"op":"truncate","expr":d,"unit":"year"}),
+            "2024-01-01",
+        ),
+        (
+            json!({"op":"truncate","expr":d,"unit":"quarter"}),
+            "2024-01-01",
+        ),
+        (
+            json!({"op":"truncate","expr":d,"unit":"month"}),
+            "2024-02-01",
+        ),
+        (
+            json!({"op":"truncate","expr":d,"unit":"week"}),
+            "2024-02-26",
+        ),
+        (json!({"op":"truncate","expr":d,"unit":"day"}), "2024-02-29"),
+        // Timestamp parts in UTC vs declared timezone.
+        (json!({"op":"quarter","expr":instant}), "3"),
+        (json!({"op":"hour","expr":instant}), "22"),
+        (json!({"op":"day_of_week","expr":instant}), "7"),
+        (
+            json!({"op":"hour","expr":instant,"timezone":"Australia/Sydney"}),
+            "8",
+        ),
+        (
+            json!({"op":"day_of_week","expr":instant,"timezone":"Australia/Sydney"}),
+            "1",
+        ),
+        (
+            json!({"op":"day","expr":instant,"timezone":"Australia/Sydney"}),
+            "6",
+        ),
+        (
+            json!({"op":"truncate","expr":instant,"unit":"day"}),
+            "2026-07-05T00:00:00Z",
+        ),
+        (
+            json!({"op":"truncate","expr":instant,"unit":"minute"}),
+            "2026-07-05T22:15:00Z",
+        ),
+        (
+            json!({"op":"truncate","expr":instant,"unit":"second"}),
+            "2026-07-05T22:15:30Z",
+        ),
+        // Arithmetic: add_seconds & seconds_between.
+        (
+            json!({"op":"add_seconds","expr":ts("2024-02-28T23:59:30Z"),"seconds":whole(60)}),
+            "2024-02-29T00:00:30Z",
+        ),
+        (
+            json!({"op":"seconds_between","start":ts("2026-01-01T00:01:00Z"),"end":ts("2026-01-01T00:00:15Z")}),
+            "-45",
+        ),
+        // Timestamp-aware valid_on expression.
+        (
+            json!({"op":"valid_on","date":ts("2026-03-15T10:30:00.5Z"),"valid_from":ts("2026-03-15T10:30:00Z"),"valid_to":ts("2026-03-15T11:00:00Z")}),
+            "true",
+        ),
+        (
+            json!({"op":"valid_on","date":ts("2026-03-15T11:00:00Z"),"valid_from":ts("2026-03-15T10:30:00Z"),"valid_to":ts("2026-03-15T11:00:00Z")}),
+            "false",
+        ),
+    ]);
 
     // Hour and sub-day truncate are rejected on calendar dates.
-    assert_eq!(
-        eval_json(&json!({"op":"hour","expr":d})).unwrap_err().code,
-        "TYPE_MISMATCH"
-    );
-    assert_eq!(
-        eval_json(&json!({"op":"truncate","expr":d,"unit":"hour"}))
-            .unwrap_err()
-            .code,
-        "TYPE_MISMATCH"
-    );
-
-    // Timestamp parts in UTC vs declared timezone.
-    let instant = ts("2026-07-05T22:15:30.25Z"); // Sunday in UTC; Monday 08:15:30 in Australia/Sydney (+10:00)
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"quarter","expr":instant})).unwrap()),
-        Some("3")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"hour","expr":instant})).unwrap()),
-        Some("22")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"day_of_week","expr":instant})).unwrap()),
-        Some("7")
-    );
-    assert_eq!(
-        as_text(
-            &eval_json(&json!({"op":"hour","expr":instant,"timezone":"Australia/Sydney"})).unwrap()
+    assert_eval_err(&[
+        (json!({"op":"hour","expr":d}), "TYPE_MISMATCH"),
+        (
+            json!({"op":"truncate","expr":d,"unit":"hour"}),
+            "TYPE_MISMATCH",
         ),
-        Some("8")
-    );
-    assert_eq!(
-        as_text(
-            &eval_json(&json!({"op":"day_of_week","expr":instant,"timezone":"Australia/Sydney"}))
-                .unwrap()
-        ),
-        Some("1")
-    );
-    assert_eq!(
-        as_text(
-            &eval_json(&json!({"op":"day","expr":instant,"timezone":"Australia/Sydney"})).unwrap()
-        ),
-        Some("6")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"truncate","expr":instant,"unit":"day"})).unwrap()),
-        Some("2026-07-05T00:00:00Z")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"truncate","expr":instant,"unit":"minute"})).unwrap()),
-        Some("2026-07-05T22:15:00Z")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"truncate","expr":instant,"unit":"second"})).unwrap()),
-        Some("2026-07-05T22:15:30Z")
-    );
-
-    // Arithmetic: add_seconds & seconds_between.
-    assert_eq!(
-        as_text(
-            &eval_json(
-                &json!({"op":"add_seconds","expr":ts("2024-02-28T23:59:30Z"),"seconds":whole(60)})
-            )
-            .unwrap()
-        ),
-        Some("2024-02-29T00:00:30Z")
-    );
-    assert_eq!(
-        as_text(&eval_json(&json!({"op":"seconds_between","start":ts("2026-01-01T00:01:00Z"),"end":ts("2026-01-01T00:00:15Z")})).unwrap()),
-        Some("-45")
-    );
-
-    // Timestamp-aware valid_on expression.
-    assert_eq!(
-        as_text(
-            &eval_json(&json!({
-                "op": "valid_on",
-                "date": ts("2026-03-15T10:30:00.5Z"),
-                "valid_from": ts("2026-03-15T10:30:00Z"),
-                "valid_to": ts("2026-03-15T11:00:00Z")
-            }))
-            .unwrap()
-        ),
-        Some("true")
-    );
-    assert_eq!(
-        as_text(
-            &eval_json(&json!({
-                "op": "valid_on",
-                "date": ts("2026-03-15T11:00:00Z"),
-                "valid_from": ts("2026-03-15T10:30:00Z"),
-                "valid_to": ts("2026-03-15T11:00:00Z")
-            }))
-            .unwrap()
-        ),
-        Some("false")
-    );
+    ]);
 }
 
 #[test]
@@ -639,27 +530,14 @@ fn csv_json_ndjson_with_timezone_and_timestamp_format() {
     .unwrap();
 
     let recipe = Recipe::from_json(
-        &json!({
-            "format_version": "0.1",
-            "name": "ts_formats",
-            "sources": [{
-                "id": "events",
-                "identity": ["id"],
-                "grain": ["id"],
-                "projection": {"fields": {
-                    "id": {"path": "id", "data_type": {"kind": "string"}},
-                    "at": {"path": "at", "data_type": {"kind": "timestamp"}}
-                }}
-            }],
-            "outputs": [{
-                "id": "out",
-                "anchor": "events",
-                "columns": [
-                    {"name": "id", "expr": {"op": "field", "source": "events", "field": "id"}},
-                    {"name": "at", "expr": {"op": "field", "source": "events", "field": "at"}}
-                ]
-            }]
-        })
+        &events_recipe(
+            "ts_formats",
+            json!({"id": col("id", "string"), "at": col("at", "timestamp")}),
+            json!({"id": "out", "anchor": "events", "columns": [
+                {"name": "id", "expr": event_field("id")},
+                {"name": "at", "expr": event_field("at")},
+            ]}),
+        )
         .to_string(),
     )
     .unwrap();
@@ -732,23 +610,18 @@ fn csv_json_ndjson_with_timezone_and_timestamp_format() {
 fn a_filter_keeps_a_left_out_text_from_failing_as_a_timestamp() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.csv");
-    let field = |name: &str| json!({"op":"field","source":"events","field":name});
     let run = |lines: &str, filter: Option<Json>| {
         std::fs::write(&path, format!("id,at,use\n{lines}")).unwrap();
         let mut latest = json!({"name":"latest","function":"max","expr":
-            {"op":"to_timestamp","expr":field("at"),"timezone":"America/New_York"}});
+            {"op":"to_timestamp","expr":event_field("at"),"timezone":"America/New_York"}});
         if let Some(filter) = filter {
             latest["filter"] = filter;
         }
-        let of = |name: &str| json!({"path":name,"data_type":{"kind":"string"}});
-        let recipe = json!({
-            "format_version": "0.1",
-            "name": "latest",
-            "sources": [{"id":"events","identity":["id"],"grain":["id"],"projection":{"fields":
-                {"id":of("id"),"at":of("at"),"use":of("use")}}}],
-            "outputs": [{"id":"out","anchor":"events","columns":[],"group_by":[],
-                "aggregates":[latest]}],
-        });
+        let recipe = events_recipe(
+            "latest",
+            json!({"id": col("id", "string"), "at": col("at", "string"), "use": col("use", "string")}),
+            json!({"id": "out", "anchor": "events", "columns": [], "group_by": [], "aggregates": [latest]}),
+        );
         let binding = Binding {
             path: (&path).into(),
             adapter: Adapter::Csv,
@@ -765,7 +638,7 @@ fn a_filter_keeps_a_left_out_text_from_failing_as_a_timestamp() {
     let bad_text = "2,soon,n\n";
     // Clocks went from 02:00 to 03:00 that night.
     let in_the_gap = "3,2026-03-08T02:30:00,n\n";
-    let used = json!({"op":"equal","left":field("use"),"right":lit("string", "y")});
+    let used = json!({"op":"equal","left":event_field("use"),"right":lit("string", "y")});
     let report = run(&format!("{good}{bad_text}{in_the_gap}"), Some(used));
     assert_eq!(
         report.status,

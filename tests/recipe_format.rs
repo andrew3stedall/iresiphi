@@ -198,6 +198,28 @@ fn numeric_literals_must_be_tagged_strings() {
 }
 
 #[test]
+fn removed_decimal_properties_are_rejected() {
+    let mut doc = document();
+    doc["sources"][0]["projection"]["fields"]["quantity"]["role"] = json!("amount");
+    assert_eq!(load_code(&doc), "INVALID_RECIPE");
+
+    let mut doc = document();
+    doc["sources"][0]["projection"]["fields"]["quantity"]["data_type"] =
+        json!({"kind":"decimal","precision":18,"scale":2});
+    assert_eq!(load_code(&doc), "INVALID_RECIPE");
+
+    for expr in [
+        json!({"op":"literal","value":{"kind":"decimal","value":"1.50","precision":10,"scale":2}}),
+        json!({"op":"quantize","expr":{"op":"field","source":"lines","field":"quantity"},
+            "precision":18,"scale":2,"rounding":"half_even"}),
+    ] {
+        let mut doc = document();
+        doc["outputs"][0]["columns"][1]["expr"] = expr;
+        assert_eq!(load_code(&doc), "INVALID_RECIPE");
+    }
+}
+
+#[test]
 fn internal_bundle_table_names_are_rejected_before_execution() {
     for name in [
         "_evidence",
@@ -313,9 +335,6 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
     assert_eq!(load(&doc).unwrap().hash().unwrap(), base);
     let changes: Vec<(&str, Json)> = vec![
         ("/name", json!("renamed")),
-        ("/features/0/expr/rounding", json!("toward_zero")),
-        ("/features/0/expr/rounding", json!("ceiling")),
-        ("/features/0/expr/rounding", json!("away_from_zero")),
         ("/sources/0/identity", json!(["id", "supplier"])),
         ("/outputs/0/columns", {
             let mut columns = document()["outputs"][0]["columns"].clone();
@@ -338,6 +357,7 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
         let saved = recipe.to_json().unwrap();
         let reopened = Recipe::from_json(&saved).unwrap();
         assert_eq!(reopened.to_json().unwrap(), saved, "{mode}");
+        assert_eq!(reopened.hash().unwrap(), recipe.hash().unwrap(), "{mode}");
         assert!(
             hashes.insert(recipe.hash().unwrap()),
             "duplicate hash for {mode}"
@@ -348,15 +368,6 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
         *doc.pointer_mut("/features/0/expr/rounding").unwrap() = json!(unknown);
         assert_eq!(load_code(&doc), "INVALID_RECIPE", "{unknown}");
     }
-}
-
-#[test]
-fn save_reload_preserves_identity_and_is_stable() {
-    let recipe = load(&document()).unwrap();
-    let saved = recipe.to_json().unwrap();
-    let reopened = Recipe::from_json(&saved).unwrap();
-    assert_eq!(reopened.hash().unwrap(), recipe.hash().unwrap());
-    assert_eq!(reopened.to_json().unwrap(), saved);
 }
 
 #[test]
@@ -405,10 +416,6 @@ fn saved_recipes_carry_no_bindings_paths_or_secrets() {
     let policy = Policy {
         allowed_read_roots: vec![dir.path().into()],
         allowed_output_roots: vec![dir.path().into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         ..Policy::default()
     };
@@ -441,10 +448,6 @@ fn missing_bindings_fail_only_at_bound_validation_and_run() {
     let policy = Policy {
         allowed_read_roots: vec![dir.path().into()],
         allowed_output_roots: vec![dir.path().into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         ..Policy::default()
     };
@@ -469,7 +472,7 @@ fn an_unknown_aggregate_function_is_refused_when_the_recipe_loads() {
             error.message,
             format!(
                 "aggregate function {function} at {at} is not supported in format 0.1; use one of count_records, count_non_null, count_distinct, sum, min, max, median, percentile{}",
-                if function == "average" {
+                if matches!(function, "average" | "avg" | "mean") {
                     "; write an average as a sum divided by count_non_null, with the scale it keeps"
                 } else {
                     ""
@@ -477,7 +480,21 @@ fn an_unknown_aggregate_function_is_refused_when_the_recipe_loads() {
             )
         );
     };
-    for function in ["average", "distinct_count", "allocate", "SUM", ""] {
+    for function in [
+        "average",
+        "avg",
+        "mean",
+        "distinct_count",
+        "window_sum",
+        "running_sum",
+        "last",
+        "first",
+        "custom",
+        "allocate",
+        "allocation",
+        "SUM",
+        "",
+    ] {
         let mut doc = document();
         doc["outputs"][0]["aggregates"] = json!([{"name":"agg","function":function,"expr":{"op":"field","source":"lines","field":"quantity"}}]);
         doc["outputs"][0]["group_by"] = json!(["id"]);
@@ -751,6 +768,13 @@ fn deferred_operations_and_types_fail_explicitly() {
         doc["features"][0]["expr"] = json!({"op":op,"left":{"op":"literal","value":{"kind":"int64","value":"1"}},"right":{"op":"literal","value":{"kind":"int64","value":"0"}}});
         assert_eq!(load_code(&doc), "UNSUPPORTED_OPERATION", "{op}");
     }
+    for op in ["allocate", "allocation", "window"] {
+        let mut doc = document();
+        doc["outputs"][0]["columns"][1]["expr"] = json!({"op":op,
+            "measure":{"op":"field","source":"lines","field":"quantity"},
+            "relationship":"rate","weights":"rate"});
+        assert_eq!(load_code(&doc), "UNSUPPORTED_OPERATION", "{op}");
+    }
     for kind in ["time", "float64"] {
         let mut doc = document();
         doc["sources"][0]["projection"]["fields"]["quantity"]["data_type"] = json!({"kind":kind});
@@ -827,10 +851,6 @@ fn bound_fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     let policy = Policy {
         allowed_read_roots: vec![dir.path().into()],
         allowed_output_roots: vec![dir.path().into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         ..Policy::default()
     };
@@ -865,10 +885,6 @@ fn schema_only_json_checks_escaped_headers_and_nested_array_pointers() {
     let policy = Policy {
         allowed_read_roots: vec![dir.path().into()],
         allowed_output_roots: vec![dir.path().into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         ..Policy::default()
     };

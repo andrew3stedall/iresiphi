@@ -117,11 +117,8 @@ fn the_customer_month_fixture_allocates_regional_targets_by_share() {
     assert_eq!(a["exact_share_terminates"], true);
     assert_eq!(a["assigned"], "225.00");
     assert_eq!(a["status"], "allocated");
-}
 
-#[test]
-fn schema_marks_allocated_and_broadcast_columns() {
-    let report = fixture().succeeded();
+    // The schema records which values can be added.
     let columns = report.manifest["schema"]["customer_targets"]["columns"]
         .as_array()
         .unwrap()

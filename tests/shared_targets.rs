@@ -154,9 +154,6 @@ fn run(recipe: &Recipe, bindings: &Bindings, root: &Path, limits: Limits) -> Run
         allowed_read_roots: vec![root.to_owned()],
         allowed_output_roots: vec![root.to_owned()],
         limits,
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: Evidence::Full,
         ..Policy::default()
     };

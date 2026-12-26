@@ -130,7 +130,9 @@ fn overlapping_qualified_rates_are_ambiguous_never_latest_wins() {
     write(
         root.path(),
         "rates.csv",
-        "id,supplier,item,rate,start,end\nr1,A,shared,50,2026-01-01,2030-01-01\nr2,B,shared,45,2026-01-01,2030-01-01\nr3,A,shared,60,2026-06-01,\\N\n",
+        &format!(
+            "{RATES}r3,A,shared,99,2026-11-12,2030-01-01\nr4,B,shared,99,2026-01-01,2026-11-12\n"
+        ),
     );
     let report = run(&recipe, &bindings, &policy);
     assert_eq!(
@@ -687,7 +689,7 @@ fn evidence_budget_fails_rather_than_truncating() {
 #[test]
 fn full_validation_is_evidence_and_runs_recheck_changed_inputs() {
     let root = tempfile::tempdir().unwrap();
-    let (recipe, bindings, policy) = fixture(root.path());
+    let (recipe, mut bindings, policy) = fixture(root.path());
     let full = validate_bound(&recipe, &bindings, &policy, DataChecks::Full);
     assert!(full.valid, "{full:?}");
     for id in [
@@ -708,8 +710,12 @@ fn full_validation_is_evidence_and_runs_recheck_changed_inputs() {
     let changed = run(&recipe, &bindings, &policy);
     assert_eq!(changed.status.as_str(), "failed");
     assert_eq!(changed.diagnostics[0].code, "INVALID_INTERVAL");
-    write(root.path(), "rates.csv", &RATES.replace(",50,", ",49,"));
-    let rebound = run(&recipe, &bindings, &policy);
+    write(root.path(), "new-rates.csv", &RATES.replace(",50,", ",49,"));
+    bindings.get_mut("rates").unwrap().path = root.path().join("new-rates.csv").into();
+    let reopened = Recipe::from_json(&recipe.to_json().unwrap()).unwrap();
+    assert_eq!(reopened.hash().unwrap(), recipe.hash().unwrap());
+    let rebound = run(&reopened, &bindings, &policy);
+    assert_eq!(rebound.status.as_str(), "succeeded_with_unresolved");
     assert_eq!(text(&rebound.tables["a_review"][0]["expected"]), "98.00");
     assert_ne!(
         first.manifest["sources"]["rates"]["fingerprint"],

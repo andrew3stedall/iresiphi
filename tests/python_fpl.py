@@ -67,8 +67,11 @@ class Fpl(unittest.TestCase):
         self.assertEqual({3: 0, **found}, stated)
 
     def test_the_script_and_the_pages_print_the_same(self):
+        readme_program, = block("README.md", "python")
+        readme_output, = block("README.md", "text")
+        self.assertEqual(readme_program, SCRIPT.read_text(encoding="utf-8"))
         shown = printed(lambda: runpy.run_path(str(SCRIPT), run_name="__main__"))
-        self.assertEqual(shown, block("README.md", "text")[0])
+        self.assertEqual(shown, readme_output)
         self.assertEqual(shown, block("docs/quickstart.md", "text")[0])
 
     def test_the_guide_shows_the_script(self):

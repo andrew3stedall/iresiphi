@@ -31,33 +31,3 @@ fn planning_does_not_open_sources_and_execution_observes_current_data() {
     assert_eq!(bundled.status, direct.status);
     assert!(root.path().join("bundle/manifest.json").is_file());
 }
-
-#[test]
-fn streamed_joins_preserve_rows_and_evidence_across_batch_sizes() {
-    let root = tempfile::tempdir().unwrap();
-    let (recipe, bindings, mut policy) = invoice::fixture(root.path());
-    policy.evidence = iresiphi::model::Evidence::Full;
-    let context = ExecutionContext::default();
-    let cancel = AtomicBool::new(false);
-    let expected = context.run(&recipe, &bindings, &policy, &cancel);
-    assert_ne!(
-        expected.status.as_str(),
-        "failed",
-        "{:?}",
-        expected.diagnostics
-    );
-    policy.limits.batch_rows = 1;
-    let actual = Pipeline::new(recipe, bindings, policy).collect(&context, &cancel);
-    assert_eq!(actual.status, expected.status);
-    assert_eq!(
-        serde_json::to_value(actual.tables).unwrap(),
-        serde_json::to_value(expected.tables).unwrap()
-    );
-    assert_eq!(actual.evidence, expected.evidence);
-    assert_eq!(actual.candidate_evidence, expected.candidate_evidence);
-    assert_eq!(actual.detail_evidence, expected.detail_evidence);
-    assert_eq!(
-        actual.manifest["retained_result_bytes"],
-        expected.manifest["retained_result_bytes"]
-    );
-}

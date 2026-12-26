@@ -88,11 +88,6 @@ fn fixture(outputs: &[Json]) -> Fixture {
     let policy = Policy {
         allowed_read_roots: vec![root.path().into()],
         allowed_output_roots: vec![root.path().into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
-        evidence: Evidence::Problems,
         ..Policy::default()
     };
     Fixture {

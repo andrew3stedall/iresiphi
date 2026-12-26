@@ -20,10 +20,6 @@ RATES = "id,supplier,item,rate,start,end\nr1,A,shared,50,2026-01-01,2030-01-01\n
 COMPONENTS = "id,supplier,invoice,line,amount\nc1,A,A1,1,1\nc2,A,A1,1,2\nc3,A,A1,1,3\nc4,B,B1,1,4\n"
 
 
-def golden():
-    return json.loads(GOLDEN.read_text(encoding="utf-8"))
-
-
 def workbook(path, rows):
     """A minimal one-sheet ("Review") XLSX with inline-string cells."""
     xml_rows = []

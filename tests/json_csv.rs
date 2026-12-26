@@ -53,10 +53,6 @@ fn policy(root: &Path) -> Policy {
     Policy {
         allowed_read_roots: vec![root.into()],
         allowed_output_roots: vec![root.into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
         ..Policy::default()
     }
@@ -182,6 +178,10 @@ fn json_structural_errors_after_the_records_fail_the_whole_source() {
     // Records are decoded only once the whole document has parsed, so an error
     // after the array is reported as that error, not after some rows.
     for (doc, code) in [
+        (
+            br#"{"lines":[],"tail":{"k":1,"k":2}}"#.as_slice(),
+            "DUPLICATE_JSON_KEY",
+        ),
         (
             br#"{"lines":[{"id":"1"},{"id":"x","v":"bad"}],"tail":{"k":1,"k":2}}"#.as_slice(),
             "DUPLICATE_JSON_KEY",
@@ -336,7 +336,7 @@ fn json_duplicate_keys_are_detected_after_escape_decoding() {
 fn json_numeric_literals_parse_exactly_or_fail() {
     let one = One::new(
         "json",
-        br#"{"lines":[{"id":"1","v":0.1},{"id":"2","v":0.01},{"id":"3","v":-0.50},{"id":"4","v":1.005}]}"#,
+        br#"{"lines":[{"id":"1","v":0.1},{"id":"2","v":0.01},{"id":"3","v":-0.50},{"id":"4","v":1.005},{"id":"5","v":101.10}]}"#,
         Some("/lines"),
         json!({"id":string("/id"),"v":dec("/v")}),
     );
@@ -346,6 +346,7 @@ fn json_numeric_literals_parse_exactly_or_fail() {
     assert_eq!(rows[1].fields["v"], d("0.01"));
     assert_eq!(rows[2].fields["v"], d("-0.50"));
     assert_eq!(rows[3].fields["v"], d("1.005"));
+    assert_eq!(rows[4].fields["v"], d("101.10"));
     // Overflow past Decimal128's 38-digit / scale-38 ceiling fails with PRECISION_OVERFLOW; floats are never an intermediate.
     for literal in [
         "100000000000000000000000000000000000000".to_owned(),
@@ -443,6 +444,15 @@ fn source_references_fingerprint_the_bytes_read_and_name_a_safe_binding_identity
     let rows = rebound.read().unwrap();
     assert_eq!(&*rows[0].reference.fingerprint, digest.as_str());
     assert_ne!(&*rows[0].reference.binding, identity.as_str());
+    std::fs::write(
+        one.bindings["lines"].path.first(),
+        br#"{"lines":[{"id":"1"},{"id":"3"}]}"#,
+    )
+    .unwrap();
+    assert_ne!(
+        &*one.read().unwrap()[0].reference.fingerprint,
+        digest.as_str()
+    );
 }
 
 // ----------------------------------------------------------------------- CSV dialect
@@ -555,7 +565,7 @@ fn csv_dialect_and_schema_are_explicit() {
 fn csv_null_token_and_backslash_escaping_follow_the_bundle_contract() {
     let one = One::keyed(
         "csv",
-        b"n,note\n1,\\N\n2,\"\\N\"\n3,\\\\N\n4,\\\\x\n5,\\x\n6,\n",
+        b"n,note\n1,\\N\n2,\"\\N\"\n3,\\\\N\n4,\\\\x\n5,\\x\n6,\n7,\"A\nB\"\n",
         None,
         json!({"n":string("n"),"note":nullable(string("note"))}),
         &["n"],
@@ -570,7 +580,8 @@ fn csv_null_token_and_backslash_escaping_follow_the_bundle_contract() {
             s("\\N"),
             s("\\x"),
             s("\\x"),
-            s("")
+            s(""),
+            s("A\nB"),
         ]
     );
     assert_eq!(
@@ -658,12 +669,14 @@ fn read_roots_refuse_escapes_before_access() {
     std::fs::write(root.join("real/input"), br#"{"id":"1"}"#).unwrap();
     std::os::unix::fs::symlink(root.join("real"), root.join("linked")).unwrap();
     std::os::unix::fs::symlink(outside.path(), root.join("away")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret"), root.join("away-file")).unwrap();
     for path in [
         outside.path().join("secret"),
         outside.path().join("does-not-exist"),
         root.join("real/../input"),
         root.join("linked/input"),
         root.join("away/secret"),
+        root.join("away-file"),
     ] {
         let mut bindings = one.bindings.clone();
         bindings.get_mut("lines").unwrap().path = path.clone().into();

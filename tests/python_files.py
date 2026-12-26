@@ -15,7 +15,6 @@ from pathlib import Path
 
 import iresiphi as rsp
 
-import python_fpl as fpl
 import python_support as support
 
 
@@ -472,14 +471,6 @@ class Files(unittest.TestCase):
         )
         changed = [line for line in diff if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
         self.assertEqual(changed, ['-      "strict": false', '+      "strict": true'])
-
-
-class Readme(unittest.TestCase):
-    def test_the_python_example_is_the_script_and_prints_what_the_readme_says(self):
-        program, = fpl.block("README.md", "python")
-        expected, = fpl.block("README.md", "text")
-        self.assertEqual(program, fpl.SCRIPT.read_text(encoding="utf-8"))
-        self.assertEqual(fpl.printed(lambda: exec(compile(program, "README.md", "exec"), {"__name__": "__main__"})), expected)
 
 
 if __name__ == "__main__":

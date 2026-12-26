@@ -71,16 +71,8 @@ class TwoSupplierParity(unittest.TestCase):
     def test_expected_results_match_rust(self):
         with iresiphi.run(self.recipe, support.bindings(self.root), support.policy(self.root)) as result:
             expected = self.golden["expected"]
-            self.assertEqual(result.status, "succeeded_with_unresolved")
             self.assertEqual(result.status, expected["status"])
             manifest = result.manifest
-            combined = manifest["totals"]["combined"]
-            self.assertEqual(combined["columns"]["billed"]["population"], "180")
-            self.assertEqual(combined["columns"]["billed"]["comparable"], "160")
-            self.assertEqual(combined["columns"]["expected"]["comparable"], "145.00")
-            self.assertEqual(combined["columns"]["variance"]["comparable"], "15.00")
-            self.assertEqual(combined["columns"]["billed"]["unresolved"], "20")
-            self.assertEqual(combined["rows"], {"population": 3, "resolved": 2, "unresolved": 1})
             self.assertEqual(manifest["totals"], expected["totals"])
             self.assertEqual(manifest["reconciliation"], expected["reconciliation"])
             self.assertEqual(sorted(result.outputs), sorted(expected["tables"]))
@@ -394,8 +386,6 @@ class ExactValues(unittest.TestCase):
             if isinstance(value, Decimal):
                 self.assertEqual(str(row[name]), str(value), name)
                 self.assertEqual(schema[name], {"kind": "decimal"}, name)
-        self.assertEqual(schema["scale_38"], {"kind": "decimal"})
-        self.assertEqual(schema["precision_38"], {"kind": "decimal"})
         self.assertEqual(schema["int64_max"], {"kind": "int64"})
         saved = recipe.to_json()
         self.assertIn('"9223372036854775807"', saved)

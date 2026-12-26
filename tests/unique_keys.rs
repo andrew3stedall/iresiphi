@@ -2,18 +2,18 @@
 //! seams (`Recipe`, `validate`, `validate_bound`, `explain`, `explain_bound`,
 //! `ExecutionContext::run`, `run_bundle`).
 
+#[path = "support/csv_recipe.rs"]
+mod csv_recipe;
+
+use csv_recipe::{csv_file_binding as csv_binding, recipe_from, test_policy as default_policy};
 use iresiphi::{
-    Binding, Bindings, ExecutionContext, Limits, Policy, Recipe, explain,
-    model::{Evidence, Placement, Transfers, Value},
+    Binding, Bindings, ExecutionContext, Policy, Recipe, explain,
+    model::{Evidence, Placement, Value},
     validate,
     validation::{DataChecks, explain_bound, validate_bound},
 };
 use serde_json::{Value as Json, json};
-use std::{collections::BTreeMap, fs, path::Path, sync::atomic::AtomicBool};
-
-fn recipe_from(value: Json) -> Recipe {
-    Recipe::from_json(&value.to_string()).expect("valid recipe document")
-}
+use std::{collections::BTreeMap, fs, sync::atomic::AtomicBool};
 
 fn invoice_unique_recipe(unique: Json) -> Json {
     json!({
@@ -224,35 +224,8 @@ fn explain_exposes_declared_unique_checks_and_omits_when_absent() {
 // Runtime uniqueness detection, per-line status/reason, evidence,
 // reconciliation totals, manifest check_results, and diagnostics.
 
-fn csv_binding(path: &Path) -> Binding {
-    Binding {
-        path: path.to_path_buf().into(),
-        adapter: iresiphi::model::Adapter::Csv,
-        settings: BTreeMap::new(),
-    }
-}
-
-fn default_policy(root: &Path) -> Policy {
-    Policy {
-        allowed_read_roots: vec![root.to_path_buf()],
-        allowed_output_roots: vec![root.to_path_buf()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Placement::Local,
-        transfers: Transfers::None,
-        evidence: Evidence::Problems,
-        ..Policy::default()
-    }
-}
-
 fn str_val<'a>(row: &'a BTreeMap<String, Value>, key: &str) -> Option<&'a str> {
-    match row.get(key) {
-        Some(Value::String { value }) => Some(value.as_str()),
-        Some(Value::Decimal { value, .. }) => Some(value.as_str()),
-        Some(Value::Int64 { value }) => Some(value.as_str()),
-        Some(Value::Null) | None => None,
-        other => panic!("unexpected value for {key}: {other:?}"),
-    }
+    row.get(key).and_then(csv_recipe::str_val)
 }
 
 #[test]
@@ -407,51 +380,6 @@ fn duplicate_shipment_flags_clashing_lines_with_evidence_without_failing_run() {
             json!({"shipment_id": "SHP-2"}),
             json!({"shipment_id": "SHP-2"})
         ])
-    );
-}
-
-#[test]
-fn clean_invoice_with_declared_unique_key_succeeds_with_zero_duplicates() {
-    let dir = tempfile::tempdir().unwrap();
-    let inv_path = dir.path().join("invoice.csv");
-    let rates_path = dir.path().join("rates.csv");
-    fs::write(
-        &inv_path,
-        "line_id,shipment_id,charge_type,rate_code,billed,currency\n\
-         L1,SHP-1,FREIGHT,R1,100.00,AUD\n\
-         L2,SHP-2,FREIGHT,R2,50.00,AUD\n",
-    )
-    .unwrap();
-    fs::write(
-        &rates_path,
-        "code,rate,currency\n\
-         R1,100.00,AUD\n\
-         R2,50.00,AUD\n",
-    )
-    .unwrap();
-
-    let recipe = recipe_from(invoice_unique_recipe(json!([
-        {"id": "shipment_once", "keys": ["shipment_id"]}
-    ])));
-    let bindings = Bindings::from([
-        ("invoice".into(), csv_binding(&inv_path)),
-        ("rates".into(), csv_binding(&rates_path)),
-    ]);
-    let policy = default_policy(dir.path());
-    let cancel = AtomicBool::new(false);
-
-    let report = ExecutionContext::default().run(&recipe, &bindings, &policy, &cancel);
-    assert_eq!(report.status.as_str(), "succeeded");
-    assert!(report.diagnostics.is_empty());
-    assert!(report.evidence.is_empty());
-    assert_eq!(report.manifest["resolved_rows"], 2);
-    assert_eq!(report.manifest["unresolved_rows"], 0);
-    assert_eq!(report.manifest["counts"]["review"]["duplicate_rows"], 0);
-    let checks = report.manifest["check_results"].as_array().unwrap();
-    assert!(
-        checks
-            .iter()
-            .any(|c| c["id"] == "source.uniqueness" && c["status"] == "passed")
     );
 }
 
@@ -1241,6 +1169,18 @@ fn without_a_clash_there_is_no_group_and_no_table() {
     let invoice = Invoice::new(shipment_once(), lines(["SHP-1", "SHP-2"]));
     let policy = invoice.policy();
     let report = invoice.run(&policy);
+    assert_eq!(report.status.as_str(), "succeeded");
+    assert!(report.diagnostics.is_empty());
+    assert!(report.evidence.is_empty());
+    assert_eq!(report.manifest["resolved_rows"], 2);
+    assert_eq!(report.manifest["unresolved_rows"], 0);
+    assert_eq!(report.manifest["counts"]["review"]["duplicate_rows"], 0);
+    let checks = report.manifest["check_results"].as_array().unwrap();
+    assert!(
+        checks
+            .iter()
+            .any(|c| c["id"] == "source.uniqueness" && c["status"] == "passed")
+    );
     assert!(report.evidence_of("duplicate").unwrap().is_empty());
     assert_eq!(report.manifest["evidence"]["duplicate_rows"], 0);
 

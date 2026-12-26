@@ -15,6 +15,8 @@ include = [
     "/examples/**",
     "/tests/**",
     "/scripts/generate_fixture.py",
+    "/scripts/generate_store_invoice_fixture.py",
+    "/scripts/generate_nested_store_invoice_fixture.py",
     "/scripts/third_party_notices.py",
     "/python/**",
     "/docs/preview.md",

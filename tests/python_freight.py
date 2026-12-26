@@ -7,6 +7,20 @@ import iresiphi
 from iresiphi import build as b
 
 
+def csv_source(root, name, contents, *, identity="id", decimals=(), nullable=(), unique=()):
+    (root / f"{name}.csv").write_text(contents, encoding="utf-8")
+    fields = {
+        column: b.field(column, b.decimal_type() if column in decimals else b.string_type(),
+                        nullable=column in nullable)
+        for column in contents.splitlines()[0].split(",")
+    }
+    return b.source(name, fields, [identity], unique=list(unique))
+
+
+def csv_bindings(root, sources):
+    return {source["id"]: b.binding(root / f"{source['id']}.csv", "csv") for source in sources}
+
+
 class FreightBridge(unittest.TestCase):
     def test_rate_uses_the_terminal_class_even_when_the_first_bridge_has_a_dotted_alias(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -65,30 +79,16 @@ class FreightBridge(unittest.TestCase):
         import json
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "invoice.csv").write_text(
-                "id,currency,order_ref,chargeable_kg,amount,code\n"
-                "L1,USD,1001,10.500,52.50,R1\n"
-                "L2,EUR,1002,4.500,30.00,R2\n",
-                encoding="utf-8",
-            )
-            (root / "rates.csv").write_text(
-                "code,currency,rate\nR1,AUD,5.000000\n",
-                encoding="utf-8",
-            )
             sources = [
-                b.source("invoice", {
-                    "id": b.field("id", b.string_type()),
-                    "currency": b.field("currency", b.string_type()),
-                    "order_ref": b.field("order_ref", b.decimal_type()),
-                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type()),
-                    "amount": b.field("amount", b.decimal_type()),
-                    "code": b.field("code", b.string_type()),
-                }, ["id"]),
-                b.source("rates", {
-                    "code": b.field("code", b.string_type()),
-                    "currency": b.field("currency", b.string_type()),
-                    "rate": b.field("rate", b.decimal_type()),
-                }, ["code"]),
+                csv_source(root, "invoice",
+                           "id,currency,order_ref,chargeable_kg,amount,code\n"
+                           "L1,USD,1001,10.500,52.50,R1\n"
+                           "L2,EUR,1002,4.500,30.00,R2\n",
+                           decimals=("order_ref", "chargeable_kg", "amount")),
+                csv_source(root, "rates",
+                           "code,currency,rate\n"
+                           "R1,AUD,5.000000\n",
+                           identity="code", decimals=("rate",)),
             ]
             joins = [b.relationship("invoice_rate", "invoice", "rates", ["code"], ["code"], "many_to_one")]
             expected = b.quantize(
@@ -103,10 +103,7 @@ class FreightBridge(unittest.TestCase):
                 b.column("expected", expected),
                 b.column("variance", b.subtract(b.ref("invoice", "amount"), expected)),
             ])
-            bindings = {
-                "invoice": b.binding(root / "invoice.csv", "csv"),
-                "rates": b.binding(root / "rates.csv", "csv"),
-            }
+            bindings = csv_bindings(root, sources)
             policy = b.policy([root], [root])
             bundle = root / "bundle"
             with iresiphi.Recipe(b.recipe("freight totals", sources, [review], joins)) as recipe:
@@ -146,52 +143,27 @@ class FreightBridge(unittest.TestCase):
         from decimal import Decimal
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "invoice.csv").write_text(
-                "id,lane,chargeable_kg,fuel_price,billed,currency\n"
-                "L_band1,SYD-MEL,45.000,1.85,126.00,AUD\n"
-                "L_top,SYD-MEL,150.000,2.20,315.00,AUD\n"
-                "L_overlap,OVL,50.000,1.85,100.00,AUD\n"
-                "L_gap,SYD-MEL,-1.000,1.85,10.00,AUD\n",
-                encoding="utf-8",
-            )
-            (root / "rates.csv").write_text(
-                "id,lane,min_kg,max_kg,rate,currency\n"
-                "R1,SYD-MEL,0,45,3.5000,AUD\n"
-                "R2,SYD-MEL,45,100,2.8000,AUD\n"
-                "R3,SYD-MEL,100,\\N,2.1000,AUD\n"
-                "R4,OVL,0,60,2.5000,AUD\n"
-                "R5,OVL,40,100,2.2000,AUD\n",
-                encoding="utf-8",
-            )
-            (root / "fuel.csv").write_text(
-                "id,min_price,max_price,surcharge\n"
-                "F1,1.50,2.00,0.10\n"
-                "F2,2.00,\\N,0.15\n",
-                encoding="utf-8",
-            )
             sources = [
-                b.source("invoice", {
-                    "id": b.field("id", b.string_type()),
-                    "lane": b.field("lane", b.string_type()),
-                    "chargeable_kg": b.field("chargeable_kg", b.decimal_type()),
-                    "fuel_price": b.field("fuel_price", b.decimal_type()),
-                    "billed": b.field("billed", b.decimal_type()),
-                    "currency": b.field("currency", b.string_type()),
-                }, ["id"]),
-                b.source("rates", {
-                    "id": b.field("id", b.string_type()),
-                    "lane": b.field("lane", b.string_type()),
-                    "min_kg": b.field("min_kg", b.decimal_type()),
-                    "max_kg": b.field("max_kg", b.decimal_type(), nullable=True),
-                    "rate": b.field("rate", b.decimal_type()),
-                    "currency": b.field("currency", b.string_type()),
-                }, ["id"]),
-                b.source("fuel", {
-                    "id": b.field("id", b.string_type()),
-                    "min_price": b.field("min_price", b.decimal_type()),
-                    "max_price": b.field("max_price", b.decimal_type(), nullable=True),
-                    "surcharge": b.field("surcharge", b.decimal_type()),
-                }, ["id"]),
+                csv_source(root, "invoice",
+                           "id,lane,chargeable_kg,fuel_price,billed,currency\n"
+                           "L_band1,SYD-MEL,45.000,1.85,126.00,AUD\n"
+                           "L_top,SYD-MEL,150.000,2.20,315.00,AUD\n"
+                           "L_overlap,OVL,50.000,1.85,100.00,AUD\n"
+                           "L_gap,SYD-MEL,-1.000,1.85,10.00,AUD\n",
+                           decimals=("chargeable_kg", "fuel_price", "billed")),
+                csv_source(root, "rates",
+                           "id,lane,min_kg,max_kg,rate,currency\n"
+                           "R1,SYD-MEL,0,45,3.5000,AUD\n"
+                           "R2,SYD-MEL,45,100,2.8000,AUD\n"
+                           "R3,SYD-MEL,100,\\N,2.1000,AUD\n"
+                           "R4,OVL,0,60,2.5000,AUD\n"
+                           "R5,OVL,40,100,2.2000,AUD\n",
+                           decimals=("min_kg", "max_kg", "rate"), nullable=("max_kg",)),
+                csv_source(root, "fuel",
+                           "id,min_price,max_price,surcharge\n"
+                           "F1,1.50,2.00,0.10\n"
+                           "F2,2.00,\\N,0.15\n",
+                           decimals=("min_price", "max_price", "surcharge"), nullable=("max_price",)),
             ]
             joins = [
                 b.relationship(
@@ -212,11 +184,7 @@ class FreightBridge(unittest.TestCase):
                 b.column("expected", expected),
                 b.column("surcharge", b.ref("fuel", "surcharge", ["fuel_band"])),
             ])
-            bindings = {
-                "invoice": b.binding(root / "invoice.csv", "csv"),
-                "rates": b.binding(root / "rates.csv", "csv"),
-                "fuel": b.binding(root / "fuel.csv", "csv"),
-            }
+            bindings = csv_bindings(root, sources)
             policy = b.policy([root], [root])
             with iresiphi.Recipe(b.recipe("freight ranges", sources, [review], joins)) as recipe:
                 with iresiphi.run(recipe, bindings, policy) as result:
@@ -237,45 +205,22 @@ class FreightBridge(unittest.TestCase):
         from decimal import Decimal
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "invoice.csv").write_text(
-                "line_id,shipment_id,charge_type,rate_code,billed,currency\n"
-                "L1,SHP-100,FREIGHT,R1,120.00,AUD\n"
-                "L2,SHP-100,FUEL,R2,18.00,AUD\n"
-                "L3,SHP-200,FREIGHT,R1,120.00,AUD\n"
-                "L4,SHP-200,FREIGHT,R1,120.00,AUD\n"
-                "L5,\\N,ADMIN,R2,18.00,AUD\n"
-                "L6,\\N,ADMIN,R2,18.00,AUD\n",
-                encoding="utf-8",
-            )
-            (root / "rates.csv").write_text(
-                "code,rate,currency\n"
-                "R1,120.00,AUD\n"
-                "R2,18.00,AUD\n",
-                encoding="utf-8",
-            )
             sources = [
-                b.source(
-                    "invoice",
-                    {
-                        "line_id": b.field("line_id", b.string_type()),
-                        "shipment_id": b.field("shipment_id", b.string_type(), nullable=True),
-                        "charge_type": b.field("charge_type", b.string_type()),
-                        "rate_code": b.field("rate_code", b.string_type()),
-                        "billed": b.field("billed", b.decimal_type()),
-                        "currency": b.field("currency", b.string_type()),
-                    },
-                    ["line_id"],
-                    unique=[b.unique_key("shipment_charge_once", ["shipment_id", "charge_type"])],
-                ),
-                b.source(
-                    "rates",
-                    {
-                        "code": b.field("code", b.string_type()),
-                        "rate": b.field("rate", b.decimal_type()),
-                        "currency": b.field("currency", b.string_type()),
-                    },
-                    ["code"],
-                ),
+                csv_source(root, "invoice",
+                           "line_id,shipment_id,charge_type,rate_code,billed,currency\n"
+                           "L1,SHP-100,FREIGHT,R1,120.00,AUD\n"
+                           "L2,SHP-100,FUEL,R2,18.00,AUD\n"
+                           "L3,SHP-200,FREIGHT,R1,120.00,AUD\n"
+                           "L4,SHP-200,FREIGHT,R1,120.00,AUD\n"
+                           "L5,\\N,ADMIN,R2,18.00,AUD\n"
+                           "L6,\\N,ADMIN,R2,18.00,AUD\n",
+                           identity="line_id", decimals=("billed",), nullable=("shipment_id",),
+                           unique=[b.unique_key("shipment_charge_once", ["shipment_id", "charge_type"])]),
+                csv_source(root, "rates",
+                           "code,rate,currency\n"
+                           "R1,120.00,AUD\n"
+                           "R2,18.00,AUD\n",
+                           identity="code", decimals=("rate",)),
             ]
             joins = [b.relationship("inv_rate", "invoice", "rates", ["rate_code"], ["code"], "many_to_one")]
             review = b.output(
@@ -288,10 +233,7 @@ class FreightBridge(unittest.TestCase):
                     b.column("expected", b.ref("rates", "rate", ["inv_rate"])),
                 ],
             )
-            bindings = {
-                "invoice": b.binding(root / "invoice.csv", "csv"),
-                "rates": b.binding(root / "rates.csv", "csv"),
-            }
+            bindings = csv_bindings(root, sources)
             policy = b.policy([root], [root])
             with iresiphi.Recipe(b.recipe("freight duplicates", sources, [review], joins)) as recipe:
                 with iresiphi.run(recipe, bindings, policy) as result:
@@ -329,44 +271,21 @@ class FreightBridge(unittest.TestCase):
         from decimal import Decimal
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "invoice.csv").write_text(
-                "line_id,sku,billed,currency\n"
-                "L_agree,SKU_A,55.00,AUD\n"
-                "L_conflict,SKU_B,55.00,AUD\n"
-                "L_single,SKU_C,40.00,AUD\n",
-                encoding="utf-8",
-            )
-            (root / "rates.csv").write_text(
-                "row_id,sku,rate,currency,note\n"
-                "R1,SKU_A,50.00,AUD,stmt-1\n"
-                "R2,SKU_A,50.00,AUD,stmt-2\n"
-                "R3,SKU_B,50.00,AUD,tariff-1\n"
-                "R4,SKU_B,60.00,AUD,tariff-2\n"
-                "R5,SKU_C,40.00,AUD,unique\n",
-                encoding="utf-8",
-            )
             sources = [
-                b.source(
-                    "invoice",
-                    {
-                        "line_id": b.field("line_id", b.string_type()),
-                        "sku": b.field("sku", b.string_type()),
-                        "billed": b.field("billed", b.decimal_type()),
-                        "currency": b.field("currency", b.string_type()),
-                    },
-                    ["line_id"],
-                ),
-                b.source(
-                    "rates",
-                    {
-                        "row_id": b.field("row_id", b.string_type()),
-                        "sku": b.field("sku", b.string_type()),
-                        "rate": b.field("rate", b.decimal_type()),
-                        "currency": b.field("currency", b.string_type()),
-                        "note": b.field("note", b.string_type()),
-                    },
-                    ["row_id"],
-                ),
+                csv_source(root, "invoice",
+                           "line_id,sku,billed,currency\n"
+                           "L_agree,SKU_A,55.00,AUD\n"
+                           "L_conflict,SKU_B,55.00,AUD\n"
+                           "L_single,SKU_C,40.00,AUD\n",
+                           identity="line_id", decimals=("billed",)),
+                csv_source(root, "rates",
+                           "row_id,sku,rate,currency,note\n"
+                           "R1,SKU_A,50.00,AUD,stmt-1\n"
+                           "R2,SKU_A,50.00,AUD,stmt-2\n"
+                           "R3,SKU_B,50.00,AUD,tariff-1\n"
+                           "R4,SKU_B,60.00,AUD,tariff-2\n"
+                           "R5,SKU_C,40.00,AUD,unique\n",
+                           identity="row_id", decimals=("rate",)),
             ]
             joins = [b.relationship("sku_rate", "invoice", "rates", ["sku"], ["sku"], "many_to_one")]
             review = b.output(
@@ -378,10 +297,7 @@ class FreightBridge(unittest.TestCase):
                     b.column("expected", b.ref("rates", "rate", ["sku_rate"])),
                 ],
             )
-            bindings = {
-                "invoice": b.binding(root / "invoice.csv", "csv"),
-                "rates": b.binding(root / "rates.csv", "csv"),
-            }
+            bindings = csv_bindings(root, sources)
             policy = b.policy([root], [root])
             with iresiphi.Recipe(b.recipe("agreeing candidates", sources, [review], joins)) as recipe:
                 with iresiphi.run(recipe, bindings, policy) as result:
@@ -416,39 +332,17 @@ class FreightBridge(unittest.TestCase):
         from decimal import Decimal
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "parcels.csv").write_text(
-                "parcel_id,zone,actual_lb,billed,currency\n"
-                "P1,Z1,2.100,9.02,USD\n"
-                "P2,Z1,2.000,6.01,USD\n"
-                "P3,Z1,-2.100,-9.02,USD\n",
-                encoding="utf-8",
-            )
-            (root / "rates.csv").write_text(
-                "zone,per_lb,currency\n"
-                "Z1,3.0040,USD\n",
-                encoding="utf-8",
-            )
             sources = [
-                b.source(
-                    "parcels",
-                    {
-                        "parcel_id": b.field("parcel_id", b.string_type()),
-                        "zone": b.field("zone", b.string_type()),
-                        "actual_lb": b.field("actual_lb", b.decimal_type()),
-                        "billed": b.field("billed", b.decimal_type()),
-                        "currency": b.field("currency", b.string_type()),
-                    },
-                    ["parcel_id"],
-                ),
-                b.source(
-                    "rates",
-                    {
-                        "zone": b.field("zone", b.string_type()),
-                        "per_lb": b.field("per_lb", b.decimal_type()),
-                        "currency": b.field("currency", b.string_type()),
-                    },
-                    ["zone"],
-                ),
+                csv_source(root, "parcels",
+                           "parcel_id,zone,actual_lb,billed,currency\n"
+                           "P1,Z1,2.100,9.02,USD\n"
+                           "P2,Z1,2.000,6.01,USD\n"
+                           "P3,Z1,-2.100,-9.02,USD\n",
+                           identity="parcel_id", decimals=("actual_lb", "billed")),
+                csv_source(root, "rates",
+                           "zone,per_lb,currency\n"
+                           "Z1,3.0040,USD\n",
+                           identity="zone", decimals=("per_lb",)),
             ]
             joins = [b.relationship("zone_rate", "parcels", "rates", ["zone"], ["zone"], "many_to_one")]
             billable_ceil = b.quantize(b.ref("parcels", "actual_lb"), 0, "ceiling")
@@ -474,10 +368,7 @@ class FreightBridge(unittest.TestCase):
                     b.column("charge_away", charge_away),
                 ],
             )
-            bindings = {
-                "parcels": b.binding(root / "parcels.csv", "csv"),
-                "rates": b.binding(root / "rates.csv", "csv"),
-            }
+            bindings = csv_bindings(root, sources)
             policy = b.policy([root], [root])
             with iresiphi.Recipe(b.recipe("billable weight", sources, [review], joins)) as recipe:
                 with iresiphi.run(recipe, bindings, policy) as result:
@@ -532,39 +423,16 @@ class FreightBridge(unittest.TestCase):
         from decimal import Decimal
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "shipments.csv").write_text(
-                "id,lane,weight_kg,override,currency\n"
-                "S1,SYD-MEL,10.0000,\\N,AUD\n"
-                "S2,SYD-MEL,30.0000,80.00,AUD\n",
-                encoding="utf-8",
-            )
-            (root / "rates.csv").write_text(
-                "lane,rate,min_charge,currency\n"
-                "SYD-MEL,2.5000,50.0000,AUD\n",
-                encoding="utf-8",
-            )
             sources = [
-                b.source(
-                    "shipments",
-                    {
-                        "id": b.field("id", b.string_type()),
-                        "lane": b.field("lane", b.string_type()),
-                        "weight_kg": b.field("weight_kg", b.decimal_type()),
-                        "override": b.field("override", b.decimal_type(), nullable=True),
-                        "currency": b.field("currency", b.string_type()),
-                    },
-                    ["id"],
-                ),
-                b.source(
-                    "rates",
-                    {
-                        "lane": b.field("lane", b.string_type()),
-                        "rate": b.field("rate", b.decimal_type()),
-                        "min_charge": b.field("min_charge", b.decimal_type()),
-                        "currency": b.field("currency", b.string_type()),
-                    },
-                    ["lane"],
-                ),
+                csv_source(root, "shipments",
+                           "id,lane,weight_kg,override,currency\n"
+                           "S1,SYD-MEL,10.0000,\\N,AUD\n"
+                           "S2,SYD-MEL,30.0000,80.00,AUD\n",
+                           decimals=("weight_kg", "override"), nullable=("override",)),
+                csv_source(root, "rates",
+                           "lane,rate,min_charge,currency\n"
+                           "SYD-MEL,2.5000,50.0000,AUD\n",
+                           identity="lane", decimals=("rate", "min_charge")),
             ]
             joins = [b.relationship("lane_rate", "shipments", "rates", ["lane"], ["lane"], "many_to_one")]
             product = b.multiply(b.ref("rates", "rate", ["lane_rate"]), b.ref("shipments", "weight_kg"))
@@ -581,10 +449,7 @@ class FreightBridge(unittest.TestCase):
                     b.column("effective", effective),
                 ],
             )
-            bindings = {
-                "shipments": b.binding(root / "shipments.csv", "csv"),
-                "rates": b.binding(root / "rates.csv", "csv"),
-            }
+            bindings = csv_bindings(root, sources)
             policy = b.policy([root], [root])
             with iresiphi.Recipe(b.recipe("freight min charge", sources, [review], joins)) as recipe:
                 with iresiphi.run(recipe, bindings, policy) as result:

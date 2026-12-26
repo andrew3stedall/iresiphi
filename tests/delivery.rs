@@ -117,6 +117,12 @@ fn memory_and_bundle_share_typed_schema_and_manifest_and_csv_round_trips_exactly
     let unmatched = rows.iter().find(|r| r["id"] == "3").unwrap();
     assert_eq!(unmatched["rate"], "\\N");
     assert_eq!(unmatched["note"], "\\\\\\N");
+
+    let manifest_path = f.destination().join("manifest.json");
+    let before = std::fs::read(&manifest_path).unwrap();
+    let retry = context.run_bundle(&f.recipe, &f.bindings, &f.policy, &f.destination(), &go());
+    assert_failed_without_results(&retry, "failed", "DESTINATION_EXISTS");
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), before);
 }
 
 #[test]
