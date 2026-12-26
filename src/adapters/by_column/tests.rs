@@ -2,6 +2,7 @@
 mod arrays;
 mod csv;
 mod databases;
+mod sheets;
 
 use super::super::{
     SourceRead,
