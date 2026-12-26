@@ -1,7 +1,7 @@
 //! Check a source that was read by column: every record has an identity of its own, and
 //! all are within the limits.
-use super::super::budgets::Used;
-use super::{GiveUp, Loads, Read, ReadOf, Reading, lock};
+use super::super::{budgets::FileUse, loading::Outcome};
+use super::{GiveUp, Outcomes, Read, ReadOf, Reading, lock};
 use crate::columns::keys::{Buckets, has_repeated, key_words};
 use crate::columns::ordered::ascending;
 use crate::columns::{NOWHERE, Table, Vector};
@@ -30,7 +30,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         at: usize,
         table: Arc<Table>,
         files: Arc<Vec<ReadOf>>,
-        done: &'a Loads,
+        done: &'a Outcomes,
     ) {
         let source = self.group.sources[at].0;
         // The position of a record has to fit in 32 bits, with one to spare for none.
@@ -65,12 +65,15 @@ impl<'a, 'r> Reading<'a, 'r> {
             let Ok(measured) = measured.into_iter().collect::<Read<Vec<Measured>>>() else {
                 return;
             };
-            let Some(used) = self.used(at, &table, &files) else {
+            let held = table.held_bytes();
+            if held > self.reader.policy.limits.retained_bytes {
                 return;
-            };
+            }
             let finish = move || {
-                if let Ok(load) = self.load(at, table, &files, used) {
-                    lock(done).insert(source.id.clone(), load);
+                if let Ok(load) = self.load(at, table, &files) {
+                    let files = self.uses(at, &files);
+                    let outcome = Outcome { files, held, load };
+                    lock(done).insert(source.id.clone(), outcome);
                 }
             };
             if measured
@@ -104,20 +107,19 @@ impl<'a, 'r> Reading<'a, 'r> {
         });
     }
 
-    /// What the source counts toward the limits that all sources share. None when it takes
-    /// more than they allow.
-    fn used(&self, at: usize, table: &Table, files: &[ReadOf]) -> Option<Used> {
-        let limits = &self.reader.policy.limits;
-        let retained = table.held_bytes();
+    /// What each file of source `at` takes of the budgets that all files of the run share.
+    fn uses(&self, at: usize, files: &[ReadOf]) -> Vec<FileUse> {
         let id = self.group.sources[at].0.id.as_str();
-        let own = files.iter().zip(&self.group.owners);
-        let own = own.filter(|(_, owner)| owner.is_none_or(|owner| owner == id));
-        let workbooks = files.iter().filter_map(|file| file.workbook.as_ref());
-        (retained <= limits.retained_bytes).then(|| Used {
-            input: own.map(|(file, _)| file.size).sum(),
-            expanded: workbooks.map(|workbook| workbook.expanded).sum(),
-            retained,
-        })
+        let uses = files.iter().zip(&self.group.owners).map(|(file, owner)| {
+            // What several sources read counts for one of them.
+            let own = owner.is_none_or(|owner| owner == id);
+            let workbook = file.workbook.as_ref();
+            FileUse {
+                input: if own { file.size } else { 0 },
+                expanded: workbook.map_or(0, |workbook| workbook.expanded),
+            }
+        });
+        uses.collect()
     }
 }
 
