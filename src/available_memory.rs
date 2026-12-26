@@ -40,13 +40,29 @@ fn detect() -> Option<usize> {
             .parse::<usize>()
             .ok()
     };
+    let reclaimable = |path: &Path| {
+        let Ok(stat) = fs::read_to_string(path.join("memory.stat")) else {
+            return 0;
+        };
+        stat.lines()
+            .filter_map(|line| {
+                let (key, value) = line.split_once(' ')?;
+                matches!(key, "inactive_file" | "slab_reclaimable")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .fold(0usize, usize::saturating_add)
+    };
     Some(
         budget
             .ancestors()
             .take_while(|path| path.starts_with(root))
             .fold(available, |available, path| {
                 match get(path, "memory.max").zip(get(path, "memory.current")) {
-                    Some((limit, used)) => available.min(limit.saturating_sub(used)),
+                    Some((limit, current)) => {
+                        let used = current.saturating_sub(reclaimable(path));
+                        available.min(limit.saturating_sub(used))
+                    }
                     None => available,
                 }
             }),
