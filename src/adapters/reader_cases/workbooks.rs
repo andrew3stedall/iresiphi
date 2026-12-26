@@ -20,7 +20,7 @@ const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// Write the workbook that has these parts. One with a sheet alone has nothing else.
-pub(super) fn workbook(text: &[u8]) -> Vec<u8> {
+pub(in crate::adapters) fn workbook(text: &[u8]) -> Vec<u8> {
     use std::io::Write;
     let relations = "http://schemas.openxmlformats.org/package/2006/relationships";
     let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
@@ -506,7 +506,7 @@ impl BookWriter<'_> {
         };
         let mut text = format!("<row r=\"{row}\"{attributes}>{line}");
         for column in 0..columns {
-            let letters = super::super::super::xlsx::column_letters(column as u32);
+            let letters = crate::adapters::xlsx::column_letters(column as u32);
             text += &cell(self, &format!("{letters}{row}"), column);
         }
         text + "</row>" + line
@@ -668,7 +668,7 @@ fn plain_texts(kind: usize, writer: &mut Writer, source: &mut serde_json::Value)
             let row = if writer.wrong() { row + 1 } else { row };
             text += &format!("<row r=\"{row}\">");
             for (column, cell) in (0..).zip(cells) {
-                let letters = super::super::super::xlsx::column_letters(column);
+                let letters = crate::adapters::xlsx::column_letters(column);
                 text += &match writer.wrong() {
                     true => format!("<c r=\"{letters}{row}\"><v>{column}</v></c>"),
                     false => format!(
