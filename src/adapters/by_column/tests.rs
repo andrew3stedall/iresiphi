@@ -1,6 +1,7 @@
 //! A source read by column is what reading it record by record gives, or it is given up.
 mod arrays;
 mod databases;
+mod sheets;
 
 use super::super::{
     SourceRead,
