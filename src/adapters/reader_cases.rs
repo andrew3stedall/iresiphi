@@ -7,6 +7,7 @@ mod expected;
 mod json;
 pub(super) mod workbooks;
 
+pub(super) use csv::faulty;
 pub(super) use json::nested;
 
 use crate::model::Adapter;
