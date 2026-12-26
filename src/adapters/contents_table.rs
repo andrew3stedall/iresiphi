@@ -17,6 +17,9 @@ pub struct TableContents {
     pub sheet: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
+    /// The named ranges and tables on a sheet, each of which a binding can name instead.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ranges: Vec<String>,
     /// The arrays that lead to the records of a JSON level, from the outermost in. Each is
     /// a pointer from an element of the one before. Without any, the document is the record.
     #[serde(skip_serializing_if = "Option::is_none")]

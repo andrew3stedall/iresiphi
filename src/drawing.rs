@@ -890,7 +890,7 @@ fn same_records(binding: &Binding) -> String {
     }
 }
 
-/// The name of a file without its folder, with the sheet or table read from it. Of
+/// The name of a file without its folder, with the range, sheet or table read from it. Of
 /// several files it is the first, with how many there are besides.
 fn file_name(binding: &Binding) -> String {
     let name = binding
@@ -902,9 +902,12 @@ fn file_name(binding: &Binding) -> String {
         0 => String::new(),
         more => format!(" and {more} more"),
     };
-    let part = ["sheet", "table"]
-        .into_iter()
-        .find_map(|key| binding.settings.get(key)?.as_str());
+    let part = ["range", "sheet", "table"].into_iter().find_map(|key| {
+        let part = binding.settings.get(key)?;
+        // A sheet can be given by its position.
+        let at = || part.as_u64().map(|at| format!("{key} {at}"));
+        part.as_str().map(str::to_owned).or_else(at)
+    });
     let part = part.map_or(String::new(), |part| format!(" ({part})"));
     format!("{name}{more}{part}")
 }
