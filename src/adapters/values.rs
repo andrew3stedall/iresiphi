@@ -34,18 +34,30 @@ pub fn plain_value(value: &Value) -> serde_json::Value {
 
 /// Value failures collected across a whole source, so the diagnostic carries the
 /// exact number of affected records and bounded references, not only the first.
-/// Structural, policy and budget errors still stop reading at once.
-#[derive(Default)]
-pub(super) struct ValueFailures {
-    pub(super) first: Option<Error>,
-    pub(super) codes: BTreeSet<String>,
-    pub(super) count: usize,
-    pub(super) samples: Vec<SourceReference>,
+/// Structural, policy and budget errors still stop reading at once. A reader that does not
+/// know yet where its records are says which one failed by its position.
+pub(super) struct ValueFailures<P = SourceReference> {
+    first: Option<Error>,
+    codes: BTreeSet<String>,
+    count: usize,
+    samples: Vec<P>,
     /// What each sample holds, for a policy that asks for diagnostic values.
-    pub(super) values: Vec<serde_json::Value>,
+    values: Vec<serde_json::Value>,
 }
 
-impl ValueFailures {
+impl<P> Default for ValueFailures<P> {
+    fn default() -> Self {
+        Self {
+            first: None,
+            codes: BTreeSet::new(),
+            count: 0,
+            samples: Vec::new(),
+            values: Vec::new(),
+        }
+    }
+}
+
+impl<P: Clone> ValueFailures<P> {
     /// Codes that describe one record's value rather than the source's structure.
     const CODES: [&'static str; 7] = [
         "INVALID_VALUE",
@@ -57,19 +69,51 @@ impl ValueFailures {
         "XLSX_CELL_ERROR",
     ];
     /// Count a record whose value failed, or return any other error unchanged.
-    pub(super) fn record(&mut self, mut error: Error, reference: &SourceReference) -> Result<()> {
+    pub(super) fn record(&mut self, mut error: Error, place: &P) -> Result<()> {
         if !Self::CODES.contains(&error.code.as_str()) {
             return Err(error);
         }
         self.count += 1;
         self.codes.insert(error.code.clone());
         if self.samples.len() < Error::SAMPLE_CAP {
-            self.samples.push(reference.clone());
+            self.samples.push(place.clone());
             self.values.push(error.found.take().unwrap_or_default());
         }
         self.first.get_or_insert(error);
         Ok(())
     }
+
+    /// How many records failed.
+    pub(super) fn count(&self) -> usize {
+        self.count
+    }
+}
+
+impl ValueFailures<usize> {
+    /// Add what was found in records that come after `before` others.
+    pub(super) fn append(&mut self, later: Self, before: usize) {
+        let room = Error::SAMPLE_CAP - self.samples.len();
+        let samples = later.samples.into_iter().map(|row| before + row);
+        self.samples.extend(samples.take(room));
+        self.values.extend(later.values.into_iter().take(room));
+        self.count += later.count;
+        self.codes.extend(later.codes);
+        self.first = self.first.take().or(later.first);
+    }
+
+    /// The same, once it is known where each record is.
+    pub(super) fn placed(self, place: impl Fn(usize) -> SourceReference) -> ValueFailures {
+        ValueFailures {
+            first: self.first,
+            codes: self.codes,
+            count: self.count,
+            samples: self.samples.into_iter().map(place).collect(),
+            values: self.values,
+        }
+    }
+}
+
+impl ValueFailures {
     /// One error for the source: what is wrong with the first record that
     /// failed, where it is, and how many failed. Its code is kept when every
     /// failure has it; mixed kinds get a source-wide code and are listed.

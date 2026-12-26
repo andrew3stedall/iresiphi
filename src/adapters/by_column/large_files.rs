@@ -6,16 +6,24 @@
 use super::arrays::{self, ArrayReader};
 use super::csv::{CsvReader, Turns};
 use super::json::{Ended, JsonReader, Passed, Stop};
+use super::pieces::{self, Failure};
 use super::scan::PADDING;
 use super::sheet::{self, Book, Piece, Rows, SheetReader, Top};
 use super::tables::TableReader;
+use super::takes::boxed;
 use super::workbook::{Package, formulas};
-use super::{Done, GiveUp, Layout, Read, ReadOf, Reader, Reading, Sizes, Workbook, lock};
+use super::{Checked, Done, GiveUp, Read, ReadOf, Reader, Reading, Sizes, Workbook, lock};
 use crate::adapters::{
-    check_cancel, columnar, encodings::to_utf8, loading::SourceReader, micros, sqlite,
-    xlsx_package::inspect_part, xlsx_settings::XlsxSettings,
+    budgets::no_room,
+    check_cancel, columnar,
+    encodings::{encoding_of, to_utf8},
+    loading::SourceReader,
+    micros, sqlite,
+    xlsx_package::inspect_part,
+    xlsx_settings::XlsxSettings,
 };
 use crate::columns::{Formulas, Part};
+use crate::fingerprints::Fingerprint;
 use crate::model::*;
 use crate::parallel::{Crew, Gather};
 use bytes::Bytes;
@@ -41,6 +49,14 @@ impl<'a> Large<'a> {
     }
 }
 
+/// The bytes of a file, with zeros after the first `len` of them.
+struct Opened {
+    text: Bytes,
+    len: usize,
+    fingerprint: Fingerprint,
+    object_version: Option<serde_json::Value>,
+}
+
 /// Goes through a JSON document, but not through the elements of its arrays.
 struct Walker<'a, 'r> {
     reading: &'a Reading<'a, 'r>,
@@ -50,16 +66,27 @@ struct Walker<'a, 'r> {
 }
 
 /// The records of a file, and what else a workbook says.
+#[derive(Default)]
 struct Records {
     parts: Vec<Vec<Part>>,
     workbook: Option<Workbook>,
+    failure: Option<Failure>,
 }
 
 impl From<Vec<Vec<Part>>> for Records {
     fn from(parts: Vec<Vec<Part>>) -> Self {
         Self {
             parts,
-            workbook: None,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<Failure> for Records {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure: Some(failure),
+            ..Self::default()
         }
     }
 }
@@ -82,53 +109,48 @@ impl<'a, 'r> Reading<'a, 'r> {
         file: usize,
         after: impl FnOnce(&Crew<'a>, Read<Done>) + Send + 'a,
     ) {
+        let only = self.group.has_one_reader();
+        if only && !self.progress.needs((file, 0)) {
+            return after(crew, Err(GiveUp));
+        }
         let accessed = Instant::now();
-        let source = self.group.files[file];
-        let body = if super::cloud_uri(source).is_some() {
-            self.reader
-                .cloud
-                .open(source, self.reader.policy, self.reader.cancel)
-                .map_err(|_| GiveUp)
-                .map(|input| {
-                    let len = input.bytes.len();
-                    let mut text = Vec::with_capacity(len + PADDING);
-                    text.extend_from_slice(&input.bytes);
-                    text.resize(len + PADDING, 0);
-                    let fingerprint = crate::fingerprints::Fingerprint::known(input.fingerprint);
-                    (Bytes::from(text), len, fingerprint, input.object_version)
-                })
-        } else {
-            self.large_text(file).map(|(text, len)| {
-                // Hash a large local file while the workers parse it.
-                let fingerprint = self
-                    .known_fingerprint(file)
-                    .unwrap_or_else(|| self.hashing.add(text.slice(..len)));
-                (text, len, fingerprint, None)
-            })
-        };
-        let (text, len, fingerprint, object_version) = match body {
-            Ok(read) => read,
-            Err(GiveUp) => return after(crew, Err(GiveUp)),
+        let Opened {
+            text,
+            len: size,
+            fingerprint,
+            object_version,
+        } = match self.open(file) {
+            Ok(opened) => opened,
+            Err((size, error)) => {
+                let done = self.refused(file, error).map(|records| Done {
+                    parts: records.parts,
+                    files: vec![ReadOf::unread(size)],
+                    failure: records.failure,
+                });
+                return after(crew, done);
+            }
         };
         let (access_us, parsing) = (micros(accessed), Instant::now());
-        let size = len;
-        let Ok((text, len)) = self.in_utf8(text, len) else {
-            return after(crew, Err(GiveUp));
-        };
         let after = move |crew: &Crew<'a>, records: Read<Records>| {
-            let done = records.map(|Records { parts, workbook }| {
-                let read = ReadOf {
+            let done = records.map(|records| Done {
+                parts: records.parts,
+                files: vec![ReadOf {
                     size,
                     fingerprint,
                     access_us,
                     parse_us: micros(parsing),
-                    workbook,
+                    workbook: records.workbook,
                     object_version,
-                };
-                let files = vec![read];
-                Done { parts, files }
+                }],
+                failure: records.failure,
             });
             after(crew, done);
+        };
+        let reader = self.in_utf8(text, size);
+        let reader = reader.and_then(|text| Ok((text, self.new_reader()?)));
+        let ((text, len), reader) = match reader {
+            Ok(read) => read,
+            Err(error) => return after(crew, self.refused(file, error)),
         };
         let large = Arc::new(Large {
             file,
@@ -136,7 +158,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             len,
             after: Mutex::new(Some(Box::new(after))),
         });
-        match self.new_reader() {
+        match reader {
             Reader::Csv(reader) => self.large_records(crew, large, reader),
             Reader::Sheet(settings) => self.sheet(crew, large, settings),
             Reader::Arrays(reader) if self.group.adapter == Adapter::Arrow => {
@@ -149,7 +171,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             }
             Reader::Json(mut reader) if !self.splits() => {
                 let read = reader.document(&large.text, large.len, large.file);
-                let parts = read.and_then(|()| self.hold(reader.parts()));
+                let parts = read.and_then(|_| self.hold(reader.parts()));
                 large.done(crew, parts.map(|parts| vec![parts].into()));
             }
             Reader::Json(reader) => {
@@ -164,17 +186,63 @@ impl<'a, 'r> Reading<'a, 'r> {
         }
     }
 
-    /// The text of a file, whose first `len` bytes are its own, as its readers take it.
-    fn in_utf8(&self, text: Bytes, len: usize) -> Read<(Bytes, usize)> {
-        match &self.group.layout {
-            Layout::Csv(dialect) if dialect.converted => {}
-            _ => return Ok((text, len)),
+    /// Read all of a file. When that fails, gives how much of it counts, and why.
+    fn open(&self, file: usize) -> std::result::Result<Opened, (usize, Box<Error>)> {
+        let source = self.group.files[file];
+        if super::cloud_uri(source).is_none() {
+            let (text, len) = self.large_text(file).map_err(|error| (0, error))?;
+            // Hash a large local file while the workers parse it.
+            let fingerprint = self
+                .known_fingerprint(file)
+                .unwrap_or_else(|| self.hashing.add(text.slice(..len)));
+            return Ok(Opened {
+                text,
+                len,
+                fingerprint,
+                object_version: None,
+            });
         }
         let SourceReader { policy, cancel, .. } = *self.reader;
+        let read = self.reader.cloud.open(source, policy, cancel);
+        self.progress.size(file, read.counts);
+        let input = read.input.map_err(|error| (read.counts, boxed(error)))?;
+        if !read.is_kept && !self.group.has_one_reader() {
+            return Err((read.counts, boxed(no_room())));
+        }
+        let len = input.bytes.len();
+        let mut text = Vec::with_capacity(len + PADDING);
+        text.extend_from_slice(&input.bytes);
+        text.resize(len + PADDING, 0);
+        Ok(Opened {
+            text: text.into(),
+            len,
+            fingerprint: Fingerprint::known(input.fingerprint),
+            object_version: input.object_version,
+        })
+    }
+
+    /// What there is of a file that cannot be read from the start.
+    fn refused(&self, file: usize, error: Box<Error>) -> Read<Records> {
+        if !self.group.has_one_reader() {
+            return Err(GiveUp);
+        }
+        self.progress.wrong((file, 0));
+        Ok(Failure::of(error).into())
+    }
+
+    /// The text of a file, whose first `len` bytes are its own, as its readers take it.
+    fn in_utf8(&self, text: Bytes, len: usize) -> Checked<(Bytes, usize)> {
         let (_, binding) = self.group.sources[0];
+        if binding.adapter != Adapter::Csv {
+            return Ok((text, len));
+        }
+        if encoding_of(binding, &text[..len]).map_err(boxed)? == encoding_rs::UTF_8 {
+            return Ok((text, len));
+        }
+        let SourceReader { policy, cancel, .. } = *self.reader;
         let own = text[..len].to_vec();
         drop(text);
-        let mut text = to_utf8(binding, own, policy, cancel).map_err(|_| GiveUp)?;
+        let mut text = to_utf8(binding, own, policy, cancel).map_err(boxed)?;
         let len = text.len();
         text.resize(len + PADDING, 0);
         Ok((text.into(), len))
@@ -183,8 +251,9 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// Read the records of a CSV file: first find where some of them start, and then read
     /// from each of these places on, both on all threads.
     fn large_records(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, mut reader: CsvReader<'a>) {
-        let Ok(first) = reader.header(&large.text[..large.len]) else {
-            return large.done(crew, Err(GiveUp));
+        let first = match reader.header(&large.text[..large.len]) {
+            Ok(first) => first,
+            Err(error) => return large.done(crew, self.refused(large.file, error)),
         };
         let len = large.len;
         let pieces = (first..len).step_by(self.sizes.part);
@@ -197,18 +266,28 @@ impl<'a, 'r> Reading<'a, 'r> {
             let starts = Turns::starts(first, &turns);
             let ends = starts.iter().skip(1).copied().chain([len]);
             let parts = starts.iter().zip(ends).map(|(&from, to)| from..to);
-            let parts = parts.map(|part| (reader.copy(), part)).collect();
+            let parts = parts.enumerate().map(|part| (reader.copy(), part));
             let read = Arc::clone(&large);
             crew.each(
-                parts,
-                move |(mut reader, part): (CsvReader<'a>, _)| {
-                    self.has_room()?;
-                    reader.records(&read.text, len, part, read.file)?;
-                    self.hold(reader.parts())
+                parts.collect(),
+                move |(mut reader, (nth, part)): (CsvReader<'a>, _)| {
+                    let place = (read.file, nth);
+                    if !self.progress.needs(place) {
+                        return None;
+                    }
+                    let scanned = reader.records(&read.text, len, part, read.file);
+                    let part = reader.part();
+                    self.progress.read(place, std::slice::from_ref(&part));
+                    self.progress.found(place, &scanned);
+                    Some((part, scanned))
                 },
-                move |crew, parts: Vec<Read<Vec<Part>>>| {
-                    let parts = parts.into_iter().collect::<Read<Vec<_>>>();
-                    large.done(crew, parts.map(Records::from));
+                move |crew, pieces| {
+                    let records = pieces::in_order(pieces).map(|(parts, failure)| Records {
+                        parts: parts.into_iter().map(|part| vec![part]).collect(),
+                        failure,
+                        workbook: None,
+                    });
+                    large.done(crew, records.ok_or(GiveUp));
                 },
             );
         });
@@ -621,6 +700,7 @@ fn whole_sheet(
         true => Ok(Records {
             parts,
             workbook: Some(workbook),
+            failure: None,
         }),
         false => Err(GiveUp),
     }

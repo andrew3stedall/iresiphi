@@ -1,11 +1,13 @@
 //! Read whole sources into columns, on all threads of a run.
 //!
-//! This is the fast way to read a large source, and never the only one. It reads what
-//! large files mostly are: valid, within every limit, each record with an identity of its
-//! own. For anything else it gives a source up without saying why. The source is then read
-//! record by record into the same columns, which finds what is wrong and says so. So a source
-//! that is read here has exactly the records, and counts exactly toward the limits, as the
-//! other reader has and counts them.
+//! A CSV file is only read here, and what is wrong with one is found and said here.
+//!
+//! For the other formats this is the fast way to read a large source, and not the only one.
+//! It reads what large files mostly are: valid, within every limit, each record with an
+//! identity of its own. For anything else it gives a source up without saying why. The source
+//! is then read record by record into the same columns, which finds what is wrong and says
+//! so. So a source that is read here has exactly the records, and counts exactly toward the
+//! limits, as the other reader has and counts them.
 mod arrays;
 mod cell_finder;
 mod cells;
@@ -15,6 +17,7 @@ mod joining;
 mod json;
 mod large_files;
 mod pages;
+mod pieces;
 mod scan;
 mod shared_texts;
 mod sheet;
@@ -25,14 +28,16 @@ mod xml_text;
 
 use super::{
     bindings::{binding_identity, check_settings},
-    budgets::file_sizes,
+    budgets::{FileUse, file_sizes, limit, no_room},
     csv_settings::CsvDialect,
+    encodings::encoding_of,
     files::{cloud_uri, read_into, read_large},
     formats::Formats,
     loading::{Outcome, SourceReader},
     micros,
     ndjson::source_of_lines,
     snapshots::{document_keys, nested_owners},
+    tag_source,
     xlsx_settings::{XlsxSettings, xlsx_settings},
 };
 use crate::columns::{self, Formulas, Part, SheetColumn};
@@ -44,6 +49,7 @@ use arrays::{ArrayReader, LONGEST_NUMBER};
 use bytes::Bytes;
 use csv::CsvReader;
 use json::{JsonReader, Wanted};
+use pieces::{Failure, Progress};
 use sheet::Piece;
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -51,12 +57,24 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
+use takes::boxed;
 
 /// Another reader has to read the source: this one has no case for something in it, or
-/// something is wrong with it.
+/// something is wrong with it. Where there is no other reader, a file was not read because it
+/// cannot count anymore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct GiveUp;
 type Read<T> = std::result::Result<T, GiveUp>;
+
+/// What a reader says itself when something is wrong.
+type Checked<T> = std::result::Result<T, Box<Error>>;
+
+impl From<Box<Error>> for GiveUp {
+    #[cold]
+    fn from(_: Box<Error>) -> Self {
+        Self
+    }
+}
 
 /// A value of up to this many bytes is not compared with the limit on its length.
 const SHORT: usize = 16;
@@ -130,7 +148,8 @@ struct Group<'a> {
 /// What the bindings of a group say about how its files are written.
 enum Layout {
     Json,
-    Csv(CsvDialect),
+    /// What is wrong with the binding is said of the first file that is read as it says.
+    Csv(Result<CsvDialect>, Box<Result<Formats>>),
     Sheet(XlsxSettings),
     /// The file itself says it.
     Arrays,
@@ -144,10 +163,11 @@ impl Layout {
         match binding.adapter {
             Adapter::Json | Adapter::Ndjson => Some(Self::Json),
             Adapter::Csv => {
-                let dialect = CsvDialect::from_binding(binding).ok()?;
-                // Zeros follow a text that is read here.
-                let marks = [dialect.delimiter, dialect.quote];
-                (!marks.contains(&0)).then_some(Self::Csv(dialect))
+                let formats = Formats::from_binding(source, binding);
+                Some(Self::Csv(
+                    CsvDialect::from_binding(binding),
+                    Box::new(formats),
+                ))
             }
             Adapter::Xlsx => {
                 let settings = xlsx_settings(source, binding).ok()?;
@@ -169,12 +189,18 @@ impl Group<'_> {
         matches!(self.layout, Layout::Sheet(_))
     }
 
+    /// Whether no other reader reads such files, so that this one says what is wrong.
+    fn has_one_reader(&self) -> bool {
+        has_one_reader(self.adapter)
+    }
+
     /// Whether each file is shared out by itself, however small it is.
     fn shares_every_file(&self) -> bool {
         match &self.layout {
             Layout::Sheet(_) | Layout::Arrays | Layout::Tables => true,
-            // Its text needs room of its own.
-            Layout::Csv(dialect) => dialect.converted,
+            // Its text needs room of its own. With a wrong binding, that is what is found
+            // first.
+            Layout::Csv(dialect, _) => !dialect.as_ref().is_ok_and(|own| !own.converted),
             Layout::Json => false,
         }
     }
@@ -216,12 +242,24 @@ impl Group<'_> {
     }
 }
 
-/// The local sources of a run that may be read by column, by the files they read.
-fn groups<'a>(reader: &SourceReader<'a>) -> Vec<Group<'a>> {
+/// Whether files of an adapter are only read here.
+pub(super) fn has_one_reader(adapter: Adapter) -> bool {
+    adapter == Adapter::Csv
+}
+
+/// The sources of a run that may be read by column, by the files they read. Adds those that
+/// cannot be read at all to `done`.
+fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -> Vec<Group<'a>> {
     let owners = nested_owners(reader.recipe, reader.bindings);
     let mut groups: Vec<Group<'a>> = Vec::new();
     for source in &reader.recipe.sources {
         let binding = &reader.bindings[&source.id];
+        let only = has_one_reader(binding.adapter);
+        if only && let Err(error) = check_settings(binding) {
+            let error = tag_source(error, &source.id);
+            done.insert(source.id.clone(), Outcome::failed(error));
+            continue;
+        }
         let Some((layout, projected, formats, identity)) = readable(reader, source, binding) else {
             continue;
         };
@@ -238,9 +276,12 @@ fn groups<'a>(reader: &SourceReader<'a>) -> Vec<Group<'a>> {
             None => {
                 let sizes: Vec<_> = file_sizes(binding).collect();
                 let most = reader.policy.limits.file_bytes as u64;
-                if sizes.len() != files.len() || sizes.iter().any(|size| *size > most) {
+                if !only && sizes.iter().any(|size| size.is_none_or(|size| size > most)) {
                     continue;
                 }
+                // One that cannot be looked at cannot be opened either.
+                let sizes = sizes.into_iter().map(Option::unwrap_or_default);
+                let sizes: Vec<_> = sizes.collect();
                 let owners = document_keys(binding).map(|key| owners.get(&key));
                 let owner = |of_document: Option<&&'a Source>| match binding.adapter {
                     // A database is read for the first of its sources.
@@ -292,7 +333,7 @@ fn readable<'a>(
     if remote_sqlite
         || reader.plan.pushed.contains_key(&source.id)
         || reader.plan.transfers.contains_key(&source.id)
-        || source.projection.fields.is_empty()
+        || source.projection.fields.is_empty() && !has_one_reader(binding.adapter)
     {
         return None;
     }
@@ -302,7 +343,11 @@ fn readable<'a>(
         Adapter::Ndjson => Cow::Owned(source_of_lines(source).ok()?),
         _ => Cow::Borrowed(source),
     };
-    let formats = Formats::from_binding(source, binding).ok()?;
+    let formats = match &layout {
+        // It has those of its own.
+        Layout::Csv(..) => Formats::default(),
+        _ => Formats::from_binding(source, binding).ok()?,
+    };
     let identity = binding_identity(binding).ok()?;
     Some((layout, projected, formats, identity.into()))
 }
@@ -321,11 +366,15 @@ pub(super) fn read(
     if !sources.iter().all(|s| reader.bindings.contains_key(&s.id)) {
         return BTreeMap::new();
     }
-    let groups = groups(reader);
+    let mut done = BTreeMap::new();
+    let mut groups = groups(reader, &mut done);
     let total: u64 = groups.iter().flat_map(|group| &group.sizes).sum();
     let limits = &reader.policy.limits;
-    if groups.is_empty() || total > limits.input_bytes as u64 || limits.field_bytes < SHORT {
-        return BTreeMap::new();
+    if total > limits.input_bytes as u64 || limits.field_bytes < SHORT {
+        groups.retain(Group::has_one_reader);
+    }
+    if groups.is_empty() {
+        return done;
     }
     let worth = usize::try_from(total / sizes.thread).unwrap_or(usize::MAX);
     let remote = groups
@@ -358,8 +407,15 @@ pub(super) fn read(
     let large = jobs.iter().flatten().filter(|job| job.shared).count();
     let readers = threads.div_ceil(large.max(1));
     let expanded = AtomicUsize::new(0);
+    let mut before = 0;
     let all = groups.iter().zip(&wanted).zip(&jobs);
     let readings = all.filter_map(|((group, wanted), jobs)| {
+        let sizes_of_files: Vec<_> = group.sizes.iter().map(|size| *size as usize).collect();
+        let own = sizes_of_files.iter().sum::<usize>();
+        let progress = Progress::new(sizes_of_files, before, limits);
+        if group.has_one_reader() {
+            before = before.saturating_add(own);
+        }
         Some(Reading {
             reader,
             group,
@@ -374,6 +430,7 @@ pub(super) fn read(
             pieces: Mutex::default(),
             held: AtomicUsize::new(0),
             expanded: &expanded,
+            progress,
         })
     });
     let mut readings: Vec<Reading<'_, '_>> = readings.collect();
@@ -383,7 +440,7 @@ pub(super) fn read(
         let largest = reading.jobs.iter().map(|job| job.bytes).max();
         (!reading.group.is_sheet(), Reverse(largest))
     });
-    let done = Mutex::new(BTreeMap::new());
+    let done = Mutex::new(done);
     crate::parallel::crew(threads, |crew| {
         for reading in &readings {
             reading.begin(crew, &done);
@@ -421,11 +478,12 @@ enum Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// Read a whole file: the first `len` bytes of `text`, which zeros follow.
-    fn document(&mut self, text: &[u8], len: usize, file: usize) -> Read<()> {
+    /// Read a whole file: the first `len` bytes of `text`, which zeros follow. Gives what is
+    /// wrong with it when no other reader could say it.
+    fn document(&mut self, text: &[u8], len: usize, file: usize) -> Read<Option<Failure>> {
         match self {
-            Self::Json(reader) => reader.document(text, len, file),
-            Self::Csv(reader) => reader.document(text, len, file),
+            Self::Json(reader) => reader.document(text, len, file).map(|()| None),
+            Self::Csv(reader) => Ok(Failure::of_whole(reader.document(text, len, file))),
             Self::Sheet(_) | Self::Arrays(_) | Self::Tables => {
                 unreachable!("such files are shared out")
             }
@@ -436,7 +494,7 @@ impl Reader<'_> {
     fn parts(&mut self) -> Vec<Part> {
         match self {
             Self::Json(reader) => reader.parts(),
-            Self::Csv(reader) => reader.parts(),
+            Self::Csv(reader) => vec![reader.part()],
             Self::Sheet(_) | Self::Arrays(_) | Self::Tables => {
                 unreachable!("such files are shared out")
             }
@@ -465,15 +523,20 @@ struct Reading<'a, 'r> {
     held: AtomicUsize,
     /// What all workbooks of the run expand to.
     expanded: &'a AtomicUsize,
+    /// Which pieces still count, for a group with one reader.
+    progress: Progress,
 }
 
 /// What reading some files gave: a part for each source, and what was read of each file.
 struct Done {
     parts: Vec<Vec<Part>>,
     files: Vec<ReadOf>,
+    /// What is wrong with the last of the files.
+    failure: Option<Failure>,
 }
 
 struct ReadOf {
+    /// How many bytes were read.
     size: usize,
     fingerprint: Fingerprint,
     access_us: u64,
@@ -481,6 +544,20 @@ struct ReadOf {
     /// Only of a workbook.
     workbook: Option<Workbook>,
     object_version: Option<serde_json::Value>,
+}
+
+impl ReadOf {
+    /// What is known of a file that could not be read, of which so much counts as input.
+    fn unread(size: usize) -> Self {
+        Self {
+            size,
+            fingerprint: Fingerprint::known(""),
+            access_us: 0,
+            parse_us: 0,
+            workbook: None,
+            object_version: None,
+        }
+    }
 }
 
 /// What a workbook says beside its values.
@@ -502,9 +579,20 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 impl<'a, 'r> Reading<'a, 'r> {
     fn begin(&'a self, crew: &Crew<'a>, done: &'a Outcomes) {
         let gather = Gather::new(self.jobs.len(), move |crew, read: Vec<Read<Done>>| {
-            if let Ok(read) = read.into_iter().collect::<Read<Vec<Done>>>() {
-                self.join(crew, read, done);
+            let mut all = Vec::with_capacity(read.len());
+            for one in read {
+                let Ok(one) = one else {
+                    if self.group.has_one_reader() {
+                        self.no_room(done);
+                    }
+                    return;
+                };
+                all.push(one);
+                if all.last().is_some_and(|one| one.failure.is_some()) {
+                    break;
+                }
             }
+            self.join(crew, all, done);
         });
         for (at, job) in self.jobs.iter().enumerate() {
             let gather = Arc::clone(&gather);
@@ -526,18 +614,19 @@ impl<'a, 'r> Reading<'a, 'r> {
         self.splits && self.wanted.iter().all(Wanted::has_array)
     }
 
-    fn new_reader(&self) -> Reader<'a> {
+    fn new_reader(&self) -> Checked<Reader<'a>> {
         let SourceReader { policy, cancel, .. } = *self.reader;
         let (group, limits) = (self.group, &policy.limits);
         let ((source, _), formats) = (group.sources[0], &group.formats[0]);
-        match &group.layout {
+        Ok(match &group.layout {
             Layout::Json => {
                 let lines = group.adapter == Adapter::Ndjson;
                 let formats = &group.formats;
                 Reader::Json(JsonReader::new(self.wanted, formats, limits, lines))
             }
-            Layout::Csv(dialect) => {
-                Reader::Csv(CsvReader::new(source, dialect, formats, limits, cancel))
+            Layout::Csv(dialect, formats) => {
+                let dialect = dialect.as_ref().map_err(|error| boxed(error.clone()))?;
+                Reader::Csv(CsvReader::new(source, dialect, formats, policy, cancel))
             }
             Layout::Sheet(settings) => Reader::Sheet(settings),
             Layout::Arrays => Reader::Arrays(ArrayReader {
@@ -547,20 +636,22 @@ impl<'a, 'r> Reading<'a, 'r> {
                 cancel,
             }),
             Layout::Tables => Reader::Tables,
-        }
+        })
     }
 
     /// Read a file into `text` from `start` on, and zeros after it. Gives its size.
-    fn text(&self, file: usize, text: &mut Vec<u8>, start: usize) -> Read<usize> {
+    fn text(&self, file: usize, text: &mut Vec<u8>, start: usize) -> Checked<usize> {
         let SourceReader { policy, cancel, .. } = *self.reader;
         match self.group.files[file] {
             SourceFile::Path(path) => {
                 let read = read_into(path, policy, scan::PADDING, cancel, (text, start));
-                read.map_err(|_| GiveUp)
+                read.map_err(boxed)
             }
             SourceFile::Document(document) => {
-                super::check_cancel(cancel).map_err(|_| GiveUp)?;
+                super::check_cancel(cancel).map_err(boxed)?;
                 let bytes = document.bytes();
+                let size = bytes.len();
+                limit(size <= policy.limits.file_bytes, "encoded file bytes").map_err(boxed)?;
                 let end = start + bytes.len();
                 text.resize(text.len().max(end + scan::PADDING), 0);
                 text[start..end].copy_from_slice(bytes);
@@ -571,11 +662,11 @@ impl<'a, 'r> Reading<'a, 'r> {
     }
 
     /// Read a large file, with zeros after it. Gives its size too.
-    fn large_text(&self, file: usize) -> Read<(Bytes, usize)> {
+    fn large_text(&self, file: usize) -> Checked<(Bytes, usize)> {
         let SourceReader { policy, cancel, .. } = *self.reader;
         if let SourceFile::Path(path) = self.group.files[file] {
             let read = read_large(path, policy, scan::PADDING, cancel, self.readers);
-            let (text, len) = read.map_err(|_| GiveUp)?;
+            let (text, len) = read.map_err(boxed)?;
             return Ok((text.into(), len));
         }
         let mut text = Vec::new();
@@ -589,35 +680,59 @@ impl<'a, 'r> Reading<'a, 'r> {
         Some(Fingerprint::known(document.fingerprint()))
     }
 
-    /// Read some files on this thread.
+    /// Read some files on this thread, up to the first with something wrong in it.
     fn files(&self, job: &Job) -> Read<Done> {
-        let files = job.files.clone();
+        let only = self.group.has_one_reader();
+        let place = (job.files.start, 0);
+        if only && !self.progress.needs(place) {
+            return Err(GiveUp);
+        }
         let accessed = Instant::now();
-        let count = files.len();
         let mut text = Vec::new();
         // Where each file is in it.
-        let mut places = Vec::with_capacity(count);
+        let mut places = Vec::with_capacity(job.files.len());
         let mut start = 0;
-        for file in files.clone() {
-            let end = start + self.text(file, &mut text, start)?;
-            places.push(start..end);
-            start = end + scan::PADDING;
+        let mut failure = None;
+        for file in job.files.clone() {
+            match self.text(file, &mut text, start) {
+                Ok(len) => places.push(start..start + len),
+                Err(error) if only => {
+                    failure = Some(Failure::of(error));
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            start = places.last().map_or(0, |place| place.end) + scan::PADDING;
         }
         let texts = places.iter().map(|place| &text[place.clone()]);
         let texts: Vec<&[u8]> = texts.collect();
-        let fingerprints = self.fingerprints(files.clone(), &texts);
-        let access_us = micros(accessed) / count as u64;
+        let opened = job.files.start..job.files.start + places.len();
+        let fingerprints = self.fingerprints(opened.clone(), &texts);
+        let count = job.files.len() as u64;
+        let access_us = micros(accessed) / count;
         let parsing = Instant::now();
         let idle = lock(&self.idle).pop();
-        let mut reader = idle.unwrap_or_else(|| self.new_reader());
-        for (file, place) in files.zip(&places) {
+        let mut reader = match idle {
+            Some(reader) => reader,
+            None => self.new_reader()?,
+        };
+        let unopened = failure.is_some();
+        let mut read = 0;
+        for (file, place) in opened.zip(&places) {
             let padded = &text[place.start..place.end + scan::PADDING];
-            reader.document(padded, place.len(), file)?;
+            read += 1;
+            let found = match self.check_mark(texts[read - 1]) {
+                Ok(()) => reader.document(padded, place.len(), file)?,
+                Err(error) => Some(Failure::of(error)),
+            };
+            if found.is_some() {
+                failure = found;
+                break;
+            }
         }
         let parts = reader.parts();
-        let parse_us = micros(parsing) / count as u64;
-        lock(&self.idle).push(reader);
-        let files = places.iter().zip(fingerprints);
+        let parse_us = micros(parsing) / count;
+        let files = places.iter().zip(fingerprints).take(read);
         let files = files.map(|(place, fingerprint)| ReadOf {
             size: place.len(),
             fingerprint,
@@ -626,10 +741,50 @@ impl<'a, 'r> Reading<'a, 'r> {
             workbook: None,
             object_version: None,
         });
+        let mut files: Vec<_> = files.collect();
+        if unopened && read == places.len() {
+            files.push(ReadOf::unread(0));
+        }
+        let parts = match only {
+            true => {
+                self.progress.read(place, &parts);
+                parts
+            }
+            false => self.hold(parts)?,
+        };
+        match failure {
+            Some(_) => self.progress.wrong(place),
+            None => lock(&self.idle).push(reader),
+        }
         Ok(Done {
-            files: files.collect(),
-            parts: vec![self.hold(parts)?],
+            files,
+            parts: vec![parts],
+            failure,
         })
+    }
+
+    /// Fail when the mark at the start of a text file says another encoding than its binding.
+    fn check_mark(&self, text: &[u8]) -> Checked<()> {
+        match self.group.adapter {
+            Adapter::Csv => encoding_of(self.group.sources[0].1, text)
+                .map_err(boxed)
+                .map(drop),
+            _ => Ok(()),
+        }
+    }
+
+    /// Say that a source cannot be read whole, because the files before some of it are beyond
+    /// a limit already.
+    fn no_room(&self, done: &Outcomes) {
+        let sizes = self.progress.sizes();
+        for (source, _) in &self.group.sources {
+            let outcome = Outcome {
+                files: sizes.iter().map(|size| FileUse::of_input(*size)).collect(),
+                held: usize::MAX,
+                load: Err(tag_source(no_room(), &source.id)),
+            };
+            lock(done).insert(source.id.clone(), outcome);
+        }
     }
 
     fn fingerprints(&self, files: std::ops::Range<usize>, texts: &[&[u8]]) -> Vec<Fingerprint> {

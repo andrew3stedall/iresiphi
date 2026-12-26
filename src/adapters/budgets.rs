@@ -10,9 +10,9 @@ pub(super) fn limit(ok: bool, what: &str) -> Result<()> {
     }
 }
 
-/// The size of each file of `binding` that can be looked at.
-pub(super) fn file_sizes(binding: &Binding) -> impl Iterator<Item = u64> {
-    binding.path.iter().filter_map(|file| match file {
+/// The size of each file of `binding`, or none for one that cannot be looked at.
+pub(super) fn file_sizes(binding: &Binding) -> impl Iterator<Item = Option<u64>> {
+    binding.path.iter().map(|file| match file {
         _ if super::files::cloud_uri(file).is_some() => Some(0),
         SourceFile::Path(path) => Some(std::fs::symlink_metadata(path).ok()?.len()),
         SourceFile::Document(document) => Some(document.bytes().len() as u64),
@@ -24,6 +24,13 @@ pub(super) fn file_sizes(binding: &Binding) -> impl Iterator<Item = u64> {
 pub(super) struct FileUse {
     pub(super) input: usize,
     pub(super) expanded: usize,
+}
+
+impl FileUse {
+    /// What a file takes that is read as it is.
+    pub(super) fn of_input(input: usize) -> Self {
+        Self { input, expanded: 0 }
+    }
 }
 
 /// Running totals against the budgets all sources of a run share.
@@ -58,8 +65,13 @@ impl Used {
 
 /// Fail when a run would hold `held` bytes where `limits.retained_bytes` allows `most`.
 pub(super) fn check_held(held: usize, most: usize) -> Result<()> {
-    limit(
-        held <= most,
+    if held <= most { Ok(()) } else { Err(no_room()) }
+}
+
+#[cold]
+pub(super) fn no_room() -> Error {
+    err(
+        "RESOURCE_LIMIT",
         "the sources take more memory than limits.retained_bytes",
     )
 }

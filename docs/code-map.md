@@ -98,18 +98,27 @@ Most files are read by `adapters/by_column.rs`, all of them on every thread of t
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 
-None of them says what is wrong with a file. When one meets anything invalid or unusual it
-gives the source up, and the modules below read it one record at a time. They report the
-error, if there is one, with the record and the field. They also read what comes from
-elsewhere, such as a database server. Cloud files are fetched once and their bytes are
-reused if the fast reader gives up. `column_rows.rs` puts their records
-into the same columns, so nothing after this step depends on which way a source was read.
+A CSV file has no other reader. Its pieces are read at the same time and `pieces.rs` puts them
+in order, so what is wrong first in the source is reported, whichever thread was faster.
+`csv.rs` reads many records at once, and one at a time where some are not written right or have
+to be left out. `joining.rs` and `checks.rs` say what is wrong with the table.
+
+The readers of the other formats do not say what is wrong with a file. When one meets anything
+invalid or unusual it gives the source up, and the modules below read it one record at a time.
+They report the error, if there is one, with the record and the field. They also read what
+comes from elsewhere, such as a database server. Cloud files are fetched once and their bytes
+are reused if the fast reader gives up. `column_rows.rs` puts their records into the same
+columns, so nothing after this step depends on which way a source was read.
+
+`materialize.rs` then counts what each source takes of the limits that all of them share, in
+the order of the recipe and file by file, although they were read at the same time.
 
 - `adapters.rs` defines the shared `SourceRead`, `FileRead`, and `inspect` entry points.
 - `loading.rs` reads one source's files in order, and `files.rs` opens each file or takes
   the bytes of a `Document` as they are. `decode.rs` collects decoded records and their
   value errors in file order, and `budgets.rs` checks the byte limits shared across sources.
-- `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
+- `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it. `csv.rs` takes a CSV
+  file apart one record at a time, for `by_column/csv.rs` and for `inspect`.
   A SQLite file is held once and shared by every connection.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection
   and executes pushed eligibility filters and lookup key transfers.

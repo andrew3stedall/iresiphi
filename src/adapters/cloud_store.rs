@@ -20,7 +20,10 @@ use std::{
     borrow::Cow,
     future::Future,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use url::Url;
@@ -500,6 +503,9 @@ pub(crate) fn read_cloud_bytes(
     }
     let policy_owned = policy.clone();
     let start_total = *total;
+    // What the store says the object has counts, also when it then cannot be read.
+    let counts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&counts);
     let obj = run_async(cancel, async move {
         let store = build_store(&loc, &policy_owned)?;
         let obj_path = ObjectPath::from_url_path(&loc.key)
@@ -513,6 +519,7 @@ pub(crate) fn read_cloud_bytes(
             before.size <= policy_owned.limits.input_bytes.saturating_sub(start_total) as u64,
             "aggregate encoded input bytes",
         )?;
+        counted.store(before.size as usize, Ordering::Relaxed);
         let get_opts = GetOptions {
             if_match: before.e_tag.clone(),
             ..Default::default()
@@ -547,6 +554,7 @@ pub(crate) fn read_cloud_bytes(
                 "aggregate encoded input bytes",
             )?;
             bytes.extend_from_slice(&chunk);
+            counted.fetch_max(bytes.len(), Ordering::Relaxed);
         }
         let after = store.head(&obj_path).await.map_err(map_read_error)?;
         let changed = bytes.len() as u64 != before.size
@@ -565,9 +573,9 @@ pub(crate) fn read_cloud_bytes(
             etag: before.e_tag,
             version: before.version,
         })
-    })?;
-    *total = total.saturating_add(obj.bytes.len());
-    Ok(obj)
+    });
+    *total = total.saturating_add(counts.load(Ordering::Relaxed));
+    obj
 }
 
 fn map_read_error(cause: object_store::Error) -> Error {

@@ -41,7 +41,7 @@ pub(super) struct ColumnCollector<'a> {
 }
 
 /// A record of a kind that no reader gives.
-fn unknown() -> Error {
+pub(super) fn does_not_fit() -> Error {
     err(
         "INTERNAL_ERROR",
         "a decoded record does not fit its columns",
@@ -243,14 +243,14 @@ impl RowSink for ColumnCollector<'_> {
         limit(self.rows < self.limits.lookup_rows, "source row count")?;
         // The position of a record has to fit in 32 bits, with one to spare for none.
         limit(self.rows < NOWHERE as usize, "more than 4294967294 records")?;
-        self.add_place(&row.reference).ok_or_else(unknown)?;
+        self.add_place(&row.reference).ok_or_else(does_not_fit)?;
         let values = row.fields.values().zip(row.raw.values());
         for (at, (value, raw)) in values.enumerate() {
             self.add(at, value, raw).ok_or_else(|| match raw {
                 Json::String(text) if text.len() >= 16 << 20 => {
                     err("RESOURCE_LIMIT", "a text of 16 MiB or more")
                 }
-                _ => unknown(),
+                _ => does_not_fit(),
             })?;
         }
         self.rows += 1;

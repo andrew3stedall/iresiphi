@@ -51,17 +51,15 @@ impl TextEncoding {
     }
 }
 
-/// `file` in UTF-8. A UTF-8 file is returned as it is, for its reader to check.
-pub(super) fn to_utf8(
-    binding: &Binding,
-    file: Vec<u8>,
-    policy: &Policy,
-    cancel: &AtomicBool,
-) -> Result<Vec<u8>> {
+fn invalid(why: String) -> Error {
+    err("INVALID_CSV", why)
+}
+
+/// The encoding of a file, as its binding declares it and the mark at its start, if there is
+/// one, allows.
+pub(super) fn encoding_of(binding: &Binding, file: &[u8]) -> Result<&'static Encoding> {
     let declared = TextEncoding::from_binding(binding)?;
-    let invalid = |why: String| err("INVALID_CSV", why);
-    let mark = Encoding::for_bom(&file);
-    let encoding = match (declared, mark) {
+    Ok(match (declared, Encoding::for_bom(file)) {
         (TextEncoding::Named(encoding), None) => encoding,
         (TextEncoding::Named(encoding), Some((marked, _))) if marked == encoding => encoding,
         (TextEncoding::Utf16, Some((marked, _))) if marked != UTF_8 => marked,
@@ -82,7 +80,17 @@ pub(super) fn to_utf8(
                 marked.name().to_ascii_lowercase()
             )));
         }
-    };
+    })
+}
+
+/// `file` in UTF-8. A UTF-8 file is returned as it is, for its reader to check.
+pub(super) fn to_utf8(
+    binding: &Binding,
+    file: Vec<u8>,
+    policy: &Policy,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    let encoding = encoding_of(binding, &file)?;
     if encoding == UTF_8 {
         return Ok(file);
     }
@@ -90,6 +98,7 @@ pub(super) fn to_utf8(
         invalid(format!("byte {at} is not {} text", encoding.name()))
             .with_remediation("Correct the encoding in the file's binding, or the file itself.")
     };
+    let mark = Encoding::for_bom(&file);
     let text = &file[mark.map_or(0, |(_, length)| length)..];
     let skipped = file.len() - text.len();
     let mut decoder = encoding.new_decoder_without_bom_handling();

@@ -329,7 +329,7 @@ fn leave(name: &str, how: &str, found: &Json) {
 fn read_every_way(name: &str, input: &Input, limits: &Limits) -> Json {
     let first = input.read(limits, Some(1));
     let mut others = vec![("three threads", input.read(limits, Some(3)))];
-    if writes() {
+    if writes() && !by_column::has_one_reader(input.adapter) {
         others.push(("one by one", input.read(limits, None)));
     }
     leave(name, "one thread", &first);
@@ -469,8 +469,8 @@ fn the_least_that_each_limit_allows_is_what_it_was() {
             }
             let one = input.read(&limits, Some(1));
             leave(&name, "one thread", &one);
-            // How much memory the records take depends on how the file is split.
-            if limit != "retained_bytes" {
+            // How much memory the records take can depend on how the file is split.
+            if limit != "retained_bytes" || by_column::has_one_reader(input.adapter) {
                 assert_eq!(one, input.read(&limits, Some(3)), "{name}");
             }
             one

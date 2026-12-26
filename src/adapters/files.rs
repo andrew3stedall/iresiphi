@@ -290,7 +290,7 @@ pub(super) struct CloudInputs(Mutex<CloudReads>);
 
 #[derive(Default)]
 struct CloudReads {
-    files: std::collections::BTreeMap<PathBuf, Result<Input>>,
+    files: std::collections::BTreeMap<PathBuf, CloudRead>,
     total: usize,
 }
 
@@ -300,44 +300,48 @@ pub(super) fn cloud_uri(file: &SourceFile) -> Option<&str> {
         .filter(|uri| super::cloud_auth::is_cloud_uri_str(uri))
 }
 
+/// What reading a cloud input gave.
+#[derive(Clone)]
+pub(super) struct CloudRead {
+    pub(super) input: Result<Input>,
+    /// How many bytes count toward the limit on all input, also of one that failed.
+    pub(super) counts: usize,
+    /// Whether whoever asks for the input next gets the same bytes.
+    pub(super) is_kept: bool,
+}
+
 impl CloudInputs {
+    /// Read an input that may be read by several sources, as though it were the only one.
     pub(super) fn open(
         &self,
         file: &SourceFile,
         policy: &Policy,
         cancel: &AtomicBool,
-    ) -> Result<Input> {
-        if let Some(cached) = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .files
-            .get(file.name())
-            .cloned()
-        {
-            return cached;
+    ) -> CloudRead {
+        let held = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = held().files.get(file.name()).cloned();
+        if let Some(kept) = kept {
+            return kept;
         }
-        let mut own_total = 0;
-        let read = read_bytes_observed(file, policy, &mut own_total, cancel);
-        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cached) = cache.files.get(file.name()) {
-            return cached.clone();
+        let mut counts = 0;
+        let input = read_bytes_observed(file, policy, &mut counts, cancel);
+        let mut cache = held();
+        if let Some(kept) = cache.files.get(file.name()) {
+            return kept.clone();
         }
-        match &read {
-            Ok(input) => {
-                let next = cache.total.saturating_add(input.bytes.len());
-                // The ordered reader accounts against the aggregate budget in source order.
-                limit(
-                    next <= policy.limits.input_bytes,
-                    "aggregate encoded input bytes",
-                )?;
-                cache.total = next;
-                cache.files.insert(file.name().clone(), read.clone());
-            }
-            Err(error) if !matches!(error.code.as_str(), "RESOURCE_LIMIT" | "CANCELLED") => {
-                cache.files.insert(file.name().clone(), read.clone());
-            }
-            Err(_) => {}
+        let size = input.as_ref().map_or(0, |input| input.bytes.len());
+        let is_kept = match &input {
+            Ok(_) => cache.total.saturating_add(size) <= policy.limits.input_bytes,
+            Err(error) => !matches!(error.code.as_str(), "RESOURCE_LIMIT" | "CANCELLED"),
+        };
+        let read = CloudRead {
+            input,
+            counts,
+            is_kept,
+        };
+        if is_kept {
+            cache.total += size;
+            cache.files.insert(file.name().clone(), read.clone());
         }
         read
     }
@@ -352,8 +356,8 @@ impl CloudInputs {
         check_cancel(cancel)?;
         if cloud_uri(file).is_some() {
             let cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(input) = cache.files.get(file.name()) {
-                let input = input.clone()?;
+            if let Some(kept) = cache.files.get(file.name()) {
+                let input = kept.input.clone()?;
                 *total = total.saturating_add(input.bytes.len());
                 limit(
                     *total <= policy.limits.input_bytes,
@@ -495,10 +499,14 @@ fn unchanged(file: &File, before: &std::fs::Metadata) -> Result<()> {
     if signature(before) == signature(&file.metadata().map_err(io_error)?) {
         return Ok(());
     }
-    Err(err(
+    Err(changed())
+}
+
+fn changed() -> Error {
+    err(
         "SOURCE_CHANGED",
         "source changed while reading; materialization is not certified",
-    ))
+    )
 }
 
 /// Read a large local file on up to `threads` threads, under the checks of every other read.
@@ -517,7 +525,6 @@ pub(super) fn read_large(
         "encoded file bytes",
     )?;
     let size = before.len() as usize;
-    let changed = || err("SOURCE_CHANGED", "source changed while reading");
     let ended = |cause: &std::io::Error| cause.kind() == std::io::ErrorKind::UnexpectedEof;
     // The system gives such memory as zeros, and a thread that writes to it first takes the
     // time that this takes.
@@ -593,7 +600,7 @@ pub(super) fn read_into(
     }
     unchanged(&file, &before)?;
     if end != size {
-        return Err(err("SOURCE_CHANGED", "source changed while reading"));
+        return Err(changed());
     }
     buffer[size..].fill(0);
     Ok(size)

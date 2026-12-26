@@ -1,11 +1,12 @@
 //! A source read by column is what reading it record by record gives, or it is given up.
 mod arrays;
+mod csv;
 mod databases;
 
 use super::super::{
     SourceRead,
     materialize::{Kept, read_all},
-    reader_cases::{CSV, Case, KINDS, field, flat, nested, seeded},
+    reader_cases::{CSV, Case, KINDS, SHEETS, field, flat, nested, seeded},
 };
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -86,7 +87,8 @@ fn compare_files(
     };
     let hashing = Hashing::new(threads - 1);
     let mut by_column = read(&run, threads, Sizes::SMALL, &hashing);
-    for Outcome { load, .. } in by_column.values_mut() {
+    for outcome in by_column.values_mut() {
+        let load = outcome.load.as_mut().unwrap();
         load.read.settle(&load.late);
     }
     let read_all = AssertUnwindSafe(|| read_all(&run, BTreeMap::new()));
@@ -110,7 +112,8 @@ fn compare_files(
             return None;
         }
     };
-    for (id, Outcome { load, .. }) in &by_column {
+    for (id, outcome) in &by_column {
+        let load = outcome.load.as_ref().unwrap();
         let rows = &expected.rows[id];
         assert_eq!(described(&load.read), described(&expected.reads[id]));
         assert_eq!(load.rows.len(), rows.len(), "{id}");
@@ -130,7 +133,8 @@ fn compare_files(
 fn records_read_by_column_are_those_read_one_by_one() {
     let policy = Policy::default();
     std::thread::scope(|scope| {
-        for kind in 0..KINDS {
+        // Those of CSV files are read in no other way.
+        for kind in (0..CSV).chain(SHEETS..KINDS) {
             let policy = &policy;
             scope.spawn(move || {
                 let (mut read, mut sources, mut given_up) = (0, 0, 0);
