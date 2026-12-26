@@ -1,5 +1,4 @@
-//! A source read by column is what reading it record by record gives, or it is given up. Where
-//! there is no other reader, it is the same however its files are split between threads.
+//! A source is the same however its files are split between threads.
 mod arrays;
 mod csv;
 mod cuts;
@@ -10,7 +9,7 @@ mod sheets;
 use super::super::{
     SourceRead,
     materialize::{Kept, read_all},
-    reader_cases::{CSV, Case, KINDS, field, flat, nested, seeded},
+    reader_cases::{Case, KINDS, field, flat, nested, seeded},
 };
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -25,8 +24,8 @@ fn described(read: &SourceRead) -> serde_json::Value {
     read
 }
 
-/// Read `case` both ways, and give how many sources were read by column. None when the
-/// case has an error. What has one reader is read in small pieces, and as a whole.
+/// Read `case` in small pieces and as a whole, and give how many sources it has. None when
+/// something is wrong with one.
 fn compare(case: &Case, policy: &Policy, threads: usize) -> Option<usize> {
     let written = (case.adapter, &case.settings);
     compare_files(&case.sources, written, &case.encoded(), policy, threads)
@@ -88,34 +87,28 @@ fn compare_files(
         cancel: &AtomicBool::new(false),
     };
     let hashing = Hashing::new(threads - 1);
-    let only = has_one_reader(adapter);
-    let mut by_column = read(&run, threads, Sizes::SMALL, &hashing);
-    if only {
-        assert_eq!(by_column.len(), recipe.sources.len(), "{:?}", shown());
-        by_column.retain(|_, outcome| outcome.load.is_ok());
-    }
-    for outcome in by_column.values_mut() {
+    let mut in_pieces = read(&run, threads, Sizes::SMALL, &hashing);
+    assert_eq!(in_pieces.len(), recipe.sources.len(), "{:?}", shown());
+    in_pieces.retain(|_, outcome| outcome.load.is_ok());
+    for outcome in in_pieces.values_mut() {
         let load = outcome.load.as_mut().unwrap();
         load.read.settle(&load.late);
     }
     let read_all = AssertUnwindSafe(|| {
-        let whole = match only {
-            true => read(&run, 1, Sizes::of_run(), &Hashing::new(0)),
-            false => BTreeMap::new(),
-        };
+        let whole = read(&run, 1, Sizes::of_run(), &Hashing::new(0));
         let mut kept = read_all(&run, whole)?;
         std::mem::take(&mut kept.late).settle(&mut kept.reads);
         Ok::<_, Error>(kept)
     });
-    let by_record = match catch_unwind(read_all) {
+    let whole = match catch_unwind(read_all) {
         // The libraries that decode such files panic for some that are broken.
         Err(_) if matches!(adapter, Adapter::Parquet | Adapter::Arrow) => {
-            assert!(by_column.is_empty());
+            assert!(in_pieces.is_empty());
             return None;
         }
-        by_record => by_record.unwrap_or_else(|panic| resume_unwind(panic)),
+        whole => whole.unwrap_or_else(|panic| resume_unwind(panic)),
     };
-    let expected: Kept = match by_record {
+    let expected: Kept = match whole {
         Ok(kept) => kept,
         Err(error) => {
             // The source that the error names cannot have been read.
@@ -123,11 +116,11 @@ fn compare_files(
                 let subject = error.subject.as_deref().unwrap_or_default();
                 subject.ends_with(id.as_str())
             };
-            assert!(!by_column.keys().any(at_fault), "{error:?}\n{:?}", shown());
+            assert!(!in_pieces.keys().any(at_fault), "{error:?}\n{:?}", shown());
             return None;
         }
     };
-    for (id, outcome) in &by_column {
+    for (id, outcome) in &in_pieces {
         let load = outcome.load.as_ref().unwrap();
         let rows = &expected.rows[id];
         assert_eq!(described(&load.read), described(&expected.reads[id]));
@@ -141,17 +134,17 @@ fn compare_files(
             );
         }
     }
-    Some(by_column.len())
+    Some(in_pieces.len())
 }
 
 #[test]
-fn records_read_by_column_are_those_read_one_by_one() {
+fn records_read_in_pieces_are_those_of_whole_files() {
     let policy = Policy::default();
     std::thread::scope(|scope| {
         for kind in 0..KINDS {
             let policy = &policy;
             scope.spawn(move || {
-                let (mut read, mut sources, mut given_up) = (0, 0, 0);
+                let (mut read, mut sources) = (0, 0);
                 for seed in 0..220u64 {
                     let case = seeded(kind, seed);
                     let threads = [1, 3][seed as usize / 4 % 2];
@@ -160,16 +153,11 @@ fn records_read_by_column_are_those_read_one_by_one() {
                     if seed % 4 == 0 {
                         assert_eq!(count, case.sources.len(), "{:?}", case.files);
                     }
-                    if kind >= CSV && seed % 4 == 1 {
-                        given_up += usize::from(count == 0);
-                    }
                     read += count;
                     sources += case.sources.len();
                 }
                 // Unusual documents are read here too, not only plain ones.
                 assert!(read * 10 > sources * 7, "kind {kind}: {read} of {sources}");
-                // Among what is allowed, a sheet whose stored results may be old is given up.
-                assert!(given_up < 12, "kind {kind}: {given_up} given up");
             });
         }
     });

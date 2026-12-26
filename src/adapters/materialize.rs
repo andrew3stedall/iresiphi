@@ -5,7 +5,7 @@ use super::{
     budgets::{Used, limit},
     by_column::{self, Sizes},
     check_cancel,
-    files::{CloudInputs, cloud_uri, open_permitted},
+    files::{CloudInputs, open_permitted},
     loading::{Load, Outcome, SourceReader},
     snapshots::{check_nested, nested_snapshots, open_databases},
     tag_source,
@@ -49,8 +49,8 @@ impl Late {
     }
 }
 
-/// Read every source: first those that the fast readers can read, all at the same time, and
-/// then the others in order.
+/// Read every source: first the files, all at the same time, and then what database servers
+/// have, in order.
 fn materialize_sources(
     recipe: &Recipe,
     bindings: &Bindings,
@@ -76,7 +76,8 @@ fn materialize_sources(
     Ok(kept)
 }
 
-/// Read the sources of a run that are not among those `by_column`, and give all of them.
+/// Count what the sources `by_column` take of the limits, read the others from their database
+/// servers, and give all of them.
 pub(super) fn read_all(
     run: &SourceReader<'_>,
     mut by_column: BTreeMap<String, Outcome>,
@@ -91,14 +92,6 @@ pub(super) fn read_all(
     } = *run;
     let read = by_column.iter().filter(|(_, outcome)| outcome.load.is_ok());
     let read: BTreeSet<String> = read.map(|(id, _)| id.clone()).collect();
-    let remote = bindings
-        .iter()
-        .filter(|(source, _)| !by_column.contains_key(*source))
-        .flat_map(|(_, binding)| binding.path.iter())
-        .filter(|file| cloud_uri(file).is_some())
-        .map(SourceFile::name)
-        .collect();
-    run.cloud.keep(&remote);
     let mut used = Used::default();
     check_sizes(recipe, bindings, policy, &read, cancel)?;
     // What is wrong with a database is said before anything about the records of one source.
@@ -113,6 +106,7 @@ pub(super) fn read_all(
         // about the records of one source.
         nested_snapshots(recipe, bindings, policy, &read, &mut 0, cancel, run.cloud)?;
     }
+    run.cloud.clear();
     let mut kept = Kept::default();
     for source in reading_order(recipe, plan) {
         check_cancel(cancel).map_err(|e| tag_source(e, &source.id))?;

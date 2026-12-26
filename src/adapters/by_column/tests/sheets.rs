@@ -58,7 +58,6 @@ fn a_range_is_read_without_what_is_around_it() {
         settings: serde_json::json!({"range": "Middle", "header_row": 1}),
     };
     for threads in [1, 3] {
-        // Both ways to read it find the same, and the faster one did not give it up.
         assert_eq!(compare(&case, &Policy::default(), threads), Some(1));
     }
 }

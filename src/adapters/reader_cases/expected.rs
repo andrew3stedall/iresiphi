@@ -157,8 +157,8 @@ impl Input {
         short(&json!([self.sources, self.adapter, self.settings, files]))
     }
 
-    /// What reading the files gives, on so many threads, or one record after another.
-    fn read(&self, limits: &Limits, threads: Option<usize>) -> Json {
+    /// What reading the files gives, on so many threads.
+    fn read(&self, limits: &Limits, threads: usize) -> Json {
         let read = |values| {
             self.with_files(limits, values, |recipe, bindings, policy| {
                 read_with(recipe, bindings, policy, threads)
@@ -261,12 +261,12 @@ impl Input {
     }
 }
 
-/// Every record that `recipe` reads, on so many threads, or one record after another.
+/// Every record that `recipe` reads, on so many threads.
 fn read_with(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
-    threads: Option<usize>,
+    threads: usize,
 ) -> Result<Json> {
     let plan = crate::placement::plan(recipe, bindings, policy).unwrap();
     let run = SourceReader {
@@ -277,10 +277,8 @@ fn read_with(
         plan: &plan,
         cancel: &AtomicBool::new(false),
     };
-    let hashing = Hashing::new(threads.unwrap_or(1) - 1);
-    let by_column = threads.map_or_else(BTreeMap::new, |threads| {
-        by_column::read(&run, threads, Sizes::SMALL, &hashing)
-    });
+    let hashing = Hashing::new(threads - 1);
+    let by_column = by_column::read(&run, threads, Sizes::SMALL, &hashing);
     let mut kept = read_all(&run, by_column)?;
     kept.late.settle(&mut kept.reads);
     let sources = recipe.sources.iter().map(|source| {
@@ -363,20 +361,14 @@ fn leave(name: &str, how: &str, found: &Json) {
     }
 }
 
-/// What `input` gives, which has to be the same on one thread and on three. When the lines are
-/// written, that is also what reading one record after another gives.
+/// What `input` gives, which has to be the same on one thread and on three.
 fn read_every_way(name: &str, input: &Input, limits: &Limits) -> Json {
-    let first = input.read(limits, Some(1));
-    let mut others = vec![("three threads", input.read(limits, Some(3)))];
-    if writes() && !by_column::has_one_reader(input.adapter) {
-        others.push(("one by one", input.read(limits, None)));
-    }
+    let first = input.read(limits, 1);
+    let found = input.read(limits, 3);
     leave(name, "one thread", &first);
-    for (how, found) in others {
-        if found != first {
-            leave(name, how, &found);
-            panic!("{name}: {how} give something else than one");
-        }
+    if found != first {
+        leave(name, "three threads", &found);
+        panic!("{name}: three threads give something else than one");
     }
     first
 }
@@ -501,7 +493,7 @@ fn the_least_that_each_limit_allows_is_what_it_was() {
         // Plain files with some records.
         let seeds = (first..).step_by(16);
         let mut plain = seeds.map(|seed| format!("{kind} {seed}")).filter(|name| {
-            let found = input_of(name).read(&limits(), Some(1));
+            let found = input_of(name).read(&limits(), 1);
             let sources = found[1].as_array().filter(|_| found[0] == "read");
             sources.is_some_and(|all| {
                 all.iter()
@@ -528,12 +520,9 @@ fn the_least_that_each_limit_allows_is_what_it_was() {
                 leave(&name, "found", &found);
                 return found;
             }
-            let one = input.read(&limits, Some(1));
+            let one = input.read(&limits, 1);
             leave(&name, "one thread", &one);
-            // How much memory the records take can depend on how the file is split.
-            if limit != "retained_bytes" || by_column::has_one_reader(input.adapter) {
-                assert_eq!(one, input.read(&limits, Some(3)), "{name}");
-            }
+            assert_eq!(one, input.read(&limits, 3), "{name}");
             one
         };
         let passes = |found: &Json| found[0] == "read";
@@ -628,7 +617,7 @@ fn smallest_broken() -> Vec<(String, Input, String)> {
     let mut smallest: BTreeMap<(String, String), (usize, Input)> = BTreeMap::new();
     for name in all {
         let input = input_of(&name);
-        let found = input.read(&limits(), Some(1));
+        let found = input.read(&limits(), 1);
         let code = match (&found[0], &found[0][1]["code"]) {
             (_, Json::String(code)) => code.clone(),
             (Json::String(what), _) if what == "panic" => what.clone(),

@@ -131,8 +131,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         file: usize,
         after: impl FnOnce(&Crew<'a>, Read<Done>) + Send + 'a,
     ) {
-        let only = self.group.has_one_reader();
-        if only && !self.progress.needs((file, 0)) {
+        if !self.progress.needs((file, 0)) {
             return after(crew, Err(GiveUp));
         }
         let accessed = Instant::now();
@@ -144,12 +143,13 @@ impl<'a, 'r> Reading<'a, 'r> {
         } = match self.open(file) {
             Ok(opened) => opened,
             Err((size, error)) => {
-                let done = self.refused(file, error).map(|records| Done {
+                let records = self.refused(file, error);
+                let done = Done {
                     parts: records.parts,
                     files: vec![ReadOf::unread(size)],
                     failures: records.failures,
-                });
-                return after(crew, done);
+                };
+                return after(crew, Ok(done));
             }
         };
         let (access_us, parsing) = (micros(accessed), Instant::now());
@@ -173,7 +173,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         let reader = reader.and_then(|text| Ok((text, self.new_reader()?)));
         let ((text, len), reader) = match reader {
             Ok(read) => read,
-            Err(error) => return after(crew, self.refused(file, error)),
+            Err(error) => return after(crew, Ok(self.refused(file, error))),
         };
         let large = Arc::new(Large {
             file,
@@ -227,9 +227,6 @@ impl<'a, 'r> Reading<'a, 'r> {
         let read = self.reader.cloud.open(source, policy, cancel);
         self.progress.size(file, read.counts);
         let input = read.input.map_err(|error| (read.counts, boxed(error)))?;
-        if !read.is_kept && !self.group.has_one_reader() {
-            return Err((read.counts, boxed(no_room())));
-        }
         let len = input.bytes.len();
         let mut text = Vec::with_capacity(len + PADDING);
         text.extend_from_slice(&input.bytes);
@@ -243,17 +240,14 @@ impl<'a, 'r> Reading<'a, 'r> {
     }
 
     /// What there is of a file that cannot be read from the start.
-    fn refused(&self, file: usize, error: Box<Error>) -> Read<Records> {
-        if !self.group.has_one_reader() {
-            return Err(GiveUp);
-        }
+    fn refused(&self, file: usize, error: Box<Error>) -> Records {
         self.progress.wrong((file, 0));
         let sources = 0..self.group.sources.len();
         let failures = sources.map(|at| (at, Failure::of(error.clone())));
-        Ok(Records {
+        Records {
             failures: failures.collect(),
             ..Records::default()
-        })
+        }
     }
 
     /// The text of a file, whose first `len` bytes are its own, as its readers take it.
@@ -282,7 +276,7 @@ impl<'a, 'r> Reading<'a, 'r> {
     fn large_records(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, mut reader: CsvReader<'a>) {
         let first = match reader.header(&large.text[..large.len]) {
             Ok(first) => first,
-            Err(error) => return large.done(crew, self.refused(large.file, error)),
+            Err(error) => return large.done(crew, Ok(self.refused(large.file, error))),
         };
         let len = large.len;
         let pieces = (first..len).step_by(self.sizes.part);
@@ -580,7 +574,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         let image = large.text.slice(..large.len);
         let conn = match sqlite::open(&image) {
             Ok(conn) => conn,
-            Err(error) => return large.done(crew, self.refused(large.file, boxed(error))),
+            Err(error) => return large.done(crew, Ok(self.refused(large.file, boxed(error)))),
         };
         let mut tasks: Vec<OfTable<'a>> = Vec::new();
         let mut is_read = vec![false; self.group.sources.len()];
