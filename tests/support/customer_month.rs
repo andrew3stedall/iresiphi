@@ -136,7 +136,10 @@ fn new(doc: Json) -> Fixture {
     let policy = Policy {
         allowed_read_roots: vec![dir.path().into()],
         allowed_output_roots: vec![dir.path().into()],
-        limits: Limits::default(),
+        limits: Limits {
+            anchor_rows: 1_000_000,
+            ..Limits::default()
+        },
         diagnostic_values: false,
         placement: Default::default(),
         transfers: Default::default(),
