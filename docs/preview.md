@@ -132,7 +132,7 @@ The policy sets allowed read and output roots and admission limits. When limits 
 
 | Limit (`policy.limits`) | Default | What it bounds |
 | --- | --- | --- |
-| `engine_bytes` | Byte budget | Memory for the lookup joins, including building a lookup's key index. When that does not fit, a disk-backed join finds the matches in temporary files, except for a lookup with dates or ranges, which stops with `RESOURCE_LIMIT` when its index does not fit. |
+| `engine_bytes` | Byte budget | Memory for the lookup joins, including building a lookup's key index. If the index and matches exceed the budget, the run stops with `RESOURCE_LIMIT`. |
 | `file_bytes` | Byte budget | One input file, counted while reading |
 | `input_bytes` | Byte budget | All encoded input of a run |
 | `xlsx_bytes` | 256 MiB | Actual decompressed bytes of all XLSX parts |
@@ -151,7 +151,6 @@ The policy sets allowed read and output roots and admission limits. When limits 
 | `connect_timeout_secs` | 15 s (optional) | Connection timeout for remote database and cloud adapters (minimum 1 s) |
 | `statement_timeout_secs` | 60 s (optional) | Statement or request timeout for remote database and cloud adapters (minimum 1 s) |
 
-`policy.spill_directory` names the directory for the temporary files of a disk-backed join, the only ones a run writes beside its bundle. It must be an absolute path under an allowed output root and is opened without following symlinks or Windows reparse points; without it the files go to the system temporary directory. On Windows they use a current-user ACL and are deleted when closed. A run whose temporary file runs out of disk space or quota fails with `SPILL_NO_SPACE` naming the directory.
 
 A run that exceeds a limit fails with `RESOURCE_LIMIT` and publishes nothing. Each execution context runs one run at a time, and another attempt gets `RUN_BUSY`. Independent sources are read, large files decoded, large key indexes sharded (32 shards), output lines built and groups reduced on worker threads, up to six for each of those jobs (fewer on smaller machines); the bundle, limits and diagnostics are the same as on one thread.
 

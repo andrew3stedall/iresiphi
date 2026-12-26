@@ -117,7 +117,6 @@ fn fixture_with(eligibility: Json, statements: &[&str]) -> Fixture {
         placement: Placement::Local,
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     };
     Fixture {

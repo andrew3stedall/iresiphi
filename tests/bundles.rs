@@ -31,7 +31,6 @@ fn fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     };
     (dir, recipe, bindings, policy)

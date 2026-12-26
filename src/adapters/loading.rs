@@ -348,15 +348,6 @@ impl SourceReader<'_> {
                 "Snowflake requires the snowflake build feature",
             ));
         }
-        if matches!(
-            binding.adapter,
-            Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake
-        ) {
-            return Err(err(
-                "UNSUPPORTED_CAPABILITY",
-                format!("{} connector is not yet wired", binding.adapter),
-            ));
-        }
         let opened = self.open(source, binding, path, used)?;
         let parsing = std::time::Instant::now();
         let reference = reading.reference(&opened, number);

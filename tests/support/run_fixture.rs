@@ -113,7 +113,6 @@ pub fn fixture() -> Fixture {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     };
     Fixture {

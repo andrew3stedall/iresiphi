@@ -40,7 +40,6 @@ fn default_profile_is_recorded_in_every_manifest() {
     assert_eq!(admission["partitions"], 2);
     assert_eq!(admission["batch_rows"], 8192);
     assert_eq!(admission["queued_batches_per_producer"], 2);
-    assert_eq!(admission["spill"], false);
 
     // A failed run records the same admission choices it was refused under.
     let mut tiny = f.policy.clone();
@@ -388,7 +387,6 @@ fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     };
     let ok = ExecutionContext::default().run(&recipe, &bindings, &policy, &go());
@@ -506,7 +504,6 @@ fn engine_reservations_are_tracked_separately_from_measured_rss() {
     let engine = &report.manifest["engine_peak_reservation"];
     assert_eq!(engine["limit_bytes"], f.policy.limits.engine_bytes);
     assert!(engine["peak_bytes"].as_u64().unwrap() > 0, "{engine}");
-    assert_eq!(engine["spill"], false);
     let rss = &report.manifest["peak_rss"];
     match rss.get("bytes") {
         Some(bytes) => {

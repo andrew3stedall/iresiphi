@@ -87,17 +87,6 @@ pub fn inspect_schemas_with_cancel(
             super::postgres::inspect(source, binding, policy, cancel).map_err(subject)?;
             continue;
         }
-        if matches!(
-            binding.adapter,
-            Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake
-        ) {
-            let subject = |e| tag_source(e, &source.id).with_check("source_schema");
-            check_settings(binding).map_err(subject)?;
-            return Err(subject(err(
-                "UNSUPPORTED_CAPABILITY",
-                format!("{} connector is not yet wired", binding.adapter),
-            )));
-        }
         if binding.adapter == Adapter::Sqlite {
             // A transfer target compares text at the source, like any pushed scan.
             let transfer_stage = plan
@@ -191,14 +180,9 @@ fn inspect_schema(
         Adapter::Arrow | Adapter::Parquet => {
             super::columnar::inspect_schema(source, binding, &read()?, &policy.limits, cancel)
         }
-        Adapter::Sqlite
-        | Adapter::Postgres
-        | Adapter::Snowflake
-        | Adapter::AzureSql
-        | Adapter::Mssql
-        | Adapter::Onelake => Err(err(
+        Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake => Err(err(
             "UNSUPPORTED_CAPABILITY",
-            "a database or Delta table is compared through its connector",
+            "a database table is compared through its connector",
         )),
     }
 }

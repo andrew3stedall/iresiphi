@@ -342,7 +342,6 @@ fn test_policy(dir: &Path) -> Policy {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Default::default(),
-        spill_directory: None,
         ..Policy::default()
     }
 }
@@ -829,7 +828,7 @@ fn invalid_and_empty_range_intervals_fail_run_and_full_validation() {
 }
 
 #[test]
-fn bridged_range_key_works_when_targets_spill_and_inherits_upstream_ambiguity() {
+fn bridged_range_key_inherits_upstream_ambiguity() {
     let dir = tempfile::tempdir().unwrap();
     let doc = json!({
         "format_version": "0.1",
@@ -1097,9 +1096,9 @@ fn multiple_range_keys_and_high_precision_decimal_fallback() {
 }
 
 /// 200 lines and 200 rates share one lane, so the index may have to hold 40,000 pairs
-/// of 32 bytes. Under 1 MiB the engine joins them, and must find what the index does.
+/// of 32 bytes. A small engine budget must refuse the join.
 #[test]
-fn the_engine_join_finds_the_pairs_the_index_does() {
+fn a_range_lookup_reports_when_its_pairs_exceed_the_engine_budget() {
     let wide = "12345678901234567890123456789012345678";
     for (kind, scale, widest, bounds) in [
         ("int64", "", "", "half_open"),
@@ -1144,14 +1143,16 @@ fn the_engine_join_finds_the_pairs_the_index_does() {
         let by_index = run_mem(&recipe, &bindings, &policy);
         policy.limits.engine_bytes = 1 << 20;
         let by_engine = run_mem(&recipe, &bindings, &policy);
-        for report in [&by_index, &by_engine] {
-            assert!(
-                report.status.as_str().starts_with("succeeded"),
-                "{kind} {bounds}: {:?}",
-                report.diagnostics
-            );
-        }
-        assert_eq!(by_index.tables, by_engine.tables, "{kind} {bounds}");
+        assert!(
+            by_index.status.as_str().starts_with("succeeded"),
+            "{:?}",
+            by_index.diagnostics
+        );
+        assert_eq!(by_engine.status.as_str(), "failed", "{kind} {bounds}");
+        assert_eq!(
+            by_engine.diagnostics[0].code, "RESOURCE_LIMIT",
+            "{kind} {bounds}"
+        );
     }
 }
 

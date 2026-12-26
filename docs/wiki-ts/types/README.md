@@ -79,7 +79,6 @@ export interface PolicyOptions {
   placement?: 'local' | 'prefer_source' | 'require_source';
   transfers?: 'none' | 'keys';
   evidence?: 'problems' | 'full' | 'full_compact';
-  spill_directory?: string;
 }
 ```
 
@@ -94,7 +93,6 @@ export interface PolicyOptions {
 | `placement` | `'local'` | `'local'`, `'prefer_source'`, or `'require_source'` (SQLite and PostgreSQL eligibility pushdown, SQLite co-located target reduction). |
 | `transfers` | `'none'` | `'none'` or `'keys'` (send lookup key values to capable SQLite or PostgreSQL targets up to `limits.transfer_keys`). |
 | `evidence` | `'problems'` | `'problems'` (unresolved lines and agreeing duplicate candidates), `'full'` (every selected row with full candidate snapshots), or `'full_compact'` (every selected row with candidate references). |
-| `spill_directory` | *(system temp dir)* | Directory for the temporary files of lookups whose keys take more than `limits.engine_bytes` (must lie under `allowed_output_roots` when roots are set). |
 
 ### `RunSettings` and `Diagnostic`
 

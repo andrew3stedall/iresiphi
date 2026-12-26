@@ -118,7 +118,6 @@ into the same columns, so nothing after this step depends on which way a source 
   The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile (it does not currently execute pushed filters at the source).
   `ndjson.rs` first turns lines into a JSON array, and `encodings.rs` turns the text of a
   CSV file into UTF-8.
-  `Adapter::AzureSql`, `Adapter::Mssql`, and `Adapter::Onelake` exist in `model.rs` as unwired stubs that return `UNSUPPORTED_CAPABILITY`.
 - `csv_settings.rs` and `xlsx_settings.rs` read the settings of a binding, and
   `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
@@ -138,15 +137,13 @@ order that has each one's keys ready. For each it decides whether every record f
 one match, none or several.
 
 - `pairs.rs` finds the matches with an index of the keys, which `key_index.rs` builds.
-  Relationships that look in the same records by the same keys share one index. `engine_join.rs` finds them with a
-  disk-backed sort-merge join when building the index or holding the matches might not fit in
-  `limits.engine_bytes`. A relationship with dates or ranges needs the index and fails without
-  it. An index of the records it looks in is built on several threads only when the free memory
+  Relationships that look in the same records by the same keys share one index.
+  The run fails with `RESOURCE_LIMIT` when the index and matches exceed `limits.engine_bytes`. An index of the records it looks in is built on several threads only when the free memory
   is at least the most that a build on one thread can need. Otherwise, and when such a build or
   its matches do not fit after all, one thread builds it with no other index kept. So whether
   the lookup fits depends on the records and the limit, not on the machine.
 - `column_pairs.rs` finds the same matches in less time from whole columns of keys.
-  It leaves ranges and anything that could fail or need the disk to `pairs.rs`. When both sides come in
+  It leaves ranges and anything that could fail to `pairs.rs`. When both sides come in
   about the same order, each record goes on from where the one before it found its key
   (`src/columns/ordered.rs`). Otherwise `key_partitions.rs` writes the keys as numbers
   (`src/columns/packed.rs`), divides both sides by them and matches part by part.

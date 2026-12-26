@@ -497,7 +497,7 @@ def binding(path, adapter, **settings):
 
 
 def policy(read_roots=None, output_roots=(), limits=None, diagnostic_values=False, placement=None,
-           transfers=None, evidence=None, spill_directory=None, *, allowed_read_uris=None,
+           transfers=None, evidence=None, *, allowed_read_uris=None,
            allowed_output_uris=None, allowed_database_targets=None):
     """`read_roots` and `output_roots` are the files and directories a run may read from
     and write to: one path, or a list of paths. They must be absolute, and nothing outside
@@ -511,11 +511,7 @@ def policy(read_roots=None, output_roots=(), limits=None, diagnostic_values=Fals
 
     `evidence` is "problems" (the default) for unresolved lines, "full" for
     every line, or "full_compact" for every line with lookup candidate payloads
-    stored only in candidate evidence.
-
-    `spill_directory` is where lookups whose keys take more than
-    `limits.engine_bytes` write their temporary files. It must lie under one of `output_roots`; the system
-    temporary directory is used when it is not given."""
+    stored only in candidate evidence."""
     declared = {"diagnostic_values": diagnostic_values}
     if read_roots is not None:
         declared["allowed_read_roots"] = _list(read_roots)
@@ -535,8 +531,6 @@ def policy(read_roots=None, output_roots=(), limits=None, diagnostic_values=Fals
         declared["transfers"] = transfers
     if evidence is not None:
         declared["evidence"] = evidence
-    if spill_directory is not None:
-        declared["spill_directory"] = spill_directory
     if limits:
         declared["limits"] = dict(limits)
     return declared

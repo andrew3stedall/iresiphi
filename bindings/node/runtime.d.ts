@@ -12,7 +12,7 @@ export type Bindings = {[source: string]: Binding};
 export type Policy = PolicyOptions & (
   | {allowed_read_roots: string[]; allowed_output_roots: string[]}
   | {allowed_read_roots?: undefined; allowed_output_roots?: undefined});
-export interface PolicyOptions {allowed_read_uris?: string[]; allowed_output_uris?: string[]; allowed_database_targets?: string[]; limits?: {[key: string]: number | bigint}; diagnostic_values?: boolean; placement?: 'local' | 'prefer_source' | 'require_source'; transfers?: 'none' | 'keys'; evidence?: 'problems' | 'full' | 'full_compact'; spill_directory?: string}
+export interface PolicyOptions {allowed_read_uris?: string[]; allowed_output_uris?: string[]; allowed_database_targets?: string[]; limits?: {[key: string]: number | bigint}; diagnostic_values?: boolean; placement?: 'local' | 'prefer_source' | 'require_source'; transfers?: 'none' | 'keys'; evidence?: 'problems' | 'full' | 'full_compact'}
 export interface Diagnostic extends RecordData {
   code: string; phase: string; message: string; severity: string;
   /** How to correct the problem. */

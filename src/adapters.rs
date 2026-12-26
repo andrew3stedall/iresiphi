@@ -32,7 +32,6 @@ mod snapshots;
 #[cfg(feature = "snowflake")]
 mod snowflake;
 mod sqlite;
-mod temporary_files;
 mod values;
 mod xlsx;
 mod xlsx_package;
@@ -46,7 +45,6 @@ pub use contents_table::{ColumnContents, KeyContents, Note, TableContents};
 pub use materialize::{read_sources, read_sources_observed};
 pub use readings::{Nearly, Reading, Stored};
 pub use schemas::{inspect_schemas, inspect_schemas_with_cancel};
-pub(crate) use temporary_files::{read_exact_at, spill_directory, spill_file, spill_write_error};
 pub use values::plain_value;
 pub(crate) use {
     bindings::{adapter_capabilities, declared_format, declared_format_in_words},

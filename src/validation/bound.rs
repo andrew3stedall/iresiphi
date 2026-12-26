@@ -65,13 +65,6 @@ fn bound_feasibility(
     if needs_local_roots && policy.allowed_read_roots.is_empty() {
         return Err(error("POLICY_DENIED", "no allowed read roots"));
     }
-    crate::sink::check_spill_directory(policy, Phase::Validation)?;
-    if inspect && let Some(directory) = &policy.spill_directory {
-        crate::sink::open_spill_directory(directory, policy).map_err(|mut e| {
-            e.phase = Phase::Validation;
-            e
-        })?;
-    }
     // A placement the policy requires but the plan cannot give is infeasible
     // before any source is opened.
     crate::placement::plan(recipe, bindings, policy)?;
@@ -169,16 +162,6 @@ fn check_file(source: &str, path: &Path, policy: &Policy, adapter: Adapter) -> R
             Err(error(
                 "SOURCE_ACCESS",
                 "PostgreSQL source must be a Unix socket",
-            ))
-        };
-    }
-    if adapter == Adapter::Onelake {
-        return if metadata.is_dir() {
-            Ok(())
-        } else {
-            Err(error(
-                "SOURCE_ACCESS",
-                "local OneLake / Delta source must be a directory",
             ))
         };
     }

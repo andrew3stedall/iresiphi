@@ -177,21 +177,13 @@ impl Transfer {
 pub(crate) fn filter_pushdown(adapter: Adapter) -> bool {
     matches!(
         adapter,
-        Adapter::Sqlite
-            | Adapter::Postgres
-            | Adapter::AzureSql
-            | Adapter::Mssql
-            | Adapter::Snowflake
+        Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake
     )
 }
 
 /// Quote an SQL identifier.
 pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-fn mssql_quoted(name: &str) -> String {
-    format!("[{}]", name.replace(']', "]]"))
 }
 
 /// The column a declared field reads, as the reader of `adapter` resolves it. SQLite
@@ -211,11 +203,6 @@ fn target_key_expr(adapter: Adapter, field: &Field) -> String {
             Type::String => format!("src.{} COLLATE pg_catalog.\"C\"", quoted(col)),
             Type::Date => format!("src.{}::pg_catalog.text", quoted(col)),
             _ => format!("src.{}", quoted(col)),
-        },
-        Adapter::AzureSql | Adapter::Mssql => match field.data_type {
-            Type::String => format!("src.{} COLLATE Latin1_General_BIN2", mssql_quoted(col)),
-            Type::Date => format!("CONVERT(varchar(10), src.{}, 23)", mssql_quoted(col)),
-            _ => format!("src.{}", mssql_quoted(col)),
         },
         Adapter::Snowflake => match field.data_type {
             Type::Date => format!("TO_CHAR({}, 'YYYY-MM-DD')", quoted(col)),
@@ -272,15 +259,6 @@ impl Translator<'_> {
                         Type::String => format!("src.{} COLLATE pg_catalog.\"C\"", quoted(col)),
                         Type::Date => format!("src.{}::pg_catalog.text", quoted(col)),
                         _ => format!("src.{}", quoted(col)),
-                    },
-                    Adapter::AzureSql | Adapter::Mssql => match declared.data_type {
-                        Type::String => {
-                            format!("src.{} COLLATE Latin1_General_BIN2", mssql_quoted(col))
-                        }
-                        Type::Date => {
-                            format!("CONVERT(varchar(10), src.{}, 23)", mssql_quoted(col))
-                        }
-                        _ => format!("src.{}", mssql_quoted(col)),
                     },
                     Adapter::Snowflake => match declared.data_type {
                         Type::Date => format!("TO_CHAR({}, 'YYYY-MM-DD')", quoted(col)),

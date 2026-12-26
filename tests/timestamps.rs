@@ -84,7 +84,6 @@ fn policy_for(dir: &std::path::Path) -> Policy {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: Default::default(),
-        spill_directory: None,
         ..Policy::default()
     }
 }

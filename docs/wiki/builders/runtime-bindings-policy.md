@@ -264,7 +264,6 @@ iresiphi.build.policy(
     placement: str | None = None,
     transfers: str | None = None,
     evidence: str | None = None,
-    spill_directory: str | os.PathLike | None = None,
     *,
     allowed_read_uris: Sequence[str] | None = None,
     allowed_output_uris: Sequence[str] | None = None,
@@ -291,7 +290,6 @@ iresiphi.build.policy(
   - `"problems"` *(default)*: records primary, candidate, and detail evidence for lines whose `_status != "matched"` and for resolved lines matched through agreeing duplicate candidates.
   - `"full"`: records full evidence (including candidate snapshots) for every selected line.
   - `"full_compact"`: records evidence for every selected line while referencing primary lookup candidates without repeating full snapshots.
-- **`spill_directory`** *(optional, default `None`)*: Directory for the temporary files of lookups whose keys take more than `limits["engine_bytes"]`. When `read_roots`/`output_roots` are declared, `spill_directory` must lie inside one of `output_roots`; when omitted, the system temporary directory is used.
 - **`allowed_read_uris`** *(keyword-only, optional)*: Sequence of cloud URI prefixes (such as `"s3://bucket/prefix/"`, `"gs://..."`, `"az://..."`, `"abfss://..."`) that remote file bindings may read.
 - **`allowed_output_uris`** *(keyword-only, optional)*: Sequence of allowed remote output URI prefixes (reserved; bundle delivery currently writes local directories only).
 - **`allowed_database_targets`** *(keyword-only, optional)*: Sequence of authorized database target endpoints required for TCP PostgreSQL bindings.
