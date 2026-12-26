@@ -411,51 +411,6 @@ fn duplicate_shipment_flags_clashing_lines_with_evidence_without_failing_run() {
     );
 }
 
-#[test]
-fn clean_invoice_with_declared_unique_key_succeeds_with_zero_duplicates() {
-    let dir = tempfile::tempdir().unwrap();
-    let inv_path = dir.path().join("invoice.csv");
-    let rates_path = dir.path().join("rates.csv");
-    fs::write(
-        &inv_path,
-        "line_id,shipment_id,charge_type,rate_code,billed,currency\n\
-         L1,SHP-1,FREIGHT,R1,100.00,AUD\n\
-         L2,SHP-2,FREIGHT,R2,50.00,AUD\n",
-    )
-    .unwrap();
-    fs::write(
-        &rates_path,
-        "code,rate,currency\n\
-         R1,100.00,AUD\n\
-         R2,50.00,AUD\n",
-    )
-    .unwrap();
-
-    let recipe = recipe_from(invoice_unique_recipe(json!([
-        {"id": "shipment_once", "keys": ["shipment_id"]}
-    ])));
-    let bindings = Bindings::from([
-        ("invoice".into(), csv_binding(&inv_path)),
-        ("rates".into(), csv_binding(&rates_path)),
-    ]);
-    let policy = default_policy(dir.path());
-    let cancel = AtomicBool::new(false);
-
-    let report = ExecutionContext::default().run(&recipe, &bindings, &policy, &cancel);
-    assert_eq!(report.status.as_str(), "succeeded");
-    assert!(report.diagnostics.is_empty());
-    assert!(report.evidence.is_empty());
-    assert_eq!(report.manifest["resolved_rows"], 2);
-    assert_eq!(report.manifest["unresolved_rows"], 0);
-    assert_eq!(report.manifest["counts"]["review"]["duplicate_rows"], 0);
-    let checks = report.manifest["check_results"].as_array().unwrap();
-    assert!(
-        checks
-            .iter()
-            .any(|c| c["id"] == "source.uniqueness" && c["status"] == "passed")
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Groups of 3+, composite keys, null keys, decimal/int64 normalization,
 // multiple checks, combined lookup + duplicate, filters, grouped outputs,
@@ -1242,6 +1197,18 @@ fn without_a_clash_there_is_no_group_and_no_table() {
     let invoice = Invoice::new(shipment_once(), lines(["SHP-1", "SHP-2"]));
     let policy = invoice.policy();
     let report = invoice.run(&policy);
+    assert_eq!(report.status.as_str(), "succeeded");
+    assert!(report.diagnostics.is_empty());
+    assert!(report.evidence.is_empty());
+    assert_eq!(report.manifest["resolved_rows"], 2);
+    assert_eq!(report.manifest["unresolved_rows"], 0);
+    assert_eq!(report.manifest["counts"]["review"]["duplicate_rows"], 0);
+    let checks = report.manifest["check_results"].as_array().unwrap();
+    assert!(
+        checks
+            .iter()
+            .any(|c| c["id"] == "source.uniqueness" && c["status"] == "passed")
+    );
     assert!(report.evidence_of("duplicate").unwrap().is_empty());
     assert_eq!(report.manifest["evidence"]["duplicate_rows"], 0);
 

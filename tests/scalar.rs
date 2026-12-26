@@ -212,80 +212,42 @@ fn toward_zero_truncates_in_both_signs() {
 }
 
 #[test]
-fn ceiling_rounds_toward_positive_infinity_in_both_signs() {
-    for (input, expected) in [
-        ("2.0", "2"),
-        ("2.1", "3"),
-        ("0.1", "1"),
-        ("0.0", "0"),
-        ("-0.0", "0"),
-        ("-0.1", "0"),
-        ("-2.0", "-2"),
-        ("-2.1", "-2"),
-        ("-2.9", "-2"),
+fn ceiling_and_away_from_zero_quantize_in_both_signs() {
+    for (input, scale, ceiling, away) in [
+        ("2.0", 0, "2", "2"),
+        ("2.1", 0, "3", "3"),
+        ("0.1", 0, "1", "1"),
+        ("0.0", 0, "0", "0"),
+        ("-0.0", 0, "0", "0"),
+        ("-0.1", 0, "0", "-1"),
+        ("-2.0", 0, "-2", "-2"),
+        ("-2.1", 0, "-2", "-3"),
+        ("-2.9", 0, "-2", "-3"),
+        ("1.001", 2, "1.01", "1.01"),
+        ("1.000", 2, "1.00", "1.00"),
+        ("0.001", 2, "0.01", "0.01"),
+        ("0.000", 2, "0.00", "0.00"),
+        ("-0.001", 2, "0.00", "-0.01"),
+        ("-1.001", 2, "-1.00", "-1.01"),
+        ("-1.999", 2, "-1.99", "-2.00"),
+        // Scale widening and equal scale are exact.
+        ("2.1", 2, "2.10", "2.10"),
+        ("-2.1", 1, "-2.1", "-2.1"),
     ] {
-        let e = quantize(dec(input), 0, Rounding::Ceiling);
-        assert_eq!(ok(&e), dv(expected), "{input}");
+        assert_eq!(
+            ok(&quantize(dec(input), scale, Rounding::Ceiling)),
+            dv(ceiling),
+            "{input}"
+        );
+        assert_eq!(
+            ok(&quantize(dec(input), scale, Rounding::AwayFromZero)),
+            dv(away),
+            "{input}"
+        );
     }
-    for (input, expected) in [
-        ("1.001", "1.01"),
-        ("1.000", "1.00"),
-        ("0.001", "0.01"),
-        ("0.000", "0.00"),
-        ("-0.001", "0.00"),
-        ("-1.001", "-1.00"),
-        ("-1.999", "-1.99"),
-    ] {
-        let e = quantize(dec(input), 2, Rounding::Ceiling);
-        assert_eq!(ok(&e), dv(expected), "{input}");
+    for mode in [Rounding::Ceiling, Rounding::AwayFromZero] {
+        assert_eq!(ok(&quantize(null(), 2, mode)), Value::Null);
     }
-    // Scale widening and equal scale are exact.
-    assert_eq!(ok(&quantize(dec("2.1"), 2, Rounding::Ceiling)), dv("2.10"));
-    assert_eq!(ok(&quantize(dec("-2.1"), 1, Rounding::Ceiling)), dv("-2.1"));
-    assert_eq!(ok(&quantize(null(), 2, Rounding::Ceiling)), Value::Null);
-}
-
-#[test]
-fn away_from_zero_rounds_away_from_zero_in_both_signs() {
-    for (input, expected) in [
-        ("2.0", "2"),
-        ("2.1", "3"),
-        ("0.1", "1"),
-        ("0.0", "0"),
-        ("-0.0", "0"),
-        ("-0.1", "-1"),
-        ("-2.0", "-2"),
-        ("-2.1", "-3"),
-        ("-2.9", "-3"),
-    ] {
-        let e = quantize(dec(input), 0, Rounding::AwayFromZero);
-        assert_eq!(ok(&e), dv(expected), "{input}");
-    }
-    for (input, expected) in [
-        ("1.001", "1.01"),
-        ("1.000", "1.00"),
-        ("0.001", "0.01"),
-        ("0.000", "0.00"),
-        ("-0.001", "-0.01"),
-        ("-1.001", "-1.01"),
-        ("-1.999", "-2.00"),
-    ] {
-        let e = quantize(dec(input), 2, Rounding::AwayFromZero);
-        assert_eq!(ok(&e), dv(expected), "{input}");
-    }
-    // Scale widening and equal scale are exact.
-    assert_eq!(
-        ok(&quantize(dec("2.1"), 2, Rounding::AwayFromZero)),
-        dv("2.10")
-    );
-    assert_eq!(
-        ok(&quantize(dec("-2.1"), 1, Rounding::AwayFromZero)),
-        dv("-2.1")
-    );
-    assert_eq!(
-        ok(&quantize(null(), 2, Rounding::AwayFromZero)),
-        Value::Null
-    );
 }
 
 #[test]

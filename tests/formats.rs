@@ -462,33 +462,25 @@ fn a_file_written_another_way_gives_the_same_result() {
                 report.manifest["totals"]["combined"],
                 expected.manifest["totals"]["combined"]
             );
+            if adapter == "csv" && batch_rows == 8192 {
+                let rules =
+                    json!({"thousands":",","decimal":".","symbol":"$","negative":"brackets"});
+                let formats = json!({"date_format":{"sold":"DD/MM/YYYY"},"number_format":{"amount":rules,"units":rules}});
+                assert_eq!(report.manifest["sources"]["lines"]["formats"], formats);
+                assert!(report.manifest["sources"]["rates"].get("formats").is_none());
+                // The evidence still holds what the file says.
+                let evidence = serde_json::to_string(&report.evidence).unwrap();
+                assert!(evidence.contains("\"01/01/2026\"") && evidence.contains("\"($0.50)\""));
+
+                let explained = explain_bound(&recipe, &written, &policy);
+                assert_eq!(explained["bound"]["reads"][0]["formats"], formats);
+                let explained = explain_bound(&recipe, &plain, &policy);
+                assert!(explained["bound"]["reads"][0].get("formats").is_none());
+
+                let page = draw(&recipe, Some(&written), None).unwrap();
+                assert!(page.contains("DD/MM/YYYY in sold"));
+                assert!(page.contains("$1,234.50 or ($1,234.50) in amount, units"));
+            }
         }
     }
-}
-
-#[test]
-fn the_format_of_each_field_is_shown_before_a_run_and_recorded_after_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let (recipe, plain, written) = written_twice(&root, "csv");
-    let policy = policy(&root);
-    let rules = json!({"thousands":",","decimal":".","symbol":"$","negative":"brackets"});
-    let formats =
-        json!({"date_format":{"sold":"DD/MM/YYYY"},"number_format":{"amount":rules,"units":rules}});
-
-    let report = run(&recipe, &written, &policy);
-    assert_eq!(report.manifest["sources"]["lines"]["formats"], formats);
-    assert!(report.manifest["sources"]["rates"].get("formats").is_none());
-    // The evidence still holds what the file says.
-    let evidence = serde_json::to_string(&report.evidence).unwrap();
-    assert!(evidence.contains("\"01/01/2026\"") && evidence.contains("\"($0.50)\""));
-
-    let explained = explain_bound(&recipe, &written, &policy);
-    assert_eq!(explained["bound"]["reads"][0]["formats"], formats);
-    let explained = explain_bound(&recipe, &plain, &policy);
-    assert!(explained["bound"]["reads"][0].get("formats").is_none());
-
-    let page = draw(&recipe, Some(&written), None).unwrap();
-    assert!(page.contains("DD/MM/YYYY in sold"));
-    assert!(page.contains("$1,234.50 or ($1,234.50) in amount, units"));
 }

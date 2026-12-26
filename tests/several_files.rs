@@ -131,20 +131,20 @@ const JANUARY: &str = "id,shop,amount\nA1,S1,1.50\nA2,S2,2.50\n";
 const FEBRUARY: &str = "amount,note,id,shop\n3.50,x,B1,S0\n";
 
 #[test]
-fn the_records_of_every_file_are_read_in_order() {
-    let report = Sales::lines(&[JANUARY, FEBRUARY]).succeeds();
+fn the_records_of_every_file_are_read_in_order_and_shown_before_and_after() {
+    let sales = Sales::lines(&[JANUARY, FEBRUARY]);
+    let recipe = sales.recipe();
+    let explained = explain_bound(&recipe, &sales.bindings, &sales.policy);
+    assert_eq!(explained["bound"]["feasible"], true);
+    assert_eq!(explained["bound"]["reads"][0]["files"], 2);
+    assert!(explained["bound"]["reads"][1].get("files").is_none());
+
+    let report = sales.succeeds();
     assert_eq!(column(&report, "review", "id"), ["A1", "A2", "B1"]);
     assert_eq!(
         column(&report, "review", "area"),
         ["South", "East", "North"]
     );
-    let other_order = Sales::lines(&[FEBRUARY, JANUARY]).succeeds();
-    assert_eq!(column(&other_order, "review", "id"), ["B1", "A1", "A2"]);
-}
-
-#[test]
-fn evidence_and_the_manifest_say_which_file_a_record_is_in() {
-    let report = Sales::lines(&[JANUARY, FEBRUARY]).succeeds();
     assert_eq!(
         locations(&report),
         ["file:1 record:2", "file:1 record:3", "file:2 record:2"]
@@ -171,6 +171,19 @@ fn evidence_and_the_manifest_say_which_file_a_record_is_in() {
         assert_eq!(reference["fingerprint"], hashes[file]);
         assert_eq!(reference["binding"], read["binding"]);
     }
+
+    let run = Counts {
+        manifest: &json!(report.manifest),
+        diagnostics: &report.diagnostics,
+    };
+    for run in [None, Some(run)] {
+        let drawing = draw(&recipe, Some(&sales.bindings), run).unwrap();
+        assert!(drawing.contains("lines-1.csv and 1 more"));
+        assert!(drawing.contains("[\"Files\",\"lines-1.csv, lines-2.csv\"]"));
+    }
+
+    let other_order = Sales::lines(&[FEBRUARY, JANUARY]).succeeds();
+    assert_eq!(column(&other_order, "review", "id"), ["B1", "A1", "A2"]);
 }
 
 #[test]
@@ -588,24 +601,4 @@ fn a_document_for_each_record() {
     sales.bind("lines", "json", json!({}), &files);
     let error = sales.error();
     assert!(error.message.starts_with("file 2, "), "{}", error.message);
-}
-
-#[test]
-fn the_files_are_shown_before_a_run_and_after_it() {
-    let sales = Sales::lines(&[JANUARY, FEBRUARY]);
-    let recipe = sales.recipe();
-    let explained = explain_bound(&recipe, &sales.bindings, &sales.policy);
-    assert_eq!(explained["bound"]["feasible"], true);
-    assert_eq!(explained["bound"]["reads"][0]["files"], 2);
-    assert!(explained["bound"]["reads"][1].get("files").is_none());
-    let report = sales.succeeds();
-    let run = Counts {
-        manifest: &json!(report.manifest),
-        diagnostics: &report.diagnostics,
-    };
-    for run in [None, Some(run)] {
-        let drawing = draw(&recipe, Some(&sales.bindings), run).unwrap();
-        assert!(drawing.contains("lines-1.csv and 1 more"));
-        assert!(drawing.contains("[\"Files\",\"lines-1.csv, lines-2.csv\"]"));
-    }
 }

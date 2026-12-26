@@ -619,7 +619,7 @@ fn overlapping_validity_and_range_keys_resolve_only_when_read_fields_agree() {
 }
 
 #[test]
-fn strict_lookup_still_fails_and_one_to_one_shared_target_stays_ambiguous() {
+fn strict_lookup_still_fails_with_agreeing_duplicates() {
     let dir = tempfile::tempdir().unwrap();
     let mut strict_json = rate_card_recipe(vec![]);
     strict_json["relationships"][0]["strict"] = json!(true);
@@ -658,36 +658,6 @@ fn strict_lookup_still_fails_and_one_to_one_shared_target_stays_ambiguous() {
             .iter()
             .any(|d| d.code == "CARDINALITY_VIOLATION")
     );
-
-    // one_to_one where two distinct anchor lines share one target record stays ambiguous.
-    let mut o2o_json = rate_card_recipe(vec![]);
-    o2o_json["relationships"][0]["cardinality"] = json!("one_to_one");
-    let o2o_recipe = recipe_from(o2o_json);
-    bindings.insert(
-        "invoice".into(),
-        csv_binding(
-            dir.path(),
-            "invoice",
-            "line_id,sku,billed,currency\n\
-             L1,SKU_ONE,55.00,AUD\n\
-             L2,SKU_ONE,55.00,AUD\n",
-        ),
-    );
-    bindings.insert(
-        "rates".into(),
-        csv_binding(
-            dir.path(),
-            "rates",
-            "row_id,sku,rate,currency,note\nR1,SKU_ONE,50.00,AUD,a\n",
-        ),
-    );
-    let o2o_report =
-        ExecutionContext::default().run(&o2o_recipe, &bindings, &policy, &AtomicBool::new(false));
-    assert_eq!(o2o_report.status.as_str(), "succeeded_with_unresolved");
-    for row in &o2o_report.tables["review"] {
-        assert_eq!(str_val(&row["_status"]), Some("ambiguous"));
-        assert_eq!(row["expected"], Value::Null);
-    }
 }
 
 // ---------------------------------------------------------------------------

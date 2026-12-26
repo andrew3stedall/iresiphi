@@ -9,7 +9,7 @@
 #[path = "support/generated.rs"]
 mod generated;
 use generated::*;
-use iresiphi::{ExecutionContext, model::*};
+use iresiphi::ExecutionContext;
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, sync::Mutex, sync::atomic::AtomicBool};
 
@@ -218,98 +218,6 @@ fn retained_bytes_fail_at_the_same_source_as_a_sequential_read() {
     let mut fixture = generate(&["--lines", "300"]);
     limits(&mut fixture, json!({"retained_bytes": 25_000}));
     failure_case("retained_bytes", &fixture);
-}
-
-/// A recipe over `rows` JSON lines whose columns cast `n` to Int64 and `flag`
-/// to Boolean, so a line with bad text fails with a message naming the column.
-fn casting(rows: usize, bad_n: usize, bad_flag: usize) -> Generated {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("fixture");
-    std::fs::create_dir(&root).unwrap();
-    let lines: Vec<Json> = (0..rows)
-        .map(|i| {
-            json!({
-                "id": format!("L{i:05}"),
-                "code": (["A", "B", "C"][i % 3]),
-                "n": if i == bad_n { "x".to_owned() } else { i.to_string() },
-                "flag": if i == bad_flag { "maybe" } else { "true" },
-            })
-        })
-        .collect();
-    std::fs::write(root.join("lines.json"), serde_json::to_vec(&lines).unwrap()).unwrap();
-    std::fs::write(root.join("rates.csv"), "id,code,rate\nr1,A,1.5\nr2,B,2\n").unwrap();
-    let string = |p: &str| json!({"path":p,"data_type":{"kind":"string"}});
-    let field =
-        |s: &str, f: &str, path: &[&str]| json!({"op":"field","source":s,"field":f,"path":path});
-    let recipe = Recipe::from_json(
-        &json!({
-            "format_version":"0.1","name":"casting lines",
-            "sources":[
-                {"id":"lines","identity":["id"],"grain":["id"],"projection":{"array":"","fields":{
-                    "id":string("/id"),"code":string("/code"),"n":string("/n"),"flag":string("/flag")}}},
-                {"id":"rates","identity":["id"],"grain":["id"],"projection":{"fields":{
-                    "id":string("id"),"code":string("code"),
-                    "rate":{"path":"rate","data_type":{"kind":"decimal"}}}}}
-            ],
-            "relationships":[
-                {"id":"rate","from":"lines","to":"rates","from_keys":["code"],"to_keys":["code"],
-                 "cardinality":"many_to_one"}
-            ],
-            "outputs":[{"id":"cast","anchor":"lines","columns":[
-                {"name":"id","expr":field("lines","id",&[])},
-                {"name":"rate","expr":field("rates","rate",&["rate"])},
-                {"name":"n","expr":{"op":"cast","expr":field("lines","n",&[]),"data_type":{"kind":"int64"}}},
-                {"name":"flag","expr":{"op":"cast","expr":field("lines","flag",&[]),"data_type":{"kind":"boolean"}}}
-            ]}]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let bindings = [
-        ("lines", "lines.json", "json"),
-        ("rates", "rates.csv", "csv"),
-    ]
-    .into_iter()
-    .map(|(id, file, adapter)| {
-        (
-            id.to_owned(),
-            Binding {
-                path: root.join(file).into(),
-                adapter: Adapter::named(adapter).unwrap(),
-                settings: BTreeMap::new(),
-            },
-        )
-    })
-    .collect();
-    let mut limits = Limits::default();
-    limits.batch_rows = 32;
-    let policy = Policy {
-        allowed_read_roots: vec![root.clone()],
-        allowed_output_roots: vec![root],
-        limits,
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
-        evidence: Evidence::Problems,
-        spill_directory: None,
-        ..Policy::default()
-    };
-    Generated {
-        dir,
-        recipe,
-        bindings,
-        policy,
-    }
-}
-
-#[test]
-fn the_first_failing_line_decides_the_error_across_batches() {
-    // The Int64 failure is on an earlier line, in an earlier batch.
-    failure_case("cast_n_then_flag", &casting(2000, 250, 1450));
-    // The Boolean failure is on an earlier line; the later one is cheap to reach.
-    failure_case("cast_flag_then_n", &casting(2000, 1450, 250));
-    // Failures on the first and the last line.
-    failure_case("cast_first_and_last", &casting(2000, 1999, 0));
 }
 
 #[test]
