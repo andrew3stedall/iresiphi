@@ -15,7 +15,10 @@
 //! file is then damaged elsewhere, so the smallest one for each error is also kept as it is, in
 //! `tests/fixtures/broken_files.json`.
 use super::{
-    Case, KINDS, SHEETS, arrays::arrays_case, databases::database, faulty, faulty_json, seeded,
+    Case, KINDS, SHEETS,
+    arrays::{ArraysCase, arrays_case, faulty_arrays},
+    databases::database,
+    faulty, faulty_json, seeded,
 };
 use crate::adapters::{
     bindings::binding_identity,
@@ -57,6 +60,12 @@ const LIMITS: [(&str, Set); 8] = [
     ("json_depth", |limits, to| limits.json_depth = to),
 ];
 
+/// Limits that change how a file is read too.
+const OTHER_LIMITS: [(&str, Set); 2] = [
+    ("engine_bytes", |limits, to| limits.engine_bytes = to),
+    ("batch_rows", |limits, to| limits.batch_rows = to),
+];
+
 /// Limits that do not depend on the memory of the machine.
 fn limits() -> Limits {
     Limits {
@@ -77,15 +86,8 @@ fn input_of(name: &str) -> Input {
     let (kind, seed) = name.rsplit_once(' ').unwrap();
     let seed = seed.parse().unwrap();
     match kind {
-        "arrays" => {
-            let case = arrays_case(seed).0;
-            Input {
-                sources: vec![case.source],
-                adapter: case.adapter,
-                settings: case.settings,
-                files: case.files,
-            }
-        }
+        "arrays" => arrays_case(seed).0.into(),
+        "faulty arrays" => faulty_arrays(seed).0.into(),
         "faulty csv" => faulty(seed).0.into(),
         "faulty json" => faulty_json(seed).0.into(),
         "tables" => {
@@ -108,6 +110,17 @@ impl From<Case> for Input {
             sources: case.sources,
             adapter: case.adapter,
             settings: case.settings,
+        }
+    }
+}
+
+impl From<ArraysCase> for Input {
+    fn from(case: ArraysCase) -> Self {
+        Self {
+            sources: vec![case.source],
+            adapter: case.adapter,
+            settings: case.settings,
+            files: case.files,
         }
     }
 }
@@ -371,7 +384,8 @@ fn check_faulty(kind: &str, limits_of: impl Fn(u64) -> Vec<(&'static str, usize)
         let input = input_of(name);
         let mut limits = limits();
         for (limit, to) in limits_of(name.rsplit(' ').next().unwrap().parse().unwrap()) {
-            let (_, set) = LIMITS.iter().find(|(own, _)| *own == limit).unwrap();
+            let mut all = LIMITS.iter().chain(&OTHER_LIMITS);
+            let (_, set) = all.find(|(own, _)| *own == limit).unwrap();
             set(&mut limits, to);
         }
         let found = read_every_way(name, &input, &limits);
@@ -387,6 +401,11 @@ fn faulty_csv_files_are_refused_as_they_were() {
 #[test]
 fn faulty_json_files_are_refused_as_they_were() {
     check_faulty("faulty json", |seed| faulty_json(seed).1);
+}
+
+#[test]
+fn faulty_arrays_are_refused_as_they_were() {
+    check_faulty("faulty arrays", |seed| faulty_arrays(seed).1);
 }
 
 #[test]

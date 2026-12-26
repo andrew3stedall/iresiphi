@@ -441,3 +441,106 @@ pub(in crate::adapters) struct ArraysCase {
     pub(in crate::adapters) settings: serde_json::Value,
     pub(in crate::adapters) files: Vec<Vec<u8>>,
 }
+
+/// Files in which much is wrong, and limits that some of them are beyond.
+pub(in crate::adapters) fn faulty_arrays(seed: u64) -> (ArraysCase, Vec<(&'static str, usize)>) {
+    let mut random = Random((seed + 1) * 15_485_863);
+    (0..3).for_each(|_| _ = random.next());
+    let way = random.pick(&[Way::Parquet, Way::Parquet, Way::File, Way::Stream]);
+    let wrong = random.pick(&[12, 60, 400, 4000, 100_000]);
+    let mut writer = Writer {
+        random,
+        style: Style { odd: 12, wrong },
+        text: String::new(),
+    };
+    let mut source = flat("flat", None);
+    let fields = source["projection"]["fields"].as_object_mut().unwrap();
+    for field in fields.values_mut() {
+        let name = field["path"].as_str().unwrap().rsplit('/').next().unwrap();
+        field["path"] = format!("/{name}").into();
+        if writer.random.one_in(12) {
+            field["nullable"] = (field["nullable"] != true).into();
+        }
+        if writer.random.one_in(60) {
+            let kind = ["string", "int64", "decimal", "date", "boolean", "timestamp"];
+            field["data_type"]["kind"] = writer.random.pick(&kind).into();
+        }
+        if writer.random.one_in(200) {
+            field["header"] = true.into();
+        }
+    }
+    if writer.random.one_in(4) {
+        fields.insert("again".into(), field("/age", "int64"));
+    }
+    if writer.random.one_in(30) {
+        // An unread column of any type can be read as a text.
+        fields.insert("more".into(), field("/more", "string"));
+    }
+    let naive = writer.random.one_in(3);
+    let mut number = 0;
+    let files = (0..writer.random.pick(&[1, 1, 1, 2, 3])).map(|_| {
+        // What is wrong with the names is rare, or nothing else would be found.
+        let batches = batches(&mut writer, way, naive, &mut number);
+        let mut file = written(&mut writer, way, &batches);
+        if writer.random.one_in(4) {
+            for _ in 0..writer.random.pick(&[1, 1, 3]) {
+                let at = writer.random.below(file.len());
+                match writer.random.below(8) {
+                    0 => file.truncate(at.max(1)),
+                    _ => file[at] ^= 1 << writer.random.below(8),
+                }
+            }
+        }
+        file
+    });
+    let files: Vec<_> = files.collect();
+    let random = &mut writer.random;
+    let size: usize = files.iter().map(Vec::len).sum();
+    let mut limits = Vec::new();
+    if random.one_in(2) {
+        limits.push(random.pick(&[
+            ("field_bytes", 20),
+            ("field_bytes", 16),
+            ("field_bytes", 9),
+            ("field_bytes", 4),
+            ("lookup_rows", 2),
+            ("lookup_rows", 20),
+            ("lookup_rows", 100),
+            ("engine_bytes", 100),
+            ("engine_bytes", 1000),
+            ("engine_bytes", 5000),
+            ("engine_bytes", 20_000),
+            ("engine_bytes", 100_000),
+            ("batch_rows", 1),
+            ("batch_rows", 7),
+            ("file_bytes", size / 2),
+        ]));
+        if files.len() == 1 && random.one_in(8) {
+            limits.push(("input_bytes", size - 1));
+        }
+    }
+    let mut settings = match random.one_in(20) {
+        true => serde_json::from_str(random.pick(&[
+            r#"{"date_format":"DD"}"#,
+            r#"{"date_format":"DD/MM/YYYY"}"#,
+            r#"{"date_format":{"none":"DD/MM/YYYY"}}"#,
+            r#"{"number_format":{"thousands":","}}"#,
+            r#"{"unknown":1}"#,
+        ]))
+        .unwrap(),
+        false => serde_json::json!({}),
+    };
+    if naive {
+        settings["timezone"] = "Europe/Amsterdam".into();
+    }
+    let case = ArraysCase {
+        files,
+        source,
+        adapter: match way {
+            Way::Parquet => Adapter::Parquet,
+            _ => Adapter::Arrow,
+        },
+        settings,
+    };
+    (case, limits)
+}
