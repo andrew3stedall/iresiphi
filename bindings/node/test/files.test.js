@@ -46,6 +46,9 @@ test('each file type', async t => {
   const sheet = rsp.recipe('x', rsp.output('out', {oneRowPer: rows, columns: {amount: rows.amount}}));
   const result = await rsp.run(sheet, {enrichment: rsp.xlsx('test/fixtures/enrichment.xlsx', {sheet: 'Review'})});
   assert.ok(result.rowCount('out') > 0n && [...result.rows('out')].every(row => typeof row.amount === 'string'));
+  assert.deepEqual(rsp.xlsx('a.xlsx', {range: 'Orders', headerRow: 2}).settings, {range: 'Orders', header_row: 2});
+  const first = await rsp.run(sheet, {enrichment: rsp.xlsx('test/fixtures/enrichment.xlsx', {sheet: 1})});
+  assert.deepEqual(first.rows('out'), result.rows('out'));
   assert.deepEqual(rsp.xlsx('a.xlsx', {sheet: 'S', excelDates: ['day'], decimalQuantization: {x: {scale: 2, rounding: 'half_even'}}}).settings,
     {sheet: 'S', header_row: 1, excel_dates: ['day'], decimal_quantization: {x: {scale: 2, rounding: 'half_even'}}});
 });

@@ -175,7 +175,8 @@ impl<'a, 'r> Reading<'a, 'r> {
                 let row = dialect.as_ref().map_or(0, |dialect| dialect.header_row);
                 ("record:".to_owned(), row as u64)
             }
-            Layout::Sheet(sheet) => (format!("{}!", sheet.sheet), sheet.header_row as u64 + 1),
+            // Each row has a number of its own, and each file says which sheet it is in.
+            Layout::Sheet(_) => (String::new(), 0),
             Layout::Arrays => ("record:".to_owned(), 0),
             // Each record of a table has a number of its own.
             Layout::Tables => ("rowid:".to_owned(), 0),
@@ -210,11 +211,15 @@ impl<'a, 'r> Reading<'a, 'r> {
         let id: Arc<str> = source.id.as_str().into();
         let unknown: Arc<str> = "".into();
         let references = (1..).zip(files).map(|(number, file)| {
+            let mut location = SourceReference::start_in_file(&binding.path, number);
+            if let Some(workbook) = &file.workbook {
+                location += &format!("{}!", workbook.sheet);
+            }
             let reference = SourceReference {
                 source: Arc::clone(&id),
                 binding: Arc::clone(&self.group.identities[at]),
                 fingerprint: Arc::clone(&unknown),
-                location: SourceReference::start_in_file(&binding.path, number),
+                location,
             };
             let formulas = file.workbook.as_ref();
             let formulas = formulas.and_then(|workbook| workbook.formulas.clone());

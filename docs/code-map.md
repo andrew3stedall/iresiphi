@@ -127,6 +127,8 @@ the order of the recipe and file by file, although they were read at the same ti
   The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile (it does not currently execute pushed filters at the source).
   `ndjson.rs` first turns lines into a JSON array, and `encodings.rs` turns the text of a
   CSV file into UTF-8.
+- `xlsx_place.rs` finds the cells of a workbook that a binding names by a sheet, a named
+  range or a table, for both ways to read it.
 - `csv_settings.rs` and `xlsx_settings.rs` read the settings of a binding, and
   `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
@@ -229,7 +231,7 @@ the finished directory into place in one step.
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
 | `adapters/decode.rs` | Collecting decoded records and value errors in file order |
 | `adapters/temporary_files.rs` | The temporary files of a relationship whose keys do not fit in `limits.engine_bytes` |
-| `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_values.rs` | Checking a workbook, its settings, and its cells |
+| `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_place.rs`, `xlsx_values.rs` | Checking a workbook, its settings, which cells it reads, and their values |
 | `engine/totals.rs` | Totals of every numeric column |
 | `engine/unwritten.rs` | Stopping workers once evidence is certain to exceed its limit |
 

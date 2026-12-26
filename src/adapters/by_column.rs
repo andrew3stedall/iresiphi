@@ -171,8 +171,7 @@ impl Layout {
             }
             Adapter::Xlsx => {
                 let settings = xlsx_settings(source, binding).ok()?;
-                // The names of the columns have to be near the start of the sheet.
-                (settings.header_row < 1000).then_some(Self::Sheet(settings))
+                Some(Self::Sheet(settings))
             }
             Adapter::Parquet | Adapter::Arrow => {
                 // The length of a number is not compared with the limit.
@@ -562,6 +561,8 @@ impl ReadOf {
 
 /// What a workbook says beside its values.
 struct Workbook {
+    /// The sheet that was read, which can have another name in each file.
+    sheet: String,
     /// What the cells that each field is read from have in common.
     columns: Vec<SheetColumn>,
     /// The bytes that its parts expand to.

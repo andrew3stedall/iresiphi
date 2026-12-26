@@ -301,7 +301,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         let after = move |crew: &Crew<'a>, all: Vec<Read<OfWorkbook>>| {
             let all = all.into_iter().collect::<Read<Vec<_>>>();
             let file = done.text.slice(..done.len);
-            let records = all.and_then(|all| whole_sheet(all, file, settings, (limits, cancel)));
+            let records = all.and_then(|all| whole_sheet(all, file, (limits, cancel)));
             done.done(crew, records);
         };
         let gather = Gather::new(1, after);
@@ -317,7 +317,12 @@ impl<'a, 'r> Reading<'a, 'r> {
         };
         let expand = || {
             let bytes = large.text.slice(..large.len);
-            let package = Arc::new(Package::open(bytes, &settings.sheet, limits, cancel)?);
+            let package = Arc::new(Package::open(bytes, &settings.wanted, limits, cancel)?);
+            let place = &package.place;
+            // The names of the columns have to be near the start of the sheet.
+            if place.header_row >= 1000 {
+                return Err(GiveUp);
+            }
             // Together the workbooks of a run may expand to as much as one of them.
             let expanded = package.expanded;
             let all = self.expanded.fetch_add(expanded, Ordering::Relaxed) + expanded;
@@ -339,7 +344,13 @@ impl<'a, 'r> Reading<'a, 'r> {
             let source = (self.group.sources[0].0, &self.group.formats[0]);
             let cells = (self.sizes.part >> 8).max(24);
             let book = Arc::new(book);
-            let mut reader = SheetReader::new(source, settings, (limits, cancel), cells, book);
+            let mut reader = SheetReader::new(
+                source,
+                (settings, place.clone()),
+                (limits, cancel),
+                cells,
+                book,
+            );
             let empty = || lock(&self.pieces).pop().unwrap_or_default();
             let mut top: Option<Top> = None;
             let take = |piece: Piece, last: bool| {
@@ -360,11 +371,12 @@ impl<'a, 'r> Reading<'a, 'r> {
                 }));
                 Ok(())
             };
-            let header = settings.header_row as usize + 1;
+            let header = place.header_row as usize + 1;
             package.read_sheet(|sheet, size| {
                 sheet::pieces(sheet, (size, self.sizes.part), header, empty, take)
             })?;
             let workbook = Workbook {
+                sheet: place.sheet.clone(),
                 columns: reader.columns(),
                 expanded,
                 recalculates: package.recalculates,
@@ -643,7 +655,6 @@ const WAITING_BATCHES: usize = 16;
 fn whole_sheet(
     all: Vec<OfWorkbook>,
     file: Bytes,
-    settings: &XlsxSettings,
     (limits, cancel): (&Limits, &AtomicBool),
 ) -> Read<Records> {
     let (mut top, mut pieces) = (None, Vec::with_capacity(all.len()));
@@ -660,7 +671,7 @@ fn whole_sheet(
     // The sheet without its rows.
     let mut sheet = top.before;
     // The number that the next record has, and the least that the next row can have.
-    let mut next = settings.header_row + 2;
+    let mut next = top.row + 2;
     let mut least = next;
     let mut parts = Vec::with_capacity(pieces.len());
     for (rows, mut part) in pieces {
@@ -690,7 +701,7 @@ fn whole_sheet(
         if workbook.recalculates {
             return Err(GiveUp);
         }
-        let sheet = settings.sheet.clone();
+        let sheet = workbook.sheet.clone();
         let read = Formulas::new(file.len(), move || formulas(file, &sheet));
         workbook.formulas = Some(Arc::new(read));
     }
