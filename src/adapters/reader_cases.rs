@@ -3,6 +3,7 @@
 pub(super) mod arrays;
 mod csv;
 pub(super) mod databases;
+mod expected;
 mod json;
 pub(super) mod workbooks;
 
@@ -244,6 +245,47 @@ pub(super) const NOT_UTF8: &str = "\u{f8ff}";
 pub(super) const KINDS: usize = SHEETS + workbooks::KINDS;
 pub(super) const CSV: usize = 8;
 pub(super) const SHEETS: usize = 11;
+
+/// The case of a `seed`: mostly plain, then with what is unusual, then also with what is wrong.
+pub(super) fn seeded(kind: usize, seed: u64) -> Case {
+    let (odd, wrong) = [
+        (usize::MAX, usize::MAX),
+        (40, usize::MAX),
+        (8, usize::MAX),
+        (30, 400),
+    ][seed as usize % 4];
+    let mut writer = Writer {
+        random: Random((seed + 1) * 7919 + kind as u64 * 104_729),
+        style: Style { odd, wrong },
+        text: String::new(),
+    };
+    (0..3).for_each(|_| _ = writer.random.next());
+    case(kind, &mut writer)
+}
+
+impl Case {
+    /// The bytes of each file.
+    pub(super) fn encoded(&self) -> Vec<Vec<u8>> {
+        let files = self.files.iter().map(|text| {
+            let mut bytes = Vec::new();
+            for (nth, piece) in text.split(NOT_UTF8).enumerate() {
+                bytes.extend((nth > 0).then_some(0xff));
+                match self.settings["encoding"].as_str() {
+                    Some("utf-16le") => {
+                        bytes.extend(piece.encode_utf16().flat_map(u16::to_le_bytes));
+                    }
+                    Some(_) => bytes.extend(&*encoding_rs::WINDOWS_1252.encode(piece).0),
+                    None => bytes.extend(piece.as_bytes()),
+                }
+            }
+            match self.adapter {
+                Adapter::Xlsx => workbooks::workbook(&bytes),
+                _ => bytes,
+            }
+        });
+        files.collect()
+    }
+}
 
 /// Write one byte of a file wrong, or leave out the rest of it from there.
 pub(super) fn break_a_file(files: &mut [String], writer: &mut Writer, bytes_of_syntax: &[u8]) {
