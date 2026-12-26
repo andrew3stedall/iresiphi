@@ -290,7 +290,7 @@ pub(super) struct CloudInputs(Mutex<CloudReads>);
 
 #[derive(Default)]
 struct CloudReads {
-    files: std::collections::BTreeMap<PathBuf, Result<Input>>,
+    files: std::collections::BTreeMap<PathBuf, CloudRead>,
     total: usize,
 }
 
@@ -300,44 +300,48 @@ pub(super) fn cloud_uri(file: &SourceFile) -> Option<&str> {
         .filter(|uri| super::cloud_auth::is_cloud_uri_str(uri))
 }
 
+/// What reading a cloud input gave.
+#[derive(Clone)]
+pub(super) struct CloudRead {
+    pub(super) input: Result<Input>,
+    /// How many bytes count toward the limit on all input, also of one that failed.
+    pub(super) counts: usize,
+    /// Whether whoever asks for the input next gets the same bytes.
+    pub(super) is_kept: bool,
+}
+
 impl CloudInputs {
+    /// Read an input that may be read by several sources, as though it were the only one.
     pub(super) fn open(
         &self,
         file: &SourceFile,
         policy: &Policy,
         cancel: &AtomicBool,
-    ) -> Result<Input> {
-        if let Some(cached) = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .files
-            .get(file.name())
-            .cloned()
-        {
-            return cached;
+    ) -> CloudRead {
+        let held = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = held().files.get(file.name()).cloned();
+        if let Some(kept) = kept {
+            return kept;
         }
-        let mut own_total = 0;
-        let read = read_bytes_observed(file, policy, &mut own_total, cancel);
-        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cached) = cache.files.get(file.name()) {
-            return cached.clone();
+        let mut counts = 0;
+        let input = read_bytes_observed(file, policy, &mut counts, cancel);
+        let mut cache = held();
+        if let Some(kept) = cache.files.get(file.name()) {
+            return kept.clone();
         }
-        match &read {
-            Ok(input) => {
-                let next = cache.total.saturating_add(input.bytes.len());
-                // The ordered reader accounts against the aggregate budget in source order.
-                limit(
-                    next <= policy.limits.input_bytes,
-                    "aggregate encoded input bytes",
-                )?;
-                cache.total = next;
-                cache.files.insert(file.name().clone(), read.clone());
-            }
-            Err(error) if !matches!(error.code.as_str(), "RESOURCE_LIMIT" | "CANCELLED") => {
-                cache.files.insert(file.name().clone(), read.clone());
-            }
-            Err(_) => {}
+        let size = input.as_ref().map_or(0, |input| input.bytes.len());
+        let is_kept = match &input {
+            Ok(_) => cache.total.saturating_add(size) <= policy.limits.input_bytes,
+            Err(error) => !matches!(error.code.as_str(), "RESOURCE_LIMIT" | "CANCELLED"),
+        };
+        let read = CloudRead {
+            input,
+            counts,
+            is_kept,
+        };
+        if is_kept {
+            cache.total += size;
+            cache.files.insert(file.name().clone(), read.clone());
         }
         read
     }
@@ -352,8 +356,8 @@ impl CloudInputs {
         check_cancel(cancel)?;
         if cloud_uri(file).is_some() {
             let cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(input) = cache.files.get(file.name()) {
-                let input = input.clone()?;
+            if let Some(kept) = cache.files.get(file.name()) {
+                let input = kept.input.clone()?;
                 *total = total.saturating_add(input.bytes.len());
                 limit(
                     *total <= policy.limits.input_bytes,
@@ -517,7 +521,6 @@ pub(super) fn read_large(
         "encoded file bytes",
     )?;
     let size = before.len() as usize;
-    let changed = || err("SOURCE_CHANGED", "source changed while reading");
     let ended = |cause: &std::io::Error| cause.kind() == std::io::ErrorKind::UnexpectedEof;
     // The system gives such memory as zeros, and a thread that writes to it first takes the
     // time that this takes.
@@ -528,31 +531,37 @@ pub(super) fn read_large(
         let mut pieces = pieces.lock().unwrap_or_else(PoisonError::into_inner);
         pieces.next()
     };
-    let read = || -> Result<()> {
+    // Whether the file has as many bytes as the system says.
+    let read = || -> Result<bool> {
         while let Some((at, piece)) = next() {
             check_cancel(cancel)?;
-            read_exact_at(&file, piece, at).map_err(|cause| match ended(&cause) {
-                true => changed(),
-                false => io_error(cause),
-            })?;
+            match read_exact_at(&file, piece, at) {
+                Err(cause) if ended(&cause) => return Ok(false),
+                read => read.map_err(io_error)?,
+            }
         }
-        Ok(())
+        Ok(true)
     };
-    std::thread::scope(|scope| {
+    let is_whole = std::thread::scope(|scope| {
         let others = (1..threads).map_while(|_| crate::parallel::spawn(scope, read));
         let others: Vec<_> = others.collect();
         let own = read();
-        others.into_iter().fold(own, |read, thread| {
-            read.and(thread.join().unwrap_or_else(|panic| resume_unwind(panic)))
+        others.into_iter().fold(own, |all, thread| {
+            let read = thread.join().unwrap_or_else(|panic| resume_unwind(panic));
+            Ok(all? & read?)
         })
     })?;
-    // It ends where it ended before.
-    match read_exact_at(&file, &mut [0], before.len()) {
-        Err(cause) if ended(&cause) => {}
-        Err(cause) => return Err(io_error(cause)),
-        Ok(()) => return Err(changed()),
-    }
+    let ends = match read_exact_at(&file, &mut [0], before.len()) {
+        Err(cause) if ended(&cause) => true,
+        read => read.map(|()| false).map_err(io_error)?,
+    };
     unchanged(&file, &before)?;
+    if is_whole && ends {
+        return Ok((buffer, size));
+    }
+    // The system does not know its size.
+    let size = read_into(path, policy, padding, cancel, (&mut buffer, 0))?;
+    buffer.truncate(size + padding);
     Ok((buffer, size))
 }
 
@@ -572,31 +581,35 @@ pub(super) fn read_into(
         before.len() <= policy.limits.file_bytes as u64,
         "encoded file bytes",
     )?;
-    let size = before.len() as usize;
-    // One byte more than the file has shows that it ends there.
-    let needed = start + size + padding.max(1);
-    if buffer.len() < needed {
-        buffer.resize(needed, 0);
-    }
-    let buffer = &mut buffer[start..needed];
-    let mut end = 0;
+    let mut end = start;
+    // One byte more than the file has shows that it ends there. The system does not know the
+    // size of every file, so there can be more.
+    let mut room = start + before.len() as usize + padding.max(1);
     loop {
         check_cancel(cancel)?;
-        let to = (end + READ_BYTES).min(size + 1);
+        if end == room {
+            room += READ_BYTES;
+        }
+        if buffer.len() < room {
+            buffer.resize(room, 0);
+        }
+        let to = room.min(end + READ_BYTES);
         match file.read(&mut buffer[end..to]).map_err(io_error)? {
             0 => break,
             read => end += read,
         }
-        if end > size {
-            break;
-        }
+        limit(
+            end - start <= policy.limits.file_bytes,
+            "encoded file bytes",
+        )?;
     }
     unchanged(&file, &before)?;
-    if end != size {
-        return Err(err("SOURCE_CHANGED", "source changed while reading"));
+    room = room.max(end + padding);
+    if buffer.len() < room {
+        buffer.resize(room, 0);
     }
-    buffer[size..].fill(0);
-    Ok(size)
+    buffer[end..room].fill(0);
+    Ok(end - start)
 }
 
 #[cfg(unix)]

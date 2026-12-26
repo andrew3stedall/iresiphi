@@ -195,7 +195,7 @@ impl Places {
         let mut left_out = vec![0; files.len()];
         let mut rows = 0;
         // The elements of the file that the parts before this one read.
-        let (mut current, mut elements) = (None, 0);
+        let (mut current, mut elements) = (None, 0u64);
         for part in parts.into_iter().flatten() {
             if current != Some(part.file) {
                 (current, elements) = (Some(part.file), 0);
@@ -211,10 +211,10 @@ impl Places {
             let before = nest.around.len();
             nest.around.extend_from_slice(&part.nest.around);
             let outermost = nest.around[before..].iter_mut().step_by(depth.max(1));
-            outermost.for_each(|index| *index += elements);
+            outermost.for_each(|index| *index += elements as u32);
             let runs = part.numbered.starts.iter().zip(&part.numbered.numbers);
             let first = match part.counts_elements {
-                true => steps.first + u64::from(elements),
+                true => steps.first + elements,
                 false => 0,
             };
             runs.for_each(|(start, number)| {
@@ -222,7 +222,7 @@ impl Places {
             });
             left_out[part.file] += part.left_out;
             rows += part.rows;
-            elements += part.elements;
+            elements += u64::from(part.elements);
         }
         Self {
             steps,

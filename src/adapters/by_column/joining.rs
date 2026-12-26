@@ -1,15 +1,19 @@
-//! Make the table of a source from the parts that several threads read.
-use super::{Done, GiveUp, Layout, Outcomes, Read, ReadOf, Reading};
+//! Make the table of a source from the parts that several threads read, or say what is wrong
+//! first with its files.
+use super::pieces::Failure;
+use super::takes::boxed;
+use super::{Done, Layout, Outcomes, ReadOf, Reading, lock};
 use crate::adapters::{
     FileRead, SourceRead,
-    bindings::{adapter_capabilities, declared_format},
+    bindings::{adapter_capabilities, declared_format, in_file},
+    budgets::limit,
     leave_out::LEAVE_OUT,
-    loading::Load,
-    micros,
+    loading::{Load, Outcome},
+    micros, tag_source,
     values::projected_names,
 };
 use crate::columns::{
-    Column, FilePlaces, FileReference, Filling, Part, Places, Steps, Table, apart,
+    Column, FilePlaces, FileReference, Filling, NOWHERE, Part, Places, Steps, Table, apart,
 };
 use crate::held::{ColumnRows, HeldRows};
 use crate::model::*;
@@ -31,9 +35,11 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// Make a table for each source from what the threads read.
     pub(super) fn join(&'a self, crew: &Crew<'a>, read: Vec<Done>, done: &'a Outcomes) {
         let mut files = Vec::with_capacity(self.group.files.len());
+        let mut failure = None;
         let mut of_source: Vec<Vec<Part>> = self.group.sources.iter().map(|_| vec![]).collect();
         for one in read {
             files.extend(one.files);
+            failure = one.failure.map(|failure| (files.len() - 1, failure));
             for parts in one.parts {
                 for (all, part) in of_source.iter_mut().zip(parts) {
                     all.push(part);
@@ -44,27 +50,40 @@ impl<'a, 'r> Reading<'a, 'r> {
         for (at, parts) in of_source.into_iter().enumerate() {
             let files = Arc::clone(&files);
             let (columns, places) = apart(parts);
-            // The position of the first record of each file.
             let mut rows = vec![0; files.len()];
             for part in places.iter().flatten() {
-                rows[part.file] += part.rows as u32;
+                rows[part.file] += part.rows;
             }
+            let failure = match self.group.has_one_reader() {
+                true => self.beyond_rows(at, &rows, failure.take()),
+                false => None,
+            };
+            let count = rows.iter().sum::<usize>();
+            if let Some((_, failure)) = &failure
+                && (count == 0 || count >= NOWHERE as usize)
+            {
+                let error = failure.stop.clone().expect("no record can have failed");
+                let (table, file) = (None, files.len() - 1);
+                self.fail(at, table, (file, Failure::of(error)), &files, done);
+                continue;
+            }
+            // The position of the first record of each file.
             let starts = rows.into_iter().scan(0, |start, rows| {
-                *start += rows;
-                Some(*start - rows)
+                *start += rows as u32;
+                Some(*start - rows as u32)
             });
             let starts: Arc<Vec<u32>> = Arc::new(starts.collect());
             let columns = columns.into_iter().enumerate();
             let columns = columns.map(|(field, parts)| Unjoined::Column(field, parts));
             let all = std::iter::once(Unjoined::Places(places)).chain(columns);
-            let read = Arc::clone(&files);
+            let (read, firsts) = (Arc::clone(&files), Arc::clone(&starts));
             let join = move |one| match one {
                 Unjoined::Places(parts) => {
                     let references = self.references(at, &read);
                     Joined::Places(Places::new(self.steps(at), references, parts))
                 }
                 Unjoined::Column(field, parts) => {
-                    let cells = read.iter().zip(&*starts).filter_map(|(file, start)| {
+                    let cells = read.iter().zip(&*firsts).filter_map(|(file, start)| {
                         let columns = &file.workbook.as_ref()?.columns;
                         Some((*start, columns[field].clone()))
                     });
@@ -82,16 +101,80 @@ impl<'a, 'r> Reading<'a, 'r> {
                 let places = places.expect("places are joined like a column");
                 let names = projected_names(self.group.sources[at].0);
                 let table = Table::new(names, columns, places.rows(), places);
-                self.check(crew, at, Arc::new(table), files, done);
+                match failure {
+                    Some((file, failure)) => {
+                        let table = Some((&table, starts[file] as usize));
+                        self.fail(at, table, (file, failure), &files, done);
+                    }
+                    None => self.check(crew, at, Arc::new(table), files, done),
+                }
             });
         }
+    }
+
+    /// What is wrong first with source `at`, whose files have so many `rows`: that there are
+    /// more than a source may have, or `failure`, which is that of the last file.
+    fn beyond_rows(
+        &self,
+        at: usize,
+        rows: &[usize],
+        failure: Option<(usize, Failure)>,
+    ) -> Option<(usize, Failure)> {
+        let most = self.reader.row_limit(self.group.sources[at].0);
+        // The position of a record has to fit in 32 bits, with one to spare for none.
+        let (most, what) = match most <= NOWHERE as usize {
+            true => (most, "source row count"),
+            false => (NOWHERE as usize, "more than 4294967294 records"),
+        };
+        let mut all = 0;
+        for (file, rows) in rows.iter().enumerate() {
+            let failure = failure.as_ref().filter(|(failed, _)| *failed == file);
+            all += failure.map_or(*rows, |(_, failure)| failure.usable);
+            if let Err(error) = limit(all <= most, what) {
+                return Some((file, Failure::of(boxed(error))));
+            }
+        }
+        failure
+    }
+
+    /// Say what is wrong with a file of source `at`. `table` has the records up to that, and
+    /// the position of the first one of the file.
+    fn fail(
+        &self,
+        at: usize,
+        table: Option<(&Table, usize)>,
+        (file, failure): (usize, Failure),
+        files: &[ReadOf],
+        done: &Outcomes,
+    ) {
+        let (source, binding) = self.group.sources[at];
+        let error = match (failure.stop, table) {
+            (Some(error), _) => *error,
+            (None, Some((table, first))) => {
+                let place = |row| table.places().reference(first + row);
+                let failures = failure.failures.placed(place);
+                let failed = failures.finish(self.reader.policy);
+                failed.expect_err("something is wrong with the file")
+            }
+            (None, None) => unreachable!("a record that failed is in the table"),
+        };
+        let error = tag_source(in_file(error, &binding.path, file + 1), &source.id);
+        let outcome = Outcome {
+            files: self.uses(at, files),
+            held: table.map_or(0, |(table, _)| table.held_bytes()),
+            load: Err(error),
+        };
+        lock(done).insert(source.id.clone(), outcome);
     }
 
     /// How the records of a source are located in its documents.
     fn steps(&self, at: usize) -> Steps {
         // The number of a record is that of its line, or of its row in the sheet.
         let (before, header) = match &self.group.layout {
-            Layout::Csv(dialect) => ("record:".to_owned(), dialect.header_row as u64),
+            Layout::Csv(dialect, _) => {
+                let row = dialect.as_ref().map_or(0, |dialect| dialect.header_row);
+                ("record:".to_owned(), row as u64)
+            }
             // Each row has a number of its own, and each file says which sheet it is in.
             Layout::Sheet(_) => (String::new(), 0),
             Layout::Arrays => ("record:".to_owned(), 0),
@@ -146,7 +229,7 @@ impl<'a, 'r> Reading<'a, 'r> {
     }
 
     /// What the run keeps of a source that is read and checked.
-    pub(super) fn load(&self, at: usize, table: Arc<Table>, files: &[ReadOf]) -> Read<Load> {
+    pub(super) fn load(&self, at: usize, table: Arc<Table>, files: &[ReadOf]) -> Result<Load> {
         let (source, binding) = self.group.sources[at];
         let mut rows = vec![0; files.len()];
         table.places().count_files(&mut rows);
@@ -186,7 +269,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             adapter: binding.adapter,
             capabilities: adapter_capabilities(binding.adapter, document),
             binding: self.group.identities[at].to_string(),
-            formats: declared_format(source, binding).map_err(|_| GiveUp)?,
+            formats: declared_format(source, binding).map_err(|e| tag_source(e, &source.id))?,
             fingerprint: String::new(),
             bytes_read: reads.iter().map(|file| file.bytes_read).sum(),
             shared_read: self.reader.shared_with(source, binding, document),

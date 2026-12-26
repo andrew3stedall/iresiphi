@@ -97,7 +97,7 @@ impl<'a> TableReader<'a> {
         let table = table.ok_or(GiveUp)?;
         let (takes, names) = takes_of_columns(source, binding.adapter, formats);
         let column = |name: &str| table.columns.iter().position(|column| column.name == name);
-        let uses = Use::of_columns(table.columns.len(), column, &names)?;
+        let uses = Use::of_columns(table.columns.len(), column, &names).ok_or(GiveUp)?;
         let mut reader = Self {
             pages: Pages::of(image)?,
             field_bytes: limits.field_bytes,
@@ -294,7 +294,8 @@ impl<'a> TableReader<'a> {
             ..
         } = self;
         let rowids = || block.rowids.iter().copied();
-        self.rowids.each(takes, |take| take.integers(rowids()))?;
+        self.rowids
+            .try_each(takes, |take| take.integers(rowids()))?;
         for (first, slot) in slots.iter().enumerate() {
             let kinds = || block.kinds.iter().skip(first).step_by(slots.len());
             let mut from = 0;
@@ -308,8 +309,8 @@ impl<'a> TableReader<'a> {
                 let places =
                     &block.spans[from * slots.len() + first..=(to - 1) * slots.len() + first];
                 let spans = Spans::new(text, &block.beside, places, slots.len());
-                slot.uses.each(takes, |take| match kind {
-                    Group::Missing => (from..to).try_for_each(|_| take.missing(None)),
+                slot.uses.try_each(takes, |take| match kind {
+                    Group::Missing => Ok((from..to).try_for_each(|_| take.missing(None))?),
                     Group::Whole if !slot.reads_real => {
                         let numbers = spans.numbers().zip(kinds().skip(from));
                         take.integers(numbers.map(|(number, kind)| match *kind {
@@ -356,7 +357,7 @@ fn add_texts(take: &mut Take<'_>, texts: Spans<'_>) -> Read<()> {
     }
     let mut at = 0;
     while at < texts.len() {
-        at += take.texts(texts.after(at), 0)?;
+        at += take.texts(texts.after(at), 0).ok_or(GiveUp)?;
         if at < texts.len() {
             take.text(texts.text(at), Form::Text)?;
             at += 1;

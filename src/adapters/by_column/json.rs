@@ -1084,15 +1084,15 @@ impl<'a> JsonReader<'a> {
         let take = &mut self.takes[column];
         let written = &text[found.start..found.end];
         match found.kind {
-            Kind::Nothing => take.missing(None),
-            Kind::Text => take.text(written, Form::Text),
+            Kind::Nothing => Ok(take.missing(None)?),
+            Kind::Text => Ok(take.text(written, Form::Text)?),
             Kind::Number => take.number(written),
             Kind::True => take.boolean(true),
             Kind::False => take.boolean(false),
             Kind::Escaped => {
                 self.scratch.clear();
                 unescape(text, found.start, found.end, &mut self.scratch)?;
-                take.text(&self.scratch, Form::Text)
+                Ok(take.text(&self.scratch, Form::Text)?)
             }
         }
     }

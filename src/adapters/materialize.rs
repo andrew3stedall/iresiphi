@@ -91,10 +91,11 @@ pub(super) fn read_all(
         cancel,
         ..
     } = *run;
-    let read: BTreeSet<String> = by_column.keys().cloned().collect();
+    let read = by_column.iter().filter(|(_, outcome)| outcome.load.is_ok());
+    let read: BTreeSet<String> = read.map(|(id, _)| id.clone()).collect();
     let remote = bindings
         .iter()
-        .filter(|(source, _)| !read.contains(*source))
+        .filter(|(source, _)| !by_column.contains_key(*source))
         .flat_map(|(_, binding)| binding.path.iter())
         .filter(|file| cloud_uri(file).is_some())
         .map(SourceFile::name)

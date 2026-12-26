@@ -1,14 +1,19 @@
 //! A field whose values a reader puts into a column, and which column of a file it reads.
 use super::super::{
+    column_rows::does_not_fit,
+    err,
     formats::{Format, Formats},
     values::value_from_text,
     xlsx_settings::XlsxSettings,
     xlsx_values::{cell_value, xlsx_observed},
 };
-use super::{GiveUp, Read};
+use super::{Checked, GiveUp, Read};
 use crate::columns::{Cell, DateSystem, Filling, Form, FromNumber, Spans};
 use crate::model::*;
 use calamine::Data;
+
+/// The longest text that a column takes.
+pub(super) const LONGEST_TEXT: usize = (16 << 20) - 1;
 
 /// What becomes of the values of one column of a file: the position of the field that
 /// reads them.
@@ -22,31 +27,41 @@ pub(super) enum Use {
 
 impl Use {
     /// The use of each of `count` columns of a file, by the fields that read those named
-    /// `names`. `column` finds the one with a name.
+    /// `names`. `column` finds the one with a name. None when there is no such column.
     pub(super) fn of_columns(
         count: usize,
         column: impl Fn(&str) -> Option<usize>,
         names: &[&str],
-    ) -> Read<Vec<Self>> {
+    ) -> Option<Vec<Self>> {
         let mut uses = vec![Self::Pass; count];
         for (field, name) in (0..).zip(names) {
-            let of_column = &mut uses[column(name).ok_or(GiveUp)?];
+            let of_column = &mut uses[column(name)?];
             *of_column = match of_column {
                 Self::Pass => Self::One(field),
                 Self::One(other) => Self::Several([*other, field].into()),
                 Self::Several(all) => Self::Several(all.iter().copied().chain([field]).collect()),
             };
         }
-        Ok(uses)
+        Some(uses)
     }
 
     /// Do `add` with each field that reads the column.
     #[inline(always)]
-    pub(super) fn each<T>(
+    pub(super) fn each<T>(&self, takes: &mut [T], mut add: impl FnMut(&mut T)) {
+        let done = self.try_each(takes, |take| {
+            add(take);
+            Ok::<_, std::convert::Infallible>(())
+        });
+        let Ok(()) = done;
+    }
+
+    /// Do `add` with each field that reads the column, up to one that fails.
+    #[inline(always)]
+    pub(super) fn try_each<T, E>(
         &self,
         takes: &mut [T],
-        mut add: impl FnMut(&mut T) -> Read<()>,
-    ) -> Read<()> {
+        mut add: impl FnMut(&mut T) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
         match self {
             Self::Pass => Ok(()),
             Self::One(field) => add(&mut takes[*field as usize]),
@@ -113,20 +128,24 @@ impl<'a> Take<'a> {
 
     /// Add the value that `text`, valid UTF-8, says.
     #[inline]
-    pub(super) fn text(&mut self, text: &[u8], form: Form) -> Read<()> {
+    pub(super) fn text(&mut self, text: &[u8], form: Form) -> Checked<()> {
         if self.converted {
             return self.convert(text, form);
         }
-        self.filling.push_text(text, form).ok_or(GiveUp)
+        match self.filling.push_text(text, form) {
+            Some(()) => Ok(()),
+            None => self.convert(text, form),
+        }
     }
 
     /// Add the values that `texts` say, up to the first that [`Filling::push_spans`] leaves.
     /// Gives how many.
-    pub(super) fn texts(&mut self, texts: Spans<'_>, leave: u32) -> Read<usize> {
+    /// None when one of them is longer than [`LONGEST_TEXT`].
+    pub(super) fn texts(&mut self, texts: Spans<'_>, leave: u32) -> Option<usize> {
         if self.converted {
-            return Ok(0);
+            return Some(0);
         }
-        self.filling.push_spans(texts, leave).ok_or(GiveUp)
+        self.filling.push_spans(texts, leave)
     }
 
     /// [`Take::text`] for a text that is an entry of a dictionary, whose code in the column
@@ -134,25 +153,30 @@ impl<'a> Take<'a> {
     #[inline]
     pub(super) fn entry(&mut self, known: &mut u32, text: &[u8]) -> Read<()> {
         if self.converted {
-            return self.convert(text, Form::Text);
+            return Ok(self.convert(text, Form::Text)?);
         }
         self.filling.push_entry(known, text).ok_or(GiveUp)
     }
 
     #[cold]
-    fn convert(&mut self, text: &[u8], form: Form) -> Read<()> {
-        let text = std::str::from_utf8(text).map_err(|_| GiveUp)?;
+    fn convert(&mut self, text: &[u8], form: Form) -> Checked<()> {
+        let text = std::str::from_utf8(text).map_err(|_| boxed(does_not_fit()))?;
         self.said(text, text, form)
     }
 
     /// Add the value that `text` says, which the source writes as `original`.
-    pub(super) fn said(&mut self, text: &str, original: &str, form: Form) -> Read<()> {
+    pub(super) fn said(&mut self, text: &str, original: &str, form: Form) -> Checked<()> {
         let value = value_from_text(Some(text), self.name, self.field, self.format);
-        let value = value.map_err(|_| GiveUp)?;
-        let cell = Cell::of(&value).ok_or(GiveUp)?;
-        self.filling
-            .push_cell(cell, original, form, None)
-            .ok_or(GiveUp)
+        let value = value.map_err(boxed)?;
+        let added =
+            Cell::of(&value).and_then(|cell| self.filling.push_cell(cell, original, form, None));
+        added.ok_or_else(|| refused(original.as_bytes()))
+    }
+
+    /// Stand in for a value that failed, so that the columns stay equally long.
+    #[cold]
+    pub(super) fn failed(&mut self) {
+        self.filling.push_missing(None);
     }
 
     /// What the field makes of a number in a cell of a workbook that counts days as `system`.
@@ -223,7 +247,7 @@ impl<'a> Take<'a> {
         // Digits alone can be a date in a declared format. A declared number format says
         // nothing about the numbers of JSON itself.
         if matches!(self.format, Format::Date(_)) {
-            return self.convert(text, Form::Number);
+            return Ok(self.convert(text, Form::Number)?);
         }
         self.filling.push_number(text).ok_or(GiveUp)
     }
@@ -233,11 +257,34 @@ impl<'a> Take<'a> {
     }
 
     /// Add a missing value, which `text` says, or a JSON `null` or nothing at all.
-    pub(super) fn missing(&mut self, text: Option<&str>) -> Read<()> {
+    pub(super) fn missing(&mut self, text: Option<&str>) -> Checked<()> {
         if !self.field.nullable {
-            return Err(GiveUp);
+            return Err(self.required());
         }
         self.filling.push_missing(text);
         Ok(())
     }
+
+    #[cold]
+    #[inline(never)]
+    fn required(&self) -> Box<Error> {
+        let missing = value_from_text(None, self.name, self.field, self.format);
+        boxed(missing.expect_err("the field is not nullable"))
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn boxed(error: Error) -> Box<Error> {
+    Box::new(error)
+}
+
+/// The error for a text that a column does not take, though its value is right.
+#[cold]
+#[inline(never)]
+fn refused(text: &[u8]) -> Box<Error> {
+    boxed(match text.len() > LONGEST_TEXT {
+        true => err("RESOURCE_LIMIT", "a text of 16 MiB or more"),
+        false => does_not_fit(),
+    })
 }

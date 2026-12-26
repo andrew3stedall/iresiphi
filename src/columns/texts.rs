@@ -1,6 +1,7 @@
 //! The texts of a column: one buffer of bytes, and where in it each record's text
 //! stands. A text that repeats is held once.
 use super::spans::{Placed, Spans};
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 /// Bytes after the last text, so that a short text can be copied in blocks of this size.
@@ -293,6 +294,24 @@ impl Filling {
             Cells::Viewed(views) => size_of_val(&**views),
         };
         cells + self.bytes.len() + size_of_val(&*self.values)
+    }
+
+    /// The least memory its texts take in a column with others. With few different ones there
+    /// is only a code for each record, and the texts themselves may be there already.
+    pub(super) fn least_held(&self) -> usize {
+        let codes = self.len() * size_of::<u32>();
+        let Cells::Viewed(views) = &self.cells else {
+            return codes;
+        };
+        let mut different = HashSet::with_hasher(ahash::RandomState::new());
+        let too_many = views.iter().any(|view| {
+            different.insert(&self.bytes[view.start()..][..view.len()]);
+            different.len() > MOST_CODES
+        });
+        match too_many {
+            true => size_of_val(&**views) + views.iter().map(|view| view.len()).sum::<usize>(),
+            false => codes,
+        }
     }
 
     /// Add the text of the next record, which is valid UTF-8. None when it is too long.

@@ -201,6 +201,12 @@ impl<'t> CellFinder<'t> {
         }))
     }
 
+    /// Where the first record starts that was not given yet.
+    pub(super) fn start(&self) -> usize {
+        let next = self.cells.get(self.taken);
+        next.map_or(self.cell, |cell| self.base + cell.start())
+    }
+
     /// Go on without the cells found last.
     fn forget(&mut self) {
         self.cells.copy_within(self.taken.., 0);

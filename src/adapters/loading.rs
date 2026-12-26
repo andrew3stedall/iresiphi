@@ -5,8 +5,6 @@ use super::{
     bindings::{adapter_capabilities, binding_identity, check_settings, declared_format, in_file},
     budgets::{FileUse, Used, check_held},
     column_rows::{ColumnCollector, RowSink},
-    csv::read_csv,
-    encodings::to_utf8,
     err,
     files::{CloudInputs, Input},
     formats::Formats,
@@ -39,14 +37,24 @@ pub(super) struct Load {
 /// A source that was read while others were, as though it were the only one. What it takes of
 /// the budgets that all sources share is counted once those before it are.
 pub(super) struct Outcome {
-    /// What each of its files takes.
+    /// What each of its files takes, up to the first with something wrong in it.
     pub(super) files: Vec<FileUse>,
-    /// The memory that its records take.
+    /// The memory that the records of these files take.
     pub(super) held: usize,
-    pub(super) load: Load,
+    /// The records, or what is wrong.
+    pub(super) load: Result<Load>,
 }
 
 impl Outcome {
+    /// A source of which no file can be read.
+    pub(super) fn failed(error: Error) -> Self {
+        Self {
+            files: Vec::new(),
+            held: 0,
+            load: Err(error),
+        }
+    }
+
     /// Count the source after those in `used`, file by file.
     pub(super) fn counted(
         self,
@@ -61,7 +69,7 @@ impl Outcome {
             counted.map_err(|e| subject(in_file(e, &binding.path, number)))?;
         }
         used.hold(self.held, limits).map_err(subject)?;
-        Ok(self.load)
+        self.load
     }
 }
 
@@ -327,7 +335,7 @@ impl SourceReader<'_> {
                 )?;
                 Ok(0)
             }
-            Adapter::Csv => read_csv(source, binding, bytes, reference, policy, cancel, rows),
+            Adapter::Csv => unreachable!("such files are read by column"),
             Adapter::Xlsx => read_xlsx(
                 source,
                 binding,
@@ -591,11 +599,6 @@ impl SourceReader<'_> {
             .read(path, self.policy, &mut used.input, self.cancel)?;
         let size = file.len();
         let file = match binding.adapter {
-            Adapter::Csv => {
-                // The file was read for this source alone, so nothing else holds its bytes.
-                let file = Arc::unwrap_or_clone(file);
-                Arc::new(to_utf8(binding, file, self.policy, self.cancel)?)
-            }
             Adapter::Json | Adapter::Ndjson => json_document(binding, file, self.cancel)?,
             _ => file,
         };

@@ -83,9 +83,4 @@ impl CsvDialect {
             leave_out: LeaveOut::from_binding(binding)?,
         })
     }
-    /// Whether `cell` holds no value. An empty cell does not, except for text: there
-    /// it may be a value of its own, so only the binding can say that it is missing.
-    pub(super) fn is_missing(&self, cell: &str, field: &Field) -> bool {
-        (cell.is_empty() && field.data_type != Type::String) || self.nulls.iter().any(|n| n == cell)
-    }
 }

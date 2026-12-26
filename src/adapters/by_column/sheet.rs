@@ -286,7 +286,7 @@ impl<'a> SheetReader<'a> {
         }
         let count = names.values().max().map_or(0, |column| column + 1);
         let position = |name: &str| names.get(name).copied();
-        self.uses = Use::of_columns(count, position, &self.names)?;
+        self.uses = Use::of_columns(count, position, &self.names).ok_or(GiveUp)?;
         let rules = &self.settings.leave_out;
         self.leaves_out = match rules.columns().next() {
             Some(_) => Some(Arc::new(rules.locate(position).map_err(|_| GiveUp)?)),
@@ -308,7 +308,7 @@ impl<'a> SheetReader<'a> {
         for (column, uses) in (0..).zip(&self.uses) {
             let label = (column, column_label(&self.place.sheet, column));
             let mut positions: Vec<usize> = (0..self.takes.len()).collect();
-            let set = uses.each(&mut positions, |field| {
+            let set: Read<()> = uses.try_each(&mut positions, |field| {
                 labels[*field].clone_from(&label);
                 Ok(())
             });
@@ -507,7 +507,7 @@ impl<'a> SheetReader<'a> {
             };
             match to {
                 Use::Pass => found.check()?,
-                _ => to.each(takes, |own| own.add(found, settings))?,
+                _ => to.try_each(takes, |own| own.add(found, settings))?,
             }
             block.kinds[own].fill(Kind::Blank);
         }
@@ -723,7 +723,7 @@ impl CellTake<'_> {
     fn texts(&mut self, texts: Spans<'_>) -> Read<()> {
         let mut at = 0;
         while at < texts.len() {
-            at += self.take.texts(texts.after(at), 0)?;
+            at += self.take.texts(texts.after(at), 0).ok_or(GiveUp)?;
             if at < texts.len() {
                 self.take.text(texts.text(at), Form::Text)?;
                 at += 1;

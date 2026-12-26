@@ -1,19 +1,9 @@
-//! Read CSV files.
-use super::{
-    budgets::limit,
-    check_cancel,
-    column_rows::RowSink,
-    csv_settings::CsvDialect,
-    decode::{Decoded, Refused, Shared, decode_records},
-    err,
-    formats::Formats,
-    leave_out::NotRecords,
-    values::value_from_text,
-};
+//! Take a CSV file apart, one record at a time, and say what is wrong with one that is not
+//! written right.
+use super::{budgets::limit, check_cancel, csv_settings::CsvDialect, err, leave_out::NotRecords};
 use crate::model::*;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::fmt::Write;
 use std::sync::atomic::AtomicBool;
 
 /// The fields of one record, unquoted.
@@ -198,84 +188,14 @@ pub(super) fn is_left_out(left_out: &NotRecords<'_>, record: &CsvRecord<'_>, wid
     })
 }
 
-/// Push the records of a CSV file into `rows`. Returns how many rows were left out.
-pub(super) fn read_csv(
-    source: &Source,
-    binding: &Binding,
-    bytes: &[u8],
-    reference: &SourceReference,
-    policy: &Policy,
-    cancel: &AtomicBool,
-    rows: &mut dyn RowSink,
-) -> Result<usize> {
-    let dialect = CsvDialect::from_binding(binding)?;
-    let mut reader = CsvRecords::new(bytes, &dialect, policy.limits.field_bytes, cancel);
-    let headers = reader.header()?;
-    let formats = Formats::from_binding(source, binding)?;
-    let columns: Vec<_> = source
-        .projection
-        .fields
-        .iter()
-        .map(|(name, f)| {
-            let path = f.path.strip_prefix('/').unwrap_or(&f.path);
-            headers
-                .iter()
-                .position(|h| h == path)
-                .map(|i| (name, f, i, formats.of(name)))
-                .ok_or_else(|| {
-                    let names = headers.iter().map(|h| h.as_ref());
-                    super::schemas::missing_column("CSV column", name, path, source, names, policy)
-                })
-        })
-        .collect::<Result<_>>()?;
-    let left_out = dialect
-        .leave_out
-        .locate(|name| headers.iter().position(|h| h == name))?;
-    let leave_out = |record: &CsvRecord<'_>| is_left_out(&left_out, record, headers.len());
-    let shared = Shared::new(source, reference);
-    let decode = |shared: &Shared, number: usize, record: CsvRecord<'_>| -> Result<Decoded> {
-        check_cancel(cancel)?;
-        if record.len() != headers.len() {
-            return Err(err(
-                "INVALID_CSV",
-                format!(
-                    "record {number} has {} fields; header declares {}",
-                    record.len(),
-                    headers.len()
-                ),
-            )
-            .with_remediation(
-                "Correct the row in the file. If it is not a record, such as a total, leave it out in the binding, such as leave_out {\"Invoice\": \"Total\"}.",
-            ));
-        }
-        let mut row = shared.blank();
-        let _ = write!(row.reference.location, "record:{number}");
-        for (name, field, col, format) in &columns {
-            let original = record[*col].as_ref();
-            let missing = dialect.is_missing(original, field);
-            match value_from_text(
-                (!missing).then_some(text_of(original)),
-                name,
-                field,
-                *format,
-            ) {
-                Ok(value) => row.fields.insert_borrowed(name, value),
-                Err(error) => return Ok(Err(Box::new((error, row.reference)))),
-            };
-            row.raw
-                .insert_borrowed(name, serde_json::Value::String(original.into()));
-        }
-        Ok(Ok(row))
-    };
-    decode_records(policy, Refused::End, rows, |emit| {
-        let mut read = 0;
-        while let Some(record) = reader.next_record()? {
-            read += 1;
-            if !leave_out(&record) {
-                emit(decode(&shared, dialect.header_row + read, record)?)?;
-            }
-        }
-        Ok(())
-    })?;
-    Ok(left_out.found())
+/// The error for a record that does not have a field for each column.
+#[cold]
+pub(super) fn width_error(number: usize, actual: usize, expected: usize) -> Error {
+    err(
+        "INVALID_CSV",
+        format!("record {number} has {actual} fields; header declares {expected}"),
+    )
+    .with_remediation(
+        "Correct the row in the file. If it is not a record, such as a total, leave it out in the binding, such as leave_out {\"Invoice\": \"Total\"}.",
+    )
 }

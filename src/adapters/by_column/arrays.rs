@@ -423,7 +423,7 @@ impl<'a> Taking<'a> {
             DataType::LargeUtf8 => self.texts(array.as_string::<i64>(), nulls),
             DataType::Utf8View => self.texts(array.as_string_view(), nulls),
             DataType::Timestamp(..) => self.timestamps(array, nulls),
-            DataType::Null => (0..array.len()).try_for_each(|_| self.take.missing(None)),
+            DataType::Null => Ok((0..array.len()).try_for_each(|_| self.take.missing(None))?),
             DataType::Dictionary(..) => {
                 let dictionary = array.as_any_dictionary();
                 let values = dictionary.values();

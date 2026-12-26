@@ -77,6 +77,14 @@ impl Filling {
         cells + self.nulls.len() + size_of_val(&*self.odd)
     }
 
+    /// The least memory that its values take in a column with others, whatever these are.
+    fn least_held(&self) -> usize {
+        match &self.growing {
+            Growing::String(all) | Growing::Timestamp(all) => all.least_held(),
+            _ => self.held_bytes(),
+        }
+    }
+
     pub(crate) fn new(data_type: &Type) -> Self {
         Self {
             growing: match data_type {
@@ -520,6 +528,11 @@ impl Part {
         let columns = self.columns.iter().map(Filling::held_bytes);
         let files = self.files.iter().map(FilePlaces::held_bytes);
         columns.sum::<usize>() + files.sum::<usize>()
+    }
+
+    /// The least memory that its records take in a table with others.
+    pub(crate) fn least_held(&self) -> usize {
+        self.columns.iter().map(Filling::least_held).sum()
     }
 }
 

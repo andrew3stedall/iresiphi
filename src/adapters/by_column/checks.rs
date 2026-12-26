@@ -1,10 +1,12 @@
 //! Check a source that was read by column: every record has an identity of its own, and
 //! all are within the limits.
-use super::super::{budgets::FileUse, loading::Outcome};
+use super::super::{budgets::FileUse, identities::check_identities, loading::Outcome};
 use super::{GiveUp, Outcomes, Read, ReadOf, Reading, lock};
 use crate::columns::keys::{Buckets, has_repeated, key_words};
 use crate::columns::ordered::ascending;
 use crate::columns::{NOWHERE, Table, Vector};
+use crate::held::{ColumnRows, HeldRows};
+use crate::model::*;
 use crate::parallel::Crew;
 use std::ops::Range;
 use std::sync::Arc;
@@ -23,7 +25,8 @@ struct Measured {
 }
 
 impl<'a, 'r> Reading<'a, 'r> {
-    /// Check the records of source `at`, and add it to `done` when nothing is wrong.
+    /// Check the records of source `at`, and add it to `done`. When something is wrong and
+    /// another reader can say what, it is not added.
     pub(super) fn check(
         &'a self,
         crew: &Crew<'a>,
@@ -33,10 +36,31 @@ impl<'a, 'r> Reading<'a, 'r> {
         done: &'a Outcomes,
     ) {
         let source = self.group.sources[at].0;
-        // The position of a record has to fit in 32 bits, with one to spare for none.
+        // The position of a record has to fit in 32 bits, with one to spare for none. Where
+        // there is no other reader, that is checked already.
         if table.len() > self.reader.row_limit(source) || table.len() >= NOWHERE as usize {
             return;
         }
+        let held = table.held_bytes();
+        let only = self.group.has_one_reader();
+        if !only && held > self.reader.policy.limits.retained_bytes {
+            return;
+        }
+        let (all, read) = (Arc::clone(&table), files);
+        let finish = move |checked: Result<()>| {
+            let load = checked.and_then(|()| self.load(at, all, &read));
+            if only || load.is_ok() {
+                let files = self.uses(at, &read);
+                let outcome = Outcome { files, held, load };
+                lock(done).insert(source.id.clone(), outcome);
+            }
+        };
+        // Compares whole identities, which takes longer, and says which are wrong.
+        let own = Arc::clone(&table);
+        let look_closer = move || {
+            let rows = HeldRows::Columns(ColumnRows::new(own));
+            check_identities(source, &rows, self.reader.policy, self.reader.cancel)
+        };
         let identity = source.identity.iter().map(|name| table.position(name));
         let Some(identity) = identity.collect::<Option<Vec<usize>>>() else {
             return;
@@ -63,25 +87,17 @@ impl<'a, 'r> Reading<'a, 'r> {
         };
         crew.each(runs, measure, move |crew, measured| {
             let Ok(measured) = measured.into_iter().collect::<Read<Vec<Measured>>>() else {
-                return;
-            };
-            let held = table.held_bytes();
-            if held > self.reader.policy.limits.retained_bytes {
-                return;
-            }
-            let finish = move || {
-                if let Ok(load) = self.load(at, table, &files) {
-                    let files = self.uses(at, &files);
-                    let outcome = Outcome { files, held, load };
-                    lock(done).insert(source.id.clone(), outcome);
+                if only {
+                    finish(look_closer());
                 }
+                return;
             };
             if measured
                 .iter()
                 .fold(u32::MAX, |all, one| all & one.ascending)
                 != 0
             {
-                return finish();
+                return finish(Ok(()));
             }
             // Records out of order can be anywhere, so the words of all are needed.
             let words = move |(nth, one): (usize, Measured)| {
@@ -97,10 +113,12 @@ impl<'a, 'r> Reading<'a, 'r> {
                 const TASK: usize = 8;
                 let buckets = (0..1 << BUCKET_BITS).step_by(TASK).map(|at| at..at + TASK);
                 crew.each(buckets.collect(), compare, move |_, repeated| {
-                    // Two keys can have the same word, which only the other reader tells
-                    // apart from two records with the same key.
+                    // Two keys can have the same word, which only a closer look tells apart
+                    // from two records with the same key.
                     if !repeated.contains(&true) {
-                        finish();
+                        finish(Ok(()));
+                    } else if only {
+                        finish(look_closer());
                     }
                 });
             });
@@ -108,7 +126,7 @@ impl<'a, 'r> Reading<'a, 'r> {
     }
 
     /// What each file of source `at` takes of the budgets that all files of the run share.
-    fn uses(&self, at: usize, files: &[ReadOf]) -> Vec<FileUse> {
+    pub(super) fn uses(&self, at: usize, files: &[ReadOf]) -> Vec<FileUse> {
         let id = self.group.sources[at].0.id.as_str();
         let uses = files.iter().zip(&self.group.owners).map(|(file, owner)| {
             // What several sources read counts for one of them.
