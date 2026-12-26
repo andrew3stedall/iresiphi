@@ -61,7 +61,7 @@ export class Run {
   close(): void;
 }
 /** A workbook whose sheet, or a database whose table, is not named. Only `inspect` takes one. */
-export type Unnamed = {path: string | readonly string[]; adapter: 'xlsx' | 'sqlite'; settings: {sheet?: undefined; table?: undefined; [name: string]: Data | undefined}};
+export type Unnamed = {path: string | readonly string[]; adapter: 'xlsx' | 'sqlite'; settings: {sheet?: undefined; range?: undefined; table?: undefined; [name: string]: Data | undefined}};
 export type StoredAs = 'text' | 'number' | 'boolean' | 'date' | 'real' | 'blob' | 'error' | 'formula_without_result' | 'other';
 /** A type that reads a column, with the settings its file then needs, each as it is written for one field. */
 export interface Reading {
@@ -86,6 +86,8 @@ export interface ColumnContents {
 export interface Note {code: string; message: string; remediation: string; places?: string[]}
 export interface TableContents {
   sheet?: string; table?: string;
+  /** The named ranges and tables on a sheet, each of which `xlsx` takes as `range`. */
+  ranges?: string[];
   /** The arrays that lead to the records of a JSON level, from the outermost in, as `nested` takes them. */
   arrays?: string[];
   rows: bigint; left_out?: bigint; columns: ColumnContents[];

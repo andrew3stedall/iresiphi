@@ -36,6 +36,7 @@ mod sqlite;
 mod values;
 mod xlsx;
 mod xlsx_package;
+mod xlsx_place;
 mod xlsx_settings;
 mod xlsx_values;
 

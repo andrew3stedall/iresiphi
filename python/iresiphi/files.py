@@ -155,22 +155,25 @@ def csv(path: Files, *, header_row: int | None = None, encoding: str | None = No
                  timezone=timezone, number_format=number_format)
 
 
-def xlsx(path: Files, *, sheet: str | None = None, header_row: int = 1,
+def xlsx(path: Files, *, sheet: str | int | None = None, range: str | None = None, header_row: int = 1,
          decimal_quantization: Mapping[str, Mapping[str, Any]] | None = None,
          excel_dates: str | Sequence[str] | None = None, leave_out: LeaveOut | None = None,
          date_format: DateFormat | None = None,
          timestamp_format: DateFormat | None = None,
          timezone: DateFormat | None = None,
          number_format: NumberFormat | None = None) -> dict[str, Any]:
-    """One sheet of an Excel workbook, with its column names in ``header_row``.
+    """One sheet of an Excel workbook, or a range in it, with its column names in ``header_row``.
 
-    A run needs the name of the ``sheet``. ``rsp.inspect`` looks at every sheet without one.
+    A run needs a ``sheet`` or a ``range``. ``rsp.inspect`` looks at every sheet without one.
+    ``sheet`` is a name, or a position among the worksheets, where the first is 1. ``range``
+    is the name of a named range or an Excel table, and nothing outside of it is a record.
+    ``header_row`` counts from 1 at the top of the sheet, or of the range when there is one.
 
     Excel stores numbers as binary, so a decimal field read from numeric cells needs an
     entry such as ``{"amount": {"scale": 2, "rounding": "half_even"}}``. ``excel_dates``
     lists the date fields stored as Excel dates and not as text. ``date_format`` and
     ``number_format`` are for the cells that hold text."""
-    return _file(path, "xlsx", sheet=sheet, header_row=header_row,
+    return _file(path, "xlsx", sheet=sheet, range=range, header_row=header_row,
                  decimal_quantization=None if decimal_quantization is None else dict(decimal_quantization),
                  excel_dates=None if excel_dates is None else b._list(excel_dates),
                  leave_out=_leave_out(leave_out),

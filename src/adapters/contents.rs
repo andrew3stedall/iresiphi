@@ -21,6 +21,7 @@ use super::{
     sqlite,
     xlsx::xlsx_reader_error,
     xlsx_package::xlsx_preflight,
+    xlsx_place::{Place, RANGE, SHEET, Wanted, range_names, worksheets},
     xlsx_values::{excel_date, xlsx_observed},
 };
 use crate::model::*;
@@ -411,44 +412,25 @@ impl Inspection<'_> {
     }
 
     fn xlsx(&mut self, bytes: &[u8], expanded: &mut usize) -> Result<()> {
-        let settings = &self.binding.settings;
-        let invalid = |message: String| err("INVALID_BINDING", message);
-        let header_row = match settings.get("header_row") {
-            None => 1,
-            Some(row) => row
-                .as_u64()
-                .and_then(|row| u32::try_from(row).ok())
-                .filter(|row| *row > 0)
-                .ok_or_else(|| invalid("header_row out of range".into()))?,
-        };
-        let wanted = match settings.get("sheet") {
-            None => None,
-            Some(name) => Some(
-                name.as_str()
-                    .ok_or_else(|| invalid("XLSX sheet must be a name".into()))?,
-            ),
-        };
+        let wanted = Wanted::from_binding(self.binding)?;
         let limits = &self.policy.limits;
         let preflight = xlsx_preflight(bytes, limits, expanded, self.cancel)?;
         let mut book: Xlsx<_> =
             calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(xlsx_reader_error)?;
-        // A chart on a sheet of its own has no cells.
-        let sheets = book.sheets_metadata().iter();
-        let sheets = sheets.filter(|sheet| sheet.typ == calamine::SheetType::WorkSheet);
-        let mut names: Vec<_> = sheets.map(|sheet| sheet.name.clone()).collect();
-        if let Some(wanted) = wanted {
-            if !names.iter().any(|name| name == wanted) {
-                let known: Vec<_> = names.iter().map(String::as_str).collect();
-                return Err(invalid(format!(
-                    "declared XLSX sheet {wanted} does not exist; {}",
-                    crate::validation::known_names(wanted, &known)
-                )));
-            }
-            names.retain(|name| name == wanted);
+        // One of each file of a source, whatever its sheet is called there.
+        let mut places = Vec::new();
+        let mut ranges = Vec::new();
+        if wanted.is_open() {
+            let whole = |name| Place::whole(name, wanted.header_row());
+            places.extend(worksheets(&book).into_iter().map(whole));
+            ranges = range_names(&mut book, bytes)?;
+        } else {
+            places.push(wanted.find(&mut book, bytes)?);
         }
         let epoch1904 = book.has_1904_epoch();
-        for name in names {
+        for place in places {
             check_cancel(self.cancel)?;
+            let name = place.sheet.clone();
             let cells = book.worksheet_range(&name).map_err(xlsx_reader_error)?;
             let formulas = match preflight.has_formulas {
                 true => Some(book.worksheet_formula(&name).map_err(xlsx_reader_error)?),
@@ -456,17 +438,19 @@ impl Inspection<'_> {
             };
             let found = TableContents {
                 sheet: Some(name.clone()),
+                ranges: ranges
+                    .iter()
+                    .filter(|(sheet, _)| *sheet == name)
+                    .map(|(_, range)| range.clone())
+                    .collect(),
                 ..TableContents::default()
             };
-            let at = self.table(vec![name.clone()], found)?;
-            self.sheet(
-                at,
-                &name,
-                header_row - 1,
-                &cells,
-                formulas.as_ref(),
-                epoch1904,
-            )?;
+            let level = match wanted.is_open() {
+                true => vec![name],
+                false => Vec::new(),
+            };
+            let at = self.table(level, found)?;
+            self.sheet(at, &place, &cells, formulas.as_ref(), epoch1904)?;
             if preflight.full_calc_on_load && formulas.is_some_and(|f| !f.is_empty()) {
                 self.note(at, Note {
                     code: "FORMULA_CACHE_UNCERTAIN",
@@ -479,29 +463,34 @@ impl Inspection<'_> {
         Ok(())
     }
 
-    /// Read one sheet, whose column names are in the row `header_row`, counted from 0.
+    /// Read the cells at `place`.
     fn sheet(
         &mut self,
         at: usize,
-        name: &str,
-        header_row: u32,
+        place: &Place,
         range: &calamine::Range<Data>,
         formulas: Option<&calamine::Range<String>>,
         epoch1904: bool,
     ) -> Result<()> {
         // A sheet with nothing in it.
-        let Some((end_row, end_col)) = range.end() else {
+        let (Some((_, end_col)), Some(end_row)) = (range.end(), place.end_row(range)) else {
             return Ok(());
         };
+        let (name, header_row) = (place.sheet.as_str(), place.header_row);
+        let first = *place.columns(end_col).start();
         let text = |row: u32, col: u32| match range.get_value((row, col)) {
             Some(Data::String(text)) => Some(text.as_str()),
             _ => None,
         };
-        let names: Vec<_> = (0..=end_col).map(|col| text(header_row, col)).collect();
+        let names: Vec<_> = place
+            .columns(end_col)
+            .map(|col| text(header_row, col))
+            .collect();
         let columns = self.columns(at, names.iter().copied())?;
         let leave_out = LeaveOut::from_binding(self.binding)?;
         // With every sheet read, a rule about the columns of one is not about the others.
-        let one = self.binding.settings.contains_key("sheet");
+        let one =
+            self.binding.settings.contains_key(SHEET) || self.binding.settings.contains_key(RANGE);
         let has = |column: &str| names.contains(&Some(column));
         let left_out = match one || leave_out.columns().all(has) {
             true => Some(
@@ -515,8 +504,8 @@ impl Inspection<'_> {
         };
         for row in header_row.saturating_add(1)..=end_row {
             check_cancel(self.cancel)?;
-            let plain = |col: usize| match range.get_value((row, col as u32)) {
-                _ if has_formula(row, col as u32) => None,
+            let plain = |col: usize| match range.get_value((row, first + col as u32)) {
+                _ if has_formula(row, first + col as u32) => None,
                 Some(Data::String(text)) => Some(text.as_str()),
                 None | Some(Data::Empty) => Some(""),
                 Some(_) => None,
@@ -527,7 +516,8 @@ impl Inspection<'_> {
             {
                 continue;
             }
-            let texts: Vec<_> = (0..=end_col)
+            let texts: Vec<_> = place
+                .columns(end_col)
                 .map(|col| {
                     let data = range.get_value((row, col)).unwrap_or(&Data::Empty);
                     let no_result = matches!(data, Data::Empty) && has_formula(row, col);
@@ -563,16 +553,26 @@ impl Inspection<'_> {
             *table.found.left_out.get_or_insert(0) += left_out.found();
         }
         // A heading is one cell above a wider table. Below it are the names.
-        let filled = |row: u32| (0..=end_col).filter_map(|col| text(row, col)).count();
-        let width = filled(header_row);
+        // How many names a row has, and how many it can have from the first of them on.
+        let filled = |row: u32| {
+            let mut columns = place.columns(end_col);
+            columns.find(|col| text(row, *col).is_some())?;
+            let more = columns.clone().filter(|col| text(row, *col).is_some());
+            Some((more.count() + 1, columns.count() + 1))
+        };
+        let width = filled(header_row).map_or(0, |(width, _)| width);
         let wider = (header_row + 1..=end_row.min(header_row.saturating_add(HEADER_SEARCH)))
-            .find(|row| filled(*row) > 1 && filled(*row) == end_col as usize + 1);
+            .find(|row| filled(*row).is_some_and(|(width, all)| width > 1 && width == all));
         if width < 2
             && let Some(row) = wider
         {
             self.note(
                 at,
-                header_may_be(row as usize + 1, header_row as usize + 1, "row"),
+                header_may_be(
+                    (row - place.top) as usize + 1,
+                    (header_row - place.top) as usize + 1,
+                    "row",
+                ),
             );
         }
         Ok(())

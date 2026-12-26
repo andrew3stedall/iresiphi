@@ -25,15 +25,15 @@ iresiphi.ndjson(path, *, date_format=None, timestamp_format=None, timezone=None,
 iresiphi.csv(path, *, header_row=None, encoding=None, delimiter=None, quote=None,
              null_tokens=None, leave_out=None, date_format=None, timestamp_format=None,
              timezone=None, number_format=None)
-iresiphi.xlsx(path, *, sheet=None, header_row=1, decimal_quantization=None, excel_dates=None,
-              leave_out=None, date_format=None, timestamp_format=None, timezone=None,
+iresiphi.xlsx(path, *, sheet=None, range=None, header_row=1, decimal_quantization=None,
+              excel_dates=None, leave_out=None, date_format=None, timestamp_format=None, timezone=None,
               number_format=None)
 iresiphi.sqlite(path, *, table=None, timezone=None)
 ```
 
 Each returns the same dict as [`binding`](#binding) with that adapter, whose settings are described there. A relative path is taken from the current directory at the time of the call. All but `sqlite` take a list of paths, to [read several files as one source](#several-files-as-one-source).
 
-A run needs the `sheet` of a workbook and the `table` of a database. Without them, [`inspect`](../functions/README.md#inspect) looks at every one.
+A run needs the `sheet` of a workbook, or a named `range` or table in it, and the `table` of a database. Without them, [`inspect`](../functions/README.md#inspect) looks at every one.
 
 ### Example
 
@@ -114,7 +114,7 @@ iresiphi.build.binding(
 | `"json"` | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` ([below](#dates-and-numbers)) | Rejects duplicate JSON keys (`DUPLICATE_JSON_KEY`). Use `array="/..."` on [`source`](sources-and-schema.md#source) for nested arrays and `header=True` on [`field`](sources-and-schema.md#field) for header fields. |
 | `"ndjson"` | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | One JSON value on each line, and each line is a row. Give the source no `array` or `header`; `nested` starts from `""`. Blank lines may only end the file, and a value may not be split over lines (`INVALID_JSON`, with the line). Evidence locates a record as `line:2`. |
 | `"csv"` | *(none)* | `header_row` (`int`, the line of the column names, default 1), `encoding` (`str`, default UTF-8), `leave_out` ([below](#rows-that-are-not-records)), `delimiter` (`str`, e.g. `","`, `"\t"`), `quote` (`str`), `null_tokens` (`list[str]`, e.g. `["NULL", "\\N"]`; default `["\\N"]`), `date_format`, `timestamp_format`, `timezone`, `number_format` | Header names must match declared `field(path=...)`. An empty cell is null, except in a text field, where it is empty text unless `null_tokens` contains `""`. |
-| `"xlsx"` | `sheet` (`str`, exact worksheet name), `header_row` (`int`, 1-based row number of column headers) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date/timestamp-serial handling), `leave_out`, `date_format`, `timestamp_format`, `timezone`, `number_format` (for text cells or offset-free timestamps) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
+| `"xlsx"` | `sheet` (`str`, exact worksheet name, or `int`, 1-based position among the worksheets) or `range` (`str`, exact name of a named range or Excel table), or both; `header_row` (`int`, 1-based row of the column headers, counted from the top of the `range` if there is one) | `decimal_quantization` (explicit quantization for binary Excel numeric cells), `excel_dates` (explicit date/timestamp-serial handling), `leave_out`, `date_format`, `timestamp_format`, `timezone`, `number_format` (for text cells or offset-free timestamps) | Formulas are **never** evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`). Error cells fail with `XLSX_CELL_ERROR`. |
 | `"sqlite"` | `table` (`str`, ordinary rowid table name) | `timezone` (for offset-free timestamp text) | Views, virtual tables, and `WITHOUT ROWID` tables are rejected (`INVALID_BINDING`). Multiple sources pointing to the same SQLite file share one immutable read snapshot. |
 | `"parquet"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | Parquet file(s) with flat column projection. Holds the encoded file in memory, twice while decoding; see [support matrix](../../support.md#parquet-and-arrow-limits). |
 | `"arrow"` *(experimental)* | *(none)* | `date_format`, `timestamp_format`, `timezone`, `number_format` | Arrow IPC file(s) or streams with flat column projection. Also used by `arrow_table(...)`. |

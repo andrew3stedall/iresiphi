@@ -1,17 +1,19 @@
-//! The settings of a workbook binding: which sheet and header row, and how number
-//! cells become decimals and dates.
+//! The settings of a workbook binding: which cells to read, and how number cells
+//! become decimals and dates.
 use super::{
     err,
     formats::{DATE_FORMAT, NUMBER_FORMAT, TIMESTAMP_FORMAT, TIMEZONE},
     leave_out::{LEAVE_OUT, LeaveOut},
+    xlsx_place::{RANGE, SHEET, Wanted, XLSX_HEADER_ROW},
 };
 use crate::model::*;
 use crate::scalar::Rounding;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const XLSX_SETTINGS: &[&str] = &[
-    "sheet",
-    "header_row",
+    SHEET,
+    RANGE,
+    XLSX_HEADER_ROW,
     "decimal_quantization",
     "excel_dates",
     LEAVE_OUT,
@@ -30,9 +32,7 @@ pub(super) struct XlsxQuantization {
 
 /// Explicit XLSX binding policy, validated before the workbook is opened.
 pub(super) struct XlsxSettings {
-    pub(super) sheet: String,
-    /// Zero-based worksheet row holding the declared column names.
-    pub(super) header_row: u32,
+    pub(super) wanted: Wanted,
     /// Declared scale and rounding for numeric cells of decimal fields, keyed by field name.
     pub(super) quantization: BTreeMap<String, XlsxQuantization>,
     /// Date fields whose numeric cells are declared to be Excel date serials.
@@ -42,23 +42,16 @@ pub(super) struct XlsxSettings {
 
 pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSettings> {
     let invalid = |message: String| err("INVALID_BINDING", message);
-    let sheet = binding
-        .settings
-        .get("sheet")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            invalid("XLSX sheet must be explicitly named".into()).with_remediation(
-                "Name the sheet in the binding. To see which sheets a workbook has, inspect it without one.",
-            )
-        })?
-        .to_owned();
-    let header_row = binding
-        .settings
-        .get("header_row")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| invalid("XLSX one-based header_row must be declared".into()))?;
-    if header_row == 0 || header_row > u32::MAX as u64 {
-        return Err(invalid("header_row out of range".into()));
+    let wanted = Wanted::from_binding(binding)?;
+    if wanted.is_open() {
+        return Err(
+            invalid("XLSX sheet or range must be explicitly named".into()).with_remediation(
+                "Name the sheet, or a named range or table, in the binding. To see which a workbook has, inspect it without one.",
+            ),
+        );
+    }
+    if !binding.settings.contains_key(XLSX_HEADER_ROW) {
+        return Err(invalid("XLSX one-based header_row must be declared".into()));
     }
     let fields = &source.projection.fields;
     let quantization = match binding.settings.get("decimal_quantization") {
@@ -82,8 +75,7 @@ pub(super) fn xlsx_settings(source: &Source, binding: &Binding) -> Result<XlsxSe
         }
     }
     Ok(XlsxSettings {
-        sheet,
-        header_row: header_row as u32 - 1,
+        wanted,
         quantization,
         excel_dates,
         leave_out: LeaveOut::from_binding(binding)?,

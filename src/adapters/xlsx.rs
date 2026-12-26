@@ -1,4 +1,4 @@
-//! Read the cells of a workbook's sheet as records.
+//! Read the cells of a workbook's sheet, or of a range in it, as records.
 use super::{
     budgets::limit,
     check_cancel,
@@ -8,6 +8,7 @@ use super::{
     formats::{Format, Formats},
     values::value_from_text,
     xlsx_package::{xlsx_preflight, xlsx_xml_error},
+    xlsx_place::Place,
     xlsx_settings::{XlsxSettings, xlsx_settings},
     xlsx_values::{cell_value, xlsx_observed},
 };
@@ -18,7 +19,7 @@ use std::fmt::Write;
 use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
 
-/// Decode the rows below the header of the sheet a binding names. Returns how many were
+/// Decode the rows below the header of the cells a binding names. Returns how many were
 /// left out.
 pub(super) fn read_xlsx(
     source: &Source,
@@ -31,16 +32,11 @@ pub(super) fn read_xlsx(
     rows: &mut dyn RowSink,
 ) -> Result<usize> {
     let settings = xlsx_settings(source, binding)?;
-    let name = settings.sheet.as_str();
     let preflight = xlsx_preflight(bytes, &policy.limits, expanded, cancel)?;
     let mut book: Xlsx<_> =
         calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(xlsx_reader_error)?;
-    if !book.sheet_names().iter().any(|sheet| sheet == name) {
-        return Err(err(
-            "INVALID_BINDING",
-            format!("declared XLSX sheet {name} does not exist"),
-        ));
-    }
+    let place = settings.wanted.find(&mut book, bytes)?;
+    let name = place.sheet.as_str();
     // The date system of the workbook part calamine actually designates and reads.
     let epoch1904 = book.has_1904_epoch();
     check_cancel(cancel)?;
@@ -51,16 +47,16 @@ pub(super) fn read_xlsx(
     } else {
         None
     };
-    let Some((end_row, end_col)) = cells.end() else {
+    let (Some((_, end_col)), Some(end_row)) = (cells.end(), place.end_row(&cells)) else {
         return Err(err("INVALID_PROJECTION", "worksheet has no header"));
     };
     let formats = Formats::from_binding(source, binding)?;
-    let headers = headers(&cells, &settings, end_col)?;
+    let headers = headers(&cells, &place, end_col)?;
     let left_out = settings
         .leave_out
         .locate(|name| headers.get(name).map(|col| *col as usize))?;
     let sheet = Sheet {
-        columns: columns(source, &headers, &settings, &formats, policy)?,
+        columns: columns(source, &headers, &place, &formats, policy)?,
         row_label: format!("{name}!"),
         settings: &settings,
         cells,
@@ -70,7 +66,7 @@ pub(super) fn read_xlsx(
         field_bytes: policy.limits.field_bytes,
     };
     let shared = Shared::new(source, reference);
-    let first = settings.header_row.saturating_add(1);
+    let first = place.header_row.saturating_add(1);
     decode_records(policy, rows, |emit| {
         for row in first..=end_row {
             check_cancel(cancel)?;
@@ -103,12 +99,12 @@ struct Column<'a> {
 /// The position of each column by its name in the header row.
 fn headers(
     cells: &calamine::Range<Data>,
-    settings: &XlsxSettings,
+    place: &Place,
     end_col: u32,
 ) -> Result<BTreeMap<String, u32>> {
     let mut headers = BTreeMap::new();
-    for col in 0..=end_col {
-        if let Some(Data::String(name)) = cells.get_value((settings.header_row, col))
+    for col in place.columns(end_col) {
+        if let Some(Data::String(name)) = cells.get_value((place.header_row, col))
             && headers.insert(name.clone(), col).is_some()
         {
             return Err(err("INVALID_XLSX", "duplicate worksheet header"));
@@ -121,7 +117,7 @@ fn headers(
 fn columns<'a>(
     source: &'a Source,
     headers: &BTreeMap<String, u32>,
-    settings: &XlsxSettings,
+    place: &Place,
     formats: &'a Formats,
     policy: &Policy,
 ) -> Result<Vec<Column<'a>>> {
@@ -131,7 +127,7 @@ fn columns<'a>(
             let names = headers.keys().map(String::as_str);
             super::schemas::missing_column("XLSX column", name, header, source, names, policy)
         })?;
-        let label = column_label(&settings.sheet, index);
+        let label = column_label(&place.sheet, index);
         Ok(Column {
             name,
             field,
