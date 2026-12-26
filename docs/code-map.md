@@ -98,16 +98,19 @@ Most files are read by `adapters/by_column.rs`, all of them on every thread of t
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 
-CSV, JSON and NDJSON files have no other reader. Their pieces are read at the same time and put
-in order, by `pieces.rs` for CSV files and by `json.rs` for documents, so what is wrong first in
-the source is reported, whichever thread was faster. `joining.rs` and `checks.rs` say what is
-wrong with the table.
+CSV, JSON, NDJSON, Parquet and Arrow files have no other reader. Their pieces are read at the
+same time and put in order, by `pieces.rs` for CSV files and by `json.rs` for documents, so what
+is wrong first in the source is reported, whichever thread was faster. `joining.rs` and
+`checks.rs` say what is wrong with the table.
 
 - `csv.rs` reads many records at once, and one at a time where some are not written right or
   have to be left out.
 - `json.rs` knows most keys from its notes on the objects before (`json/notes.rs`), and
   `json/wanted.rs` says what the sources take from a document. `json/unnoted.rs` reads any
   value that the notes have no case for, and `json/scalars.rs` the ones without others inside.
+- `arrays.rs` takes whole columns of a Parquet or Arrow file with nothing wrong in it, and
+  `arrays/by_record.rs` reads any other from its start. `one_by_one.rs` puts such records into
+  the columns, and keeps what is wrong with them.
 - `failed_rows.rs` keeps the records of a document whose values are wrong until the document is
   known to be valid. When it is not, `json/wrong.rs` goes through it again to say why.
 - Sources with the same documents read them together. When something is wrong, each source reads
@@ -132,7 +135,8 @@ the order of the recipe and file by file, although they were read at the same ti
   A SQLite file is held once and shared by every connection.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection
   and executes pushed eligibility filters and lookup key transfers.
-  `columnar.rs` decodes Parquet and Arrow IPC into the same typed records.
+  `columnar.rs` opens Parquet and Arrow IPC files and checks their columns, for
+  `by_column/arrays.rs` and for `inspect`.
   `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates.
   The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile (it does not currently execute pushed filters at the source).
   `ndjson.rs` turns lines into a JSON array for `inspect` and for errors, and `encodings.rs` turns the text of a

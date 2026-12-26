@@ -1,9 +1,9 @@
 //! Read whole sources into columns, on all threads of a run.
 //!
-//! CSV, JSON and NDJSON files are only read here, and what is wrong with one is found and
-//! said here.
+//! CSV, JSON, NDJSON, Parquet and Arrow files are only read here, and what is wrong with one
+//! is found and said here.
 //!
-//! For the other formats this is the fast way to read a large source, and not the only one.
+//! For databases and workbooks this is the fast way to read a large source, and not the only one.
 //! It reads what large files mostly are: valid, within every limit, each record with an
 //! identity of its own. For anything else it gives a source up without saying why. The source
 //! is then read record by record into the same columns, which finds what is wrong and says
@@ -18,6 +18,7 @@ mod failed_rows;
 mod joining;
 mod json;
 mod large_files;
+mod one_by_one;
 mod pages;
 mod pieces;
 mod scan;
@@ -175,7 +176,7 @@ enum Unfit {
 
 impl Layout {
     /// None when this reader has no case for it.
-    fn new(source: &Source, binding: &Binding, limits: &Limits) -> Option<Self> {
+    fn new(source: &Source, binding: &Binding) -> Option<Self> {
         match binding.adapter {
             Adapter::Json | Adapter::Ndjson => Some(Self::Json(None)),
             Adapter::Csv => {
@@ -189,10 +190,7 @@ impl Layout {
                 let settings = xlsx_settings(source, binding).ok()?;
                 Some(Self::Sheet(settings))
             }
-            Adapter::Parquet | Adapter::Arrow => {
-                // The length of a number is not compared with the limit.
-                (limits.field_bytes >= LONGEST_NUMBER).then_some(Self::Arrays)
-            }
+            Adapter::Parquet | Adapter::Arrow => Some(Self::Arrays),
             Adapter::Sqlite => Some(Self::Tables),
             _ => None,
         }
@@ -289,7 +287,7 @@ impl Group<'_> {
 
 /// Whether files of an adapter are only read here.
 pub(super) fn has_one_reader(adapter: Adapter) -> bool {
-    adapter == Adapter::Csv || adapter.reads_json()
+    matches!(adapter, Adapter::Csv | Adapter::Parquet | Adapter::Arrow) || adapter.reads_json()
 }
 
 /// The sources of a run that may be read by column, by the files they read. Adds those that
@@ -399,12 +397,14 @@ fn readable<'a>(
         return None;
     }
     check_settings(binding).ok()?;
-    let mut layout = Layout::new(source, binding, &reader.policy.limits)?;
+    let mut layout = Layout::new(source, binding)?;
     let mut projected = Cow::Borrowed(source);
     let mut formats = Formats::default();
     match &mut layout {
         // It has formats of its own.
         Layout::Csv(..) => {}
+        // What is wrong with them is said once the first file is open.
+        Layout::Arrays => formats = Formats::from_binding(source, binding).unwrap_or_default(),
         Layout::Json(unfit) => match fit(source, binding) {
             Ok(read) => (projected, formats) = read,
             Err(error) => *unfit = Some(Box::new(error)),
@@ -724,7 +724,7 @@ impl<'a, 'r> Reading<'a, 'r> {
     fn new_reader(&self) -> Checked<Reader<'a>> {
         let SourceReader { policy, cancel, .. } = *self.reader;
         let (group, limits) = (self.group, &policy.limits);
-        let ((source, _), formats) = (group.sources[0], &group.formats[0]);
+        let ((source, binding), formats) = (group.sources[0], &group.formats[0]);
         Ok(match &group.layout {
             Layout::Json(_) => Reader::Json(JsonReader::new(Task {
                 wanted: self.wanted,
@@ -743,6 +743,9 @@ impl<'a, 'r> Reading<'a, 'r> {
                 formats,
                 limits,
                 cancel,
+                // The length of a number is not compared with the limit there.
+                takes_arrays: limits.field_bytes >= LONGEST_NUMBER
+                    && Formats::from_binding(source, binding).is_ok(),
             }),
             Layout::Tables => Reader::Tables,
         })
@@ -900,6 +903,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                 files: sizes.iter().map(|size| FileUse::of_input(*size)).collect(),
                 held: usize::MAX,
                 load: Err(tag_source(no_room(), &source.id)),
+                panic: None,
             };
             lock(done).insert(source.id.clone(), outcome);
         }

@@ -1,0 +1,144 @@
+//! Put the records of a file into columns one after another, and keep what is wrong with them.
+//! A record with a value that failed stays among the others, with every value missing from
+//! there on, so that all columns are equally long and each record keeps its place.
+use super::super::{loading::Panic, values::ValueFailures};
+use super::Checked;
+use super::pieces::{Failure, Place, Progress};
+use super::takes::Take;
+use crate::columns::{FilePlaces, Part, part_of};
+use crate::model::*;
+
+/// About how many records come in one part.
+const PART_ROWS: usize = 128 << 10;
+
+/// What is wrong with a value.
+pub(super) enum Wrong {
+    /// The value itself, or the column does not take it.
+    Value(Box<Error>),
+    /// Nothing can be read from it on.
+    Rest(Box<Error>),
+}
+
+/// The records of a file so far.
+pub(super) struct OneByOne<'a, 'p> {
+    takes: Vec<Take<'a>>,
+    progress: &'p Progress,
+    /// The place of the next part.
+    place: Place,
+    parts: Vec<Part>,
+    /// Those of all parts, also with a value that failed, and those among them that are in
+    /// `parts`.
+    rows: usize,
+    cut: usize,
+    /// Those that can be used.
+    usable: usize,
+    failures: ValueFailures<usize>,
+}
+
+impl<'a, 'p> OneByOne<'a, 'p> {
+    /// Without records yet. The first part will be at `place`.
+    pub(super) fn new(takes: Vec<Take<'a>>, place: Place, progress: &'p Progress) -> Self {
+        Self {
+            takes,
+            progress,
+            place,
+            parts: Vec::new(),
+            rows: 0,
+            cut: 0,
+            usable: 0,
+            failures: ValueFailures::default(),
+        }
+    }
+
+    /// How many records there are, also with a value that failed.
+    pub(super) fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Add a record, whose values `add` adds: each to the field at a position, up to the
+    /// first that fails. Fails when nothing more can be read.
+    pub(super) fn record(
+        &mut self,
+        mut add: impl FnMut(usize, &mut Take<'a>) -> std::result::Result<(), Wrong>,
+    ) -> Checked<()> {
+        let row = self.rows;
+        self.rows += 1;
+        let (mut failed, mut refused) = (None, None);
+        for at in 0..self.takes.len() {
+            let error = match add(at, &mut self.takes[at]) {
+                Ok(()) => continue,
+                Err(Wrong::Rest(error)) => {
+                    self.stand_in(at);
+                    return Err(error);
+                }
+                Err(Wrong::Value(error)) => error,
+            };
+            // A column refuses a value only when all values of the record are right.
+            if !ValueFailures::<usize>::is_of_value(&error) {
+                self.takes[at].failed();
+                refused.get_or_insert(error);
+                continue;
+            }
+            failed = Some(error);
+            self.stand_in(at);
+            break;
+        }
+        if let Some(error) = failed {
+            let recorded = self.failures.record(*error, &row);
+            return recorded.map_err(super::takes::boxed);
+        }
+        self.usable += 1;
+        refused.map_or(Ok(()), Err)
+    }
+
+    /// Stand in for the values of a record from the field at `at` on.
+    fn stand_in(&mut self, at: usize) {
+        self.takes[at..].iter_mut().for_each(Take::failed);
+    }
+
+    /// Whether more records can still count.
+    pub(super) fn needs_more(&mut self) -> bool {
+        if self.rows - self.cut >= part_of(PART_ROWS) {
+            self.cut();
+        }
+        self.progress.needs(self.place)
+    }
+
+    /// End a part.
+    fn cut(&mut self) {
+        let (file, piece) = self.place;
+        let rows = self.rows - self.cut;
+        let places = FilePlaces {
+            file,
+            rows,
+            elements: rows as u32,
+            ..FilePlaces::default()
+        };
+        let part = Part {
+            columns: self.takes.iter_mut().map(Take::filled).collect(),
+            files: vec![places],
+        };
+        self.progress.read(self.place, std::slice::from_ref(&part));
+        self.parts.push(part);
+        self.place = (file, piece + 1);
+        self.cut = self.rows;
+    }
+
+    /// All records, and what is wrong with the file. `stop` says why the rest of it cannot be
+    /// read, and `panic` how a library panicked there.
+    pub(super) fn finish(
+        mut self,
+        stop: Option<Box<Error>>,
+        panic: Option<Panic>,
+    ) -> (Vec<Part>, Option<Failure>) {
+        self.cut();
+        let failed = stop.is_some() || self.failures.count() > 0;
+        let failure = failed.then_some(Failure {
+            usable: self.usable,
+            failures: self.failures,
+            stop,
+            panic,
+        });
+        (self.parts, failure)
+    }
+}
