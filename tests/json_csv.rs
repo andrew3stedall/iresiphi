@@ -1486,6 +1486,12 @@ fn columnar_files_keep_exact_values_and_match_csv() {
         assert_eq!(rows[1].reference.location, "record:2");
         let contents =
             iresiphi::adapters::inspect(&input.bindings["lines"], &[], &input.policy).unwrap();
+        let table = &json!(contents)["tables"][0];
+        assert_eq!(
+            (&table["rows"], &table["columns"][0]["blank"]),
+            (&json!(2), &json!(1))
+        );
+        assert_eq!(table["columns"][0]["reads_as"][0]["type"], "decimal");
         assert_eq!(contents.tables.len(), 1);
 
         let wrong = One::new(adapter, &bytes, None, json!({"id":int("amount")}));
