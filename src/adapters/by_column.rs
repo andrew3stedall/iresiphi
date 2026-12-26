@@ -79,6 +79,16 @@ pub(super) struct Sizes {
 }
 
 impl Sizes {
+    /// So small that a few records are split over several threads.
+    #[cfg(test)]
+    pub(super) const SMALL: Self = Self {
+        thread: 1,
+        whole: 600,
+        together: 600,
+        part: 90,
+        sample: 60,
+    };
+
     /// Those for this run.
     pub(super) fn of_run() -> Self {
         if columns::splits_few() {

@@ -262,6 +262,12 @@ new result. In a build with debug assertions, `IRESIPHI_COLUMNS=split` splits ev
 over several threads.
 `adapters/reader_cases.rs` makes random files of every format, plain, unusual and damaged, for the
 tests of the readers inside the crate. It has a file for each format.
+`adapters/reader_cases/expected.rs` reads them and compares each with a digest of what it gave
+before, kept in `tests/fixtures/expected_reads.txt`: every record with its place, or every word of
+the error, on one thread and on several, and the least that each limit allows. The smallest file
+for each error is kept in `tests/fixtures/broken_files.json`, because another version of a library
+may write other bytes. The comment at its top says how to see a difference and how to keep a new
+result.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
 compares its signatures with the package.

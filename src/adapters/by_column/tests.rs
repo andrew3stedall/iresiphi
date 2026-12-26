@@ -6,22 +6,11 @@ mod sheets;
 use super::super::{
     SourceRead,
     materialize::{Kept, read_all},
-    reader_cases::{
-        CSV, Case, KINDS, NOT_UTF8, Random, Style, Writer, case, field, flat, nested, workbooks,
-    },
+    reader_cases::{CSV, Case, KINDS, field, flat, nested, seeded},
 };
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::AtomicBool;
-
-/// So small that a few records are split over several threads.
-const SMALL: Sizes = Sizes {
-    thread: 1,
-    whole: 600,
-    together: 600,
-    part: 90,
-    sample: 60,
-};
 
 /// What can be compared of a source's read, however it was made.
 fn described(read: &SourceRead) -> serde_json::Value {
@@ -35,24 +24,8 @@ fn described(read: &SourceRead) -> serde_json::Value {
 /// Read `case` both ways, and give how many sources were read by column. None when the
 /// case has an error.
 fn compare(case: &Case, policy: &Policy, threads: usize) -> Option<usize> {
-    let files = case.files.iter().map(|text| {
-        let mut bytes = Vec::new();
-        for (nth, piece) in text.split(NOT_UTF8).enumerate() {
-            bytes.extend((nth > 0).then_some(0xff));
-            match case.settings["encoding"].as_str() {
-                Some("utf-16le") => bytes.extend(piece.encode_utf16().flat_map(u16::to_le_bytes)),
-                Some(_) => bytes.extend(&*encoding_rs::WINDOWS_1252.encode(piece).0),
-                None => bytes.extend(piece.as_bytes()),
-            }
-        }
-        match case.adapter {
-            Adapter::Xlsx => workbooks::workbook(&bytes),
-            _ => bytes,
-        }
-    });
-    let files: Vec<_> = files.collect();
     let written = (case.adapter, &case.settings);
-    compare_files(&case.sources, written, &files, policy, threads)
+    compare_files(&case.sources, written, &case.encoded(), policy, threads)
 }
 
 /// [`compare`] for `files` that are written as an adapter with some settings reads them.
@@ -113,7 +86,7 @@ fn compare_files(
         cancel: &AtomicBool::new(false),
     };
     let hashing = Hashing::new(threads - 1);
-    let mut by_column = read(&run, threads, SMALL, &hashing);
+    let mut by_column = read(&run, threads, Sizes::SMALL, &hashing);
     for load in by_column.values_mut() {
         load.read.settle(&load.late);
     }
@@ -163,32 +136,7 @@ fn records_read_by_column_are_those_read_one_by_one() {
             scope.spawn(move || {
                 let (mut read, mut sources, mut given_up) = (0, 0, 0);
                 for seed in 0..220u64 {
-                    // Mostly plain, then with what is unusual, then also with what is wrong.
-                    let style = match seed % 4 {
-                        0 => Style {
-                            odd: usize::MAX,
-                            wrong: usize::MAX,
-                        },
-                        1 => Style {
-                            odd: 40,
-                            wrong: usize::MAX,
-                        },
-                        2 => Style {
-                            odd: 8,
-                            wrong: usize::MAX,
-                        },
-                        _ => Style {
-                            odd: 30,
-                            wrong: 400,
-                        },
-                    };
-                    let mut writer = Writer {
-                        random: Random((seed + 1) * 7919 + kind as u64 * 104_729),
-                        style,
-                        text: String::new(),
-                    };
-                    (0..3).for_each(|_| _ = writer.random.next());
-                    let case = case(kind, &mut writer);
+                    let case = seeded(kind, seed);
                     let threads = [1, 3][seed as usize / 4 % 2];
                     let count = compare(&case, policy, threads);
                     let Some(count) = count else { continue };
