@@ -155,6 +155,9 @@ pub(super) struct JsonReader<'a> {
     later: Vec<Found>,
     files: Vec<Vec<FilePlaces>>,
     scratch: Vec<u8>,
+    /// The keys that there was no room to note, of the objects around the place being read,
+    /// by the number of each.
+    unnoted: Vec<(u64, HashSet<Box<[u8]>>)>,
     /// Set to stop at an outermost array, unless it is one of `passed`.
     stops: bool,
     passed: Vec<Passed>,
@@ -170,8 +173,9 @@ const CANCEL_EVERY: u32 = 256;
 enum Key {
     /// A key with this note, and where its value starts.
     Noted(u32, usize),
-    /// A key that there is no more room for, and where its value starts.
-    Unnoted(Box<[u8]>, usize),
+    /// A key that there is no more room for, which is left in `scratch`, and where its value
+    /// starts.
+    Unnoted(usize),
     /// The end of the object.
     None,
 }
@@ -233,6 +237,7 @@ impl<'a> JsonReader<'a> {
             files: wanted.iter().map(|_| Vec::new()).collect(),
             wanted,
             scratch: Vec::new(),
+            unnoted: Vec::new(),
             stops: false,
             passed: Vec::new(),
             stopped: None,
@@ -254,6 +259,7 @@ impl<'a> JsonReader<'a> {
             later: vec![Found::default(); self.later.len()],
             files: self.files.iter().map(|_| Vec::new()).collect(),
             scratch: Vec::new(),
+            unnoted: Vec::new(),
             stops: false,
             passed: Vec::new(),
             stopped: None,
@@ -433,6 +439,7 @@ impl<'a> JsonReader<'a> {
 
     fn begin(&mut self, file: usize) {
         self.skips = self.task.skips[file];
+        self.unnoted.clear();
         for records in &mut self.records {
             records.rows = 0;
             records.elements = 0;
@@ -562,8 +569,6 @@ impl<'a> JsonReader<'a> {
             last: NONE,
             fresh: 0,
         };
-        // The keys of this object that there was no room to note.
-        let mut unnoted: Option<Box<HashSet<Box<[u8]>>>> = None;
         loop {
             if walk.expected & SLOW == 0
                 && let Some(end) = pass(&mut self.shapes.edges, text, this, &mut walk)
@@ -577,17 +582,8 @@ impl<'a> JsonReader<'a> {
             } else {
                 match self.unexpected(text, object, walk.last, walk.at)? {
                     Key::Noted(edge, value) => (edge, value),
-                    Key::Unnoted(key, value) => {
-                        let depth = self.shapes.objects[object as usize].depth;
-                        let cursors = self.inside(object, &key);
-                        if !unnoted.get_or_insert_default().insert(key) {
-                            return Err(Halt::Invalid);
-                        }
-                        let after = self.any(text, value, &cursors, depth)?;
-                        if self.stopped.is_some() {
-                            return Ok(after);
-                        }
-                        let (next, goes_on) = self.after_value(text, after)?;
+                    Key::Unnoted(value) => {
+                        let (next, goes_on) = self.unnoted(text, object, this, value)?;
                         if !goes_on {
                             return Ok(next);
                         }
@@ -620,6 +616,30 @@ impl<'a> JsonReader<'a> {
             }
             walk.at = at + 1;
         }
+    }
+
+    /// Read the value at `at` of a key in object `this` that there was no room to note, which
+    /// is in `scratch`. Gives what follows, and whether the object goes on there.
+    #[cold]
+    fn unnoted(&mut self, text: &[u8], object: u32, this: u64, at: usize) -> Walked<(usize, bool)> {
+        // Objects that began later have ended.
+        while self.unnoted.last().is_some_and(|(of, _)| *of > this) {
+            self.unnoted.pop();
+        }
+        if self.unnoted.last().is_none_or(|(of, _)| *of < this) {
+            self.unnoted.push((this, HashSet::new()));
+        }
+        let depth = self.shapes.objects[object as usize].depth;
+        let cursors = self.inside(object, &self.scratch);
+        let (_, keys) = self.unnoted.last_mut().expect("this object is there");
+        if !keys.insert(self.scratch.as_slice().into()) {
+            return Err(Halt::Invalid);
+        }
+        let after = self.any(text, at, &cursors, depth)?;
+        if self.stopped.is_some() {
+            return Ok((after, false));
+        }
+        self.after_value(text, after)
     }
 
     /// Go past the comma or the closing brace after the value that ends at `at`. Gives whether
@@ -678,7 +698,7 @@ impl<'a> JsonReader<'a> {
             // It has the note of the same key when that is written in another way.
             let found = match known.and_then(|(_, edges)| edges.first()) {
                 Some(edge) => Key::Noted(*edge, value),
-                None => Key::Unnoted(key.as_slice().into(), value),
+                None => Key::Unnoted(value),
             };
             self.scratch = key;
             return Ok(found);
@@ -1163,6 +1183,15 @@ impl<'a> JsonReader<'a> {
         if records.filled < records.own {
             self.fill_missing(source);
         }
+        if self.records[source].failure.is_some() {
+            self.end_failed(source);
+        }
+    }
+
+    /// Finish a record of which a value failed.
+    #[cold]
+    #[inline(never)]
+    fn end_failed(&mut self, source: usize) {
         let records = &mut self.records[source];
         if let Some((order, error)) = records.failure.take() {
             let failed = records.failed.last_mut().expect("it has one at least");

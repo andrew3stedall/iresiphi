@@ -85,6 +85,24 @@ fn a_document_with_more_keys_than_are_noted_is_read() {
 }
 
 #[test]
+fn keys_that_are_not_noted_are_told_apart_by_the_object_they_are_in() {
+    let many: String = (0..(1 << 18) + 100)
+        .map(|n| format!("\"key {n}\":0,"))
+        .collect();
+    // The first record has the inner object noted before there is no more room.
+    let read = |last: &str| {
+        let first = r#"{"id":"a","n":1,"in":{"b":1}}"#;
+        let second = format!(r#"{{"id":"b",{many}"z":1,"in":{{"b":1,"z":2}},{last}"n":2}}"#);
+        let text = format!(r#"{{"rows":[{first},{second}]}}"#);
+        files_of(&[rows("s")], &[&text]).read(1 << 20, 1)
+    };
+    let expected = ["/rows/0 \"a\" \"1\"", "/rows/1 \"b\" \"2\""];
+    assert_eq!(read(r#""y":3,"#), Ok(expected.map(str::to_owned).to_vec()));
+    let error = read(r#""z":3,"#).unwrap_err();
+    assert!(error.starts_with("DUPLICATE_JSON_KEY: "), "{error}");
+}
+
+#[test]
 fn sources_can_share_some_of_their_documents() {
     let file = |id: &str, n: &str| format!(r#"{{"rows":[{{"id":"{id}","n":{n}}}]}}"#);
     let all = [file("a", "1"), file("b", "2"), file("c", "3")];
