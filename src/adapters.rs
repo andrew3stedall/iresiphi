@@ -26,6 +26,8 @@ mod loading;
 mod materialize;
 mod ndjson;
 mod postgres;
+#[cfg(test)]
+mod reader_cases;
 mod readings;
 mod schemas;
 mod snapshots;

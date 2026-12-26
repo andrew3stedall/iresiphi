@@ -260,6 +260,8 @@ before, kept in `tests/fixtures/expected_results.txt`. It makes recipes, files a
 that chance rarely makes. The comment at its top says how to see a difference and how to keep a
 new result. In a build with debug assertions, `IRESIPHI_COLUMNS=split` splits even small files
 over several threads.
+`adapters/reader_cases.rs` makes random files of every format, plain, unusual and damaged, for the
+tests of the readers inside the crate. It has a file for each format.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
 compares its signatures with the package.
