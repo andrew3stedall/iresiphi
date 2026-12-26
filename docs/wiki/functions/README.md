@@ -56,6 +56,7 @@ A `dict` with `adapter`, the number of `files`, and `tables`. Each table is some
 | Key | Meaning |
 | --- | --- |
 | `sheet`, `table`, `arrays` | Which sheet, database table or JSON level it is. `arrays` is the path to the records, as `array` and `nested` of [`source`](../writing/records-and-sources.md) take it: `["/lines"]` is `array="/lines"`, `["/invoices", "/lines"]` is a `nested` source, and `[]` is the document itself. |
+| `ranges` | The named ranges and Excel tables on a sheet, each of which `xlsx` takes as its `range`. Not given for a sheet without any. |
 | `rows`, `left_out` | How many records there are, and how many rows `leave_out` removed. |
 | `columns` | See below. |
 | `key` | Whether the `key` is `unique`, how many rows are `repeated` or have a `blank` part, and the `places` of the first repeated ones. Only on a table that has every column of the key. |
