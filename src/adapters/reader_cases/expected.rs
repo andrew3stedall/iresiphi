@@ -14,7 +14,9 @@
 //! version writes other bytes, only the first digest of a line may change by itself. A damaged
 //! file is then damaged elsewhere, so the smallest one for each error is also kept as it is, in
 //! `tests/fixtures/broken_files.json`.
-use super::{Case, KINDS, SHEETS, arrays::arrays_case, databases::database, faulty, seeded};
+use super::{
+    Case, KINDS, SHEETS, arrays::arrays_case, databases::database, faulty, faulty_json, seeded,
+};
 use crate::adapters::{
     bindings::binding_identity,
     by_column::{self, Sizes},
@@ -85,6 +87,7 @@ fn input_of(name: &str) -> Input {
             }
         }
         "faulty csv" => faulty(seed).0.into(),
+        "faulty json" => faulty_json(seed).0.into(),
         "tables" => {
             let (sources, bytes, _) = database(seed);
             Input {
@@ -362,23 +365,29 @@ fn texts_are_read_as_they_were() {
 }
 
 /// Files in which much is wrong, with limits that some of them are beyond.
+fn check_faulty(kind: &str, limits_of: impl Fn(u64) -> Vec<(&'static str, usize)> + Sync) {
+    let seeds = std::env::var("IRESIPHI_CASES").map_or(800, |count| count.parse().unwrap());
+    let names = names(kind, seeds).collect();
+    check_all(&format!("{kind} "), names, |name, _| {
+        let input = input_of(name);
+        let mut limits = limits();
+        for (limit, to) in limits_of(name.rsplit(' ').next().unwrap().parse().unwrap()) {
+            let (_, set) = LIMITS.iter().find(|(own, _)| *own == limit).unwrap();
+            set(&mut limits, to);
+        }
+        let found = read_every_way(name, &input, &limits);
+        format!("{} {}", input.digest(), short(&found))
+    });
+}
+
 #[test]
 fn faulty_csv_files_are_refused_as_they_were() {
-    let seeds = std::env::var("IRESIPHI_CASES").map_or(800, |count| count.parse().unwrap());
-    check_all(
-        "faulty csv ",
-        names("faulty csv", seeds).collect(),
-        |name, _| {
-            let input = input_of(name);
-            let mut limits = limits();
-            for (limit, to) in faulty(name.rsplit(' ').next().unwrap().parse().unwrap()).1 {
-                let (_, set) = LIMITS.iter().find(|(own, _)| *own == limit).unwrap();
-                set(&mut limits, to);
-            }
-            let found = read_every_way(name, &input, &limits);
-            format!("{} {}", input.digest(), short(&found))
-        },
-    );
+    check_faulty("faulty csv", |seed| faulty(seed).1);
+}
+
+#[test]
+fn faulty_json_files_are_refused_as_they_were() {
+    check_faulty("faulty json", |seed| faulty_json(seed).1);
 }
 
 #[test]
