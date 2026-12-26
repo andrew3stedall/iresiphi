@@ -7,6 +7,7 @@
 pub mod access;
 mod admission;
 mod allocation;
+mod available_memory;
 mod bundle;
 mod bundle_columnar;
 mod bundle_reader;

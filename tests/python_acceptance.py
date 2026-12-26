@@ -248,7 +248,7 @@ class CustomerMonthParity(unittest.TestCase):
         self.golden = json.loads(support.CUSTOMER_MONTH_GOLDEN.read_text(encoding="utf-8"),
                                  parse_float=Decimal)
         self.bindings = support.customer_month_bindings(self.root)
-        self.policy = support.policy(self.root)
+        self.policy = support.policy(self.root, anchor_rows=1_000_000)
 
     def tearDown(self):
         self.directory.cleanup()
