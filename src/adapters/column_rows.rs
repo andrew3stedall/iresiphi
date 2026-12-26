@@ -1,7 +1,11 @@
 //! Keep the records of a source by column when a reader gives them one after another.
 //! Large plain files are read into columns directly; what is read here is from a database
 //! elsewhere, or a file with something in it that takes a closer look.
-use super::{budgets::limit, err, values::projected_names};
+use super::{
+    budgets::{check_held, limit},
+    err,
+    values::projected_names,
+};
 use crate::columns::{
     Cell, Column, DateSystem, FilePlaces, FileReference, Filling, Form, FormulaTexts, Formulas,
     NOWHERE, Places, SheetColumn, Steps, Table,
@@ -232,14 +236,6 @@ impl<'a> ColumnCollector<'a> {
         let places = Places::new(steps, files, vec![parts]);
         Ok(Table::new(self.names, columns.collect(), self.rows, places))
     }
-}
-
-/// Fail when a run would hold `held` bytes where `limits.retained_bytes` allows `most`.
-pub(super) fn check_held(held: usize, most: usize) -> Result<()> {
-    limit(
-        held <= most,
-        "the sources take more memory than limits.retained_bytes",
-    )
 }
 
 impl RowSink for ColumnCollector<'_> {

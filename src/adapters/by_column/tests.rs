@@ -87,7 +87,7 @@ fn compare_files(
     };
     let hashing = Hashing::new(threads - 1);
     let mut by_column = read(&run, threads, Sizes::SMALL, &hashing);
-    for load in by_column.values_mut() {
+    for Outcome { load, .. } in by_column.values_mut() {
         load.read.settle(&load.late);
     }
     let read_all = AssertUnwindSafe(|| read_all(&run, BTreeMap::new()));
@@ -111,7 +111,7 @@ fn compare_files(
             return None;
         }
     };
-    for (id, load) in &by_column {
+    for (id, Outcome { load, .. }) in &by_column {
         let rows = &expected.rows[id];
         assert_eq!(described(&load.read), described(&expected.reads[id]));
         assert_eq!(load.rows.len(), rows.len(), "{id}");

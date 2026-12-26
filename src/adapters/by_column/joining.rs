@@ -1,9 +1,8 @@
 //! Make the table of a source from the parts that several threads read.
-use super::{Done, GiveUp, Layout, Loads, Read, ReadOf, Reading};
+use super::{Done, GiveUp, Layout, Outcomes, Read, ReadOf, Reading};
 use crate::adapters::{
     FileRead, SourceRead,
     bindings::{adapter_capabilities, declared_format},
-    budgets::Used,
     leave_out::LEAVE_OUT,
     loading::Load,
     micros,
@@ -30,7 +29,7 @@ enum Joined {
 
 impl<'a, 'r> Reading<'a, 'r> {
     /// Make a table for each source from what the threads read.
-    pub(super) fn join(&'a self, crew: &Crew<'a>, read: Vec<Done>, done: &'a Loads) {
+    pub(super) fn join(&'a self, crew: &Crew<'a>, read: Vec<Done>, done: &'a Outcomes) {
         let mut files = Vec::with_capacity(self.group.files.len());
         let mut of_source: Vec<Vec<Part>> = self.group.sources.iter().map(|_| vec![]).collect();
         for one in read {
@@ -147,13 +146,7 @@ impl<'a, 'r> Reading<'a, 'r> {
     }
 
     /// What the run keeps of a source that is read and checked.
-    pub(super) fn load(
-        &self,
-        at: usize,
-        table: Arc<Table>,
-        files: &[ReadOf],
-        used: Used,
-    ) -> Read<Load> {
+    pub(super) fn load(&self, at: usize, table: Arc<Table>, files: &[ReadOf]) -> Read<Load> {
         let (source, binding) = self.group.sources[at];
         let mut rows = vec![0; files.len()];
         table.places().count_files(&mut rows);
@@ -210,7 +203,6 @@ impl<'a, 'r> Reading<'a, 'r> {
             rows: HeldRows::Columns(ColumnRows::new(table)),
             read,
             late: files.iter().map(|file| file.fingerprint.clone()).collect(),
-            used,
         })
     }
 }

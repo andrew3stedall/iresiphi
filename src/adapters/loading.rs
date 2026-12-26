@@ -3,8 +3,8 @@
 use super::{
     FileRead, SourceRead,
     bindings::{adapter_capabilities, binding_identity, check_settings, declared_format, in_file},
-    budgets::Used,
-    column_rows::{ColumnCollector, RowSink, check_held},
+    budgets::{FileUse, Used, check_held},
+    column_rows::{ColumnCollector, RowSink},
     csv::read_csv,
     encodings::to_utf8,
     err,
@@ -34,8 +34,35 @@ pub(super) struct Load {
     pub(super) read: SourceRead,
     /// The fingerprint of each file, when `read` was made without them.
     pub(super) late: Vec<Fingerprint>,
-    /// What it takes of the budgets that all sources share.
-    pub(super) used: Used,
+}
+
+/// A source that was read while others were, as though it were the only one. What it takes of
+/// the budgets that all sources share is counted once those before it are.
+pub(super) struct Outcome {
+    /// What each of its files takes.
+    pub(super) files: Vec<FileUse>,
+    /// The memory that its records take.
+    pub(super) held: usize,
+    pub(super) load: Load,
+}
+
+impl Outcome {
+    /// Count the source after those in `used`, file by file.
+    pub(super) fn counted(
+        self,
+        source: &Source,
+        binding: &Binding,
+        used: &mut Used,
+        limits: &Limits,
+    ) -> Result<Load> {
+        let subject = |e: Error| tag_source(e, &source.id);
+        for (number, file) in (1..).zip(self.files) {
+            let counted = used.count(file, limits);
+            counted.map_err(|e| subject(in_file(e, &binding.path, number)))?;
+        }
+        used.hold(self.held, limits).map_err(subject)?;
+        Ok(self.load)
+    }
 }
 
 /// What reading any one source of a run needs.
@@ -258,7 +285,6 @@ impl SourceReader<'_> {
             rows,
             read,
             late: Vec::new(),
-            used: *used,
         })
     }
 

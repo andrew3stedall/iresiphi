@@ -428,6 +428,32 @@ fn limits_count_all_the_files() {
     assert_eq!(sales.error().code, "RESOURCE_LIMIT");
 }
 
+/// The sources are read at the same time and then counted one file after another, so the
+/// first file for which there is no room is named, whichever limit it is beyond.
+#[test]
+fn a_shared_limit_names_the_first_file_beyond_it() {
+    let line = |n: usize| format!("{{\"id\":\"L{n}\",\"shop\":\"S0\",\"amount\":\"{n}\"}}\n");
+    let lines = [line(1), line(2), line(3)];
+    let mut sales = Sales::new();
+    sales.bind("lines", "ndjson", json!({}), &lines);
+    let size = lines[0].len();
+    for (room, message, subject) in [
+        (size - 1, "file 1 of 3: ", "source:lines"),
+        (2 * size - 1, "file 2 of 3: ", "source:lines"),
+        (3 * size - 1, "file 3 of 3: ", "source:lines"),
+        (3 * size, "", "source:shops"),
+    ] {
+        sales.policy.limits.input_bytes = room;
+        let error = sales.error();
+        assert_eq!(error.code, "RESOURCE_LIMIT");
+        let expected = format!("{message}aggregate encoded input bytes");
+        assert_eq!(error.message, expected, "{room}");
+        assert_eq!(error.subject.as_deref(), Some(subject));
+    }
+    sales.policy.limits.input_bytes = 3 * size + SHOPS.len();
+    sales.succeeds();
+}
+
 #[test]
 fn a_list_that_cannot_be_read_as_one_source_is_refused() {
     let binding =

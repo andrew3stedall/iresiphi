@@ -14,7 +14,7 @@
 //! version writes other bytes, only the first digest of a line may change by itself. A damaged
 //! file is then damaged elsewhere, so the smallest one for each error is also kept as it is, in
 //! `tests/fixtures/broken_files.json`.
-use super::{KINDS, SHEETS, arrays::arrays_case, databases::database, seeded};
+use super::{Case, KINDS, SHEETS, arrays::arrays_case, databases::database, faulty, seeded};
 use crate::adapters::{
     bindings::binding_identity,
     by_column::{self, Sizes},
@@ -84,6 +84,7 @@ fn input_of(name: &str) -> Input {
                 files: case.files,
             }
         }
+        "faulty csv" => faulty(seed).0.into(),
         "tables" => {
             let (sources, bytes, _) = database(seed);
             Input {
@@ -93,14 +94,17 @@ fn input_of(name: &str) -> Input {
                 files: vec![bytes],
             }
         }
-        kind => {
-            let case = seeded(kind.strip_prefix("kind ").unwrap().parse().unwrap(), seed);
-            Input {
-                files: case.encoded(),
-                sources: case.sources,
-                adapter: case.adapter,
-                settings: case.settings,
-            }
+        kind => seeded(kind.strip_prefix("kind ").unwrap().parse().unwrap(), seed).into(),
+    }
+}
+
+impl From<Case> for Input {
+    fn from(case: Case) -> Self {
+        Self {
+            files: case.encoded(),
+            sources: case.sources,
+            adapter: case.adapter,
+            settings: case.settings,
         }
     }
 }
@@ -355,6 +359,26 @@ fn names(kind: &str, seeds: u64) -> impl Iterator<Item = String> + use<> {
 fn texts_are_read_as_they_were() {
     let kinds = (0..KINDS).flat_map(|kind| names(&format!("kind {kind}"), 220));
     check_reads("kind ", kinds.collect());
+}
+
+/// Files in which much is wrong, with limits that some of them are beyond.
+#[test]
+fn faulty_csv_files_are_refused_as_they_were() {
+    let seeds = std::env::var("IRESIPHI_CASES").map_or(800, |count| count.parse().unwrap());
+    check_all(
+        "faulty csv ",
+        names("faulty csv", seeds).collect(),
+        |name, _| {
+            let input = input_of(name);
+            let mut limits = limits();
+            for (limit, to) in faulty(name.rsplit(' ').next().unwrap().parse().unwrap()).1 {
+                let (_, set) = LIMITS.iter().find(|(own, _)| *own == limit).unwrap();
+                set(&mut limits, to);
+            }
+            let found = read_every_way(name, &input, &limits);
+            format!("{} {}", input.digest(), short(&found))
+        },
+    );
 }
 
 #[test]

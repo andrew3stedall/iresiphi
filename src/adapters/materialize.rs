@@ -5,9 +5,8 @@ use super::{
     budgets::{Used, limit},
     by_column::{self, Sizes},
     check_cancel,
-    column_rows::check_held,
     files::{CloudInputs, cloud_uri, open_permitted},
-    loading::{Load, SourceReader},
+    loading::{Load, Outcome, SourceReader},
     snapshots::{nested_snapshots, sqlite_snapshots},
     tag_source,
     xlsx_package::check_declared_size,
@@ -82,7 +81,7 @@ fn materialize_sources(
 /// Read the sources of a run that are not among those `by_column`, and give all of them.
 pub(super) fn read_all(
     run: &SourceReader<'_>,
-    mut by_column: BTreeMap<String, Load>,
+    mut by_column: BTreeMap<String, Outcome>,
 ) -> Result<Kept> {
     let SourceReader {
         recipe,
@@ -121,13 +120,10 @@ pub(super) fn read_all(
     let mut kept = Kept::default();
     for source in reading_order(recipe, plan) {
         check_cancel(cancel).map_err(|e| tag_source(e, &source.id))?;
+        let binding = &bindings[&source.id];
         let load = match by_column.remove(&source.id) {
-            Some(load) => {
-                used.add(&load.used, &policy.limits)
-                    .map_err(|e| tag_source(e, &source.id))?;
-                load
-            }
-            None => reader.load(source, &bindings[&source.id], &kept.rows, &mut used)?,
+            Some(outcome) => outcome.counted(source, binding, &mut used, &policy.limits)?,
+            None => reader.load(source, binding, &kept.rows, &mut used)?,
         };
         kept.add(source, load);
     }
@@ -185,24 +181,6 @@ fn reading_order<'a>(recipe: &'a Recipe, plan: &crate::placement::Plan) -> Vec<&
     let mut order: Vec<_> = recipe.sources.iter().filter(|s| !reduced(s)).collect();
     order.extend(recipe.sources.iter().filter(reduced));
     order
-}
-
-impl Used {
-    /// Count a source that was read as though it were the only one.
-    fn add(&mut self, own: &Self, limits: &Limits) -> Result<()> {
-        self.input = self.input.saturating_add(own.input);
-        limit(
-            self.input <= limits.input_bytes,
-            "aggregate encoded input bytes",
-        )?;
-        self.expanded = self.expanded.saturating_add(own.expanded);
-        limit(
-            self.expanded <= limits.xlsx_bytes,
-            "aggregate actual XLSX decompression bytes",
-        )?;
-        self.retained = self.retained.saturating_add(own.retained);
-        check_held(self.retained, limits.retained_bytes)
-    }
 }
 
 impl Kept {

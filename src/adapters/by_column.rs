@@ -29,7 +29,7 @@ use super::{
     csv_settings::CsvDialect,
     files::{cloud_uri, read_into, read_large},
     formats::Formats,
-    loading::{Load, SourceReader},
+    loading::{Outcome, SourceReader},
     micros,
     ndjson::source_of_lines,
     snapshots::{document_keys, nested_owners},
@@ -314,7 +314,7 @@ pub(super) fn read(
     threads: usize,
     sizes: Sizes,
     hashing: &Hashing,
-) -> BTreeMap<String, Load> {
+) -> BTreeMap<String, Outcome> {
     // What to say of one that is missing is up to the other reader.
     let sources = &reader.recipe.sources;
     if !sources.iter().all(|s| reader.bindings.contains_key(&s.id)) {
@@ -398,7 +398,7 @@ pub(super) fn read(
     done
 }
 
-type Loads = Mutex<BTreeMap<String, Load>>;
+type Outcomes = Mutex<BTreeMap<String, Outcome>>;
 
 /// Consecutive files that one task reads, or one file that is shared out.
 struct Job {
@@ -501,7 +501,7 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<'a, 'r> Reading<'a, 'r> {
-    fn begin(&'a self, crew: &Crew<'a>, done: &'a Loads) {
+    fn begin(&'a self, crew: &Crew<'a>, done: &'a Outcomes) {
         let gather = Gather::new(self.jobs.len(), move |crew, read: Vec<Read<Done>>| {
             if let Ok(read) = read.into_iter().collect::<Read<Vec<Done>>>() {
                 self.join(crew, read, done);
