@@ -10,10 +10,9 @@
 //! cell that a field reads is given up, and so is one that is written in a way that no program
 //! known here writes.
 use super::super::{
-    formats::Formats, leave_out::NotRecords, xlsx::column_label, xlsx_inline::ROW,
-    xlsx_settings::XlsxSettings,
+    formats::Formats, leave_out::NotRecords, xlsx::column_label, xlsx_settings::XlsxSettings,
 };
-use super::cell_finder::{Extent, Finder, Kind, Number, after_spaces};
+use super::cell_finder::{Extent, Finder, Kind, Number, ROW, after_spaces};
 use super::scan::{Digits, PADDING, word};
 use super::shared_texts::{SharedTexts, put_beside};
 use super::takes::{Take, Use, takes_of_columns};

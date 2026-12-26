@@ -71,15 +71,6 @@ pub fn inspect_with_cancel(
             "Snowflake requires the snowflake build feature",
         ));
     }
-    if matches!(
-        binding.adapter,
-        Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake
-    ) {
-        return Err(err(
-            "UNSUPPORTED_CAPABILITY",
-            "inspect for this remote connector is not yet wired",
-        ));
-    }
     let mut inspection = Inspection {
         binding,
         key,
@@ -115,11 +106,7 @@ pub fn inspect_with_cancel(
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
                 Adapter::Sqlite => inspection.sqlite(bytes),
-                Adapter::Postgres
-                | Adapter::Snowflake
-                | Adapter::AzureSql
-                | Adapter::Mssql
-                | Adapter::Onelake => {
+                Adapter::Postgres | Adapter::Snowflake => {
                     unreachable!("database bindings are handled before reading local files")
                 }
                 Adapter::Arrow | Adapter::Parquet => inspection.columnar(&bytes),
@@ -425,20 +412,8 @@ impl Inspection<'_> {
     }
 
     fn xlsx(&mut self, bytes: &[u8], expanded: &mut usize) -> Result<()> {
-        const KNOWN: [&str; 7] = [
-            "sheet",
-            "header_row",
-            "decimal_quantization",
-            "excel_dates",
-            "leave_out",
-            "date_format",
-            "number_format",
-        ];
         let settings = &self.binding.settings;
         let invalid = |message: String| err("INVALID_BINDING", message);
-        if let Some(key) = settings.keys().find(|key| !KNOWN.contains(&key.as_str())) {
-            return Err(invalid(format!("unknown XLSX binding setting {key}")));
-        }
         let header_row = match settings.get("header_row") {
             None => 1,
             Some(row) => row
@@ -455,7 +430,7 @@ impl Inspection<'_> {
             ),
         };
         let limits = &self.policy.limits;
-        let preflight = xlsx_preflight(bytes, limits, expanded, self.cancel, None)?;
+        let preflight = xlsx_preflight(bytes, limits, expanded, self.cancel)?;
         let mut book: Xlsx<_> =
             calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(xlsx_reader_error)?;
         // A chart on a sheet of its own has no cells.

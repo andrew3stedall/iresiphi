@@ -5,17 +5,20 @@ use super::{
     bindings::{adapter_capabilities, binding_identity, check_settings, declared_format, in_file},
     budgets::Used,
     column_rows::{ColumnCollector, RowSink, check_held},
-    decode::{SPLIT_BYTES, Split, read_file},
+    csv::read_csv,
     encodings::to_utf8,
     err,
-    files::{Input, read_bytes_observed},
+    files::{CloudInputs, Input},
+    formats::Formats,
     identities::check_identities,
-    json::JsonRead,
+    json::json_preflight,
+    json_records,
     leave_out::LEAVE_OUT,
     micros,
-    ndjson::json_document,
+    ndjson::{json_document, source_of_lines},
     snapshots::{DocumentKey, JsonSnapshot, SqliteSnapshot, document_key, document_keys},
     sqlite, tag_source,
+    xlsx::read_xlsx,
 };
 use crate::fingerprints::Fingerprint;
 use crate::held::{ColumnRows, HeldRows};
@@ -43,9 +46,8 @@ pub(super) struct SourceReader<'a> {
     pub(super) plan: &'a crate::placement::Plan,
     pub(super) snapshots: &'a BTreeMap<Vec<u8>, SqliteSnapshot>,
     pub(super) json: &'a BTreeMap<DocumentKey, JsonSnapshot>,
-    /// What the source-side checks of each reduced group found, by source.
-    pub(super) checked: &'a BTreeMap<String, sqlite::Checked>,
     pub(super) cancel: &'a AtomicBool,
+    pub(super) cloud: &'a CloudInputs,
 }
 
 /// The bytes of one file of a source, and what opening them took.
@@ -108,7 +110,7 @@ impl Opened<'_> {
 struct KeyTransfer {
     pushed: crate::placement::Pushed,
     /// Why the keys were not sent, so that the source is scanned whole.
-    fallback: Option<sqlite::Fallback>,
+    fallback: bool,
     /// What was sent, for the manifest.
     sent: Option<serde_json::Value>,
 }
@@ -181,7 +183,7 @@ impl SourceRead {
 }
 
 impl SourceReader<'_> {
-    /// Read and check `source` on up to `threads` threads, counting on from `used`.
+    /// Read and check `source`, counting on from `used`.
     /// `delivered` holds the records a transfer takes its keys from.
     pub(super) fn load(
         &self,
@@ -189,7 +191,6 @@ impl SourceReader<'_> {
         binding: &Binding,
         delivered: &BTreeMap<String, HeldRows>,
         used: &mut Used,
-        threads: usize,
     ) -> Result<Load> {
         let SourceReader { policy, cancel, .. } = *self;
         let subject = |e: Error| tag_source(e, &source.id);
@@ -209,14 +210,7 @@ impl SourceReader<'_> {
         let mut reads = Vec::with_capacity(binding.path.count());
         for (number, path) in (1..).zip(binding.path.iter()) {
             let of_file = (number, path);
-            let read = self.read_one(
-                &reading,
-                of_file,
-                &mut transfer,
-                used,
-                &mut collector,
-                threads,
-            );
+            let read = self.read_one(&reading, of_file, &mut transfer, used, &mut collector);
             reads.push(read.map_err(|e| subject(in_file(e, &binding.path, number)))?);
         }
         let finishing = std::time::Instant::now();
@@ -274,35 +268,55 @@ impl SourceReader<'_> {
         reading: &Reading<'_>,
         opened: &Opened<'_>,
         reference: &SourceReference,
-        split: Split<'_>,
         used: &mut Used,
         rows: &mut dyn RowSink,
     ) -> Result<usize> {
         let Reading {
             source,
             binding,
-            admission,
+            admission: policy,
             ..
         } = *reading;
-        let json = match opened.document {
-            Some(doc) => JsonRead::Shared {
-                max_rows: admission.limits.lookup_rows,
-                validate_all: doc.owner == source.id,
-            },
-            None => JsonRead::Independent(&admission.limits),
-        };
-        read_file(
-            source,
-            binding,
-            opened.bytes(),
-            reference,
-            admission,
-            json,
-            &mut used.expanded,
-            self.cancel,
-            split,
-            rows,
-        )
+        let (bytes, cancel) = (opened.bytes(), self.cancel);
+        match binding.adapter {
+            Adapter::Json | Adapter::Ndjson => {
+                let by_line = binding.adapter == Adapter::Ndjson;
+                let source = match by_line {
+                    true => &source_of_lines(source)?,
+                    false => source,
+                };
+                source.projection.check_json_projection()?;
+                if opened.document.is_none() {
+                    json_preflight(bytes, &policy.limits, cancel)?;
+                }
+                let formats = Formats::from_binding(source, binding)?;
+                let scan = json_records::Scan {
+                    max_rows: policy.limits.lookup_rows,
+                    // The source that owns the document checks all of it.
+                    skip_unselected: opened.read_by_another(source),
+                    by_line,
+                };
+                json_records::decode(
+                    source, &formats, bytes, reference, policy, cancel, scan, rows,
+                )?;
+                Ok(0)
+            }
+            Adapter::Csv => read_csv(source, binding, bytes, reference, policy, cancel, rows),
+            Adapter::Xlsx => read_xlsx(
+                source,
+                binding,
+                bytes,
+                reference,
+                policy,
+                &mut used.expanded,
+                cancel,
+                rows,
+            ),
+            _ => {
+                super::columnar::read(source, binding, bytes, reference, policy, cancel, rows)?;
+                Ok(0)
+            }
+        }
     }
 
     /// Read one file of a source into `collector`, after the files before it.
@@ -313,7 +327,6 @@ impl SourceReader<'_> {
         transfer: &mut Option<KeyTransfer>,
         used: &mut Used,
         collector: &mut ColumnCollector<'_>,
-        threads: usize,
     ) -> Result<OneRead> {
         let Reading {
             source,
@@ -333,15 +346,6 @@ impl SourceReader<'_> {
                 "Snowflake requires the snowflake build feature",
             ));
         }
-        if matches!(
-            binding.adapter,
-            Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake
-        ) {
-            return Err(err(
-                "UNSUPPORTED_CAPABILITY",
-                format!("{} connector is not yet wired", binding.adapter),
-            ));
-        }
         let opened = self.open(source, binding, path, used)?;
         let parsing = std::time::Instant::now();
         let reference = reading.reference(&opened, number);
@@ -349,20 +353,21 @@ impl SourceReader<'_> {
         let mut scanned = None;
         let mut left_out = 0;
         if let Some(database) = opened.database {
-            let transfer = transfer.take();
-            let of_source = (source, binding);
-            scanned = Some(self.scan(
-                of_source, database, &reference, admission, transfer, collector,
-            )?);
+            let total_rows = sqlite::read(
+                source,
+                binding,
+                &database.conn(),
+                &reference,
+                admission,
+                self.cancel,
+                collector,
+            )?;
+            scanned = Some(Scanned {
+                total_rows,
+                placement: None,
+            });
         } else {
-            let split = Split {
-                policy: self.policy,
-                threads: match opened.file.len() < SPLIT_BYTES {
-                    true => 1,
-                    false => threads,
-                },
-            };
-            left_out = self.decode(reading, &opened, &reference, split, used, collector)?;
+            left_out = self.decode(reading, &opened, &reference, used, collector)?;
         }
         let mut read = opened.into_read(source, binding, left_out, parsing);
         read.file.rows = collector.count() - before;
@@ -378,10 +383,7 @@ impl SourceReader<'_> {
         collector: &mut ColumnCollector<'_>,
     ) -> Result<OneRead> {
         let reference = reading.unread();
-        let pushed_from_transfer = transfer
-            .as_ref()
-            .filter(|t| t.fallback.is_none())
-            .map(|t| &t.pushed);
+        let pushed_from_transfer = transfer.as_ref().filter(|t| !t.fallback).map(|t| &t.pushed);
         let pushed = pushed_from_transfer.or_else(|| self.plan.pushed.get(&reading.source.id));
         let start = std::time::Instant::now();
         let pg = super::postgres::read(
@@ -487,7 +489,7 @@ impl SourceReader<'_> {
                     "mechanism": "bound query parameters on the in-memory snapshot; nothing was written or staged",
                 })),
                 pushed: transfer.pushed(keys),
-                fallback: None,
+                fallback: false,
             }));
         }
         let reason = format!(
@@ -511,7 +513,7 @@ impl SourceReader<'_> {
         }
         Ok(Some(KeyTransfer {
             pushed: transfer.pushed(Default::default()),
-            fallback: Some(sqlite::Fallback::Data(reason)),
+            fallback: true,
             sent: None,
         }))
     }
@@ -558,7 +560,9 @@ impl SourceReader<'_> {
             bytes: file,
             fingerprint,
             object_version,
-        } = read_bytes_observed(path, self.policy, &mut used.input, self.cancel)?;
+        } = self
+            .cloud
+            .read(path, self.policy, &mut used.input, self.cancel)?;
         let size = file.len();
         let file = match binding.adapter {
             Adapter::Csv => {
@@ -566,7 +570,8 @@ impl SourceReader<'_> {
                 let file = Arc::unwrap_or_clone(file);
                 Arc::new(to_utf8(binding, file, self.policy, self.cancel)?)
             }
-            _ => json_document(binding, file, self.cancel)?,
+            Adapter::Json | Adapter::Ndjson => json_document(binding, file, self.cancel)?,
+            _ => file,
         };
         Ok(Opened {
             object_version,
@@ -595,44 +600,6 @@ impl SourceReader<'_> {
         }
     }
 
-    /// Query the records of a SQLite source.
-    fn scan(
-        &self,
-        (source, binding): (&Source, &Binding),
-        database: &SqliteSnapshot,
-        reference: &SourceReference,
-        admission: &Policy,
-        transfer: Option<KeyTransfer>,
-        rows: &mut dyn RowSink,
-    ) -> Result<Scanned> {
-        let pushed = transfer.as_ref().map(|t| &t.pushed);
-        let fallback = transfer.as_ref().and_then(|t| t.fallback.clone());
-        let fallback = fallback.map(sqlite::Checked::Fallback);
-        let read = sqlite::read(
-            source,
-            binding,
-            &database.conn(),
-            reference,
-            admission,
-            self.cancel,
-            pushed.or(self.plan.pushed.get(&source.id)),
-            fallback.as_ref().or(self.checked.get(&source.id)),
-            rows,
-        )?;
-        let mut placement = read.placement;
-        if let Some(sent) = transfer.and_then(|t| t.sent)
-            && let Some(placement) = &mut placement
-            && scan_at(placement) == Some(ScanAt::Source)
-        {
-            placement["reduction"] = serde_json::json!("transferred_keys");
-            placement["transfer"] = sent;
-        }
-        Ok(Scanned {
-            total_rows: read.total_rows,
-            placement,
-        })
-    }
-
     /// The other sources of the run that read the same file as `source`.
     pub(super) fn shared_with(
         &self,
@@ -641,9 +608,13 @@ impl SourceReader<'_> {
         document: bool,
     ) -> Vec<String> {
         let own: Vec<_> = document_keys(binding).collect();
+        let same_sqlite = |other: &Binding| {
+            binding.adapter == Adapter::Sqlite
+                && other.adapter == Adapter::Sqlite
+                && binding.path.first().as_os_str() == other.path.first().as_os_str()
+        };
         let same_file = |other: &Binding| {
-            crate::placement::colocated(binding, other)
-                || (document && document_keys(other).any(|key| own.contains(&key)))
+            same_sqlite(other) || (document && document_keys(other).any(|key| own.contains(&key)))
         };
         let others = self.recipe.sources.iter().filter(|s| s.id != source.id);
         others

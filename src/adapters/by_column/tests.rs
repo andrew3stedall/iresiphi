@@ -735,13 +735,13 @@ fn compare_files(
     };
     let plan = crate::placement::plan(&recipe, &bindings, &policy).unwrap();
     let run = SourceReader {
+        cloud: &crate::adapters::files::CloudInputs::default(),
         recipe: &recipe,
         bindings: &bindings,
         policy: &policy,
         plan: &plan,
         snapshots: &BTreeMap::new(),
         json: &BTreeMap::new(),
-        checked: &BTreeMap::new(),
         cancel: &AtomicBool::new(false),
     };
     let hashing = Hashing::new(threads - 1);

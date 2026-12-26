@@ -45,10 +45,26 @@ pub fn generate(args: &[&str]) -> Generated {
         .expect("python3 runs scripts/generate_fixture.py");
     assert!(status.success(), "generate_fixture.py {args:?}");
     let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    // Pin the budgets that depend on available memory for repeatable bundle digests.
+    let mut policy: Json = serde_json::from_str(&read("policy.json")).unwrap();
+    let limits = policy["limits"].as_object_mut().unwrap();
+    for (name, value) in [
+        ("engine_bytes", 256 << 20),
+        ("file_bytes", 256 << 20),
+        ("input_bytes", 256 << 20),
+        ("retained_bytes", 256 << 20),
+        ("output_bytes", 512 << 20),
+        ("anchor_rows", 1_000_000),
+        ("lookup_rows", 1_000_000),
+        ("component_rows", 10_000_000),
+        ("candidate_pairs", 10_000_000),
+    ] {
+        limits.entry(name).or_insert(Json::from(value));
+    }
     Generated {
         recipe: Recipe::from_json(&read("recipe.iresiphi")).unwrap(),
         bindings: serde_json::from_str(&read("bindings.json")).unwrap(),
-        policy: serde_json::from_str(&read("policy.json")).unwrap(),
+        policy: serde_json::from_value(policy).unwrap(),
         dir,
     }
 }

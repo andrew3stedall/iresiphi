@@ -56,7 +56,8 @@ directory instead of keeping them. The steps between are the same.
 types in `model.rs`, where `Recipe::source` and its neighbours find a declaration by its
 ID. JSON that the caller holds in memory comes beside the bindings as bytes, which
 `access.rs` puts in them as a `Document`. When a recipe does not parse, `recipe_fault.rs` names each declaration at fault and
-repairs a copy, so that the rest can still be checked. `access.rs` works out which files the run may read and write.
+repairs a copy, so that the rest can still be checked. `access.rs` works out which files the run may read and write. `available_memory.rs`
+helps `model.rs` set the default run limits.
 
 **2. Check the recipe.** `validation/loading.rs` refuses a document with a repeated key
 or an operation the format does not have. `validation.rs` then runs its `STAGES` in
@@ -75,14 +76,14 @@ what only follows from another:
 
 The remaining steps are the body of `execute` in `src/engine.rs`.
 
-**3. Read the sources.** `placement.rs` decides which anchor eligibility filters,
-co-located SQLite target reductions, and lookup key transfers a database source (SQLite or
-PostgreSQL) can apply itself. `adapters/materialize.rs` then reads every source into columns:
+**3. Read the sources.** `placement.rs` decides which anchor eligibility filters and
+lookup key transfers a remote database source (PostgreSQL) can apply itself.
+`adapters/materialize.rs` then reads every source into columns:
 the values of a field one after another. The result is a `HeldRows` for each, from
 `src/held.rs`. It stays in memory for the whole run, and the columns of all sources together
 have to fit in `limits.retained_bytes`.
 
-Most local files are read by `adapters/by_column.rs`, all of them on every thread of the run:
+Most files are read by `adapters/by_column.rs`, all of them on every thread of the run:
 
 - `by_column/json.rs`, `csv.rs` with `cells.rs`, `sheet.rs`, `arrays.rs` (Parquet and Arrow)
   and `tables.rs` (SQLite) read the formats, `takes.rs` says which field goes into which
@@ -100,15 +101,14 @@ Most local files are read by `adapters/by_column.rs`, all of them on every threa
 None of them says what is wrong with a file. When one meets anything invalid or unusual it
 gives the source up, and the modules below read it one record at a time. They report the
 error, if there is one, with the record and the field. They also read what comes from
-elsewhere: a database server, or a file in cloud storage. `column_rows.rs` puts their records
+elsewhere, such as a database server. Cloud files are fetched once and their bytes are
+reused if the fast reader gives up. `column_rows.rs` puts their records
 into the same columns, so nothing after this step depends on which way a source was read.
 
 - `adapters.rs` defines the shared `SourceRead`, `FileRead`, and `inspect` entry points.
-- `loading.rs` reads one source, and `files.rs` opens each of its files, or takes the
-  bytes of a `Document` as they are. Many small JSON or CSV files are read at the same time,
-  a whole file on each thread. Larger ones are read one after another, and `decode.rs`
-  splits each over the threads. `budgets.rs` decides which. Records arrive in
-  file order either way.
+- `loading.rs` reads one source's files in order, and `files.rs` opens each file or takes
+  the bytes of a `Document` as they are. `decode.rs` collects decoded records and their
+  value errors in file order, and `budgets.rs` checks the byte limits shared across sources.
 - `csv.rs`, `json.rs` with `json_records.rs`, `xlsx.rs` or `sqlite.rs` decodes it.
   A SQLite file is held once and shared by every connection.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection
@@ -118,7 +118,6 @@ into the same columns, so nothing after this step depends on which way a source 
   The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile (it does not currently execute pushed filters at the source).
   `ndjson.rs` first turns lines into a JSON array, and `encodings.rs` turns the text of a
   CSV file into UTF-8.
-  `Adapter::AzureSql`, `Adapter::Mssql`, and `Adapter::Onelake` exist in `model.rs` as unwired stubs that return `UNSUPPORTED_CAPABILITY`.
 - `csv_settings.rs` and `xlsx_settings.rs` read the settings of a binding, and
   `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
@@ -137,21 +136,14 @@ every period, which `periods.rs` takes from the records of a source.
 order that has each one's keys ready. For each it decides whether every record found
 one match, none or several.
 
-- `pairs.rs` finds the matches with an index of the keys, which `key_index.rs` builds.
-  Relationships that look in the same records by the same keys share one index. `engine_join.rs` finds them with a
-  disk-backed sort-merge join when building the index or holding the matches might not fit in
-  `limits.engine_bytes`. A relationship with dates or ranges needs the index and fails without
-  it. An index of the records it looks in is built on several threads only when the free memory
-  is at least the most that a build on one thread can need. Otherwise, and when such a build or
-  its matches do not fit after all, one thread builds it with no other index kept. So whether
-  the lookup fits depends on the records and the limit, not on the machine.
-- `column_pairs.rs` finds the same matches in less time from whole columns of keys.
-  It leaves ranges and anything that could fail or need the disk to `pairs.rs`. Keys with
-  few different values are numbered (`src/columns/numbering.rs`). When both sides come in
+- `column_pairs.rs` matches both sides from whole columns of keys. When both sides come in
   about the same order, each record goes on from where the one before it found its key
   (`src/columns/ordered.rs`). Otherwise `key_partitions.rs` writes the keys as numbers
   (`src/columns/packed.rs`), divides both sides by them and matches part by part.
   `key_links.rs` links the records that share a key.
+- `pairs.rs` drives matching for each relationship within `limits.engine_bytes`, reusing
+  the column search for range keys, timestamp validity, long histories (`temporal.rs`),
+  and exact source-order errors.
 - `matched.rs` holds what the lookups found, in a few bytes for each record.
 - `calculated_keys.rs` calculates the keys that a recipe writes as expressions, before
   the records are compared.
@@ -226,9 +218,9 @@ the finished directory into place in one step.
 | `adapters/contents.rs`, `contents_table.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each, and trying every type and format on a column |
 | `adapters/cloud_auth.rs`, `cloud_store.rs` | Remote allowlists, credentials, ordered prefix expansion, and bounded cloud object reads |
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
-| `adapters/decode.rs` | Decoding a large file on several threads |
+| `adapters/decode.rs` | Collecting decoded records and value errors in file order |
 | `adapters/temporary_files.rs` | The temporary files of a relationship whose keys do not fit in `limits.engine_bytes` |
-| `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_values.rs`, `xlsx_inline.rs` | Checking a workbook, its settings, its cells, and a fast reader for plain sheets |
+| `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_values.rs` | Checking a workbook, its settings, and its cells |
 | `engine/totals.rs` | Totals of every numeric column |
 | `engine/unwritten.rs` | Stopping workers once evidence is certain to exceed its limit |
 

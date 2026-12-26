@@ -10,7 +10,6 @@ mod cell_numbers;
 pub(crate) mod csv;
 mod filling;
 pub(crate) mod keys;
-pub(crate) mod numbering;
 pub(crate) mod ordered;
 pub(crate) mod packed;
 mod places;

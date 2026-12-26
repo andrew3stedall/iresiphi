@@ -9,11 +9,9 @@ mod by_column;
 mod calculated_keys;
 mod checks;
 mod column_pairs;
-mod engine_join;
 mod expressions;
 mod finished_rows;
 mod groups;
-mod key_index;
 mod key_links;
 mod key_partitions;
 mod line;
@@ -287,9 +285,7 @@ impl ExecutionContext {
             error.context = Some(serde_json::to_string(&report).unwrap_or_default());
             return finish_failed(id, error, started, recipe, policy, &progress);
         }
-        let usable = crate::validation::check_files_have_sources(recipe, bindings)
-            .and_then(|()| crate::sink::check_spill_directory(policy, Phase::Validation));
-        if let Err(error) = usable {
+        if let Err(error) = crate::validation::check_files_have_sources(recipe, bindings) {
             return finish_failed(id, error, started, recipe, policy, &progress);
         }
         progress.pass(

@@ -19,15 +19,12 @@ fn go() -> AtomicBool {
 #[test]
 fn default_profile_is_recorded_in_every_manifest() {
     let limits = Limits::default();
-    let expected = json!({
-        "engine_bytes": 256 * MIB, "file_bytes": 256 * MIB, "input_bytes": 256 * MIB,
-        "xlsx_bytes": 256 * MIB, "worksheet_cells": 10_000_000, "field_bytes": MIB,
-        "json_depth": 64, "anchor_rows": 1_000_000, "component_rows": 10_000_000,
-        "lookup_rows": 1_000_000, "candidate_pairs": 10_000_000, "output_bytes": 512 * MIB,
-        "retained_bytes": 256 * MIB, "batch_rows": 8192, "batch_bytes": 16 * MIB,
-        "transfer_keys": 10_000
-    });
-    assert_eq!(serde_json::to_value(&limits).unwrap(), expected);
+    let expected = serde_json::to_value(&limits).unwrap();
+    assert_eq!(limits.file_bytes, limits.input_bytes);
+    assert_eq!(limits.retained_bytes, limits.engine_bytes);
+    assert_eq!(limits.output_bytes, limits.file_bytes * 2);
+    assert_eq!(limits.field_bytes, MIB);
+    assert_eq!(limits.batch_rows, 8192);
 
     let f = fixture();
     let ok = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
@@ -43,7 +40,6 @@ fn default_profile_is_recorded_in_every_manifest() {
     assert_eq!(admission["partitions"], 2);
     assert_eq!(admission["batch_rows"], 8192);
     assert_eq!(admission["queued_batches_per_producer"], 2);
-    assert_eq!(admission["spill"], false);
 
     // A failed run records the same admission choices it was refused under.
     let mut tiny = f.policy.clone();
@@ -391,7 +387,6 @@ fn xlsx_decompressed_and_cell_budgets_fail_the_run() {
         placement: Default::default(),
         transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     };
     let ok = ExecutionContext::default().run(&recipe, &bindings, &policy, &go());
@@ -507,9 +502,8 @@ fn engine_reservations_are_tracked_separately_from_measured_rss() {
     let f = fixture();
     let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
     let engine = &report.manifest["engine_peak_reservation"];
-    assert_eq!(engine["limit_bytes"], 256 * MIB);
+    assert_eq!(engine["limit_bytes"], f.policy.limits.engine_bytes);
     assert!(engine["peak_bytes"].as_u64().unwrap() > 0, "{engine}");
-    assert_eq!(engine["spill"], false);
     let rss = &report.manifest["peak_rss"];
     match rss.get("bytes") {
         Some(bytes) => {

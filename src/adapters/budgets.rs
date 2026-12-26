@@ -13,6 +13,7 @@ pub(super) fn limit(ok: bool, what: &str) -> Result<()> {
 /// The size of each file of `binding` that can be looked at.
 pub(super) fn file_sizes(binding: &Binding) -> impl Iterator<Item = u64> {
     binding.path.iter().filter_map(|file| match file {
+        _ if super::files::cloud_uri(file).is_some() => Some(0),
         SourceFile::Path(path) => Some(std::fs::symlink_metadata(path).ok()?.len()),
         SourceFile::Document(document) => Some(document.bytes().len() as u64),
     })

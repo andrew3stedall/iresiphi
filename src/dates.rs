@@ -28,7 +28,7 @@ impl DeclaredTimeZone {
         if name == "UTC" || name == "Z" {
             return Ok(Self::Fixed(FixedOffset::east_opt(0).unwrap()));
         }
-        if let Some(offset) = parse_fixed_offset(name) {
+        if let Some(offset) = parse_fixed_offset(name.as_bytes()) {
             return Ok(Self::Fixed(offset));
         }
         if let Ok(tz) = Tz::from_str(name) {
@@ -83,8 +83,7 @@ impl DeclaredTimeZone {
 }
 
 /// Parse a strict fixed offset `+HH:MM` or `-HH:MM` within `-23:59..=+23:59`.
-fn parse_fixed_offset(text: &str) -> Option<FixedOffset> {
-    let bytes = text.as_bytes();
+fn parse_fixed_offset(bytes: &[u8]) -> Option<FixedOffset> {
     if bytes.len() != 6 || bytes[3] != b':' || !matches!(bytes[0], b'+' | b'-') {
         return None;
     }
@@ -103,35 +102,22 @@ fn parse_fixed_offset(text: &str) -> Option<FixedOffset> {
 
 /// Parse an offset suffix in timestamp text. `relaxed` also accepts `±HHMM` and `±HH`
 /// as emitted by PostgreSQL (`+00`) and Snowflake (`+0000`).
-fn parse_offset_suffix(text: &str, relaxed: bool) -> Option<FixedOffset> {
+pub(crate) fn parse_offset_suffix(text: &str, relaxed: bool) -> Option<FixedOffset> {
     if text == "Z" {
         return FixedOffset::east_opt(0);
     }
-    if let Some(offset) = parse_fixed_offset(text) {
+    if let Some(offset) = parse_fixed_offset(text.as_bytes()) {
         return Some(offset);
     }
     if !relaxed {
         return None;
     }
-    let bytes = text.as_bytes();
-    let sign = match *bytes.first()? {
-        b'+' => 1,
-        b'-' => -1,
+    // The same, as the strict form writes it.
+    parse_fixed_offset(&match *text.as_bytes() {
+        [sign, a, b] => [sign, a, b, b':', b'0', b'0'],
+        [sign, a, b, c, d] => [sign, a, b, b':', c, d],
         _ => return None,
-    };
-    let (hours, minutes) = match bytes.len() {
-        3 => (two_digits(bytes[1], bytes[2])?, 0),
-        5 => (
-            two_digits(bytes[1], bytes[2])?,
-            two_digits(bytes[3], bytes[4])?,
-        ),
-        _ => return None,
-    };
-    if hours > 23 || minutes > 59 {
-        return None;
-    }
-    let seconds = sign * ((hours as i32 * 3600) + (minutes as i32 * 60));
-    FixedOffset::east_opt(seconds)
+    })
 }
 
 #[inline]
@@ -193,23 +179,28 @@ fn split_iso_datetime(text: &str, allow_space: bool) -> Option<(NaiveDateTime, &
     Some((NaiveDateTime::new(date, time), &text[pos..]))
 }
 
-/// Format a UTC instant in Iresiphi's one canonical RFC 3339 UTC form:
-/// `YYYY-MM-DDTHH:MM:SSZ` when whole seconds, else `YYYY-MM-DDTHH:MM:SS.<trimmed>Z`.
-pub(crate) fn format_timestamp_utc(dt: DateTime<Utc>, phase: Phase) -> Result<SmolStr> {
-    let year = dt.year();
-    if !(1..=9999).contains(&year) {
-        return Err(Error::new(
+/// `dt`, if its year has the four digits that a timestamp is written with.
+fn in_range(dt: DateTime<Utc>, phase: Phase) -> Result<DateTime<Utc>> {
+    match dt.year() {
+        1..=9999 => Ok(dt),
+        _ => Err(Error::new(
             "DATE_OUT_OF_RANGE",
             phase,
             "the timestamp would be outside the years 1 to 9999",
-        ));
+        )),
     }
+}
+
+/// Format a UTC instant in Iresiphi's one canonical RFC 3339 UTC form:
+/// `YYYY-MM-DDTHH:MM:SSZ` when whole seconds, else `YYYY-MM-DDTHH:MM:SS.<trimmed>Z`.
+pub(crate) fn format_timestamp_utc(dt: DateTime<Utc>, phase: Phase) -> Result<SmolStr> {
+    let dt = in_range(dt, phase)?;
     let mut out = SmolStrBuilder::new();
     use std::fmt::Write;
     let _ = write!(
         out,
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        year,
+        dt.year(),
         dt.month(),
         dt.day(),
         dt.hour(),
@@ -252,19 +243,10 @@ pub(crate) fn parse_timestamp_strict(text: &str, phase: Phase) -> Result<DateTim
             "timestamp requires an explicit UTC indicator Z or offset ±HH:MM",
         )
     })?;
-    let dt = offset
-        .from_local_datetime(&naive)
-        .single()
-        .ok_or_else(|| Error::new("INVALID_TIMESTAMP", phase, "invalid timestamp"))?
-        .with_timezone(&Utc);
-    if !(1..=9999).contains(&dt.year()) {
-        return Err(Error::new(
-            "DATE_OUT_OF_RANGE",
-            phase,
-            "the timestamp would be outside the years 1 to 9999",
-        ));
-    }
-    Ok(dt)
+    in_range(
+        DeclaredTimeZone::Fixed(offset).local_to_utc(naive, phase)?,
+        phase,
+    )
 }
 
 /// Parse an adapter timestamp text: allows `T` or space separator and `Z`/`±HH:MM`/`±HHMM`/`±HH`
@@ -294,20 +276,9 @@ pub(crate) fn parse_timestamp_adapter(
                 "invalid UTC offset in timestamp",
             )
         })?;
-        offset
-            .from_local_datetime(&naive)
-            .single()
-            .ok_or_else(|| Error::new("INVALID_TIMESTAMP", phase, "invalid timestamp"))?
-            .with_timezone(&Utc)
+        DeclaredTimeZone::Fixed(offset).local_to_utc(naive, phase)?
     };
-    if !(1..=9999).contains(&utc.year()) {
-        return Err(Error::new(
-            "DATE_OUT_OF_RANGE",
-            phase,
-            "the timestamp would be outside the years 1 to 9999",
-        ));
-    }
-    Ok(utc)
+    in_range(utc, phase)
 }
 
 /// Canonicalize a strict timestamp string into its single UTC RFC 3339 representation.

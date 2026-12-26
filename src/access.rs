@@ -7,7 +7,7 @@ use crate::model::{Adapter, Binding, Bindings, Document, Error, Phase, Policy, S
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-const NAME_FILES: &str = "Name each source's file by its type: json(path or contents), ndjson(path), csv(path), parquet(path), arrow(path), xlsx(path, sheet), sqlite(path, table), postgres(...), azure_sql(...), mssql(...), onelake(...), or snowflake(...).";
+const NAME_FILES: &str = "Name each source's file by its type: json(path or contents), ndjson(path), csv(path), parquet(path), arrow(path), xlsx(path, sheet), sqlite(path, table), postgres(...), or snowflake(...).";
 const ROOTS: [&str; 2] = ["allowed_read_roots", "allowed_output_roots"];
 const REMOTE_ALLOWLISTS: [&str; 3] = [
     "allowed_read_uris",
@@ -16,7 +16,7 @@ const REMOTE_ALLOWLISTS: [&str; 3] = [
 ];
 /// Binding settings that name a local credential/certificate/service file when no
 /// explicit policy allowlist is supplied.
-const LOCAL_FILE_SETTINGS: [&str; 8] = [
+const LOCAL_FILE_SETTINGS: [&str; 7] = [
     "sslrootcert",
     "sslcert",
     "sslkey",
@@ -24,7 +24,6 @@ const LOCAL_FILE_SETTINGS: [&str; 8] = [
     "service_file",
     "password_file",
     "token_file",
-    "private_key_passphrase_file",
 ];
 
 /// A run's files and the policy they are used under.
@@ -127,7 +126,6 @@ pub fn resolve_with(
 pub(crate) fn database_target_of(binding: &Binding) -> Option<String> {
     let default_port: u16 = match binding.adapter {
         Adapter::Postgres => 5432,
-        Adapter::AzureSql | Adapter::Mssql => 1433,
         _ => return None,
     };
     let scheme = binding.adapter.as_str();

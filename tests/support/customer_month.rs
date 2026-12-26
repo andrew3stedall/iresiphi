@@ -136,6 +136,10 @@ fn new(doc: Json) -> Fixture {
     let policy = Policy {
         allowed_read_roots: vec![dir.path().into()],
         allowed_output_roots: vec![dir.path().into()],
+        limits: Limits {
+            anchor_rows: 1_000_000,
+            ..Limits::default()
+        },
         evidence: iresiphi::model::Evidence::Full,
         ..Policy::default()
     };

@@ -100,7 +100,7 @@ getrandom = "=0.3.4"
 smol_str = { version = "=0.3.7", features = ["serde"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_SystemServices", "Win32_System_Threading"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [dev-dependencies]
 mimalloc = { version = "=0.1.52", default-features = false, features = ["v2"] }

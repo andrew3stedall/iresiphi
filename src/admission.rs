@@ -34,12 +34,11 @@ pub(crate) const PARTITIONS: usize = 2;
 pub(crate) const QUEUED_BATCHES: usize = 2;
 
 /// Atomic memory reservation pool bounded by `limits.engine_bytes`, tracking
-/// the run's peak reservation and whether a fallback join spilled to disk.
+/// the run's peak reservation.
 pub(crate) struct MemoryPool {
     limit: usize,
     used: AtomicUsize,
     peak: AtomicUsize,
-    spilled: AtomicBool,
 }
 
 impl MemoryPool {
@@ -48,7 +47,6 @@ impl MemoryPool {
             limit,
             used: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
-            spilled: AtomicBool::new(false),
         }
     }
 
@@ -64,20 +62,8 @@ impl MemoryPool {
         self.limit
     }
 
-    pub(crate) fn available(&self) -> usize {
-        self.limit.saturating_sub(self.used.load(Ordering::Acquire))
-    }
-
     pub(crate) fn peak_reserved(&self) -> usize {
         self.peak.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn mark_spilled(&self) {
-        self.spilled.store(true, Ordering::Release);
-    }
-
-    pub(crate) fn spilled(&self) -> bool {
-        self.spilled.load(Ordering::Acquire)
     }
 
     fn try_allocate(&self, consumer: &'static str, delta: usize) -> Result<()> {
@@ -210,7 +196,7 @@ pub(crate) fn run_id() -> String {
 }
 fn admission(policy: &Policy) -> serde_json::Value {
     json!({"active_runs_per_context":1,"partitions":PARTITIONS,"batch_rows":engine_batch_rows(policy),
-        "queued_batches_per_producer":QUEUED_BATCHES,"producer_model":"pull","spill":false,
+        "queued_batches_per_producer":QUEUED_BATCHES,"producer_model":"pull",
         "workers":crate::parallel::workers(),
         "line_chunk_rows":engine_batch_rows(policy).min(crate::engine::LINE_CHUNK),
         "queued_chunks_per_worker":crate::parallel::QUEUED_PER_WORKER})
@@ -453,7 +439,7 @@ impl<'a> RunControl<'a> {
         self.cancel.entered(phase)
     }
     /// The run's engine pool: a tracked reservation budget shared by lookup
-    /// indexes, temporal sweeps and the disk-backed fallback join.
+    /// indexes and temporal sweeps.
     pub(crate) fn memory_pool(&self) -> Arc<MemoryPool> {
         self.pool.clone()
     }
@@ -463,7 +449,7 @@ impl<'a> RunControl<'a> {
         manifest["limits"] = json!(policy.limits);
         manifest["admission"] = admission(policy);
         manifest["engine_peak_reservation"] = json!({"peak_bytes":self.pool.peak_reserved(),
-            "limit_bytes":self.pool.limit(),"spill":self.pool.spilled(),
+            "limit_bytes":self.pool.limit(),
             "scope":"tracked engine pool reservations; some engine allocations are untracked"});
         manifest["peak_rss"] = peak_rss();
         let rss_measured = manifest["peak_rss"].get("bytes").is_some();

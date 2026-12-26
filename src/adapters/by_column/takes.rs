@@ -228,15 +228,6 @@ impl<'a> Take<'a> {
         self.filling.push_number(text).ok_or(GiveUp)
     }
 
-    /// [`Take::number`] for a whole number that is `value` without its sign.
-    #[inline]
-    pub(super) fn small_number(&mut self, text: &[u8], value: u32) -> Read<()> {
-        if matches!(self.format, Format::Date(_)) {
-            return self.convert(text, Form::Number);
-        }
-        self.filling.push_small_number(text, value).ok_or(GiveUp)
-    }
-
     pub(super) fn boolean(&mut self, value: bool) -> Read<()> {
         self.filling.push_boolean(value).ok_or(GiveUp)
     }

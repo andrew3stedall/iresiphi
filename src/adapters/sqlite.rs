@@ -7,8 +7,6 @@
 //! queries saw.
 //!
 //! Values are converted by their own storage class and never through a float.
-//! A pushed eligibility predicate (`crate::placement`) is evaluated by SQLite
-//! during the scan, after source-side checks over every record of the table.
 use super::{
     budgets::limit,
     check_cancel,
@@ -19,20 +17,11 @@ use super::{
     values::{ValueFailures, misfit, value_from_text},
 };
 use crate::model::*;
-use crate::placement::{Pushed, ScanAt, SqlValue, column, quoted};
+use crate::placement::{column, quoted};
 use bytes::Bytes;
 use rusqlite::{Connection, OptionalExtension, config::DbConfig, types::ValueRef};
-use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// What one scan of a SQLite table produced.
-pub(super) struct Scan {
-    /// Records in the table, whether or not they were scanned.
-    pub total_rows: usize,
-    /// Placement record for the manifest, when a predicate was planned for this source.
-    pub placement: Option<serde_json::Value>,
-}
 
 fn sql_error(e: rusqlite::Error) -> Error {
     if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
@@ -408,210 +397,10 @@ pub(super) fn each_record(
     Ok(())
 }
 
-/// Compare the table with the declared columns. With `required`, also check that the
-/// database allows a condition the policy needs at the source. No record is read.
-pub(super) fn inspect(
-    source: &Source,
-    binding: &Binding,
-    conn: &Connection,
-    required: Option<&Pushed>,
-) -> Result<()> {
+/// Compare the table with the declared columns. No record is read.
+pub(super) fn inspect(source: &Source, binding: &Binding, conn: &Connection) -> Result<()> {
     table(conn, source, binding)?;
-    if let Some(pushed) = required {
-        let encoding: String = conn
-            .query_row("PRAGMA encoding", [], |r| r.get(0))
-            .map_err(sql_error)?;
-        if encoding != "UTF-8" {
-            return Err(Error::new("PLACEMENT_INFEASIBLE", Phase::Source, format!("policy placement require_source cannot be met for {}: the database stores text as {encoding}", pushed.stage)).with_subject(pushed.stage.clone()).with_remediation("Use placement prefer_source or local; the policy is not overridden."));
-        }
-    }
     Ok(())
-}
-
-/// The SQL storage classes a declared type accepts, as `typeof` names them.
-fn storage_classes(field: &Field) -> Vec<&'static str> {
-    let mut classes = match field.data_type {
-        Type::Int64 | Type::Boolean => vec!["integer"],
-        Type::String | Type::Date | Type::Timestamp => vec!["text"],
-        Type::Decimal => vec!["text", "integer"],
-    };
-    if field.nullable {
-        classes.push("null");
-    }
-    classes
-}
-
-/// Why a scan must stay local.
-#[derive(Clone)]
-pub(super) enum Fallback {
-    Encoding(String),
-    Data(String),
-}
-impl Fallback {
-    pub(super) fn is_encoding(&self) -> bool {
-        matches!(self, Self::Encoding(_))
-    }
-    pub(super) fn reason(&self) -> &str {
-        match self {
-            Self::Encoding(reason) | Self::Data(reason) => reason,
-        }
-    }
-}
-impl std::fmt::Display for Fallback {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.reason())
-    }
-}
-
-/// What the source-side checks of one source found. The image they ran on never
-/// changes, so one outcome holds for every read of the run.
-#[derive(Clone)]
-pub(super) enum Checked {
-    Passed,
-    Fallback(Fallback),
-}
-impl Checked {
-    fn fallback(&self) -> Option<&Fallback> {
-        match self {
-            Self::Passed => None,
-            Self::Fallback(reason) => Some(reason),
-        }
-    }
-}
-impl From<Option<Fallback>> for Checked {
-    fn from(found: Option<Fallback>) -> Self {
-        found.map_or(Self::Passed, Self::Fallback)
-    }
-}
-
-/// Checks a pushed scan would otherwise skip for the records it does not read:
-/// identity presence and uniqueness, nullability and storage classes, over
-/// every record of the table. Returns why the scan must stay local, if it must.
-fn source_checks(
-    conn: &Connection,
-    source: &Source,
-    table: &Table<'_>,
-    limits: &Limits,
-    cancel: &AtomicBool,
-) -> Result<Option<Fallback>> {
-    let encoding: String = conn
-        .query_row("PRAGMA encoding", [], |r| r.get(0))
-        .map_err(sql_error)?;
-    if encoding != "UTF-8" {
-        return Ok(Some(Fallback::Encoding(format!(
-            "the database stores text as {encoding}; bytewise text comparison at the source would not match the local executor's"
-        ))));
-    }
-    let name = quoted(&table.name);
-    let mut violations = vec![];
-    let mut identity = vec![];
-    for (field, declared, column) in &table.columns {
-        let column = quoted(column);
-        let classes = storage_classes(declared)
-            .iter()
-            .map(|c| format!("'{c}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        violations.push(format!("typeof({column}) NOT IN ({classes})"));
-        violations.push(format!(
-            "(typeof({column}) = 'text' AND length(CAST({column} AS BLOB)) > {})",
-            limits.field_bytes
-        ));
-        if declared.data_type == Type::Boolean {
-            violations.push(format!(
-                "({column} IS NOT NULL AND +{column} COLLATE BINARY NOT IN (0, 1))"
-            ));
-        }
-        if source.identity.contains(*field) {
-            violations.push(format!("{column} IS NULL"));
-            identity.push(format!("+{column} COLLATE BINARY"));
-        }
-    }
-    let violating: i64 = conn
-        .query_row(
-            &format!(
-                "SELECT count(*) FROM {name} WHERE {}",
-                violations.join(" OR ")
-            ),
-            [],
-            |r| r.get(0),
-        )
-        .map_err(sql_error)?;
-    if violating > 0 {
-        return Ok(Some(Fallback::Data(format!(
-            "{violating} records fail a source-side identity, nullability, field_bytes or storage-class check; the whole table is read locally to diagnose them"
-        ))));
-    }
-    // A from table may have a decimal identity even though reduction keys and
-    // target identities cannot. Check that identity with the executor's exact
-    // conversion rather than grouping decimal spellings in SQLite.
-    if source
-        .identity
-        .iter()
-        .any(|id| source.projection.fields[id].data_type == Type::Decimal)
-    {
-        let selected = source
-            .identity
-            .iter()
-            .map(|id| quoted(column(Adapter::Sqlite, &source.projection.fields[id])))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut statement = conn
-            .prepare(&format!("SELECT {selected} FROM {name}"))
-            .map_err(sql_error)?;
-        let mut records = statement.query([]).map_err(sql_error)?;
-        let mut seen = BTreeSet::new();
-        while let Some(record) = records.next().map_err(sql_error)? {
-            check_cancel(cancel)?;
-            let mut key = Vec::new();
-            for (i, id) in source.identity.iter().enumerate() {
-                let (value, _) = convert(
-                    record.get_ref(i).map_err(sql_error)?,
-                    id,
-                    &source.projection.fields[id],
-                    Format::Plain,
-                    limits,
-                )?;
-                match value {
-                    Ok(value) => key.push(value),
-                    Err(_) => {
-                        return Ok(Some(Fallback::Data(
-                            "identity requires local value diagnostics".into(),
-                        )));
-                    }
-                }
-            }
-            // `convert` validated every value, so a key failure is a broken
-            // invariant that local diagnostics cannot explain: report it.
-            let Some(canonical) = crate::scalar::canonical_key(key.iter())? else {
-                return Ok(Some(Fallback::Data(
-                    "identity requires local value diagnostics".into(),
-                )));
-            };
-            if !seen.insert(canonical) {
-                return Ok(Some(Fallback::Data(
-                    "records share an identity; the whole table is read locally to diagnose them"
-                        .into(),
-                )));
-            }
-        }
-        return Ok(None);
-    }
-    if !identity.is_empty() {
-        let mut duplicated = conn
-            .prepare(&format!(
-                "SELECT 1 FROM {name} GROUP BY {} HAVING count(*) > 1 LIMIT 1",
-                identity.join(", ")
-            ))
-            .map_err(sql_error)?;
-        if duplicated.exists([]).map_err(sql_error)? {
-            return Ok(Some(Fallback::Data(
-                "records share an identity; the whole table is read locally to diagnose them"
-                    .into(),
-            )));
-        }
-    }
-    Ok(None)
 }
 
 /// Convert one stored value by its own storage class. The outer error is
@@ -703,9 +492,6 @@ fn record_row(
 }
 
 /// Read the bound table as typed, referenced records in ascending rowid order.
-/// With `pushed`, SQLite evaluates the predicate and only passing records cross
-/// into the executor, provided the source-side checks pass over every record.
-/// `checked` is what they found before, and they run here only without it.
 pub(super) fn read(
     source: &Source,
     binding: &Binding,
@@ -713,43 +499,12 @@ pub(super) fn read(
     reference: &SourceReference,
     policy: &Policy,
     cancel: &AtomicBool,
-    pushed: Option<&Pushed>,
-    checked: Option<&Checked>,
     rows: &mut dyn RowSink,
-) -> Result<Scan> {
+) -> Result<usize> {
     let _cancellation = QueryCancellation::install(conn, cancel);
-    let table = table(&conn, source, binding)?;
+    let table = table(conn, source, binding)?;
     let formats = Formats::from_binding(source, binding)?;
     let name = quoted(&table.name);
-    let checked = match (checked, pushed) {
-        (Some(checked), _) => Some(checked.clone()),
-        (None, Some(_)) => {
-            Some(source_checks(conn, source, &table, &policy.limits, cancel)?.into())
-        }
-        (None, None) => None,
-    };
-    let fallback = checked.as_ref().and_then(Checked::fallback);
-    if let (Some(reason), Placement::RequireSource, Some(pushed)) =
-        (fallback, policy.placement, pushed)
-    {
-        // Check failures are diagnosed by the local read below; an encoding the
-        // source cannot compare in is a placement the policy forbids.
-        if reason.is_encoding() {
-            return Err(Error::new(
-                "PLACEMENT_INFEASIBLE",
-                Phase::Source,
-                format!(
-                    "policy placement require_source cannot be met for {}: {reason}",
-                    pushed.stage
-                ),
-            )
-            .with_subject(pushed.stage.clone())
-            .with_remediation(
-                "Use placement prefer_source or local; the policy is not overridden.",
-            ));
-        }
-    }
-    let filter = pushed.filter(|_| fallback.is_none());
     check_cancel(cancel)?;
     let total_rows = count_of(conn, &table)?;
     let selected = table
@@ -758,29 +513,13 @@ pub(super) fn read(
         .map(|(_, _, column)| quoted(column))
         .collect::<Vec<_>>()
         .join(", ");
-    let condition = filter
-        .map(|p| format!(" WHERE {}", p.sql))
-        .unwrap_or_default();
     let rowid = table.rowid;
     let mut statement = conn
         .prepare(&format!(
-            "SELECT {rowid}, {selected} FROM {name} AS iresiphi_target{condition} ORDER BY {rowid}"
+            "SELECT {rowid}, {selected} FROM {name} ORDER BY {rowid}"
         ))
         .map_err(sql_error)?;
-    let parameters = filter
-        .map(|p| p.parameters.as_slice())
-        .unwrap_or_default()
-        .iter()
-        .map(|p| match p {
-            SqlValue::Integer(n) => rusqlite::types::Value::Integer(*n),
-            SqlValue::Text(text) | SqlValue::Date(text) => {
-                rusqlite::types::Value::Text(text.clone())
-            }
-            SqlValue::Boolean(b) => rusqlite::types::Value::Integer(i64::from(*b)),
-        });
-    let mut records = statement
-        .query(rusqlite::params_from_iter(parameters))
-        .map_err(sql_error)?;
+    let mut records = statement.query([]).map_err(sql_error)?;
     let names = crate::adapters::projected_names(source);
     let mut failures = ValueFailures::default();
     while let Some(record) = records.next().map_err(sql_error)? {
@@ -792,49 +531,11 @@ pub(super) fn read(
         }
     }
     failures.finish(policy)?;
-    let placement = pushed.map(|p| match fallback {
-        None => serde_json::json!({
-            "scan": ScanAt::Source,
-            "operation": p.stage,
-            "checks": {
-                "identity": "full: every record, at the source",
-                "nullability": "full: every record, at the source",
-                "storage_classes": "full: every record, at the source",
-                "field_bytes": "full: every record, at the source",
-                "boolean_values": "full: every record, at the source",
-                "text_formats": "date text, decimal text, and valid UTF-8: scanned records only",
-                "lookups": if p.stage.starts_with("relationship:") { "full: every delivered from record; target reduction preserves all candidates" } else { "scanned records only" },
-            },
-        }),
-        Some(reason) => serde_json::json!({
-            "scan": ScanAt::Local,
-            "operation": p.stage,
-            "reason": reason.reason(),
-        }),
-    });
-    Ok(Scan {
-        total_rows,
-        placement,
-    })
-}
-
-/// Preflight without delivering or charging decoded records.
-pub(super) fn preflight(
-    conn: &Connection,
-    source: &Source,
-    binding: &Binding,
-    policy: &Policy,
-    cancel: &AtomicBool,
-) -> Result<Option<Fallback>> {
-    let _cancellation = QueryCancellation::install(conn, cancel);
-    let table = table(conn, source, binding)?;
-    let _ = Formats::from_binding(source, binding)?;
-    source_checks(conn, source, &table, &policy.limits, cancel)
+    Ok(total_rows)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::column_rows::ColumnCollector;
     use super::*;
     use sha2::{Digest, Sha256};
 
@@ -912,85 +613,5 @@ mod tests {
                 .unwrap(),
             50_005_000
         );
-    }
-
-    #[test]
-    fn decimal_identity_preflight_observes_cancellation() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE items (id TEXT); INSERT INTO items VALUES ('1.00'), ('2.00')",
-        )
-        .unwrap();
-        let source: Source = serde_json::from_value(serde_json::json!({
-            "id":"items", "identity":["id"], "grain":["id"],
-            "projection":{"fields":{"id":{"path":"id","data_type":{"kind":"decimal"}}}}
-        }))
-        .unwrap();
-        let binding: Binding = serde_json::from_value(serde_json::json!({
-            "adapter":"sqlite", "path":"unused.sqlite", "settings":{"table":"items"}
-        }))
-        .unwrap();
-        let table = table(&conn, &source, &binding).unwrap();
-        match source_checks(
-            &conn,
-            &source,
-            &table,
-            &Limits::default(),
-            &AtomicBool::new(true),
-        ) {
-            Err(error) => assert_eq!(error.code, "CANCELLED"),
-            Ok(_) => panic!("decimal identity scan ignored cancellation"),
-        }
-    }
-
-    #[test]
-    fn a_passed_preflight_is_not_checked_again() {
-        let conn = Connection::open_in_memory().unwrap();
-        // A REAL is not a storage class an int64 field may hold.
-        conn.execute_batch("CREATE TABLE items (id TEXT, n); INSERT INTO items VALUES ('a', 1.5)")
-            .unwrap();
-        let source: Source = serde_json::from_value(serde_json::json!({
-            "id":"items", "identity":["id"], "grain":["id"],
-            "projection":{"fields":{
-                "id":{"path":"id","data_type":{"kind":"string"}},
-                "n":{"path":"n","data_type":{"kind":"int64"}}}}
-        }))
-        .unwrap();
-        let binding: Binding = serde_json::from_value(serde_json::json!({
-            "adapter":"sqlite", "path":"unused.sqlite", "settings":{"table":"items"}
-        }))
-        .unwrap();
-        // The condition drops the record, so only the checks can notice its value.
-        let pushed = Pushed {
-            stage: "output:items/eligibility".into(),
-            sql: "\"id\" = 'b'".into(),
-            parameters: vec![],
-        };
-        let reference = SourceReference {
-            source: "items".into(),
-            binding: "unused".into(),
-            fingerprint: "0".repeat(64).into(),
-            location: String::new(),
-        };
-        let read = |checked: Option<&Checked>| {
-            let limits = Limits::default();
-            let mut rows = ColumnCollector::new(&source, &limits);
-            read(
-                &source,
-                &binding,
-                &conn,
-                &reference,
-                &Policy::default(),
-                &AtomicBool::new(false),
-                Some(&pushed),
-                checked,
-                &mut rows,
-            )
-        };
-        let scan = read(Some(&Checked::Passed)).unwrap();
-        assert_eq!(scan.placement.unwrap()["scan"], "source");
-        // Without an outcome the checks run, and the local read reports the value.
-        let error = read(None).err().unwrap();
-        assert_eq!(error.code, "INVALID_VALUE", "{error:?}");
     }
 }

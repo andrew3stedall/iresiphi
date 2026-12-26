@@ -225,40 +225,6 @@ fn approved_parent(destination: &Path, policy: &Policy) -> Result<(PathBuf, OsSt
         .to_owned();
     Ok((parent, name))
 }
-pub(crate) fn check_spill_directory(policy: &Policy, phase: Phase) -> Result<()> {
-    if let Some(directory) = &policy.spill_directory
-        && (!lexical(directory) || !under_output_root(directory, policy))
-    {
-        return Err(Error::new(
-            "POLICY_DENIED",
-            phase,
-            format!(
-                "spill_directory {} must be absolute and under an allowed output root",
-                directory.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-pub(crate) fn open_spill_directory(directory: &Path, policy: &Policy) -> Result<File> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    };
-    let path = checked_directory(directory, policy).map_err(|mut error| {
-        error.phase = Phase::Source;
-        error.message = format!("spill_directory {}: {}", directory.display(), error.message);
-        error
-    })?;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(|error| {
-            let mut error = io_error(error);
-            error.phase = Phase::Source;
-            error
-        })
-}
 fn stage_name(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     name.strip_prefix(STAGE_PREFIX).is_some_and(|suffix| {

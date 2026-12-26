@@ -30,13 +30,18 @@ impl DateSystem {
     /// The day with this number. None when no day of the calendar has it.
     #[inline]
     pub(crate) fn day(self, number: i64) -> Option<Day> {
+        Day::of_epoch(self.epoch_day(number)?)
+    }
+
+    /// A local timestamp can have a day outside the output range before conversion to UTC.
+    pub(crate) fn epoch_day(self, number: i64) -> Option<i32> {
         let days = match self {
             Self::From1900 if number < 1 || number == 60 => return None,
             Self::From1900 => BEFORE_1900.checked_add(number)? - i64::from(number > 60),
             Self::From1904 if number < 0 => return None,
             Self::From1904 => FIRST_OF_1904.checked_add(number)?,
         };
-        Day::of_epoch(i32::try_from(days).ok()?)
+        i32::try_from(days).ok()
     }
 
     /// The number of a day that has one.

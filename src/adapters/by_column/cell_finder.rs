@@ -4,7 +4,6 @@
 //! A program writes the cells of a column alike. So what stands between the address of a
 //! cell and its value is compared, all of it at once, with what stood there in the rows
 //! before. Only what is new is looked at byte by byte.
-use super::super::xlsx_inline::ROW;
 use super::scan::{Digits, PADDING, any_of, block, from_byte, same, word};
 use super::shared_texts::put_beside;
 use super::sheet::is_range;
@@ -13,6 +12,8 @@ use super::xml_text::{decoded, element_end, raw_text, trimmed};
 use super::{GiveUp, Read, SHORT};
 use crate::columns::Span;
 use smallvec::SmallVec;
+
+pub(super) const ROW: &[u8; 8] = br#"<row r=""#;
 
 /// What a cell holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

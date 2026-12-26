@@ -1,8 +1,5 @@
 //! Read JSON files: check the document, find the records array and decode it.
-use super::{
-    budgets::limit, check_cancel, column_rows::RowSink, decode::Split, err, formats::Formats,
-    json_records,
-};
+use super::{budgets::limit, check_cancel, err};
 use crate::model::*;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
@@ -197,47 +194,6 @@ impl crate::model::Projection {
         }
         Ok(())
     }
-}
-
-pub(super) enum JsonRead<'a> {
-    Independent(&'a Limits),
-    Shared { max_rows: usize, validate_all: bool },
-}
-
-/// Read the records of a JSON document. With `by_line` it is an array of the lines of an
-/// NDJSON file, and a record is located by its line.
-pub(super) fn read_json(
-    source: &Source,
-    binding: &Binding,
-    bytes: &[u8],
-    reference: &SourceReference,
-    read: JsonRead<'_>,
-    cancel: &AtomicBool,
-    split: Split<'_>,
-    by_line: bool,
-    rows: &mut dyn RowSink,
-) -> Result<()> {
-    source.projection.check_json_projection()?;
-    let scan = match read {
-        JsonRead::Independent(limits) => {
-            json_preflight(bytes, limits, cancel)?;
-            json_records::Scan {
-                max_rows: limits.lookup_rows,
-                skip_unselected: false,
-            }
-        }
-        JsonRead::Shared {
-            max_rows,
-            validate_all,
-        } => json_records::Scan {
-            max_rows,
-            skip_unselected: !validate_all,
-        },
-    };
-    let formats = Formats::from_binding(source, binding)?;
-    json_records::decode(
-        source, &formats, bytes, reference, cancel, scan, split, by_line, rows,
-    )
 }
 
 pub(super) fn json_root(bytes: &[u8]) -> Result<&serde_json::value::RawValue> {

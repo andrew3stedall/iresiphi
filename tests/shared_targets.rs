@@ -184,7 +184,7 @@ fn sharing_an_index_changes_no_result_at_any_memory_limit() {
     );
     let (mut failed, mut finished) = (0, 0);
     let mut engine_bytes = 1 << 10;
-    while engine_bytes < 2 << 20 {
+    while engine_bytes < 4 << 20 {
         let limits = Limits {
             engine_bytes,
             ..Limits::default()
@@ -225,10 +225,8 @@ fn a_kept_index_gives_way_to_a_relationship_that_fits_alone() {
             .unwrap() as usize
     };
     let alone = peak(true, Limits::default().engine_bytes);
-    // With room to spare, the charges' index is held while the names are matched.
-    assert!(peak(false, Limits::default().engine_bytes) > alone);
-    // With room for the names alone, they still go through an index and not the join,
-    // which would reserve less.
+    // Sharing a target builds no extra retained index, so peak memory matches copies.
+    assert_eq!(peak(false, Limits::default().engine_bytes), alone);
     assert_eq!(peak(false, alone), alone);
 }
 

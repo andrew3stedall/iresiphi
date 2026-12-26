@@ -3,11 +3,20 @@
 //! Most texts stand in the file the way they are. Some have references to characters, or
 //! spaces around them. What Calamine makes of anything else is not worked out here:
 //! [`super::workbook::texts_of`] asks it.
-use super::super::xlsx_inline::is_escape;
 use super::scan::{block, cell_stops};
 use super::{GiveUp, Read};
 use crate::columns::Span;
 use quick_xml::events::{BytesStart, Event};
+
+/// Whether `text` starts with a character written as `_xHHHH_`, by its code in UTF-16. Any
+/// other underscore stands for itself.
+#[inline]
+fn is_escape(text: &[u8]) -> bool {
+    match text.first_chunk::<7>() {
+        Some([b'_', b'x', code @ .., b'_']) => code.iter().all(u8::is_ascii_hexdigit),
+        _ => false,
+    }
+}
 
 /// A text up to the tag that follows it.
 pub(super) struct Raw {

@@ -4,7 +4,7 @@ use super::{
     bindings::{check_settings, in_file},
     budgets::limit,
     err,
-    files::{open_permitted, read_bytes, read_bytes_observed},
+    files::{CloudInputs, open_permitted, read_bytes},
     io_error,
     json::json_preflight,
     micros,
@@ -155,6 +155,7 @@ pub(super) fn nested_snapshots(
     read: &BTreeSet<String>,
     total: &mut usize,
     cancel: &AtomicBool,
+    cloud: &CloudInputs,
 ) -> Result<BTreeMap<DocumentKey, JsonSnapshot>> {
     for source in &recipe.sources {
         let binding = &bindings[&source.id];
@@ -178,7 +179,7 @@ pub(super) fn nested_snapshots(
             .find(|(_, path)| document_key(binding, path) == key)
             .expect("the document is a file of its owner");
         let subject = |e| tag_source(in_file(e, &binding.path, number), &owner.id);
-        let file = read_bytes_observed(path, policy, total, cancel).map_err(subject)?;
+        let file = cloud.read(path, policy, total, cancel).map_err(subject)?;
         let size = file.bytes.len();
         let bytes = json_document(binding, file.bytes, cancel).map_err(subject)?;
         json_preflight(&bytes, &policy.limits, cancel).map_err(subject)?;

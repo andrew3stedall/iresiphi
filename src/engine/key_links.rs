@@ -1,5 +1,6 @@
 //! The records of one side of a relationship that have the same key, each with the next one,
 //! and what finds them for the records of the other side.
+use crate::admission::MemoryReservation;
 use crate::columns::NOWHERE;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -63,6 +64,10 @@ pub(super) struct Search<'s> {
     firsts: Box<dyn Fn(Range<usize>) -> Vec<u32> + Sync + 's>,
     /// The others with the key of each first one.
     pub(super) links: Arc<KeyLinks>,
+    /// Memory reserved for this search.
+    pub(super) memory: MemoryReservation,
+    /// Bytes held by this search itself.
+    pub(super) bytes: usize,
 }
 
 impl<'s> Search<'s> {
@@ -71,9 +76,16 @@ impl<'s> Search<'s> {
     pub(super) fn new(
         firsts: impl Fn(Range<usize>) -> Vec<u32> + Sync + 's,
         links: Arc<KeyLinks>,
+        memory: MemoryReservation,
+        bytes: usize,
     ) -> Self {
         let firsts = Box::new(firsts);
-        Self { firsts, links }
+        Self {
+            firsts,
+            links,
+            memory,
+            bytes,
+        }
     }
 
     /// The first record with the key of each of `asked`, or [`NOWHERE`].

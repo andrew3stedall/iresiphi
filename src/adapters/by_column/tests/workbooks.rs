@@ -661,8 +661,9 @@ fn plain_texts(kind: usize, writer: &mut Writer, source: &mut serde_json::Value)
                 .map(|name| cell_text(writer, name, &mut number));
             rows.push(cells.collect());
         }
-        let head = super::super::super::xlsx_inline::HEAD.to_vec();
-        let mut text = String::from_utf8(head).unwrap();
+        let mut text = String::from(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+        );
         for (row, cells) in (1..).zip(rows) {
             let row = if writer.wrong() { row + 1 } else { row };
             text += &format!("<row r=\"{row}\">");

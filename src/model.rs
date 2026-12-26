@@ -809,23 +809,12 @@ names! {
         Sqlite = "sqlite",
         Postgres = "postgres",
         Snowflake = "snowflake",
-        AzureSql = "azure_sql",
-        Mssql = "mssql",
-        Onelake = "onelake",
     }
 }
 impl Adapter {
     /// Whether records are read from JSON, where a pointer names one value.
     pub(crate) fn reads_json(self) -> bool {
         matches!(self, Adapter::Json | Adapter::Ndjson)
-    }
-    /// Whether this adapter reads through a live remote database connection rather
-    /// than raw local or cloud object files.
-    pub(crate) fn is_remote_database(self) -> bool {
-        matches!(
-            self,
-            Adapter::Postgres | Adapter::Snowflake | Adapter::AzureSql | Adapter::Mssql
-        )
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1069,16 +1058,6 @@ impl SourceReference {
             file => format!("file {file}, {at}"),
         }
     }
-    /// The same file with texts of its own. Threads that each make references from one
-    /// of these do not contend for one set of reference counts.
-    pub(crate) fn own_file(&self) -> Self {
-        Self {
-            source: (*self.source).into(),
-            binding: (*self.binding).into(),
-            fingerprint: (*self.fingerprint).into(),
-            location: self.location.clone(),
-        }
-    }
     /// What a location in one of several files starts with. No sheet name has a colon.
     const FILE: &str = "file:";
     /// The start of every location in file `number`, counted from 1, of a source.
@@ -1137,25 +1116,31 @@ impl Limits {
         std::time::Duration::from_secs(self.statement_timeout_secs.unwrap_or(60).max(1))
     }
 }
-/// Byte limits keep what a run holds in memory small. The limits on rows, cells and
-/// pairs only stop a run that is far larger than its author meant, so they are set where
-/// a million-line recipe with several lookups fits.
+/// Base admission on the memory available to the process. Source bytes, retained data
+/// and engine reservations can coexist, so each budget gets a quarter of that memory.
 impl Default for Limits {
     fn default() -> Self {
+        const BASE_BYTES: usize = 256 << 20;
+        let bytes = crate::available_memory::at_start().map_or(BASE_BYTES, |available| {
+            (available / 4).clamp(16 << 20, usize::MAX / 2)
+        });
+        let rows = 1_000_000_usize
+            .saturating_mul(1 + (bytes.saturating_sub(BASE_BYTES) >> 27))
+            .min(u32::MAX as usize - 1);
         Self {
-            engine_bytes: 256 << 20,
-            file_bytes: 256 << 20,
-            input_bytes: 256 << 20,
-            xlsx_bytes: 256 << 20,
+            engine_bytes: bytes,
+            file_bytes: bytes,
+            input_bytes: bytes,
+            xlsx_bytes: BASE_BYTES,
             worksheet_cells: 10_000_000,
             field_bytes: 1 << 20,
             json_depth: 64,
-            anchor_rows: 1_000_000,
-            component_rows: 10_000_000,
-            lookup_rows: 1_000_000,
-            candidate_pairs: 10_000_000,
-            output_bytes: 512 << 20,
-            retained_bytes: 256 << 20,
+            anchor_rows: rows,
+            component_rows: rows.saturating_mul(10),
+            lookup_rows: rows,
+            candidate_pairs: rows.saturating_mul(10),
+            output_bytes: bytes * 2,
+            retained_bytes: bytes,
             batch_rows: 8192,
             batch_bytes: 16 << 20,
             transfer_keys: 10_000,
@@ -1208,11 +1193,6 @@ pub struct Policy {
     /// unless stated.
     #[serde(default)]
     pub evidence: Evidence,
-    /// Directory for the temporary files of lookups whose keys take more than
-    /// `limits.engine_bytes`. It must lie under an allowed output root. The system
-    /// temporary directory unless stated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spill_directory: Option<PathBuf>,
 }
 /// How much per-line evidence a run records. It is run policy, never recipe
 /// meaning: output rows, counts, totals and diagnostics are the same either way.
@@ -1515,7 +1495,7 @@ pub fn default_check(code: &str, phase: Phase) -> String {
         "INVALID_PROJECTION" | "INVALID_BINDING" => "source_schema".into(),
         "POLICY_DENIED" | "SOURCE_ACCESS" | "MISSING_BINDING" | "UNKNOWN_SOURCE"
         | "SOURCE_CHANGED" => "access".into(),
-        "RESOURCE_LIMIT" | "SPILL_NO_SPACE" => "budget".into(),
+        "RESOURCE_LIMIT" => "budget".into(),
         "CANCELLED" => "cancellation".into(),
         _ => phase.as_str().into(),
     }
@@ -1607,9 +1587,6 @@ pub fn default_remediation(code: &str) -> &'static str {
             "Add the missing quantity records; affected recipients keep a null allocation and are unresolved."
         }
         "RESOURCE_LIMIT" => "Reduce the selected population; results are never truncated.",
-        "SPILL_NO_SPACE" => {
-            "Free space in the named directory, point policy.spill_directory at a directory under an allowed output root with room, or raise limits.engine_bytes so the keys are matched in memory."
-        }
         "CANCELLED" => "Re-run when cancellation is no longer requested.",
         "UNKNOWN_SOURCE" => {
             "Give each file the name that its source has in the recipe, and leave out files the recipe does not read."

@@ -48,10 +48,18 @@ pub fn inspect_schemas_with_cancel(
     let bindings = &expanded_bindings;
     let mut total = 0;
     let mut expanded = 0;
-    let plan = crate::placement::plan(recipe, bindings, policy)?;
+    let _plan = crate::placement::plan(recipe, bindings, policy)?;
     let none_read = Default::default();
     let snapshots = sqlite_snapshots(recipe, bindings, policy, &none_read, &mut total, cancel)?;
-    let json = nested_snapshots(recipe, bindings, policy, &none_read, &mut total, cancel)?;
+    let json = nested_snapshots(
+        recipe,
+        bindings,
+        policy,
+        &none_read,
+        &mut total,
+        cancel,
+        &super::files::CloudInputs::default(),
+    )?;
     // Schema checks for different grains can borrow the same validated
     // root span. Keep errors in source order and check each projection.
     let mut roots = BTreeMap::new();
@@ -79,41 +87,11 @@ pub fn inspect_schemas_with_cancel(
             super::postgres::inspect(source, binding, policy, cancel).map_err(subject)?;
             continue;
         }
-        if matches!(
-            binding.adapter,
-            Adapter::AzureSql | Adapter::Mssql | Adapter::Onelake
-        ) {
-            let subject = |e| tag_source(e, &source.id).with_check("source_schema");
-            check_settings(binding).map_err(subject)?;
-            return Err(subject(err(
-                "UNSUPPORTED_CAPABILITY",
-                format!("{} connector is not yet wired", binding.adapter),
-            )));
-        }
         if binding.adapter == Adapter::Sqlite {
-            // A transfer target compares text at the source, like any pushed scan.
-            let transfer_stage = plan
-                .transfers
-                .get(&source.id)
-                .map(|t| t.pushed(Default::default()));
             sqlite::inspect(
                 source,
                 binding,
                 &snapshots[binding.path.first().as_os_str().as_encoded_bytes()].conn(),
-                if policy.placement == Placement::RequireSource {
-                    plan.reductions
-                        .keys()
-                        .filter(|id| {
-                            bindings
-                                .get(*id)
-                                .is_some_and(|b| crate::placement::colocated(binding, b))
-                        })
-                        .find_map(|id| plan.pushed.get(id))
-                        .or_else(|| plan.pushed.get(&source.id))
-                        .or(transfer_stage.as_ref())
-                } else {
-                    None
-                },
             )
             .map_err(|e| tag_source(e, &source.id).with_check("source_schema"))?;
             continue;
@@ -161,7 +139,7 @@ fn inspect_schema(
         Adapter::Xlsx => {
             let settings = xlsx_settings(source, binding)?;
             let bytes = read()?;
-            xlsx_preflight(&bytes, &policy.limits, expanded, cancel, None)?;
+            xlsx_preflight(&bytes, &policy.limits, expanded, cancel)?;
             inspect_xlsx(source, &bytes, &settings, policy)
         }
         Adapter::Json | Adapter::Ndjson => {
@@ -183,14 +161,9 @@ fn inspect_schema(
         Adapter::Arrow | Adapter::Parquet => {
             super::columnar::inspect_schema(source, binding, &read()?, &policy.limits, cancel)
         }
-        Adapter::Sqlite
-        | Adapter::Postgres
-        | Adapter::Snowflake
-        | Adapter::AzureSql
-        | Adapter::Mssql
-        | Adapter::Onelake => Err(err(
+        Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake => Err(err(
             "UNSUPPORTED_CAPABILITY",
-            "a database or Delta table is compared through its connector",
+            "a database table is compared through its connector",
         )),
     }
 }

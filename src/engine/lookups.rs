@@ -267,7 +267,7 @@ pub(super) fn match_relationships<'a>(
         cancel,
         read_fields: read_fields_by_relationship(records.recipe),
         matches: Matches::default(),
-        pairs: PairFinder::new(&order),
+        pairs: PairFinder::new(),
         ambiguous: 0,
         unmatched: 0,
         agreed: 0,
@@ -315,7 +315,7 @@ struct Matcher<'a, 'd> {
     /// The fields the recipe reads through each relationship.
     read_fields: BTreeMap<String, BTreeSet<String>>,
     matches: Matches,
-    pairs: PairFinder<'a>,
+    pairs: PairFinder,
     /// Lookups that found too many records, none, or several that agree.
     ambiguous: usize,
     unmatched: usize,
@@ -358,7 +358,6 @@ impl<'a> Matcher<'a, '_> {
                 derived_periods(right, period, &members.intervals, self.cancel)?,
             );
         }
-        let lasting = targets.is_borrowed() && calculated.is_empty();
         let mut left = records.every(&rel.from);
         let DerivedKeys {
             mut by_key,
@@ -369,23 +368,10 @@ impl<'a> Matcher<'a, '_> {
             left = HeldView::Owned(HeldRows::Whole(with_derived_fields(rel, &left, &by_key)));
             by_key.clear();
         }
-        let sides = Sides::new(
-            rel,
-            (&left, right),
-            by_key,
-            calculated,
-            records.populations.get(&rel.to).is_some(),
-        );
+        let sides = Sides::new(rel, (&left, right), by_key, calculated);
         self.cancel.entered(RunPhase::Join);
         check(self.cancel)?;
-        let mut pairs = self.pairs.find(
-            records.recipe,
-            declared,
-            &sides,
-            lasting,
-            self.policy,
-            self.cancel,
-        )?;
+        let mut pairs = self.pairs.find(&sides, self.policy, self.cancel)?;
         let mut claims = Claims::count(&sides, &mut pairs);
         if rel.strict && !claims.violating.is_empty() {
             return Err(self.violation(&sides, &claims.violating));
