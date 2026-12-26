@@ -3592,6 +3592,149 @@
       }
     ]
   },
+  "xlsx PRECISION_OVERFLOW": {
+    "adapter": "xlsx",
+    "files": [
+      "504b0304140000000800000021001c74fc38d9000000f6010000130000005b436f6e74656e745f54797065735d2e786d6cad91b14e03310c865fe59415352e0c0ca8d785b202032f6072be5e74491cc56e096f8f2eb40ca87462f2e0dffff749debc7d6692aec690a437936a7e0010375144b19c29d518462e11552c973d647433ee09eed6eb7b709c9492ae74e930dbcd8e463c04ed9eaa5212cfa937858298eef13bb8b07a833907ef503d2738a6e117657522d842a16564f2596e6a0c062e1296cddf80d3ddcb914af10375af58f41923f5066a800f2ef33bf36caf975cb0e471f48e0676874849ade44238c844a431d8366d449fcede57f82d2cd0c6ed3f8bfcf49f3da0bd7bfb05504b030414000000080000002100fe5b86728a000000f00000000b0000005f72656c732f2e72656c738dcf410ec2201085e1ab903940a7ba7061a02b37dd9a5e00e9149a02438046bcbddb6a5cb87ff95e7e7927afebcab1b83515d1828f4581ab355d118b711474e938516cc12f9c83aea5e36c3169b3694b78eefb0be6a301833c9a629c15e4713e81985e89feb17959564337367ba0587f5c7c2d404c3a5baa0a9ac727e7edc1bc752d78c041e247e0f006504b03041400000008000000210042b75406eb000000e50100000f000000786c2f776f726b626f6f6b2e786d6c8d91cb6ac33010457fc51d04d945b6534a11b6a12f68166da16415ba51ad712522698ca4d6f9fcd23c881dbac86a98e19c7b17530d14369f449b6cebac8f35e8947ac1796c353a19e7d4a3df3adb517032c539852f1efb8052458d989ce5659edf70278d877d8208976450d799161fa9fd76e8d33e24a095c9908fdaf4119a6ad7100f33f3d2610d6f4963806c775aaa1a4ac88230aa86b05425f0093c7b47f831387ccc4e7c31e28b3f9e1f5b1476c6a37a950ea7dba179453d34a7c82b76c70ac1d66c91577c44ffa7dea3a5e15c5e08f67c89fc6294b238b51fd8b5604fecf64c1e6fb1a9f8f1b5cd2f504b030414000000080000002100c0f01a75970000007e0100001a000000786c2f5f72656c732f776f726b626f6f6b2e786d6c2e72656c73bd90410a83301045af127200475d7451d455376e8b170871346292099929b5b72f145a2cb8e8aaab0f7ff1fee33757f446168aec96c46a0b3e72ab9d483a03b075180c1794306ec14f9483112e28cf908c5dcd8c5097e509f29ea1bb66cf54fdd8eadc8f9556c323e12f6c9aa6c5e285ec2d60948309b8535ed9218a5683c9334aab3f15c32baa620b5ec3b14cfd6799fa2d035f77774f504b030414000000080000002100cbe6810e740000009700000018000000786c2f776f726b7368656574732f7368656574322e786d6c4d8e410ac2301000bf52f2806eebc1836c17043fb2c468c4241b7643d3e797f620de868181c12efab518421bb69c8a2d2eb6566f00e663c86ca3d450b69c5ea2999b8da26fb0aa819f6794135ca6e90a993fc5119eeec18d0955faa08b9b1da13fe07ed04a33c24a089e10543a21fc25f07ba11d504b0304140000000800000021003a0c4fa11c0000002200000010000000786c2f63616c63436861696e2e786d6cb3494ecc4976ce48ccccb3b3495628b255723454d2b7b3d147080300504b030414000000080000002100e8bd7d14de0100003806000018000000786c2f776f726b7368656574732f7368656574312e786d6c95944d6f9c301086ef95fa1f90efc5f883afc8384af6237b6f7ae9cd5d9c5d54b057d8d9ddfcfb0a68917101b51607d0cc3bf3ce3316ecf1ded4c155b6a6d2aa00288c4020d55197953a15e0dbebfe4b060263852a45ad952cc08734e0917ffec46ebafd69ce52dae0ded4ca14e06cede50142733ccb4698505fa4ba37f59b6e1b614da8db133497568ab2173535c45194c046540a7056568d549d85a0956f0578420fdf110690b33e792bace0acd5b7a02d00029c1dbb9727040253000a025b804ad595925f6d0b38ab0c67968b9364d07206bb4f78fc2d7a460be9efaaf336a3d82c2944a3df959d516cd78d95e26346b45b6ad3719cc9dfaf37b99d67552f4b5daab9d10feb3d94683cc4b0d5b77151785c14ee0b747bbe7214452862f0eaeec48da7d3d8c6d3fedb99d6d8e27e0ce454a234cbf1346b3774fad1c7bd0afba182eb85529ae190e08464fdc9a78a9789ef69ec80578006285b614a46a6c4a99f9024a51e5337ee4db321ce5aff908d43443c6c64061b25de303bb2828dcc60cbd328cc239c0e27f3b0b9b6bd051d5cdb0bf0e215767464e74e8e7342bdc19fddb8c77543ff6287a334c4b1c76e489bb28bb17749764399819dc7753f5498b24be22c4c08c571de3d89c7ce35e58d74706dffd7c583ce1f188eff7cfe0b504b0304140000000800000021009a500da4780000008600000014000000786c2f736861726564537472696e67732e786d6c05c1410ac2301005d0bde01dc2ec6daa0b1169da5d4fa00708cdd8163293923f48bcbdef0d5393ecbe5cb1170d74ed7a72ac4b49bbae81deaff9f220078b9a622eca817e0c9ac6f36900cc35c98a409bd9f1f41ecbc612d19583b549fe942ad1d095ba7a1c9563c2c66c92fdadefef5ee2ae340e1eb0f10f504b030414000000080000002100959cb93ddf000000d80100000d000000786c2f7374796c65732e786d6c7591316bc3301085ff8ad09ec8364906637b2904ba74c952a83ba8d6b92ae824e193c1faf74576716cd24c02bdfbdebd275514a2819b06086c4263a9e63a045f0a419d069474741eec84a67703ca4047377c0bf20348450942238a2cbb08943f9637951df18a8158e7461b6a5eac576c395e55cdf3cb89b3c5eec529a8798c31b607c4f6a054cbb42e11b9f8173cefc10ffd59229644695cfced6eaa0e8cb9a55aeffd9a24e74d35f51bb36c66b6a30bb861ce8f0c9bfa15de49f9e9ae31e9bd896f237ec1709de3a6fd0f447a86a776a9ea33b1d849738739beb8ff65f30b504b01021403140000000800000021001c74fc38d9000000f6010000130000000000000000000000a481000000005b436f6e74656e745f54797065735d2e786d6c504b0102140314000000080000002100fe5b86728a000000f00000000b0000000000000000000000a4810a0100005f72656c732f2e72656c73504b010214031400000008000000210042b75406eb000000e50100000f0000000000000000000000a481bd010000786c2f776f726b626f6f6b2e786d6c504b0102140314000000080000002100c0f01a75970000007e0100001a0000000000000000000000a481d5020000786c2f5f72656c732f776f726b626f6f6b2e786d6c2e72656c73504b0102140314000000080000002100cbe6810e7400000097000000180000000000000000000000a481a4030000786c2f776f726b7368656574732f7368656574322e786d6c504b01021403140000000800000021003a0c4fa11c00000022000000100000000000000000000000a4814e040000786c2f63616c63436861696e2e786d6c504b0102140314000000080000002100e8bd7d14de01000038060000180000000000000000000000a48198040000786c2f776f726b7368656574732f7368656574312e786d6c504b01021403140000000800000021009a500da47800000086000000140000000000000000000000a481ac060000786c2f736861726564537472696e67732e786d6c504b0102140314000000080000002100959cb93ddf000000d80100000d0000000000000000000000a48156070000786c2f7374796c65732e786d6c504b0506000000000900090046020000600800000000"
+    ],
+    "gives": [
+      [
+        "error",
+        {
+          "affected_count": 1,
+          "affected_outputs": [],
+          "check": null,
+          "code": "PRECISION_OVERFLOW",
+          "context": null,
+          "count_status": "exact",
+          "loosens": null,
+          "message": "Re\"view\\ row 2, field amount: decimal exceeds maximum precision of 38 digits",
+          "phase": "source",
+          "remediation": null,
+          "samples": [
+            {
+              "binding": "<binding flat>",
+              "fingerprint": "cd92df2582a0f9dbee394e24a21d3d216dfb23dd979b3a7df4390ae83abc6c3a",
+              "location": "Re\"view\\!2",
+              "source": "flat"
+            }
+          ],
+          "samples_truncated": false,
+          "severity": "error",
+          "subject": "source:flat",
+          "values": [
+            null
+          ]
+        }
+      ],
+      [
+        "error",
+        {
+          "affected_count": 1,
+          "affected_outputs": [],
+          "check": null,
+          "code": "PRECISION_OVERFLOW",
+          "context": null,
+          "count_status": "exact",
+          "loosens": null,
+          "message": "Re\"view\\ row 2, field amount: decimal exceeds maximum precision of 38 digits",
+          "phase": "source",
+          "remediation": null,
+          "samples": [
+            {
+              "binding": "<binding flat>",
+              "fingerprint": "cd92df2582a0f9dbee394e24a21d3d216dfb23dd979b3a7df4390ae83abc6c3a",
+              "location": "Re\"view\\!2",
+              "source": "flat"
+            }
+          ],
+          "samples_truncated": false,
+          "severity": "error",
+          "subject": "source:flat",
+          "values": null
+        }
+      ]
+    ],
+    "settings": {
+      "decimal_quantization": {
+        "amount": {
+          "rounding": "half_even",
+          "scale": 2
+        }
+      },
+      "excel_dates": [
+        "day",
+        "when"
+      ],
+      "header_row": 1,
+      "sheet": "Re\"view\\",
+      "timezone": "America/New_York"
+    },
+    "sources": [
+      {
+        "grain": [
+          "id"
+        ],
+        "id": "flat",
+        "identity": [
+          "id"
+        ],
+        "projection": {
+          "array": null,
+          "fields": {
+            "age": {
+              "data_type": {
+                "kind": "int64"
+              },
+              "nullable": true,
+              "path": "age"
+            },
+            "amount": {
+              "data_type": {
+                "kind": "decimal"
+              },
+              "nullable": true,
+              "path": "amount"
+            },
+            "day": {
+              "data_type": {
+                "kind": "date"
+              },
+              "nullable": true,
+              "path": "day"
+            },
+            "id": {
+              "data_type": {
+                "kind": "int64"
+              },
+              "path": "id"
+            },
+            "name": {
+              "data_type": {
+                "kind": "string"
+              },
+              "nullable": true,
+              "path": "name"
+            },
+            "open": {
+              "data_type": {
+                "kind": "boolean"
+              },
+              "nullable": true,
+              "path": "open"
+            },
+            "when": {
+              "data_type": {
+                "kind": "timestamp"
+              },
+              "nullable": true,
+              "path": "when"
+            }
+          }
+        }
+      }
+    ]
+  },
   "xlsx XLSX_QUANTIZATION_REQUIRED": {
     "adapter": "xlsx",
     "files": [
