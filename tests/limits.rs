@@ -465,11 +465,17 @@ fn unknown_size_input_is_counted_while_reading_and_aborts() {
     let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
     assert_failed_without_results(&report, "failed", "RESOURCE_LIMIT");
     assert!(report.diagnostics[0].message.contains("file bytes"));
-    // With room to read it, the same source gets past admission and fails as JSON.
+    // With room to read it, the same source gets past admission and fails for what it holds.
     f.policy.limits.file_bytes = 64 * MIB;
-    let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
-    assert_eq!(report.status.as_str(), "failed");
-    assert_ne!(report.diagnostics[0].code, "RESOURCE_LIMIT");
+    for (adapter, code) in [
+        (Adapter::Json, "INVALID_JSON"),
+        (Adapter::Csv, "INVALID_PROJECTION"),
+        (Adapter::Parquet, "INVALID_PARQUET"),
+    ] {
+        f.bindings.get_mut("lines").unwrap().adapter = adapter;
+        let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
+        assert_failed_without_results(&report, "failed", code);
+    }
 }
 
 /// Memory results become successful only when their serialized form fits both the

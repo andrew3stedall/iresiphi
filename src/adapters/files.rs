@@ -499,14 +499,10 @@ fn unchanged(file: &File, before: &std::fs::Metadata) -> Result<()> {
     if signature(before) == signature(&file.metadata().map_err(io_error)?) {
         return Ok(());
     }
-    Err(changed())
-}
-
-fn changed() -> Error {
-    err(
+    Err(err(
         "SOURCE_CHANGED",
         "source changed while reading; materialization is not certified",
-    )
+    ))
 }
 
 /// Read a large local file on up to `threads` threads, under the checks of every other read.
@@ -535,31 +531,37 @@ pub(super) fn read_large(
         let mut pieces = pieces.lock().unwrap_or_else(PoisonError::into_inner);
         pieces.next()
     };
-    let read = || -> Result<()> {
+    // Whether the file has as many bytes as the system says.
+    let read = || -> Result<bool> {
         while let Some((at, piece)) = next() {
             check_cancel(cancel)?;
-            read_exact_at(&file, piece, at).map_err(|cause| match ended(&cause) {
-                true => changed(),
-                false => io_error(cause),
-            })?;
+            match read_exact_at(&file, piece, at) {
+                Err(cause) if ended(&cause) => return Ok(false),
+                read => read.map_err(io_error)?,
+            }
         }
-        Ok(())
+        Ok(true)
     };
-    std::thread::scope(|scope| {
+    let is_whole = std::thread::scope(|scope| {
         let others = (1..threads).map_while(|_| crate::parallel::spawn(scope, read));
         let others: Vec<_> = others.collect();
         let own = read();
-        others.into_iter().fold(own, |read, thread| {
-            read.and(thread.join().unwrap_or_else(|panic| resume_unwind(panic)))
+        others.into_iter().fold(own, |all, thread| {
+            let read = thread.join().unwrap_or_else(|panic| resume_unwind(panic));
+            Ok(all? & read?)
         })
     })?;
-    // It ends where it ended before.
-    match read_exact_at(&file, &mut [0], before.len()) {
-        Err(cause) if ended(&cause) => {}
-        Err(cause) => return Err(io_error(cause)),
-        Ok(()) => return Err(changed()),
-    }
+    let ends = match read_exact_at(&file, &mut [0], before.len()) {
+        Err(cause) if ended(&cause) => true,
+        read => read.map(|()| false).map_err(io_error)?,
+    };
     unchanged(&file, &before)?;
+    if is_whole && ends {
+        return Ok((buffer, size));
+    }
+    // The system does not know its size.
+    let size = read_into(path, policy, padding, cancel, (&mut buffer, 0))?;
+    buffer.truncate(size + padding);
     Ok((buffer, size))
 }
 
@@ -579,31 +581,35 @@ pub(super) fn read_into(
         before.len() <= policy.limits.file_bytes as u64,
         "encoded file bytes",
     )?;
-    let size = before.len() as usize;
-    // One byte more than the file has shows that it ends there.
-    let needed = start + size + padding.max(1);
-    if buffer.len() < needed {
-        buffer.resize(needed, 0);
-    }
-    let buffer = &mut buffer[start..needed];
-    let mut end = 0;
+    let mut end = start;
+    // One byte more than the file has shows that it ends there. The system does not know the
+    // size of every file, so there can be more.
+    let mut room = start + before.len() as usize + padding.max(1);
     loop {
         check_cancel(cancel)?;
-        let to = (end + READ_BYTES).min(size + 1);
+        if end == room {
+            room += READ_BYTES;
+        }
+        if buffer.len() < room {
+            buffer.resize(room, 0);
+        }
+        let to = room.min(end + READ_BYTES);
         match file.read(&mut buffer[end..to]).map_err(io_error)? {
             0 => break,
             read => end += read,
         }
-        if end > size {
-            break;
-        }
+        limit(
+            end - start <= policy.limits.file_bytes,
+            "encoded file bytes",
+        )?;
     }
     unchanged(&file, &before)?;
-    if end != size {
-        return Err(changed());
+    room = room.max(end + padding);
+    if buffer.len() < room {
+        buffer.resize(room, 0);
     }
-    buffer[size..].fill(0);
-    Ok(size)
+    buffer[end..room].fill(0);
+    Ok(end - start)
 }
 
 #[cfg(unix)]
