@@ -1,7 +1,11 @@
-//! Read JSON files: check the document, find the records array and decode it.
+//! What the reader of JSON documents and `inspect` both need: the limits on brackets and values,
+//! pointers, repeated keys, and the words for what is wrong.
 use super::{budgets::limit, check_cancel, err};
 use crate::model::*;
+use serde::de::{self, Deserializer, Visitor};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::sync::atomic::AtomicBool;
 
 /// Index of the first `"` or `\\` at or after `from`, or `bytes.len()`. Scans
@@ -208,5 +212,71 @@ pub(super) fn invalid_json(error: &serde_json::Error) -> Error {
         error.with_remediation("If the file holds one JSON value on each line, read it as ndjson.")
     } else {
         error
+    }
+}
+
+/// Says that an object has a key twice, which no error of the library does.
+pub(super) const DUPLICATE: &str = "duplicate JSON key";
+/// What to do when a declared JSON pointer names nothing.
+pub(super) const JSON_PATH_HINT: &str = "If the file now holds the value under another key or at another depth, give the field that JSON pointer as its path in the recipe, such as path=\"/details/quantity\" in Python or {path: '/details/quantity'} in TypeScript, and save it. The recipe then has a new hash: a moved field changes what the recipe reads, so a new binding alone cannot repair it. Where some records leave the value out, declare the field nullable.";
+
+/// An object key, borrowed from the input unless it held escapes.
+pub(super) struct Key<'de>(pub(super) Cow<'de, str>);
+impl<'de> de::Deserialize<'de> for Key<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Key<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an object key")
+            }
+            fn visit_borrowed_str<E: de::Error>(
+                self,
+                v: &'de str,
+            ) -> std::result::Result<Key<'de>, E> {
+                Ok(Key(Cow::Borrowed(v)))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Key<'de>, E> {
+                Ok(Key(Cow::Owned(v.to_owned())))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Key<'de>, E> {
+                Ok(Key(Cow::Owned(v)))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+/// The keys of one object so far.
+pub(super) struct Seen<K> {
+    few: Vec<K>,
+    many: Option<HashSet<K, ahash::RandomState>>,
+}
+
+impl<K> Default for Seen<K> {
+    fn default() -> Self {
+        Self {
+            few: Vec::new(),
+            many: None,
+        }
+    }
+}
+
+impl<K: std::hash::Hash + Eq> Seen<K> {
+    /// False when `key` was there already.
+    pub(super) fn insert(&mut self, key: K) -> bool {
+        /// So many are compared one by one.
+        const FEW: usize = 16;
+        if let Some(many) = &mut self.many {
+            return many.insert(key);
+        }
+        if self.few.contains(&key) {
+            return false;
+        }
+        self.few.push(key);
+        if self.few.len() > FEW {
+            self.many = Some(self.few.drain(..).collect());
+        }
+        true
     }
 }

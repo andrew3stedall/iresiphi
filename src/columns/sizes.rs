@@ -185,7 +185,7 @@ impl Column {
     }
 
     /// The memory it takes. It does not depend on how many threads filled it.
-    fn held_bytes(&self) -> usize {
+    pub(super) fn held_bytes(&self) -> usize {
         let cells = match &self.cells {
             Cells::Boolean(all) => all.len(),
             Cells::Int64(all) => size_of_val(&**all),

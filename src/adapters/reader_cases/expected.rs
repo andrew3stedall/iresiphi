@@ -238,7 +238,6 @@ fn read_with(
         policy,
         plan: &plan,
         snapshots: &BTreeMap::new(),
-        json: &BTreeMap::new(),
         cancel: &AtomicBool::new(false),
     };
     let hashing = Hashing::new(threads.unwrap_or(1) - 1);

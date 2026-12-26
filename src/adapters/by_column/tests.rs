@@ -1,12 +1,15 @@
-//! A source read by column is what reading it record by record gives, or it is given up.
+//! A source read by column is what reading it record by record gives, or it is given up. Where
+//! there is no other reader, it is the same however its files are split between threads.
 mod arrays;
 mod csv;
+mod cuts;
 mod databases;
+mod json;
 
 use super::super::{
     SourceRead,
     materialize::{Kept, read_all},
-    reader_cases::{CSV, Case, KINDS, SHEETS, field, flat, nested, seeded},
+    reader_cases::{CSV, Case, KINDS, field, flat, nested, seeded},
 };
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -22,7 +25,7 @@ fn described(read: &SourceRead) -> serde_json::Value {
 }
 
 /// Read `case` both ways, and give how many sources were read by column. None when the
-/// case has an error.
+/// case has an error. What has one reader is read in small pieces, and as a whole.
 fn compare(case: &Case, policy: &Policy, threads: usize) -> Option<usize> {
     let written = (case.adapter, &case.settings);
     compare_files(&case.sources, written, &case.encoded(), policy, threads)
@@ -82,16 +85,28 @@ fn compare_files(
         policy: &policy,
         plan: &plan,
         snapshots: &BTreeMap::new(),
-        json: &BTreeMap::new(),
         cancel: &AtomicBool::new(false),
     };
     let hashing = Hashing::new(threads - 1);
+    let only = has_one_reader(adapter);
     let mut by_column = read(&run, threads, Sizes::SMALL, &hashing);
+    if only {
+        assert_eq!(by_column.len(), recipe.sources.len(), "{:?}", shown());
+        by_column.retain(|_, outcome| outcome.load.is_ok());
+    }
     for outcome in by_column.values_mut() {
         let load = outcome.load.as_mut().unwrap();
         load.read.settle(&load.late);
     }
-    let read_all = AssertUnwindSafe(|| read_all(&run, BTreeMap::new()));
+    let read_all = AssertUnwindSafe(|| {
+        let whole = match only {
+            true => read(&run, 1, Sizes::of_run(), &Hashing::new(0)),
+            false => BTreeMap::new(),
+        };
+        let mut kept = read_all(&run, whole)?;
+        std::mem::take(&mut kept.late).settle(&mut kept.reads);
+        Ok::<_, Error>(kept)
+    });
     let by_record = match catch_unwind(read_all) {
         // The libraries that decode such files panic for some that are broken.
         Err(_) if matches!(adapter, Adapter::Parquet | Adapter::Arrow) => {
@@ -133,8 +148,7 @@ fn compare_files(
 fn records_read_by_column_are_those_read_one_by_one() {
     let policy = Policy::default();
     std::thread::scope(|scope| {
-        // Those of CSV files are read in no other way.
-        for kind in (0..CSV).chain(SHEETS..KINDS) {
+        for kind in 0..KINDS {
             let policy = &policy;
             scope.spawn(move || {
                 let (mut read, mut sources, mut given_up) = (0, 0, 0);

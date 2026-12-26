@@ -70,7 +70,7 @@ impl<P: Clone> ValueFailures<P> {
     ];
     /// Count a record whose value failed, or return any other error unchanged.
     pub(super) fn record(&mut self, mut error: Error, place: &P) -> Result<()> {
-        if !Self::CODES.contains(&error.code.as_str()) {
+        if !Self::is_of_value(&error) {
             return Err(error);
         }
         self.count += 1;
@@ -81,6 +81,29 @@ impl<P: Clone> ValueFailures<P> {
         }
         self.first.get_or_insert(error);
         Ok(())
+    }
+
+    /// Whether an error is about the value of one record.
+    pub(super) fn is_of_value(error: &Error) -> bool {
+        Self::CODES.contains(&error.code.as_str())
+    }
+
+    /// `count` records that failed, of which `first` is the error of the first, and `samples`
+    /// has the first ones with what each holds.
+    pub(super) fn known(
+        first: Error,
+        codes: BTreeSet<String>,
+        count: usize,
+        samples: Vec<(P, serde_json::Value)>,
+    ) -> Self {
+        let (samples, values) = samples.into_iter().unzip();
+        Self {
+            first: Some(first),
+            codes,
+            count,
+            samples,
+            values,
+        }
     }
 
     /// How many records failed.

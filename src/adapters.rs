@@ -20,7 +20,6 @@ mod files;
 mod formats;
 mod identities;
 mod json;
-mod json_records;
 mod leave_out;
 mod loading;
 mod materialize;

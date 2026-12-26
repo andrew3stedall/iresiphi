@@ -91,8 +91,8 @@ pub(super) fn takes_of_columns<'a>(
 /// One field of a source, and the column its values go to.
 pub(super) struct Take<'a> {
     pub(super) name: &'a String,
-    field: &'a Field,
-    format: Format<'a>,
+    pub(super) field: &'a Field,
+    pub(super) format: Format<'a>,
     /// Whether the text of a value takes more than a column knows: the binding says how it
     /// is written, or it is a timestamp.
     converted: bool,
@@ -166,7 +166,18 @@ impl<'a> Take<'a> {
 
     /// Add the value that `text` says, which the source writes as `original`.
     pub(super) fn said(&mut self, text: &str, original: &str, form: Form) -> Checked<()> {
-        let value = value_from_text(Some(text), self.name, self.field, self.format);
+        self.written(text, original, self.format, form)
+    }
+
+    /// [`Take::said`] for a text that is written as `format` says.
+    pub(super) fn written(
+        &mut self,
+        text: &str,
+        original: &str,
+        format: Format<'_>,
+        form: Form,
+    ) -> Checked<()> {
+        let value = value_from_text(Some(text), self.name, self.field, format);
         let value = value.map_err(boxed)?;
         let added =
             Cell::of(&value).and_then(|cell| self.filling.push_cell(cell, original, form, None));
@@ -239,17 +250,6 @@ impl<'a> Take<'a> {
     /// Whether the values are texts, so that an empty one can be a value.
     pub(super) fn is_string(&self) -> bool {
         self.field.data_type == Type::String
-    }
-
-    /// Add the value of a JSON number.
-    #[inline]
-    pub(super) fn number(&mut self, text: &[u8]) -> Read<()> {
-        // Digits alone can be a date in a declared format. A declared number format says
-        // nothing about the numbers of JSON itself.
-        if matches!(self.format, Format::Date(_)) {
-            return Ok(self.convert(text, Form::Number)?);
-        }
-        self.filling.push_number(text).ok_or(GiveUp)
     }
 
     pub(super) fn boolean(&mut self, value: bool) -> Read<()> {

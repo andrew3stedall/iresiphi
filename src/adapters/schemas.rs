@@ -9,8 +9,7 @@ use super::{
     err,
     files::read_bytes,
     formats::Formats,
-    json::{json_preflight, json_root, raw_json_lookup},
-    json_records::JSON_PATH_HINT,
+    json::{JSON_PATH_HINT, json_preflight, json_root, raw_json_lookup},
     ndjson::{json_document, source_of_lines},
     snapshots::{document_key, nested_snapshots, sqlite_snapshots},
     sqlite, tag_source,
@@ -107,7 +106,7 @@ pub fn inspect_schemas_with_cancel(
                 &mut total,
                 &mut expanded,
                 json.get_key_value(&document_key(binding, path))
-                    .map(|(key, doc)| &*roots.entry(key).or_insert_with(|| json_root(&doc.bytes))),
+                    .map(|(key, doc)| &*roots.entry(key).or_insert_with(|| json_root(doc))),
                 cancel,
             )
             .map_err(|e| subject(in_file(e, &binding.path, number)))?;

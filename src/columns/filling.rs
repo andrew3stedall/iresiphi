@@ -579,11 +579,18 @@ fn join_column(parts: Vec<Filling>, sheets: Vec<(u32, SheetColumn)>) -> Column {
     let mut before = 0;
     for part in &parts {
         let first = odd.len();
-        odd.extend(part.odd.iter().map(|(at, odd)| (before + at, odd.clone())));
-        if let Some(own) = part.form.filter(|own| *own != form) {
-            let texts = part.usual_texts(own, |at| {
-                Some(sheet_of(&sheets, before as usize + at)?.system)
-            });
+        let system = |at: usize| Some(sheet_of(&sheets, before as usize + at)?.system);
+        let other_form = part.form.filter(|own| *own != form);
+        let other_missing = part.missing.as_ref().is_some_and(|own| *own != missing);
+        // What is odd in the part can be what is usual in the whole column.
+        let is_usual = |(at, odd): &&(u32, Odd)| match part.nulls.get(*at as usize) {
+            Some(true) => other_missing && *odd == Odd::missing(missing.as_deref()),
+            _ => other_form.is_some() && *odd == part.usual(*at as usize, form, system),
+        };
+        let own = part.odd.iter().filter(|odd| !is_usual(odd));
+        odd.extend(own.map(|(at, odd)| (before + at, odd.clone())));
+        if let Some(own) = other_form {
+            let texts = part.usual_texts(own, system);
             odd.extend(texts.map(|(at, odd)| (before + at, odd)));
         }
         if let Some(own) = part.missing.as_ref().filter(|own| **own != missing) {
@@ -643,11 +650,16 @@ impl Filling {
             if odd.next_if_eq(&at).is_some() || self.nulls.get(index) == Some(&true) {
                 return None;
             }
-            let mut text = String::new();
-            push_usual(self.growing.cell(index), form, system(index), &mut text);
-            let text = text.into();
-            Some((at, Odd { form, text }))
+            Some((at, self.usual(index, form, &system)))
         })
+    }
+
+    /// The value at `index`, written the usual way for `form`.
+    fn usual(&self, index: usize, form: Form, system: impl Fn(usize) -> Option<DateSystem>) -> Odd {
+        let mut text = String::new();
+        push_usual(self.growing.cell(index), form, system(index), &mut text);
+        let text = text.into();
+        Odd { form, text }
     }
 }
 
@@ -983,6 +995,43 @@ mod tests {
             "1", "1", "", "-", "", "1", "-", "", null, "-", "1", null, ""
         ]);
         assert_eq!(serde_json::json!(originals(&column)), written);
-        assert_eq!(column.written.odd.len(), 7);
+        assert_eq!(column.written.odd.len(), 5);
+    }
+
+    #[test]
+    fn how_much_a_column_holds_does_not_depend_on_its_parts() {
+        let written = [
+            ("7", Some(Form::Number)),
+            ("8", Some(Form::Text)),
+            ("-", None),
+            ("+9", Some(Form::Text)),
+            ("7.50", Some(Form::Number)),
+            ("", None),
+            ("-", None),
+            ("8", Some(Form::Text)),
+            ("7", Some(Form::Number)),
+        ];
+        for data_type in [Type::Decimal, Type::String] {
+            let cut = |size: usize| {
+                let parts = written.chunks(size).map(|part| {
+                    let mut filling = Filling::new(&data_type);
+                    for (text, form) in part {
+                        match form {
+                            Some(form) => filling.push_text(text.as_bytes(), *form).unwrap(),
+                            None => filling.push_missing(Some(text)),
+                        }
+                    }
+                    filling
+                });
+                join_column(parts.collect(), Vec::new())
+            };
+            let whole = cut(written.len());
+            for size in 1..written.len() {
+                let column = cut(size);
+                assert_eq!(values(&column), values(&whole));
+                assert_eq!(originals(&column), originals(&whole));
+                assert_eq!(column.held_bytes(), whole.held_bytes(), "{size}");
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
 //! Read whole sources into columns, on all threads of a run.
 //!
-//! A CSV file is only read here, and what is wrong with one is found and said here.
+//! CSV, JSON and NDJSON files are only read here, and what is wrong with one is found and
+//! said here.
 //!
 //! For the other formats this is the fast way to read a large source, and not the only one.
 //! It reads what large files mostly are: valid, within every limit, each record with an
@@ -13,6 +14,7 @@ mod cell_finder;
 mod cells;
 mod checks;
 mod csv;
+mod failed_rows;
 mod joining;
 mod json;
 mod large_files;
@@ -48,7 +50,7 @@ use crate::parallel::{Crew, Gather};
 use arrays::{ArrayReader, LONGEST_NUMBER};
 use bytes::Bytes;
 use csv::CsvReader;
-use json::{JsonReader, Wanted};
+use json::{JsonReader, Rules, Task, Wanted};
 use pieces::{Failure, Progress};
 use sheet::Piece;
 use std::borrow::Cow;
@@ -138,6 +140,11 @@ struct Group<'a> {
     /// The source that the bytes of each file count for, when they count once for all.
     owners: Vec<Option<&'a str>>,
     sources: Vec<(&'a Source, &'a Binding)>,
+    /// Whether another source checks a document, so that the only one here checks no more of
+    /// it than it reads.
+    skips: Vec<bool>,
+    /// The most records that each source may have.
+    most: Vec<usize>,
     /// Each source as the reader of the document sees it.
     projected: Vec<Cow<'a, Source>>,
     formats: Vec<Formats>,
@@ -147,7 +154,8 @@ struct Group<'a> {
 
 /// What the bindings of a group say about how its files are written.
 enum Layout {
-    Json,
+    /// What is wrong with the binding is said once the first file is read.
+    Json(Option<Box<Unfit>>),
     /// What is wrong with the binding is said of the first file that is read as it says.
     Csv(Result<CsvDialect>, Box<Result<Formats>>),
     Sheet(XlsxSettings),
@@ -157,11 +165,19 @@ enum Layout {
     Tables,
 }
 
+/// Why a source cannot read JSON as it is bound.
+enum Unfit {
+    /// It reads something that such files do not have.
+    Projection(Error),
+    /// The binding does not say how values are written.
+    Formats(Error),
+}
+
 impl Layout {
     /// None when this reader has no case for it.
     fn new(source: &Source, binding: &Binding, limits: &Limits) -> Option<Self> {
         match binding.adapter {
-            Adapter::Json | Adapter::Ndjson => Some(Self::Json),
+            Adapter::Json | Adapter::Ndjson => Some(Self::Json(None)),
             Adapter::Csv => {
                 let formats = Formats::from_binding(source, binding);
                 Some(Self::Csv(
@@ -201,7 +217,7 @@ impl Group<'_> {
             // Its text needs room of its own. With a wrong binding, that is what is found
             // first.
             Layout::Csv(dialect, _) => !dialect.as_ref().is_ok_and(|own| !own.converted),
-            Layout::Json => false,
+            Layout::Json(unfit) => unfit.is_some(),
         }
     }
 
@@ -240,11 +256,41 @@ impl Group<'_> {
     fn shares_document(&self) -> bool {
         self.adapter.reads_json() && self.shares_bytes()
     }
+
+    /// Whether what is wrong can only be said once each source is read by itself.
+    fn is_joint(&self) -> bool {
+        self.adapter.reads_json() && self.sources.len() > 1
+    }
+
+    /// The same files for each source by itself, except for those in `done`.
+    fn apart(self, done: &BTreeMap<String, Outcome>) -> Vec<Self> {
+        let parts = self.projected.into_iter().zip(self.formats);
+        let parts = parts.zip(self.identities).zip(self.most);
+        let sources = self.sources.into_iter().zip(parts);
+        let sources = sources.filter(|((source, _), _)| !done.contains_key(&source.id));
+        let alone = sources.map(|(source, (((projected, formats), identity), most))| {
+            let is_other = |owner: &Option<&str>| owner.is_some_and(|owner| owner != source.0.id);
+            Self {
+                adapter: self.adapter,
+                files: self.files.clone(),
+                sizes: self.sizes.clone(),
+                owners: self.owners.clone(),
+                skips: self.owners.iter().map(is_other).collect(),
+                sources: vec![source],
+                most: vec![most],
+                projected: vec![projected],
+                formats: vec![formats],
+                identities: vec![identity],
+                layout: Layout::Json(None),
+            }
+        });
+        alone.collect()
+    }
 }
 
 /// Whether files of an adapter are only read here.
 pub(super) fn has_one_reader(adapter: Adapter) -> bool {
-    adapter == Adapter::Csv
+    adapter == Adapter::Csv || adapter.reads_json()
 }
 
 /// The sources of a run that may be read by column, by the files they read. Adds those that
@@ -267,7 +313,10 @@ fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -
         // Two sources can say that the same CSV file is written in two ways.
         let same = |group: &&mut Group<'_>| {
             let names = group.files.iter().map(|file| file.name());
-            (binding.adapter.reads_json() || binding.adapter == Adapter::Sqlite)
+            // What is wrong with a binding is only wrong for one of them.
+            let fits = |layout: &Layout| matches!(layout, Layout::Json(None) | Layout::Tables);
+            fits(&layout)
+                && fits(&group.layout)
                 && group.adapter == binding.adapter
                 && names.eq(files.iter().map(|file| file.name()))
         };
@@ -288,12 +337,15 @@ fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -
                     Adapter::Sqlite => Some(source.id.as_str()),
                     _ => Some(of_document?.id.as_str()),
                 };
+                let owners: Vec<_> = owners.map(owner).collect();
                 groups.push(Group {
                     adapter: binding.adapter,
-                    owners: owners.map(owner).collect(),
+                    skips: vec![false; owners.len()],
+                    owners,
                     files,
                     sizes,
                     sources: Vec::new(),
+                    most: Vec::new(),
                     projected: Vec::new(),
                     formats: Vec::new(),
                     identities: Vec::new(),
@@ -303,12 +355,22 @@ fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -
             }
         };
         group.sources.push((source, binding));
+        group.most.push(reader.row_limit(source));
         group.projected.push(projected);
         group.formats.push(formats);
         group.identities.push(identity);
     }
-    // Sources that read a document as one, or a database, all see the same bytes of it, so
-    // either all of them are read here or none is.
+    for group in &mut groups {
+        if let [(source, _)] = group.sources[..]
+            && group.adapter.reads_json()
+        {
+            let owners = group.owners.iter();
+            let skips = owners.map(|owner| owner.is_some_and(|owner| owner != source.id));
+            group.skips = skips.collect();
+        }
+    }
+    // Sources that read a database all see the same bytes of it, so either all of them are
+    // read here or none is.
     let whole = |group: &Group<'_>| {
         let documents: Vec<_> = document_keys(group.sources[0].1).collect();
         let reads = |source: &&Source| {
@@ -316,7 +378,7 @@ fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -
             own.any(|document| documents.contains(&document))
         };
         let readers = reader.recipe.sources.iter().filter(reads).count();
-        !group.shares_bytes() || readers == group.sources.len()
+        group.has_one_reader() || !group.shares_bytes() || readers == group.sources.len()
     };
     groups.retain(whole);
     groups
@@ -338,18 +400,35 @@ fn readable<'a>(
         return None;
     }
     check_settings(binding).ok()?;
-    let layout = Layout::new(source, binding, &reader.policy.limits)?;
-    let projected = match binding.adapter {
-        Adapter::Ndjson => Cow::Owned(source_of_lines(source).ok()?),
-        _ => Cow::Borrowed(source),
-    };
-    let formats = match &layout {
-        // It has those of its own.
-        Layout::Csv(..) => Formats::default(),
-        _ => Formats::from_binding(source, binding).ok()?,
-    };
+    let mut layout = Layout::new(source, binding, &reader.policy.limits)?;
+    let mut projected = Cow::Borrowed(source);
+    let mut formats = Formats::default();
+    match &mut layout {
+        // It has formats of its own.
+        Layout::Csv(..) => {}
+        Layout::Json(unfit) => match fit(source, binding) {
+            Ok(read) => (projected, formats) = read,
+            Err(error) => *unfit = Some(Box::new(error)),
+        },
+        _ => formats = Formats::from_binding(source, binding).ok()?,
+    }
     let identity = binding_identity(binding).ok()?;
     Some((layout, projected, formats, identity.into()))
+}
+
+/// A source as the reader of JSON sees it, and how its values are written.
+fn fit<'a>(
+    source: &'a Source,
+    binding: &Binding,
+) -> std::result::Result<(Cow<'a, Source>, Formats), Unfit> {
+    let projected = match binding.adapter {
+        Adapter::Ndjson => Cow::Owned(source_of_lines(source).map_err(Unfit::Projection)?),
+        _ => Cow::Borrowed(source),
+    };
+    let checked = projected.projection.check_json_projection();
+    checked.map_err(Unfit::Projection)?;
+    let formats = Formats::from_binding(&projected, binding).map_err(Unfit::Formats)?;
+    Ok((projected, formats))
 }
 
 /// Read the sources of a run that can be read by column, on up to `threads` threads. Each
@@ -373,9 +452,27 @@ pub(super) fn read(
     if total > limits.input_bytes as u64 || limits.field_bytes < SHORT {
         groups.retain(Group::has_one_reader);
     }
-    if groups.is_empty() {
-        return done;
+    // What is wrong with a document that several sources read is not the same for each.
+    let mut together = groups;
+    while !together.is_empty() {
+        done = read_groups(reader, threads, sizes, hashing, &together, done);
+        let joint = together.into_iter().filter(Group::is_joint);
+        together = joint.flat_map(|group| group.apart(&done)).collect();
     }
+    done
+}
+
+/// Read `groups` of sources, and add what they come to to `done`.
+fn read_groups(
+    reader: &SourceReader<'_>,
+    threads: usize,
+    sizes: Sizes,
+    hashing: &Hashing,
+    groups: &[Group<'_>],
+    done: BTreeMap<String, Outcome>,
+) -> BTreeMap<String, Outcome> {
+    let limits = &reader.policy.limits;
+    let total: u64 = groups.iter().flat_map(|group| &group.sizes).sum();
     let worth = usize::try_from(total / sizes.thread).unwrap_or(usize::MAX);
     let remote = groups
         .iter()
@@ -394,13 +491,13 @@ pub(super) fn read(
     };
     // What a JSON reader looks for in the documents of each group. Nothing in other files.
     let wanted = groups.iter().map(|group| match &group.layout {
-        Layout::Json => {
+        Layout::Json(None) => {
             let projected = group.projected.iter();
             projected.map(|source| Wanted::new(source)).collect()
         }
-        _ => Some(Vec::new()),
+        _ => Vec::new(),
     });
-    let wanted: Vec<Option<Vec<Wanted<'_>>>> = wanted.collect();
+    let wanted: Vec<Vec<Wanted<'_>>> = wanted.collect();
     let jobs: Vec<Vec<Job>> = groups.iter().map(|group| group.jobs(sizes)).collect();
     let splits = threads > 1;
     // Threads that read several large files at a time have one each.
@@ -409,17 +506,18 @@ pub(super) fn read(
     let expanded = AtomicUsize::new(0);
     let mut before = 0;
     let all = groups.iter().zip(&wanted).zip(&jobs);
-    let readings = all.filter_map(|((group, wanted), jobs)| {
+    let readings = all.map(|((group, wanted), jobs)| {
         let sizes_of_files: Vec<_> = group.sizes.iter().map(|size| *size as usize).collect();
         let own = sizes_of_files.iter().sum::<usize>();
         let progress = Progress::new(sizes_of_files, before, limits);
-        if group.has_one_reader() {
+        // Where the bytes count for one of several sources, others can be counted first.
+        if group.has_one_reader() && !group.shares_bytes() {
             before = before.saturating_add(own);
         }
-        Some(Reading {
+        Reading {
             reader,
             group,
-            wanted: wanted.as_ref()?,
+            wanted,
             jobs,
             started: Instant::now(),
             sizes,
@@ -431,7 +529,7 @@ pub(super) fn read(
             held: AtomicUsize::new(0),
             expanded: &expanded,
             progress,
-        })
+        }
     });
     let mut readings: Vec<Reading<'_, '_>> = readings.collect();
     // What takes a thread longest comes first, and the small jobs at the end let all threads
@@ -447,7 +545,8 @@ pub(super) fn read(
         }
     });
     let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
-    for group in groups.iter().filter(|group| group.shares_bytes()) {
+    let shared = groups.iter().filter(|group| group.shares_bytes());
+    for group in shared.filter(|group| !group.has_one_reader()) {
         let ids = group.sources.iter().map(|(source, _)| &source.id);
         if !ids.clone().all(|id| done.contains_key(id)) {
             ids.for_each(|id| drop(done.remove(id)));
@@ -482,7 +581,7 @@ impl Reader<'_> {
     /// wrong with it when no other reader could say it.
     fn document(&mut self, text: &[u8], len: usize, file: usize) -> Read<Option<Failure>> {
         match self {
-            Self::Json(reader) => reader.document(text, len, file).map(|()| None),
+            Self::Json(reader) => Ok(reader.document(text, len, file)),
             Self::Csv(reader) => Ok(Failure::of_whole(reader.document(text, len, file))),
             Self::Sheet(_) | Self::Arrays(_) | Self::Tables => {
                 unreachable!("such files are shared out")
@@ -581,6 +680,11 @@ impl<'a, 'r> Reading<'a, 'r> {
         let gather = Gather::new(self.jobs.len(), move |crew, read: Vec<Read<Done>>| {
             let mut all = Vec::with_capacity(read.len());
             for one in read {
+                let is_wrong = one.as_ref().is_ok_and(|one| one.failure.is_some());
+                if self.group.is_joint() && (one.is_err() || is_wrong) {
+                    // Each of the sources is read by itself then.
+                    return;
+                }
                 let Ok(one) = one else {
                     if self.group.has_one_reader() {
                         self.no_room(done);
@@ -611,7 +715,9 @@ impl<'a, 'r> Reading<'a, 'r> {
 
     /// Whether several threads can read one file of this group.
     fn splits(&self) -> bool {
-        self.splits && self.wanted.iter().all(Wanted::has_array)
+        // Values are only compared with so low a limit when a document is read whole.
+        let is_low = self.reader.policy.limits.field_bytes < SHORT;
+        self.splits && !is_low && self.wanted.iter().all(Wanted::has_array)
     }
 
     fn new_reader(&self) -> Checked<Reader<'a>> {
@@ -619,11 +725,13 @@ impl<'a, 'r> Reading<'a, 'r> {
         let (group, limits) = (self.group, &policy.limits);
         let ((source, _), formats) = (group.sources[0], &group.formats[0]);
         Ok(match &group.layout {
-            Layout::Json => {
-                let lines = group.adapter == Adapter::Ndjson;
-                let formats = &group.formats;
-                Reader::Json(JsonReader::new(self.wanted, formats, limits, lines))
-            }
+            Layout::Json(_) => Reader::Json(JsonReader::new(Task {
+                wanted: self.wanted,
+                formats: &group.formats,
+                most: &group.most,
+                skips: &group.skips,
+                rules: self.rules(),
+            })),
             Layout::Csv(dialect, formats) => {
                 let dialect = dialect.as_ref().map_err(|error| boxed(error.clone()))?;
                 Reader::Csv(CsvReader::new(source, dialect, formats, policy, cancel))
@@ -637,6 +745,15 @@ impl<'a, 'r> Reading<'a, 'r> {
             }),
             Layout::Tables => Reader::Tables,
         })
+    }
+
+    /// How the JSON documents of the group are checked.
+    fn rules(&self) -> Rules<'a> {
+        Rules {
+            limits: &self.reader.policy.limits,
+            cancel: self.reader.cancel,
+            by_line: self.group.adapter == Adapter::Ndjson,
+        }
     }
 
     /// Read a file into `text` from `start` on, and zeros after it. Gives its size.

@@ -7,7 +7,7 @@ use super::{
     check_cancel,
     files::{CloudInputs, cloud_uri, open_permitted},
     loading::{Load, Outcome, SourceReader},
-    snapshots::{nested_snapshots, sqlite_snapshots},
+    snapshots::{check_nested, nested_snapshots, sqlite_snapshots},
     tag_source,
     xlsx_package::check_declared_size,
 };
@@ -65,7 +65,6 @@ fn materialize_sources(
         policy,
         plan: &plan,
         snapshots: &BTreeMap::new(),
-        json: &BTreeMap::new(),
         cancel,
         cloud: &CloudInputs::default(),
     };
@@ -104,18 +103,18 @@ pub(super) fn read_all(
     let mut used = Used::default();
     check_sizes(recipe, bindings, policy, &read, cancel)?;
     let snapshots = sqlite_snapshots(recipe, bindings, policy, &read, &mut used.input, cancel)?;
-    let json = nested_snapshots(
-        recipe,
-        bindings,
-        policy,
-        &read,
-        &mut used.input,
-        cancel,
-        run.cloud,
-    )?;
+    check_nested(recipe, bindings)?;
+    let is_wrong = |source: &Source| {
+        let outcome = by_column.get(&source.id);
+        bindings[&source.id].adapter.reads_json() && outcome.is_some_and(|read| read.load.is_err())
+    };
+    if recipe.sources.iter().any(is_wrong) {
+        // What is wrong with a document that several sources read is said before anything
+        // about the records of one source.
+        nested_snapshots(recipe, bindings, policy, &read, &mut 0, cancel, run.cloud)?;
+    }
     let reader = SourceReader {
         snapshots: &snapshots,
-        json: &json,
         ..*run
     };
     let mut kept = Kept::default();

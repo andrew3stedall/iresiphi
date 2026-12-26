@@ -7,14 +7,10 @@ use super::{
     column_rows::{ColumnCollector, RowSink},
     err,
     files::{CloudInputs, Input},
-    formats::Formats,
     identities::check_identities,
-    json::json_preflight,
-    json_records,
     leave_out::LEAVE_OUT,
     micros,
-    ndjson::{json_document, source_of_lines},
-    snapshots::{DocumentKey, JsonSnapshot, SqliteSnapshot, document_key, document_keys},
+    snapshots::{SqliteSnapshot, document_keys},
     sqlite, tag_source,
     xlsx::read_xlsx,
 };
@@ -80,7 +76,6 @@ pub(super) struct SourceReader<'a> {
     pub(super) policy: &'a Policy,
     pub(super) plan: &'a crate::placement::Plan,
     pub(super) snapshots: &'a BTreeMap<Vec<u8>, SqliteSnapshot>,
-    pub(super) json: &'a BTreeMap<DocumentKey, JsonSnapshot>,
     pub(super) cancel: &'a AtomicBool,
     pub(super) cloud: &'a CloudInputs,
 }
@@ -90,8 +85,6 @@ struct Opened<'a> {
     object_version: Option<serde_json::Value>,
     /// The database the bytes were opened as, for a SQLite source.
     database: Option<&'a SqliteSnapshot>,
-    /// The document the bytes belong to, when several sources read it.
-    document: Option<&'a JsonSnapshot>,
     /// The bytes to decode, or none for a SQLite source: its snapshot holds them.
     file: Arc<Vec<u8>>,
     /// Bytes of the file itself.
@@ -108,31 +101,15 @@ impl Opened<'_> {
         }
     }
 
-    /// Whether another source of the run reads the document for this one.
-    fn read_by_another(&self, source: &Source) -> bool {
-        self.document.is_some_and(|doc| doc.owner != source.id)
-    }
-
     /// What reading the file found, except how many records it collected.
-    fn into_read(
-        self,
-        source: &Source,
-        binding: &Binding,
-        left_out: usize,
-        parsing: std::time::Instant,
-    ) -> OneRead {
+    fn into_read(self, binding: &Binding, left_out: usize, parsing: std::time::Instant) -> OneRead {
         OneRead {
             file: FileRead {
-                bytes_read: if self.read_by_another(source) {
-                    0
-                } else {
-                    self.size
-                },
+                bytes_read: self.size,
                 rows: 0,
                 left_out: binding.settings.contains_key(LEAVE_OUT).then_some(left_out),
                 fingerprint: self.fingerprint,
             },
-            document: self.document.is_some(),
             access_us: self.access_us,
             parse_us: micros(parsing),
             scanned: None,
@@ -168,8 +145,6 @@ struct Reading<'a> {
 /// What reading one file of a source found, besides its records.
 struct OneRead {
     file: FileRead,
-    /// Whether several sources read the file as one document.
-    document: bool,
     access_us: u64,
     parse_us: u64,
     scanned: Option<Scanned>,
@@ -255,7 +230,6 @@ impl SourceReader<'_> {
         let retained = rows.retained_bytes();
         check_held(retained, admission.limits.retained_bytes).map_err(subject)?;
         used.retained += retained;
-        let document = reads.iter().any(|read| read.document);
         let sum = |of: fn(&OneRead) -> u64| reads.iter().map(of).sum::<u64>();
         let (access_us, parse_us) = (sum(|read| read.access_us), sum(|read| read.parse_us));
         let scanned = reads.iter_mut().find_map(|read| read.scanned.take());
@@ -268,7 +242,7 @@ impl SourceReader<'_> {
         let files: Vec<_> = reads.into_iter().map(|read| read.file).collect();
         let read = SourceRead {
             adapter: binding.adapter,
-            capabilities: adapter_capabilities(binding.adapter, document),
+            capabilities: adapter_capabilities(binding.adapter, false),
             binding: reading.identity.to_string(),
             formats: declared_format(source, binding).map_err(subject)?,
             fingerprint: {
@@ -276,7 +250,7 @@ impl SourceReader<'_> {
                 fingerprint_of(&files.collect::<Vec<_>>())
             },
             bytes_read: files.iter().map(|file| file.bytes_read).sum(),
-            shared_read: self.shared_with(source, binding, document),
+            shared_read: self.shared_with(source, binding, false),
             rows: scanned.as_ref().map_or(rows.len(), |scan| scan.total_rows),
             left_out: files.iter().map(|file| file.left_out).sum(),
             files: if files.len() > 1 { files } else { Vec::new() },
@@ -313,29 +287,9 @@ impl SourceReader<'_> {
         } = *reading;
         let (bytes, cancel) = (opened.bytes(), self.cancel);
         match binding.adapter {
-            Adapter::Json | Adapter::Ndjson => {
-                let by_line = binding.adapter == Adapter::Ndjson;
-                let source = match by_line {
-                    true => &source_of_lines(source)?,
-                    false => source,
-                };
-                source.projection.check_json_projection()?;
-                if opened.document.is_none() {
-                    json_preflight(bytes, &policy.limits, cancel)?;
-                }
-                let formats = Formats::from_binding(source, binding)?;
-                let scan = json_records::Scan {
-                    max_rows: policy.limits.lookup_rows,
-                    // The source that owns the document checks all of it.
-                    skip_unselected: opened.read_by_another(source),
-                    by_line,
-                };
-                json_records::decode(
-                    source, &formats, bytes, reference, policy, cancel, scan, rows,
-                )?;
-                Ok(0)
+            Adapter::Csv | Adapter::Json | Adapter::Ndjson => {
+                unreachable!("such files are read by column")
             }
-            Adapter::Csv => unreachable!("such files are read by column"),
             Adapter::Xlsx => read_xlsx(
                 source,
                 binding,
@@ -403,7 +357,7 @@ impl SourceReader<'_> {
         } else {
             left_out = self.decode(reading, &opened, &reference, used, collector)?;
         }
-        let mut read = opened.into_read(source, binding, left_out, parsing);
+        let mut read = opened.into_read(binding, left_out, parsing);
         read.file.rows = collector.count() - before;
         read.scanned = scanned;
         Ok(read)
@@ -449,7 +403,6 @@ impl SourceReader<'_> {
                 left_out: None,
                 fingerprint: pg.fingerprint,
             },
-            document: false,
             access_us: micros(start),
             parse_us: 0,
             scanned,
@@ -482,7 +435,6 @@ impl SourceReader<'_> {
                 left_out: None,
                 fingerprint,
             },
-            document: false,
             access_us: micros(start),
             parse_us: 0,
             scanned: None,
@@ -571,23 +523,10 @@ impl SourceReader<'_> {
             return Ok(Opened {
                 object_version: None,
                 database: Some(database),
-                document: None,
                 file: Arc::default(),
                 size: database.bytes.len(),
                 fingerprint: database.fingerprint.clone(),
                 access_us: time_of(&database.owner, database.access_us),
-            });
-        }
-        if let Some(doc) = self.json.get(&document_key(binding, path)) {
-            let access_us = doc.access_us.saturating_add(micros(opening));
-            return Ok(Opened {
-                object_version: doc.object_version.clone(),
-                database: None,
-                document: Some(doc),
-                file: Arc::clone(&doc.bytes),
-                size: doc.size,
-                fingerprint: doc.fingerprint.clone(),
-                access_us: time_of(&doc.owner, access_us),
             });
         }
         let Input {
@@ -598,14 +537,9 @@ impl SourceReader<'_> {
             .cloud
             .read(path, self.policy, &mut used.input, self.cancel)?;
         let size = file.len();
-        let file = match binding.adapter {
-            Adapter::Json | Adapter::Ndjson => json_document(binding, file, self.cancel)?,
-            _ => file,
-        };
         Ok(Opened {
             object_version,
             database: None,
-            document: None,
             fingerprint,
             size,
             file,

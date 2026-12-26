@@ -5,14 +5,14 @@
 //! or decodes what the others then read, and the parts are put in order again at the end.
 use super::arrays::{self, ArrayReader};
 use super::csv::{CsvReader, Turns};
-use super::json::{Ended, JsonReader, Passed, Stop};
+use super::json::{Ended, JsonReader, Next, Passed, Reached, Stop};
 use super::pieces::{self, Failure};
 use super::scan::PADDING;
 use super::sheet::{self, Book, Piece, Rows, SheetReader, Top};
 use super::tables::TableReader;
 use super::takes::boxed;
 use super::workbook::{Package, formulas};
-use super::{Checked, Done, GiveUp, Read, ReadOf, Reader, Reading, Sizes, Workbook, lock};
+use super::{Checked, Done, GiveUp, Layout, Read, ReadOf, Reader, Reading, Sizes, Workbook, lock};
 use crate::adapters::{
     budgets::no_room,
     check_cancel, columnar,
@@ -62,7 +62,20 @@ struct Walker<'a, 'r> {
     reading: &'a Reading<'a, 'r>,
     reader: JsonReader<'a>,
     parts: Vec<Vec<Part>>,
+    /// What else was found in each of the parts.
+    reached: Vec<Reached>,
     passed: Vec<Passed>,
+}
+
+/// How a walk through a document goes on.
+enum Onward {
+    /// With the elements of an array: what is known of them, where the first one is, and where
+    /// to split the rest.
+    Split(u32, usize, Vec<usize>),
+    /// Nothing more is read.
+    Done,
+    /// The document has to be read on one thread.
+    Whole,
 }
 
 /// The records of a file, and what else a workbook says.
@@ -169,16 +182,13 @@ impl<'a, 'r> Reading<'a, 'r> {
             Reader::Json(reader) if self.group.adapter == Adapter::Ndjson => {
                 self.large_lines(crew, large, reader);
             }
-            Reader::Json(mut reader) if !self.splits() => {
-                let read = reader.document(&large.text, large.len, large.file);
-                let parts = read.and_then(|_| self.hold(reader.parts()));
-                large.done(crew, parts.map(|parts| vec![parts].into()));
-            }
+            Reader::Json(reader) if !self.splits() => self.whole_document(crew, &large, reader),
             Reader::Json(reader) => {
                 let walker = Walker {
                     reading: self,
                     reader,
                     parts: Vec::new(),
+                    reached: Vec::new(),
                     passed: Vec::new(),
                 };
                 self.large_document(crew, large, Arc::new(Mutex::new(walker)));
@@ -233,6 +243,9 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// The text of a file, whose first `len` bytes are its own, as its readers take it.
     fn in_utf8(&self, text: Bytes, len: usize) -> Checked<(Bytes, usize)> {
         let (_, binding) = self.group.sources[0];
+        if let Layout::Json(Some(unfit)) = &self.group.layout {
+            return Err(boxed(self.rules().refuse(&text[..len], unfit)));
+        }
         if binding.adapter != Adapter::Csv {
             return Ok((text, len));
         }
@@ -516,26 +529,73 @@ impl<'a, 'r> Reading<'a, 'r> {
         }
         let first = starts.first().copied().unwrap_or(end);
         let sample = reader.part_of_lines(&large.text, 0, first, large.file);
-        let Ok(sample) = sample.and_then(|()| self.hold(reader.parts())) else {
-            return large.done(crew, Err(GiveUp));
-        };
+        let sample = (reader.parts(), sample);
+        self.progress.read((large.file, 0), &sample.0);
         let ends = starts.iter().skip(1).copied().chain([end]);
         let parts = starts.iter().copied().zip(ends);
-        let parts: Vec<_> = parts.map(|(from, to)| (reader.copy(), from, to)).collect();
+        let parts = (1..)
+            .zip(parts)
+            .map(|(nth, part)| (reader.copy(), nth, part));
         let read = Arc::clone(&large);
         crew.each(
-            parts,
-            move |(mut reader, from, to)| {
-                self.has_room()?;
-                reader.part_of_lines(&read.text, from, to, read.file)?;
-                self.hold(reader.parts())
+            parts.collect(),
+            move |(mut reader, nth, (from, to)): (JsonReader<'a>, usize, _)| {
+                let place = (read.file, nth);
+                if !self.progress.needs(place) {
+                    return None;
+                }
+                let reached = reader.part_of_lines(&read.text, from, to, read.file);
+                let parts = reader.parts();
+                self.progress.read(place, &parts);
+                if reached.is_last() {
+                    self.progress.wrong(place);
+                }
+                Some((parts, reached))
             },
-            move |crew, parts: Vec<Read<Vec<Part>>>| {
-                let parts = parts.into_iter().collect::<Read<Vec<_>>>();
-                let parts = parts.map(|parts| [vec![sample], parts].concat_parts());
-                large.done(crew, parts.map(Records::from));
+            move |crew, others: Vec<Option<(Vec<Part>, Reached)>>| {
+                let (mut parts, mut reached) = (Vec::new(), Vec::new());
+                for one in std::iter::once(Some(sample)).chain(others) {
+                    let Some((part, own)) = one else {
+                        return large.done(crew, Err(GiveUp));
+                    };
+                    let is_last = own.is_last();
+                    parts.push(part);
+                    reached.push(own);
+                    if is_last {
+                        break;
+                    }
+                }
+                let failure = reader.verdict(&large.text[..large.len], reached);
+                self.document_done(crew, &large, parts, failure);
             },
         );
+    }
+
+    /// Read a document on this thread.
+    fn whole_document(&self, crew: &Crew<'a>, large: &Large<'a>, mut reader: JsonReader<'a>) {
+        let failure = reader.document(&large.text, large.len, large.file);
+        let parts = vec![reader.parts()];
+        self.progress.read((large.file, 0), &parts[0]);
+        self.document_done(crew, large, parts, failure);
+    }
+
+    /// Go on with what was read of a document, and what is wrong with it.
+    fn document_done(
+        &self,
+        crew: &Crew<'a>,
+        large: &Large<'a>,
+        parts: Vec<Vec<Part>>,
+        failure: Option<Failure>,
+    ) {
+        if failure.is_some() {
+            self.progress.wrong((large.file, usize::MAX));
+        }
+        let records = Records {
+            parts,
+            failure,
+            workbook: None,
+        };
+        large.done(crew, Ok(records));
     }
 
     /// Go on with a document until the next array that is worth splitting, or its end.
@@ -547,15 +607,21 @@ impl<'a, 'r> Reading<'a, 'r> {
     ) {
         let mut walker = lock(&walking);
         let (object, first, starts) = match walker.walk(&large, self.sizes) {
-            Ok(Some(array)) => array,
-            Ok(None) => {
+            Ok(Onward::Split(object, first, starts)) => (object, first, starts),
+            Ok(Onward::Done) => {
                 let parts = std::mem::take(&mut walker.parts);
-                return large.done(crew, Ok(parts.into()));
+                let reached = std::mem::take(&mut walker.reached);
+                let failure = walker.reader.verdict(&large.text[..large.len], reached);
+                return self.document_done(crew, &large, parts, failure);
+            }
+            Ok(Onward::Whole) => {
+                self.progress.again(large.file);
+                return self.whole_document(crew, &large, walker.reader.copy());
             }
             Err(GiveUp) => return large.done(crew, Err(GiveUp)),
         };
         let stops = starts.iter().skip(1).map(|start| Stop::From(*start));
-        let spans: Vec<_> = starts
+        let spans: Vec<(usize, Stop)> = starts
             .iter()
             .copied()
             .zip(stops.chain([Stop::Never]))
@@ -567,24 +633,31 @@ impl<'a, 'r> Reading<'a, 'r> {
         crew.each(
             parts,
             move |(mut reader, (from, stop)): (JsonReader<'a>, _)| {
-                self.has_room()?;
-                let ended = reader.part(&read.text, object, from, stop, read.file)?;
-                Ok((ended, self.hold(reader.parts())?))
+                // Where it starts is a guess, so what it finds may not count. It only counts
+                // toward the memory once it is known to.
+                self.has_room().ok()?;
+                let (ended, reached) = reader.part(&read.text, object, from, stop, read.file);
+                let parts = self.hold(reader.parts()).ok()?;
+                Some((ended, reached, parts))
             },
-            move |crew, parts: Vec<Read<(Ended, Vec<Part>)>>| {
+            move |crew, parts: Vec<Option<Elements>>| {
                 let mut walker = lock(&walking);
-                match walker.follow(&large, object, &spans, parts) {
-                    Ok(end) => {
-                        walker.passed.push((first, end));
-                        drop(walker);
-                        self.large_document(crew, large, walking);
-                    }
+                let end = walker.follow(&large, object, &spans, parts);
+                if let Ok(Some(end)) = end {
+                    walker.passed.push((first, end));
+                }
+                drop(walker);
+                match end {
+                    Ok(_) => self.large_document(crew, large, walking),
                     Err(GiveUp) => large.done(crew, Err(GiveUp)),
                 }
             },
         );
     }
 }
+
+/// Some elements of an array: where they ended, what else was found, and their records.
+type Elements = (Option<Ended>, Reached, Vec<Part>);
 
 /// Something to find out about the table of the source at a position.
 enum OfTable<'a> {
@@ -706,68 +779,92 @@ fn whole_sheet(
     }
 }
 
-/// Lists of parts, one after another.
-trait ConcatParts {
-    fn concat_parts(self) -> Vec<Vec<Part>>;
-}
-impl ConcatParts for [Vec<Vec<Part>>; 2] {
-    fn concat_parts(self) -> Vec<Vec<Part>> {
-        self.into_iter().flatten().collect()
-    }
-}
-
 impl Walker<'_, '_> {
+    /// Add a piece that is known to count. Fails when there is no room for it.
+    fn add(&mut self, file: usize, reached: Reached, parts: Vec<Part>) -> Read<()> {
+        let place = (file, self.parts.len());
+        self.reading.progress.read(place, &parts);
+        self.parts.push(parts);
+        self.reached.push(reached);
+        match self.reading.progress.needs((file, self.parts.len())) {
+            true => Ok(()),
+            false => Err(GiveUp),
+        }
+    }
+
     /// Take the parts of an array that several threads read, and give where it ends. A
-    /// part that did not start at an element is read again from where one does.
+    /// part that did not start at an element is read again from where one does, and so is one
+    /// that was not read. None when something is wrong before the end.
     fn follow(
         &mut self,
         large: &Large<'_>,
         object: u32,
         spans: &[(usize, Stop)],
-        parts: Vec<Read<(Ended, Vec<Part>)>>,
-    ) -> Read<usize> {
+        parts: Vec<Option<Elements>>,
+    ) -> Read<Option<usize>> {
         let mut at = spans[0].0;
         for ((from, stop), part) in spans.iter().zip(parts) {
-            let (ended, part) = if *from == at {
-                part?
-            } else {
-                let text = &large.text;
-                let ended = self.reader.part(text, object, at, *stop, large.file)?;
-                (ended, self.reading.hold(self.reader.parts())?)
+            let (ended, reached, part) = match part.filter(|_| *from == at) {
+                Some(part) => part,
+                None => {
+                    let text = &large.text;
+                    let (ended, reached) = self.reader.part(text, object, at, *stop, large.file);
+                    (ended, reached, self.reader.parts())
+                }
             };
-            self.parts.push(part);
+            self.add(large.file, reached, part)?;
             match ended {
-                Ended::After(end) => return Ok(end),
-                Ended::Before(next) => at = next,
+                Some(Ended::After(end)) => return Ok(Some(end)),
+                Some(Ended::Before(next)) => at = next,
+                None => return Ok(None),
             }
         }
-        Err(GiveUp)
+        unreachable!("the last part goes on to the end of the array")
     }
 
-    /// Go on to the next array with more elements than teach how they are written: what is
-    /// known of it, where its first element is, and where to split the rest. None at the
-    /// end of the document.
-    fn walk(&mut self, large: &Large<'_>, sizes: Sizes) -> Read<Option<(u32, usize, Vec<usize>)>> {
+    /// Give all records the fields that the document has once.
+    fn finish(&mut self, large: &Large<'_>) {
+        let (parts, reached) = (&mut self.parts, &mut self.reached);
+        self.reader.finish(&large.text, parts, reached);
+    }
+
+    /// Go on to the next array with more elements than teach how they are written.
+    fn walk(&mut self, large: &Large<'_>, sizes: Sizes) -> Read<Onward> {
+        let file = large.file;
         loop {
+            if self.reached.last().is_some_and(Reached::is_last) {
+                self.reader.forget();
+                self.finish(large);
+                return Ok(Onward::Done);
+            }
             let next = self
                 .reader
-                .next_array(&large.text, large.len, &self.passed)?;
-            let Some((object, first)) = next else {
-                let bytes = self.reader.finish(&large.text, &mut self.parts)?;
-                self.reading.hold_bytes(bytes)?;
-                return Ok(None);
+                .next_array(&large.text, large.len, file, &self.passed);
+            let (object, first) = match next {
+                Next::Array(object, first) => (object, first),
+                Next::End => {
+                    self.finish(large);
+                    return Ok(Onward::Done);
+                }
+                Next::Halt(halt) if halt.needs_one_thread() => return Ok(Onward::Whole),
+                Next::Halt(halt) => {
+                    let reached = self.reader.halted(halt, file);
+                    let parts = self.reader.parts();
+                    self.add(file, reached, parts)?;
+                    continue;
+                }
             };
             let stop = Stop::From(first + sizes.sample);
-            let ended = self
-                .reader
-                .part(&large.text, object, first, stop, large.file)?;
-            self.parts.push(self.reading.hold(self.reader.parts())?);
+            let (ended, reached) = self.reader.part(&large.text, object, first, stop, file);
+            let parts = self.reader.parts();
+            self.add(file, reached, parts)?;
             let from = match ended {
-                Ended::After(end) => {
+                Some(Ended::After(end)) => {
                     self.passed.push((first, end));
                     continue;
                 }
-                Ended::Before(from) => from,
+                Some(Ended::Before(from)) => from,
+                None => continue,
             };
             let mut starts = vec![from];
             let mut at = from + sizes.part;
@@ -779,7 +876,7 @@ impl Walker<'_, '_> {
                 }
                 at += sizes.part;
             }
-            return Ok(Some((object, first, starts)));
+            return Ok(Onward::Split(object, first, starts));
         }
     }
 }
