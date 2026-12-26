@@ -4,7 +4,7 @@ use iresiphi::{
     ExecutionContext, Recipe, RunReport,
     eval::eval,
     explain,
-    model::{Adapter, Binding, Bindings, Expr, Limits, Policy, Result, Value},
+    model::{Adapter, Binding, Bindings, Expr, Policy, Result, Value},
     validate,
 };
 use serde_json::{Value as Json, json};
@@ -90,12 +90,6 @@ fn run(document: &Json, invoices: &str, customers: &str) -> RunReport {
     let policy = Policy {
         allowed_read_roots: vec![dir.path().into()],
         allowed_output_roots: vec![dir.path().into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
-        evidence: Default::default(),
-        spill_directory: None,
         ..Policy::default()
     };
     ExecutionContext::default().run(&load(document), &bindings, &policy, &AtomicBool::new(false))

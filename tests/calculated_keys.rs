@@ -154,8 +154,6 @@ fn run(recipe: &Json, root: &Path, limits: Limits) -> RunReport {
         allowed_output_roots: vec![root.to_owned()],
         limits,
         diagnostic_values: true,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: Evidence::Full,
         spill_directory: Some(root.to_owned()),
         ..Policy::default()

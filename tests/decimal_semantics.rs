@@ -3,7 +3,7 @@
 //! does not distinguish decimal roles, and treats currency as an ordinary field
 //! in raw data rather than a library concept.
 use iresiphi::{
-    Binding, Bindings, ExecutionContext, Limits, Policy, Recipe,
+    Binding, Bindings, ExecutionContext, Policy, Recipe,
     model::{Adapter, Value},
 };
 use serde_json::json;
@@ -26,12 +26,6 @@ fn csv_bindings(root: &Path, files: &[(&str, &str)]) -> (Bindings, Policy) {
     let policy = Policy {
         allowed_read_roots: vec![root.to_path_buf()],
         allowed_output_roots: vec![root.to_path_buf()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
-        evidence: Default::default(),
-        spill_directory: None,
         ..Policy::default()
     };
     (bindings, policy)

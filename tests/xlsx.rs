@@ -80,12 +80,7 @@ impl Case {
         let policy = Policy {
             allowed_read_roots: vec![dir.path().into()],
             allowed_output_roots: vec![dir.path().into()],
-            limits: Limits::default(),
-            diagnostic_values: false,
-            placement: Default::default(),
-            transfers: Default::default(),
             evidence: iresiphi::model::Evidence::Full,
-            spill_directory: None,
             ..Policy::default()
         };
         Case {
@@ -226,12 +221,7 @@ fn public_run_enriches_invoice_lines_with_original_cell_evidence() {
     let policy = Policy {
         allowed_read_roots: vec![root.path().into()],
         allowed_output_roots: vec![root.path().into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     };
     let report =
@@ -363,11 +353,7 @@ fn a_large_dense_workbook_target_reads_alike_whatever_the_batch_size() {
             allowed_read_roots: vec![root.path().into()],
             allowed_output_roots: vec![root.path().into()],
             limits,
-            diagnostic_values: false,
-            placement: Default::default(),
-            transfers: Default::default(),
             evidence: iresiphi::model::Evidence::Full,
-            spill_directory: None,
             ..Policy::default()
         };
         let report =

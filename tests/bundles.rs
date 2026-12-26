@@ -26,12 +26,7 @@ fn fixture() -> (tempfile::TempDir, Recipe, Bindings, Policy) {
     let policy = Policy {
         allowed_read_roots: vec![dir.path().into()],
         allowed_output_roots: vec![dir.path().into()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     };
     (dir, recipe, bindings, policy)

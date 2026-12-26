@@ -3,9 +3,8 @@
 mod invoice;
 #[path = "support/workbook.rs"]
 mod workbook_support;
-use invoice::{field, text};
+use invoice::text;
 use iresiphi::{ExecutionContext, model::*};
-use serde_json::json;
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 fn fixture(root: &std::path::Path) -> (Recipe, Bindings, Policy) {

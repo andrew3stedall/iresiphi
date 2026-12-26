@@ -84,12 +84,7 @@ fn policy(root: &Path) -> Policy {
     Policy {
         allowed_read_roots: vec![root.to_owned()],
         allowed_output_roots: vec![root.to_owned()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     }
 }

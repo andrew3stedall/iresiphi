@@ -108,12 +108,7 @@ pub fn fixture() -> Fixture {
     let policy = Policy {
         allowed_read_roots: vec![root.to_owned()],
         allowed_output_roots: vec![root.to_owned()],
-        limits: Limits::default(),
-        diagnostic_values: false,
-        placement: Default::default(),
-        transfers: Default::default(),
         evidence: iresiphi::model::Evidence::Full,
-        spill_directory: None,
         ..Policy::default()
     };
     Fixture {

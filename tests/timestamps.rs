@@ -6,7 +6,7 @@ use arrow_schema::{DataType, Field as ArrowField, Schema, TimeUnit};
 use iresiphi::{
     ExecutionContext, Recipe, RunStatus,
     eval::eval,
-    model::{Adapter, Binding, Bindings, Expr, Limits, Policy, Result, Value},
+    model::{Adapter, Binding, Bindings, Expr, Policy, Result, Value},
     sink::{BundleFormat, read_bundle},
 };
 use parquet::arrow::ArrowWriter;
@@ -97,12 +97,7 @@ fn policy_for(dir: &std::path::Path) -> Policy {
     Policy {
         allowed_read_roots: vec![dir.into()],
         allowed_output_roots: vec![dir.into()],
-        limits: Limits::default(),
         diagnostic_values: true,
-        placement: Default::default(),
-        transfers: Default::default(),
-        evidence: Default::default(),
-        spill_directory: None,
         ..Policy::default()
     }
 }
