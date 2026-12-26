@@ -5,6 +5,7 @@ mod csv;
 mod cuts;
 mod databases;
 mod json;
+mod sheets;
 
 use super::super::{
     SourceRead,
