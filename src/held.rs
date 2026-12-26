@@ -186,10 +186,6 @@ impl MemberRows<'_> {
 }
 
 impl HeldView<'_> {
-    pub(crate) fn is_borrowed(&self) -> bool {
-        matches!(self, Self::Borrowed(_))
-    }
-
     /// The records that these are, or that they are made from.
     pub(crate) fn rows(&self) -> &HeldRows {
         match self {
@@ -228,33 +224,6 @@ impl HeldView<'_> {
 
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = Held<'_>> {
         (0..self.len()).map(|index| self.at(index))
-    }
-
-    /// The fields `names`, to read together from many records.
-    pub(crate) fn fields<'n>(&self, names: impl IntoIterator<Item = &'n str>) -> Fields<'n> {
-        match self {
-            Self::Borrowed(rows) => rows.fields(names),
-            Self::Owned(rows) => rows.fields(names),
-            Self::Members(members) => {
-                let names: Vec<&str> = names.into_iter().collect();
-                let mut stored = Vec::new();
-                let mut period_slots = Vec::new();
-                for (nth, name) in names.iter().enumerate() {
-                    if *name == members.field {
-                        period_slots.push(nth);
-                    } else {
-                        let position = members.recipients.position(name);
-                        stored.extend(position.map(|position| (position, nth)));
-                    }
-                }
-                stored.sort_unstable();
-                Fields {
-                    names,
-                    stored,
-                    period_slots,
-                }
-            }
-        }
     }
 }
 
@@ -522,8 +491,6 @@ mod tests {
                 places: &places,
             });
             assert_eq!(view.len(), 6);
-            let asked = ["month", "id", "missing", "note", "month"];
-            let fields = view.fields(asked);
             for (index, member) in view.iter().enumerate() {
                 let rec = &whole_rows[eligible[index / 3]];
                 let period = &periods[index % 3];
@@ -531,13 +498,6 @@ mod tests {
                 assert_eq!(member.value("note").to_value(), rec.fields["note"]);
                 assert_eq!(member.value("month"), ValueRef::String(period));
                 assert_eq!(member.value("missing"), ValueRef::Null);
-                let values = member.values(&fields);
-                assert!(
-                    values
-                        .iter()
-                        .copied()
-                        .eq(asked.map(|name| member.value(name)))
-                );
                 let reference = member.reference();
                 assert_eq!(reference.source, pop_id);
                 assert_eq!(reference.binding, rec.reference.binding);
@@ -567,9 +527,5 @@ mod tests {
             places: &MemberPlaces::default(),
         });
         assert_eq!(same_field.at(0).value("note"), ValueRef::String("2026-01"));
-        assert_eq!(
-            same_field.at(0).values(&same_field.fields(["note", "id"]))[0],
-            ValueRef::String("2026-01")
-        );
     }
 }

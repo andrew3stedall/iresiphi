@@ -62,10 +62,6 @@ impl MemoryPool {
         self.limit
     }
 
-    pub(crate) fn available(&self) -> usize {
-        self.limit.saturating_sub(self.used.load(Ordering::Acquire))
-    }
-
     pub(crate) fn peak_reserved(&self) -> usize {
         self.peak.load(Ordering::Acquire)
     }

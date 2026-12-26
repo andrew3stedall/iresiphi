@@ -1,7 +1,7 @@
 //! Explicit populations: every recipient in every period. Members are derived from
 //! their recipient and period whenever they are read, and never stored.
 use super::{
-    calculated_keys::{KeyValues, list_bytes, text_bytes},
+    calculated_keys::KeyValues,
     check,
     lookups::Matches,
     periods::{PeriodInterval, Periods},
@@ -237,8 +237,6 @@ fn by_day(
     let mut places = vec![UNKNOWN; between];
     let mut periods = Building::default();
     let mut known: BTreeMap<SmolStr, u32> = BTreeMap::new();
-    let mut texts = Vec::new();
-    let mut held = 0;
     let mut each = Vec::with_capacity(rows);
     for (word, day) in words.zip(days.iter()) {
         let Some(word) = word else {
@@ -255,7 +253,6 @@ fn by_day(
                     Some(&place) => place,
                     None => {
                         periods.push(Cell::String(&period))?;
-                        texts.push(text_bytes(&period));
                         let place = known.len() as u32;
                         known.insert(period, place);
                         place
@@ -263,19 +260,10 @@ fn by_day(
                 },
             };
         }
-        if *place != NOWHERE {
-            held += texts[*place as usize];
-        }
         each.push(*place);
     }
-    // The room of a list that was filled one value after another.
-    let capacity = if rows == 0 {
-        0
-    } else {
-        rows.next_power_of_two().max(4)
-    };
     let periods = Vector::through(Arc::new(periods.finish()), Arc::new(each));
-    Some(KeyValues::Columns(periods, list_bytes(capacity, held)))
+    Some(KeyValues::Columns(periods))
 }
 
 /// The populations of a run, and what the manifest says about each.
@@ -590,7 +578,6 @@ mod tests {
             for record in 0..dates.len() {
                 assert_eq!(found.value(record), expected.value(record));
             }
-            assert_eq!(found.bytes(), expected.bytes(), "{dates:?} {calendar:?}");
         }
         // Not the dates of two years that are two thousand apart, nor those without any.
         assert_eq!(by_column, 10);

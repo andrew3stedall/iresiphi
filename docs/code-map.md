@@ -136,18 +136,14 @@ every period, which `periods.rs` takes from the records of a source.
 order that has each one's keys ready. For each it decides whether every record found
 one match, none or several.
 
-- `pairs.rs` finds the matches with an index of the keys, which `key_index.rs` builds.
-  Relationships that look in the same records by the same keys share one index.
-  The run fails with `RESOURCE_LIMIT` when the index and matches exceed `limits.engine_bytes`. An index of the records it looks in is built on several threads only when the free memory
-  is at least the most that a build on one thread can need. Otherwise, and when such a build or
-  its matches do not fit after all, one thread builds it with no other index kept. So whether
-  the lookup fits depends on the records and the limit, not on the machine.
-- `column_pairs.rs` finds the same matches in less time from whole columns of keys.
-  It leaves ranges and anything that could fail to `pairs.rs`. When both sides come in
+- `column_pairs.rs` matches both sides from whole columns of keys. When both sides come in
   about the same order, each record goes on from where the one before it found its key
   (`src/columns/ordered.rs`). Otherwise `key_partitions.rs` writes the keys as numbers
   (`src/columns/packed.rs`), divides both sides by them and matches part by part.
   `key_links.rs` links the records that share a key.
+- `pairs.rs` drives matching for each relationship within `limits.engine_bytes`, reusing
+  the column search for range keys, timestamp validity, long histories (`temporal.rs`),
+  and exact source-order errors.
 - `matched.rs` holds what the lookups found, in a few bytes for each record.
 - `calculated_keys.rs` calculates the keys that a recipe writes as expressions, before
   the records are compared.

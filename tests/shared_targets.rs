@@ -228,10 +228,8 @@ fn a_kept_index_gives_way_to_a_relationship_that_fits_alone() {
             .unwrap() as usize
     };
     let alone = peak(true, Limits::default().engine_bytes);
-    // With room to spare, the charges' index is held while the names are matched.
-    assert!(peak(false, Limits::default().engine_bytes) > alone);
-    // With room for the names alone, they still go through an index and not the join,
-    // which would reserve less.
+    // Sharing a target builds no extra retained index, so peak memory matches copies.
+    assert_eq!(peak(false, Limits::default().engine_bytes), alone);
     assert_eq!(peak(false, alone), alone);
 }
 

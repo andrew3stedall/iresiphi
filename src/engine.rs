@@ -12,7 +12,6 @@ mod column_pairs;
 mod expressions;
 mod finished_rows;
 mod groups;
-mod key_index;
 mod key_links;
 mod key_partitions;
 mod line;

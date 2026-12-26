@@ -23,8 +23,6 @@ const PARTITION_ROWS: usize = 4 << 10;
 /// Two to this power is how many partitions there are at most. The records could not be
 /// written to more places at a time without leaving those caches.
 const MOST_BITS: u32 = 10;
-/// Places looked at for one key before the keys are taken to have an unlucky pattern.
-const MOST_PROBES: usize = 512;
 
 /// The keys of a side, by a column for each part, and how many records it has.
 pub(super) type Keyed<'k> = (&'k [Vector], usize);
@@ -79,8 +77,8 @@ macro_rules! with_join {
 }
 
 /// What finds the records of the second side that have the key of one of the first. Each range
-/// that it is asked for has to start after a multiple of [`MATCHED_ROWS`]. None when the keys
-/// have a pattern that this is slow for.
+/// that it is asked for has to start after a multiple of [`MATCHED_ROWS`]. None when there is
+/// not the memory for it.
 pub(super) fn search<'k>(
     sides: [Keyed<'k>; 2],
     threads: usize,
@@ -90,8 +88,7 @@ pub(super) fn search<'k>(
 }
 
 /// The records of the first side that have the key of each one of the second, of which there
-/// are many. None when there is not the memory for it, or the keys have a pattern that this
-/// is slow for.
+/// are many. None when there is not the memory for it.
 pub(super) fn matched(
     sides: [Keyed<'_>; 2],
     threads: usize,
@@ -139,10 +136,30 @@ where
         let memory = are_many(held).then(|| self.reserve(cancel)).flatten();
         let Some(memory) = memory else {
             // One table is good enough for few records, and takes less than dividing them.
-            let divided = self.divide(HELD, 0..held, 0);
-            let Some(table) = self.table(&[divided], 0, link) else {
+            let slots = (2 * held)
+                .next_power_of_two()
+                .saturating_mul(size_of::<u32>());
+            let build_bytes = held
+                .saturating_mul(size_of::<W>() + size_of::<u32>() + size_of::<u64>())
+                .saturating_add(slots)
+                .max(1);
+            let memory = cancel.memory_pool().reserve("local relationship index");
+            if memory.try_resize(build_bytes).is_err() {
                 return Ok(None);
+            }
+            let divided = self.divide(HELD, 0..held, 0);
+            let table = self.table(&[divided], 0, link);
+            let links_bytes = if links.is_empty() {
+                0
+            } else {
+                held.saturating_mul(size_of::<u64>())
             };
+            let bytes = held
+                .saturating_mul(size_of::<W>() + size_of::<u32>())
+                .saturating_add(slots)
+                .saturating_add(links_bytes)
+                .max(1);
+            memory.resize(bytes);
             let firsts = move |range: Range<usize>| {
                 let (keys, missing) = (self.keys)(ASKED, range.clone());
                 let record = |nth: usize| (range.start + nth) as u32;
@@ -160,23 +177,29 @@ where
                 }
                 firsts
             };
-            return Ok(Some(Search::new(firsts, links)));
+            return Ok(Some(Search::new(firsts, links, memory, bytes)));
         };
-        let found = self.each_partition(threads, cancel, |[asked, held], partition| {
-            let table = self.table(held, partition, link)?;
-            let mut firsts = self.find(asked, partition, &table);
-            for first in &mut firsts {
-                *first = table.records[*first as usize];
-            }
-            Some(firsts)
-        })?;
-        let Some(([asked, _], found)) = found else {
-            return Ok(None);
+        let ([asked, _], found) =
+            self.each_partition(threads, cancel, |[asked, held], partition| {
+                let table = self.table(held, partition, link);
+                let mut firsts = self.find(asked, partition, &table);
+                for first in &mut firsts {
+                    *first = table.records[*first as usize];
+                }
+                firsts
+            })?;
+        let links_bytes = if links.is_empty() {
+            0
+        } else {
+            held.saturating_mul(size_of::<u64>())
         };
-        memory.resize(self.records[ASKED].saturating_mul(2 * size_of::<u32>()));
+        let bytes = self.records[ASKED]
+            .saturating_mul(2 * size_of::<u32>())
+            .saturating_add(links_bytes)
+            .max(1);
+        memory.resize(bytes);
         let size = part_of(MATCHED_ROWS);
         let firsts = move |range: Range<usize>| {
-            let _memory = &memory;
             debug_assert!(range.start.is_multiple_of(size));
             let mut firsts = vec![NOWHERE; range.len()];
             for part in &asked[range.start / size..range.end.div_ceil(size)] {
@@ -185,26 +208,27 @@ where
             }
             firsts
         };
-        Ok(Some(Search::new(firsts, links)))
+        Ok(Some(Search::new(firsts, links, memory, bytes)))
     }
 
     fn matched(self, threads: usize, cancel: &RunControl<'_>) -> Result<Option<Matched>> {
         let Some(memory) = self.reserve(cancel) else {
             return Ok(None);
         };
-        let found = self.each_partition(threads, cancel, |[asked, held], partition| {
-            let count = count_in(held, partition);
-            // For each record that is looked for, the next one with its key.
-            let mut next = Vec::new();
-            let table = self.table(held, partition, |own, after| {
-                next.resize(count, NOWHERE);
-                next[own.at as usize] = after.at;
+        let (sides, partitions) =
+            self.each_partition(threads, cancel, |[asked, held], partition| {
+                let count = count_in(held, partition);
+                // For each record that is looked for, the next one with its key.
+                let mut next = Vec::new();
+                let table = self.table(held, partition, |own, after| {
+                    next.resize(count, NOWHERE);
+                    next[own.at as usize] = after.at;
+                });
+                let found = self.find(asked, partition, &table);
+                let asked = asked.iter().map(|part| part.placed.in_partition(partition));
+                Lists::new(found, asked, count, &next)
             })?;
-            let found = self.find(asked, partition, &table);
-            let asked = asked.iter().map(|part| part.placed.in_partition(partition));
-            Some(Lists::new(found, asked, count, &next))
-        })?;
-        Ok(found.map(|(sides, partitions)| Matched {
+        Ok(Some(Matched {
             sides,
             partitions,
             _memory: memory,
@@ -225,13 +249,13 @@ where
     }
 
     /// Divide the records of both sides, and do `work` with every partition of them. Gives
-    /// where the records are, and the results. None when one of these is none.
+    /// where the records are, and the results.
     fn each_partition<T: Send>(
         &self,
         threads: usize,
         cancel: &RunControl<'_>,
-        work: impl Fn(&[Vec<Divided<W>>; 2], usize) -> Option<T> + Sync,
-    ) -> Result<Option<([Vec<Placed>; 2], Vec<T>)>> {
+        work: impl Fn(&[Vec<Divided<W>>; 2], usize) -> T + Sync,
+    ) -> Result<([Vec<Placed>; 2], Vec<T>)> {
         let size = part_of(MATCHED_ROWS);
         let bits = partition_bits(self.records[HELD]);
         let mut parts = Vec::new();
@@ -260,7 +284,7 @@ where
                         (0..1 << bits).collect(),
                         move |partition| match flag.load(Relaxed) {
                             true => None,
-                            false => work(&own, partition),
+                            false => Some(work(&own, partition)),
                         },
                         move |_, found: Vec<Option<T>>| {
                             let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
@@ -273,21 +297,22 @@ where
         check(flag)?;
         let done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
         let (sides, found) = done.expect("the last task leaves the results");
-        let found: Option<Vec<T>> = found.into_iter().collect();
-        Ok(found.map(|found| {
-            let sides = Arc::into_inner(sides).expect("no task is left that needs them");
-            (sides.map(Placed::all), found)
-        }))
+        let found: Vec<T> = found
+            .into_iter()
+            .map(|item| item.expect("uncancelled partition finished"))
+            .collect();
+        let sides = Arc::into_inner(sides).expect("no task is left that needs them");
+        Ok((sides.map(Placed::all), found))
     }
 
     /// The table of the records that are looked for in a partition. `link` is told which one
-    /// is the next with the key of another. None when the keys do not spread well enough.
+    /// is the next with the key of another.
     fn table(
         &self,
         held: &[Divided<W>],
         partition: usize,
         link: impl FnMut(Entry, Entry),
-    ) -> Option<Table<W>> {
+    ) -> Table<W> {
         let count = count_in(held, partition);
         let mut keys = Vec::with_capacity(count + 1);
         let mut records = Vec::with_capacity(count);
@@ -450,13 +475,13 @@ const TOGETHER: usize = 512;
 impl<W: Word> Table<W> {
     /// The `records` with these `keys`, in order. `is_same` says whether two with the same
     /// number have the same key, and `link` is told of each record what the next one with
-    /// its key is. None when the keys do not spread well enough.
+    /// its key is.
     fn new(
         mut keys: Vec<W>,
         mut records: Vec<u32>,
         is_same: impl Fn(u32, u32) -> bool,
         mut link: impl FnMut(Entry, Entry),
-    ) -> Option<Self> {
+    ) -> Self {
         let none = keys.len() as u32;
         let size = (2 * keys.len()).next_power_of_two();
         let mut slots = vec![none; size];
@@ -467,7 +492,6 @@ impl<W: Word> Table<W> {
                 record,
             };
             let mut place = key.spread() as usize & (size - 1);
-            let mut probes = 0;
             loop {
                 let at = slots[place];
                 if at == none {
@@ -479,20 +503,16 @@ impl<W: Word> Table<W> {
                     break;
                 }
                 place = (place + 1) & (size - 1);
-                probes += 1;
-                if probes > MOST_PROBES {
-                    return None;
-                }
             }
             slots[place] = own.at;
         }
         keys.push(W::default());
         records.push(NOWHERE);
-        Some(Self {
+        Self {
             slots,
             keys,
             records,
-        })
+        }
     }
 
     /// The last entry, which stands for none.
@@ -766,7 +786,7 @@ mod tests {
             let columns = [0, 1].map(|nth| keys(round % 5 % 4, &numbers[nth]));
             let sides = [(&*columns[0], asked), (&*columns[1], held)];
             // Without memory to divide the records, one table of all of them does.
-            for engine_bytes in [100 << 20, 1] {
+            for engine_bytes in [100 << 20, 1_000_000] {
                 let policy = serde_json::json!({
                     "allowed_read_roots": [], "allowed_output_roots": [],
                     "limits": {"engine_bytes": engine_bytes},
@@ -793,6 +813,15 @@ mod tests {
                 let largest = expected.values().map(Vec::len).max().unwrap_or(1);
                 assert_eq!(search.links.largest(), largest);
             }
+            // Without memory for even one table, search reports that it does not fit.
+            let tiny: Policy = serde_json::from_value(serde_json::json!({
+                "allowed_read_roots": [], "allowed_output_roots": [],
+                "limits": {"engine_bytes": 1},
+            }))
+            .unwrap();
+            let flag = AtomicBool::new(false);
+            let control = RunControl::new(&flag, &tiny);
+            assert!(search(sides, 3, &control).unwrap().is_none());
             if !are_many(held) {
                 continue;
             }
@@ -836,7 +865,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_with_an_unlucky_pattern_are_given_up() {
+    fn keys_with_hash_collisions_still_match() {
         // Every number takes the same place, however different it is.
         #[derive(Clone, Copy, PartialEq, Eq, Default)]
         struct Unlucky(u64);
@@ -853,8 +882,7 @@ mod tests {
             let records = (0..count as u32).map(|at| at + 1000).collect();
             Table::new(keys, records, |_, _| true, |_, _| {})
         };
-        assert!(table(MOST_PROBES as u64 * 2).is_none());
-        let few = table(100).unwrap();
+        let few = table(100);
         // Another key with the same number is passed over.
         let find = |is_same: &dyn Fn(usize, u32) -> bool| {
             let keys: Vec<Unlucky> = (0..2000).rev().map(Unlucky).collect();
@@ -874,7 +902,7 @@ mod tests {
         }
         // What stands after the last key is no key, though it looks like one.
         let mut found = [7];
-        let none = table(0).unwrap();
+        let none = table(0);
         none.find(&[Unlucky(0)], |_, _| true, &mut found);
         assert_eq!((found, &*none.records), ([0], &[NOWHERE][..]));
     }
