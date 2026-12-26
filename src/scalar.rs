@@ -690,44 +690,6 @@ mod canonical_key_tests {
     }
 
     #[test]
-    fn unparseable_decimal_key_is_an_error_without_its_text() {
-        for bad in ["abcq", "1.2.3q", "1e5q", "--1q", ""] {
-            let error = canonical_key([&decimal(bad)])
-                .expect_err("an unparseable decimal must not become a key");
-            let shown = format!("{error:?}");
-            assert!(bad.is_empty() || !shown.contains(bad), "{shown}");
-            assert!(canonical_key([&Value::String { value: "x".into() }, &decimal(bad)]).is_err());
-            let key = [ValueRef::Decimal(bad)];
-            let hashing = ahash::RandomState::new();
-            for error in [
-                super::key_hash(&hashing, &key).err(),
-                super::same_key(&key, &[ValueRef::Decimal("1")]).err(),
-                super::distinct_key(&decimal(bad)).err(),
-            ] {
-                let error = error.expect("an unparseable decimal must not become a key");
-                assert_eq!(error.code, "INTERNAL_ERROR");
-                assert_eq!(
-                    error.message,
-                    "invalid decimal key component: malformed decimal"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn equal_decimals_share_a_key_and_nulls_have_none() {
-        let a = canonical_key([&decimal("1.50")]).unwrap();
-        let b = canonical_key([&decimal("1.5")]).unwrap();
-        assert!(a.is_some());
-        assert_eq!(a, b);
-        assert_ne!(a, canonical_key([&decimal("1.51")]).unwrap());
-        assert_eq!(
-            canonical_key([&decimal("1.5"), &Value::Null]).unwrap(),
-            None
-        );
-    }
-
-    #[test]
     fn decimals_are_one_key_when_their_canonical_parts_are_equal() {
         // The parts and the canonical text of each group of equal decimals.
         type Parts = (bool, &'static str, &'static str);
@@ -931,39 +893,43 @@ mod canonical_key_tests {
     }
 
     #[test]
-    fn decimal_key_errors_report_the_parse_cause_without_the_value() {
+    fn invalid_decimal_keys_fail_with_cause_and_without_value() {
         let precision = "1".repeat(39);
+        let overflow = format!("1{}", "0".repeat(38));
         let scale = format!("0.{}", "0".repeat(39));
-        for (text, expected_cause) in [
+        let hashing = ahash::RandomState::new();
+        for (text, cause) in [
+            ("abcq", "malformed decimal"),
+            ("1.2.3q", "malformed decimal"),
+            ("1e5q", "malformed decimal"),
+            ("--1q", "malformed decimal"),
+            ("", "malformed decimal"),
             ("invalid-input", "malformed decimal"),
             (&precision, "decimal exceeds maximum precision of 38 digits"),
+            (&overflow, "decimal exceeds maximum precision of 38 digits"),
             (&scale, "decimal scale exceeds maximum of 38"),
         ] {
-            let values = [Value::Null, decimal(text)];
+            let bad = decimal(text);
+            let key = [ValueRef::Decimal(text)];
+            let expected = format!("invalid decimal key component: {cause}");
             for error in [
-                canonical_key(&values).unwrap_err(),
-                key_with_nulls(&values).unwrap_err(),
+                canonical_key([&bad]).unwrap_err(),
+                canonical_key([&Value::String { value: "x".into() }, &bad]).unwrap_err(),
+                canonical_key([&Value::Null, &bad]).unwrap_err(),
+                canonical_key([&bad, &Value::Null]).unwrap_err(),
+                key_with_nulls([&Value::Null, &bad]).unwrap_err(),
+                key_with_nulls([&bad, &Value::Null]).unwrap_err(),
+                super::key_hash(&hashing, &key).unwrap_err(),
+                super::same_key(&key, &[ValueRef::Decimal("1")]).unwrap_err(),
+                super::distinct_key(&bad).err().unwrap(),
             ] {
                 assert_eq!(error.code, "INTERNAL_ERROR");
                 assert_eq!(error.phase, crate::model::Phase::Execution);
-                assert!(error.message.contains(expected_cause), "{}", error.message);
-                assert!(!error.message.contains(text));
+                assert_eq!(error.message, expected);
+                let shown = format!("{error:?}");
+                assert!(text.is_empty() || !shown.contains(text), "{shown}");
             }
         }
-    }
-
-    #[test]
-    fn unparseable_decimal_is_an_internal_error_even_beside_a_null() {
-        for values in [
-            [Value::Null, decimal("abcq")],
-            [decimal("1.2.3q"), Value::Null],
-        ] {
-            let error = canonical_key(&values).unwrap_err();
-            assert_eq!(error.code, "INTERNAL_ERROR");
-            assert_eq!(key_with_nulls(&values).unwrap_err().code, "INTERNAL_ERROR");
-        }
-        let overflow = format!("1{}", "0".repeat(38));
-        assert!(canonical_key([&decimal(&overflow)]).is_err());
     }
 }
 #[test]
