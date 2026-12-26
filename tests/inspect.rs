@@ -914,7 +914,7 @@ fn an_inspection_notes_what_a_run_refuses() {
             json!({}),
             &blank,
             vec![(0, &[]), (0, &[])],
-            "INVALID_BINDING XLSX sheet must be explicitly named",
+            "INVALID_BINDING XLSX sheet or range must be explicitly named",
         ),
         (
             "sqlite",
