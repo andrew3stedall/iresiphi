@@ -4,7 +4,7 @@ use super::super::{budgets::FileUse, identities::check_identities, loading::Outc
 use super::{GiveUp, Outcomes, Read, ReadOf, Reading, lock};
 use crate::columns::keys::{Buckets, has_repeated, key_words};
 use crate::columns::ordered::ascending;
-use crate::columns::{NOWHERE, Table, Vector};
+use crate::columns::{Table, Vector};
 use crate::held::{ColumnRows, HeldRows};
 use crate::model::*;
 use crate::parallel::Crew;
@@ -25,8 +25,7 @@ struct Measured {
 }
 
 impl<'a, 'r> Reading<'a, 'r> {
-    /// Check the records of source `at`, and add it to `done`. When something is wrong and
-    /// another reader can say what, it is not added.
+    /// Check the records of source `at`, and add it to `done`.
     pub(super) fn check(
         &'a self,
         crew: &Crew<'a>,
@@ -36,29 +35,17 @@ impl<'a, 'r> Reading<'a, 'r> {
         done: &'a Outcomes,
     ) {
         let source = self.group.sources[at].0;
-        // The position of a record has to fit in 32 bits, with one to spare for none. Where
-        // there is no other reader, that is checked already.
-        if table.len() > self.reader.row_limit(source) || table.len() >= NOWHERE as usize {
-            return;
-        }
         let held = table.held_bytes();
-        let only = self.group.has_one_reader();
-        if !only && held > self.reader.policy.limits.retained_bytes {
-            return;
-        }
         let (all, read) = (Arc::clone(&table), files);
         let finish = move |checked: Result<()>| {
             let load = checked.and_then(|()| self.load(at, all, &read));
-            if only || load.is_ok() {
-                let files = self.uses(at, &read);
-                let outcome = Outcome {
-                    files,
-                    held,
-                    load,
-                    panic: None,
-                };
-                lock(done).insert(source.id.clone(), outcome);
-            }
+            let outcome = Outcome {
+                files: self.uses(at, &read),
+                held,
+                load,
+                panic: None,
+            };
+            lock(done).insert(source.id.clone(), outcome);
         };
         // Compares whole identities, which takes longer, and says which are wrong.
         let own = Arc::clone(&table);
@@ -68,7 +55,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         };
         let identity = source.identity.iter().map(|name| table.position(name));
         let Some(identity) = identity.collect::<Option<Vec<usize>>>() else {
-            return;
+            return finish(look_closer());
         };
         let runs: Vec<_> = (0..table.len()).step_by(CHECKED_ROWS).collect();
         let columns = table.columns();
@@ -92,10 +79,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         };
         crew.each(runs, measure, move |crew, measured| {
             let Ok(measured) = measured.into_iter().collect::<Read<Vec<Measured>>>() else {
-                if only {
-                    finish(look_closer());
-                }
-                return;
+                return finish(look_closer());
             };
             if measured
                 .iter()
@@ -122,7 +106,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     // from two records with the same key.
                     if !repeated.contains(&true) {
                         finish(Ok(()));
-                    } else if only {
+                    } else {
                         finish(look_closer());
                     }
                 });

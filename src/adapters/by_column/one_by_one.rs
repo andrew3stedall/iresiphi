@@ -37,6 +37,8 @@ pub(super) struct OneByOne<'a, 'p> {
     /// `parts`.
     rows: usize,
     cut: usize,
+    /// How many rows since the last part the binding says are no records.
+    left_out: usize,
     /// The numbers of the others, when they have some of their own.
     numbered: Numbered,
     /// Those that can be used.
@@ -54,6 +56,7 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             parts: Vec::new(),
             rows: 0,
             cut: 0,
+            left_out: 0,
             numbered: Numbered::default(),
             usable: 0,
             failures: ValueFailures::default(),
@@ -73,6 +76,11 @@ impl<'a, 'p> OneByOne<'a, 'p> {
     /// Say the number that the next record has in the file.
     pub(super) fn number(&mut self, number: u64) {
         self.numbered.push(self.rows - self.cut, number);
+    }
+
+    /// Note a row that the binding says is no record.
+    pub(super) fn leave_out(&mut self) {
+        self.left_out += 1;
     }
 
     /// Add a record, whose values `add` adds: each to the field at a position. Fails when
@@ -137,6 +145,7 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             rows,
             elements: rows as u32,
             numbered: std::mem::take(&mut self.numbered),
+            left_out: std::mem::take(&mut self.left_out),
             ..FilePlaces::default()
         };
         let part = Part {

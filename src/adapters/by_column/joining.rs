@@ -55,13 +55,9 @@ impl<'a, 'r> Reading<'a, 'r> {
             for part in places.iter().flatten() {
                 rows[part.file] += part.rows;
             }
-            let mut failure = match self.group.has_one_reader() {
-                true => {
-                    let failure = failures.remove(&at);
-                    self.beyond_rows(at, &rows, failure.map(|failure| (files.len() - 1, failure)))
-                }
-                false => None,
-            };
+            let failure = failures.remove(&at);
+            let failure = failure.map(|failure| (files.len() - 1, failure));
+            let mut failure = self.beyond_rows(at, &rows, failure);
             let count = rows.iter().sum::<usize>();
             let is_alone = count == 0 || count >= NOWHERE as usize;
             if let Some((_, failure)) = failure.take_if(|_| is_alone) {
@@ -85,8 +81,9 @@ impl<'a, 'r> Reading<'a, 'r> {
                 }
                 Unjoined::Column(field, parts) => {
                     let cells = read.iter().zip(&*firsts).filter_map(|(file, start)| {
+                        // Nothing is known of them in a workbook that cannot be read.
                         let columns = &file.workbook.as_ref()?.columns;
-                        Some((*start, columns[field].clone()))
+                        Some((*start, columns.get(field)?.clone()))
                     });
                     Joined::Column(Column::join(parts, cells.collect()))
                 }
@@ -161,7 +158,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         };
         let error = tag_source(in_file(error, &binding.path, file + 1), &source.id);
         let outcome = Outcome {
-            files: self.uses(at, files),
+            files: self.uses(at, &files[..=file]),
             held: table.map_or(0, |(table, _)| table.held_bytes()),
             load: Err(error),
             panic: failure.panic,

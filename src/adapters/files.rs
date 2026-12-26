@@ -284,7 +284,7 @@ pub(super) struct Input {
     pub(super) object_version: Option<serde_json::Value>,
 }
 
-/// The cloud inputs already opened by the fast readers, retained for a diagnostic retry.
+/// The cloud inputs read so far, which several sources can share.
 #[derive(Default)]
 pub(super) struct CloudInputs(Mutex<CloudReads>);
 
@@ -306,8 +306,6 @@ pub(super) struct CloudRead {
     pub(super) input: Result<Input>,
     /// How many bytes count toward the limit on all input, also of one that failed.
     pub(super) counts: usize,
-    /// Whether whoever asks for the input next gets the same bytes.
-    pub(super) is_kept: bool,
 }
 
 impl CloudInputs {
@@ -334,11 +332,7 @@ impl CloudInputs {
             Ok(_) => cache.total.saturating_add(size) <= policy.limits.input_bytes,
             Err(error) => !matches!(error.code.as_str(), "RESOURCE_LIMIT" | "CANCELLED"),
         };
-        let read = CloudRead {
-            input,
-            counts,
-            is_kept,
-        };
+        let read = CloudRead { input, counts };
         if is_kept {
             cache.total += size;
             cache.files.insert(file.name().clone(), read.clone());
@@ -369,13 +363,10 @@ impl CloudInputs {
         read_bytes_observed(file, policy, total, cancel)
     }
 
-    /// Keep only the objects that may still be needed by the ordered readers.
-    pub(super) fn keep(&self, needed: &std::collections::BTreeSet<&PathBuf>) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .files
-            .retain(|file, _| needed.contains(file));
+    /// Forget all objects, which nothing reads again.
+    pub(super) fn clear(&self) {
+        let mut reads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *reads = CloudReads::default();
     }
 }
 

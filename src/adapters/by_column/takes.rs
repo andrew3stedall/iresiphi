@@ -221,26 +221,30 @@ impl<'a> Take<'a> {
         }
     }
 
-    /// Add the value of a workbook's cell that holds a number.
+    /// Add what a cell of a workbook holds that counts days as `system`.
     pub(super) fn cell(
         &mut self,
         held: &Data,
         settings: &XlsxSettings,
         system: DateSystem,
-    ) -> Read<()> {
+    ) -> Checked<()> {
         let form = match held {
-            Data::Float(_) => Form::Number,
+            Data::Empty => return self.missing(None),
+            Data::String(text) => return self.text(text.as_bytes(), Form::Text),
             Data::DateTime(_) => Form::Serial,
-            _ => return Err(GiveUp),
+            Data::Bool(_) => Form::Boolean,
+            Data::DateTimeIso(_) | Data::DurationIso(_) => Form::Iso,
+            // An error is no value at all.
+            Data::Float(_) | Data::Int(_) | Data::Error(_) => Form::Number,
         };
         let from_1904 = system == DateSystem::From1904;
         let field = (self.name.as_str(), self.field);
         let value = cell_value(field, held, self.format, settings, from_1904);
-        let (value, _) = value.map_err(|_| GiveUp)?;
+        let (value, _) = value.map_err(boxed)?;
         let (_, observed) = xlsx_observed(held);
-        let value = Cell::of(&value).ok_or(GiveUp)?;
-        let added = self.filling.push_cell(value, &observed, form, Some(system));
-        added.ok_or(GiveUp)
+        let added = Cell::of(&value)
+            .and_then(|value| self.filling.push_cell(value, &observed, form, Some(system)));
+        added.ok_or_else(|| refused(observed.as_bytes()))
     }
 
     /// Add whole numbers that the source holds as such.

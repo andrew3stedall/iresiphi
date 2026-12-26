@@ -1,18 +1,15 @@
-//! Read one source: find its bytes, decode its records into columns, and check their
-//! identities.
+//! What reading a source gives, what it needs, and how one is read from a database server.
 use super::{
-    FileRead, SourceRead,
+    SourceRead,
     bindings::{adapter_capabilities, binding_identity, check_settings, declared_format, in_file},
     budgets::{FileUse, Used, check_held},
-    column_rows::{ColumnCollector, RowSink},
+    column_rows::ColumnCollector,
     err,
-    files::{CloudInputs, Input},
+    files::CloudInputs,
     identities::check_identities,
-    leave_out::LEAVE_OUT,
     micros,
     snapshots::document_keys,
     tag_source,
-    xlsx::read_xlsx,
 };
 use crate::fingerprints::Fingerprint;
 use crate::held::{ColumnRows, HeldRows};
@@ -88,34 +85,6 @@ pub(super) struct SourceReader<'a> {
     pub(super) cloud: &'a CloudInputs,
 }
 
-/// The bytes of one file of a source, and what opening them took.
-struct Opened {
-    object_version: Option<serde_json::Value>,
-    file: Arc<Vec<u8>>,
-    /// Bytes of the file itself.
-    size: usize,
-    fingerprint: String,
-    access_us: u64,
-}
-
-impl Opened {
-    /// What reading the file found, except how many records it collected.
-    fn into_read(self, binding: &Binding, left_out: usize, parsing: std::time::Instant) -> OneRead {
-        OneRead {
-            file: FileRead {
-                bytes_read: self.size,
-                rows: 0,
-                left_out: binding.settings.contains_key(LEAVE_OUT).then_some(left_out),
-                fingerprint: self.fingerprint,
-            },
-            access_us: self.access_us,
-            parse_us: micros(parsing),
-            scanned: None,
-            object_version: self.object_version,
-        }
-    }
-}
-
 /// How the keys of another source's records reduce the scan of this one.
 struct KeyTransfer {
     pushed: crate::placement::Pushed,
@@ -125,50 +94,21 @@ struct KeyTransfer {
     sent: Option<serde_json::Value>,
 }
 
-/// What a source's own scan reported: the records it holds, and where a condition
-/// on them was applied.
-struct Scanned {
-    total_rows: usize,
-    placement: Option<serde_json::Value>,
-}
-
-/// What every file of one source is read with.
+/// What a server is asked for.
 struct Reading<'a> {
     source: &'a Source,
     binding: &'a Binding,
-    identity: Arc<str>,
+    reference: &'a SourceReference,
     admission: &'a Policy,
 }
 
-/// What reading one file of a source found, besides its records.
+/// What reading a source from a server found, besides its records.
 struct OneRead {
-    file: FileRead,
-    access_us: u64,
-    parse_us: u64,
-    scanned: Option<Scanned>,
-    object_version: Option<serde_json::Value>,
-}
-
-impl Reading<'_> {
-    /// What the references of the records of file `number` start from.
-    fn reference(&self, opened: &Opened, number: usize) -> SourceReference {
-        SourceReference {
-            source: self.source.id.as_str().into(),
-            binding: Arc::clone(&self.identity),
-            fingerprint: opened.fingerprint.as_str().into(),
-            location: SourceReference::start_in_file(&self.binding.path, number),
-        }
-    }
-
-    /// The same for a database, whose fingerprint is known once all of them are read.
-    fn unread(&self) -> SourceReference {
-        SourceReference {
-            source: self.source.id.as_str().into(),
-            binding: Arc::clone(&self.identity),
-            fingerprint: "0".repeat(64).into(),
-            location: String::new(),
-        }
-    }
+    bytes_read: usize,
+    fingerprint: String,
+    /// How many records the source holds, and where a condition on them was applied, when that
+    /// was asked for.
+    scanned: Option<(usize, serde_json::Value)>,
 }
 
 /// The fingerprint of a source from those of its files.
@@ -191,7 +131,7 @@ impl SourceRead {
 }
 
 impl SourceReader<'_> {
-    /// Read and check `source`, counting on from `used`.
+    /// Read and check `source`, which a database server has, counting on from `used`.
     /// `delivered` holds the records a transfer takes its keys from.
     pub(super) fn load(
         &self,
@@ -203,24 +143,33 @@ impl SourceReader<'_> {
         let SourceReader { policy, cancel, .. } = *self;
         let subject = |e: Error| tag_source(e, &source.id);
         check_settings(binding).map_err(subject)?;
-        let mut transfer = self.transfer(source, delivered)?;
+        let transfer = self.transfer(source, delivered)?;
         let mut admission = policy.clone();
         admission.limits.lookup_rows = self.row_limit(source);
         admission.limits.retained_bytes =
             policy.limits.retained_bytes.saturating_sub(used.retained);
         let mut collector = ColumnCollector::new(source, &admission.limits);
+        let identity = binding_identity(binding)?;
         let reading = Reading {
             source,
             binding,
-            identity: binding_identity(binding)?.into(),
+            // The fingerprint is known once all records are read.
+            reference: &SourceReference {
+                source: source.id.as_str().into(),
+                binding: identity.as_str().into(),
+                fingerprint: "0".repeat(64).into(),
+                location: String::new(),
+            },
             admission: &admission,
         };
-        let mut reads = Vec::with_capacity(binding.path.count());
-        for (number, path) in (1..).zip(binding.path.iter()) {
-            let of_file = (number, path);
-            let read = self.read_one(&reading, of_file, &mut transfer, used, &mut collector);
-            reads.push(read.map_err(|e| subject(in_file(e, &binding.path, number)))?);
-        }
+        let started = std::time::Instant::now();
+        let read = match binding.adapter {
+            Adapter::Postgres => self.read_postgres(&reading, transfer, used, &mut collector),
+            Adapter::Snowflake => self.read_snowflake(&reading, used, &mut collector),
+            _ => unreachable!("files are read by column"),
+        };
+        let read = read.map_err(subject)?;
+        let access_us = micros(started);
         let finishing = std::time::Instant::now();
         let table = collector.finish().map_err(subject)?;
         let rows = HeldRows::Columns(ColumnRows::new(Arc::new(table)));
@@ -228,107 +177,29 @@ impl SourceReader<'_> {
         let retained = rows.retained_bytes();
         check_held(retained, admission.limits.retained_bytes).map_err(subject)?;
         used.retained += retained;
-        let sum = |of: fn(&OneRead) -> u64| reads.iter().map(of).sum::<u64>();
-        let (access_us, parse_us) = (sum(|read| read.access_us), sum(|read| read.parse_us));
-        let scanned = reads.iter_mut().find_map(|read| read.scanned.take());
-        let objects: Vec<_> = reads.iter().enumerate().filter_map(|(index, read)| {
-            read.object_version.as_ref().map(|version| {
-                serde_json::json!({"file": index + 1, "etag": version["etag"], "version": version["version"]})
-            })
-        }).collect();
-        let remote = (!objects.is_empty()).then(|| serde_json::json!({"objects": objects}));
-        let files: Vec<_> = reads.into_iter().map(|read| read.file).collect();
+        let (total, placement) = read.scanned.unzip();
         let read = SourceRead {
             adapter: binding.adapter,
             capabilities: adapter_capabilities(binding.adapter, false),
-            binding: reading.identity.to_string(),
+            binding: identity,
             formats: declared_format(source, binding).map_err(subject)?,
-            fingerprint: {
-                let files = files.iter().map(|file| &*file.fingerprint);
-                fingerprint_of(&files.collect::<Vec<_>>())
-            },
-            bytes_read: files.iter().map(|file| file.bytes_read).sum(),
+            fingerprint: read.fingerprint,
+            bytes_read: read.bytes_read,
             shared_read: self.shared_with(source, binding, false),
-            rows: scanned.as_ref().map_or(rows.len(), |scan| scan.total_rows),
-            left_out: files.iter().map(|file| file.left_out).sum(),
-            files: if files.len() > 1 { files } else { Vec::new() },
-            scanned_rows: scanned
-                .as_ref()
-                .filter(|scan| scan.placement.is_some())
-                .map(|_| rows.len()),
-            placement: scanned.and_then(|scan| scan.placement),
+            rows: total.unwrap_or(rows.len()),
+            left_out: None,
+            files: Vec::new(),
+            scanned_rows: placement.is_some().then_some(rows.len()),
+            placement,
             access_us,
-            parse_us: parse_us.saturating_add(micros(finishing)),
-            remote,
+            parse_us: micros(finishing),
+            remote: None,
         };
         Ok(Load {
             rows,
             read,
             late: Vec::new(),
         })
-    }
-
-    /// Decode the records of an opened file into `rows`, and give how many were left out.
-    fn decode(
-        &self,
-        reading: &Reading<'_>,
-        opened: &Opened,
-        reference: &SourceReference,
-        used: &mut Used,
-        rows: &mut dyn RowSink,
-    ) -> Result<usize> {
-        let Reading {
-            source,
-            binding,
-            admission: policy,
-            ..
-        } = *reading;
-        let (bytes, cancel) = (&**opened.file, self.cancel);
-        match binding.adapter {
-            Adapter::Xlsx => read_xlsx(
-                source,
-                binding,
-                bytes,
-                reference,
-                policy,
-                &mut used.expanded,
-                cancel,
-                rows,
-            ),
-            _ => unreachable!("such files are read by column"),
-        }
-    }
-
-    /// Read one file of a source into `collector`, after the files before it.
-    fn read_one(
-        &self,
-        reading: &Reading<'_>,
-        (number, path): (usize, &SourceFile),
-        transfer: &mut Option<KeyTransfer>,
-        used: &mut Used,
-        collector: &mut ColumnCollector<'_>,
-    ) -> Result<OneRead> {
-        let binding = reading.binding;
-        if binding.adapter == Adapter::Postgres {
-            return self.read_postgres(reading, transfer.take(), used, collector);
-        }
-        if binding.adapter == Adapter::Snowflake {
-            #[cfg(feature = "snowflake")]
-            return self.read_snowflake(reading, used, collector);
-            #[cfg(not(feature = "snowflake"))]
-            return Err(err(
-                "UNSUPPORTED_CAPABILITY",
-                "Snowflake requires the snowflake build feature",
-            ));
-        }
-        let opened = self.open(path, used)?;
-        let parsing = std::time::Instant::now();
-        let reference = reading.reference(&opened, number);
-        let before = collector.count();
-        let left_out = self.decode(reading, &opened, &reference, used, collector)?;
-        let mut read = opened.into_read(binding, left_out, parsing);
-        read.file.rows = collector.count() - before;
-        Ok(read)
     }
 
     fn read_postgres(
@@ -338,14 +209,12 @@ impl SourceReader<'_> {
         used: &mut Used,
         collector: &mut ColumnCollector<'_>,
     ) -> Result<OneRead> {
-        let reference = reading.unread();
         let pushed_from_transfer = transfer.as_ref().filter(|t| !t.fallback).map(|t| &t.pushed);
         let pushed = pushed_from_transfer.or_else(|| self.plan.pushed.get(&reading.source.id));
-        let start = std::time::Instant::now();
         let pg = super::postgres::read(
             reading.source,
             reading.binding,
-            &reference,
+            reading.reference,
             reading.admission,
             used,
             self.cancel,
@@ -360,21 +229,10 @@ impl SourceReader<'_> {
             placement["reduction"] = serde_json::json!("transferred_keys");
             placement["transfer"] = sent;
         }
-        let scanned = placement.map(|p| Scanned {
-            total_rows: pg.total_rows,
-            placement: Some(p),
-        });
         Ok(OneRead {
-            file: FileRead {
-                bytes_read: pg.bytes_read,
-                rows: collector.count(),
-                left_out: None,
-                fingerprint: pg.fingerprint,
-            },
-            access_us: micros(start),
-            parse_us: 0,
-            scanned,
-            object_version: None,
+            bytes_read: pg.bytes_read,
+            fingerprint: pg.fingerprint,
+            scanned: placement.map(|placement| (pg.total_rows, placement)),
         })
     }
 
@@ -385,29 +243,33 @@ impl SourceReader<'_> {
         used: &mut Used,
         collector: &mut ColumnCollector<'_>,
     ) -> Result<OneRead> {
-        let reference = reading.unread();
-        let start = std::time::Instant::now();
         let (fingerprint, bytes_read) = super::snowflake::read(
             reading.source,
             reading.binding,
-            &reference,
+            reading.reference,
             reading.admission,
             used,
             self.cancel,
             collector,
         )?;
         Ok(OneRead {
-            file: FileRead {
-                bytes_read,
-                rows: collector.count(),
-                left_out: None,
-                fingerprint,
-            },
-            access_us: micros(start),
-            parse_us: 0,
+            bytes_read,
+            fingerprint,
             scanned: None,
-            object_version: None,
         })
+    }
+
+    #[cfg(not(feature = "snowflake"))]
+    fn read_snowflake(
+        &self,
+        _: &Reading<'_>,
+        _: &mut Used,
+        _: &mut ColumnCollector<'_>,
+    ) -> Result<OneRead> {
+        Err(err(
+            "UNSUPPORTED_CAPABILITY",
+            "Snowflake requires the snowflake build feature",
+        ))
     }
 
     /// The keys that reduce the scan of `source`, when the plan transfers any. Too
@@ -470,24 +332,6 @@ impl SourceReader<'_> {
             fallback: true,
             sent: None,
         }))
-    }
-
-    /// Read a file that a source is bound to.
-    fn open(&self, path: &SourceFile, used: &mut Used) -> Result<Opened> {
-        let opening = std::time::Instant::now();
-        let input = &mut used.input;
-        let Input {
-            bytes: file,
-            fingerprint,
-            object_version,
-        } = self.cloud.read(path, self.policy, input, self.cancel)?;
-        Ok(Opened {
-            object_version,
-            fingerprint,
-            size: file.len(),
-            file,
-            access_us: micros(opening),
-        })
     }
 
     /// The most records `source` may have, which depends on what reads it.

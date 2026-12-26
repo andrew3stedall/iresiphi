@@ -7,7 +7,7 @@ use super::{
         AzureEntraOptions, acquire_azure_entra_token, check_database_target,
         generate_aws_rds_iam_token, is_database_uri, read_secret_env, read_secret_file,
     },
-    column_rows::{ColumnCollector, RowSink},
+    column_rows::ColumnCollector,
     err,
     files::open_permitted,
     formats::Formats,

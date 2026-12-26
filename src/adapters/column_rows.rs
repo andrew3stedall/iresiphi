@@ -1,23 +1,16 @@
-//! Keep the records of a source by column when a reader gives them one after another.
-//! Large plain files are read into columns directly; what is read here is from a database
-//! elsewhere, or a file with something in it that takes a closer look.
+//! Keep the records of a source by column when a database server gives them one after another.
+//! Files are read into columns directly.
 use super::{
     budgets::{check_held, limit},
     err,
     values::projected_names,
 };
 use crate::columns::{
-    Cell, Column, DateSystem, FilePlaces, FileReference, Filling, Form, FormulaTexts, Formulas,
-    NOWHERE, Places, SheetColumn, Steps, Table,
+    Cell, Column, FilePlaces, FileReference, Filling, Form, NOWHERE, Places, Steps, Table,
 };
 use crate::model::*;
 use crate::record::FieldNames;
 use serde_json::Value as Json;
-
-/// Where a reader delivers the records it decodes, in the order of the source.
-pub(super) trait RowSink {
-    fn push(&mut self, row: Row) -> Result<()>;
-}
 
 /// How many records are added between two looks at the memory they take.
 const LOOK_EVERY: usize = 1024;
@@ -26,16 +19,9 @@ const LOOK_EVERY: usize = 1024;
 pub(super) struct ColumnCollector<'a> {
     names: FieldNames,
     columns: Vec<Filling>,
-    /// What the cells of each column have in common, by the first record it is for. Empty
-    /// for what is no workbook.
-    sheets: Vec<Vec<(u32, SheetColumn)>>,
     /// What locations start with up to their last number, and how many records after each
     /// other share that.
     starts: Vec<(SourceReference, FilePlaces)>,
-    /// The formulas of the workbook that records are now read from, by row and column.
-    formulas: Vec<calamine::Cell<String>>,
-    /// Those of the workbooks before, by the place of their records in `starts`.
-    formulas_of: Vec<(usize, Formulas)>,
     rows: usize,
     limits: &'a Limits,
 }
@@ -54,11 +40,8 @@ impl<'a> ColumnCollector<'a> {
         let columns: Vec<_> = fields.map(|field| Filling::new(&field.data_type)).collect();
         Self {
             names: projected_names(source),
-            sheets: vec![Vec::new(); columns.len()],
             columns,
             starts: Vec::new(),
-            formulas: Vec::new(),
-            formulas_of: Vec::new(),
             rows: 0,
             limits,
         }
@@ -80,9 +63,6 @@ impl<'a> ColumnCollector<'a> {
     /// Add the value of the field at `at`, which the source writes as `raw`.
     fn add(&mut self, at: usize, value: &Value, raw: &Json) -> Option<()> {
         let value = Cell::of(value)?;
-        if let Json::Object(cell) = raw {
-            return self.add_cell(at, value, cell);
-        }
         let number;
         let (text, form) = match raw {
             Json::Null => (None, Form::Null),
@@ -106,58 +86,26 @@ impl<'a> ColumnCollector<'a> {
         Some(())
     }
 
-    /// Add what a cell of a workbook holds, as [`SheetColumn::cell`] writes it.
-    fn add_cell(
-        &mut self,
-        at: usize,
-        value: Cell<'_>,
-        cell: &serde_json::Map<String, Json>,
-    ) -> Option<()> {
-        let text = |name: &str| cell.get(name)?.as_str();
-        let system = match text("date_system")? {
-            "1904" => DateSystem::From1904,
-            _ => DateSystem::From1900,
-        };
-        let address = text("cell")?;
-        let label = address.trim_end_matches(|c: char| c.is_ascii_digit());
-        let letters = label.rsplit('!').next()?.bytes();
-        let position = letters.fold(0, |all, letter| all * 26 + u32::from(letter - b'A') + 1) - 1;
-        let sheets = &mut self.sheets[at];
-        let known = sheets.last().is_some_and(|(_, last)| {
-            last.label == label
-                && last.system == system
-                && last.quantization == cell["quantization"]
-        });
-        if !known {
-            let sheet = SheetColumn {
-                position,
-                label: label.to_owned(),
-                system,
-                quantization: cell["quantization"].clone(),
-            };
-            sheets.push((self.rows as u32, sheet));
+    /// Add the next record.
+    pub(super) fn push(&mut self, row: Row) -> Result<()> {
+        limit(self.rows < self.limits.lookup_rows, "source row count")?;
+        // The position of a record has to fit in 32 bits, with one to spare for none.
+        limit(self.rows < NOWHERE as usize, "more than 4294967294 records")?;
+        self.add_place(&row.reference).ok_or_else(does_not_fit)?;
+        let values = row.fields.values().zip(row.raw.values());
+        for (at, (value, raw)) in values.enumerate() {
+            self.add(at, value, raw).ok_or_else(|| match raw {
+                Json::String(text) if text.len() >= 16 << 20 => {
+                    err("RESOURCE_LIMIT", "a text of 16 MiB or more")
+                }
+                _ => does_not_fit(),
+            })?;
         }
-        if let Some(formula) = text("formula") {
-            let row = address[label.len()..].parse::<u32>().ok()? - 1;
-            let formula = calamine::Cell::new((row, position), formula.to_owned());
-            self.formulas.push(formula);
+        self.rows += 1;
+        if self.rows.is_multiple_of(LOOK_EVERY) {
+            self.check_memory()?;
         }
-        let observed = text("observed")?;
-        let form = match text("cell_type")? {
-            "string" => Form::Text,
-            "number" => Form::Number,
-            "boolean" => Form::Boolean,
-            "date_serial" => Form::Serial,
-            "iso_date" => Form::Iso,
-            "blank" => Form::Null,
-            _ => return None,
-        };
-        let column = &mut self.columns[at];
-        match value {
-            Cell::Null => column.push_missing((form != Form::Null).then_some(observed)),
-            _ => column.push_cell(value, observed, form, Some(system))?,
-        }
-        Some(())
+        Ok(())
     }
 
     /// Note where the next record is.
@@ -169,7 +117,6 @@ impl<'a> ColumnCollector<'a> {
             start.location == before && start.fingerprint == reference.fingerprint
         });
         if !same {
-            self.end_of_file();
             let start = SourceReference {
                 location: before.to_owned(),
                 ..reference.clone()
@@ -189,17 +136,6 @@ impl<'a> ColumnCollector<'a> {
         Some(())
     }
 
-    /// Give the formulas found so far to the records that they were found with.
-    fn end_of_file(&mut self) {
-        let found = std::mem::take(&mut self.formulas);
-        if let (false, Some(place)) = (found.is_empty(), self.starts.len().checked_sub(1)) {
-            let held = found.iter().map(|cell| cell.get_value().len());
-            let held = held.sum::<usize>() + size_of_val(&*found);
-            let read = move || FormulaTexts::from_sparse(found);
-            self.formulas_of.push((place, Formulas::new(held, read)));
-        }
-    }
-
     /// Fail when the records take more memory than a run may hold.
     fn check_memory(&self) -> Result<()> {
         let columns = self.columns.iter().map(Filling::held_bytes);
@@ -208,19 +144,15 @@ impl<'a> ColumnCollector<'a> {
     }
 
     /// All records.
-    pub(super) fn finish(mut self) -> Result<Table> {
-        self.end_of_file();
+    pub(super) fn finish(self) -> Result<Table> {
         self.check_memory()?;
-        let mut formulas = self.formulas_of.into_iter().peekable();
         let numbered = self
             .starts
             .iter()
             .any(|(_, places)| places.numbered.held_bytes() > 0);
         let (mut files, mut parts) = (Vec::new(), Vec::new());
-        for (nth, (start, places)) in self.starts.into_iter().enumerate() {
-            let own = formulas.next_if(|(place, _)| *place == nth);
-            let own = own.map(|(_, formulas)| std::sync::Arc::new(formulas));
-            files.push(FileReference::from(start).with_formulas(own));
+        for (start, places) in self.starts {
+            files.push(FileReference::from(start));
             parts.push(places);
         }
         let steps = Steps {
@@ -232,33 +164,10 @@ impl<'a> ColumnCollector<'a> {
             first: 0,
             is_signed: false,
         };
-        let columns = self.columns.into_iter().zip(self.sheets);
-        let columns = columns.map(|(column, sheets)| Column::join(vec![column], sheets));
+        let columns = self.columns.into_iter();
+        let columns = columns.map(|column| Column::join(vec![column], Vec::new()));
         let places = Places::new(steps, files, vec![parts]);
         Ok(Table::new(self.names, columns.collect(), self.rows, places))
-    }
-}
-
-impl RowSink for ColumnCollector<'_> {
-    fn push(&mut self, row: Row) -> Result<()> {
-        limit(self.rows < self.limits.lookup_rows, "source row count")?;
-        // The position of a record has to fit in 32 bits, with one to spare for none.
-        limit(self.rows < NOWHERE as usize, "more than 4294967294 records")?;
-        self.add_place(&row.reference).ok_or_else(does_not_fit)?;
-        let values = row.fields.values().zip(row.raw.values());
-        for (at, (value, raw)) in values.enumerate() {
-            self.add(at, value, raw).ok_or_else(|| match raw {
-                Json::String(text) if text.len() >= 16 << 20 => {
-                    err("RESOURCE_LIMIT", "a text of 16 MiB or more")
-                }
-                _ => does_not_fit(),
-            })?;
-        }
-        self.rows += 1;
-        if self.rows.is_multiple_of(LOOK_EVERY) {
-            self.check_memory()?;
-        }
-        Ok(())
     }
 }
 
@@ -284,11 +193,8 @@ pub(crate) fn in_columns(rows: &[Row]) -> crate::held::HeldRows {
     let limits = Limits::default();
     let mut collector = ColumnCollector {
         names: std::sync::Arc::new(names),
-        sheets: vec![Vec::new(); columns.len()],
         columns,
         starts: Vec::new(),
-        formulas: Vec::new(),
-        formulas_of: Vec::new(),
         rows: 0,
         limits: &limits,
     };

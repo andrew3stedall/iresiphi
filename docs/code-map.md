@@ -83,7 +83,7 @@ the values of a field one after another. The result is a `HeldRows` for each, fr
 `src/held.rs`. It stays in memory for the whole run, and the columns of all sources together
 have to fit in `limits.retained_bytes`.
 
-Most files are read by `adapters/by_column.rs`, all of them on every thread of the run:
+Files are read by `adapters/by_column.rs`, all of them on every thread of the run:
 
 - `by_column/json.rs` with `json/`, `csv.rs` with `cells.rs`, `sheet.rs`, `arrays.rs` (Parquet and Arrow)
   and `tables.rs` (SQLite) read the formats, `takes.rs` says which field goes into which
@@ -98,9 +98,9 @@ Most files are read by `adapters/by_column.rs`, all of them on every thread of t
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 
-CSV, JSON, NDJSON, Parquet, Arrow and SQLite files have no other reader. Their pieces are read
-at the same time and put in order, by `pieces.rs` for CSV files and by `json.rs` for documents,
-so what is wrong first in the source is reported, whichever thread was faster. `joining.rs` and
+Each format has one reader. The pieces of a file are read at the same time and put in order, by
+`pieces.rs` for CSV files and by `json.rs` for documents, so what is wrong first in the source is
+reported, whichever thread was faster. `joining.rs` and
 `checks.rs` say what is wrong with the table.
 
 - `csv.rs` reads many records at once, and one at a time where some are not written right or
@@ -112,6 +112,8 @@ so what is wrong first in the source is reported, whichever thread was faster. `
   `arrays/by_record.rs` reads any other from its start.
 - `tables.rs` takes the records of a table from the pages of the file, and `tables/by_record.rs`
   asks SQLite for those of a view, or of a table that has anything unusual in it.
+- `sheet.rs` takes the values of a column of a sheet at a time. When it meets anything invalid or
+  unusual, `sheet/by_record.rs` reads the workbook through Calamine from its start.
 - `one_by_one.rs` puts the records that are read one at a time into the columns, and keeps what
   is wrong with them.
 - `failed_rows.rs` keeps the records of a document whose values are wrong until the document is
@@ -119,21 +121,18 @@ so what is wrong first in the source is reported, whichever thread was faster. `
 - Sources with the same documents read them together. When something is wrong, each source reads
   them again by itself, because the same document can be right for another.
 
-The reader of workbooks does not say what is wrong with one. When it meets anything invalid or
-unusual it gives the source up, and the modules below read it one record at a time. They report
-the error, if there is one, with the record and the field. They also read what comes from
-elsewhere, such as a database server. Cloud files are fetched once and their bytes
-are reused if the fast reader gives up. `column_rows.rs` puts their records into the same
-columns, so nothing after this step depends on which way a source was read.
+What comes from a database server is read by `loading.rs` after the files, one record at a time.
+`column_rows.rs` puts those records into the same columns, so nothing after this step depends on
+where a source came from.
 
 `materialize.rs` then counts what each source takes of the limits that all of them share, in
 the order of the recipe and file by file, although they were read at the same time.
 
 - `adapters.rs` defines the shared `SourceRead`, `FileRead`, and `inspect` entry points.
-- `loading.rs` reads one source's files in order, and `files.rs` opens each file or takes
-  the bytes of a `Document` as they are. `decode.rs` collects decoded records and their
-  value errors in file order, and `budgets.rs` checks the byte limits shared across sources.
-- `xlsx.rs` decodes a workbook. `sqlite.rs` opens a database and asks it for tables, for
+- `loading.rs` has what reading a source gives, and reads one from a database server. `files.rs`
+  opens a file or takes the bytes of a `Document` as they are, and `budgets.rs` checks the byte
+  limits shared across sources.
+- `xlsx.rs` names columns and words the errors of Calamine. `sqlite.rs` opens a database and asks it for tables, for
   `by_column/tables.rs` and for `inspect`. `csv.rs` takes a CSV file apart one record at a time, for
   `by_column/csv.rs` and for `inspect`, and `json.rs` has what both know of JSON documents.
   `snapshots.rs` opens each database once, and every connection shares its bytes.
@@ -146,12 +145,13 @@ the order of the recipe and file by file, although they were read at the same ti
   `ndjson.rs` turns lines into a JSON array for `inspect` and for errors, and `encodings.rs` turns the text of a
   CSV file into UTF-8.
 - `xlsx_place.rs` finds the cells of a workbook that a binding names by a sheet, a named
-  range or a table, for both ways to read it.
+  range or a table.
 - `csv_settings.rs` and `xlsx_settings.rs` read the settings of a binding, and
   `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
   that the binding says is written another way.
-- `column_rows.rs` checks each record and adds it to the columns of its source.
+- `column_rows.rs` checks each record of a database server and adds it to the columns of its
+  source.
 
 **4. Check the data.** `adapters/identities.rs` has already refused a source in which
 two records share an identity. `engine/checks.rs` checks declared unique keys and
@@ -247,7 +247,6 @@ the finished directory into place in one step.
 | `adapters/contents.rs`, `contents_table.rs`, `readings.rs` | `inspect`: what a file holds when there is no recipe. Going through its tables, collecting each, and trying every type and format on a column |
 | `adapters/cloud_auth.rs`, `cloud_store.rs` | Remote allowlists, credentials, ordered prefix expansion, and bounded cloud object reads |
 | `adapters/budgets.rs`, `snapshots.rs` | Limits that sources share, and files that several sources read |
-| `adapters/decode.rs` | Collecting decoded records and value errors in file order |
 | `adapters/temporary_files.rs` | The temporary files of a relationship whose keys do not fit in `limits.engine_bytes` |
 | `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_place.rs`, `xlsx_values.rs` | Checking a workbook, its settings, which cells it reads, and their values |
 | `engine/totals.rs` | Totals of every numeric column |
