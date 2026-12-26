@@ -262,7 +262,6 @@ fn read_with(
         bindings,
         policy,
         plan: &plan,
-        snapshots: &BTreeMap::new(),
         cancel: &AtomicBool::new(false),
     };
     let hashing = Hashing::new(threads.unwrap_or(1) - 1);

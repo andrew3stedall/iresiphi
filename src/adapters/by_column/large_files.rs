@@ -6,10 +6,10 @@
 use super::arrays::{self, ArrayReader};
 use super::csv::{CsvReader, Turns};
 use super::json::{Ended, JsonReader, Next, Passed, Reached, Stop};
-use super::pieces::{self, Failure};
+use super::pieces::{self, Failure, Place};
 use super::scan::PADDING;
 use super::sheet::{self, Book, Piece, Rows, SheetReader, Top};
-use super::tables::TableReader;
+use super::tables::{TableReader, by_record};
 use super::takes::boxed;
 use super::workbook::{Package, formulas};
 use super::{Checked, Done, GiveUp, Layout, Read, ReadOf, Reader, Reading, Sizes, Workbook, lock};
@@ -17,6 +17,7 @@ use crate::adapters::{
     budgets::no_room,
     check_cancel, columnar,
     encodings::{encoding_of, to_utf8},
+    formats::Formats,
     loading::SourceReader,
     micros, sqlite,
     xlsx_package::inspect_part,
@@ -27,6 +28,7 @@ use crate::fingerprints::Fingerprint;
 use crate::model::*;
 use crate::parallel::{Crew, Gather};
 use bytes::Bytes;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -83,7 +85,10 @@ enum Onward {
 struct Records {
     parts: Vec<Vec<Part>>,
     workbook: Option<Workbook>,
-    failure: Option<Failure>,
+    /// How many records a database says each source has.
+    counts: Vec<usize>,
+    /// What is wrong with the file for each source at a position.
+    failures: BTreeMap<usize, Failure>,
 }
 
 impl From<Vec<Vec<Part>>> for Records {
@@ -95,10 +100,12 @@ impl From<Vec<Vec<Part>>> for Records {
     }
 }
 
-impl From<Failure> for Records {
-    fn from(failure: Failure) -> Self {
+impl Records {
+    /// Those of a file that one source reads.
+    fn of_one(parts: Vec<Vec<Part>>, failure: Option<Failure>) -> Self {
         Self {
-            failure: Some(failure),
+            parts,
+            failures: super::of_one(failure),
             ..Self::default()
         }
     }
@@ -138,7 +145,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                 let done = self.refused(file, error).map(|records| Done {
                     parts: records.parts,
                     files: vec![ReadOf::unread(size)],
-                    failure: records.failure,
+                    failures: records.failures,
                 });
                 return after(crew, done);
             }
@@ -153,9 +160,10 @@ impl<'a, 'r> Reading<'a, 'r> {
                     access_us,
                     parse_us: micros(parsing),
                     workbook: records.workbook,
+                    counts: records.counts,
                     object_version,
                 }],
-                failure: records.failure,
+                failures: records.failures,
             });
             after(crew, done);
         };
@@ -199,7 +207,8 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// Read all of a file. When that fails, gives how much of it counts, and why.
     fn open(&self, file: usize) -> std::result::Result<Opened, (usize, Box<Error>)> {
         let source = self.group.files[file];
-        if super::cloud_uri(source).is_none() {
+        // A database is only read from a path, also where it is named like something else.
+        if super::cloud_uri(source).is_none() || self.group.adapter == Adapter::Sqlite {
             let (text, len) = self.large_text(file).map_err(|error| (0, error))?;
             // Hash a large local file while the workers parse it.
             let fingerprint = self
@@ -237,7 +246,12 @@ impl<'a, 'r> Reading<'a, 'r> {
             return Err(GiveUp);
         }
         self.progress.wrong((file, 0));
-        Ok(Failure::of(error).into())
+        let sources = 0..self.group.sources.len();
+        let failures = sources.map(|at| (at, Failure::of(error.clone())));
+        Ok(Records {
+            failures: failures.collect(),
+            ..Records::default()
+        })
     }
 
     /// The text of a file, whose first `len` bytes are its own, as its readers take it.
@@ -295,10 +309,9 @@ impl<'a, 'r> Reading<'a, 'r> {
                     Some((part, scanned))
                 },
                 move |crew, pieces| {
-                    let records = pieces::in_order(pieces).map(|(parts, failure)| Records {
-                        parts: parts.into_iter().map(|part| vec![part]).collect(),
-                        failure,
-                        workbook: None,
+                    let records = pieces::in_order(pieces).map(|(parts, failure)| {
+                        let parts = parts.into_iter().map(|part| vec![part]);
+                        Records::of_one(parts.collect(), failure)
                     });
                     large.done(crew, records.ok_or(GiveUp));
                 },
@@ -489,7 +502,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     gather.put(crew, at, part);
                 });
             }
-            Ok(vec![reader.no_records(file)])
+            Ok(vec![reader.no_records()])
         };
         let first = arrays::guarded(decode);
         gather.put(crew, 0, first);
@@ -498,7 +511,7 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// Read a Parquet or Arrow file on this thread, one record after another.
     fn by_record(&self, crew: &Crew<'a>, large: &Large<'a>, reader: ArrayReader<'a>) {
         let file = large.file;
-        self.progress.again(file);
+        self.progress.again(file, 0..usize::MAX);
         let (_, binding) = self.group.sources[0];
         let opened = (binding, &large.text[..large.len]);
         let read = reader.by_record(opened, file, self.group.most[0], &self.progress);
@@ -506,46 +519,96 @@ impl<'a, 'r> Reading<'a, 'r> {
             if failure.is_some() {
                 self.progress.wrong((file, usize::MAX));
             }
-            Records {
-                parts: parts.into_iter().map(|part| vec![part]).collect(),
-                failure,
-                workbook: None,
-            }
+            let parts = parts.into_iter().map(|part| vec![part]);
+            Records::of_one(parts.collect(), failure)
         });
         large.done(crew, records);
     }
 
     /// Read the tables of a database: find the pages that have their records here, and read
-    /// those on all threads.
+    /// those on all threads. A table that is not read this way is then read through SQLite.
     fn tables(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>) {
-        let Ok(tables) = self.find_tables(&large) else {
-            return large.done(crew, Err(GiveUp));
+        let image = large.text.slice(..large.len);
+        let conn = match sqlite::open(&image) {
+            Ok(conn) => conn,
+            Err(error) => return large.done(crew, self.refused(large.file, boxed(error))),
         };
         let mut tasks: Vec<OfTable<'a>> = Vec::new();
-        for (at, (reader, leaves)) in tables.iter().enumerate() {
+        let mut is_read = vec![false; self.group.sources.len()];
+        for at in 0..self.group.sources.len() {
+            let Ok((reader, leaves)) = self.find_table(&image, &conn, at) else {
+                continue;
+            };
             // One thread counts while the others read.
             tasks.extend(reader.is_indexed.then_some(OfTable::Count(at)));
             let leaves = leaves.chunks((self.sizes.part / reader.page_size()).max(1));
-            tasks.extend(leaves.map(|leaves| OfTable::Records(at, reader.copy(), leaves.to_vec())));
+            tasks.extend(leaves.enumerate().map(|(nth, leaves)| {
+                let place = (large.file, piece_of_table(at) + nth);
+                OfTable::Records(at, place, reader.copy(), leaves.to_vec())
+            }));
+            is_read[at] = true;
         }
         let read = Arc::clone(&large);
         crew.each(
             tasks,
             move |task| match task {
-                OfTable::Records(at, reader, leaves) => {
-                    self.has_room()?;
-                    let part = reader.records(&read.text, &leaves, read.file)?;
-                    Ok((at, OfTableRead::Records(self.hold(vec![part])?)))
+                OfTable::Records(at, place, reader, leaves) => {
+                    (at, self.records_of_table(&read, place, reader, &leaves))
                 }
-                OfTable::Count(at) => Ok((at, OfTableRead::Count(self.count(&read, at)?))),
+                OfTable::Count(at) => (at, self.count(&read, at).map(OfTableRead::Count)),
             },
-            move |crew, found: Vec<Read<(usize, OfTableRead)>>| {
-                let found = found.into_iter().collect::<Read<Vec<_>>>();
-                let readers: Vec<_> = tables.iter().map(|(reader, _)| reader).collect();
-                let parts = found.and_then(|found| of_each_table(found, &readers));
-                large.done(crew, parts.map(Records::from));
+            move |crew, found: Vec<(usize, Read<OfTableRead>)>| {
+                let mut tables: Vec<Vec<_>> = self.group.sources.iter().map(|_| vec![]).collect();
+                found
+                    .into_iter()
+                    .for_each(|(at, found)| tables[at].push(found));
+                let tables = tables.into_iter().zip(is_read).map(|(found, is_read)| {
+                    let found = Some(found).filter(|_| is_read);
+                    found.ok_or(GiveUp).and_then(whole_table)
+                });
+                let tables = tables.enumerate().collect();
+                let read = Arc::clone(&large);
+                let finish = move |(at, table): (usize, Read<Vec<Part>>)| match table {
+                    Ok(parts) => {
+                        let rows = parts.iter().map(Part::rows).sum();
+                        (parts, None, Some(rows))
+                    }
+                    Err(GiveUp) => self.table_by_record(&read, at),
+                };
+                crew.each(tables, finish, move |crew, tables| {
+                    large.done(crew, Ok(self.of_tables(tables)));
+                });
             },
         );
+    }
+
+    /// A reader of the table of source `at`, and the pages that have its records.
+    fn find_table(
+        &self,
+        image: &Bytes,
+        conn: &sqlite::ImageConnection,
+        at: usize,
+    ) -> Read<(TableReader<'a>, Vec<u32>)> {
+        let (source, formats) = (self.group.sources[at], &self.group.formats[at]);
+        // What is wrong with these is said after what is wrong with the table.
+        Formats::from_binding(source.0, source.1).map_err(|_| GiveUp)?;
+        let SourceReader { policy, cancel, .. } = *self.reader;
+        TableReader::new(image, conn, source, formats, &policy.limits, cancel)
+    }
+
+    fn records_of_table(
+        &self,
+        large: &Large<'_>,
+        place: Place,
+        reader: TableReader<'a>,
+        leaves: &[u32],
+    ) -> Read<OfTableRead> {
+        if !self.progress.needs(place) {
+            return Err(GiveUp);
+        }
+        let part = reader.records(&large.text, leaves, large.file)?;
+        self.progress.read(place, std::slice::from_ref(&part));
+        Ok(OfTableRead::Records(part))
     }
 
     /// How many records SQLite counts in the table that source `at` reads.
@@ -555,16 +618,47 @@ impl<'a, 'r> Reading<'a, 'r> {
         sqlite::count(&conn, source, binding, self.reader.cancel).map_err(|_| GiveUp)
     }
 
-    /// A reader for each source of a database, and the pages that have its records.
-    fn find_tables(&self, large: &Large<'_>) -> Read<Vec<(TableReader<'a>, Vec<u32>)>> {
+    /// Read the table of source `at` through SQLite.
+    fn table_by_record(&self, large: &Large<'_>, at: usize) -> by_record::OfTable {
         let SourceReader { policy, cancel, .. } = *self.reader;
-        let image = large.text.slice(..large.len);
-        let conn = sqlite::open(&image).map_err(|_| GiveUp)?;
-        let sources = self.group.sources.iter().zip(&self.group.formats);
-        let tables = sources.map(|(source, formats)| {
-            TableReader::new(&image, &conn, *source, formats, &policy.limits, cancel)
-        });
-        tables.collect()
+        let first = piece_of_table(at);
+        self.progress
+            .again(large.file, first..piece_of_table(at + 1));
+        let read = by_record::by_record(
+            self.group.sources[at],
+            &self.group.formats[at],
+            &large.text.slice(..large.len),
+            (&policy.limits, cancel),
+            self.group.most[at],
+            ((large.file, first), &self.progress),
+        );
+        // The tables of the sources before this one can be all that there is room for.
+        read.unwrap_or_else(|GiveUp| (Vec::new(), Some(Failure::of(boxed(no_room()))), None))
+    }
+
+    /// What was read of the table of each source. Its parts come in the order of their
+    /// records, and it has parts without any when another has more.
+    fn of_tables(&self, tables: Vec<by_record::OfTable>) -> Records {
+        let mut records = Records::default();
+        let mut all = Vec::with_capacity(tables.len());
+        for (at, (parts, failure, count)) in tables.into_iter().enumerate() {
+            all.push(parts.into_iter());
+            records.counts.push(count.unwrap_or_default());
+            records
+                .failures
+                .extend(failure.map(|failure| (at, failure)));
+        }
+        let most = all.iter().map(ExactSizeIterator::len).max().unwrap_or(0);
+        let next = |_| {
+            let sources = all.iter_mut().zip(&self.group.sources);
+            let next = sources.map(|(parts, (source, _))| {
+                let empty = || Part::without_records(source.projection.fields.values());
+                parts.next().unwrap_or_else(empty)
+            });
+            next.collect()
+        };
+        records.parts = (0..most.max(1)).map(next).collect();
+        records
     }
 
     /// Read the lines of a file: the first ones here, and then the rest on all threads.
@@ -646,12 +740,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         if failure.is_some() {
             self.progress.wrong((large.file, usize::MAX));
         }
-        let records = Records {
-            parts,
-            failure,
-            workbook: None,
-        };
-        large.done(crew, Ok(records));
+        large.done(crew, Ok(Records::of_one(parts, failure)));
     }
 
     /// Go on with a document until the next array that is worth splitting, or its end.
@@ -671,7 +760,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                 return self.document_done(crew, &large, parts, failure);
             }
             Ok(Onward::Whole) => {
-                self.progress.again(large.file);
+                self.progress.again(large.file, 0..usize::MAX);
                 return self.whole_document(crew, &large, walker.reader.copy());
             }
             Err(GiveUp) => return large.done(crew, Err(GiveUp)),
@@ -715,54 +804,42 @@ impl<'a, 'r> Reading<'a, 'r> {
 /// Some elements of an array: where they ended, what else was found, and their records.
 type Elements = (Option<Ended>, Reached, Vec<Part>);
 
+/// The first piece of the table of the source at `at`, after all pieces of those before it.
+fn piece_of_table(at: usize) -> usize {
+    at << 32
+}
+
 /// Something to find out about the table of the source at a position.
 enum OfTable<'a> {
     /// The records in some pages.
-    Records(usize, TableReader<'a>, Vec<u32>),
+    Records(usize, Place, TableReader<'a>, Vec<u32>),
     /// How many there are.
     Count(usize),
 }
 
 enum OfTableRead {
-    Records(Vec<Part>),
+    Records(Part),
     Count(usize),
 }
 
-/// The records that were found of the tables of `readers`, as lists of a part for each. The
-/// parts of a table come in the order of their records, and it has parts without any when
-/// another has more.
-fn of_each_table(
-    found: Vec<(usize, OfTableRead)>,
-    readers: &[&TableReader<'_>],
-) -> Read<Vec<Vec<Part>>> {
-    let mut tables: Vec<Vec<Part>> = readers.iter().map(|_| Vec::new()).collect();
-    let mut counts = vec![None; readers.len()];
-    for (at, found) in found {
-        match found {
-            OfTableRead::Records(part) => tables[at].extend(part),
-            OfTableRead::Count(count) => counts[at] = Some(count),
+/// The records of a table from what was `found` of it, in the order of its pages.
+fn whole_table(found: Vec<Read<OfTableRead>>) -> Read<Vec<Part>> {
+    let (mut parts, mut count) = (Vec::with_capacity(found.len()), None);
+    for found in found {
+        match found? {
+            OfTableRead::Records(part) => parts.push(part),
+            OfTableRead::Count(own) => count = Some(own),
         }
     }
-    for (table, count) in tables.iter().zip(counts) {
-        let places = || table.iter().flat_map(|part| &part.files);
-        // The numbers of the records go up from one part to the next too.
-        let ends = places().filter_map(|places| places.numbered.ends(places.rows));
-        let rows: usize = places().map(|places| places.rows).sum();
-        if !ends.is_sorted_by(|(_, last), (first, _)| last < first)
-            || count.is_some_and(|count| count != rows)
-        {
-            return Err(GiveUp);
-        }
+    // The numbers of the records go up from one part to the next too.
+    let places = || parts.iter().flat_map(|part: &Part| &part.files);
+    let ends = places().filter_map(|places| places.numbered.ends(places.rows));
+    let is_sorted = ends.is_sorted_by(|(_, last), (first, _)| (*last as i64) < *first as i64);
+    let rows: usize = places().map(|places| places.rows).sum();
+    match is_sorted && count.is_none_or(|count| count == rows) {
+        true => Ok(parts),
+        false => Err(GiveUp),
     }
-    let most = tables.iter().map(Vec::len).max().unwrap_or(0);
-    let mut tables: Vec<_> = tables.into_iter().map(Vec::into_iter).collect();
-    let next = |_| {
-        let tables = tables.iter_mut().zip(readers);
-        let next =
-            tables.map(|(table, reader)| table.next().unwrap_or_else(|| reader.no_records()));
-        next.collect()
-    };
-    Ok((0..most).map(next).collect())
 }
 
 /// How many decoded batches of an Arrow file wait for a thread at most.
@@ -828,7 +905,7 @@ fn whole_sheet(
         true => Ok(Records {
             parts,
             workbook: Some(workbook),
-            failure: None,
+            ..Records::default()
         }),
         false => Err(GiveUp),
     }

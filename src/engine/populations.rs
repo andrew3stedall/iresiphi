@@ -513,6 +513,7 @@ mod tests {
         let steps = Steps {
             before: vec!["/".into()],
             first: 0,
+            is_signed: false,
         };
         let places = Places::new(steps, vec![reference], vec![vec![read]]);
         let names = Arc::new(vec!["on".to_owned()]);

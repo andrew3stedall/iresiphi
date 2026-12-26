@@ -1,9 +1,9 @@
 //! Read whole sources into columns, on all threads of a run.
 //!
-//! CSV, JSON, NDJSON, Parquet and Arrow files are only read here, and what is wrong with one
-//! is found and said here.
+//! All files but workbooks are only read here, and what is wrong with one is found and said
+//! here.
 //!
-//! For databases and workbooks this is the fast way to read a large source, and not the only one.
+//! For workbooks this is the fast way to read a large source, and not the only one.
 //! It reads what large files mostly are: valid, within every limit, each record with an
 //! identity of its own. For anything else it gives a source up without saying why. The source
 //! is then read record by record into the same columns, which finds what is wrong and says
@@ -287,7 +287,8 @@ impl Group<'_> {
 
 /// Whether files of an adapter are only read here.
 pub(super) fn has_one_reader(adapter: Adapter) -> bool {
-    matches!(adapter, Adapter::Csv | Adapter::Parquet | Adapter::Arrow) || adapter.reads_json()
+    use Adapter::{Arrow, Csv, Json, Ndjson, Parquet, Sqlite};
+    matches!(adapter, Csv | Json | Ndjson | Parquet | Arrow | Sqlite)
 }
 
 /// The sources of a run that may be read by column, by the files they read. Adds those that
@@ -366,18 +367,6 @@ fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -
             group.skips = skips.collect();
         }
     }
-    // Sources that read a database all see the same bytes of it, so either all of them are
-    // read here or none is.
-    let whole = |group: &Group<'_>| {
-        let documents: Vec<_> = document_keys(group.sources[0].1).collect();
-        let reads = |source: &&Source| {
-            let mut own = document_keys(&reader.bindings[&source.id]);
-            own.any(|document| documents.contains(&document))
-        };
-        let readers = reader.recipe.sources.iter().filter(reads).count();
-        group.has_one_reader() || !group.shares_bytes() || readers == group.sources.len()
-    };
-    groups.retain(whole);
     groups
 }
 
@@ -387,10 +376,7 @@ fn readable<'a>(
     source: &'a Source,
     binding: &Binding,
 ) -> Option<(Layout, Cow<'a, Source>, Formats, Arc<str>)> {
-    let remote_sqlite = binding.adapter == Adapter::Sqlite
-        && binding.path.iter().any(|file| cloud_uri(file).is_some());
-    if remote_sqlite
-        || reader.plan.pushed.contains_key(&source.id)
+    if reader.plan.pushed.contains_key(&source.id)
         || reader.plan.transfers.contains_key(&source.id)
         || source.projection.fields.is_empty() && !has_one_reader(binding.adapter)
     {
@@ -404,7 +390,9 @@ fn readable<'a>(
         // It has formats of its own.
         Layout::Csv(..) => {}
         // What is wrong with them is said once the first file is open.
-        Layout::Arrays => formats = Formats::from_binding(source, binding).unwrap_or_default(),
+        Layout::Arrays | Layout::Tables => {
+            formats = Formats::from_binding(source, binding).unwrap_or_default()
+        }
         Layout::Json(unfit) => match fit(source, binding) {
             Ok(read) => (projected, formats) = read,
             Err(error) => *unfit = Some(Box::new(error)),
@@ -543,15 +531,7 @@ fn read_groups(
             reading.begin(crew, &done);
         }
     });
-    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let shared = groups.iter().filter(|group| group.shares_bytes());
-    for group in shared.filter(|group| !group.has_one_reader()) {
-        let ids = group.sources.iter().map(|(source, _)| &source.id);
-        if !ids.clone().all(|id| done.contains_key(id)) {
-            ids.for_each(|id| drop(done.remove(id)));
-        }
-    }
-    done
+    done.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
 type Outcomes = Mutex<BTreeMap<String, Outcome>>;
@@ -629,8 +609,13 @@ struct Reading<'a, 'r> {
 struct Done {
     parts: Vec<Vec<Part>>,
     files: Vec<ReadOf>,
-    /// What is wrong with the last of the files.
-    failure: Option<Failure>,
+    /// What is wrong with the last of the files for each source at a position.
+    failures: BTreeMap<usize, Failure>,
+}
+
+/// What is wrong with a file that one source reads, or that all read as one.
+fn of_one(failure: Option<Failure>) -> BTreeMap<usize, Failure> {
+    failure.map(|failure| (0, failure)).into_iter().collect()
 }
 
 struct ReadOf {
@@ -641,6 +626,8 @@ struct ReadOf {
     parse_us: u64,
     /// Only of a workbook.
     workbook: Option<Workbook>,
+    /// How many records a database says each source has. Empty for other files.
+    counts: Vec<usize>,
     object_version: Option<serde_json::Value>,
 }
 
@@ -653,6 +640,7 @@ impl ReadOf {
             access_us: 0,
             parse_us: 0,
             workbook: None,
+            counts: Vec::new(),
             object_version: None,
         }
     }
@@ -681,7 +669,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         let gather = Gather::new(self.jobs.len(), move |crew, read: Vec<Read<Done>>| {
             let mut all = Vec::with_capacity(read.len());
             for one in read {
-                let is_wrong = one.as_ref().is_ok_and(|one| one.failure.is_some());
+                let is_wrong = one.as_ref().is_ok_and(|one| !one.failures.is_empty());
                 if self.group.is_joint() && (one.is_err() || is_wrong) {
                     // Each of the sources is read by itself then.
                     return;
@@ -693,7 +681,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     return;
                 };
                 all.push(one);
-                if all.last().is_some_and(|one| one.failure.is_some()) {
+                if all.last().is_some_and(|one| !one.failures.is_empty()) {
                     break;
                 }
             }
@@ -860,6 +848,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             access_us,
             parse_us,
             workbook: None,
+            counts: Vec::new(),
             object_version: None,
         });
         let mut files: Vec<_> = files.collect();
@@ -880,7 +869,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         Ok(Done {
             files,
             parts: vec![parts],
-            failure,
+            failures: of_one(failure),
         })
     }
 

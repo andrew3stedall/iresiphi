@@ -98,9 +98,9 @@ Most files are read by `adapters/by_column.rs`, all of them on every thread of t
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 
-CSV, JSON, NDJSON, Parquet and Arrow files have no other reader. Their pieces are read at the
-same time and put in order, by `pieces.rs` for CSV files and by `json.rs` for documents, so what
-is wrong first in the source is reported, whichever thread was faster. `joining.rs` and
+CSV, JSON, NDJSON, Parquet, Arrow and SQLite files have no other reader. Their pieces are read
+at the same time and put in order, by `pieces.rs` for CSV files and by `json.rs` for documents,
+so what is wrong first in the source is reported, whichever thread was faster. `joining.rs` and
 `checks.rs` say what is wrong with the table.
 
 - `csv.rs` reads many records at once, and one at a time where some are not written right or
@@ -109,17 +109,20 @@ is wrong first in the source is reported, whichever thread was faster. `joining.
   `json/wanted.rs` says what the sources take from a document. `json/unnoted.rs` reads any
   value that the notes have no case for, and `json/scalars.rs` the ones without others inside.
 - `arrays.rs` takes whole columns of a Parquet or Arrow file with nothing wrong in it, and
-  `arrays/by_record.rs` reads any other from its start. `one_by_one.rs` puts such records into
-  the columns, and keeps what is wrong with them.
+  `arrays/by_record.rs` reads any other from its start.
+- `tables.rs` takes the records of a table from the pages of the file, and `tables/by_record.rs`
+  asks SQLite for those of a view, or of a table that has anything unusual in it.
+- `one_by_one.rs` puts the records that are read one at a time into the columns, and keeps what
+  is wrong with them.
 - `failed_rows.rs` keeps the records of a document whose values are wrong until the document is
   known to be valid. When it is not, `json/wrong.rs` goes through it again to say why.
 - Sources with the same documents read them together. When something is wrong, each source reads
   them again by itself, because the same document can be right for another.
 
-The readers of the other formats do not say what is wrong with a file. When one meets anything
-invalid or unusual it gives the source up, and the modules below read it one record at a time.
-They report the error, if there is one, with the record and the field. They also read what
-comes from elsewhere, such as a database server. Cloud files are fetched once and their bytes
+The reader of workbooks does not say what is wrong with one. When it meets anything invalid or
+unusual it gives the source up, and the modules below read it one record at a time. They report
+the error, if there is one, with the record and the field. They also read what comes from
+elsewhere, such as a database server. Cloud files are fetched once and their bytes
 are reused if the fast reader gives up. `column_rows.rs` puts their records into the same
 columns, so nothing after this step depends on which way a source was read.
 
@@ -130,9 +133,10 @@ the order of the recipe and file by file, although they were read at the same ti
 - `loading.rs` reads one source's files in order, and `files.rs` opens each file or takes
   the bytes of a `Document` as they are. `decode.rs` collects decoded records and their
   value errors in file order, and `budgets.rs` checks the byte limits shared across sources.
-- `xlsx.rs` or `sqlite.rs` decodes it. `csv.rs` takes a CSV file apart one record at a time, for
+- `xlsx.rs` decodes a workbook. `sqlite.rs` opens a database and asks it for tables, for
+  `by_column/tables.rs` and for `inspect`. `csv.rs` takes a CSV file apart one record at a time, for
   `by_column/csv.rs` and for `inspect`, and `json.rs` has what both know of JSON documents.
-  A SQLite file is held once and shared by every connection.
+  `snapshots.rs` opens each database once, and every connection shares its bytes.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection
   and executes pushed eligibility filters and lookup key transfers.
   `columnar.rs` opens Parquet and Arrow IPC files and checks their columns, for

@@ -70,7 +70,6 @@ impl Files {
             bindings,
             policy,
             plan: &plan,
-            snapshots: &BTreeMap::new(),
             cancel: &AtomicBool::new(false),
         };
         let sizes = Sizes {

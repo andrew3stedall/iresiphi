@@ -6,6 +6,7 @@ use super::lock;
 use crate::columns::Part;
 use crate::model::*;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Mutex;
 
 /// Why nothing after a place in a file can be read, once it is known how many elements the
@@ -169,9 +170,10 @@ impl Progress {
         lock(&self.0).held.insert(place, least);
     }
 
-    /// Forget the pieces of a file, which is read again.
-    pub(super) fn again(&self, file: usize) {
-        lock(&self.0).held.retain(|place, _| place.0 != file);
+    /// Forget these pieces of a file, which are read again.
+    pub(super) fn again(&self, file: usize, pieces: Range<usize>) {
+        let is_other = |place: &Place| place.0 != file || !pieces.contains(&place.1);
+        lock(&self.0).held.retain(|place, _| is_other(place));
     }
 
     /// Note what else was found in a piece.

@@ -85,7 +85,6 @@ fn compare_files(
         bindings: &bindings,
         policy: &policy,
         plan: &plan,
-        snapshots: &BTreeMap::new(),
         cancel: &AtomicBool::new(false),
     };
     let hashing = Hashing::new(threads - 1);

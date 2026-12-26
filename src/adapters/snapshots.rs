@@ -7,44 +7,26 @@ use super::{
     files::{CloudInputs, open_permitted, read_bytes},
     io_error,
     json::json_preflight,
-    micros,
     ndjson::json_document,
     sqlite, tag_source,
 };
 use crate::model::*;
 use bytes::Bytes;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// One admitted immutable SQLite image for each exact declared path spelling. It is
-/// held once: `conn` and the connections of later reads all read `bytes` in place.
-pub(super) struct SqliteSnapshot {
-    pub(super) owner: String,
-    pub(super) access_us: u64,
-    pub(super) bytes: Bytes,
-    pub(super) fingerprint: String,
-    /// Queried by one thread at a time.
-    pub(super) conn: Mutex<sqlite::ImageConnection>,
-}
-
-impl SqliteSnapshot {
-    pub(super) fn conn(&self) -> MutexGuard<'_, sqlite::ImageConnection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// Open the databases that sources of the run read, unless the sources in `read` have read
-/// them already.
-pub(super) fn sqlite_snapshots(
+/// Open the databases that sources of the run read, by the path that names each, unless the
+/// sources in `read` have read them already.
+pub(super) fn open_databases(
     recipe: &Recipe,
     bindings: &Bindings,
     policy: &Policy,
     read: &BTreeSet<String>,
     total: &mut usize,
     cancel: &AtomicBool,
-) -> Result<BTreeMap<Vec<u8>, SqliteSnapshot>> {
-    let mut snapshots = BTreeMap::new();
+) -> Result<BTreeMap<Vec<u8>, sqlite::ImageConnection>> {
+    let mut databases = BTreeMap::new();
     for source in &recipe.sources {
         let binding = bindings
             .get(&source.id)
@@ -52,6 +34,7 @@ pub(super) fn sqlite_snapshots(
         if binding.adapter != Adapter::Sqlite || read.contains(&source.id) {
             continue;
         }
+        let subject = |error| tag_source(error, &source.id);
         let path = binding.path.first();
         let admitted = || -> Result<()> {
             check_settings(binding)?;
@@ -62,28 +45,16 @@ pub(super) fn sqlite_snapshots(
                 "encoded file bytes",
             )
         };
-        admitted().map_err(|e| tag_source(e, &source.id))?;
-        let key = path.as_os_str().as_encoded_bytes().to_vec();
-        if !snapshots.contains_key(&key) {
-            let accessed = std::time::Instant::now();
-            let bytes = read_bytes(&path.clone().into(), policy, total, cancel)
-                .map_err(|e| tag_source(e, &source.id))?;
-            let bytes = Bytes::from(Arc::unwrap_or_clone(bytes));
-            let fingerprint = crate::digest::sha256_hex(&bytes);
-            let conn = sqlite::open(&bytes).map_err(|e| tag_source(e, &source.id))?;
-            snapshots.insert(
-                key,
-                SqliteSnapshot {
-                    owner: source.id.clone(),
-                    access_us: micros(accessed),
-                    bytes,
-                    fingerprint,
-                    conn: Mutex::new(conn),
-                },
-            );
+        admitted().map_err(subject)?;
+        if let Entry::Vacant(database) =
+            databases.entry(path.as_os_str().as_encoded_bytes().to_vec())
+        {
+            let bytes = read_bytes(&path.clone().into(), policy, total, cancel).map_err(subject)?;
+            let image = Bytes::from(Arc::unwrap_or_clone(bytes));
+            database.insert(sqlite::open(&image).map_err(subject)?);
         }
     }
-    Ok(snapshots)
+    Ok(databases)
 }
 
 /// What tells the documents of a run apart: the file, and how it is read.

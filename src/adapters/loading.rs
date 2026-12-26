@@ -10,8 +10,8 @@ use super::{
     identities::check_identities,
     leave_out::LEAVE_OUT,
     micros,
-    snapshots::{SqliteSnapshot, document_keys},
-    sqlite, tag_source,
+    snapshots::document_keys,
+    tag_source,
     xlsx::read_xlsx,
 };
 use crate::fingerprints::Fingerprint;
@@ -84,17 +84,13 @@ pub(super) struct SourceReader<'a> {
     pub(super) bindings: &'a Bindings,
     pub(super) policy: &'a Policy,
     pub(super) plan: &'a crate::placement::Plan,
-    pub(super) snapshots: &'a BTreeMap<Vec<u8>, SqliteSnapshot>,
     pub(super) cancel: &'a AtomicBool,
     pub(super) cloud: &'a CloudInputs,
 }
 
 /// The bytes of one file of a source, and what opening them took.
-struct Opened<'a> {
+struct Opened {
     object_version: Option<serde_json::Value>,
-    /// The database the bytes were opened as, for a SQLite source.
-    database: Option<&'a SqliteSnapshot>,
-    /// The bytes to decode, or none for a SQLite source: its snapshot holds them.
     file: Arc<Vec<u8>>,
     /// Bytes of the file itself.
     size: usize,
@@ -102,14 +98,7 @@ struct Opened<'a> {
     access_us: u64,
 }
 
-impl Opened<'_> {
-    fn bytes(&self) -> &[u8] {
-        match self.database {
-            Some(database) => &database.bytes[..],
-            None => &self.file,
-        }
-    }
-
+impl Opened {
     /// What reading the file found, except how many records it collected.
     fn into_read(self, binding: &Binding, left_out: usize, parsing: std::time::Instant) -> OneRead {
         OneRead {
@@ -162,7 +151,7 @@ struct OneRead {
 
 impl Reading<'_> {
     /// What the references of the records of file `number` start from.
-    fn reference(&self, opened: &Opened<'_>, number: usize) -> SourceReference {
+    fn reference(&self, opened: &Opened, number: usize) -> SourceReference {
         SourceReference {
             source: self.source.id.as_str().into(),
             binding: Arc::clone(&self.identity),
@@ -283,7 +272,7 @@ impl SourceReader<'_> {
     fn decode(
         &self,
         reading: &Reading<'_>,
-        opened: &Opened<'_>,
+        opened: &Opened,
         reference: &SourceReference,
         used: &mut Used,
         rows: &mut dyn RowSink,
@@ -294,7 +283,7 @@ impl SourceReader<'_> {
             admission: policy,
             ..
         } = *reading;
-        let (bytes, cancel) = (opened.bytes(), self.cancel);
+        let (bytes, cancel) = (&**opened.file, self.cancel);
         match binding.adapter {
             Adapter::Xlsx => read_xlsx(
                 source,
@@ -319,12 +308,7 @@ impl SourceReader<'_> {
         used: &mut Used,
         collector: &mut ColumnCollector<'_>,
     ) -> Result<OneRead> {
-        let Reading {
-            source,
-            binding,
-            admission,
-            ..
-        } = *reading;
+        let binding = reading.binding;
         if binding.adapter == Adapter::Postgres {
             return self.read_postgres(reading, transfer.take(), used, collector);
         }
@@ -337,32 +321,13 @@ impl SourceReader<'_> {
                 "Snowflake requires the snowflake build feature",
             ));
         }
-        let opened = self.open(source, binding, path, used)?;
+        let opened = self.open(path, used)?;
         let parsing = std::time::Instant::now();
         let reference = reading.reference(&opened, number);
         let before = collector.count();
-        let mut scanned = None;
-        let mut left_out = 0;
-        if let Some(database) = opened.database {
-            let total_rows = sqlite::read(
-                source,
-                binding,
-                &database.conn(),
-                &reference,
-                admission,
-                self.cancel,
-                collector,
-            )?;
-            scanned = Some(Scanned {
-                total_rows,
-                placement: None,
-            });
-        } else {
-            left_out = self.decode(reading, &opened, &reference, used, collector)?;
-        }
+        let left_out = self.decode(reading, &opened, &reference, used, collector)?;
         let mut read = opened.into_read(binding, left_out, parsing);
         read.file.rows = collector.count() - before;
-        read.scanned = scanned;
         Ok(read)
     }
 
@@ -507,44 +472,19 @@ impl SourceReader<'_> {
         }))
     }
 
-    /// Read a file `source` is bound to, or find it among those that several
-    /// sources read. The time it took counts for one source only.
-    fn open(
-        &self,
-        source: &Source,
-        binding: &Binding,
-        path: &SourceFile,
-        used: &mut Used,
-    ) -> Result<Opened<'_>> {
+    /// Read a file that a source is bound to.
+    fn open(&self, path: &SourceFile, used: &mut Used) -> Result<Opened> {
         let opening = std::time::Instant::now();
-        let time_of = |owner: &str, us: u64| if owner == source.id { us } else { 0 };
-        if binding.adapter == Adapter::Sqlite
-            && let Some(database) = self
-                .snapshots
-                .get(path.name().as_os_str().as_encoded_bytes())
-        {
-            return Ok(Opened {
-                object_version: None,
-                database: Some(database),
-                file: Arc::default(),
-                size: database.bytes.len(),
-                fingerprint: database.fingerprint.clone(),
-                access_us: time_of(&database.owner, database.access_us),
-            });
-        }
+        let input = &mut used.input;
         let Input {
             bytes: file,
             fingerprint,
             object_version,
-        } = self
-            .cloud
-            .read(path, self.policy, &mut used.input, self.cancel)?;
-        let size = file.len();
+        } = self.cloud.read(path, self.policy, input, self.cancel)?;
         Ok(Opened {
             object_version,
-            database: None,
             fingerprint,
-            size,
+            size: file.len(),
             file,
             access_us: micros(opening),
         })

@@ -7,7 +7,7 @@ use super::{
     check_cancel,
     files::{CloudInputs, cloud_uri, open_permitted},
     loading::{Load, Outcome, SourceReader},
-    snapshots::{check_nested, nested_snapshots, sqlite_snapshots},
+    snapshots::{check_nested, nested_snapshots, open_databases},
     tag_source,
     xlsx_package::check_declared_size,
 };
@@ -64,7 +64,6 @@ fn materialize_sources(
         bindings,
         policy,
         plan: &plan,
-        snapshots: &BTreeMap::new(),
         cancel,
         cloud: &CloudInputs::default(),
     };
@@ -102,7 +101,8 @@ pub(super) fn read_all(
     run.cloud.keep(&remote);
     let mut used = Used::default();
     check_sizes(recipe, bindings, policy, &read, cancel)?;
-    let snapshots = sqlite_snapshots(recipe, bindings, policy, &read, &mut used.input, cancel)?;
+    // What is wrong with a database is said before anything about the records of one source.
+    open_databases(recipe, bindings, policy, &read, &mut 0, cancel)?;
     check_nested(recipe, bindings)?;
     let is_wrong = |source: &Source| {
         let outcome = by_column.get(&source.id);
@@ -113,17 +113,13 @@ pub(super) fn read_all(
         // about the records of one source.
         nested_snapshots(recipe, bindings, policy, &read, &mut 0, cancel, run.cloud)?;
     }
-    let reader = SourceReader {
-        snapshots: &snapshots,
-        ..*run
-    };
     let mut kept = Kept::default();
     for source in reading_order(recipe, plan) {
         check_cancel(cancel).map_err(|e| tag_source(e, &source.id))?;
         let binding = &bindings[&source.id];
         let load = match by_column.remove(&source.id) {
             Some(outcome) => outcome.counted(source, binding, &mut used, &policy.limits)?,
-            None => reader.load(source, binding, &kept.rows, &mut used)?,
+            None => run.load(source, binding, &kept.rows, &mut used)?,
         };
         kept.add(source, load);
     }

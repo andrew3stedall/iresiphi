@@ -810,6 +810,7 @@ mod tests {
         let steps = Steps {
             before: vec!["/".into()],
             first: 0,
+            is_signed: false,
         };
         let places = Places::new(steps, vec![reference], vec![vec![read]]);
         let columns = columns.into_iter().map(Building::finish).collect();

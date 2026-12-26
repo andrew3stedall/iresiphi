@@ -18,6 +18,7 @@ use crate::columns::{
 use crate::held::{ColumnRows, HeldRows};
 use crate::model::*;
 use crate::parallel::Crew;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// A column of a source, or where its records are, as the threads read it in parts.
@@ -35,11 +36,11 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// Make a table for each source from what the threads read.
     pub(super) fn join(&'a self, crew: &Crew<'a>, read: Vec<Done>, done: &'a Outcomes) {
         let mut files = Vec::with_capacity(self.group.files.len());
-        let mut failure = None;
+        let mut failures = BTreeMap::new();
         let mut of_source: Vec<Vec<Part>> = self.group.sources.iter().map(|_| vec![]).collect();
         for one in read {
             files.extend(one.files);
-            failure = one.failure.map(|failure| (files.len() - 1, failure));
+            failures = one.failures;
             for parts in one.parts {
                 for (all, part) in of_source.iter_mut().zip(parts) {
                     all.push(part);
@@ -55,7 +56,10 @@ impl<'a, 'r> Reading<'a, 'r> {
                 rows[part.file] += part.rows;
             }
             let mut failure = match self.group.has_one_reader() {
-                true => self.beyond_rows(at, &rows, failure.take()),
+                true => {
+                    let failure = failures.remove(&at);
+                    self.beyond_rows(at, &rows, failure.map(|failure| (files.len() - 1, failure)))
+                }
                 false => None,
             };
             let count = rows.iter().sum::<usize>();
@@ -167,6 +171,7 @@ impl<'a, 'r> Reading<'a, 'r> {
 
     /// How the records of a source are located in its documents.
     fn steps(&self, at: usize) -> Steps {
+        let is_signed = self.group.adapter == Adapter::Sqlite;
         // The number of a record is that of its line, or of its row in the sheet.
         let (before, header) = match &self.group.layout {
             Layout::Csv(dialect, _) => {
@@ -183,6 +188,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         Steps {
             before: vec![before],
             first: header + 1,
+            is_signed,
         }
     }
 
@@ -200,6 +206,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         Steps {
             before: std::iter::once(first).chain(each).collect(),
             first: lines.into(),
+            is_signed: false,
         }
     }
 
@@ -271,7 +278,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             fingerprint: String::new(),
             bytes_read: reads.iter().map(|file| file.bytes_read).sum(),
             shared_read: self.reader.shared_with(source, binding, document),
-            rows: table.len(),
+            rows: files[0].counts.get(at).copied().unwrap_or(table.len()),
             left_out: says.then(|| left_out.iter().sum()),
             files: if reads.len() > 1 { reads } else { Vec::new() },
             scanned_rows: None,
