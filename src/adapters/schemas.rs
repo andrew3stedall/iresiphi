@@ -19,7 +19,7 @@ use super::{
     xlsx_settings::{XlsxSettings, xlsx_settings},
 };
 use crate::model::*;
-use calamine::{Reader, Xlsx};
+use calamine::Xlsx;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -262,7 +262,7 @@ fn inspect_csv(
     Ok(())
 }
 
-/// Check that the header row of the declared sheet names every declared column once.
+/// Check that the header row of the declared cells names every declared column once.
 /// Cells are read one by one, and none after that row.
 fn inspect_xlsx(
     source: &Source,
@@ -272,14 +272,9 @@ fn inspect_xlsx(
 ) -> Result<()> {
     let mut book: Xlsx<_> =
         calamine::open_workbook_from_rs(Cursor::new(bytes)).map_err(xlsx_reader_error)?;
-    if !book.sheet_names().iter().any(|n| *n == settings.sheet) {
-        return Err(err(
-            "INVALID_BINDING",
-            format!("declared XLSX sheet {} does not exist", settings.sheet),
-        ));
-    }
+    let place = settings.wanted.find(&mut book, bytes)?;
     let mut cells = book
-        .worksheet_cells_reader(&settings.sheet)
+        .worksheet_cells_reader(&place.sheet)
         .map_err(xlsx_reader_error)?;
     let mut headers = BTreeSet::new();
     let mut decoded = 0usize;
@@ -289,12 +284,12 @@ fn inspect_xlsx(
             decoded <= policy.limits.worksheet_cells,
             "decoded worksheet cells",
         )?;
-        let (row, _) = cell.get_position();
-        if row > settings.header_row {
+        let (row, column) = cell.get_position();
+        if row > place.header_row {
             break;
         }
         let name = match cell.get_value() {
-            _ if row < settings.header_row => continue,
+            _ if row < place.header_row || !place.has_column(column) => continue,
             calamine::DataRef::String(name) => name.clone(),
             calamine::DataRef::SharedString(name) => (*name).to_owned(),
             _ => continue,

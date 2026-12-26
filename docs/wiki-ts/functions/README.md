@@ -13,7 +13,7 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 | [`csv`](#csv) | `csv(path, {headerRow?, encoding?, delimiter?, quote?, nullTokens?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a CSV file. |
 | [`json`](#json) | `json(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a JSON file, or JSON held in memory (array path declared on `source()`). |
 | [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
-| [`xlsx`](#xlsx) | `xlsx(path, {sheet, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?})` | Bind one sheet of an Excel workbook. |
+| [`xlsx`](#xlsx) | `xlsx(path, {sheet?, range?, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?})` | Bind one sheet of an Excel workbook. |
 | [`sqlite`](#sqlite) | `sqlite(path, {table, timezone?})` | Bind one ordinary rowid table of a SQLite database. |
 | [`parquet`](#parquet) | `parquet(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind a Parquet file. |
 | [`arrow`](#arrow) | `arrow(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind an Arrow IPC file or stream. |
@@ -145,7 +145,8 @@ rsp.ndjson(path: Files, formats?: Formats): Binding
 rsp.xlsx(
   path: Files,
   options: {
-    sheet: string;
+    sheet?: string | number; // name, or 1-based position
+    range?: string; // a named range or Excel table
     headerRow?: number; // default 1 (1-based)
     decimalQuantization?: {[field: string]: {scale: number | bigint; rounding: Rounding}};
     excelDates?: string[];
@@ -154,7 +155,8 @@ rsp.xlsx(
 ): Binding
 ```
 
-- Without `sheet` it names the whole workbook, which only [`inspect`](#inspect) takes. `run` does not compile with it.
+- `run` needs a `sheet`, a `range`, or both. With a `range`, only its cells are read, and `headerRow` counts from its first row. See [the rules](../../preview.md#xlsx-quantization-cached-values-and-limits).
+- Without either it names the whole workbook, which only [`inspect`](#inspect) takes. `run` does not compile with it.
 - Excel stores numeric cells as binary floats; any `decimal()` field read from numeric cells must declare an entry in `decimalQuantization` (otherwise fails with `XLSX_QUANTIZATION_REQUIRED`).
 - `excelDates` lists `date()` fields stored as Excel date serials rather than as text.
 - `dateFormat` and `numberFormat` are for the cells that hold text.
@@ -238,7 +240,7 @@ console.log(table.key?.unique, table.notes);
 ```
 
 - `reads_as` lists every type that reads all values of a column, the likeliest first, with the settings the file then needs. `{type: 'decimal', number_format: {thousands: ','}}` is read with `numberFormat: {thousands: ','}`. Several can fit, and none is chosen for you.
-- Leave out the `sheet` of a workbook or the `table` of a database to look at all of them. Each level of a nested JSON file is a table, with the `arrays` that lead to it.
+- Leave out the `sheet` of a workbook or the `table` of a database to look at all of them. A sheet has its named ranges and tables in `ranges`. Each level of a nested JSON file is a table, with the `arrays` that lead to it.
 - `notes` are the rows and columns that a run would refuse or might misread, such as a total, each with the setting for it.
 - The report has no values of the file, unless `policy` sets `diagnostic_values: true`. Each column then has `samples`.
 - Counts are `bigint`, as in every report.
