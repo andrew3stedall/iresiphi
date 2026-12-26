@@ -19,6 +19,7 @@ use super::{
     arrays::{ArraysCase, arrays_case, faulty_arrays},
     databases::{TablesCase, database, faulty_tables},
     faulty, faulty_json, seeded,
+    workbooks::{BooksCase, faulty_books},
 };
 use crate::adapters::{
     bindings::binding_identity,
@@ -88,6 +89,7 @@ fn input_of(name: &str) -> Input {
     match kind {
         "arrays" => arrays_case(seed).0.into(),
         "faulty arrays" => faulty_arrays(seed).0.into(),
+        "faulty books" => faulty_books(seed).0.into(),
         "faulty csv" => faulty(seed).0.into(),
         "faulty json" => faulty_json(seed).0.into(),
         "faulty tables" => faulty_tables(seed).0.into(),
@@ -133,6 +135,17 @@ impl From<TablesCase> for Input {
             adapter: Adapter::Sqlite,
             settings: case.settings,
             files: vec![case.file],
+        }
+    }
+}
+
+impl From<BooksCase> for Input {
+    fn from(case: BooksCase) -> Self {
+        Self {
+            sources: case.sources,
+            adapter: Adapter::Xlsx,
+            settings: case.settings,
+            files: case.files,
         }
     }
 }
@@ -422,6 +435,11 @@ fn faulty_arrays_are_refused_as_they_were() {
 #[test]
 fn faulty_tables_are_refused_as_they_were() {
     check_faulty("faulty tables", |seed| faulty_tables(seed).1);
+}
+
+#[test]
+fn faulty_books_are_refused_as_they_were() {
+    check_faulty("faulty books", |seed| faulty_books(seed).1);
 }
 
 #[test]

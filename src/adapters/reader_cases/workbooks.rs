@@ -79,7 +79,12 @@ pub(in crate::adapters) fn workbook(text: &[u8]) -> Vec<u8> {
             .into_bytes(),
         ),
     ];
-    let mut all = related("rId1", "worksheet", "worksheets/sheet1.xml");
+    // Where a sheet is does not have to be where Excel writes it.
+    let path = match has(b'n') {
+        true => "xl/Pages/first.xml",
+        false => "xl/worksheets/sheet1.xml",
+    };
+    let mut all = related("rId1", "worksheet", path.strip_prefix("xl/").unwrap());
     if has(b's') {
         all += &related("rId2", "worksheet", "worksheets/sheet2.xml");
     }
@@ -106,11 +111,7 @@ pub(in crate::adapters) fn workbook(text: &[u8]) -> Vec<u8> {
     ];
     let more = more.into_iter().filter(|(extra, ..)| has(*extra));
     parts.extend(more.map(|(_, name, bytes)| (name, bytes)));
-    let names = [
-        "xl/worksheets/sheet1.xml",
-        "xl/sharedStrings.xml",
-        "xl/styles.xml",
-    ];
+    let names = [path, "xl/sharedStrings.xml", "xl/styles.xml"];
     parts.extend(names.into_iter().zip(own));
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, bytes) in parts {
@@ -845,4 +846,311 @@ pub(super) fn case(kind: usize, writer: &mut Writer) -> Case {
         adapter: Adapter::Xlsx,
         settings,
     }
+}
+
+/// Workbooks in which much is wrong, and what reads them.
+pub(in crate::adapters) struct BooksCase {
+    pub(in crate::adapters) sources: Vec<serde_json::Value>,
+    pub(in crate::adapters) settings: serde_json::Value,
+    pub(in crate::adapters) files: Vec<Vec<u8>>,
+}
+
+/// Workbooks in which much is wrong, and limits that some of them are beyond.
+pub(in crate::adapters) fn faulty_books(seed: u64) -> (BooksCase, Vec<(&'static str, usize)>) {
+    let mut random = Random((seed + 1) * 49_979_687);
+    (0..3).for_each(|_| _ = random.next());
+    let wrong = random.pick(&[30, 200, 2000, 100_000]);
+    let mut writer = Writer {
+        random,
+        style: Style { odd: 12, wrong },
+        text: String::new(),
+    };
+    let kind = writer.random.below(KINDS);
+    let Case {
+        mut files,
+        sources,
+        mut settings,
+        ..
+    } = case(kind, &mut writer);
+    let random = &mut writer.random;
+    let mut source = sources.into_iter().next().unwrap();
+    wrong_fields(random, &mut source);
+    let mut sources = vec![source];
+    if random.one_in(6) {
+        let mut other = sources[0].clone();
+        other["id"] = "other".into();
+        if random.one_in(3) {
+            let fields = other["projection"]["fields"].as_object_mut().unwrap();
+            fields.retain(|name, _| ["id", "name", "amount"].contains(&name.as_str()));
+        }
+        sources.insert(random.below(2), other);
+    }
+    if random.one_in(6) {
+        wrong_settings(random, &mut settings);
+    }
+    if random.one_in(3) {
+        for _ in 0..random.pick(&[1, 1, 3]) {
+            let file = random.below(files.len());
+            files[file] = wrong_xml(random, &files[file]);
+        }
+    }
+    if random.one_in(12) {
+        let file = random.below(files.len());
+        // The extras are last, and a workbook of plain texts has none.
+        if files[file].contains(NEXT_PART) {
+            files[file] += random.pick(&["n", "r", "x", "w"]);
+        }
+    }
+    let encoded = Case {
+        files,
+        sources: Vec::new(),
+        adapter: Adapter::Xlsx,
+        settings: serde_json::json!({}),
+    };
+    let mut files = encoded.encoded();
+    if random.one_in(20) {
+        let file = random.below(files.len());
+        let bytes = &mut files[file];
+        match random.below(6) {
+            0 => bytes.clear(),
+            1 => bytes.truncate(random.below(bytes.len())),
+            2 => bytes[..4].copy_from_slice(b"none"),
+            _ => {
+                let at = random.below(bytes.len());
+                bytes[at] ^= 1 << random.below(8);
+            }
+        }
+    }
+    let size: usize = files.iter().map(Vec::len).sum();
+    let mut limits = Vec::new();
+    if random.one_in(3) {
+        limits.push(random.pick(&[
+            ("field_bytes", 5),
+            ("field_bytes", 15),
+            ("field_bytes", 16),
+            ("field_bytes", 40),
+            ("lookup_rows", 2),
+            ("lookup_rows", 20),
+            ("xlsx_bytes", 1000),
+            ("xlsx_bytes", 4000),
+            ("xlsx_bytes", 8000),
+            ("xlsx_bytes", 16_000),
+            ("xlsx_bytes", 40_000),
+            ("worksheet_cells", 9),
+            ("worksheet_cells", 60),
+            ("worksheet_cells", 200),
+            ("worksheet_cells", 900),
+            ("batch_rows", 7),
+            ("file_bytes", size / 2),
+        ]));
+        if random.one_in(8) {
+            limits.push(("input_bytes", size.saturating_sub(1)));
+        }
+    }
+    let case = BooksCase {
+        sources,
+        settings,
+        files,
+    };
+    (case, limits)
+}
+
+/// Declare some fields other than their columns are.
+fn wrong_fields(random: &mut Random, source: &mut serde_json::Value) {
+    let fields = source["projection"]["fields"].as_object_mut().unwrap();
+    for field in fields.values_mut() {
+        if random.one_in(12) {
+            field["nullable"] = (field["nullable"] != true).into();
+        }
+        if random.one_in(80) {
+            let kind = ["string", "int64", "decimal", "date", "boolean", "timestamp"];
+            field["data_type"]["kind"] = random.pick(&kind).into();
+        }
+        if random.one_in(300) {
+            field["path"] = random.pick(&["missing", "/name", "Name"]).into();
+        }
+    }
+    if random.one_in(100) {
+        source["projection"]["array"] = "/items".into();
+    }
+}
+
+fn wrong_settings(random: &mut Random, settings: &mut serde_json::Value) {
+    let (name, value) = random.pick(&[
+        ("sheet", "\"None\""),
+        ("sheet", "1"),
+        ("sheet", "2"),
+        ("sheet", "0"),
+        ("range", "\"None\""),
+        ("range", "\"Middle\""),
+        ("range", "\"Top\""),
+        ("range", "3"),
+        ("header_row", "0"),
+        ("header_row", "1"),
+        ("header_row", "2"),
+        ("header_row", "9"),
+        ("header_row", "31"),
+        ("header_row", "1001"),
+        ("header_row", "null"),
+        ("excel_dates", "[\"name\"]"),
+        ("excel_dates", "[\"day\"]"),
+        ("excel_dates", "1"),
+        ("decimal_quantization", "{}"),
+        (
+            "decimal_quantization",
+            "{\"amount\":{\"scale\":39,\"rounding\":\"half_even\"}}",
+        ),
+        (
+            "decimal_quantization",
+            "{\"amount\":{\"scale\":38,\"rounding\":\"ceiling\"}}",
+        ),
+        ("timezone", "\"Europe/Nowhere\""),
+        ("date_format", "\"DD\""),
+        ("date_format", "{\"none\":\"DD/MM/YYYY\"}"),
+        ("number_format", "{\"thousands\":\",\"}"),
+        ("leave_out", "{\"none\":\"Total\"}"),
+        ("leave_out", "{\"name\":\"Total\"}"),
+        ("leave_out", "{\"id\":\"\"}"),
+        ("leave_out", "1"),
+        ("unknown", "1"),
+    ]);
+    let settings = settings.as_object_mut().unwrap();
+    match value {
+        "null" => drop(settings.remove(name)),
+        value => drop(settings.insert(name.into(), serde_json::from_str(value).unwrap())),
+    }
+}
+
+/// Write something wrong or unusual in the XML of the parts in `text`.
+fn wrong_xml(random: &mut Random, text: &str) -> String {
+    // Somewhere that `what` starts.
+    let find = |random: &mut Random, what: &str| {
+        let found: Vec<_> = text.match_indices(what).map(|(at, _)| at).collect();
+        (!found.is_empty()).then(|| random.pick(&found))
+    };
+    let end_of = |start: usize, what: &str| {
+        let end = text[start..].find(what)?;
+        Some(start + end + what.len())
+    };
+    let written = match random.below(8) {
+        0 => {
+            let mut files = [text.to_owned()];
+            let mut writer = Writer {
+                random: Random(random.next() | 1),
+                style: Style { odd: 9, wrong: 9 },
+                text: String::new(),
+            };
+            break_a_file(&mut files, &mut writer, b"<>/\"&;=12 rcvtA_\0");
+            let [text] = files;
+            // What is left of half a character.
+            return text.replace('\u{fffd}', "");
+        }
+        1 | 2 => find(random, "<").map(|at| {
+            let more = random.pick(&[
+                "<!-- a -->",
+                "<!DOCTYPE a>",
+                "<?a b?>",
+                "<![CDATA[x]]>",
+                "&unknown;",
+                "&amp;",
+                "&#1;",
+                "&#x110000;",
+                "\0",
+                " ",
+                "x",
+                "<f>1</f>",
+                "<f/>",
+                "<v/>",
+                "<v>1</v>",
+                "<c/>",
+                "<c r=\"B4\"/>",
+                "<c r=\"B4\"><v>7</v></c>",
+                "<row/>",
+                "<row r=\"3\"></row>",
+                "<is><t>x</t></is>",
+                "<si/>",
+                "<mergeCell ref=\"A1:B1\"/>",
+                "<dimension ref=\"A1:XFD1048576\"/>",
+                "<dimension ref=\"\"/>",
+                "<a xmlns=\"b\">",
+                "</a>",
+            ]);
+            format!("{}{more}{}", &text[..at], &text[at..])
+        }),
+        3..=5 => {
+            let (from, to) = random.pick(&[
+                (" r=\"", " r='"),
+                (" r=\"", " "),
+                (" r=\"", " r=\"$"),
+                (" r=\"", " r = \""),
+                (" r=\"", " x=\"1\" r=\""),
+                (" r=\"", " r=\"1\" r=\""),
+                (" r=\"", " t=\"n\" r=\""),
+                ("<c r=\"B", "<c r=\"A"),
+                ("<c r=\"B", "<c r=\"b"),
+                ("<c r=\"C", "<c r=\"XFD"),
+                ("<c r=\"C", "<c r=\"ZZZZZZZZZZZZZZZZZ"),
+                ("<c ", "<x:c "),
+                ("<c ", "<d "),
+                ("</c>", "</c >"),
+                ("</c>", ""),
+                ("</c>", "</c>\n "),
+                ("<v>", "<v >"),
+                ("<v>", "<v> "),
+                ("<v>", "<v>-"),
+                ("<v>", "<v>9"),
+                ("</v>", "</v><v>1</v>"),
+                ("</v>", "e5</v>"),
+                ("</v>", "</t>"),
+                ("<row ", "<rows "),
+                ("<row ", "<row\n"),
+                ("</row>", ""),
+                ("</row>", "</row>text"),
+                ("</row><row ", "</row><!-- --><row "),
+                (" t=\"s\"", " t=\"str\""),
+                (" t=\"s\"", " t='s'"),
+                (" t=\"inlineStr\"", " t=\"str\""),
+                (" t=\"inlineStr\"", ""),
+                (" t=\"b\"", " t=\"e\""),
+                (" t=\"n\"", " t=\"d\""),
+                (" s=\"1\"", " s=\"-1\""),
+                (" s=\"1\"", " s=\"7\""),
+                ("<t>", "<t xml:space=\"preserve\"> "),
+                ("<t>", "<t><b/>"),
+                ("<si>", "<si><phoneticPr/>"),
+                ("</si>", "</si> "),
+                ("<sheetData>", "<sheetData/>"),
+                ("<sheetData>", "<sheetData >"),
+                ("</sheetData>", "</sheetData><sheetData></sheetData>"),
+                ("</sheetData>", ""),
+                ("<worksheet ", "<dialogsheet "),
+                ("<worksheet ", "<x:worksheet xmlns:x=\"y\" "),
+                ("</worksheet>", "</worksheet><!-- -->"),
+                ("</worksheet>", "</worksheet><a/>"),
+                ("ref=\"A1", "ref=\"A1:Z99999"),
+                ("UTF-8", "UTF-16"),
+                ("UTF-8", "ISO-8859-1"),
+                ("numFmtId=\"14\"", "numFmtId=\"0\""),
+                ("<xf ", "<xf  "),
+                ("name ", "Total"),
+                ("name ", NOT_UTF8),
+            ]);
+            find(random, from).map(|at| format!("{}{to}{}", &text[..at], &text[at + from.len()..]))
+        }
+        // A row or a cell twice, or not at all.
+        6 | 7 => {
+            let (start, end) = random.pick(&[("<row ", "</row>"), ("<c ", "</c>")]);
+            find(random, start).and_then(|start| {
+                let end = end_of(start, end)?;
+                let own = &text[start..end];
+                let times = match random.one_in(2) {
+                    true => own.repeat(2),
+                    false => String::new(),
+                };
+                Some(format!("{}{times}{}", &text[..start], &text[end..]))
+            })
+        }
+        _ => unreachable!(),
+    };
+    written.unwrap_or_else(|| text.to_owned())
 }
