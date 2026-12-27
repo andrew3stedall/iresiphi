@@ -475,6 +475,7 @@ pub(super) fn unchanged(file: &File, before: &std::fs::Metadata) -> Result<()> {
     let signature = |file: &std::fs::Metadata| {
         use std::os::unix::fs::MetadataExt;
         (
+            (file.dev(), file.ino()),
             file.len(),
             file.mtime(),
             file.mtime_nsec(),

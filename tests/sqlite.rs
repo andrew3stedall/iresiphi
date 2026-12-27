@@ -757,3 +757,19 @@ fn a_journal_that_a_finished_write_left_behind_does_not_stop_a_run() {
         assert!(iresiphi::inspect(&fx.bindings["orders"], &[], &fx.policy).is_ok());
     }
 }
+
+#[test]
+fn a_database_in_wal_mode_is_refused_by_name_and_a_copy_of_it_is_read() {
+    let (mut fx, path, writer) = many_orders();
+    writer
+        .execute_batch("PRAGMA journal_mode = WAL; UPDATE orders SET net = '99.00'")
+        .unwrap();
+    let error = fx.failure();
+    assert_eq!(error.code, "INVALID_SQLITE");
+    assert!(error.message.contains("WAL"), "{error:?}");
+    let copy = path.with_file_name("copy.db");
+    let into = format!("VACUUM INTO '{}'", copy.display());
+    writer.execute_batch(&into).unwrap();
+    fx.bindings.get_mut("orders").unwrap().path = (&copy).into();
+    assert_eq!(prices(&fx), BTreeMap::from([("99.00".to_owned(), 5000)]));
+}

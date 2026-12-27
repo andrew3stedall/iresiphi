@@ -122,6 +122,10 @@ pub(super) fn read_settled<T>(
     check_journal(path)?;
     let read = read()?;
     check_journal(path)?;
+    // `read` opened the path by itself. When another database was put in its place meanwhile,
+    // the path does not have the file from before anymore, and the looks at the journal and
+    // the counter were not at the database that was read.
+    let mut file = open_permitted(path, roots)?;
     // A write that was taken back changes the times of the file, but not the counter. The
     // times of some file systems are too coarse to tell two writes apart.
     unchanged(&file, &before)?;
@@ -189,6 +193,16 @@ fn is_missing(path: &Path) -> bool {
 pub(super) fn open(image: &Bytes) -> Result<ImageConnection> {
     if image.is_empty() {
         return Err(err("INVALID_SQLITE", "the database file is empty"));
+    }
+    // SQLite itself only says that it cannot open the file.
+    if image.starts_with(b"SQLite format 3\0") && image.get(18..20).is_some_and(|v| v == [2, 2]) {
+        return Err(err(
+            "INVALID_SQLITE",
+            "the database is in WAL mode, and its newest changes can be in another file",
+        )
+        .with_remediation(
+            "Bind a copy in a rollback journal mode: make it with VACUUM INTO, or run PRAGMA journal_mode = DELETE on a backup.",
+        ));
     }
     let conn = Connection::open_in_memory().map_err(sql_error)?;
     let len = image.len() as rusqlite::ffi::sqlite3_int64;
@@ -602,6 +616,20 @@ mod tests {
             });
             assert_eq!(read.err().map(|e| e.code).as_deref(), code, "{write}");
         }
+    }
+
+    #[test]
+    fn a_database_that_is_replaced_during_a_read_is_noticed() {
+        let (dir, path, _conn) = written();
+        let (_other, new, _writer) = written();
+        // On the same file system, so that a rename puts it in place.
+        let beside = dir.path().canonicalize().unwrap().join("new.db");
+        std::fs::copy(&new, &beside).unwrap();
+        let read = read_settled(&path, std::slice::from_ref(&path), || {
+            std::fs::rename(&beside, &path).unwrap();
+            std::fs::read(&path).map_err(io_error)
+        });
+        assert_eq!(read.unwrap_err().code, "SOURCE_CHANGED");
     }
 
     #[test]
