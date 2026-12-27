@@ -119,7 +119,27 @@ PostgreSQL bindings reject `authority_host` and `imds_endpoint`. Configure Azure
 endpoints through `AZURE_AUTHORITY_HOST` and `AZURE_IMDS_ENDPOINT`. Read roots apply to
 Unix socket paths and to service and password files, including files selected by
 environment variables or home defaults. An Azure endpoint is an `https` address. An identity
-endpoint on the machine itself may use `http`.
+endpoint on the machine itself, at `localhost` or a loopback or link-local address, may use
+`http`.
+
+A policy with `allowed_database_targets` has only the read roots that it lists, so list what
+the connection reads too: the directory of the service file, of the `pgpass` file, of
+certificates and of `AZURE_FEDERATED_TOKEN_FILE`. That last one may be a symlink, as in
+Kubernetes, and then the file that it leads to has to be under a root. The others may not. A
+`~/.pgpass` that no root allows is passed over, and the connection is tried without a password.
+
+```python
+policy = rsp.policy(
+    read_roots="/home/reader/.pgpass", allowed_database_targets=["db.example.com:5432"],
+)
+```
+
+A binding can name any environment variable in `password_env`, and its value goes to the
+server. Whoever writes a binding can therefore send any variable of the process to a target
+that the policy allows, also without TLS. Allow only targets that you trust with them, and
+take bindings only from people who may read the environment. Every bound validation connects
+to an allowed server to read the types of the columns, also with `data_checks="none"`.
+`explain` connects to nothing.
 
 ## Recipes and runs
 

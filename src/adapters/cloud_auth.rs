@@ -363,10 +363,11 @@ pub(crate) async fn acquire_azure_entra_token(
         };
         let raw = value.to_str().ok_or_else(invalid)?;
         let parsed = url::Url::parse(raw).map_err(|_| invalid())?;
+        // Azure hosts give their identity service as any of these.
         let local = match parsed.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.octets() == [169, 254, 169, 254],
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_link_local(),
             Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            Some(_) => false,
+            Some(url::Host::Domain(name)) => name == "localhost",
             None => return Err(invalid()),
         };
         if !parsed.username().is_empty()
@@ -381,22 +382,21 @@ pub(crate) async fn acquire_azure_entra_token(
         }
         Ok(Some(parsed))
     };
-    let authority = endpoint("AZURE_AUTHORITY_HOST", true)?;
-    let identity = endpoint("IDENTITY_ENDPOINT", false)?;
-    let imds = endpoint("AZURE_IMDS_ENDPOINT", false)?;
-    let authority = authority
-        .as_ref()
-        .map_or("https://login.microsoftonline.com", |url| {
-            url.as_str().trim_end_matches('/')
-        });
-    if tenant_id.as_ref().is_some_and(|t| {
-        matches!(t.as_str(), "." | "..")
-            || !t
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
-    }) {
-        return Err(invalid());
-    }
+    // Only what a request is about to use is checked, because hosts set variables that a
+    // binding with a token of its own does not need.
+    let token_url = |tenant: &str| -> Result<String> {
+        let authority = endpoint("AZURE_AUTHORITY_HOST", true)?;
+        let authority = authority
+            .as_ref()
+            .map_or("https://login.microsoftonline.com", |url| {
+                url.as_str().trim_end_matches('/')
+            });
+        let named = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_');
+        if matches!(tenant, "." | "..") || !tenant.bytes().all(named) {
+            return Err(invalid());
+        }
+        Ok(format!("{authority}/{tenant}/oauth2/v2.0/token"))
+    };
     if let Some(env_name) = &options.token_env {
         return read_secret_env(env_name);
     }
@@ -440,7 +440,7 @@ pub(crate) async fn acquire_azure_entra_token(
     // 2. Service Principal (client credentials)
     if let (Some(tenant), Some(cid), Some(secret)) = (&tenant_id, &client_id, &client_secret) {
         check_cancel(cancel)?;
-        let url = format!("{authority}/{tenant}/oauth2/v2.0/token");
+        let url = token_url(tenant)?;
         let request = client(false)?.post(&url).form(&[
             ("grant_type", "client_credentials"),
             ("client_id", cid.as_str()),
@@ -458,13 +458,23 @@ pub(crate) async fn acquire_azure_entra_token(
     ) && !token_file.is_empty()
     {
         check_cancel(cancel)?;
+        // Kubernetes gives this file as a link to the newest one, so the roots apply to the
+        // file that the link leads to.
+        let token_file = std::fs::canonicalize(&token_file)
+            .map_err(|_| err("SOURCE_ACCESS", "could not read AZURE_FEDERATED_TOKEN_FILE"))?;
         let assertion = read_secret_file(
-            Path::new(&token_file),
+            &token_file,
             &policy.allowed_read_roots,
             "Azure federated token",
-        )?;
+        )
+        .map_err(|error| match error.code.as_str() {
+            "POLICY_DENIED" => error.with_remediation(
+                "List the directory that AZURE_FEDERATED_TOKEN_FILE is in in allowed_read_roots.",
+            ),
+            _ => error,
+        })?;
         let assertion = assertion.trim();
-        let url = format!("{authority}/{tenant}/oauth2/v2.0/token");
+        let url = token_url(tenant)?;
         let request = client(false)?.post(&url).form(&[
             ("grant_type", "client_credentials"),
             ("client_id", cid.as_str()),
@@ -480,8 +490,10 @@ pub(crate) async fn acquire_azure_entra_token(
 
     // 4a. App Service / Container Apps Managed Identity
     let resource = scope.strip_suffix("/.default").unwrap_or(scope);
-    if let Some(endpoint) = identity {
-        let header = std::env::var("IDENTITY_HEADER").map_err(|_| invalid())?;
+    // Azure Arc sets the endpoint without a header, and has another way to ask.
+    if let Ok(header) = std::env::var("IDENTITY_HEADER")
+        && let Some(endpoint) = endpoint("IDENTITY_ENDPOINT", false)?
+    {
         check_cancel(cancel)?;
         let mut req = client(true)?
             .get(endpoint)
@@ -494,7 +506,7 @@ pub(crate) async fn acquire_azure_entra_token(
     }
 
     // 4b. IMDS Managed Identity (when explicitly configured or running on Azure VM)
-    if let Some(imds) = imds {
+    if let Some(imds) = endpoint("AZURE_IMDS_ENDPOINT", false)? {
         check_cancel(cancel)?;
         let url = format!(
             "{}/metadata/identity/oauth2/token",

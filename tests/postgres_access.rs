@@ -1,5 +1,6 @@
 //! What a PostgreSQL binding may reach is settled before a secret is read or a request is sent.
 //! Each case runs in a process of its own, because the environment is part of it.
+#![cfg(unix)]
 use iresiphi::{CancellationToken, ExecutionContext, Recipe, access::resolve};
 use serde_json::{Value, json};
 use std::{
@@ -149,6 +150,88 @@ fn a_token_request_is_not_sent_on() {
 }
 
 #[test]
+fn the_identity_service_of_a_host_is_asked_however_it_is_given() {
+    let (url, count) = service();
+    let policy = json!({"allowed_database_targets": ["db.example"]});
+    let ask = |settings: Value, environment: &[(&str, &str)]| {
+        let mut all = json!({"auth_mode": "azure_entra"});
+        let given = settings.as_object().unwrap().clone();
+        all.as_object_mut().unwrap().extend(given);
+        run("postgres://db.example/d", all, policy.clone(), environment)
+    };
+    let (none, header) = (json!({}), ("IDENTITY_HEADER", "private-marker"));
+    let by_name = url.replace("127.0.0.1", "localhost");
+    let said = ask(none.clone(), &[("IDENTITY_ENDPOINT", &by_name), header]);
+    assert!(
+        said.contains("Azure Managed Identity returned HTTP 307"),
+        "{said}"
+    );
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    // Without a header the endpoint is of another kind, and the next service is asked.
+    let environment = [
+        ("IDENTITY_ENDPOINT", by_name.as_str()),
+        ("AZURE_IMDS_ENDPOINT", &url),
+    ];
+    let said = ask(none.clone(), &environment);
+    assert!(said.contains("Azure IMDS returned HTTP 307"), "{said}");
+    // An address of the link is one of the machine, whether or not something answers there.
+    let limits = [("IDENTITY_ENDPOINT", "http://169.254.0.1:9/token"), header];
+    let mut quick = policy.clone();
+    quick["limits"] = json!({"connect_timeout_secs": 1});
+    let entra = json!({"auth_mode": "azure_entra"});
+    let said = run("postgres://db.example/d", entra, quick, &limits);
+    assert!(said.starts_with("SOURCE_ACCESS"), "{said}");
+    // What is not used is not looked at.
+    let unused = [
+        ("TOKEN", "private-marker"),
+        ("IDENTITY_ENDPOINT", "not an address"),
+        ("AZURE_AUTHORITY_HOST", "not an address"),
+        ("AZURE_TENANT_ID", ".."),
+    ];
+    let said = ask(json!({"token_env": "TOKEN"}), &unused);
+    assert!(said.starts_with("SOURCE_ACCESS"), "{said}");
+}
+
+#[test]
+fn a_federated_token_may_be_a_link_to_a_file_below_a_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let (mount, other) = (dir.join("mount"), dir.join("other"));
+    for folder in [&mount.join("..2026"), &other] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("token"), "private-marker").unwrap();
+    }
+    // As Kubernetes lays out a volume, so that it can replace all files of it at once.
+    std::os::unix::fs::symlink("..2026", mount.join("..data")).unwrap();
+    std::os::unix::fs::symlink("..data/token", mount.join("token")).unwrap();
+    std::os::unix::fs::symlink(other.join("token"), mount.join("far")).unwrap();
+    let ask = |file: &Path, root: &Path| {
+        let policy = json!({"allowed_read_roots": [root], "allowed_output_roots": [],
+            "allowed_database_targets": ["db.example"]});
+        let environment = [
+            ("AZURE_TENANT_ID", "tenant"),
+            ("AZURE_CLIENT_ID", "client"),
+            // Nothing listens there, so nothing is sent.
+            ("AZURE_AUTHORITY_HOST", "https://127.0.0.1:9"),
+            ("AZURE_FEDERATED_TOKEN_FILE", file.to_str().unwrap()),
+        ];
+        let entra = json!({"auth_mode": "azure_entra"});
+        run("postgres://db.example/d", entra, policy, &environment)
+    };
+    let said = ask(&mount.join("token"), &mount);
+    assert!(
+        said.contains("workload identity token request failed"),
+        "{said}"
+    );
+    for (file, root) in [("far", &mount), ("token", &other)] {
+        let said = ask(&mount.join(file), root);
+        assert!(said.starts_with("POLICY_DENIED"), "{file}: {said}");
+    }
+    let said = ask(&mount.join("missing"), &mount);
+    assert!(said.starts_with("SOURCE_ACCESS"), "{said}");
+}
+
+#[test]
 fn an_endpoint_that_is_not_one_is_refused() {
     let policy = json!({"allowed_database_targets": ["db.example"]});
     for (name, value) in [
@@ -172,13 +255,26 @@ fn an_endpoint_that_is_not_one_is_refused() {
         ),
         ("AZURE_AUTHORITY_HOST", "private-marker"),
         ("AZURE_IMDS_ENDPOINT", "http://identity.example"),
-        ("AZURE_IMDS_ENDPOINT", "http://169.254.169.253"),
+        ("AZURE_IMDS_ENDPOINT", "http://169.253.169.254"),
+        ("AZURE_IMDS_ENDPOINT", "http://localhost.example"),
         ("IDENTITY_ENDPOINT", "http://identity.example/token"),
         ("AZURE_TENANT_ID", "tenant/../private-marker"),
         ("AZURE_TENANT_ID", ".."),
     ] {
-        let entra = json!({"auth_mode": "azure_entra", "token_env": "TOKEN"});
-        let environment = [(name, value), ("TOKEN", "private-marker")];
+        let entra = json!({"auth_mode": "azure_entra"});
+        // Each way to get a token is tried when what the one before needs is not there.
+        let mut environment = vec![(name, value)];
+        match name {
+            "IDENTITY_ENDPOINT" => environment.push(("IDENTITY_HEADER", "private-marker")),
+            "AZURE_IMDS_ENDPOINT" => (),
+            _ => environment.extend([
+                ("AZURE_CLIENT_ID", "client"),
+                ("AZURE_CLIENT_SECRET", "private-marker"),
+            ]),
+        }
+        if name == "AZURE_AUTHORITY_HOST" {
+            environment.push(("AZURE_TENANT_ID", "tenant"));
+        }
         let said = run(
             "postgres://db.example/d",
             entra,
