@@ -5,12 +5,24 @@
 //! every other source, into one image. Every connection of the run queries that image
 //! read-only and in place. The fingerprint therefore identifies exactly the data the
 //! queries saw.
-use super::{budgets::limit, check_cancel, err, formats::Formats, readings::Stored};
+use super::{
+    budgets::limit,
+    check_cancel,
+    cloud_auth::is_cloud_uri_str,
+    err,
+    files::{open_permitted, unchanged},
+    formats::Formats,
+    io_error,
+    readings::Stored,
+};
 use crate::model::*;
 use crate::placement::{column, quoted};
 use bytes::Bytes;
 use rusqlite::{Connection, OptionalExtension, config::DbConfig, types::ValueRef};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::ops::Deref;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn sql_error(e: rusqlite::Error) -> Error {
@@ -87,6 +99,90 @@ impl Deref for ImageConnection {
     fn deref(&self) -> &Connection {
         &self.conn
     }
+}
+
+/// Give what `read` makes of the database file at `path`, unless a write to it was under way.
+///
+/// The bytes are read without a lock of SQLite, so a writer can change the file meanwhile. It
+/// first keeps the old pages in a rollback journal, and only then writes to the database, so
+/// a journal that is in use says that the file may have only some of a change. A write that
+/// starts and ends between the two looks at the journal shows in the database file itself.
+/// An object in cloud storage is written whole, and has no journal beside it.
+pub(super) fn read_settled<T>(
+    path: &Path,
+    roots: &[std::path::PathBuf],
+    read: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if path.to_str().is_some_and(is_cloud_uri_str) {
+        return read();
+    }
+    let mut file = open_permitted(path, roots)?;
+    let before = file.metadata().map_err(io_error)?;
+    let changes = change_counter(&mut file)?;
+    check_journal(path)?;
+    let read = read()?;
+    check_journal(path)?;
+    // A write that was taken back changes the times of the file, but not the counter. The
+    // times of some file systems are too coarse to tell two writes apart.
+    unchanged(&file, &before)?;
+    if change_counter(&mut file)? != changes {
+        return Err(err(
+            "SOURCE_CHANGED",
+            "the database changed while it was read",
+        ));
+    }
+    Ok(read)
+}
+
+/// The number in the header of a database that goes up when a change is committed. None in a
+/// file that is too short to have one.
+fn change_counter(file: &mut File) -> Result<Option<[u8; 4]>> {
+    let mut counter = [0; 4];
+    file.seek(SeekFrom::Start(24)).map_err(io_error)?;
+    match file.read_exact(&mut counter) {
+        Err(cause) if cause.kind() == ErrorKind::UnexpectedEof => Ok(None),
+        read => read.map(|()| Some(counter)).map_err(io_error),
+    }
+}
+
+/// Fail when the rollback journal beside the database at `path` is in use. SQLite deletes the
+/// journal when a write ends, or empties it, or writes zeros over its start. Until a writer is
+/// about to change the database, the journal starts with zeros too.
+fn check_journal(path: &Path) -> Result<()> {
+    let mut journal = path.as_os_str().to_owned();
+    journal.push("-journal");
+    let journal = Path::new(&journal);
+    // Whoever may read the database may know whether it is whole, so the journal needs no root
+    // of its own. It is still not opened through a symlink.
+    let mut file = match open_permitted(journal, &[journal.to_owned()]) {
+        Ok(file) => file,
+        Err(_) if is_missing(journal) => return Ok(()),
+        Err(_) => {
+            return Err(err(
+                "INVALID_SQLITE",
+                "the rollback journal beside the database cannot be opened, so the database may hold an unfinished write",
+            )
+            .with_remediation(
+                "Let this user read the file with -journal after the name of the database, or run again when no other program is writing to the database. Do not delete the journal, because it can have the only copy of the old data.",
+            ));
+        }
+    };
+    let mut first = [0];
+    let read = file.read(&mut first).map_err(io_error)?;
+    if read == 0 || first == [0] {
+        return Ok(());
+    }
+    Err(err(
+        "INVALID_SQLITE",
+        "the rollback journal beside the database is in use, so the database may hold an unfinished write",
+    )
+    .with_remediation(
+        "Run again when no other program is writing to the database. If none is, one stopped before its write was finished: open the database with SQLite and query it, which takes the unfinished write back. Do not delete the journal, because it has the only copy of the old data.",
+    ))
+}
+
+fn is_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|cause| cause.kind() == ErrorKind::NotFound)
 }
 
 /// Open the image as a read-only database, which SQLite reads in place.
@@ -470,6 +566,64 @@ mod tests {
         drop(first);
         drop(image);
         assert_eq!(count(&second), 8 << 20);
+    }
+
+    /// A small database, and a connection whose changes do not wait in its cache.
+    fn written() -> (tempfile::TempDir, std::path::PathBuf, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("items.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA cache_size = 5; CREATE TABLE items (n INTEGER, body TEXT);
+             WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2000)
+             INSERT INTO items SELECT x, 'some text to fill the pages' FROM n",
+        )
+        .unwrap();
+        (dir, path, conn)
+    }
+
+    #[test]
+    fn a_write_during_a_read_is_noticed_however_it_ends() {
+        for (write, code) in [
+            ("SELECT count(*) FROM items", None),
+            ("UPDATE items SET n = n + 1", Some("SOURCE_CHANGED")),
+            (
+                "BEGIN; UPDATE items SET n = n + 1; ROLLBACK",
+                Some("SOURCE_CHANGED"),
+            ),
+            ("BEGIN; UPDATE items SET n = n + 1", Some("INVALID_SQLITE")),
+        ] {
+            let (_dir, path, conn) = written();
+            let read = read_settled(&path, std::slice::from_ref(&path), || {
+                // So that the time of the file is another, also where it is coarse.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                conn.execute_batch(write).unwrap();
+                Ok(())
+            });
+            assert_eq!(read.err().map(|e| e.code).as_deref(), code, "{write}");
+        }
+    }
+
+    #[test]
+    fn a_commit_changes_the_counter() {
+        let (_dir, path, conn) = written();
+        let mut file = File::open(&path).unwrap();
+        let before = change_counter(&mut file).unwrap();
+        conn.execute_batch("UPDATE items SET n = 0 WHERE n = 1")
+            .unwrap();
+        let after = change_counter(&mut file).unwrap();
+        assert!(before.is_some());
+        assert_ne!(before, after);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_that_cannot_be_opened_is_not_taken_for_a_finished_one() {
+        let (_dir, path, _conn) = written();
+        let journal = path.with_file_name("items.db-journal");
+        std::os::unix::fs::symlink(&path, &journal).unwrap();
+        let error = check_journal(&path).unwrap_err();
+        assert_eq!(error.code, "INVALID_SQLITE");
     }
 
     #[test]

@@ -49,7 +49,10 @@ pub(super) fn open_databases(
         if let Entry::Vacant(database) =
             databases.entry(path.as_os_str().as_encoded_bytes().to_vec())
         {
-            let bytes = read_bytes(&path.clone().into(), policy, total, cancel).map_err(subject)?;
+            let file = path.clone().into();
+            let read = || read_bytes(&file, policy, total, cancel);
+            let bytes = sqlite::read_settled(path, &policy.allowed_read_roots, read);
+            let bytes = bytes.map_err(subject)?;
             let image = Bytes::from(Arc::unwrap_or_clone(bytes));
             database.insert(sqlite::open(&image).map_err(subject)?);
         }

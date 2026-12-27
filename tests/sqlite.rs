@@ -7,7 +7,11 @@ use iresiphi::{
     validation::{DataChecks, explain_bound, validate_bound},
 };
 use serde_json::{Value as Json, json};
-use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
 
 const ORDERS_DDL: &str =
     "CREATE TABLE orders (order_no INTEGER, cust TEXT, booked TEXT, net TEXT, open INTEGER)";
@@ -633,5 +637,123 @@ fn shared_snapshot_acceptance_and_reversed_declarations() {
             local.manifest["sources"]["customers"]["fingerprint"],
             local.manifest["sources"]["orders"]["fingerprint"]
         );
+    }
+}
+
+/// The file that SQLite keeps the old pages of `database` in while it writes.
+fn journal(database: &Path) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push("-journal");
+    name.into()
+}
+
+/// A database with enough orders that a change to all of them does not wait in the cache of
+/// `writer`, which holds little, but is in the file before it is committed.
+fn many_orders() -> (Fixture, PathBuf, rusqlite::Connection) {
+    let fx = fixture_with(
+        open_from_january(),
+        &[
+            ORDERS_DDL,
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<5000)
+             INSERT INTO orders SELECT x, 'A', '2026-01-05', '10.00', 1 FROM n",
+        ],
+    );
+    let path = fx.bindings["orders"].path.first().to_owned();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer.execute_batch("PRAGMA cache_size = 5").unwrap();
+    (fx, path, writer)
+}
+
+const NEW_PRICES: &str = "BEGIN; UPDATE orders SET net = '99.00'";
+
+/// How many output rows have each price.
+fn prices(fx: &Fixture) -> BTreeMap<String, usize> {
+    let mut prices = BTreeMap::new();
+    for (_, net, ..) in rows(&fx.succeeded()) {
+        *prices.entry(net).or_default() += 1;
+    }
+    prices
+}
+
+/// Expect a run, both kinds of bound validation, and an inspection to refuse the database.
+fn is_refused(fx: &Fixture) {
+    let error = fx.failure();
+    assert_eq!(error.code, "INVALID_SQLITE", "{error:?}");
+    assert_eq!(error.subject.as_deref(), Some("source:orders"));
+    assert!(error.message.contains("journal"), "{error:?}");
+    for checks in [DataChecks::None, DataChecks::Full] {
+        assert!(!validate_bound(&fx.recipe(), &fx.bindings, &fx.policy, checks).valid);
+    }
+    let inspected = iresiphi::inspect(&fx.bindings["orders"], &[], &fx.policy);
+    assert_eq!(inspected.unwrap_err().code, "INVALID_SQLITE");
+}
+
+#[test]
+fn a_database_that_is_being_written_is_refused_until_the_write_ends() {
+    let (mut fx, path, writer) = many_orders();
+    let old = BTreeMap::from([("10.00".to_owned(), 5000)]);
+    writer.execute_batch(NEW_PRICES).unwrap();
+    is_refused(&fx);
+    // Also where the policy allows no other file than the database.
+    let roots = std::mem::replace(&mut fx.policy.allowed_read_roots, vec![path]);
+    let customers = fx.bindings["customers"].path.first().to_owned();
+    fx.policy.allowed_read_roots.push(customers);
+    is_refused(&fx);
+    fx.policy.allowed_read_roots = roots;
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(prices(&fx), old);
+    writer.execute_batch(NEW_PRICES).unwrap();
+    writer.execute_batch("COMMIT").unwrap();
+    assert_eq!(prices(&fx), BTreeMap::from([("99.00".to_owned(), 5000)]));
+}
+
+#[test]
+fn a_change_that_is_not_in_the_file_yet_does_not_stop_a_run() {
+    let (fx, path, writer) = many_orders();
+    writer
+        .execute_batch("BEGIN; UPDATE orders SET net = '99.00' WHERE order_no = 1")
+        .unwrap();
+    assert!(journal(&path).exists());
+    assert_eq!(prices(&fx), BTreeMap::from([("10.00".to_owned(), 5000)]));
+}
+
+#[test]
+fn a_database_whose_writer_stopped_halfway_is_refused_until_sqlite_repairs_it() {
+    let (fx, path, writer) = many_orders();
+    writer.execute_batch(NEW_PRICES).unwrap();
+    // What a writer leaves behind that stops here.
+    let left = [path.clone(), journal(&path)].map(|file| {
+        let bytes = std::fs::read(&file).unwrap();
+        (file, bytes)
+    });
+    writer.execute_batch("ROLLBACK").unwrap();
+    drop(writer);
+    for (file, bytes) in left {
+        std::fs::write(file, bytes).unwrap();
+    }
+    is_refused(&fx);
+    // Any query makes SQLite put the old pages back.
+    let repaired = rusqlite::Connection::open(&path).unwrap();
+    let count = "SELECT count(*) FROM orders WHERE net = '10.00'";
+    let count: i64 = repaired.query_row(count, [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 5000);
+    drop(repaired);
+    assert_eq!(prices(&fx), BTreeMap::from([("10.00".to_owned(), 5000)]));
+}
+
+#[test]
+fn a_journal_that_a_finished_write_left_behind_does_not_stop_a_run() {
+    for (mode, is_empty) in [("PERSIST", false), ("TRUNCATE", true)] {
+        let (fx, path, writer) = many_orders();
+        writer
+            .execute_batch(&format!("PRAGMA journal_mode = {mode}"))
+            .unwrap();
+        writer.execute_batch(NEW_PRICES).unwrap();
+        is_refused(&fx);
+        writer.execute_batch("COMMIT").unwrap();
+        let left = std::fs::metadata(journal(&path)).unwrap().len();
+        assert_eq!(left == 0, is_empty, "{mode}");
+        assert_eq!(prices(&fx), BTreeMap::from([("99.00".to_owned(), 5000)]));
+        assert!(iresiphi::inspect(&fx.bindings["orders"], &[], &fx.policy).is_ok());
     }
 }

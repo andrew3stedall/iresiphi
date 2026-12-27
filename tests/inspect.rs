@@ -51,6 +51,20 @@ fn csv(settings: Json, key: &[&str], text: &str) -> Json {
     Files::new().report("csv", settings, key, &[text.as_bytes()])["tables"][0].clone()
 }
 
+/// A database in cloud storage has no journal to look for, so it is asked for as any other
+/// object: the error names the setting that permits it.
+#[test]
+fn a_database_in_cloud_storage_is_not_taken_for_a_local_file() {
+    let files = Files::new();
+    let binding = json!({"path": "s3://bucket/items.db", "adapter": "sqlite", "settings": {}});
+    let binding: Binding = serde_json::from_value(binding).unwrap();
+    let error = files.contents(&binding, &[]).err().unwrap();
+    assert!(
+        format!("{error:?}").contains("allowed_read_uris"),
+        "{error:?}"
+    );
+}
+
 fn codes(table: &Json) -> Vec<&str> {
     let notes = table["notes"].as_array().unwrap();
     notes

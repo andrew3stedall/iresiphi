@@ -100,7 +100,14 @@ pub fn inspect_with_cancel(
     for (number, path) in (1..).zip(binding.path.iter()) {
         inspection.file = number;
         inspection.start = SourceReference::start_in_file(&binding.path, number);
-        read_bytes(path, policy, &mut total, cancel)
+        let mut read = || read_bytes(path, policy, &mut total, cancel);
+        let bytes = match (binding.adapter, path.path()) {
+            (Adapter::Sqlite, Some(path)) => {
+                sqlite::read_settled(path, &policy.allowed_read_roots, read)
+            }
+            _ => read(),
+        };
+        bytes
             .and_then(|bytes| match binding.adapter {
                 Adapter::Csv => inspection.csv(bytes),
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),

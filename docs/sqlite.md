@@ -19,6 +19,13 @@ In TypeScript, write `rsp.sqlite('/data/sales.db', {table: 'orders'})`. With the
 
 The run reads the file once, under the same read roots and byte limits as any other source, and holds one image of it in memory. Every connection of the run queries that image read-only and in place, so SQLite keeps no copy of its own. The fingerprint in the manifest is therefore the fingerprint of exactly what the query saw. A file that is not a database fails with `INVALID_SQLITE`. So does a database in WAL mode, which SQLite cannot open from a copy; switch it to a rollback journal first.
 
+The bytes are read without a SQLite lock, so the run looks for signs that another program is writing to the database:
+
+- A rollback journal in use beside it, a file with `-journal` after the name of the database, fails with `INVALID_SQLITE`. The run looks before and after it reads the database. A program is then in the middle of a write, or stopped before it was finished. If none is writing, open the database with SQLite and query it, which takes the unfinished write back. Do not delete the journal, because it has the only copy of the old data. The empty or zeroed journal that `journal_mode` `TRUNCATE` or `PERSIST` leaves after a write does not stop a run. With `PRAGMA synchronous=OFF`, SQLite marks the journal as in use as soon as a write begins, so a run is refused then even if the database has not changed yet.
+- A database that changes while it is read fails with `SOURCE_CHANGED`. The run compares the size and times of the file, and the change counter in its header.
+
+`inspect` and bound validation look for the same signs. The run looks at the journal also where `allowed_read_roots` names only the database file, and reads no more than its first byte. A program that writes with `journal_mode` `MEMORY` or `OFF` has no journal file, so a write that it has not finished, or never will, can go unnoticed. So can one to a database that is read through a hard link, because the journal is beside the other name. When such a program may be writing, read a copy made with SQLite's backup.
+
 Bindings using `sqlite` with byte-for-byte equal declared path spellings share one immutable in-memory image. Every binding is independently admitted against its settings and read policy. The bytes are read, fingerprinted and charged to `input_bytes` once. Each manifest source reports the file's full `bytes_read`, the common fingerprint, and the other source IDs in `shared_read`.
 
 Each record's reference location is `rowid:<n>`, and records are read in ascending rowid order.

@@ -36,7 +36,7 @@ use super::{
     micros,
     ndjson::source_of_lines,
     snapshots::{document_keys, nested_owners},
-    tag_source,
+    sqlite, tag_source,
     xlsx_settings::{XlsxSettings, xlsx_settings},
 };
 use crate::columns::{self, Formulas, Part, SheetColumn};
@@ -745,7 +745,11 @@ impl<'a, 'r> Reading<'a, 'r> {
     fn large_text(&self, file: usize) -> Checked<(Bytes, usize)> {
         let SourceReader { policy, cancel, .. } = *self.reader;
         if let SourceFile::Path(path) = self.group.files[file] {
-            let read = read_large(path, policy, scan::PADDING, cancel, self.readers);
+            let read = || read_large(path, policy, scan::PADDING, cancel, self.readers);
+            let read = match self.group.adapter {
+                Adapter::Sqlite => sqlite::read_settled(path, &policy.allowed_read_roots, read),
+                _ => read(),
+            };
             let (text, len) = read.map_err(boxed)?;
             return Ok((text.into(), len));
         }

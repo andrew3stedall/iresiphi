@@ -470,7 +470,7 @@ fn read_path(
 }
 
 /// Fail when a file that was read is not as it was `before`.
-fn unchanged(file: &File, before: &std::fs::Metadata) -> Result<()> {
+pub(super) fn unchanged(file: &File, before: &std::fs::Metadata) -> Result<()> {
     #[cfg(unix)]
     let signature = |file: &std::fs::Metadata| {
         use std::os::unix::fs::MetadataExt;

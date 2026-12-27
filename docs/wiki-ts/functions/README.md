@@ -288,7 +288,7 @@ rsp.sqlite(
 
 #### Arguments
 
-- **`path`** *(required)*: Path to a single local SQLite database file (rollback journal mode; WAL mode fails with `INVALID_SQLITE`).
+- **`path`** *(required)*: Path to a single local SQLite database file (rollback journal mode; WAL mode fails with `INVALID_SQLITE`, and so does an unfinished write in the rollback journal; see [SQLite sources](../../sqlite.md#binding-a-table)).
 - **`options.table`** *(required for runs; omit for whole-database `inspect()`)*: Exact name of one ordinary rowid table (views, virtual tables, and `WITHOUT ROWID` tables fail with `INVALID_BINDING`).
 - **`options.timezone`** *(optional)*: IANA zone name or `±HH:MM` offset (or per-field map) for offset-free timestamp text columns.
 
