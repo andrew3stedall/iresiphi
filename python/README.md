@@ -8,8 +8,8 @@ keep intermediate datasets.
 
 Save a recipe as a readable `.iresiphi` document you can review in a diff. Next
 month, bind the same recipe to that month's files. If the files still fit the
-recipe, it runs with the same recipe hash. If they don't, the error names the field
-and the change that would repair it. Each run records evidence, so you can trace a
+recipe, it runs with the same recipe hash. If a column, or a required field of a
+record, is missing, the error names it. Each run records evidence, so you can trace a
 result, or a record that didn't resolve, back to its inputs.
 
 0.1.0 is an alpha developer preview.

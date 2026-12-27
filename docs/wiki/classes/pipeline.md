@@ -139,6 +139,7 @@ A [`RunResult`](run-result.md) carrying the manifest, status, and diagnostics fo
 
 - `destination` must not already exist and must lie within `policy["allowed_output_roots"]` when the policy lists any; otherwise raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`POLICY_DENIED` or sink error).
 - Writes atomically through a run-owned staging directory; failed or cancelled runs publish nothing.
+- CSV tables are exact data for programs: text that starts with `=`, `+`, `-` or `@` is written unchanged, and a spreadsheet program can run it as a formula.
 
 #### Example
 

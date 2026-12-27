@@ -51,7 +51,7 @@ iresiphi.Field(
 | --- | --- | --- |
 | `name` | `str` | Python attribute name assigned by `__set_name__` when attached to a [`Record`](record.md) subclass (empty string `""` before attachment). |
 | `kind` | `str` | Underlying format type name (`"string"`, `"decimal"`, `"int64"`, `"boolean"`, `"date"`, or `"timestamp"`). |
-| `path` | `str \| None` | Explicit source column name or JSON pointer, or `None` to default to `name` (or `"/" + name` for JSON sources with `array=`). |
+| `path` | `str \| None` | Explicit source column name or JSON pointer, or `None` to default to its attribute name on the `Record` (after `"/"` for JSON sources with `array=`). |
 | `nullable` | `bool` | `True` if missing values are permitted; `False` otherwise. |
 | `month` | `bool` | `True` for a [`rsp.month()`](../writing/populations-and-shares.md#month) or [`rsp.period()`](../writing/populations-and-shares.md#other-calendars-and-graduated-charges) population period field. |
 
@@ -93,8 +93,10 @@ print(type(expr).__name__, expr)
 ## Edge Cases & Gotchas
 
 - **Reserved attribute names**: Naming a field `lookup`, `details`, or anything starting with `_` raises `TypeError` during class definition, because row handles reserve those names. Give the Python attribute another name and pass `path="lookup"` (or override per source with `source(..., fields={"attr": "col"})`).
+- **One field for each name**: Giving one `Field` object two names, as in `per_kg = minimum = rsp.decimal()`, raises `TypeError` during class definition, because a field reads one column. Call `rsp.decimal()` once for each. Two `Record` classes may share a `Field`, under the same name or another; its `name` attribute is then the last one it was given.
+- **Missing parentheses**: `rate = rsp.decimal` raises `TypeError` during class definition; write `rate = rsp.decimal()`.
 - **Using `MyRecord.field` instead of `rows.field`**: Accessing a field on the class returns a `Field`, not an [`Expr`](expr.md). Passing a `Field` into an expression or `on={...}` raises `TypeError` (`<name> is read from the record class; read it from rows, which source() and .lookup() return`).
-- **Per-source `fields=` overrides `Field.path`**: When two files share the same `Record` class with different column headers, pass `fields={"amount": "Total Amount"}` to [`source()`](../writing/records-and-sources.md#source). Precedence is: `source(..., header= / fields= / nested=)` → `Field.path` → `Field.name` (prefixed with `"/"` for JSON arrays).
+- **Per-source `fields=` overrides `Field.path`**: When two files share the same `Record` class with different column headers, pass `fields={"amount": "Total Amount"}` to [`source()`](../writing/records-and-sources.md#source). Precedence is: `source(..., header= / fields= / nested=)` → `Field.path` → the field's attribute name on that `Record` class (prefixed with `"/"` for JSON arrays). An empty pointer `""` counts as given and reads the JSON element itself, as for each value of `["INV-1", "INV-2"]`.
 - **CSV empty cells and `nullable`**: In CSV files, an empty cell is `None` for non-text fields (which fails if `nullable=False`), but is the empty string `""` for `rsp.text()` fields unless `""` is listed in `rsp.csv(..., null_tokens=[...])`.
 - **`nullable=False` on `identity` fields**: An identity field can never be null in source data (`NULL_IDENTITY`), even if declared `nullable=True`.
 

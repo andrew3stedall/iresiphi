@@ -56,7 +56,7 @@ rsp.month(): Field<'text'>
 rsp.period(): Field<'text'>
 ```
 
-- **`options.path`** *(optional)*: Explicit column name or JSON pointer when it differs from the property name.
+- **`options.path`** *(optional)*: Explicit column name or JSON pointer when it differs from the property name. The pointer `''` is the element itself, for an array of plain values such as `["INV-1", "INV-2"]`.
 - **`options.nullable`** *(optional, default `false`)*: Permits missing (`null`) values in input data.
 
 ```ts
@@ -328,7 +328,7 @@ rsp.status(rows?: AnyOutput): Expr<'text'>
 - `rsp.status(output)`: status of each row of `output` inside `where` when summarizing `output`.
 - `rsp.status()`: status of the row being written inside an output's `filter` or summary columns.
 
-Values: `'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'`, `'incomplete'` (window/summary rows), `'unresolved'` (grouped outputs).
+Values: `'matched'`, `'unmatched'`, `'ambiguous'`, `'duplicate'`, `'incomplete'` (window/summary rows), `'unresolved'` (grouped outputs). To find every row with a problem, write `rsp.status().equals('matched').not()`. Comparing with a word that the row cannot have, such as `'unresolved'` for a row of a source or `'Unmatched'` with a capital, is not an error: it finds no rows.
 
 ```ts
 const problemsOnly = rsp.output('problems', {

@@ -49,6 +49,44 @@ fn a_document_can_be_cut_at_every_byte() {
 }
 
 #[test]
+fn a_byte_order_mark_is_not_part_of_a_document_however_it_is_cut() {
+    let mark = "\u{feff}";
+    let rows_of = |ids: &[&str]| {
+        let rows = ids.iter().map(|id| format!(r#"{{"id":"{id}","n":1}}"#));
+        rows.collect::<Vec<_>>()
+    };
+    let document = |ids: &[&str]| format!(r#"{mark}{{"rows":[{}]}}"#, rows_of(ids).join(","));
+    // Every file can have its own.
+    let files = [document(&["a", "b", "c"]), document(&["d"])];
+    files_of(&[rows("s")], &[&files[0], &files[1]]).gives(Ok(&[
+        r#"file:1 /rows/0 "a" "1""#,
+        r#"file:1 /rows/1 "b" "1""#,
+        r#"file:1 /rows/2 "c" "1""#,
+        r#"file:2 /rows/0 "d" "1""#,
+    ]));
+    // A column is counted without the mark, which no editor shows.
+    let wrong = document(&["a", "b", "c"]).replace(r#""c","n""#, r#""c","n":2,"n""#);
+    let column = wrong.rfind(":1}").unwrap() - mark.len();
+    files_of(&[rows("s")], &[&wrong]).gives(Err(&format!(
+        "DUPLICATE_JSON_KEY: duplicate JSON key at line 1 column {column}"
+    )));
+
+    let fields = json!({"id": field("id", "string"), "n": field("n", "int64")});
+    let lines = json!({"id": "s", "identity": ["id"], "grain": ["id"],
+        "projection": {"fields": fields}});
+    let lines_of = |text: &str| {
+        let sources = std::slice::from_ref(&lines);
+        Files::new((Adapter::Ndjson, json!({})), sources, &[text.as_bytes()])
+    };
+    let text = mark.to_owned() + &rows_of(&["a", "b", "c"]).join("\n");
+    lines_of(&text).gives(Ok(&[
+        r#"line:1 "a" "1""#,
+        r#"line:2 "b" "1""#,
+        r#"line:3 "c" "1""#,
+    ]));
+}
+
+#[test]
 fn the_array_that_counts_is_the_same_however_a_document_is_cut() {
     // A key twice, each time with records.
     let twice = r#"{"rows":[{"id":"a","n":1},{"id":"b","n":2}],"rows":[{"id":"c","n":3}]}"#;

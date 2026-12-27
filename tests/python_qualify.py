@@ -1,5 +1,6 @@
 """scripts/ci/qualify.py writes a record only for complete, passing evidence."""
 import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -12,6 +13,10 @@ import python_support as support
 
 SCRIPT = support.REPO / "scripts" / "ci" / "qualify.py"
 ABIS = ("cp312-cp312", "cp313-cp313")
+PANDAS, POLARS = (f"python_files.Files.test_a_{name}_frame_produces_the_csv_result" for name in ("pandas", "polars"))
+NO_ARROW = "columnar dataframe coverage requires PyArrow"
+NO_PANDAS, NO_POLARS = (f"{name} frame coverage requires PyArrow and {name}" for name in ("pandas", "polars"))
+NO_SERVER = "set IRESIPHI_TEST_POSTGRES_SOCKET to the fixture server socket"
 TESTS = ["python_files.Files.test_each_file_type", "python_files.Files.test_an_xlsx_sheet",
          "python_sqlite.Sqlite.test_a_table", "python_quickstart.Quickstart.test_the_guide_shows_exactly_what_it_prints",
          "python_quickstart.Quickstart.test_it_prints_the_same_without_git_or_with_unusual_git_settings"]
@@ -45,9 +50,11 @@ def evidence(root: Path) -> Path:
             'is consistent with the following platform tag: "manylinux_2_28_x86_64"\n')
         lines = [f"{case.rsplit('.', 1)[1]} ({case}) ... ok" for case in TESTS]
         lines += ["Installed notices match the release inventory",
-                  "test_x (python_files.Files.test_columnar_sources_produce_the_csv_result) ... skipped 'needs PyArrow'",
-                  "test_y (python_files.Files.test_postgres_rows_match_the_same_csv_recipe) ... skipped 'needs a server'",
-                  "('glibc', '2.28')", f"Ran {len(TESTS) + 2} tests in 1s", "OK (skipped=2)"]
+                  f"test_x (python_files.Files.test_columnar_sources_produce_the_csv_result) ... skipped '{NO_ARROW}'",
+                  f"test_p ({PANDAS}) ... skipped '{NO_PANDAS}'",
+                  f"test_z ({POLARS}) ... skipped '{NO_POLARS}'",
+                  f"test_y (python_files.Files.test_postgres_rows_match_the_same_csv_recipe) ... skipped '{NO_SERVER}'",
+                  "('glibc', '2.28')", f"Ran {len(TESTS) + 4} tests in 1s", "OK (skipped=4)"]
         (out / f"{abi}-clean-install.txt").write_text("\n".join(lines) + "\n")
     (out / "SHA256SUMS").write_text("\n".join(sums) + "\n")
     (out / "rust.log").write_text("test result: ok. 5 passed; 0 failed\ntest bench_a ... ignored\n")
@@ -83,6 +90,52 @@ class Qualify(unittest.TestCase):
         self.assertIn("- Node 22.16.0: 4 tests passed", done.stdout)
         self.assertIn("- Node 24.11.1: 4 tests passed", done.stdout)
 
+    def test_each_dataframe_library_is_recorded_by_itself(self):
+        for abi in ABIS:
+            log = self.out / f"{abi}-clean-install.txt"
+            text = log.read_text()
+            for reason in (NO_ARROW, NO_PANDAS):
+                text = text.replace(f"skipped '{reason}'", "ok")
+            log.write_text(text.replace("(skipped=4)", "(skipped=2)"))
+        done = qualify(self.out)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("| Parquet, Arrow IPC, arrow_table | experimental | passed (1) | passed (1) |", done.stdout)
+        self.assertIn("| arrow_table from pandas | experimental | passed (1) | passed (1) |", done.stdout)
+        self.assertIn("| arrow_table from Polars | experimental | skipped | skipped |", done.stdout)
+        self.assertIn(f"| `{POLARS}` | {', '.join(ABIS)} | {NO_POLARS} |", done.stdout)
+        self.assertNotIn(f"`{PANDAS}`", done.stdout)
+
+    def test_a_frame_test_that_is_gone_or_skipped_for_another_reason_is_not_recorded(self):
+        log = self.out / "cp313-cp313-clean-install.txt"
+        text = log.read_text()
+        for reason in ("", "disabled after a regression", NO_POLARS):
+            log.write_text(text.replace(NO_PANDAS, reason))
+            self.refused(f"unexplained or unsupported skip: {PANDAS}")
+        log.write_text(text.replace(PANDAS, PANDAS + "_unrelated"))
+        self.refused(f"unexplained or unsupported skip: {PANDAS}_unrelated")
+        log.write_text(text.replace(PANDAS, PANDAS + "_unrelated").replace(f"skipped '{NO_PANDAS}'", "ok")
+                       .replace("(skipped=4)", "(skipped=3)"))
+        self.refused("no installed-wheel test checks arrow_table from pandas")
+
+    def test_a_skip_that_is_not_listed_as_a_whole_test_is_not_recorded(self):
+        class Skips(unittest.TestCase):
+            def test_quoted(self):
+                self.skipTest("can't load the fixture")
+
+            def test_part(self):
+                with self.subTest(source="csv"):
+                    self.skipTest("disabled")
+        log = self.out / "cp312-cp312-clean-install.txt"
+        text = log.read_text()
+        for name in ("test_quoted", "test_part"):
+            shown = io.StringIO()
+            unittest.TextTestRunner(shown, verbosity=2).run(Skips(name))
+            [line] = [line for line in shown.getvalue().splitlines() if "... skipped" in line]
+            log.write_text(line + "\n" + text.replace("(skipped=4)", "(skipped=5)"))
+            self.refused("ended with OK (skipped=5), but shows 4 skipped tests")
+        log.write_text(text.replace("(skipped=4)", "(skipped=4, expected failures=1)"))
+        self.refused("expected failures=1")
+
     def test_a_failed_job_is_not_recorded(self):
         summary = self.out / "summary.txt"
         summary.write_text(summary.read_text().replace("node pass", "node fail"))
@@ -95,7 +148,8 @@ class Qualify(unittest.TestCase):
     def test_a_supported_source_that_was_skipped_is_not_recorded(self):
         log = self.out / "cp312-cp312-clean-install.txt"
         log.write_text(log.read_text().replace("(python_files.Files.test_an_xlsx_sheet) ... ok",
-                                               "(python_files.Files.test_an_xlsx_sheet) ... skipped 'no'"))
+                                               "(python_files.Files.test_an_xlsx_sheet) ... skipped 'no'")
+                       .replace("(skipped=4)", "(skipped=5)"))
         self.refused("unexplained or unsupported skip: python_files.Files.test_an_xlsx_sheet")
 
     def test_a_failing_node_version_is_not_recorded(self):
