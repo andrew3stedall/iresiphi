@@ -349,3 +349,7 @@ two-workflow validation folder.
 
 `scripts/ci/build-addon.sh` builds the Linux release addon in the wheel image.
 `scripts/ci/pack-node.py` checks its imports, stages the package and verifies the archive.
+
+`scripts/release/node-baseline.py` captures private comparison results from
+installed Python. `qualify-node.py` stages an isolated npm consumer and
+`consumer.cjs` checks monthly files and both saved workflows.
