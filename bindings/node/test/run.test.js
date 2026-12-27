@@ -41,6 +41,14 @@ test('one error lists every independent mistake in a recipe', () => {
   columns.push({name: 'extra', expr: {op: 'field', source: anchor, field: 'nope'}}, {name: 'place', expr: {op: 'rank'}});
   assert.throws(() => new api.Recipe(JSON.stringify(faulty)), error => {
     assert.equal(error.code, 'UNSUPPORTED_OPERATION');
+    for (const key of ['code', 'phase', 'severity', 'context', 'subject', 'check', 'remediation', 'loosens',
+      'affected_outputs', 'affected_count', 'count_status', 'samples', 'samples_truncated', 'values']) {
+      assert.ok(Object.hasOwn(error.record, key), key);
+      assert.deepEqual(error[key], error.record[key]);
+      assert.ok(Object.hasOwn(error.others[0], key), key);
+    }
+    assert.equal(error.record.report_id, null);
+    assert.equal(error.record.others, error.others);
     assert.deepEqual(error.others.map(other => [other.code, other.subject]), [['MISSING_REFERENCE', `output:${id}/column:extra`]]);
     const [, ...lines] = error.message.split('\n');
     assert.deepEqual(lines, [

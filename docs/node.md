@@ -202,3 +202,7 @@ independently and stop with `HANDLE_CLOSED` after close.
 Manifest, diagnostics and evidence getters copy the entire requested record or
 list synchronously. Prefer a destination for large results. `readBundle` reads
 the whole bundle and converts all its rows on return.
+
+Thrown errors expose their diagnostic fields directly. `message` includes advice,
+`record.message` holds the raw diagnostic, and `others` contains additional
+faults. Inspection can report `timestamp` as both storage and reading type.
