@@ -27,12 +27,46 @@
   },
   "license": "Apache-2.0",
   "os": [
-    "linux",
-    "darwin",
-    "win32"
+    "linux"
   ],
   "cpu": [
-    "x64",
-    "arm64"
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "description": "Alpha preview of exact, auditable data reconciliation recipes for Node.js",
+  "keywords": [
+    "recipes",
+    "reconciliation",
+    "TypeScript"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/andrew3stedall/iresiphi.git",
+    "directory": "bindings/node"
+  },
+  "homepage": "https://github.com/andrew3stedall/iresiphi/blob/main/docs/node.md",
+  "bugs": {
+    "url": "https://github.com/andrew3stedall/iresiphi/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
+  },
+  "files": [
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "index.js",
+    "runtime.js",
+    "iresiphi.node",
+    "index.d.ts",
+    "runtime.d.ts",
+    "document.d.ts",
+    "dist/authoring.js",
+    "dist/authoring.d.ts",
+    "dist/files.js",
+    "dist/files.d.ts"
   ]
 }

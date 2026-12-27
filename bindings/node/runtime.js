@@ -1,5 +1,21 @@
 'use strict';
 // The recipe, run and result handles of the Node package, over the native addon. TypeScript authoring and file helpers are in `src/`.
+function checkHost() {
+  const {platform, arch, versions, report} = process;
+  // Otherwise the report looks up the name of every address the process is connected to.
+  const network = report?.excludeNetwork;
+  if (report) report.excludeNetwork = true;
+  const glibc = report?.getReport?.().header?.glibcVersionRuntime;
+  if (report) report.excludeNetwork = network;
+  const version = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(glibc);
+  if (platform === 'linux' && arch === 'x64' && ['22', '24'].includes(versions.node.split('.')[0])
+      && version && (+version[1] > 2 || (+version[1] === 2 && +version[2] >= 28))) return;
+  const detected = platform + ' ' + arch + ', Node ' + versions.node + ', glibc ' + (glibc ?? 'unknown');
+  const error = new Error('Iresiphi requires Linux x64, Node 22 or 24, glibc 2.28 or later. Detected ' + detected);
+  error.code = 'ERR_IRESIPHI_UNSUPPORTED_HOST';
+  throw error;
+}
+checkHost();
 const native = require('./iresiphi.node');
 const fs = require('node:fs');
 const path = require('node:path');
