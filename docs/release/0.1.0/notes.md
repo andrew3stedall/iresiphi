@@ -72,6 +72,10 @@ run each stage yourself or keep intermediate datasets.
   or `storage: {"prefix": true}` on object-reading file adapters), and Snowflake bindings
   accept only `profile`, `database`, `schema`, `table`, and `timezone` (auth settings
   live in the profile TOML).
+- PostgreSQL bindings reject `authority_host` and `imds_endpoint`. Configure Azure
+  endpoints through `AZURE_AUTHORITY_HOST` and `AZURE_IMDS_ENDPOINT`. Read roots apply to
+  Unix socket paths and to service and password files, including files selected by
+  environment variables or home defaults.
 
 ## Experimental
 

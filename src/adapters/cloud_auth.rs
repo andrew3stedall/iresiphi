@@ -335,8 +335,6 @@ pub(crate) struct AzureEntraOptions {
     pub client_secret_env: Option<String>,
     pub token_env: Option<String>,
     pub token_file: Option<PathBuf>,
-    pub authority_host: Option<String>,
-    pub imds_endpoint: Option<String>,
 }
 
 /// Acquire an Azure Entra ID OAuth2 access token using a standard non-recipe
@@ -353,6 +351,52 @@ pub(crate) async fn acquire_azure_entra_token(
     cancel: &AtomicBool,
 ) -> Result<String> {
     check_cancel(cancel)?;
+    let tenant_id = options
+        .tenant_id
+        .clone()
+        .or_else(|| std::env::var("AZURE_TENANT_ID").ok())
+        .filter(|s| !s.is_empty());
+    let invalid = || err("INVALID_BINDING", "invalid Azure endpoint configuration");
+    let endpoint = |name: &str, origin: bool| -> Result<Option<url::Url>> {
+        let Some(value) = std::env::var_os(name).filter(|value| !value.is_empty()) else {
+            return Ok(None);
+        };
+        let raw = value.to_str().ok_or_else(invalid)?;
+        let parsed = url::Url::parse(raw).map_err(|_| invalid())?;
+        let local = match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.octets() == [169, 254, 169, 254],
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(_) => false,
+            None => return Err(invalid()),
+        };
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || raw.contains('@')
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || (origin && parsed.path() != "/")
+            || !(parsed.scheme() == "https" || (!origin && local && parsed.scheme() == "http"))
+        {
+            return Err(invalid());
+        }
+        Ok(Some(parsed))
+    };
+    let authority = endpoint("AZURE_AUTHORITY_HOST", true)?;
+    let identity = endpoint("IDENTITY_ENDPOINT", false)?;
+    let imds = endpoint("AZURE_IMDS_ENDPOINT", false)?;
+    let authority = authority
+        .as_ref()
+        .map_or("https://login.microsoftonline.com", |url| {
+            url.as_str().trim_end_matches('/')
+        });
+    if tenant_id.as_ref().is_some_and(|t| {
+        matches!(t.as_str(), "." | "..")
+            || !t
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+    }) {
+        return Err(invalid());
+    }
     if let Some(env_name) = &options.token_env {
         return read_secret_env(env_name);
     }
@@ -366,29 +410,21 @@ pub(crate) async fn acquire_azure_entra_token(
     }
 
     let timeout = policy.limits.connect_timeout();
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|_| {
+    // An answer that points elsewhere is a failure, so that no secret follows it. The identity
+    // services of the machine are not reached through a proxy.
+    let client = |local: bool| {
+        let built = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout);
+        let built = if local { built.no_proxy() } else { built };
+        built.build().map_err(|_| {
             err(
                 "SOURCE_ACCESS",
                 "could not initialize Azure authentication HTTP client",
             )
-        })?;
+        })
+    };
 
-    let authority = options
-        .authority_host
-        .clone()
-        .or_else(|| std::env::var("AZURE_AUTHORITY_HOST").ok())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://login.microsoftonline.com".to_owned());
-    let authority = authority.trim_end_matches('/');
-
-    let tenant_id = options
-        .tenant_id
-        .clone()
-        .or_else(|| std::env::var("AZURE_TENANT_ID").ok())
-        .filter(|s| !s.is_empty());
     let client_id = options
         .client_id
         .clone()
@@ -405,7 +441,7 @@ pub(crate) async fn acquire_azure_entra_token(
     if let (Some(tenant), Some(cid), Some(secret)) = (&tenant_id, &client_id, &client_secret) {
         check_cancel(cancel)?;
         let url = format!("{authority}/{tenant}/oauth2/v2.0/token");
-        let request = client.post(&url).form(&[
+        let request = client(false)?.post(&url).form(&[
             ("grant_type", "client_credentials"),
             ("client_id", cid.as_str()),
             ("client_secret", secret.as_str()),
@@ -422,11 +458,14 @@ pub(crate) async fn acquire_azure_entra_token(
     ) && !token_file.is_empty()
     {
         check_cancel(cancel)?;
-        let assertion = std::fs::read_to_string(&token_file)
-            .map_err(|_| err("SOURCE_ACCESS", "could not read AZURE_FEDERATED_TOKEN_FILE"))?;
+        let assertion = read_secret_file(
+            Path::new(&token_file),
+            &policy.allowed_read_roots,
+            "Azure federated token",
+        )?;
         let assertion = assertion.trim();
         let url = format!("{authority}/{tenant}/oauth2/v2.0/token");
-        let request = client.post(&url).form(&[
+        let request = client(false)?.post(&url).form(&[
             ("grant_type", "client_credentials"),
             ("client_id", cid.as_str()),
             (
@@ -441,14 +480,11 @@ pub(crate) async fn acquire_azure_entra_token(
 
     // 4a. App Service / Container Apps Managed Identity
     let resource = scope.strip_suffix("/.default").unwrap_or(scope);
-    if let (Ok(endpoint), Ok(header)) = (
-        std::env::var("IDENTITY_ENDPOINT"),
-        std::env::var("IDENTITY_HEADER"),
-    ) && !endpoint.is_empty()
-    {
+    if let Some(endpoint) = identity {
+        let header = std::env::var("IDENTITY_HEADER").map_err(|_| invalid())?;
         check_cancel(cancel)?;
-        let mut req = client
-            .get(&endpoint)
+        let mut req = client(true)?
+            .get(endpoint)
             .header("X-IDENTITY-HEADER", header)
             .query(&[("api-version", "2019-08-01"), ("resource", resource)]);
         if let Some(cid) = &client_id {
@@ -458,18 +494,13 @@ pub(crate) async fn acquire_azure_entra_token(
     }
 
     // 4b. IMDS Managed Identity (when explicitly configured or running on Azure VM)
-    if let Some(imds) = options
-        .imds_endpoint
-        .clone()
-        .or_else(|| std::env::var("AZURE_IMDS_ENDPOINT").ok())
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(imds) = imds {
         check_cancel(cancel)?;
         let url = format!(
             "{}/metadata/identity/oauth2/token",
-            imds.trim_end_matches('/')
+            imds.as_str().trim_end_matches('/')
         );
-        let mut req = client
+        let mut req = client(true)?
             .get(&url)
             .header("Metadata", "true")
             .query(&[("api-version", "2018-02-01"), ("resource", resource)]);

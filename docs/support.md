@@ -115,6 +115,12 @@ supports anchor eligibility pushdown and lookup key transfers (`transfers: "keys
 timeouts are 15 seconds to connect and 60 seconds per statement (`connect_timeout_secs` and
 `statement_timeout_secs` in `policy.limits`).
 
+PostgreSQL bindings reject `authority_host` and `imds_endpoint`. Configure Azure
+endpoints through `AZURE_AUTHORITY_HOST` and `AZURE_IMDS_ENDPOINT`. Read roots apply to
+Unix socket paths and to service and password files, including files selected by
+environment variables or home defaults. An Azure endpoint is an `https` address. An identity
+endpoint on the machine itself may use `http`.
+
 ## Recipes and runs
 
 | Area | Supported |
