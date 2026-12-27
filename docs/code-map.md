@@ -353,3 +353,4 @@ two-workflow validation folder.
 `scripts/release/node-baseline.py` captures private comparison results from
 installed Python. `qualify-node.py` stages an isolated npm consumer and
 `consumer.cjs` checks monthly files and both saved workflows.
+`scripts/release/check-npm.cjs` verifies registry metadata and a fresh install.
