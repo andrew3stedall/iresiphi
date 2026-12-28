@@ -11,7 +11,7 @@ mkdir -p ci-artifacts
 docker pull --quiet "$image"
 docker image inspect "$image" > ci-artifacts/build-image.json
 docker run --rm -e CARGO_BUILD_JOBS="$(nproc)" -v "$root:/io" "$image" bash /io/scripts/ci/build-wheels.sh
-for abi in cp312-cp312 cp313-cp313; do
+for abi in cp312-cp312 cp313-cp313 cp314-cp314 cp315-cp315; do
   docker run --rm --network none \
     -v "$root/ci-artifacts/dist:/dist:ro" \
     -v "$root/THIRD_PARTY_NOTICES.md:/expected-notices:ro" \

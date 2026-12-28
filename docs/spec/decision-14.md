@@ -75,3 +75,10 @@ It replaces **Published** above. The rest stands.
   Windows x86_64, all from one run of the [Wheels workflow](../ci.md#wheels-for-every-platform).
   Only Linux x86_64 is supported. The others are experimental until
   [#238](https://github.com/andrew3stedall/iresiphi/issues/238) qualifies them.
+
+## Superseding resolution: 0.1.0 Python versions (2026-12-29)
+
+It replaces the Python versions in **Published** above. The platforms and their status stand.
+
+- **Published:** cp312, cp313, cp314 and cp315 wheels for each of the four platforms, for
+  the ordinary builds of CPython. Free-threaded CPython stays unsupported.

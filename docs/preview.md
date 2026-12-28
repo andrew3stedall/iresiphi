@@ -81,7 +81,7 @@ are experimental there.
 
 | Area | In this preview | Deferred |
 | --- | --- | --- |
-| Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 and 3.13 release wheels, plus experimental CPython 3.14 and local `cp312-abi3` source wheels (`pyproject.toml`); source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; free-threaded CPython, PyPy |
+| Interfaces | Rust crate `iresiphi`; Python package `iresiphi` on ordinary (GIL) CPython 3.12 to 3.15 release wheels, plus local `cp312-abi3` source wheels (`pyproject.toml`); source-built Node 22/24 addon with TypeScript declarations | Browsers, Deno, Bun; free-threaded CPython, PyPy |
 | Platforms | Supported: Linux x86_64 (glibc 2.28 or later, `manylinux_2_28` wheels), subject to the commit's CI evidence. Experimental, with wheels: Windows x86_64 ([windows.md](windows.md)), Linux ARM64, and macOS Apple Silicon | musl, macOS on Intel, Windows on ARM |
 | Inputs | Supported local files: UTF-8 JSON with [nested arrays and inherited fields](modeling.md#nested-json-arrays), NDJSON, CSV with an explicit dialect, XLSX with a sheet, named range or table and its header row, one table of a SQLite database file ([sqlite.md](sqlite.md)). Experimental: Parquet and Arrow IPC, Python tables and dataframes via `arrow_table`, PostgreSQL tables and views over TCP or a local Unix socket, Snowflake tables ([snowflake.md](snowflake.md)), files in Azure, S3 and GCS object storage | SQL text, Azure SQL / MSSQL / OneLake, other database servers, general Snowflake pushdown and execution, Spark, XML, arbitrary text, other remote stores The PyPI wheels have no Snowflake connector. |
 | Execution | One local executor; an index of the keys finds lookup candidate pairs within `engine_bytes`; an output's anchor eligibility can run inside PostgreSQL under an explicit placement policy, and lookup keys can be sent to a PostgreSQL target when the policy permits a transfer | Other pushdown, remote staging, other transfers |
@@ -379,7 +379,7 @@ A bundle run stages its files in a sibling directory of the destination, named `
 
 - `cargo build --locked` builds the crate from the committed `Cargo.lock`. The toolchain is Rust 1.94.0, pinned in `rust-toolchain.toml`.
 - The Python sdist (`maturin sdist`) contains the Rust sources, `Cargo.toml` and `Cargo.lock`, so building from it needs Rust 1.94.0, a C compiler, and maturin 1.16.0 as the PEP 517 backend.
-- Release wheels are built separately for CPython 3.12 and 3.13 (`cp312`, `cp313`) by `scripts/ci/build-wheels.sh` (which runs `maturin build --locked --release --features python` internally), linking PyO3 0.30.1. Local source builds via `pyproject.toml` (`pip install .` or `maturin build`) default to `features = ["python-abi3", "snowflake"]`, producing a `cp312-abi3` wheel for CPython 3.12 to 3.14 with Snowflake support enabled.
+- Release wheels are built separately for CPython 3.12 to 3.15 (`cp312` to `cp315`) by `scripts/ci/build-wheels.sh` (which runs `maturin build --locked --release --features python` internally), linking PyO3 0.30.1. Local source builds via `pyproject.toml` (`pip install .` or `maturin build`) default to `features = ["python-abi3", "snowflake"]`, producing a `cp312-abi3` wheel for CPython 3.12 to 3.15 with Snowflake support enabled.
 
 The Linux wheels are built in a pinned manylinux_2_28 image and audited with auditwheel.
 Local checks build and test the x86_64 ones, and a workflow started by hand builds and

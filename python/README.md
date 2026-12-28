@@ -20,7 +20,7 @@ result, or a record that didn't resolve, back to its inputs.
 pip install iresiphi
 ```
 
-Wheels are published for CPython 3.12 and 3.13 on:
+Wheels are published for CPython 3.12 to 3.15 on:
 
 - Linux x86_64 with glibc 2.28 or later (manylinux_2_28)
 - Linux ARM64 with glibc 2.28 or later, experimental
