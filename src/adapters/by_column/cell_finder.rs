@@ -33,13 +33,17 @@ pub(super) enum Kind {
     Asked,
 }
 
-/// How many cells there are, and how far they go.
+/// How many cells there are, how far they go, and how large their formulas can get.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Extent {
     cells: usize,
     /// The numbers of the last row and the last column with a cell.
     rows: usize,
     columns: usize,
+    /// Cells with a formula that others have too. Calamine makes a copy for each.
+    shared_formulas: usize,
+    /// The bytes of the longest such formula.
+    longest_shared: usize,
 }
 
 impl Extent {
@@ -48,7 +52,14 @@ impl Extent {
             cells: self.cells + other.cells,
             rows: self.rows.max(other.rows),
             columns: self.columns.max(other.columns),
+            shared_formulas: self.shared_formulas + other.shared_formulas,
+            longest_shared: self.longest_shared.max(other.longest_shared),
         }
+    }
+
+    /// About the most that the copies of shared formulas can take.
+    pub(super) fn formula_copies(self) -> usize {
+        self.shared_formulas.saturating_mul(self.longest_shared)
     }
 
     /// Whether neither the cells nor the range that they are in are more than `most`.
@@ -404,6 +415,7 @@ impl<'a> Finder<'a> {
                 cells: count,
                 rows: row.number as usize,
                 columns: next,
+                ..Extent::default()
             });
         }
         Ok(())
@@ -455,6 +467,7 @@ impl<'a> Finder<'a> {
         if is_shared && !number.is_some_and(is_small) {
             return Err(GiveUp);
         }
+        self.extent.shared_formulas += usize::from(is_shared);
         let end = if text[place..].starts_with(b"/>") {
             place + 2
         } else if text[place] == b'>' {
@@ -467,6 +480,9 @@ impl<'a> Finder<'a> {
                 let before = self.beside.len();
                 self.decoded(own, false)?.ok_or(GiveUp)?;
                 self.beside.truncate(before);
+            }
+            if is_shared {
+                self.extent.longest_shared = self.extent.longest_shared.max(own.len());
             }
             raw.end + FORMULA_END.len()
         } else {
@@ -952,6 +968,7 @@ mod tests {
             cells: 3,
             rows: 12,
             columns: 3,
+            ..Extent::default()
         };
         assert_eq!(finder.extent, expected);
         assert!(expected.fits(36) && !expected.fits(35));

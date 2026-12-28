@@ -387,6 +387,8 @@ impl<'a, 'r> Reading<'a, 'r> {
                 texts: package.shared_texts(limits, cancel)?,
                 styles: package.styles.clone(),
                 system: package.system,
+                referred: AtomicUsize::new(0),
+                most_referred: limits.retained_bytes,
             };
             let source = (source, &self.group.formats[0]);
             let cells = (self.sizes.part >> 8).max(24);
@@ -1029,6 +1031,10 @@ fn whole_sheet(
     if has_formulas {
         // Reading by record finds out whether a field reads one of them.
         if workbook.recalculates {
+            return Err(GiveUp);
+        }
+        // It also counts the copies of a formula that many cells share.
+        if extent.formula_copies() > limits.retained_bytes {
             return Err(GiveUp);
         }
         let sheet = workbook.sheet.clone();
