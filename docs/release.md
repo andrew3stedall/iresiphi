@@ -3,8 +3,9 @@
 This is how a release goes from a commit to PyPI. A person starts every step. The commit
 is qualified on an x86_64 Linux machine, and the wheels that are uploaded come from the
 [Wheels workflow](ci.md#wheels-for-every-platform). The scope of 0.1.0 is set by the
-[last resolution of decision 14](spec/decision-14.md#superseding-resolution-010-platforms-2026-12-28):
-cp312 and cp313 wheels for Linux x86_64, Linux ARM64, macOS arm64 and Windows x86_64.
+last two resolutions of decision 14, on [platforms](spec/decision-14.md#superseding-resolution-010-platforms-2026-12-28)
+and [Python versions](spec/decision-14.md#superseding-resolution-010-python-versions-2026-12-29):
+cp312, cp313, cp314 and cp315 wheels for Linux x86_64, Linux ARM64, macOS arm64 and Windows x86_64.
 
 ## 1. Freeze and qualify the candidate
 
@@ -41,13 +42,13 @@ scripts/release/rehearse.sh ci-artifacts/local/<sha>
 The rehearsal uses the local Linux x86_64 wheels and publishes nothing. It writes its record to
 `ci-artifacts/local/<sha>/release-rehearsal/` and fails if any step fails:
 
-1. The upload set is exactly the two wheels. The sdist stays a build input.
+1. The upload set is exactly the four wheels. The sdist stays a build input.
 2. Their SHA-256 matches `SHA256SUMS`, `twine check --strict` passes on the metadata and
    the description PyPI renders, and the contents scan finds no unexpected files, no
    home-directory paths, keys or credentials, and no relative links in the description.
 3. It builds a local package index from the upload set and installs from it offline into
-   fresh CPython 3.12 and 3.13 manylinux_2_28 containers, where the [monthly files script](monthly-files.md) runs.
-4. CPython 3.11 and 3.14, free-threaded 3.14, PyPy 3.12 and musl must each find no
+   fresh CPython 3.12 to 3.15 manylinux_2_28 containers, where the [monthly files script](monthly-files.md) runs.
+4. CPython 3.11, free-threaded 3.14 and 3.15, PyPy 3.12 and musl must each find no
    matching distribution.
 
 ### Replay both workflows
@@ -57,7 +58,7 @@ Use the reviewed private folder as `DATA`. Run from the repository root with
 
 ```bash
 set -eu
-for version in 3.12 3.13; do
+for version in 3.12 3.13 3.14 3.15; do
   envdir=$(mktemp -d)
   "python$version" -m venv "$envdir"
   "$envdir/bin/python" -m pip install --no-index --no-deps --find-links="ci-artifacts/release/$RUN/dist" --only-binary=:all: iresiphi==0.1.0
@@ -81,7 +82,7 @@ into a wheel. On a branch from `main`:
 - Change the install instructions in `README.md` and `docs/quickstart.md` from the
   local wheel to `pip install iresiphi==<version>`.
 
-Each record must name the frozen commit, and the go/no-go record the Wheels run and the hashes of its eight wheels. Stop on any
+Each record must name the frozen commit, and the go/no-go record the Wheels run and the hashes of its sixteen wheels. Stop on any
 missing, failed or inconsistent evidence or open blocker. Review the diff.
 Allow only release records and install lines in the root README and quickstart.
 Any change to wheel inputs, including the Python README, restarts qualification.
@@ -112,8 +113,8 @@ gh workflow run publish.yml -f run_id="$RUN" -f index=pypi
 ```
 
 The workflow builds nothing. It accepts only a successful Wheels run on `main`, checks the
-eight files against their hashes, uploads them, compares what the index lists with the
-record, and installs from the index on all four platforms with both Python versions, where
+sixteen files against their hashes, uploads them, compares what the index lists with the
+record, and installs from the index on all four platforms with all four Python versions, where
 the monthly files script runs. If an upload stops halfway, start it again with the same
 run: it adds only what is missing. PyPI refuses to reuse a file name, so never publish a
 second run under the same version. Never move the tag.

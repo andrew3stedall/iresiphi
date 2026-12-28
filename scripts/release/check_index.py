@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-ABIS = ("cp312", "cp313")
+ABIS = ("cp312", "cp313", "cp314", "cp315")
 # One wheel for each ABI and platform. .github/workflows/wheels.yml builds them.
 PLATFORMS = ("manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_11_0_arm64", "win_amd64")
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"

@@ -24,7 +24,7 @@ did. It does not qualify a later candidate.
 
 | | Supported | Experimental | Not supported |
 | --- | --- | --- | --- |
-| Python | CPython 3.12 and 3.13 (the ordinary GIL builds), from the `cp312` and `cp313` wheels | CPython 3.14, from source only, and local abi3 wheels | free-threaded CPython, PyPy |
+| Python | CPython 3.12 to 3.15 (the ordinary GIL builds), from the `cp312`, `cp313`, `cp314` and `cp315` wheels | Local abi3 wheels | free-threaded CPython, PyPy |
 | Operating system | Linux x86_64 with glibc 2.28 or later | Linux ARM64 with glibc 2.28 or later, macOS 11 or later on Apple Silicon, and Windows x86_64 ([windows.md](windows.md)): wheels tested by the [Wheels workflow](ci.md#wheels-for-every-platform), without the Rust, Node and workload checks | macOS on Intel, Windows on ARM, musl |
 | Node.js | | Node 22 and 24 built from source ([node.md](node.md)); Linux glibc x86_64 tested in local CI; Windows x86_64, Linux ARM64, and macOS Apple Silicon pending native qualification; not published | Browsers, Deno, Bun |
 | Rust | | The `iresiphi` crate, built from source with Rust 1.94.0 ([rust.md](rust.md)); not published | |
@@ -53,15 +53,15 @@ maturin build --locked --release --interpreter python3.12
 
 On Windows, pass the path to the CPython 3.12 executable as the interpreter.
 Because `pyproject.toml` sets `features = ["python-abi3", "snowflake"]`, a local
-wheel built this way targets `cp312-abi3` (CPython 3.12 to 3.14) and includes the
+wheel built this way targets `cp312-abi3` (CPython 3.12 to 3.15) and includes the
 optional Snowflake adapter. Install the wheel from `target/wheels` in a fresh
-virtual environment for each of CPython 3.12, 3.13 and 3.14. Run the
+virtual environment for each of CPython 3.12, 3.13, 3.14 and 3.15. Run the
 [monthly files guide](monthly-files.md) and
 `python -m unittest discover -s tests -p "python_*.py"` against the installed
 wheel. Run `cargo test --locked` and the [Node addon checks](node.md#build-and-package)
 on the same host to qualify the other entry points. These wheels are local build
 artifacts; `scripts/ci/build-wheels.sh` builds the 0.1.0 release wheels with
-`--features python` and interpreter-specific `cp312`/`cp313` tags.
+`--features python` and interpreter-specific `cp312` to `cp315` tags.
 
 Native validation of source builds remains open on Linux ARM64, macOS Apple
 Silicon, and Windows x86_64.

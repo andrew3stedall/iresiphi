@@ -18,8 +18,7 @@ shapes, and no single one has the answer:
 
 ## Install
 
-You need Linux x86_64 with glibc 2.28 or later and CPython 3.12 or 3.13. A source
-checkout also builds for CPython 3.14. See the [support matrix](support.md) for everything
+You need Linux x86_64 with glibc 2.28 or later and CPython 3.12 to 3.15. See the [support matrix](support.md) for everything
 else.
 
 ### From a source checkout
@@ -33,7 +32,7 @@ python3.12 -m venv .venv
 .venv/bin/python examples/quickstart/fpl.py
 ```
 
-Use `python3.13` or `python3.14` for those versions. `pip` invokes the pinned `maturin`
+Use `python3.13`, `python3.14` or `python3.15` for those versions. `pip` invokes the pinned `maturin`
 build backend in `pyproject.toml` to compile the Rust extension; the first source build
 takes several minutes.
 

@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "iresiphi"
 version = "0.1.0"
-requires-python = ">=3.12,<3.15"
+requires-python = ">=3.12,<3.16"
 description = "Reusable, reviewable recipes that join and transform datasets in their native layouts"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
@@ -21,6 +21,8 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Rust",
     "Topic :: Database",

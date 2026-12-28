@@ -10,7 +10,7 @@ Author recipes in Python or TypeScript and run them with the shared Rust core. I
 
 Iresiphi is not yet published to PyPI, npm or crates.io. You need Linux x86_64 (glibc 2.28 or later), Rust 1.94.0 (pinned in `rust-toolchain.toml`) and a C compiler to build from a checkout. See [Windows source builds](docs/windows.md) for experimental Windows instructions.
 
-### Python (3.12 to 3.14)
+### Python (3.12 to 3.15)
 
 From the repository root:
 
@@ -19,7 +19,7 @@ python3.12 -m venv .venv
 .venv/bin/pip install .
 ```
 
-Use `python3.13` or `python3.14` for those versions, or `.venv/bin/pip install -e .` for an editable install while developing. Release wheels target CPython 3.12 and 3.13 only; local source builds via `pyproject.toml` produce a `cp312-abi3` wheel with the optional `snowflake` feature enabled. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes. Once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding). If you have a prebuilt release wheel, follow the [quickstart](docs/quickstart.md#install).
+Use `python3.13`, `python3.14` or `python3.15` for those versions, or `.venv/bin/pip install -e .` for an editable install while developing. Release wheels target CPython 3.12 to 3.15; local source builds via `pyproject.toml` produce a `cp312-abi3` wheel with the optional `snowflake` feature enabled. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes. Once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding). If you have a prebuilt release wheel, follow the [quickstart](docs/quickstart.md#install).
 
 ### TypeScript / Node.js (Node 22 or 24)
 

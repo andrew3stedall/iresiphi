@@ -10,7 +10,7 @@ Python suite on them. It does not run the Rust or Node checks.
 
 ## Build and install
 
-Use 64-bit Windows, CPython 3.12, 3.13 or 3.14, Rust 1.94.0, and the Visual Studio
+Use 64-bit Windows, CPython 3.12 to 3.15, Rust 1.94.0, and the Visual Studio
 Build Tools C++ workload. The C++ compiler is needed by bundled native
 dependencies.
 
@@ -22,7 +22,7 @@ py -3.12 -m venv .venv
 python -m pip install -e .
 ```
 
-Use `py -3.13` or `py -3.14` to select that interpreter. The package is built
+Use `py -3.13`, `py -3.14` or `py -3.15` to select that interpreter. The package is built
 locally from the checkout through the pinned `maturin` backend in `pyproject.toml`.
 
 ## Run the checks

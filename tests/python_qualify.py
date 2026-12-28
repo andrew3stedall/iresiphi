@@ -12,7 +12,7 @@ from pathlib import Path
 import python_support as support
 
 SCRIPT = support.REPO / "scripts" / "ci" / "qualify.py"
-ABIS = ("cp312-cp312", "cp313-cp313")
+ABIS = ("cp312-cp312", "cp313-cp313", "cp314-cp314", "cp315-cp315")
 PANDAS, POLARS = (f"python_files.Files.test_a_{name}_frame_produces_the_csv_result" for name in ("pandas", "polars"))
 NO_ARROW = "columnar dataframe coverage requires PyArrow"
 NO_PANDAS, NO_POLARS = (f"{name} frame coverage requires PyArrow and {name}" for name in ("pandas", "polars"))
@@ -85,8 +85,8 @@ class Qualify(unittest.TestCase):
         done = qualify(self.out)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn("somehost", done.stdout)
-        self.assertIn("| SQLite | supported | passed (1) | passed (1) |", done.stdout)
-        self.assertIn("| PostgreSQL | experimental | skipped | skipped |", done.stdout)
+        self.assertIn("| SQLite | supported |" + " passed (1) |" * len(ABIS), done.stdout)
+        self.assertIn("| PostgreSQL | experimental |" + " skipped |" * len(ABIS), done.stdout)
         self.assertIn("- Node 22.16.0: 4 tests passed", done.stdout)
         self.assertIn("- Node 24.11.1: 4 tests passed", done.stdout)
 
@@ -99,9 +99,9 @@ class Qualify(unittest.TestCase):
             log.write_text(text.replace("(skipped=4)", "(skipped=2)"))
         done = qualify(self.out)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("| Parquet, Arrow IPC, arrow_table | experimental | passed (1) | passed (1) |", done.stdout)
-        self.assertIn("| arrow_table from pandas | experimental | passed (1) | passed (1) |", done.stdout)
-        self.assertIn("| arrow_table from Polars | experimental | skipped | skipped |", done.stdout)
+        self.assertIn("| Parquet, Arrow IPC, arrow_table | experimental |" + " passed (1) |" * len(ABIS), done.stdout)
+        self.assertIn("| arrow_table from pandas | experimental |" + " passed (1) |" * len(ABIS), done.stdout)
+        self.assertIn("| arrow_table from Polars | experimental |" + " skipped |" * len(ABIS), done.stdout)
         self.assertIn(f"| `{POLARS}` | {', '.join(ABIS)} | {NO_POLARS} |", done.stdout)
         self.assertNotIn(f"`{PANDAS}`", done.stdout)
 

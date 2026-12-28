@@ -18,7 +18,7 @@ jobs:
   `cargo test --locked --doc` for the examples in doc comments, the dependency-notice diff, the
   100,000-line workload with cancellation, and the customer/month workload. The toolchain
   comes from `rust-toolchain.toml`, which also names `rustfmt`.
-- **wheels.** cp312 and cp313 wheels built from the sdist and audited inside the
+- **wheels.** cp312, cp313, cp314 and cp315 wheels built from the sdist and audited inside the
   pinned manylinux_2_28 image, then installed and tested offline on glibc 2.28.
 - **node.** The napi-rs addon built and tested, with `cargo fmt --manifest-path Cargo.toml -- --check` and the strict TypeScript check,
   on Node 22.16.0 and 24.11.1. The script downloads each Node release once and
@@ -50,14 +50,17 @@ gh workflow run wheels.yml --ref <branch>
 | macOS arm64 | `macosx_11_0_arm64` | On macOS 15, by `scripts/ci/native-wheels.sh` |
 | Windows x86_64 | `win_amd64` | On Windows Server 2025, by `scripts/ci/native-wheels.sh` |
 
-Each platform gets a cp312 and a cp313 wheel, and the Python suite runs against each one
+Each platform gets a cp312, cp313, cp314 and cp315 wheel, and the Python suite runs against each one
 installed (on macOS and Windows without `python_qualify.py`, which tests the record of
-the local checks). When all eight pass, the run keeps them with their `SHA256SUMS` for 90 days as
+the local checks). When all sixteen pass, the run keeps them with their `SHA256SUMS` for 90 days as
 the artifact `release-wheels`. It publishes nothing. The workflow does not run the Rust
 or Node suites. [Releasing](release.md#4-publish) says how `publish.yml` uploads them.
 
 `scripts/release/check_index.py` lists the platforms. To add one, change that list, the
-matrix of both workflows and the targets in `scripts/third_party_notices.py`.
+matrix of both workflows and the targets in `scripts/third_party_notices.py`. To add a
+Python version, change its `ABIS`, both workflows, `scripts/ci/build-wheels.sh`,
+`scripts/ci/linux-wheels.sh`, `scripts/ci/qualify.py`, `scripts/release/rehearse.sh` and
+`pyproject.toml`.
 
 ## Qualifying a release candidate
 
@@ -73,7 +76,7 @@ python3 scripts/ci/qualify.py ci-artifacts/local/<sha> > docs/release/<version>/
 if a job did not pass, a wheel's SHA-256 does not match `SHA256SUMS`, auditwheel does
 not report `manylinux_2_28_x86_64`, an installed-wheel suite failed, the [monthly
 files script](monthly-files.md) failed, or a source the [support matrix](support.md) calls supported was skipped or
-failed on either wheel. The record lists each artifact's checksum, each job's
+failed on any wheel. The record lists each artifact's checksum, each job's
 outcome, each skipped or ignored test and why, the source checks on each wheel, and
 the workload outcomes. The wheels and checksums handed on are the ones named in the
 record. A wheel rebuilt from the same commit is a different artifact: qualify it again.

@@ -83,11 +83,21 @@ jobs:
         id: py313
         with:
           python-version: '3.13'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: py314
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: py315
+        with:
+          python-version: '3.15'
       - name: Build
-        run: bash scripts/ci/native-wheels.sh build "$PY312" "$PY313"
+        run: bash scripts/ci/native-wheels.sh build "$PY312" "$PY313" "$PY314" "$PY315"
         env:
           PY312: ${{ steps.py312.outputs.python-path }}
           PY313: ${{ steps.py313.outputs.python-path }}
+          PY314: ${{ steps.py314.outputs.python-path }}
+          PY315: ${{ steps.py315.outputs.python-path }}
       - name: Test on CPython 3.12
         run: bash scripts/ci/native-wheels.sh test "$PYTHON"
         env:
@@ -97,6 +107,16 @@ jobs:
         run: bash scripts/ci/native-wheels.sh test "$PYTHON"
         env:
           PYTHON: ${{ steps.py313.outputs.python-path }}
+      - name: Test on CPython 3.14
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/native-wheels.sh test "$PYTHON"
+        env:
+          PYTHON: ${{ steps.py314.outputs.python-path }}
+      - name: Test on CPython 3.15
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/native-wheels.sh test "$PYTHON"
+        env:
+          PYTHON: ${{ steps.py315.outputs.python-path }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-${{ matrix.id }}

@@ -10,7 +10,7 @@ run each stage yourself or keep intermediate datasets.
 
 ## Install
 
-`pip install iresiphi`, with CPython 3.12 or 3.13 on Linux x86_64 with glibc 2.28 or
+`pip install iresiphi`, with CPython 3.12 to 3.15 on Linux x86_64 with glibc 2.28 or
 later. Linux ARM64, macOS on Apple Silicon and Windows x86_64 have experimental wheels.
 No other platform or Python version has a published file. See the
 [support matrix](../../support.md).
@@ -87,7 +87,7 @@ No other platform or Python version has a published file. See the
 ## Experimental
 
 These are implemented on `main` but not released as supported: the TypeScript/Node
-binding, the Rust crate, CPython 3.14 and local `cp312-abi3` source wheels, Windows
+binding, the Rust crate, local `cp312-abi3` source wheels, Windows
 x86_64 / Linux ARM64 / macOS Apple Silicon source builds, Parquet and Arrow IPC files,
 PyArrow/pandas/Polars dataframes (`arrow_table`), cloud object storage (`az://`,
 `abfss://`, `s3://`, `gs://`) and PostgreSQL. The wheels include experimental PostgreSQL

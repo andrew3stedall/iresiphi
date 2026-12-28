@@ -2,7 +2,7 @@
 
 Run a local invoice review, then trace a charge from the supplier's raw line through its mapping and rate. The example generates a three-line fixture and runs on Iresiphi 0.1.0.
 
-You need Rust 1.94.0 (pinned in `rust-toolchain.toml`) to run the Rust example and `python3` to generate the fixture. The Python example and bundle reader run on CPython 3.12 or 3.13 (and CPython 3.14 from a source build) with the `iresiphi` package installed, or with `PYTHONPATH=python` against an in-tree build.
+You need Rust 1.94.0 (pinned in `rust-toolchain.toml`) to run the Rust example and `python3` to generate the fixture. The Python example and bundle reader run on CPython 3.12 to 3.15 with the `iresiphi` package installed, or with `PYTHONPATH=python` against an in-tree build.
 
 ## 1. Run the checked-in example
 
@@ -56,7 +56,7 @@ resolved lines total `160` billed and `145.00` expected, for a variance of
 `15.00`. The second run reports `149.00` expected and `11.00` variance.
 The unresolved line accounts for `20` billed on both runs.
 
-Run the same workflow from Python once `iresiphi` is installed (CPython 3.12 to 3.14).
+Run the same workflow from Python once `iresiphi` is installed (CPython 3.12 to 3.15).
 
 ```sh
 python examples/run.py \
