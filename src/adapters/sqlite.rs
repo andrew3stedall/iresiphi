@@ -201,10 +201,18 @@ fn unopened(journal: &Path) -> Error {
 }
 
 /// Whether there is no file at `path`, also because its name would be too long for one. SQLite
-/// cannot write to a database whose journal would have such a name.
+/// cannot write to a database whose journal would have such a name. A path that is too long as a
+/// whole says nothing, because a shorter one can lead to the same file.
 fn is_missing(path: &Path) -> bool {
-    let missing = [ErrorKind::NotFound, ErrorKind::InvalidFilename];
-    std::fs::symlink_metadata(path).is_err_and(|cause| missing.contains(&cause.kind()))
+    const LONGEST_NAME: usize = 255;
+    let too_long = path
+        .file_name()
+        .is_some_and(|name| name.len() > LONGEST_NAME);
+    std::fs::symlink_metadata(path).is_err_and(|cause| match cause.kind() {
+        ErrorKind::NotFound => true,
+        ErrorKind::InvalidFilename => too_long,
+        _ => false,
+    })
 }
 
 /// Open the image as a read-only database, which SQLite reads in place.
@@ -697,6 +705,20 @@ mod tests {
         let long = path.with_file_name(format!("{}.db", "a".repeat(250)));
         std::fs::copy(&path, &long).unwrap();
         check_journal(&long).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_too_long_does_not_hide_a_journal() {
+        let (_dir, path, _conn) = written();
+        // One that is there and cannot be opened, for root too.
+        std::fs::create_dir(path.with_file_name("items.db-journal")).unwrap();
+        let folder = path.parent().unwrap().to_str().unwrap();
+        let padding = "/.".repeat((4090 - folder.len() - "/items.db".len()) / 2);
+        let long = format!("{folder}{padding}/items.db");
+        assert!(open_permitted(Path::new(&long), &[folder.into()]).is_ok());
+        let error = check_journal(Path::new(&long)).unwrap_err();
+        assert_eq!(error.code, "INVALID_SQLITE");
     }
 
     /// A run reads a path from this machine also when it is spelled like one in the cloud.
