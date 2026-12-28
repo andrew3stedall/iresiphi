@@ -140,7 +140,52 @@ fn reads(r: &Recipe, declaration: &Declaration) -> Vec<Declaration> {
     }
 }
 
+/// Whether graduated charges, and nothing else that an output needs, read the records that the
+/// relationship `id` leads to, through it or another. They are then a schedule of rates, which
+/// any number of lines share.
+pub(crate) fn only_graduated(r: &Recipe, id: &str) -> bool {
+    let tiers = || r.outputs.iter().flat_map(|out| &out.graduated);
+    if !tiers().any(|tier| tier.relationship == id) {
+        return false;
+    }
+    // A population has the records of its recipients.
+    let records = |id: &str| {
+        let rel = r.relationship(id)?;
+        let of = r.population(&rel.to).map(|p| &p.recipients);
+        Some(of.unwrap_or(&rel.to))
+    };
+    let schedule = records(id);
+    let keys = tiers().filter_map(|tier| r.relationship(&tier.relationship));
+    let keys = keys.flat_map(|rel| relationship_dependencies(r, rel));
+    let outputs = r.outputs.iter().flat_map(|out| reads_beside_tiers(r, out));
+    let mut pending: Vec<_> = outputs.chain(keys).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(read) = pending.pop() {
+        match &read {
+            Declaration::Relationship(other) if records(other) == schedule => return false,
+            // Every output is looked at by itself.
+            Declaration::Output(_) => continue,
+            _ => {}
+        }
+        if !seen.contains(&read) {
+            pending.extend(reads(r, &read));
+            seen.insert(read);
+        }
+    }
+    true
+}
+
 fn output_reads(r: &Recipe, out: &Output) -> Vec<Declaration> {
+    let tiers = out.graduated.iter();
+    let tiers = tiers.map(|tier| Declaration::Relationship(tier.relationship.clone()));
+    reads_beside_tiers(r, out)
+        .into_iter()
+        .chain(tiers)
+        .collect()
+}
+
+/// What `out` reads other than the schedules of its graduated charges.
+fn reads_beside_tiers(r: &Recipe, out: &Output) -> Vec<Declaration> {
     let rows = std::iter::once(&out.anchor).chain(&out.stack);
     let mut found: Vec<_> = rows.map(|id| Declaration::rows(r, id)).collect();
 
@@ -153,9 +198,8 @@ fn output_reads(r: &Recipe, out: &Output) -> Vec<Declaration> {
     let expressions = columns.chain(predicates).chain(measures).chain(shares);
     found.extend(expressions.flat_map(|e| expression_reads(r, e)));
 
-    let tiers = out.graduated.iter().map(|tier| &tier.relationship);
     let via = out.allocations.iter().map(|a| &a.via);
-    let named = tiers.chain(via).chain(&out.complete);
+    let named = via.chain(&out.complete);
     found.extend(named.map(|id| Declaration::Relationship(id.clone())));
     let quantities = out.allocations.iter().map(|a| &a.quantity.source);
     found.extend(quantities.map(|id| Declaration::rows(r, id)));

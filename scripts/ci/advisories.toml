@@ -9,7 +9,7 @@ reason = "The affected formats are not read here. The next version needs workboo
 version = "0.39.4"
 ids = ["RUSTSEC-2026-0194", "RUSTSEC-2026-0195"]
 until = 2027-01-27
-reason = "Pinned by object_store through Snowflake. The workbook reader uses 0.42.0."
+reason = "Pinned by object_store, which is in the wheels and parses only the replies of cloud stores and their sign-in services with it. The workbook reader uses 0.42.0."
 
 [rsa]
 version = "0.9.10"

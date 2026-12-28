@@ -106,6 +106,8 @@ pipeline.run(
 
 Executes the pipeline and atomically writes a committed directory bundle to `destination`. Resolves to a [`Run`](run.md) holding the manifest, status, and diagnostics (read the bundle's tables with [`await rsp.readBundle(destination)`](../functions/README.md#readbundle)).
 
+CSV tables are exact data for programs: text that starts with `=`, `+`, `-` or `@` is written unchanged, and a spreadsheet program can run it as a formula.
+
 #### Example
 
 ```ts

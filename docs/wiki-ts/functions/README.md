@@ -124,7 +124,7 @@ rsp.csv(
 - **`options.encoding`** *(optional, default `'utf-8'`)*: Character encoding (e.g. `'windows-1252'`, `'utf-16'`, `'latin-1'`).
 - **`options.delimiter`** *(optional, default `','`)*: Single ASCII byte field delimiter (e.g. `'\t'`, `';'`).
 - **`options.quote`** *(optional, default `'"'`)*: Single ASCII byte quote character (must differ from `delimiter` and cannot be a newline or backslash).
-- **`options.nullTokens`** *(optional, default `['\\N']`)*: Cell texts read as `null`. Empty cells are `null` for non-text fields and `''` for `text()` fields unless `''` is listed in `nullTokens`.
+- **`options.nullTokens`** *(optional, default `['\\N']`)*: Cell texts read as `null`. Empty cells are `null` for non-text fields and `''` for `text()` fields unless `''` is listed in `nullTokens`. Any other data cell that starts with two backslashes loses one, so `\\server` reads as `\server`.
 - **`options.leaveOut`** *(optional)*: Non-record row filter ([`LeaveOut`](#leaveout)).
 - **`options.dateFormat`, `timestampFormat`, `timezone`, `numberFormat`** *(optional)*: Value parsing formats ([`Formats`](#formats)).
 
@@ -150,19 +150,24 @@ const rates = rsp.csv('rates.csv', {
 ```ts
 export type JsonInput = string | Uint8Array | null | boolean | number | bigint | object;
 
-rsp.json(path: JsonInput | readonly JsonInput[], formats?: Formats): Binding
+rsp.json(
+  path: JsonInput | readonly JsonInput[],
+  formats?: Formats & {allowAbsentFields?: string[]},
+): Binding
 ```
 
 #### Arguments
 
 - **`path`** *(required)*: A file path (`string`), raw UTF-8 JSON bytes (`Uint8Array` / `Buffer`), a parsed JavaScript value (such as `await response.json()`), or an array of any of those read as one source in order.
 - **`formats`** *(optional)*: [`Formats`](#formats) for text fields (JSON numbers are read as written).
+- **`formats.allowAbsentFields`** *(optional)*: Names of nullable fields that no record needs to have.
 
 #### Usage Notes
 
 - A `string` is always a file path; pass in-memory JSON text as `Buffer.from(text)`.
 - An array is always read as multiple inputs; wrap a parsed JSON array document as `rsp.json([parsedArray])`.
 - Passing raw bytes (`Buffer.from(await res.arrayBuffer())`) preserves exact decimal digits and 64-bit integers (`JSON.parse` loses trailing zeros like `1.10` and rounds integers past `2^53`). `NaN` and `Infinity` are rejected.
+- A UTF-8 byte order mark at the start of a file or of raw bytes is left out, and is still part of the fingerprint.
 - Input buffers are copied when bound; duplicate JSON object keys fail with `DUPLICATE_JSON_KEY`.
 
 #### Example
@@ -184,15 +189,16 @@ const paged = rsp.json([page1Bytes, page2Bytes]);
 ### `ndjson`
 
 ```ts
-rsp.ndjson(path: Files, formats?: Formats): Binding
+rsp.ndjson(path: Files, formats?: Formats & {allowAbsentFields?: string[]}): Binding
 ```
 
 #### Arguments
 
 - **`path`** *(required)*: Path or list of paths to newline-delimited JSON file(s) (one JSON value per line).
 - **`formats`** *(optional)*: [`Formats`](#formats).
+- **`formats.allowAbsentFields`** *(optional)*: Names of nullable fields that no record needs to have.
 
-Do not set `array` or `header` on `source()` for NDJSON (for `nested`, start from `''`). Blank lines are allowed only at the end of the file; multi-line values fail with `INVALID_JSON`.
+Do not set `array` or `header` on `source()` for NDJSON (for `nested`, start from `''`). Blank lines are allowed only at the end of the file; multi-line values fail with `INVALID_JSON`. A UTF-8 byte order mark may start the file, but not another line.
 
 #### Example
 

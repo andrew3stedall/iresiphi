@@ -52,7 +52,7 @@ export type RecordData = {[key: string]: unknown};
 ### `Binding` and `Bindings`
 
 ```ts
-export type InMemory = {memory: Uint8Array; listed?: boolean} | {refused: string};
+export type InMemory = {memory: Uint8Array; listed?: boolean} | {refused: string; remediation?: string};
 
 export type JsonInput = string | Uint8Array | null | boolean | number | bigint | object;
 
