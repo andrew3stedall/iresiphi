@@ -36,7 +36,7 @@ pub(in super::super) fn by_record(
     let takes = fields.map(|(name, field)| Take::new(name, field, formats));
     let mut records = OneByOne::new(takes.collect(), place, progress);
     let mut is_needed = progress.needs(place);
-    let counted = sqlite::open(image).and_then(|conn| {
+    let counted = sqlite::open(image, limits).and_then(|conn| {
         sqlite::read(&conn, source, binding, cancel, |rowid, value| {
             records.number(rowid as u64);
             let added = records.record(After::Every, |at, take| {

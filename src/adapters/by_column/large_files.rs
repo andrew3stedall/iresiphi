@@ -622,7 +622,7 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// those on all threads. A table that is not read this way is then read through SQLite.
     fn tables(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>) {
         let image = large.text.slice(..large.len);
-        let conn = match sqlite::open(&image) {
+        let conn = match sqlite::open(&image, &self.reader.policy.limits) {
             Ok(conn) => conn,
             Err(error) => return large.done(crew, Ok(self.refused(large.file, boxed(error)))),
         };
@@ -735,7 +735,8 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// How many records SQLite counts in the table that source `at` reads.
     fn count(&self, large: &Large<'_>, at: usize) -> Read<usize> {
         let (source, binding) = self.group.sources[at];
-        let conn = sqlite::open(&large.text.slice(..large.len)).map_err(|_| GiveUp)?;
+        let conn = sqlite::open(&large.text.slice(..large.len), &self.reader.policy.limits)
+            .map_err(|_| GiveUp)?;
         sqlite::count(&conn, source, binding, self.reader.cancel).map_err(|_| GiveUp)
     }
 

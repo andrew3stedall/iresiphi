@@ -160,6 +160,37 @@ fn generated_column_json_errors_do_not_echo_source_paths() {
     }
 }
 
+/// A small file can say to make a huge value, which must stop before SQLite makes it. A long
+/// record that the file does hold is still read.
+#[test]
+fn a_value_that_a_generated_column_makes_has_a_limit() {
+    let with = |generated: &str| {
+        let table = format!(
+            "CREATE TABLE orders (order_no INTEGER, booked TEXT, net TEXT, open INTEGER, scan BLOB, cust TEXT AS ({generated}) VIRTUAL)"
+        );
+        let mut fx = fixture_with(
+            open_from_january(),
+            &[
+                &table,
+                "INSERT INTO orders VALUES (1, '2026-01-05', '60.00', 1, zeroblob(4000000))",
+            ],
+        );
+        fx.policy.limits.field_bytes = 100;
+        fx
+    };
+    assert_eq!(with("'A'").succeeded().tables["open_orders"].len(), 1);
+    for generated in [
+        "CAST(length(zeroblob(900000000)) AS TEXT)",
+        "printf('%.*c', 900000000, 'x')",
+        "hex(zeroblob(400000000))",
+    ] {
+        let fx = with(generated);
+        assert_eq!(fx.failure().code, "RESOURCE_LIMIT", "{generated}");
+        let error = iresiphi::inspect(&fx.bindings["orders"], &[], &fx.policy).unwrap_err();
+        assert_eq!(error.code, "RESOURCE_LIMIT", "{generated}");
+    }
+}
+
 impl Fixture {
     fn recipe(&self) -> Recipe {
         serde_json::from_value(self.doc.clone()).unwrap()
