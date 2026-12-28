@@ -531,7 +531,7 @@ class Handles(unittest.TestCase):
 
     def test_a_value_that_contains_itself_is_rejected_on_a_small_stack(self):
         record = run_isolated('''
-import json, threading
+import json, os, threading
 import iresiphi
 
 def convert():
@@ -544,7 +544,8 @@ def convert():
             found.append(error.record)
 
 found = []
-threading.stack_size(65536)
+# ARM Linux allows no thread a stack as small as 64 KiB.
+threading.stack_size(max(65536, os.sysconf("SC_THREAD_STACK_MIN")))
 thread = threading.Thread(target=convert)
 thread.start()
 thread.join()
