@@ -194,6 +194,8 @@ rsp.graduated(quantity, *, lower, upper, rate, bounds, scale, rounding="half_eve
 | `bounds` | Band endpoint convention: `"half_open"`, `"inclusive"`, `"upper_inclusive"`, or `"exclusive"`. |
 | `scale`, `rounding` | Decimal places (`0` to `38`) and rounding mode (`"half_even"`, `"toward_zero"`, `"ceiling"`, or `"away_from_zero"`). |
 
+Many rows can share a schedule. That is reported as `DETAIL_MULTIPLE_PARENTS` only when something other than a graduated charge reads the schedule too, through the same details or another lookup.
+
 `usage.csv`:
 
 ```csv usage.csv
@@ -271,6 +273,47 @@ q a 2026-Q1 15
 q b 2026-Q1 None
 q c 2026-Q1 None
 ```
+
+### Whole units
+
+A decimal `quantity` is a width, so `bounds` does not change its charge where one band
+ends and the next begins. An integer `quantity` counts units from 1, and `bounds` says
+which band has the unit at the end of one. With `"half_open"`, the tenth unit is in the
+band from 10 and not in the band from 0 to 10. When the first ten units belong to the
+first band, use `"upper_inclusive"`:
+
+```python
+class Parcels(Usage):
+    qty = rsp.integer()
+
+
+parcels = rsp.source("parcels", Parcels)
+bands = parcels.details(tiers, on={"plan": parcels.plan})
+by_bounds = rsp.output("by_bounds", one_row_per=parcels, columns={
+    "id": parcels.id,
+    **{
+        bounds: rsp.graduated(
+            parcels.qty, lower=bands.lo, upper=bands.hi, rate=bands.rate, bounds=bounds, scale=2,
+        )
+        for bounds in ("half_open", "upper_inclusive")
+    },
+})
+with rsp.run(
+    rsp.recipe("Whole units", by_bounds),
+    {"parcels": rsp.csv("usage.csv"), "tiers": rsp.csv("tiers.csv")},
+) as result:
+    for row in result.rows("by_bounds"):
+        print(row["id"], row["half_open"], row["upper_inclusive"])
+```
+
+```text
+u1 63.00 65.00
+```
+
+Of these 15 units, `"half_open"` charges 9 at 5.00 and 6 at 3.00, and `"upper_inclusive"`
+charges 10 at 5.00 and 5 at 3.00. For bands that touch, `"inclusive"` counts the shared
+unit twice and `"exclusive"` leaves it out. An integer quantity gets no charge when any two
+bands of its schedule share a unit or leave one out between them, even beyond the quantity.
 
 ---
 

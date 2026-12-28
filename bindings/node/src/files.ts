@@ -78,8 +78,9 @@ function distance(key: string, name: string): number {
 function checked<T extends object>(options: T, allowed: string[]): T {
   for (const key of Object.keys(options)) {
     if (allowed.includes(key)) continue;
-    const [closest] = [...allowed].sort().sort((a, b) => distance(key, a) - distance(key, b));
-    throw require('../runtime').failure('INVALID_BINDING', `Unknown option ${key}. Did you mean ${closest}?`);
+    const names = [...allowed].sort(), away = new Map(names.map(name => [name, distance(key, name)]));
+    const [closest] = [...names].sort((a, b) => away.get(a)! - away.get(b)!);
+    throw require('../runtime').failure('INVALID_BINDING', `Unknown option ${key}. Did you mean ${closest}?`, {remediation: `Use only these options: ${names.join(', ')}.`});
   }
   return options;
 }
@@ -92,6 +93,11 @@ export type JsonInput = string | Uint8Array | null | boolean | number | bigint |
 
 /** Why a value cannot be written as JSON: what it holds, by type and never by value. */
 class Unwritable extends Error {}
+
+/** A whole number that JavaScript may have rounded. The value is parsed JSON, so it needs its own advice. */
+class Rounded extends Unwritable {
+  readonly remediation = 'Give json the original bytes of the document as a Buffer or Uint8Array, or a bigint made from the exact digits. A Number that is already rounded cannot be repaired.';
+}
 
 /** How deep a parsed value may go before it is taken to contain itself. The reader allows fewer levels. */
 const PARSED_DEPTH = 512;
@@ -114,7 +120,7 @@ function parsed(value: unknown, depth = 0, position = 'root'): string {
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new Unwritable('it holds a number that is NaN or infinite, which JSON cannot hold');
     if (Number.isInteger(value) && !Number.isSafeInteger(value))
-      throw new Unwritable(`unsafe whole number at ${position}. Use original Buffer or Uint8Array bytes, or bigint from exact digits. Converting a rounded Number cannot repair it.`);
+      throw new Rounded(`unsafe whole number at ${position}: a JavaScript Number does not keep every digit from 2^53 on`);
     return digits(value);
   }
   // From, not map, so that a hole in a list is refused and not left out.
@@ -134,6 +140,7 @@ function input(each: unknown, listed: boolean): string | InMemory {
     return {memory: new TextEncoder().encode(parsed(each)), listed: listed && !Array.isArray(each)};
   } catch (error) {
     // A binding does not know its source, so the refusal is raised where the binding is used.
+    if (error instanceof Rounded) return {refused: error.message, remediation: error.remediation};
     if (error instanceof Unwritable) return {refused: `the value given is not parsed JSON: ${error.message}`};
     throw error;
   }
@@ -171,7 +178,8 @@ export const arrow = (path: Files, formats: Formats = {}): Binding => file(path,
  * them are not read. The text is UTF-8 unless `encoding` names another, such as
  * `windows-1252` or `utf-16`. An empty cell is a missing value, except
  * in a text field, where it is empty text. `nullTokens` are the cells that mean a missing
- * value in any field, instead of `\N`. Include `''` when blank text is missing too.
+ * value in any field, instead of `\N`. Include `''` when blank text is missing too. Any other
+ * data cell that starts with two backslashes loses one, so `\\server` reads as `\server`.
  */
 export const csv = (path: Files, options: {
   headerRow?: number; encoding?: string; delimiter?: string; quote?: string; nullTokens?: string[]; leaveOut?: LeaveOut;

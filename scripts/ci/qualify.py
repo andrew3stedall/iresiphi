@@ -9,6 +9,7 @@ each job's outcome, every skipped or ignored test with its reason, and the workl
 results. It fails if a job did not pass or an expected file is missing, so a record is
 only written for a complete run. It reads only the evidence directory."""
 import advisories
+import fnmatch
 import hashlib
 import json
 import re
@@ -17,15 +18,22 @@ from pathlib import Path
 
 ABIS = ("cp312-cp312", "cp313-cp313")
 
-# The installed-wheel tests behind each source in docs/support.md. A supported source
-# must pass every one of its tests on every wheel; an experimental one is recorded.
+# The installed-wheel tests behind each source in docs/support.md, by name, and the one
+# reason for which they may be skipped. Every test of a supported source must pass on
+# every wheel, so it has no such reason; an experimental source is recorded.
 ADAPTERS = (
-    ("JSON, NDJSON, CSV", "supported", ("python_files.Files.test_each_file_type",)),
-    ("XLSX", "supported", ("python_files.Files.test_an_xlsx_sheet",)),
-    ("SQLite", "supported", ("python_sqlite.",)),
+    ("JSON, NDJSON, CSV", "supported", "python_files.Files.test_each_file_type*", None),
+    ("XLSX", "supported", "python_files.Files.test_an_xlsx_sheet*", None),
+    ("SQLite", "supported", "python_sqlite.*", None),
     ("Parquet, Arrow IPC, arrow_table", "experimental",
-     ("python_files.Files.test_columnar_sources_produce_the_csv_result",)),
-    ("PostgreSQL", "experimental", ("python_files.Files.test_postgres_rows_match_the_same_csv_recipe",)),
+     "python_files.Files.test_columnar_sources_produce_the_csv_result",
+     "columnar dataframe coverage requires PyArrow"),
+    ("arrow_table from pandas", "experimental", "python_files.Files.test_a_pandas_frame_produces_the_csv_result",
+     "pandas frame coverage requires PyArrow and pandas"),
+    ("arrow_table from Polars", "experimental", "python_files.Files.test_a_polars_frame_produces_the_csv_result",
+     "polars frame coverage requires PyArrow and polars"),
+    ("PostgreSQL", "experimental", "python_files.Files.test_postgres_rows_match_the_same_csv_recipe",
+     "set IRESIPHI_TEST_POSTGRES_SOCKET to the fixture server socket"),
 )
 
 
@@ -91,6 +99,10 @@ def python_tests(evidence, abi):
                 re.findall(r"^\S+ \((\S+)\) \.\.\. (ok|FAIL|ERROR|skipped '.*')$", text, re.M)}
     skipped = [(case, outcome[len("skipped '"):-1]) for case, outcome in outcomes.items()
                if outcome.startswith("skipped")]
+    # A skip that is written in another way, as that of a part of a test is, is counted only here.
+    counted = re.fullmatch(r"OK(?: \(skipped=(\d+)\))?", verdict.group(1))
+    if not counted or int(counted.group(1) or 0) != len(skipped):
+        sys.exit(f"{abi}: the installed-wheel suite ended with {verdict.group(1)}, but shows {len(skipped)} skipped tests")
     libc = re.search(r"\('glibc', '([\d.]+)'\)", text)
     return int(ran.group(1)), verdict.group(1), skipped, libc.group(1) if libc else "unknown", outcomes
 
@@ -98,8 +110,8 @@ def python_tests(evidence, abi):
 def adapter_checks(outcomes, abi):
     """One row per source: how its tests ended on this wheel."""
     rows = []
-    for source, status, prefixes in ADAPTERS:
-        found = [outcome for case, outcome in outcomes.items() if case.startswith(prefixes)]
+    for source, status, tests, _ in ADAPTERS:
+        found = [outcome for case, outcome in outcomes.items() if fnmatch.fnmatchcase(case, tests)]
         if not found:
             sys.exit(f"{abi}: no installed-wheel test checks {source}")
         if all(outcome == "ok" for outcome in found):
@@ -185,8 +197,7 @@ def main(evidence):
         if "Installed notices match the release inventory" not in (evidence / f"{abi}-clean-install.txt").read_text():
             sys.exit(f"{abi}: missing installed notices check")
         for case, reason in skipped:
-            if not reason or not any(case.startswith(prefixes) for _, status, prefixes in ADAPTERS
-                                     if status == "experimental"):
+            if not any(case == test and reason == accepted for _, _, test, accepted in ADAPTERS):
                 sys.exit(f"{abi}: unexplained or unsupported skip: {case}")
         out.append(f"| {abi} | {tag} | {libc} | {ran} | {verdict} | {shown} |")
         for case, reason in skipped:

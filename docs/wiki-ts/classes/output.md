@@ -38,7 +38,7 @@ rsp.output<C extends Columns, P extends AnyRows | Expr<any> | readonly Expr<any>
 | --- | --- |
 | A `source()`, `population()`, or `.details()` [`Row`](row.md) handle | One row per source, population, or detail record. |
 | One `Column` from an earlier `Output`, or an array of them (`[review.customer]`) | A grouped summary table with one row per distinct combination of those key columns (included first automatically). |
-| `[]` | A single-row grand-total summary across the entire upstream `Output`. |
+| `[]` | A grand-total summary table: one group of all rows of the upstream `Output`, which gives a single row, or none when there are no rows or its own `filter` leaves it out. |
 
 Every table automatically appends `_status` and `_reason` columns after the declared columns (and `_parent` on detail outputs).
 

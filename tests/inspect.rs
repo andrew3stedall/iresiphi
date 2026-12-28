@@ -398,6 +398,21 @@ fn each_level_of_a_json_file_is_a_table() {
     );
 }
 
+#[test]
+fn a_byte_order_mark_before_json_is_not_part_of_what_is_reported() {
+    let files = Files::new();
+    for (adapter, text) in [
+        ("json", "[{\"id\":1},{\"id\":2}]"),
+        ("ndjson", "{\"id\":1}\n{\"id\":2}\n"),
+    ] {
+        let plain = files.report(adapter, json!({}), &["id"], &[text.as_bytes()]);
+        let marked = format!("\u{feff}{text}");
+        let marked = files.report(adapter, json!({}), &["id"], &[marked.as_bytes()]);
+        assert_eq!(marked, plain);
+        assert_eq!(plain["tables"][0]["rows"], 2);
+    }
+}
+
 /// A workbook with the sheets `Review` and `Notes`. Style 1 is a date.
 fn workbook(review: &str, notes: &str) -> Vec<u8> {
     use workbook_support::*;

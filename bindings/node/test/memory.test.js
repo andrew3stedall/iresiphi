@@ -129,7 +129,9 @@ test('unsafe whole numbers are refused on every use without private names', asyn
     for (let i = 0; i < 2; i++) {
       const error = await refused('INVALID_BINDING', rsp.run(flat, {amounts: binding}));
       assert.match(error.message, /root\[0\] member 1/);
-      assert.doesNotMatch(error.message, /privateKey/);
+      assert.doesNotMatch(error.message, /privateKey|not parsed JSON/);
+      assert.match(error.remediation, /original bytes.*bigint/);
+      assert.doesNotMatch(error.remediation, /JSON parser returned/);
     }
   }
 });
@@ -139,7 +141,8 @@ test('each file helper checks option names without showing values', () => {
     const typo = name === 'snowflake' ? 'tabl' : 'timezon';
     assert.throws(() => rsp[name]('x', {[typo]: 'secret'}), error =>
       error instanceof rsp.IresiphiError && error.code === 'INVALID_BINDING' &&
-      error.message.includes(typo === 'tabl' ? 'table' : 'timezone') && !error.message.includes('secret'));
+      error.message.includes(typo === 'tabl' ? 'table' : 'timezone') && !error.message.includes('secret') &&
+      error.remediation.startsWith('Use only these options: '));
   }
 });
 

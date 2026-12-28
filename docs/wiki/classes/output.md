@@ -37,7 +37,7 @@ iresiphi.output(
 | --- | --- |
 | A [`source()`](../writing/records-and-sources.md#source), [`population()`](../writing/populations-and-shares.md#population), or [`.details()`](record.md#details) handle | One row per source, population, or detail record. |
 | One column `Expr` of an earlier `Output`, or a sequence of them (`[lines.customer]`) | A grouped summary table with one row per distinct combination of those key columns (which appear first in the table). |
-| `[]` | A grand-total summary table with a single row across all rows of the summarized `Output`. |
+| `[]` | A grand-total summary table: one group of all rows of the summarized `Output`, which gives a single row, or none when there are no rows or its own `filter` leaves it out. |
 
 Every output table automatically includes system columns `_status` and `_reason` after the declared columns (and `_parent` on detail outputs).
 

@@ -62,9 +62,9 @@ class IresiphiError extends Error {
   }
 }
 IresiphiError.prototype.name = 'IresiphiError';
-function failure(code, message, check = 'node') {
+function failure(code, message, {check = 'node', remediation = 'Supply an open handle and valid arguments.'} = {}) {
   return new IresiphiError({code, phase: 'node', message, severity: 'error', subject: null,
-    context: null, affected_outputs: [], affected_count: null, count_status: 'unknown', samples: [], samples_truncated: false, values: null, check, remediation: 'Supply an open handle and valid arguments.', loosens: null});
+    context: null, affected_outputs: [], affected_count: null, count_status: 'unknown', samples: [], samples_truncated: false, values: null, check, remediation, loosens: null});
 }
 function document(value) {
   if (typeof value === 'string') return value;
@@ -140,7 +140,8 @@ class Run {
       throw failure('INVALID_ARGUMENT', 'Batch size and offset must be nonnegative safe integers');
     if (!rows) throw failure('INVALID_ARGUMENT', 'batch rows must be positive');
     if (rows > report.cap)
-      throw failure('RESOURCE_LIMIT', `a batch of ${rows} rows exceeds the batch row limit ${report.cap}`, 'budget');
+      throw failure('RESOURCE_LIMIT', `a batch of ${rows} rows exceeds the batch row limit ${report.cap}`,
+        {check: 'budget', remediation: `Ask for at most ${report.cap} rows at a time, or set limits.batch_rows in the policy, which goes up to 8192.`});
     const slice = unwrap(report.slice(String(name), offset, rows));
     const columns = json.parse(report.schema(String(name)));
     return slice.map(row => Object.fromEntries(columns.map(({name}) => [name, fromTagged(row[name])])));

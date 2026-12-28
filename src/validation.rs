@@ -42,7 +42,7 @@ pub(crate) use {
         activity, completeness_rule, finished_columns, key_path, key_reads, population_output,
         relationship_reads,
     },
-    dependencies::output_dependencies,
+    dependencies::{only_graduated, output_dependencies},
     expand::expand,
     expressions::{EXPRESSION_DEPTH, children},
     faults::Broken,

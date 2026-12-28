@@ -262,9 +262,10 @@ fn take_documents(path: &mut Value, contents: &[Document]) -> Result<Vec<Option<
                 1 => String::new(),
                 _ => format!("file {number} of {count}: "),
             };
-            return Err(not_a_binding(format!("{place}{why}")).with_remediation(
+            let instead = input["remediation"].as_str().unwrap_or(
                 "Give json a path, the bytes of a JSON document, or what a JSON parser returned.",
-            ));
+            );
+            return Err(not_a_binding(format!("{place}{why}")).with_remediation(instead));
         }
         let document = input["memory"]
             .as_u64()
