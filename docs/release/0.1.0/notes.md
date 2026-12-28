@@ -75,6 +75,10 @@ run each stage yourself or keep intermediate datasets.
   or `storage: {"prefix": true}` on object-reading file adapters), and Snowflake bindings
   accept only `profile`, `database`, `schema`, `table`, and `timezone` (auth settings
   live in the profile TOML).
+- PostgreSQL bindings reject `authority_host` and `imds_endpoint`. Azure endpoints come from
+  `AZURE_AUTHORITY_HOST`, `AZURE_IMDS_ENDPOINT` and `IDENTITY_ENDPOINT` in the environment,
+  must use `https` unless they are on the machine itself, and are asked only after the
+  policy allows the database target or socket ([support matrix](../../support.md#postgresql-limits)).
 
 ## Experimental
 
