@@ -7,9 +7,7 @@
 //! queries saw.
 use super::{
     budgets::limit,
-    check_cancel,
-    cloud_auth::is_cloud_uri_str,
-    err,
+    check_cancel, err,
     files::{open_permitted, unchanged},
     formats::Formats,
     io_error,
@@ -107,15 +105,13 @@ impl Deref for ImageConnection {
 /// first keeps the old pages in a rollback journal, and only then writes to the database, so
 /// a journal that is in use says that the file may have only some of a change. A write that
 /// starts and ends between the two looks at the journal shows in the database file itself.
-/// An object in cloud storage is written whole, and has no journal beside it.
+/// Only for a file on this machine: an object in cloud storage is written whole, and has no
+/// journal beside it.
 pub(super) fn read_settled<T>(
     path: &Path,
     roots: &[std::path::PathBuf],
     read: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    if path.to_str().is_some_and(is_cloud_uri_str) {
-        return read();
-    }
     let mut file = open_permitted(path, roots)?;
     let before = file.metadata().map_err(io_error)?;
     let changes = change_counter(&mut file)?;
@@ -149,6 +145,9 @@ fn change_counter(file: &mut File) -> Result<Option<[u8; 4]>> {
     }
 }
 
+/// How often a journal is opened again that was there and could not be opened.
+const JOURNAL_RETRIES: usize = 8;
+
 /// Fail when the rollback journal beside the database at `path` is in use. SQLite deletes the
 /// journal when a write ends, or empties it, or writes zeros over its start. Until a writer is
 /// about to change the database, the journal starts with zeros too.
@@ -158,17 +157,15 @@ fn check_journal(path: &Path) -> Result<()> {
     let journal = Path::new(&journal);
     // Whoever may read the database may know whether it is whole, so the journal needs no root
     // of its own. It is still not opened through a symlink.
-    let mut file = match open_permitted(journal, &[journal.to_owned()]) {
-        Ok(file) => file,
-        Err(_) if is_missing(journal) => return Ok(()),
-        Err(_) => {
-            return Err(err(
-                "INVALID_SQLITE",
-                "the rollback journal beside the database cannot be opened, so the database may hold an unfinished write",
-            )
-            .with_remediation(
-                "Let this user read the file with -journal after the name of the database, or run again when no other program is writing to the database. Do not delete the journal, because it can have the only copy of the old data.",
-            ));
+    // A busy writer deletes the journal and makes a new one all the time, so that it can be
+    // missing when it is opened and there when it is looked for.
+    let mut retries = 0..JOURNAL_RETRIES;
+    let mut file = loop {
+        match open_permitted(journal, &[journal.to_owned()]) {
+            Ok(file) => break file,
+            Err(_) if is_missing(journal) => return Ok(()),
+            Err(_) if retries.next().is_none() => return Err(unopened(journal)),
+            Err(_) => {}
         }
     };
     let mut first = [0];
@@ -183,6 +180,22 @@ fn check_journal(path: &Path) -> Result<()> {
     .with_remediation(
         "Run again when no other program is writing to the database. If none is, one stopped before its write was finished: open the database with SQLite and query it, which takes the unfinished write back. Do not delete the journal, because it has the only copy of the old data.",
     ))
+}
+
+/// The error for a journal that is there and cannot be opened.
+fn unopened(journal: &Path) -> Error {
+    let is_file = std::fs::symlink_metadata(journal).is_ok_and(|journal| journal.is_file());
+    let (what, remedy) = match is_file {
+        true => (
+            "the rollback journal beside the database cannot be opened, so the database may hold an unfinished write",
+            "Let this user read the file with -journal after the name of the database, or run again when no other program is writing to the database. Do not delete the journal, because it can have the only copy of the old data.",
+        ),
+        false => (
+            "the rollback journal beside the database is not an ordinary file, so the database may hold an unfinished write",
+            "Find out what has the name of the database with -journal after it, such as a link or a directory, or bind a copy of the database that VACUUM INTO made.",
+        ),
+    };
+    err("INVALID_SQLITE", what).with_remediation(remedy)
 }
 
 fn is_missing(path: &Path) -> bool {
@@ -652,6 +665,32 @@ mod tests {
         std::os::unix::fs::symlink(&path, &journal).unwrap();
         let error = check_journal(&path).unwrap_err();
         assert_eq!(error.code, "INVALID_SQLITE");
+        assert!(error.message.contains("not an ordinary file"), "{error:?}");
+    }
+
+    #[test]
+    fn a_journal_that_comes_and_goes_unused_does_not_stop_a_read() {
+        let (_dir, path, _conn) = written();
+        let journal = path.with_file_name("items.db-journal");
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    std::fs::write(&journal, [0; 8]).unwrap();
+                    std::fs::remove_file(&journal).unwrap();
+                }
+            });
+            let read = (0..20_000).try_for_each(|_| check_journal(&path));
+            done.store(true, Ordering::Relaxed);
+            read.unwrap();
+        });
+    }
+
+    /// A run reads a path from this machine also when it is spelled like one in the cloud.
+    #[test]
+    fn a_path_like_that_of_the_cloud_is_looked_at_too() {
+        let read = read_settled(Path::new("s3://bucket/items.db"), &[], || Ok(()));
+        assert!(read.is_err());
     }
 
     #[test]
