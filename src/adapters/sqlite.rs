@@ -164,8 +164,10 @@ fn check_journal(path: &Path) -> Result<()> {
         match open_permitted(journal, &[journal.to_owned()]) {
             Ok(file) => break file,
             Err(_) if is_missing(journal) => return Ok(()),
-            Err(_) if retries.next().is_none() => return Err(unopened(journal)),
             Err(_) => {}
+        }
+        if retries.next().is_none() {
+            return Err(unopened(journal));
         }
     };
     let mut first = [0];
@@ -184,13 +186,13 @@ fn check_journal(path: &Path) -> Result<()> {
 
 /// The error for a journal that is there and cannot be opened.
 fn unopened(journal: &Path) -> Error {
-    let is_file = std::fs::symlink_metadata(journal).is_ok_and(|journal| journal.is_file());
-    let (what, remedy) = match is_file {
-        true => (
+    let is_other = std::fs::symlink_metadata(journal).is_ok_and(|journal| !journal.is_file());
+    let (what, remedy) = match is_other {
+        false => (
             "the rollback journal beside the database cannot be opened, so the database may hold an unfinished write",
             "Let this user read the file with -journal after the name of the database, or run again when no other program is writing to the database. Do not delete the journal, because it can have the only copy of the old data.",
         ),
-        false => (
+        true => (
             "the rollback journal beside the database is not an ordinary file, so the database may hold an unfinished write",
             "Find out what has the name of the database with -journal after it, such as a link or a directory, or bind a copy of the database that VACUUM INTO made.",
         ),
@@ -198,8 +200,11 @@ fn unopened(journal: &Path) -> Error {
     err("INVALID_SQLITE", what).with_remediation(remedy)
 }
 
+/// Whether there is no file at `path`, also because its name would be too long for one. SQLite
+/// cannot write to a database whose journal would have such a name.
 fn is_missing(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err_and(|cause| cause.kind() == ErrorKind::NotFound)
+    let missing = [ErrorKind::NotFound, ErrorKind::InvalidFilename];
+    std::fs::symlink_metadata(path).is_err_and(|cause| missing.contains(&cause.kind()))
 }
 
 /// Open the image as a read-only database, which SQLite reads in place.
@@ -684,6 +689,14 @@ mod tests {
             done.store(true, Ordering::Relaxed);
             read.unwrap();
         });
+    }
+
+    #[test]
+    fn a_name_that_is_too_long_for_a_journal_does_not_stop_a_read() {
+        let (_dir, path, _conn) = written();
+        let long = path.with_file_name(format!("{}.db", "a".repeat(250)));
+        std::fs::copy(&path, &long).unwrap();
+        check_journal(&long).unwrap();
     }
 
     /// A run reads a path from this machine also when it is spelled like one in the cloud.

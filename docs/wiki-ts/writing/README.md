@@ -356,7 +356,7 @@ rsp.graduated(
 
 - **`quantity`** *(required)*: Anchor numeric expression to charge across tiers.
 - **`options.lower`**, **`options.upper`**, **`options.rate`** *(required)*: Direct fields on a matched `.details()` tier schedule (`upper` may be nullable for an open top band).
-- **`options.bounds`** *(required)*: `'half_open'`, `'inclusive'`, `'upper_inclusive'`, or `'exclusive'`.
+- **`options.bounds`** *(required)*: `'half_open'`, `'inclusive'`, `'upper_inclusive'`, or `'exclusive'`. It changes the charge for an integer `quantity`, as shown below.
 - **`options.scale`** *(required)*: Decimal places (`0..38`).
 - **`options.rounding`** *(optional, default `'half_even'`)*: `'half_even'`, `'toward_zero'`, `'ceiling'`, or `'away_from_zero'`.
 
@@ -377,6 +377,30 @@ const charges = rsp.output('charges', {
       rounding: 'half_even',
     }),
   },
+});
+```
+
+Many rows can share a schedule. That is reported as `DETAIL_MULTIPLE_PARENTS` only when something other than a graduated charge reads the schedule too, through the same details or another lookup.
+
+A decimal `quantity` is a width, so `bounds` does not change its charge where one band ends and the next begins. An integer `quantity` counts units from 1, and `bounds` says which band has the unit at the end of one. With bands of 0 to 10 at 5.00 and from 10 at 3.00, 15 whole units are charged:
+
+| `bounds` | At 5.00 | At 3.00 | Charge |
+| --- | --- | --- | --- |
+| `'half_open'` | 9 | 6 | 63.00 |
+| `'upper_inclusive'` | 10 | 5 | 65.00 |
+
+For bands that touch, `'inclusive'` counts the shared unit twice and `'exclusive'` leaves it out. An integer quantity gets no charge when any two bands of its schedule share a unit or leave one out between them, even beyond the quantity.
+
+When the first ten units belong to the first band, use `'upper_inclusive'`:
+
+```ts
+// usage.qty is declared with rsp.integer()
+const charge = rsp.graduated(usage.qty, {
+  lower: schedule.lo,
+  upper: schedule.hi,
+  rate: schedule.rate,
+  bounds: 'upper_inclusive',
+  scale: 2,
 });
 ```
 

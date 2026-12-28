@@ -185,3 +185,9 @@ on the path counts as supplied. Empty sources pass.
 Summary values follow declaration order after the grouping keys. The schema
 lists columns in the same order as the stored bundle. JavaScript enumerates
 integer-index keys first. Iterate the schema when names look like integers.
+
+Every file helper rejects unknown option names and suggests the nearest spelling.
+Parsed JSON refuses unsafe whole numbers at any depth. A safe integer can still
+have been rounded from a fraction, and a Number loses trailing zeros. Use bigint
+from the original digits for whole numbers. Only original Buffer or Uint8Array
+bytes preserve the token. Converting an already rounded Number cannot recover it.

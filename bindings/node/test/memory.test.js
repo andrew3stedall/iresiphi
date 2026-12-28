@@ -58,7 +58,7 @@ test('a parsed list is wrapped to be one document', async () => {
 
 test('numbers are read by their shortest decimal form', async () => {
   const read = async amount => (await rows(flat, {amounts: rsp.json([[{id: 1, amount}]])}))[0].amount;
-  for (const [given, want] of [[1.10, '1.1'], [1e-7, '0.0000001'], [-1.5e-9, '-0.0000000015'], [1.25e21, '1250000000000000000000'],
+  for (const [given, want] of [[1.10, '1.1'], [1e-7, '0.0000001'], [-1.5e-9, '-0.0000000015'],
     [0, '0'], [-0, '0'], [2n ** 70n, String(2n ** 70n)]]) assert.equal(await read(given), want);
   assert.equal((await rows(flat, {amounts: rsp.json(Buffer.from('[{"id":1,"amount":1.10}]'))}))[0].amount, '1.10');
   for (const given of [NaN, Infinity, -Infinity])
@@ -121,4 +121,39 @@ test('every entry point takes it', async t => {
   assert.deepEqual(await rsp.inspect(rsp.json([PLAYERS]), {key: 'id'}), want);
   const result = await rsp.run(nested, files, {policy: {evidence: 'full'}});
   assert.ok(JSON.stringify(result.evidence(), (_, v) => typeof v === 'bigint' ? String(v) : v).includes('file:2 /players/0/goals/0'));
+});
+
+test('unsafe whole numbers are refused on every use without private names', async () => {
+  for (const value of [2 ** 53, -(2 ** 53), 1.25e21]) {
+    const binding = rsp.json([[{privateKey: value}]]);
+    for (let i = 0; i < 2; i++) {
+      const error = await refused('INVALID_BINDING', rsp.run(flat, {amounts: binding}));
+      assert.match(error.message, /root\[0\] member 1/);
+      assert.doesNotMatch(error.message, /privateKey|not parsed JSON/);
+      assert.match(error.remediation, /original bytes.*bigint/);
+      assert.doesNotMatch(error.remediation, /JSON parser returned/);
+    }
+  }
+});
+
+test('each file helper checks option names without showing values', () => {
+  for (const name of ['json', 'ndjson', 'csv', 'xlsx', 'parquet', 'arrow', 'sqlite', 'postgres', 'snowflake']) {
+    const typo = name === 'snowflake' ? 'tabl' : 'timezon';
+    assert.throws(() => rsp[name]('x', {[typo]: 'secret'}), error =>
+      error instanceof rsp.IresiphiError && error.code === 'INVALID_BINDING' &&
+      error.message.includes(typo === 'tabl' ? 'table' : 'timezone') && !error.message.includes('secret') &&
+      error.remediation.startsWith('Use only these options: '));
+  }
+});
+
+test('safe endpoints and original digits keep distinct identifiers', async () => {
+  const identifiers = async file => (await rows(flat, {amounts: file})).map(row => row.id);
+  const limits = [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER];
+  assert.deepEqual(await identifiers(rsp.json([limits.map(id => ({id, amount: 1}))])), limits.map(BigInt));
+  const ids = [9007199254740992n, 9007199254740993n];
+  const raw = Buffer.from('[{"id":9007199254740992,"amount":1},{"id":9007199254740993,"amount":1}]');
+  for (const input of [raw, new Uint8Array(raw), [ids.map(id => ({id, amount: 1}))]])
+    assert.deepEqual(await identifiers(rsp.json(input)), ids);
+  const error = await refused('INVALID_BINDING', rsp.run(flat, {amounts: rsp.json([raw, [{id: 2 ** 53}]])}));
+  assert.match(error.message, /amounts.*file 2 of 2.*root\[0\] member 1/);
 });

@@ -862,6 +862,85 @@ fn fictitious_fractional_and_out_of_range_serials_fail() {
     }
 }
 
+/// Read the cells as timestamps of UTC, one workbook for each.
+fn times(epoch1904: bool, serials: &[String]) -> Vec<String> {
+    let texts = serials.iter().map(|serial| {
+        let parts = if epoch1904 {
+            standard_1904(&number(serial))
+        } else {
+            standard(&number(serial))
+        };
+        let case = Case::new(&parts)
+            .amount_type(Type::Timestamp)
+            .setting("excel_dates", json!(["amount"]))
+            .setting("timezone", json!("UTC"));
+        match case.read() {
+            Ok(rows) => match &rows[0].fields["amount"] {
+                Value::Timestamp { value } => value.to_string(),
+                other => panic!("{other:?}"),
+            },
+            Err(error) => error.code,
+        }
+    });
+    texts.collect()
+}
+
+#[test]
+fn a_time_of_day_is_the_one_that_was_entered() {
+    for (epoch1904, first) in [(false, 46_000), (true, 44_538)] {
+        // As programs compute them, with an error in the last digits: a part of a day, a little
+        // less or more than that, and a sum of parts.
+        let halves = (0..48).map(|half| (half, f64::from(first) + f64::from(half) / 48.0));
+        let (mut serials, mut expected) = (Vec::new(), Vec::new());
+        for (half, serial) in halves {
+            let summed = (0..half).fold(f64::from(first), |sum, _| sum + 1.0 / 48.0);
+            for serial in [serial, serial - 4e-11, serial + 4e-11, summed] {
+                serials.push(serial.to_string());
+                let (hour, minute) = (half / 2, half % 2 * 30);
+                expected.push(format!("2025-12-09T{hour:02}:{minute:02}:00Z"));
+            }
+        }
+        assert_eq!(times(epoch1904, &serials), expected);
+    }
+}
+
+#[test]
+fn a_time_is_rounded_to_the_millisecond_and_midnight_is_the_next_day() {
+    let day = 86_400_000.0;
+    let serial = |days: f64, millis: f64| (days + millis / day).to_string();
+    let cases = [
+        (false, serial(46_000.0, 1.0), "2025-12-09T00:00:00.001Z"),
+        (
+            false,
+            serial(46_000.0, day - 1.0),
+            "2025-12-09T23:59:59.999Z",
+        ),
+        (false, serial(46_000.0, day - 0.4), "2025-12-10T00:00:00Z"),
+        (true, serial(44_538.0, day - 0.4), "2025-12-10T00:00:00Z"),
+        // The day before the one that 1900 did not have, that day, and the one after.
+        (false, serial(59.0, day - 1.0), "1900-02-28T23:59:59.999Z"),
+        (false, serial(59.0, day - 0.4), "INVALID_TIMESTAMP"),
+        (false, "60.5".into(), "INVALID_TIMESTAMP"),
+        (false, serial(60.0, day - 0.4), "1900-03-01T00:00:00Z"),
+        (true, "0.25".into(), "1904-01-01T06:00:00Z"),
+        (true, "-0.25".into(), "INVALID_TIMESTAMP"),
+        (false, "0.5".into(), "INVALID_TIMESTAMP"),
+        (
+            false,
+            serial(2_958_465.0, day - 1.0),
+            "9999-12-31T23:59:59.999Z",
+        ),
+        (false, "2958466".into(), "DATE_OUT_OF_RANGE"),
+    ];
+    for (epoch1904, serial, expected) in cases {
+        assert_eq!(
+            times(epoch1904, std::slice::from_ref(&serial)),
+            [expected],
+            "{serial}"
+        );
+    }
+}
+
 #[test]
 fn numeric_dates_require_an_explicit_binding_declaration() {
     let case = Case::new(&standard(&number("45000"))).amount_type(Type::Date);
