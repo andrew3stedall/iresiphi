@@ -328,6 +328,15 @@ test('inspect says how to read a file', async t => {
   await assert.rejects(rsp.inspect({path: sales, adapter: 'text'}), {code: 'UNSUPPORTED_ADAPTER'});
 });
 
+// The library that decodes this Arrow file panics on it, which must not end the process.
+test('a file that a decoder panics on is an error', async () => {
+  const file = rsp.arrow('test/fixtures/damaged.arrow');
+  await assert.rejects(rsp.inspect(file), {name: 'IresiphiError', code: 'INTERNAL_ERROR'});
+  await assert.rejects(rsp.run(recipe, {items: file}), {name: 'IresiphiError', code: 'INTERNAL_ERROR'});
+  const validate = () => recipe.validate({items: file}, undefined, 'full');
+  assert.throws(validate, {name: 'IresiphiError', code: 'INTERNAL_ERROR'});
+});
+
 test('inspect lists the sheets and tables that a run needs by name', async t => {
   const {root} = temporary(t);
   const file = path.join(root, 'a.sqlite'), database = new DatabaseSync(file);
