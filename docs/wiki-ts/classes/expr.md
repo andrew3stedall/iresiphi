@@ -29,10 +29,10 @@ All arithmetic methods require `K` to be `'decimal'` or `'integer'` (`Numeric`).
 | `plus` | `expr.plus(other: Operand<K>)` | `other`: same numeric type (`Expr<K>`, safe integer `number`/`bigint`, or exact decimal `string` for decimals). | `Expr<K>` |
 | `minus` | `expr.minus(other: Operand<K>)` | `other`: same numeric type. | `Expr<K>` |
 | `times` | `expr.times(other: Operand<K>)` | `other`: same numeric type. | `Expr<K>` |
-| `divide` | `expr.divide(other: Operand<K>, options: Division)` | `other`: same numeric type. `options`: `{scale: number (0..38, required), rounding?: Rounding ('half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero', default 'half_even'), onZero?: 'error' \| 'null' (default 'error')}`. | `Expr<'decimal'>` |
+| `divide` | `expr.divide(other: Operand<K>, options: Division)` | `other`: same numeric type. `options`: `{scale: number (0..38, required), rounding?: Rounding ('half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero' \| 'half_away_from_zero', default 'half_even'), onZero?: 'error' \| 'null' (default 'error')}`. | `Expr<'decimal'>` |
 | `negate` | `expr.negate()` | *(none)* | `Expr<K>` |
 | `abs` | `expr.abs()` | *(none)* | `Expr<K>` |
-| `round` | `expr.round(scale: number, rounding?: Rounding)` | *(Decimal only)* `scale`: integer `0..38`. `rounding`: `'half_even'` (default), `'toward_zero'`, `'ceiling'`, or `'away_from_zero'`. | `Expr<'decimal'>` |
+| `round` | `expr.round(scale: number, rounding?: Rounding)` | *(Decimal only)* `scale`: integer `0..38`. `rounding`: `'half_even'` (default), `'toward_zero'`, `'ceiling'`, `'away_from_zero'`, or `'half_away_from_zero'` ([compared below](#rounding-modes)). | `Expr<'decimal'>` |
 
 ```ts
 const gross = line.qty.times(price.unitPrice);
@@ -42,6 +42,18 @@ const reversed = net.negate();
 const magnitude = net.abs();
 const rounded = net.round(2, 'half_even');
 ```
+
+#### Rounding modes
+
+Ordinary commercial rounding, which is what many invoices and Excel's `ROUND` do, is `'half_away_from_zero'`. `'away_from_zero'` is not: it moves every value that is not exact.
+
+| Mode | 0.121 | 0.125 | -0.125 | Rule |
+| --- | --- | --- | --- | --- |
+| `'half_even'` (default) | 0.12 | 0.12 | -0.12 | To the nearest; an exact half goes to the even digit. |
+| `'half_away_from_zero'` | 0.12 | 0.13 | -0.13 | To the nearest; an exact half goes away from zero. |
+| `'toward_zero'` | 0.12 | 0.12 | -0.12 | Drops the digits past `scale`. |
+| `'ceiling'` | 0.13 | 0.13 | -0.12 | Up, toward positive infinity. |
+| `'away_from_zero'` | 0.13 | 0.13 | -0.13 | Away from zero, whatever is left over. |
 
 ---
 

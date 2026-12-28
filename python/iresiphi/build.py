@@ -167,7 +167,7 @@ def divide(left, right, scale, rounding="half_even", on_zero="error"):
 
 
 def quantize(expr, scale, rounding="half_even"):
-    """Explicit decimal quantization; ``rounding`` is ``half_even``, ``toward_zero``, ``ceiling`` or ``away_from_zero``."""
+    """Explicit decimal quantization; ``rounding`` is ``half_even``, ``toward_zero``, ``ceiling``, ``away_from_zero`` or ``half_away_from_zero``."""
     return {"op": "quantize", "expr": expr, "scale": scale, "rounding": rounding}
 
 

@@ -165,7 +165,7 @@ The recipe uses these decimal rules.
 
 - Decimal fields declare `{"kind": "decimal"}` with no precision or scale parameters. Iresiphi stores each value as an exact decimal holding up to 38 significant digits and scale 0 to 38, and keeps written trailing zeros.
 - `multiply` keeps the full product scale. `add`, `subtract`, and `sum` keep the larger scale of their inputs.
-- `quantize` rounds explicitly to a target scale (`0` to `38`) using `half_even`, `toward_zero`, `ceiling`, or `away_from_zero`.
+- `quantize` rounds explicitly to a target scale (`0` to `38`) using `half_even`, `toward_zero`, `ceiling`, `away_from_zero`, or `half_away_from_zero`. Ordinary commercial rounding is `half_away_from_zero`; `away_from_zero` moves every inexact value, so `0.121` becomes `0.13`.
 - Currency is a regular string field in the raw data. Project it onto output columns or include it in `group_by` when reconciling multi-currency invoices.
 
 The resulting rows in `bundle-1` show how the calculation depends on the mapping.

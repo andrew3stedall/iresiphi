@@ -18,7 +18,7 @@ export interface DataType {kind: 'boolean' | 'int64' | 'string' | 'decimal' | 'd
 /** An exact value. Numbers, dates and timestamps are text, so that nothing rounds them. */
 export type TaggedValue = {kind: 'null'} | {kind: 'boolean'; value: boolean}
   | {kind: 'int64' | 'string' | 'decimal' | 'date' | 'timestamp'; value: string};
-export type Rounding = 'half_even' | 'toward_zero' | 'ceiling' | 'away_from_zero';
+export type Rounding = 'half_even' | 'toward_zero' | 'ceiling' | 'away_from_zero' | 'half_away_from_zero';
 export type TruncateUnit = 'year' | 'quarter' | 'month' | 'week' | 'day' | 'hour' | 'minute' | 'second';
 export type Expression =
   | {op: 'literal'; value: TaggedValue}

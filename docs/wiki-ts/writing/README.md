@@ -360,7 +360,7 @@ rsp.graduated(
 - **`options.lower`**, **`options.upper`**, **`options.rate`** *(required)*: Direct fields on a matched `.details()` tier schedule (`upper` may be nullable for an open top band).
 - **`options.bounds`** *(required)*: `'half_open'`, `'inclusive'`, `'upper_inclusive'`, or `'exclusive'`. It changes the charge for an integer `quantity`, as shown below.
 - **`options.scale`** *(required)*: Decimal places (`0..38`).
-- **`options.rounding`** *(optional, default `'half_even'`)*: `'half_even'`, `'toward_zero'`, `'ceiling'`, or `'away_from_zero'`.
+- **`options.rounding`** *(optional, default `'half_even'`)*: `'half_even'`, `'toward_zero'`, `'ceiling'`, `'away_from_zero'`, or `'half_away_from_zero'`. [Rounding modes](../classes/expr.md#rounding-modes) compares them.
 
 Must stand alone as a column value in `output({columns})`; only the output's `filter` may reference it.
 

@@ -129,9 +129,10 @@ fn quantization_rules(
             Some("toward_zero") => Rounding::TowardZero,
             Some("ceiling") => Rounding::Ceiling,
             Some("away_from_zero") => Rounding::AwayFromZero,
+            Some("half_away_from_zero") => Rounding::HalfAwayFromZero,
             _ => {
                 return Err(invalid(
-                    "numeric XLSX decimal rounding must be half_even, toward_zero, ceiling or away_from_zero".into(),
+                    "numeric XLSX decimal rounding must be half_even, toward_zero, ceiling, away_from_zero or half_away_from_zero".into(),
                 ));
             }
         };

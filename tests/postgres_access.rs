@@ -7,6 +7,7 @@ use std::{
     fs,
     io::{Read, Write},
     net::TcpListener,
+    path::Path,
     process::Command,
     sync::{
         Arc,
@@ -199,6 +200,45 @@ fn the_identity_service_of_a_host_is_asked_however_it_is_given() {
 }
 
 #[test]
+fn a_federated_token_may_be_a_link_to_a_file_below_a_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let (mount, other) = (dir.join("mount"), dir.join("other"));
+    for folder in [&mount.join("..2026"), &other] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("token"), "private-marker").unwrap();
+    }
+    // As Kubernetes lays out a volume, so that it can replace all files of it at once.
+    std::os::unix::fs::symlink("..2026", mount.join("..data")).unwrap();
+    std::os::unix::fs::symlink("..data/token", mount.join("token")).unwrap();
+    std::os::unix::fs::symlink(other.join("token"), mount.join("far")).unwrap();
+    let ask = |file: &Path, root: &Path| {
+        let policy = json!({"allowed_read_roots": [root], "allowed_output_roots": [],
+            "allowed_database_targets": ["db.example"]});
+        let environment = [
+            ("AZURE_TENANT_ID", "tenant"),
+            ("AZURE_CLIENT_ID", "client"),
+            // Nothing listens there, so nothing is sent.
+            ("AZURE_AUTHORITY_HOST", "https://127.0.0.1:9"),
+            ("AZURE_FEDERATED_TOKEN_FILE", file.to_str().unwrap()),
+        ];
+        let entra = json!({"auth_mode": "azure_entra"});
+        run("postgres://db.example/d", entra, policy, &environment)
+    };
+    let said = ask(&mount.join("token"), &mount);
+    assert!(
+        said.contains("workload identity token request failed"),
+        "{said}"
+    );
+    for (file, root) in [("far", &mount), ("token", &other)] {
+        let said = ask(&mount.join(file), root);
+        assert!(said.starts_with("POLICY_DENIED"), "{file}: {said}");
+    }
+    let said = ask(&mount.join("missing"), &mount);
+    assert!(said.starts_with("SOURCE_ACCESS"), "{said}");
+}
+
+#[test]
 fn an_endpoint_that_is_not_one_is_refused() {
     let policy = json!({"allowed_database_targets": ["db.example"]});
     for (name, value) in [
@@ -252,5 +292,73 @@ fn an_endpoint_that_is_not_one_is_refused() {
             said.starts_with("INVALID_BINDING"),
             "{name} {value}: {said}"
         );
+    }
+}
+
+/// What a run says that got as far as the socket or server, which is not there.
+fn past_the_files(said: &str) -> bool {
+    said.starts_with("SOURCE_ACCESS") && !said.contains("file")
+}
+
+#[test]
+fn read_roots_apply_to_files_that_the_environment_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (inside, outside) = (dir.path().join("in"), dir.path().join("out"));
+    for folder in [&inside, &outside] {
+        fs::create_dir(folder).unwrap();
+        fs::write(
+            folder.join("services"),
+            "[db]\nhost=127.0.0.1\nport=9\nsslmode=disable\n",
+        )
+        .unwrap();
+        fs::write(folder.join(".pgpass"), "*:*:*:*:private-marker\n").unwrap();
+    }
+    std::os::unix::fs::symlink(outside.join("services"), inside.join("link")).unwrap();
+    let targets = ["127.0.0.1:9"];
+    let policy = json!({"allowed_read_roots": [inside], "allowed_output_roots": [], "allowed_database_targets": targets});
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let service = |file: &Path, policy: &Value| {
+        let environment = [("PGSERVICEFILE", text(file))];
+        let environment = environment
+            .each_ref()
+            .map(|(name, value)| (*name, value.as_str()));
+        run("", json!({"service": "db"}), policy.clone(), &environment)
+    };
+    let said = service(&inside.join("services"), &policy);
+    assert!(past_the_files(&said), "{said}");
+    for file in [outside.join("services"), inside.join("link")] {
+        let said = service(&file, &policy);
+        assert!(!past_the_files(&said), "{file:?}: {said}");
+    }
+    for denied in [
+        json!({"allowed_read_roots": [], "allowed_output_roots": [], "allowed_database_targets": targets}),
+        json!({"allowed_database_targets": targets}),
+    ] {
+        let said = service(&inside.join("services"), &denied);
+        assert!(said.starts_with("POLICY_DENIED"), "{denied}: {said}");
+    }
+
+    let plain = json!({"sslmode": "disable"});
+    let password = |name: &str, value: &Path| {
+        let value = text(value);
+        let environment = [(name, value.as_str())];
+        run(
+            "postgres://127.0.0.1:9/d",
+            plain.clone(),
+            policy.clone(),
+            &environment,
+        )
+    };
+    // A file that is asked for has to be allowed. The one at home is only used when it is.
+    let said = password("PGPASSFILE", &outside.join(".pgpass"));
+    assert!(said.starts_with("POLICY_DENIED"), "{said}");
+    for (name, value) in [
+        ("PGPASSFILE", inside.join(".pgpass")),
+        ("HOME", inside.clone()),
+        ("HOME", outside.clone()),
+        ("HOME", dir.path().to_owned()),
+    ] {
+        let said = password(name, &value);
+        assert!(past_the_files(&said), "{name} {value:?}: {said}");
     }
 }

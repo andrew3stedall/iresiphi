@@ -299,6 +299,16 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
       error => error.code === 'DIVISION_BY_ZERO' && error.message.includes('over: a divisor is zero (lines record 2)'));
   });
 
+  test('an exact half away from zero', async () => {
+    const item = rsp.source('items', rsp.record({id: rsp.text(), amount: rsp.decimal()}, {identity: 'id'}));
+    const rounding = 'half_away_from_zero';
+    const {out} = await collect(oneOutput(item, {
+      rounded: item.amount.round(2, rounding), tenth: item.amount.divide(10, {scale: 2, rounding}),
+    }), {items: 'id,amount\n1,0.125\n2,-0.125\n3,0.121\n4,0.25\n5,-0.25\n'});
+    assert.deepEqual(column(out, 'rounded'), ['0.13', '-0.13', '0.12', '0.25', '-0.25']);
+    assert.deepEqual(column(out, 'tenth'), ['0.01', '-0.01', '0.01', '0.03', '-0.03']);
+  });
+
   test('lookup in effect on a date', async () => {
     const price = priced(), cost = lines.quantity.times(price.price);
     const {out} = await collect(oneOutput(lines, {
@@ -736,6 +746,40 @@ test('lookups that each read two fields of the one before build in linear time',
   builds({v: chain().a, w: chain().b});
 });
 
+describe('fields named as what every object inherits', () => {
+  for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty']) {
+    test(`${name} is read as any other field`, async () => {
+      const cars = rsp.source('cars', rsp.record({id: rsp.text(), [name]: rsp.text()}, {identity: 'id'}));
+      const makers = rsp.source('makers', rsp.record({[name]: rsp.text(), country: rsp.text()}, {identity: name}));
+      const maker = cars.lookup(makers, {on: {[name]: cars[name]}});
+      const review = rsp.output('review', {oneRowPer: cars, columns: {id: cars.id, [name]: cars[name], country: maker.country}});
+      const byMaker = rsp.output('by_maker', {oneRowPer: review[name], columns: {cars: rsp.count(review)}});
+      const recipe = rsp.recipe('cars', [review, byMaker]);
+      assert.equal(JSON.parse(recipe.toJson()).sources[0].projection.fields[name].path, name);
+      const out = await collect(recipe, {cars: `id,${name}\n1,Lotus\n2,Lotus\n`, makers: `${name},country\nLotus,UK\n`});
+      assert.deepEqual(out.review.map(row => [row[name], row.country]), [['Lotus', 'UK'], ['Lotus', 'UK']]);
+      assert.deepEqual(out.by_maker.map(row => [row[name], row.cars]), [['Lotus', 2n]]);
+      // The rows and the output still print, as in an error message.
+      assert.equal(`${cars} ${review}`, `<rows of cars: id, ${name}> <output review: id, ${name}, country>`);
+    });
+    test(`${name} is missing where it was not declared`, () => {
+      const output = rsp.output('review', {oneRowPer: lines, columns: {id: lines.id}});
+      assert.throws(() => lines[name], {name: 'TypeError', message: `lines has no field "${name}"; it has id, sku, quantity, sold`});
+      assert.throws(() => output[name], {name: 'TypeError', message: `output review has no column "${name}"; it has id`});
+    });
+  }
+  test('__proto__ is kept as a field and a column', () => {
+    const cars = rsp.source('cars', rsp.record({id: rsp.text(), ['__proto__']: rsp.text()}, {identity: 'id'}));
+    assert.equal(util.inspect(cars['__proto__']), 'cars.__proto__');
+    const review = rsp.output('review', {oneRowPer: cars, columns: {id: cars.id, ['__proto__']: cars.id}});
+    assert.equal(util.inspect(review['__proto__']), 'review.__proto__');
+    assert.throws(() => lines['__proto__'], {name: 'TypeError', message: /^lines has no field "__proto__"/});
+  });
+  test('rows where a value belongs are named by the error', () => {
+    assert.throws(() => lines.quantity.plus(lines), /lines\.quantity is decimal, and <rows of lines: id, sku, quantity, sold> is not a decimal/);
+    assert.throws(() => rsp.output('x', {oneRowPer: lines, columns: {}, filter: lines}), /and <rows of lines: .*> is not one/);
+  });
+});
 test('values, rows and outputs print as they were written', async () => {
   assert.equal(util.inspect(lines.quantity.times(priced().price).round(2)), 'lines.quantity.times(lines_prices.price).round(2)');
   assert.equal(util.inspect(lines), '<rows of lines: id, sku, quantity, sold>');

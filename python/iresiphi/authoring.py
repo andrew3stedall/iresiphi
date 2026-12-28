@@ -29,7 +29,7 @@ type On = Mapping[str, Expr] | Sequence[tuple[str | Expr, Expr]]
 """What rows match on: each target field and its value, or pairs of a target's key and its value."""
 
 _NUMBERS = ("decimal", "int64")
-_ROUNDINGS = ("half_even", "toward_zero", "ceiling", "away_from_zero")
+_ROUNDINGS = ("half_even", "toward_zero", "ceiling", "away_from_zero", "half_away_from_zero")
 # How this module's vocabulary names each type of the recipe format.
 _KINDS = {"string": "text", "int64": "integer"}
 
@@ -149,8 +149,10 @@ class Expr:
     def round(self, scale: int, rounding: str = "half_even") -> Expr:
         """Round to ``scale`` decimal places.
 
-        An exact half goes to the even digit, so 0.125 becomes 0.12. The other values of
-        ``rounding`` are ``"toward_zero"``, ``"ceiling"`` and ``"away_from_zero"``."""
+        An exact half goes to the even digit, so 0.125 becomes 0.12. With
+        ``"half_away_from_zero"``, which is how many invoices round, it becomes 0.13. The
+        other values of ``rounding`` round in one direction: ``"toward_zero"``,
+        ``"ceiling"`` and ``"away_from_zero"``, with which 0.121 becomes 0.13."""
         if self._kind != "decimal":
             raise TypeError(f"{self} is {_kind(self)}; only a decimal is rounded")
         _rounds(scale, rounding)

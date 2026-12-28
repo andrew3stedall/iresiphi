@@ -8,7 +8,7 @@ export type RecordData = {[key: string]: unknown};
 export type InMemory = {memory: Uint8Array; listed?: boolean} | {refused: string; remediation?: string};
 export interface Binding {path: string | InMemory | readonly (string | InMemory)[]; adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'arrow' | 'parquet' | 'postgres' | 'snowflake'; settings?: {[key: string]: Data}}
 export type Bindings = {[source: string]: Binding};
-/** What a run may use, and how. Without roots it may read the files it is given and write to its destination. */
+/** What a run may use, and how. Without roots it may read the files it is given and write to its destination. A key that is undefined counts as left out. */
 export type Policy = PolicyOptions & (
   | {allowed_read_roots: string[]; allowed_output_roots: string[]}
   | {allowed_read_roots?: undefined; allowed_output_roots?: undefined});

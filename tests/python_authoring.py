@@ -471,6 +471,22 @@ class Running(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "comes from a lookup"):
             rates.rate.average(scale=2)
 
+    def test_an_exact_half_away_from_zero(self):
+        item = rsp.source("items", Signed)
+        mode = "half_away_from_zero"
+        review = rsp.output("review", one_row_per=item, columns={
+            "amount": item.amount, "rounded": item.amount.round(2, mode), "tenth": item.amount.divide(10, 2, mode)})
+        total = rsp.output("total", one_row_per=[], columns={
+            "average": review.amount.average(2, mode), "middle": review.amount.median(scale=2, rounding=mode)})
+        out = collect(rsp.recipe("halves", [review, total]),
+                      items="id,kind,amount,count\n1,a,0.125,1\n2,a,-0.125,1\n3,a,0.121,1\n4,a,0.25,1\n5,a,-0.25,1\n6,a,0.129,1\n")
+        self.assertEqual([str(value) for value in column(out["review"], "rounded")],
+                         ["0.13", "-0.13", "0.12", "0.25", "-0.25", "0.13"])
+        self.assertEqual([str(value) for value in column(out["review"], "tenth")],
+                         ["0.01", "-0.01", "0.01", "0.03", "-0.03", "0.01"])
+        # The mean is 0.25 / 6, and the median is halfway between 0.121 and 0.125.
+        self.assertEqual([str(out["total"][0][name]) for name in ("average", "middle")], ["0.04", "0.12"])
+
     def test_lookup_in_effect_on_a_date(self):
         price = priced()
         out = collect(one_output(lines, {

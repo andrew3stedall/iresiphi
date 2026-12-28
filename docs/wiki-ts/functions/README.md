@@ -250,7 +250,7 @@ rsp.xlsx(
 - **`options.sheet`** *(required unless `range` is set)*: Exact worksheet name (`string`) or 1-based worksheet position (`number`, counting worksheets only). Combining `sheet` with `range` disambiguates sheet-scoped named ranges.
 - **`options.range`** *(required unless `sheet` is set)*: Exact name of a defined name (named range) or Excel table. Only cells inside the range are read, and `headerRow` counts from its first row.
 - **`options.headerRow`** *(optional, default `1`)*: 1-based header row index.
-- **`options.decimalQuantization`** *(optional)*: Explicit `{scale: 0..38, rounding}` rule required for any `decimal()` field stored in binary Excel numeric cells (otherwise fails with `XLSX_QUANTIZATION_REQUIRED`).
+- **`options.decimalQuantization`** *(optional)*: Explicit `{scale: 0..38, rounding}` rule (`rounding` is one of the [rounding modes](../classes/expr.md#rounding-modes)) required for any `decimal()` field stored in binary Excel numeric cells (otherwise fails with `XLSX_QUANTIZATION_REQUIRED`).
 - **`options.excelDates`** *(optional)*: List of `date()` or `timestamp()` field names stored as Excel serial date numbers (timestamp serials also require `timezone`, and are rounded to the millisecond).
 - **`options.leaveOut`** *(optional)*: Non-record row filter ([`LeaveOut`](#leaveout)).
 - **`options.dateFormat`, `timestampFormat`, `timezone`, `numberFormat`** *(optional)*: Parsing rules for text cells or offset-free timestamps ([`Formats`](#formats)).
