@@ -66,3 +66,12 @@ required evidence, the reporting rules and the pre-publication gates.
   clean-install quickstart and the two-workflow validation
   ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)) to the exact
   wheel hashes being uploaded.
+
+## Superseding resolution: 0.1.0 platforms (2026-12-28)
+
+It replaces **Published** above. The rest stands.
+
+- **Published:** cp312 and cp313 wheels for Linux x86_64, Linux ARM64, macOS arm64 and
+  Windows x86_64, all from one run of the [Wheels workflow](../ci.md#wheels-for-every-platform).
+  Only Linux x86_64 is supported. The others are experimental until
+  [#238](https://github.com/andrew3stedall/iresiphi/issues/238) qualifies them.

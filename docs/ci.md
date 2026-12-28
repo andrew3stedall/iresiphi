@@ -1,9 +1,8 @@
 # Local checks
 
-There is no GitHub CI. Checks run on an x86_64 Linux machine through
-`scripts/ci/local.sh`. Local CI does not test ARM, and ARM is not a supported
-release platform (see the [support matrix](support.md) for experimental source
-builds).
+Checks run on an x86_64 Linux machine through `scripts/ci/local.sh`. No GitHub workflow
+runs on pushes or pull requests. The [wheels for every platform](#wheels-for-every-platform)
+are built on GitHub, when someone asks for them.
 
 ```sh
 scripts/ci/local.sh                     # test HEAD
@@ -33,6 +32,32 @@ the `docker` group. Build caches and Node releases live in
 A passing run is not required to merge. Run the full set, or the jobs a change
 touches, when you want evidence for a commit. Evidence for one commit does not
 carry over to a later one.
+
+## Wheels for every platform
+
+`.github/workflows/wheels.yml` builds the release wheels on a native machine for each
+platform. Start it under Actions, Wheels, Run workflow, or with:
+
+```sh
+gh workflow run wheels.yml              # main
+gh workflow run wheels.yml --ref <branch>
+```
+
+| Platform | Wheel tag | Built and tested |
+| --- | --- | --- |
+| Linux x86_64 | `manylinux_2_28_x86_64` | In the pinned manylinux image, by the script the local wheels job uses |
+| Linux ARM64 | `manylinux_2_28_aarch64` | The same, in the ARM64 image |
+| macOS arm64 | `macosx_11_0_arm64` | On macOS 15, by `scripts/ci/native-wheels.sh` |
+| Windows x86_64 | `win_amd64` | On Windows Server 2025, by `scripts/ci/native-wheels.sh` |
+
+Each platform gets a cp312 and a cp313 wheel, and the Python suite runs against each one
+installed (on macOS and Windows without `python_qualify.py`, which tests the record of
+the local checks). When all eight pass, the run keeps them with their `SHA256SUMS` for 90 days as
+the artifact `release-wheels`. It publishes nothing. The workflow does not run the Rust
+or Node suites. [Releasing](release.md#4-publish) says how `publish.yml` uploads them.
+
+`scripts/release/check_index.py` lists the platforms. To add one, change that list, the
+matrix of both workflows and the targets in `scripts/third_party_notices.py`.
 
 ## Qualifying a release candidate
 

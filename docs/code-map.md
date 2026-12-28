@@ -343,7 +343,12 @@ graph and the Rust toolchain. `third_party/sources.json` pins the native and
 supplemental sources. Run the generator again after a dependency update.
 
 `scripts/ci/qualify.py` checks local evidence. `scripts/release/check_index.py`
-compares uploaded files with it. `scripts/ci/test_release.py` tests both.
+names the wheels of a release and compares files, or what an index lists, with their
+recorded hashes. `scripts/ci/test_release.py` tests both.
+
+`.github/workflows/wheels.yml` builds the wheels of every platform on request, through
+`scripts/ci/linux-wheels.sh` (which `local.sh` also runs) and `scripts/ci/native-wheels.sh`.
+`.github/workflows/publish.yml` uploads the files of one such run.
 
 `scripts/release/replay.py` verifies an installed wheel against the separate
 two-workflow validation folder.

@@ -9,6 +9,7 @@ import advisories
 import qualify
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
+import check_index
 from check_index import verify
 
 
@@ -32,14 +33,20 @@ class Release(unittest.TestCase):
                 advisories.exceptions(release=True)
 
     def test_index(self):
-        files = [{"filename": f"iresiphi-0.1.0-{abi}-{abi}-manylinux_2_28_x86_64.whl",
-                  "digests": {"sha256": digit * 64}} for abi, digit in (("cp312", "1"), ("cp313", "2"))]
+        names = [f"iresiphi-{check_index.version()}-{abi}-{abi}-{platform}.whl"
+                 for abi in check_index.ABIS for platform in check_index.PLATFORMS]
+        files = [{"filename": name, "digests": {"sha256": f"{number:064x}"}} for number, name in enumerate(names)]
         lines = [f"{item['digests']['sha256']}  dist/{item['filename']}" for item in files]
         verify(lines, {"urls": files})
-        for broken in (files[:1], files + [dict(files[0], filename="extra")],
-                       [files[0], dict(files[1], digests={"sha256": "3" * 64})]):
+        verify(lines, {"urls": files[:1]}, partial=True)
+        verify(lines, {"urls": []}, partial=True)
+        extra = files + [dict(files[0], filename="extra")]
+        changed = [dict(files[0], digests={"sha256": "f" * 64}), *files[1:]]
+        for broken, partial in ((files[:1], False), (extra, False), (changed, False), (extra, True), (changed, True)):
             with self.assertRaises(SystemExit):
-                verify(lines, {"urls": broken})
+                verify(lines, {"urls": broken}, partial)
+        with self.assertRaisesRegex(SystemExit, "missing or unexpected wheels"):
+            verify(lines[1:], {"urls": files[1:]})
 
 
 if __name__ == "__main__":

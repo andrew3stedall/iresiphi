@@ -24,14 +24,14 @@ did. It does not qualify a later candidate.
 
 | | Supported | Experimental | Not supported |
 | --- | --- | --- | --- |
-| Python | CPython 3.12 and 3.13 (the ordinary GIL builds), from the `cp312` and `cp313` manylinux_2_28 x86_64 wheels | CPython 3.14, from source only, and local abi3 wheels | free-threaded CPython, PyPy |
-| Operating system | Linux x86_64 with glibc 2.28 or later | Windows x86_64 ([windows.md](windows.md)), Linux ARM64, and macOS Apple Silicon source builds pending native qualification | musl |
+| Python | CPython 3.12 and 3.13 (the ordinary GIL builds), from the `cp312` and `cp313` wheels | CPython 3.14, from source only, and local abi3 wheels | free-threaded CPython, PyPy |
+| Operating system | Linux x86_64 with glibc 2.28 or later | Linux ARM64 with glibc 2.28 or later, macOS 11 or later on Apple Silicon, and Windows x86_64 ([windows.md](windows.md)): wheels tested by the [Wheels workflow](ci.md#wheels-for-every-platform), without the Rust, Node and workload checks | macOS on Intel, Windows on ARM, musl |
 | Node.js | | Node 22 and 24 built from source ([node.md](node.md)); Linux glibc x86_64 tested in local CI; Windows x86_64, Linux ARM64, and macOS Apple Silicon pending native qualification; not published | Browsers, Deno, Bun |
 | Rust | | The `iresiphi` crate, built from source with Rust 1.94.0 ([rust.md](rust.md)); not published | |
 
 The wheels have no Python dependencies. The release checks also build a source
 distribution, but only as a build input: it is not a release artifact, and building it
-needs Rust 1.94.0 and a C compiler. Without it, `pip install` on another platform or
+needs Rust 1.94.0 and a C compiler. Without it, `pip install` on any other platform or
 Python version finds no matching wheel and stops.
 
 ### Threads

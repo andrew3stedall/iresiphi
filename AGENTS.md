@@ -16,8 +16,12 @@ update the code map.
 
 ## Execution architecture
 
-There is no GitHub CI. Builds, tests and workloads run on this x86_64 machine,
-and `scripts/ci/local.sh` runs the full set of checks against one commit. A
-passing run is not required to merge; run it, or the jobs a change touches, when
-you want the evidence. Local CI does not test ARM, and ARM is not a supported
-release platform. See [Local checks](docs/ci.md) for the jobs.
+No GitHub workflow runs on pushes or pull requests. Builds, tests and workloads run
+on this x86_64 machine, and `scripts/ci/local.sh` runs the full set of checks against
+one commit. A passing run is not required to merge; run it, or the jobs a change
+touches, when you want the evidence. See [Local checks](docs/ci.md) for the jobs.
+
+Two workflows run only when the developer asks: `wheels.yml` builds and tests the
+Python wheels for Linux x86_64 and ARM64, macOS arm64 and Windows x86_64, and
+`publish.yml` uploads the files of one such run. Never start `publish.yml` unasked.
+See [Wheels for every platform](docs/ci.md#wheels-for-every-platform).
