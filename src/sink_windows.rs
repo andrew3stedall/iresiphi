@@ -299,6 +299,15 @@ impl Stage {
         }
         Ok(())
     }
+    /// Take the lock out of a finished stage. Windows moves no directory that holds an
+    /// open file, and the lock is not part of the bundle. Without it, `cleanup_staging`
+    /// still leaves the stage alone.
+    fn unlock(&mut self) -> Result<()> {
+        drop(self.lock.take());
+        std::fs::remove_file(self.path.join(STAGE_LOCK)).map_err(io_error)?;
+        self.files.retain(|file| file != STAGE_LOCK);
+        Ok(())
+    }
     fn cleanup(&mut self) -> Vec<Leftover> {
         if self.done {
             return Vec::new();
@@ -428,6 +437,7 @@ impl<'a> Staged<'a> {
         if flag.load(Ordering::Acquire) {
             return Err(fail("CANCELLED", "cancelled before commit"));
         }
+        self.staging.stage.as_mut().expect("started").unlock()?;
         let from: Vec<u16> = self
             .staging
             .stage
