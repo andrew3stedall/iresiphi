@@ -82,7 +82,7 @@ export interface ColumnContents {
   /** A few of the values, where the policy sets `diagnostic_values`. */
   samples?: string[];
 }
-/** Something a run would refuse, or might take for a record, and the setting for it. */
+/** Something a run would refuse or might misread, and the setting for it. */
 export interface Note {code: string; message: string; remediation: string; places?: string[]}
 export interface TableContents {
   sheet?: string; table?: string;

@@ -366,7 +366,8 @@ unique: True
 
 `reads_as` lists every type that reads all values of a column, the likeliest first, with
 the options the file then needs. These dates fit two formats, and the file does not say
-which is right, so ask whoever sent it.
+which is right, so ask whoever sent it. The same goes for a column of amounts such as
+`1,250`, where the comma can mark thousands or decimals: a note names it.
 
 Leave out the sheet of a workbook or the table of a database to see them all. Each sheet
 lists its named ranges and tables as `ranges`. In a nested

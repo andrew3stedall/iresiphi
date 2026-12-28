@@ -69,7 +69,7 @@ pub struct KeyContents {
     pub places: Vec<String>,
 }
 
-/// Something about a table that a run would refuse, or might take for a record.
+/// Something about a table that a run would refuse or might misread.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Note {
     pub code: &'static str,
@@ -220,7 +220,7 @@ impl Table {
                 self.index.insert(name.to_owned(), at);
                 self.columns.push(Column {
                     name: name.to_owned(),
-                    readings: Readings::new(self.adapter, declared),
+                    readings: Readings::new(self.adapter, declared, name),
                     distinct: Distinct::default(),
                     samples: Vec::new(),
                     last_file: 0,
@@ -320,7 +320,8 @@ impl Table {
         self.found.rows - column.readings.values().min(self.found.rows)
     }
 
-    /// Note the rows that may be totals, and the columns that are not in each of `files`.
+    /// Note the rows that may be totals, the columns whose commas have two meanings, and
+    /// the columns that are not in each of `files`.
     fn add_notes(&mut self, files: usize) {
         let mut notes = Vec::new();
         for ((at, word), totals) in &self.totals {
@@ -366,6 +367,22 @@ impl Table {
                         "To leave out such rows, say so in the binding: leave_out {rule}."
                     ),
                     places: vec![last.place],
+                });
+            }
+        }
+        for column in &self.columns {
+            if let Some(comma) = column.readings.unclear_comma() {
+                notes.push(Note {
+                    code: "AMBIGUOUS_NUMBER",
+                    message: format!(
+                        "a comma in {} can mark thousands or decimals, and the two readings differ by a factor of 1000",
+                        column.name
+                    ),
+                    remediation: format!(
+                        "Ask whoever sent the file which is right, and say so in the binding for the field that reads this column: its number_format is {} for thousands or {} for decimals.",
+                        comma.thousands, comma.decimals
+                    ),
+                    places: comma.places.to_vec(),
                 });
             }
         }

@@ -147,7 +147,7 @@ with TemporaryDirectory() as tmp:
 - **Always close `error.report`**: When `run()` raises [`IresiphiError`](../exceptions/iresiphi-error.md), [`RunCancelled`](../exceptions/run-cancelled.md), or [`RunInterrupted`](../exceptions/run-interrupted.md) due to a run failure/cancellation, `error.report` holds an open [`RunResult`](run-result.md) with the run's manifest and diagnostics. Close it (e.g., `with err.report:`) to release Rust memory.
 - **Custom Python signal handlers**: If a custom signal handler raises an exception other than `KeyboardInterrupt` while a run is in progress, the run is cooperatively cancelled, the original exception type is re-raised, and the finished `RunResult` is attached as `exc.iresiphi_report`.
 - **Non-existent `destination` required**: `destination` must not already exist; bundle delivery writes to a sibling staging directory and atomically renames it into place on commit.
-- **Non-portable values in bindings/policy**: Passing floats, bare `Decimal`/`date` objects, or callables inside raw bindings/policy dicts raises `IresiphiError` (`NON_PORTABLE`).
+- **Non-portable values in bindings/policy**: Passing floats, bare `Decimal`/`date` objects, or callables inside raw bindings/policy dicts, or a dict or list that contains itself or is nested more than 127 levels deep, raises `IresiphiError` (`NON_PORTABLE`).
 
 ---
 

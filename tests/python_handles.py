@@ -61,6 +61,22 @@ def run_isolated(script, timeout=60):
     return json.loads(child.stdout)
 
 
+# Passes a dict or a list that contains itself. Prints the error record.
+NESTED_SCRIPT = """
+import json
+import iresiphi
+
+recipe = iresiphi.Recipe({declaration!r})
+loop = {{}}
+loop["\u00e9"] = loop
+items = []
+items.append(items)
+try:
+    {call}
+except iresiphi.IresiphiError as error:
+    print(json.dumps(error.record))
+"""
+
 # Two threads call each accessor of a closed handle. Counts the error codes seen.
 CLOSED_HANDLES_SCRIPT = """
 import collections, json, threading
@@ -497,6 +513,69 @@ class Handles(unittest.TestCase):
         with self.assertRaises(iresiphi.IresiphiError) as raised:
             iresiphi.run(iresiphi.Recipe(declaration), bindings, self.policy())
         self.assertEqual(raised.exception.code, "NON_PORTABLE")
+
+    def test_a_value_that_contains_itself_is_rejected_as_non_portable(self):
+        # In a child process, because running out of stack would end this one too.
+        for call in ["iresiphi.inspect({value})", "iresiphi.run(recipe, {value})",
+                     "iresiphi.inspect({{'path': 'a.csv', 'adapter': 'csv'}}, policy={value})",
+                     "iresiphi.run(recipe, {{}}, {value})", "iresiphi.Recipe({value})"]:
+            for value in ["loop", "items"]:
+                with self.subTest(call=call, value=value):
+                    record = run_isolated(NESTED_SCRIPT.format(
+                        declaration=lines_recipe(), call=call.format(value=value)))
+                    self.assertEqual((record["code"], record["phase"]), ("NON_PORTABLE", "portability"))
+                    self.assertIn("contains itself", record["message"])
+                    # The place grows with every level, so only its start is given.
+                    self.assertLess(len(record["subject"]), 200)
+
+    def test_a_value_that_contains_itself_is_rejected_on_a_small_stack(self):
+        record = run_isolated('''
+import json, threading
+import iresiphi
+
+def convert():
+    items = []
+    items.append((items,))
+    for take in [iresiphi.Recipe, iresiphi.Catalog]:
+        try:
+            take(items)
+        except iresiphi.IresiphiError as error:
+            found.append(error.record)
+
+found = []
+threading.stack_size(65536)
+thread = threading.Thread(target=convert)
+thread.start()
+thread.join()
+print(json.dumps(found))
+''')
+        self.assertEqual([found["code"] for found in record], ["NON_PORTABLE"] * 2)
+
+    def test_nested_values_are_accepted_as_deep_as_a_document(self):
+        shared = ["x"]
+        candidate = lines_recipe()
+        # The recipe and its annotations are two levels, and `shared` is one.
+        for depth, accepted in [(127, True), (128, False)]:
+            nested = shared
+            for _ in range(depth - 3):
+                nested = [nested]
+            candidate["annotations"] = {"nested": nested, "twice": [shared, shared]}
+            with self.subTest(depth=depth):
+                if accepted:
+                    with iresiphi.Recipe(candidate) as recipe:
+                        self.assertEqual(recipe.to_dict()["annotations"], candidate["annotations"])
+                else:
+                    with self.assertRaises(iresiphi.IresiphiError) as raised:
+                        iresiphi.Recipe(candidate)
+                    self.assertEqual(raised.exception.code, "NON_PORTABLE")
+                    self.assertTrue(raised.exception.record["subject"].startswith("/annotations/nested/0/0"))
+
+    def test_the_place_of_a_value_that_is_not_portable_is_given_in_full(self):
+        candidate = lines_recipe()
+        candidate["annotations"] = {"a" * 60: ["x", {"b" * 60: (1, 1.5)}]}
+        with self.assertRaises(iresiphi.IresiphiError) as raised:
+            iresiphi.Recipe(candidate)
+        self.assertEqual(raised.exception.record["subject"], f"/annotations/{'a' * 60}/1/{'b' * 60}/1")
 
     def test_one_path_is_one_root_not_its_characters(self):
         (self.root / "allowed").mkdir(exist_ok=True)

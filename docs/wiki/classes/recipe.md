@@ -30,6 +30,7 @@ A validated [`Recipe`](recipe.md) handle.
 
 - Rust performs complete static validation on construction (identifiers, types, relationship paths, grains, capabilities, no duplicate JSON keys, no unknown fields, and no machine-local paths in annotations).
 - Validation failures raise [`IresiphiError`](../exceptions/README.md#iresiphierror) immediately.
+- Non-portable values inside a `dict` document (floats, bare `Decimal`/`date` objects, callables, or a dict or list that contains itself or is nested more than 127 levels deep) raise [`IresiphiError`](../exceptions/README.md#iresiphierror) (`NON_PORTABLE`).
 - Mutating `document` after calling `Recipe(document)` does not change the `Recipe` or its [`hash`](#hash).
 - For reading a `.iresiphi` file directly from disk, see [`iresiphi.load`](../functions/README.md#load).
 

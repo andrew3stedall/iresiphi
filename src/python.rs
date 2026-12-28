@@ -34,7 +34,8 @@ use pyo3::{
     prelude::*,
     sync::PyOnceLock,
     types::{
-        PyBool, PyBytes, PyDate, PyDict, PyFloat, PyInt, PyList, PyMapping, PyString, PyTuple,
+        PyBool, PyBytes, PyDate, PyDict, PyFloat, PyInt, PyIterator, PyList, PyMapping, PyString,
+        PyTuple, iter::BoundDictIterator,
     },
 };
 use serde_json::Value as Json;
@@ -153,36 +154,178 @@ fn non_portable(place: &str, message: impl Into<String>) -> Error {
         )
 }
 
-fn non_portable_python_error(py: Python<'_>, place: &str, error: PyErr) -> Error {
+/// What Python says went wrong, without the text that could not be encoded.
+fn python_fault(py: Python<'_>, error: &PyErr) -> String {
     if error.is_instance_of::<PyUnicodeEncodeError>(py) {
-        non_portable(place, "Python string encoding failed")
+        "Python string encoding failed".into()
     } else {
-        non_portable(place, error.to_string())
+        error.to_string()
     }
 }
 
+/// How many dicts and lists a portable value may have inside each other before it is taken to
+/// contain itself. The reader of a recipe or policy document allows no more than this.
+const PORTABLE_DEPTH: usize = 127;
+
 /// Convert a Python value into JSON, rejecting anything host-only. Exact numeric
 /// domains must already be tagged strings (see `iresiphi.build.lit`).
-fn py_to_json(value: &Bound<'_, PyAny>, place: &str) -> Result<Json, Error> {
-    portable(value, place, None)
+fn py_to_json(value: &Bound<'_, PyAny>) -> Result<Json, Error> {
+    portable(value, None)
 }
 
-/// [`py_to_json`] for bindings. The bytes that `memory` holds in one are copied to
-/// `contents`, and their position there is left in their place.
+/// A dict or list that is being converted.
+enum Open<'py> {
+    Object {
+        rest: BoundDictIterator<'py>,
+        /// The key of the value that is being converted.
+        key: Option<Bound<'py, PyString>>,
+        map: serde_json::Map<String, Json>,
+    },
+    Array {
+        rest: Bound<'py, PyIterator>,
+        items: Vec<Json>,
+    },
+}
+
+impl<'py> Open<'py> {
+    fn new(value: &Bound<'py, PyAny>) -> PyResult<Option<Self>> {
+        if let Ok(dict) = value.cast::<PyDict>() {
+            return Ok(Some(Self::Object {
+                rest: dict.iter(),
+                key: None,
+                map: serde_json::Map::new(),
+            }));
+        }
+        if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+            return Ok(Some(Self::Array {
+                rest: value.try_iter()?,
+                items: Vec::new(),
+            }));
+        }
+        Ok(None)
+    }
+
+    /// The next value in it that is to be converted. The bytes that `memory` holds are copied to
+    /// `contents`, and their position there is left in their place.
+    fn next(
+        &mut self,
+        py: Python<'py>,
+        contents: &mut Option<&mut Vec<Vec<u8>>>,
+    ) -> Result<Option<Bound<'py, PyAny>>, String> {
+        let fault = |error: PyErr| python_fault(py, &error);
+        let (rest, next_key, map) = match self {
+            Self::Array { rest, .. } => return rest.next().transpose().map_err(fault),
+            Self::Object { rest, key, map } => (rest, key, map),
+        };
+        for (key, item) in rest {
+            let key = key.cast_into::<PyString>();
+            let key = key.map_err(|_| "object keys must be str".to_owned())?;
+            let text = key.to_str().map_err(fault)?;
+            if text == "memory"
+                && let Some(contents) = contents.as_deref_mut()
+                && let Ok(bytes) = item.cast::<PyBytes>()
+            {
+                map.insert(text.to_owned(), contents.len().into());
+                contents.push(bytes.as_bytes().to_vec());
+                continue;
+            }
+            *next_key = Some(key);
+            return Ok(Some(item));
+        }
+        Ok(None)
+    }
+
+    /// Keep the converted value that [`Open::next`] gave.
+    fn add(&mut self, value: Json) {
+        match self {
+            Self::Array { items, .. } => items.push(value),
+            Self::Object { key, map, .. } => {
+                let key = key.take().expect("a value follows its key");
+                map.insert(key.to_string_lossy().into_owned(), value);
+            }
+        }
+    }
+
+    fn close(self) -> Json {
+        match self {
+            Self::Array { items, .. } => Json::Array(items),
+            Self::Object { map, .. } => Json::Object(map),
+        }
+    }
+}
+
+/// Where the value is that is being converted, as `/key/0`.
+fn place(open: &[Open<'_>]) -> String {
+    place_within(open, usize::MAX)
+}
+
+/// [`place`], or its start when it is longer than `longest`.
+fn place_within(open: &[Open<'_>], longest: usize) -> String {
+    let mut place = String::new();
+    for open in open {
+        place.push('/');
+        match open {
+            Open::Array { items, .. } => place.push_str(&items.len().to_string()),
+            Open::Object { key, .. } => {
+                let key = key.as_ref().map(|key| key.to_string_lossy());
+                place.push_str(&key.unwrap_or_default());
+            }
+        }
+        if let Some((end, _)) = place.char_indices().nth(longest) {
+            place.truncate(end);
+            place.push_str("...");
+            break;
+        }
+    }
+    place
+}
+
+/// [`py_to_json`] for bindings, whose bytes in memory go to `contents`. This does not call
+/// itself for the values inside others, because a thread can have too small a stack for that.
 fn portable(
     value: &Bound<'_, PyAny>,
-    place: &str,
     mut contents: Option<&mut Vec<Vec<u8>>>,
 ) -> Result<Json, Error> {
-    let fail = |message: String| non_portable(place, message);
-    let python_error = |error| non_portable_python_error(value.py(), place, error);
-    let kind = || {
-        value
-            .get_type()
-            .name()
-            .map(|n| n.to_string())
-            .unwrap_or_else(|_| "object".into())
-    };
+    let py = value.py();
+    let mut open: Vec<Open<'_>> = Vec::new();
+    let mut value = value.clone();
+    loop {
+        let opened = Open::new(&value);
+        let opened = opened.map_err(|error| non_portable(&place(&open), python_fault(py, &error)));
+        let mut converted = match opened? {
+            Some(_) if open.len() == PORTABLE_DEPTH => {
+                // Each level of a value that contains itself adds to the place.
+                return Err(non_portable(&place_within(&open, 80), TOO_DEEP));
+            }
+            Some(opened) => {
+                open.push(opened);
+                None
+            }
+            None => Some(portable_scalar(&value).map_err(|why| non_portable(&place(&open), why))?),
+        };
+        // The next value, after closing what has none left.
+        value = loop {
+            let Some(innermost) = open.last_mut() else {
+                return Ok(converted.expect("nothing is open only when a value was converted"));
+            };
+            if let Some(converted) = converted.take() {
+                innermost.add(converted);
+            }
+            match innermost.next(py, &mut contents) {
+                Ok(Some(value)) => break value,
+                Ok(None) => converted = open.pop().map(Open::close),
+                Err(why) => {
+                    open.pop();
+                    return Err(non_portable(&place(&open), why));
+                }
+            }
+        };
+    }
+}
+
+/// A portable value that has no others in it, or why `value` is not one.
+fn portable_scalar(value: &Bound<'_, PyAny>) -> Result<Json, String> {
+    let fault = |error: PyErr| python_fault(value.py(), &error);
     if value.is_none() {
         return Ok(Json::Null);
     }
@@ -190,72 +333,38 @@ fn portable(
         return Ok(Json::Bool(flag.is_true()));
     }
     if value.is_instance_of::<PyInt>() {
-        let text = value.str().map_err(python_error)?.to_string();
-        return serde_json::from_str(&text).map_err(|e| fail(e.to_string()));
+        let text = value.str().map_err(fault)?.to_string();
+        return serde_json::from_str(&text).map_err(|e| e.to_string());
     }
     if value.is_instance_of::<PyFloat>() {
-        return Err(fail(
+        return Err(
             "binary floating-point values are not exact; use iresiphi.build.lit(Decimal(...)) or a tagged decimal string".into(),
-        ));
+        );
     }
     if let Ok(text) = value.cast::<PyString>() {
-        return Ok(Json::String(
-            text.to_str().map_err(python_error)?.to_owned(),
-        ));
-    }
-    if let Ok(dict) = value.cast::<PyDict>() {
-        let mut map = serde_json::Map::new();
-        for (key, item) in dict.iter() {
-            let key = key
-                .cast::<PyString>()
-                .map_err(|_| fail("object keys must be str".into()))?
-                .to_str()
-                .map_err(python_error)?
-                .to_owned();
-            if key == "memory"
-                && let Some(contents) = contents.as_deref_mut()
-                && let Ok(bytes) = item.cast::<PyBytes>()
-            {
-                map.insert(key, contents.len().into());
-                contents.push(bytes.as_bytes().to_vec());
-                continue;
-            }
-            let child = portable(&item, &format!("{place}/{key}"), contents.as_deref_mut())?;
-            map.insert(key, child);
-        }
-        return Ok(Json::Object(map));
-    }
-    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
-        let mut items = Vec::new();
-        for (index, item) in value.try_iter().map_err(python_error)?.enumerate() {
-            let item = item.map_err(python_error)?;
-            let place = format!("{place}/{index}");
-            items.push(portable(&item, &place, contents.as_deref_mut())?);
-        }
-        return Ok(Json::Array(items));
+        return Ok(Json::String(text.to_str().map_err(fault)?.to_owned()));
     }
     // os.PathLike (pathlib.Path) is accepted for binding paths and roots.
     if value.hasattr("__fspath__").unwrap_or(false) {
-        let path = value.call_method0("__fspath__").map_err(python_error)?;
+        let path = value.call_method0("__fspath__").map_err(fault)?;
         if let Ok(text) = path.cast::<PyString>() {
-            return Ok(Json::String(
-                text.to_str().map_err(python_error)?.to_owned(),
-            ));
+            return Ok(Json::String(text.to_str().map_err(fault)?.to_owned()));
         }
-        return Err(fail("only str file-system paths are supported".into()));
+        return Err("only str file-system paths are supported".into());
     }
-    let kind = kind();
+    let kind = value.get_type().name().map(|name| name.to_string());
+    let kind = kind.unwrap_or_else(|_| "object".into());
     if matches!(kind.as_str(), "Decimal" | "date" | "datetime") {
-        return Err(fail(format!(
+        return Err(format!(
             "a bare {kind} has no declared type; wrap it with iresiphi.build.lit(...)"
-        )));
+        ));
     }
     if value.is_callable() {
-        return Err(fail(format!(
+        return Err(format!(
             "host-only callable {kind} cannot be saved or executed portably; Python callbacks are rejected"
-        )));
+        ));
     }
-    Err(fail(format!("{kind} is not a portable recipe value")))
+    Err(format!("{kind} is not a portable recipe value"))
 }
 
 /// Text for a Rust model parse: `str` is used verbatim (it is a document);
@@ -265,9 +374,9 @@ fn document_text(value: &Bound<'_, PyAny>) -> Result<String, Error> {
         return text
             .to_str()
             .map(str::to_owned)
-            .map_err(|error| non_portable_python_error(text.py(), "", error));
+            .map_err(|error| non_portable("", python_fault(text.py(), &error)));
     }
-    Ok(py_to_json(value, "")?.to_string())
+    Ok(py_to_json(value)?.to_string())
 }
 
 /// The bindings a call was given, and the contents they hold in memory.
@@ -277,7 +386,7 @@ fn binding_document(value: &Bound<'_, PyAny>) -> Result<(Json, Vec<Vec<u8>>), Er
         return Ok((bindings, Vec::new()));
     }
     let mut contents = Vec::new();
-    let bindings = portable(value, "", Some(&mut contents))?;
+    let bindings = portable(value, Some(&mut contents))?;
     Ok((bindings, contents))
 }
 
@@ -301,6 +410,8 @@ impl From<pyo3::CastError<'_, '_>> for Unwritable {
 /// How deep a parsed value may go before it is taken to contain itself. The reader allows
 /// fewer levels.
 const PARSED_DEPTH: usize = 512;
+
+const TOO_DEEP: &str = "it is nested too deeply, or contains itself";
 
 /// The largest power of ten of a `Decimal` that is written out in full. The reader refuses
 /// an exponent, and says so.
@@ -329,7 +440,7 @@ fn write_parsed(
     let refuse = |what: String| Err(Unwritable::Value(what));
     const NOT_FINITE: &str = "that is NaN or infinite, which JSON cannot hold";
     if depth > PARSED_DEPTH {
-        return refuse("it is nested too deeply, or contains itself".into());
+        return refuse(TOO_DEEP.into());
     }
     if value.is_none() {
         out.extend_from_slice(b"null");
@@ -1719,7 +1830,7 @@ fn tagged_error_message(error: serde_json::Error) -> String {
 /// Convert one tagged exact value (`{"kind": ..., "value": ...}`) to Python.
 #[pyfunction]
 fn from_tagged(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let json = py_to_json(value, "").map_err(|e| iresiphi_error(py, &e))?;
+    let json = py_to_json(value).map_err(|e| iresiphi_error(py, &e))?;
     let tagged: Value = serde_json::from_value(json).map_err(|error| {
         iresiphi_error(
             py,
