@@ -192,7 +192,7 @@ rsp.graduated(quantity, *, lower, upper, rate, bounds, scale, rounding="half_eve
 | `quantity` | Numeric `Expr` on the anchor record to split across bands. |
 | `lower`, `upper`, `rate` | Direct field references on the `.details()` tier schedule (`upper` may be nullable for an open top band). |
 | `bounds` | Band endpoint convention: `"half_open"`, `"inclusive"`, `"upper_inclusive"`, or `"exclusive"`. |
-| `scale`, `rounding` | Decimal places (`0` to `38`) and rounding mode (`"half_even"`, `"toward_zero"`, `"ceiling"`, or `"away_from_zero"`). |
+| `scale`, `rounding` | Decimal places (`0` to `38`) and rounding mode (`"half_even"`, `"toward_zero"`, `"ceiling"`, `"away_from_zero"`, or `"half_away_from_zero"`). |
 
 Many rows can share a schedule. That is reported as `DETAIL_MULTIPLE_PARENTS` only when something other than a graduated charge reads the schedule too, through the same details or another lookup.
 

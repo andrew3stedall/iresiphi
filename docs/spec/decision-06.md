@@ -55,6 +55,6 @@ Recipes can divide. This replaces "division is deferred" above and "general scal
 ## Amendments (current implementation)
 
 - **Per-value decimal scale.** Decimal fields are declared as `{"kind": "decimal"}` without `precision` or `scale` parameters (legacy `precision`/`scale` keys are rejected with `INVALID_RECIPE`). Values carry per-value scale up to 38 significant digits and scale `0..=38`, preserving written trailing zeros.
-- **Additional rounding modes.** `quantize` and `divide` support `half_even`, `toward_zero`, `ceiling`, and `away_from_zero`.
+- **Additional rounding modes.** `quantize` and `divide` support `half_even`, `toward_zero`, `ceiling`, `away_from_zero`, and `half_away_from_zero`.
 - **Timestamps, text, regex, and date operations.** `timestamp` (UTC instant, with explicit binding `timezone` when an input lacks an offset), text operations (`trim`, `upper`, `lower`, `slice`, `part`, `replace`, `pad`, `join_text`), regular expressions (`regex_match`, `regex_extract`, `regex_replace`), and date/timestamp parts, truncation, and arithmetic are now implemented.
 - **Currency.** Decimals carry no semantic role and currency is an ordinary string field in the raw data; recipes declare any currency grouping or checks explicitly.

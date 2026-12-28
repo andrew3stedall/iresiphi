@@ -83,7 +83,7 @@ expr.divide(
 
 - **`other`** *(required)*: Divisor (`Expr`, `int`, or `Decimal`). Must match `self`'s numeric type (a Python `int` is promoted to `Decimal` when `self` is a `decimal`).
 - **`scale`** *(required)*: Whole number of decimal places from `0` to `38`.
-- **`rounding`** *(optional, default `"half_even"`)*: One of `"half_even"`, `"toward_zero"`, `"ceiling"`, or `"away_from_zero"`.
+- **`rounding`** *(optional, default `"half_even"`)*: One of `"half_even"`, `"toward_zero"`, `"ceiling"`, `"away_from_zero"`, or `"half_away_from_zero"`, as in [`round`](#round).
 - **`on_zero`** *(optional, default `"error"`)*: `"error"` fails the run on division by zero (`DIVISION_BY_ZERO`); `"null"` yields `None`.
 
 #### Returns
@@ -114,7 +114,7 @@ expr.round(
 #### Arguments
 
 - **`scale`** *(required)*: Whole number of decimal places from `0` to `38`.
-- **`rounding`** *(optional, default `"half_even"`)*: One of `"half_even"` (banker's rounding: `0.125` → `0.12`), `"toward_zero"`, `"ceiling"`, or `"away_from_zero"`.
+- **`rounding`** *(optional, default `"half_even"`)*: One of `"half_even"` (banker's rounding: `0.125` → `0.12`), `"half_away_from_zero"` (ordinary commercial rounding: `0.125` → `0.13`), `"toward_zero"`, `"ceiling"`, or `"away_from_zero"` (every inexact value: `0.121` → `0.13`).
 
 #### Returns
 
@@ -491,7 +491,7 @@ expr.percentile(
 - **`fraction`** *(required for `percentile`)*: Quantile between `0` and `1` inclusive, passed as a `Decimal` or decimal `str` (for example, `Decimal("0.95")` or `"0.95"`).
 - **`scale`** *(keyword-only, required)*: Decimal places (`0` to `38`) for the rounded result.
 - **`interpolation`** *(keyword-only, optional, default `"linear"`)*: Rank interpolation rule: `"linear"`, `"lower"`, or `"higher"`.
-- **`rounding`** *(keyword-only, optional, default `"half_even"`)*: Rounding mode (`"half_even"`, `"toward_zero"`, `"ceiling"`, or `"away_from_zero"`).
+- **`rounding`** *(keyword-only, optional, default `"half_even"`)*: Rounding mode (`"half_even"`, `"toward_zero"`, `"ceiling"`, `"away_from_zero"`, or `"half_away_from_zero"`).
 - **`where`** *(keyword-only, optional, default `None`)*: Boolean `Expr` picking which detail or upstream output rows enter this measure.
 
 #### Usage Notes

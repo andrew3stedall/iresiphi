@@ -177,7 +177,10 @@ class Expr<K extends Kind> {
     const negative: Json = {op: 'less', left: this.declared, right: zero.declared};
     return change(this, this.kind, {op: 'case', condition: negative, then: this.negate().declared, otherwise: this.declared}, 'abs()') as Expr<K>;
   }
-  /** Round to `scale` decimal places. By default an exact half goes to the even digit, so 0.125 becomes 0.12. */
+  /**
+   * Round to `scale` decimal places. By default an exact half goes to the even digit, so 0.125 becomes 0.12.
+   * With `'half_away_from_zero'`, which is how many invoices round, it becomes 0.13.
+   */
   round(this: Expr<K & 'decimal'>, scale: number, rounding: Rounding = 'half_even'): Expr<'decimal'> {
     if ((this.kind as Kind) !== 'decimal') throw new TypeError(`${this} is ${this.kind}; only a decimal is rounded`);
     rounds(scale, rounding);
@@ -418,7 +421,7 @@ class Expr<K extends Kind> {
 }
 export type {Expr};
 
-const roundings: readonly Rounding[] = ['half_even', 'toward_zero', 'ceiling', 'away_from_zero'];
+const roundings: readonly Rounding[] = ['half_even', 'toward_zero', 'ceiling', 'away_from_zero', 'half_away_from_zero'];
 /** Refuses a number of decimal places or a rounding the format does not have. */
 function rounds(scale: unknown, rounding: Rounding): void {
   if (!Number.isInteger(scale) || (scale as number) < 0 || (scale as number) > 38)

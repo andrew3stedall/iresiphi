@@ -259,6 +259,7 @@ fn places(scale: u8, rounding: crate::scalar::Rounding) -> String {
         TowardZero => format!("{scale} toward zero"),
         Ceiling => format!("{scale} upward"),
         AwayFromZero => format!("{scale} away from zero"),
+        HalfAwayFromZero => format!("{scale} half away from zero"),
     }
 }
 

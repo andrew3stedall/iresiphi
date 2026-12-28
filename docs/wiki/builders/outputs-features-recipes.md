@@ -162,7 +162,7 @@ iresiphi.build.output(
   - `order_by` (`list[dict]`, *required*): Sequence of `{"field": str, "descending": bool = False}` ordering keys.
   - `value` (`str`, *optional*): Column name read by `lag`, `lead`, and `running_*`.
   - `offset` (`int`, *optional*, default `1`): Positive integer row offset for `lag` and `lead`.
-- **`graduated`** *(keyword-only, optional, default `()`)*: Sequence of graduated marginal-pricing column dicts evaluating a quantity across a matched `one_to_many` tier schedule. Each dict has `name` (`str`), `quantity` (expression dict), `relationship` (`str`), `lower` (`str`), `upper` (`str`), `rate` (`str`), `bounds` (`"half_open"`, `"inclusive"`, `"upper_inclusive"`, or `"exclusive"`), `scale` (`int`, `0..=38`), and optional `rounding` (`"half_even"` default, `"toward_zero"`, `"ceiling"`, `"away_from_zero"`).
+- **`graduated`** *(keyword-only, optional, default `()`)*: Sequence of graduated marginal-pricing column dicts evaluating a quantity across a matched `one_to_many` tier schedule. Each dict has `name` (`str`), `quantity` (expression dict), `relationship` (`str`), `lower` (`str`), `upper` (`str`), `rate` (`str`), `bounds` (`"half_open"`, `"inclusive"`, `"upper_inclusive"`, or `"exclusive"`), `scale` (`int`, `0..=38`), and optional `rounding` (`"half_even"` default, `"toward_zero"`, `"ceiling"`, `"away_from_zero"`, `"half_away_from_zero"`).
 
 ### Returns
 

@@ -90,7 +90,7 @@ Expr.round(self, scale, rounding="half_even")
 | Argument | Meaning |
 | --- | --- |
 | `scale` | Decimal places, from 0 to 38. |
-| `rounding` | `"half_even"`: to the nearest, and an exact half to the even digit, so 0.125 becomes 0.12. `"toward_zero"`, `"ceiling"` and `"away_from_zero"` round in one direction. |
+| `rounding` | `"half_even"`: to the nearest, and an exact half to the even digit, so 0.125 becomes 0.12. `"half_away_from_zero"`: to the nearest, and an exact half away from zero, so 0.125 becomes 0.13 and -0.125 becomes -0.13. `"toward_zero"`, `"ceiling"` and `"away_from_zero"` round in one direction. |
 
 ```python
 show(paid=lines.paid, even=lines.paid.round(1), up=lines.paid.round(1, "ceiling"))
@@ -101,6 +101,10 @@ show(paid=lines.paid, even=lines.paid.round(1), up=lines.paid.round(1, "ceiling"
 4.00 4.0 4.0
 2.25 2.2 2.3
 ```
+
+Many invoices, and Excel's `ROUND`, round an exact half away from zero. Use
+`"half_away_from_zero"` to match them. `"away_from_zero"` is not ordinary commercial
+rounding: it moves every value that is not exact, so 0.121 becomes 0.13.
 
 ---
 
@@ -647,7 +651,7 @@ rsp.window(id, *, over, columns)
 | `fraction` | Quantile between `0` and `1` inclusive (`Decimal` or decimal `str`, such as `"0.75"`). |
 | `scale` | Decimal places (`0` to `38`) for the rounded result. |
 | `interpolation` | `"linear"` (default), `"lower"`, or `"higher"`. |
-| `rounding` | `"half_even"` (default), `"toward_zero"`, `"ceiling"`, or `"away_from_zero"`. |
+| `rounding` | `"half_even"` (default), `"toward_zero"`, `"ceiling"`, `"away_from_zero"`, or `"half_away_from_zero"`. |
 | `where` | Optional boolean condition picking which detail or upstream rows enter the calculation. |
 | `id`, `over`, `columns` | For `rsp.window`: output name, upstream `Output`, and mapping of window column names to dicts with `function` (`"row_number"`, `"rank"`, `"dense_rank"`, `"lag"`, `"lead"`, `"running_sum"`, `"running_min"`, `"running_max"`, `"running_count"`), `order_by` (list of `{"field": str, "descending": bool = False}`), optional `partition_by`, `value`, and `offset` (default `1`). |
 

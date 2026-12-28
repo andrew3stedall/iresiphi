@@ -299,6 +299,16 @@ describe('what each part of the vocabulary means when a recipe runs', () => {
       error => error.code === 'DIVISION_BY_ZERO' && error.message.includes('over: a divisor is zero (lines record 2)'));
   });
 
+  test('an exact half away from zero', async () => {
+    const item = rsp.source('items', rsp.record({id: rsp.text(), amount: rsp.decimal()}, {identity: 'id'}));
+    const rounding = 'half_away_from_zero';
+    const {out} = await collect(oneOutput(item, {
+      rounded: item.amount.round(2, rounding), tenth: item.amount.divide(10, {scale: 2, rounding}),
+    }), {items: 'id,amount\n1,0.125\n2,-0.125\n3,0.121\n4,0.25\n5,-0.25\n'});
+    assert.deepEqual(column(out, 'rounded'), ['0.13', '-0.13', '0.12', '0.25', '-0.25']);
+    assert.deepEqual(column(out, 'tenth'), ['0.01', '-0.01', '0.01', '0.03', '-0.03']);
+  });
+
   test('lookup in effect on a date', async () => {
     const price = priced(), cost = lines.quantity.times(price.price);
     const {out} = await collect(oneOutput(lines, {

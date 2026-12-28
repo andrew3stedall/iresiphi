@@ -247,7 +247,7 @@ Use these types when inspecting a saved `.iresiphi` JSON file or constructing a 
 | `RecipeDocument` | Top-level `.iresiphi` document (`format_version: '0.1'`, `name`, `sources`, `outputs`, `relationships?`, `populations?`, `features?`, `required_capabilities?`, `bundled_definitions?`, `annotations?`). |
 | `DataType` | `{kind: 'boolean' \| 'int64' \| 'string' \| 'decimal' \| 'date' \| 'timestamp'}` |
 | `TaggedValue` | `{kind: 'null'} \| {kind: 'boolean'; value: boolean} \| {kind: 'int64' \| 'string' \| 'decimal' \| 'date' \| 'timestamp'; value: string}` |
-| `Rounding` | `'half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero'` |
+| `Rounding` | `'half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero' \| 'half_away_from_zero'` |
 | `RangeBounds` | `'half_open' \| 'inclusive' \| 'upper_inclusive' \| 'exclusive'` |
 | `Calendar` | `'month' \| 'day' \| 'quarter' \| 'custom' \| {week: {start: 'monday' \| ... \| 'sunday'}}` |
 | `TruncateUnit` | `'year' \| 'quarter' \| 'month' \| 'week' \| 'day' \| 'hour' \| 'minute' \| 'second'` |
