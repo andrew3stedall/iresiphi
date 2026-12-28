@@ -86,6 +86,8 @@ export interface PolicyOptions {
 }
 ```
 
+A key of the policy that is `undefined` counts as left out, so `{evidence: maybeUnset}` takes the default. This holds for the keys of the policy itself: a limit inside `limits` needs a value. A recipe document refuses `undefined` with `NON_PORTABLE`, and the error says where it is.
+
 | Field | Default | Description |
 | --- | --- | --- |
 | `allowed_read_roots` / `allowed_output_roots` | *(omit both)* | Absolute directory/file paths permitted for reads and bundle writes. When both are omitted and no remote allowlist (`allowed_read_uris`, `allowed_output_uris`, `allowed_database_targets`) is set, the run may read only the files in `bindings` and write only to `destination`. If any remote allowlist is set without local roots, local roots default to `[]` (denying local filesystem access). Both must be given together or both omitted. |

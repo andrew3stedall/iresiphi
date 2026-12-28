@@ -28,7 +28,7 @@ A validated [`Recipe`](recipe.md) handle.
 
 - Rust performs full static validation on construction (IDs, types, relationship paths, grains, capabilities, no duplicate JSON keys, no unknown fields, and no machine-local paths in annotations).
 - Invalid recipes throw [`IresiphiError`](iresiphi-error.md) immediately.
-- Non-portable JS values inside an object document (fractional numbers, functions, class instances, circular references) throw [`IresiphiError`](iresiphi-error.md) with `code === 'NON_PORTABLE'`.
+- Non-portable JS values inside an object document (fractional numbers, functions, class instances, circular references) throw [`IresiphiError`](iresiphi-error.md) with `code === 'NON_PORTABLE'`. Its `subject` says where the value is, such as `/annotations/note`.
 
 #### Example
 

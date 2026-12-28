@@ -74,14 +74,19 @@ function knownFields(names: string[], type: RecordType<any>, owner: string): voi
   for (const name of names)
     if (!Object.hasOwn(type.fields, name)) throw new TypeError(`${owner} has no field "${name}"${suggest(name, Object.keys(type.fields))}`);
 }
-/** Makes reading a name that does not exist an error, for callers no compiler checks. */
+/**
+ * Makes reading a name that does not exist an error, for callers no compiler checks. What every
+ * object inherits, such as `constructor`, does not count as existing: a column can have that name.
+ */
 function guarded<T extends object>(target: T, missing: (name: string) => string): T {
   return new Proxy(target, {get(of, name) {
     // Promises and JSON.stringify look for these on any object.
-    if (typeof name === 'string' && !(name in of) && name !== 'then' && name !== 'toJSON') throw new TypeError(missing(name));
+    if (typeof name === 'string' && !Object.hasOwn(of, name) && name !== 'then' && name !== 'toJSON') throw new TypeError(missing(name));
     return Reflect.get(of, name);
   }});
 }
+/** How rows and outputs print, also inside other text, without a toString that would take the name of a field. */
+const printed = (text: string): PropertyDescriptorMap => ({[inspect]: {value: () => text}, [Symbol.toPrimitive]: {value: () => text}});
 const list = <T>(value: T | readonly T[]): T[] => Array.isArray(value) ? [...value] : [value as T];
 /** `declared` without the keys that are undefined, false or an empty list. */
 const stated = (declared: Json): Json => Object.fromEntries(Object.entries(declared).filter(([, value]) =>
@@ -836,7 +841,8 @@ export type RowOf<R> = R extends RecordType<infer F> ? Row<F> : never;
 
 function rows(source: Source, path: Relationship[], scope: Scope): any {
   const place: Place = {source, path, scope}, at = path.at(-1)?.id ?? source.id;
-  const made: Json = {};
+  // Without a prototype, so that a field called `__proto__` is kept as any other.
+  const made: Json = Object.create(null);
   for (const [name, {kind}] of Object.entries<Field>(source.record.fields))
     made[name] = new Expr(kind, ref(source.id, name, path.map(step => step.id)), `${at}.${name}`, scope, path);
   made.lookup = (target: AnyRows, how: Match<any> & {oneToOne?: boolean; strict?: boolean}) => {
@@ -852,7 +858,7 @@ function rows(source: Source, path: Relationship[], scope: Scope): any {
   };
   Object.defineProperties(made, {
     [inner]: {value: place},
-    [inspect]: {value: () => `<rows of ${at}: ${Object.keys(source.record.fields).join(', ')}>`},
+    ...printed(`<rows of ${at}: ${Object.keys(source.record.fields).join(', ')}>`),
   });
   return guarded(made, name => `${at} has no field "${name}"${suggest(name, Object.keys(source.record.fields))}`);
 }
@@ -991,7 +997,8 @@ export interface Layout<F extends Fields> {
  */
 export function source<F extends Fields>(id: string, record: RecordType<F>, {array, header = {}, fields, nested = [], unique = {}}: Layout<F> = {}): Row<F> {
   if (!record?.identity) throw new TypeError('source() takes a record(), then where its fields are stored');
-  const placed: {[name: string]: string | undefined} = Object.assign({}, header, fields, ...nested.map(([, level]) => level));
+  // Without a prototype, so that a field called `constructor` is not found here unless it was placed.
+  const placed: {[name: string]: string | undefined} = Object.assign(Object.create(null), header, fields, ...nested.map(([, level]) => level));
   knownFields(Object.keys(placed), record, 'the record');
   if (nested.length) {
     if (array !== undefined) throw new TypeError('give array or nested, not both; nested starts with the outermost array');
@@ -1104,11 +1111,11 @@ export function output<C extends Columns, P extends AnyRows | Expr<any> | readon
 function finish(made: Omit<Finished, 'scope'>): any {
   const finished = made as Finished;
   finished.scope = {name: made.id, of: finished, parent: {name: `group of ${made.id}`, of: finished}};
-  const table: Json = {}, names = [...made.columns.keys()];
+  const table: Json = Object.create(null), names = [...made.columns.keys()];
   for (const [name, {kind}] of made.columns) table[name] = new Expr(kind, ref(made.id, name), `${made.id}.${name}`, finished.scope);
   Object.defineProperties(table, {
     [inner]: {value: finished},
-    [inspect]: {value: () => `<output ${made.id}: ${names.join(', ')}>`},
+    ...printed(`<output ${made.id}: ${names.join(', ')}>`),
   });
   return guarded(table, name => `output ${made.id} has no column "${name}"${suggest(name, names)}`);
 }
