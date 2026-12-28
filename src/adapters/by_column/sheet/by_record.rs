@@ -7,7 +7,7 @@ use super::super::super::{
     formats::Formats,
     leave_out::NotRecords,
     schemas::{missing_column, unread_headers},
-    xlsx::{cell_address, column_label, range_address, xlsx_reader_error},
+    xlsx::{SheetTexts, cell_address, column_label, range_address, xlsx_reader_error},
     xlsx_package::xlsx_preflight,
     xlsx_place::Place,
     xlsx_settings::XlsxSettings,
@@ -19,7 +19,7 @@ use super::super::{Checked, GiveUp, Read, Workbook};
 use crate::columns::{DateSystem, FormulaTexts, Formulas, Part, SheetColumn};
 use crate::model::*;
 use crate::placement::column;
-use calamine::{Cell, Data, Dimensions, Range, Reader, Xlsx};
+use calamine::{Cell, Data, Dimensions, Range, Xlsx};
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -147,13 +147,13 @@ impl<'a> Sheet<'a> {
             false => DateSystem::From1900,
         };
         check_cancel(cancel)?;
-        let cells = book.worksheet_range(&place.sheet);
-        let cells = cells.map_err(xlsx_reader_error)?;
+        let mut texts = SheetTexts::new(&policy.limits, cancel);
+        let cells = texts.cells(&mut book, &place.sheet)?;
         check_cancel(cancel)?;
         let formulas = package
             .has_formulas
-            .then(|| book.worksheet_formula(&place.sheet));
-        let formulas = formulas.transpose().map_err(xlsx_reader_error)?;
+            .then(|| texts.formulas(&mut book, &place.sheet));
+        let formulas = formulas.transpose()?;
         let (Some((_, end_column)), Some(end_row)) = (cells.end(), place.end_row(&cells)) else {
             return Err(err("INVALID_PROJECTION", "worksheet has no header"));
         };

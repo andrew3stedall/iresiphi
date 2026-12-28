@@ -1244,6 +1244,57 @@ fn relocated_worksheet_parts_are_still_accounted() {
     }
 }
 
+/// Cells that share a text or a formula each get a copy of it. A sheet with merged cells is
+/// read record by record.
+#[test]
+fn copies_of_what_cells_share_count_toward_the_retained_bytes() {
+    const RECORDS: usize = 40;
+    let long = "9+".repeat(10_000) + "9";
+    let shared_text = |_: usize| r#"t="s"><v>0</v>"#.to_owned();
+    let shared_formula = |row: usize| match row {
+        2 => format!(r#"t="str"><f t="shared" ref="C2:C41" si="0">{long}</f><v>A</v>"#),
+        _ => r#"t="str"><f t="shared" si="0"/><v>A</v>"#.to_owned(),
+    };
+    let merges = r#"<mergeCells count="1"><mergeCell ref="F2:F3"/></mergeCells></worksheet>"#;
+    let cells: [&dyn Fn(usize) -> String; 2] = [&shared_text, &shared_formula];
+    for (cell, end) in cells
+        .into_iter()
+        .flat_map(|cell| [(cell, "</worksheet>"), (cell, merges)])
+    {
+        let rows = (2..RECORDS + 2).map(|row| {
+            format!(
+                r#"<row r="{row}">{}{}<c r="C{row}" {}</c></row>"#,
+                inline(&format!("A{row}"), &format!("x{row}")),
+                inline(&format!("B{row}"), "1.00"),
+                cell(row),
+            )
+        });
+        let rows = header() + &rows.collect::<String>();
+        let sheet = sheet_xml(Some("A1:C41"), &rows).replace("</worksheet>", end);
+        let mut parts = workbook_parts(&sheet, false);
+        set_part(
+            &mut parts,
+            "xl/sharedStrings.xml",
+            format!(
+                r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>{long}</t></si></sst>"#
+            ),
+        );
+        set_part(
+            &mut parts,
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#,
+        );
+        let mut case = Case::new(&parts);
+        let inspected = |case: &Case| iresiphi::inspect(&case.bindings["lines"], &[], &case.policy);
+        case.policy.limits.retained_bytes = long.len() * (RECORDS - 1);
+        assert_eq!(case.code(), "RESOURCE_LIMIT");
+        assert_eq!(inspected(&case).unwrap_err().code, "RESOURCE_LIMIT");
+        case.policy.limits.retained_bytes = 2 * long.len() * RECORDS;
+        assert_eq!(case.read().unwrap().len(), RECORDS);
+        assert_eq!(inspected(&case).unwrap().tables[0].rows, RECORDS);
+    }
+}
+
 #[test]
 fn projected_field_bytes_are_bounded() {
     let mut case = Case::new(&standard(&inline("B2", "1.00"))).amount_type(Type::String);

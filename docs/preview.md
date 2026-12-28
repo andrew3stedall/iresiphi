@@ -109,6 +109,10 @@ sources of a run stay in memory until it ends, and together they have to fit in
 `limits.retained_bytes`. A run whose sources take more stops with `RESOURCE_LIMIT` and names
 that limit. Raise it for larger sources.
 
+Cells of a workbook can share one text or one formula. Those texts and formulas may not pass
+`limits.retained_bytes` either, counted again for every cell that has one, in a run and in
+`inspect`. A sheet that is read one record at a time also counts the cells that no field reads.
+
 JSON, NDJSON, CSV, XLSX, Parquet, Arrow and SQLite files (including cloud object storage
 files), and JSON documents in memory, are read straight into columns on several threads.
 These are read one record at a time instead, into the same columns. That takes longer and

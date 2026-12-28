@@ -19,13 +19,13 @@ use super::{
     ndjson::json_document,
     readings::{Cell, Declared, PLACES, Stored},
     sqlite,
-    xlsx::xlsx_reader_error,
+    xlsx::{SheetTexts, xlsx_reader_error},
     xlsx_package::xlsx_preflight,
     xlsx_place::{Place, RANGE, SHEET, Wanted, range_names, worksheets},
     xlsx_values::{excel_date, xlsx_observed},
 };
 use crate::model::*;
-use calamine::{Data, Reader, Xlsx};
+use calamine::{Data, Xlsx};
 use serde::de::{self, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
@@ -431,9 +431,10 @@ impl Inspection<'_> {
         for place in places {
             check_cancel(self.cancel)?;
             let name = place.sheet.clone();
-            let cells = book.worksheet_range(&name).map_err(xlsx_reader_error)?;
+            let mut texts = SheetTexts::new(limits, self.cancel);
+            let cells = texts.cells(&mut book, &name)?;
             let formulas = match preflight.has_formulas {
-                true => Some(book.worksheet_formula(&name).map_err(xlsx_reader_error)?),
+                true => Some(texts.formulas(&mut book, &name)?),
                 false => None,
             };
             let found = TableContents {
