@@ -199,6 +199,9 @@ many runs go at once to fewer than the pool has threads. To allow more, set
 `UV_THREADPOOL_SIZE` in the environment before Node starts, for example
 `UV_THREADPOOL_SIZE=8 node review.js`. Each run also uses up to six threads of its own.
 
+A fault inside the library, such as a decoder that fails on a badly damaged file, rejects or
+throws an `IresiphiError` with the code `INTERNAL_ERROR`. It does not end the process.
+
 ### Reading a run
 
 Preparing inputs is synchronous. The worker materializes the result in native

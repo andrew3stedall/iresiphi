@@ -9,18 +9,38 @@ use napi::{
 };
 use napi_derive::napi;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+};
 
 /// For the addon's own memory. Node and other addons keep theirs.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-fn envelope(result: Result<Value, iresiphi::Error>) -> String {
-    match result {
+/// What `work` gives, or an error when it panics. Some damaged files make the libraries that
+/// decode them panic, and a panic that leaves the addon ends the whole Node process.
+fn guarded<T>(work: impl FnOnce() -> Result<T, iresiphi::Error>) -> Result<T, iresiphi::Error> {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| {
+        let said = panic.downcast_ref::<String>().map(String::as_str);
+        let said = said.or_else(|| panic.downcast_ref::<&str>().copied());
+        Err(iresiphi::Error::new(
+            "INTERNAL_ERROR",
+            Phase::Execution,
+            said.unwrap_or("worker panicked"),
+        ))
+    })
+}
+fn envelope(work: impl FnOnce() -> Result<Value, iresiphi::Error>) -> String {
+    match guarded(work) {
         Ok(value) => json!({"value": value}),
         Err(error) => json!({"error": error.completed()}),
     }
     .to_string()
+}
+/// The error of a call that gives no envelope. `refusal` in `runtime.js` reads it.
+fn refused(error: iresiphi::Error) -> napi::Error {
+    napi::Error::from_reason(json!({"error": error.completed()}).to_string())
 }
 fn parse<T: serde::de::DeserializeOwned>(
     text: &str,
@@ -58,7 +78,7 @@ pub fn inspect_recipe(
     data_checks: Option<String>,
     contents: Option<Vec<Uint8Array>>,
 ) -> String {
-    envelope((|| {
+    envelope(|| {
         let recipe = Recipe::from_json(&text)?;
         let data_checks = match data_checks {
             Some(word) => DataChecks::parse(&word)?,
@@ -114,7 +134,7 @@ pub fn inspect_recipe(
                 ));
             }
         })
-    })())
+    })
 }
 /// A recipe drawn as one HTML page, with the files and the counts of a run if given.
 #[napi]
@@ -129,7 +149,7 @@ pub fn draw_recipe(
         manifest: Value,
         diagnostics: Vec<iresiphi::Error>,
     }
-    envelope((|| {
+    envelope(|| {
         let recipe = Recipe::from_json(&text)?;
         let bindings = match bindings {
             Some(bindings) => Some(access(&bindings, contents, None, None)?.bindings),
@@ -144,24 +164,24 @@ pub fn draw_recipe(
             diagnostics: &run.diagnostics,
         });
         iresiphi::draw(&recipe, bindings.as_ref(), counts).map(Value::String)
-    })())
+    })
 }
 /// Why a run with this manifest holds no rows of the output `name`.
 #[napi]
 pub fn missing_table(name: String, manifest: String) -> String {
-    envelope(
+    envelope(|| {
         parse(&manifest, "INVALID_ARGUMENT", Phase::Node)
-            .and_then(|manifest| Err(iresiphi::engine::missing_table(&name, &manifest))),
-    )
+            .and_then(|manifest| Err(iresiphi::engine::missing_table(&name, &manifest)))
+    })
 }
 /// Fail when a run with this manifest has no evidence of this kind in its result.
 #[napi]
 pub fn check_evidence(kind: String, manifest: String) -> String {
-    envelope(
+    envelope(|| {
         parse(&manifest, "INVALID_ARGUMENT", Phase::Node)
             .and_then(|manifest| iresiphi::engine::check_evidence(&kind, &manifest))
-            .map(|()| Value::Null),
-    )
+            .map(|()| Value::Null)
+    })
 }
 #[napi]
 pub struct CancelToken {
@@ -273,32 +293,29 @@ impl NativeReport {
     #[napi]
     pub fn count(&self, name: String) -> napi::Result<String> {
         let report = self.open()?;
-        Ok(envelope(
-            report
-                .tables
-                .get(&name)
-                .map(|rows| json!(rows.len()))
-                .ok_or_else(|| iresiphi::engine::missing_table(&name, &report.manifest)),
-        ))
+        Ok(envelope(|| {
+            let rows = report.tables.get(&name).map(|rows| json!(rows.len()));
+            rows.ok_or_else(|| iresiphi::engine::missing_table(&name, &report.manifest))
+        }))
     }
     #[napi]
     pub fn slice(&self, name: String, offset: f64, size: u32) -> napi::Result<String> {
         let report = self.open()?;
-        let Some(rows) = report.tables.get(&name) else {
-            return Ok(envelope(Err(iresiphi::engine::missing_table(
-                &name,
-                &report.manifest,
-            ))));
-        };
-        let start = (offset as usize).min(rows.len());
-        let end = (start + size.min(self.cap) as usize).min(rows.len());
-        Ok(envelope(Ok(json!(&rows[start..end]))))
+        Ok(envelope(|| {
+            let Some(rows) = report.tables.get(&name) else {
+                return Err(iresiphi::engine::missing_table(&name, &report.manifest));
+            };
+            let start = (offset as usize).min(rows.len());
+            let end = (start + size.min(self.cap) as usize).min(rows.len());
+            Ok(json!(&rows[start..end]))
+        }))
     }
     #[napi]
     pub fn evidence(&self, kind: String) -> napi::Result<String> {
-        Ok(envelope(
-            self.open()?.evidence_of(&kind).map(|rows| json!(rows)),
-        ))
+        let report = self.open()?;
+        Ok(envelope(|| {
+            report.evidence_of(&kind).map(|rows| json!(rows))
+        }))
     }
 }
 
@@ -312,7 +329,7 @@ impl Task for RunTask {
             policy,
             destination,
         } = &self.access;
-        let report = match destination {
+        let run = || match destination {
             Some(path) => context.run_bundle_with_format(
                 &self.recipe,
                 bindings,
@@ -323,6 +340,7 @@ impl Task for RunTask {
             ),
             None => context.run(&self.recipe, bindings, policy, &self.cancel),
         };
+        let report = guarded(|| Ok(run())).map_err(refused)?;
         Ok(NativeReport {
             report: Some(report),
             cap: policy.limits.batch_rows.clamp(1, 8192) as u32,
@@ -366,9 +384,7 @@ pub fn execute(
             cancel: cancel.inner.clone(),
         })
     };
-    prepare()
-        .map(AsyncTask::new)
-        .map_err(|e| napi::Error::from_reason(json!({"error": e.completed()}).to_string()))
+    guarded(prepare).map(AsyncTask::new).map_err(refused)
 }
 pub struct InspectTask {
     file: iresiphi::Binding,
@@ -379,8 +395,9 @@ impl Task for InspectTask {
     type Output = String;
     type JsValue = JsString;
     fn compute(&mut self) -> napi::Result<String> {
-        let contents = iresiphi::inspect(&self.file, &self.key, &self.policy);
-        Ok(envelope(contents.map(|contents| json!(contents))))
+        Ok(envelope(|| {
+            iresiphi::inspect(&self.file, &self.key, &self.policy).map(|contents| json!(contents))
+        }))
     }
     fn resolve(&mut self, env: Env, output: String) -> napi::Result<JsString> {
         env.create_string(&output)
@@ -402,9 +419,7 @@ pub fn inspect_file(
         let (file, policy) = iresiphi::access::resolve_file(file, copied(contents), policy)?;
         Ok(InspectTask { file, key, policy })
     };
-    prepare()
-        .map(AsyncTask::new)
-        .map_err(|e| napi::Error::from_reason(json!({"error": e.completed()}).to_string()))
+    guarded(prepare).map(AsyncTask::new).map_err(refused)
 }
 pub struct ReadBundleTask {
     path: PathBuf,
@@ -413,9 +428,9 @@ impl Task for ReadBundleTask {
     type Output = String;
     type JsValue = JsString;
     fn compute(&mut self) -> napi::Result<String> {
-        Ok(envelope(
-            iresiphi::sink::ordered_tables(&self.path).map(|tables| json!(tables)),
-        ))
+        Ok(envelope(|| {
+            iresiphi::sink::ordered_tables(&self.path).map(|tables| json!(tables))
+        }))
     }
     fn resolve(&mut self, env: Env, output: String) -> napi::Result<JsString> {
         env.create_string(&output)
