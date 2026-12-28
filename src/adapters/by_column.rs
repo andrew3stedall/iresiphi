@@ -32,6 +32,7 @@ use super::{
     encodings::encoding_of,
     files::{cloud_uri, read_into, read_large},
     formats::Formats,
+    json::mark_length,
     loading::{Outcome, SourceReader},
     micros,
     ndjson::source_of_lines,
@@ -797,10 +798,14 @@ impl<'a, 'r> Reading<'a, 'r> {
         let unopened = failure.is_some();
         let mut read = 0;
         for (file, place) in opened.zip(&places) {
-            let padded = &text[place.start..place.end + scan::PADDING];
+            let mark = match self.group.layout {
+                Layout::Json(_) => mark_length(texts[read]),
+                _ => 0,
+            };
+            let padded = &text[place.start + mark..place.end + scan::PADDING];
             read += 1;
             let found = match self.check_mark(texts[read - 1]) {
-                Ok(()) => reader.document(padded, place.len(), file)?,
+                Ok(()) => reader.document(padded, place.len() - mark, file)?,
                 Err(error) => Some(Failure::of(error)),
             };
             if found.is_some() {

@@ -582,7 +582,7 @@ These top-level `iresiphi` functions also produce `Expr` values:
 | `rsp.join_text(values, separator="")` | Text values one after another, with `separator` between them. | [Values](../writing/values.md#join_text) |
 | `rsp.case(when, then, otherwise)` | Conditional value (`then` where `when` is true, else `otherwise`). | [Values](../writing/values.md#case) |
 | `rsp.count(what, where=None)` | Count `.details()` rows, `Output` rows, or non-null values of an `Expr`. | [Values](../writing/values.md#count) |
-| `rsp.status(rows=None)` | Row resolution status (`"matched"`, `"unmatched"`, `"ambiguous"`, `"duplicate"`, `"unresolved"`). | [Outputs](../writing/outputs.md#status) |
+| `rsp.status(rows=None)` | Row resolution status (`"matched"`, `"unmatched"`, `"ambiguous"`, `"duplicate"`; `"unresolved"` and `"incomplete"` for summary rows). `rsp.status() != "matched"` finds every problem row. | [Outputs](../writing/outputs.md#status) |
 | `rsp.graduated(quantity, *, lower, upper, rate, bounds, scale, rounding="half_even")` | Evaluate marginal charges across bands of a looked-up `.details()` tier schedule. | [Populations and Shares](../writing/populations-and-shares.md#other-calendars-and-graduated-charges) |
 | `rsp.allocate(quantity, *, by, scale, residual, among=None, null_weight=None, unallocated=None)` | Share a looked-up quantity across population rows with exact conservation. | [Populations and Shares](../writing/populations-and-shares.md#allocate) |
 

@@ -364,7 +364,7 @@ test('a run keeps its batch limit through EOF and both pipeline paths', async t 
   const pipeline = rsp.plan(recipe, files, policy);
   const delivery = await pipeline.run(path.join(root, 'result'));
   for (const result of [await rsp.run(recipe, files, policy), await pipeline.collect(), delivery]) {
-    assert.throws(() => result.batch('out', 4, 4), {code: 'RESOURCE_LIMIT', check: 'budget'});
+    assert.throws(() => result.batch('out', 4, 4), {code: 'RESOURCE_LIMIT', check: 'budget', remediation: /at most 3 rows/});
     assert.throws(() => result.batch('out', 0, 0), {code: 'INVALID_ARGUMENT'});
     if (result !== delivery) {
       assert.deepEqual([...result.batches('out')].map(rows => rows.length), [3, 1]);

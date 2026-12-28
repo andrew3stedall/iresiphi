@@ -19,7 +19,7 @@ use crate::cancel::RunPhase;
 use crate::columns::NOWHERE;
 use crate::held::{HeldRows, HeldView};
 use crate::model::*;
-use crate::validation::{key_path, key_reads, relationship_reads};
+use crate::validation::{key_path, key_reads, only_graduated, relationship_reads};
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -411,7 +411,10 @@ impl<'a> Matcher<'a, '_> {
             self.warn_about_lookups(&sides, &outcomes);
         } else {
             if !claims.violating.is_empty() {
-                self.warn_about_shared_detail(&sides, &claims.violating);
+                // Lines are meant to share the bands of a schedule of rates.
+                if !only_graduated(records.recipe, &rel.id) {
+                    self.warn_about_shared_detail(&sides, &claims.violating);
+                }
                 self.matches
                     .shared_detail
                     .insert(rel.id.clone(), claims.shared_targets());
