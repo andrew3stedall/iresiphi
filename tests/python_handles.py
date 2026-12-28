@@ -545,7 +545,9 @@ def convert():
 
 found = []
 # ARM Linux allows no thread a stack as small as 64 KiB.
-threading.stack_size(max(65536, os.sysconf("SC_THREAD_STACK_MIN")))
+# Windows has no sysconf.
+least = os.sysconf("SC_THREAD_STACK_MIN") if hasattr(os, "sysconf") else 65536
+threading.stack_size(max(65536, least))
 thread = threading.Thread(target=convert)
 thread.start()
 thread.join()

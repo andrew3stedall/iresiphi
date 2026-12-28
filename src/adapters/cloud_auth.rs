@@ -460,7 +460,7 @@ pub(crate) async fn acquire_azure_entra_token(
         check_cancel(cancel)?;
         // Kubernetes gives this file as a link to the newest one, so the roots apply to the
         // file that the link leads to.
-        let token_file = std::fs::canonicalize(&token_file)
+        let token_file = crate::real_path::real_path(Path::new(&token_file))
             .map_err(|_| err("SOURCE_ACCESS", "could not read AZURE_FEDERATED_TOKEN_FILE"))?;
         let assertion = read_secret_file(
             &token_file,

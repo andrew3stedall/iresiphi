@@ -29,8 +29,18 @@ LONG_LIMITS = {
     "candidate_pairs": 20 * LONG_LINES,
     "worksheet_cells": 20 * LONG_LINES,
     **dict.fromkeys(["engine_bytes", "file_bytes", "input_bytes", "xlsx_bytes",
-                     "output_bytes", "retained_bytes"], 4 << 30),
+                     "output_bytes"], 4 << 30),
+    # The whole run keeps more than 4 GiB, which a fast machine reaches before the cancel.
+    "retained_bytes": 64 << 30,
 }
+
+
+def interrupt_process():
+    """Ctrl-C, as far as Python can tell. On Windows os.kill would end the process."""
+    if sys.platform == "win32":
+        _thread.interrupt_main()
+    else:
+        os.kill(os.getpid(), signal.SIGINT)
 
 
 def note(message):
@@ -193,7 +203,7 @@ class Cancellation(unittest.TestCase):
 
         def interrupt():
             sent.append(time.monotonic())
-            os.kill(os.getpid(), signal.SIGINT)
+            interrupt_process()
 
         timer = threading.Timer(0.5, interrupt)
         timer.start()
@@ -220,7 +230,7 @@ class Cancellation(unittest.TestCase):
 
         def interrupt():
             sent.append(time.monotonic())
-            os.kill(os.getpid(), signal.SIGINT)
+            interrupt_process()
 
         timer = threading.Timer(0.5, interrupt)
         timer.start()

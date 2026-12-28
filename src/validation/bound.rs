@@ -147,6 +147,10 @@ fn check_file(source: &str, path: &Path, policy: &Policy, adapter: Adapter) -> R
     let mut current = PathBuf::new();
     for part in path.components() {
         current.push(part.as_os_str());
+        // A Windows drive by itself is not a file that can be looked up.
+        if matches!(part, std::path::Component::Prefix(_)) {
+            continue;
+        }
         let metadata = std::fs::symlink_metadata(&current).map_err(|e| unreadable(&e, source))?;
         if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
             return Err(error("POLICY_DENIED", "source path contains symlink"));

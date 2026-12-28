@@ -293,7 +293,7 @@ def main(work):
     result = rsp.run(rsp.load(saved), february, destination=bundles / "2027-02")
     print("status", result.status)
     assert result.status == "succeeded"
-    print("\nDone. The bundles are in", bundles.relative_to(work.parent))
+    print("\nDone. The bundles are in", bundles.relative_to(work.parent).as_posix())
 
 
 if __name__ == "__main__":

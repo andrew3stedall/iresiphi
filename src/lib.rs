@@ -25,6 +25,7 @@ mod json_string;
 pub mod model;
 mod names;
 mod parallel;
+mod real_path;
 mod recipe_fault;
 pub mod record;
 mod results;

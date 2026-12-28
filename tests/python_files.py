@@ -89,7 +89,7 @@ class Files(unittest.TestCase):
                 # before the next one starts and must not trigger an early refusal.
                 first = file(missing)
                 if not memory:
-                    first = first.rename(self.root / "first.json")
+                    first = first.replace(self.root / "first.json")
                 last = file([{"id": "2", "amount": 3}])
                 with rsp.run(base, {"items": adapter([first, last])}) as result:
                     self.assertEqual([row["amount"] for row in result.rows("out")], [None, Decimal(3)])
