@@ -28,7 +28,7 @@ rsp.output(id, *, one_row_per, columns, eligible=None, filter=None, include=())
 | --- | --- |
 | Rows of a source, of a [population](populations-and-shares.md#population) or of [`.details()`](related-rows.md#details) | One row for each |
 | A column of an earlier output, or a list of them | A summary, with one row for each combination of their values. These columns come first. |
-| `[]` | A summary with one row for everything |
+| `[]` | A summary with one row for everything, and no row when there is nothing to summarise |
 
 In a summary every column is a [total](values.md#totals), or is calculated from totals.
 `eligible` and `include` belong to the output it summarises.
@@ -219,6 +219,10 @@ rsp.status(rows=None)
 
 A row of a summary is `"matched"` too, unless one of its rows did not resolve, which
 makes it `"unresolved"`, or a total left out a null, which makes it `"incomplete"`.
+
+To find every row with a problem, write `rsp.status() != "matched"`. Comparing with a word
+that the row cannot have, such as `"unresolved"` for a row of a source or `"Unmatched"`
+with a capital, is not an error: it finds no rows.
 
 `_reason` then counts each cause in the rows it summarises, the most frequent first, and
 names each total that left out a null. Supplier `s2` above has this one:

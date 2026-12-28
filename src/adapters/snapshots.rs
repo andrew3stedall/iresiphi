@@ -132,7 +132,7 @@ pub(super) fn nested_snapshots(
     total: &mut usize,
     cancel: &AtomicBool,
     cloud: &CloudInputs,
-) -> Result<BTreeMap<DocumentKey, Arc<Vec<u8>>>> {
+) -> Result<BTreeMap<DocumentKey, Bytes>> {
     check_nested(recipe, bindings)?;
     let mut snapshots = BTreeMap::new();
     let owners = nested_owners(recipe, bindings).into_iter();

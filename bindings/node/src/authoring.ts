@@ -668,12 +668,16 @@ function oneKind(what: string, values: AnyExpr[]): void {
 }
 
 /**
- * Whether a row resolved: "matched", "unmatched", "ambiguous" or "duplicate".
+ * Whether a row resolved: "matched", "unmatched", "ambiguous" or "duplicate", and for a
+ * summary row "matched", "unresolved" or "incomplete".
  *
  * `status(lines)` is the status of each row of the output `lines`, for use in `where`.
  * `status()` is the status of the row being written, for use in an output's `filter`
  * and in the columns of a summary.
- * A grouped row is "unresolved" when any of its rows did not resolve.
+ * A grouped row is "unresolved" when any of its rows did not resolve, and otherwise
+ * "incomplete" when a total left out a null.
+ * `status().equals('matched').not()` finds every row with a problem, whichever word it has.
+ * A word that a row cannot have is not an error, and finds none.
  */
 export function status(rows?: AnyOutput): Expr<'text'> {
   if (rows === undefined) return new Expr('text', {op: 'status'}, 'status()');
@@ -1059,7 +1063,7 @@ function outputOf(table: AnyOutput, what: string): Finished {
  * or the distinct values of columns of an earlier output. With columns, the output is a
  * summary: those columns come first, and each of `columns` is a total or is calculated
  * from totals, such as `lines.billed.sum().minus(lines.expected.sum())`. With `[]`, the
- * summary has one row for everything.
+ * summary has one row for everything, and none when there are no rows to summarise.
  */
 export function output<C extends Columns, P extends AnyRows | Expr<any> | readonly Expr<any>[]>(id: string, {
   oneRowPer, columns, eligible, filter, include = [],

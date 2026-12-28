@@ -1,7 +1,7 @@
 //! Public contract tests for the local JSON and CSV source adapters.
 use iresiphi::{
     ExecutionContext,
-    adapters::read_sources,
+    adapters::{read_sources, read_sources_observed},
     model::*,
     validation::{DataChecks, validate_bound},
 };
@@ -1582,4 +1582,85 @@ fn arrow_reads_negative_decimal_scale_and_checks_ipc_lengths() {
 
     let corrupt = One::new("arrow", &stream[..stream.len() - 10], None, projection);
     assert_eq!(corrupt.code(), "INVALID_ARROW");
+}
+
+// ---------------------------------------------------------------- Byte order marks
+
+const MARK: &str = "\u{feff}";
+
+/// The mark is no part of the text, but it is one of the bytes that were read.
+#[test]
+fn json_is_read_without_its_byte_order_mark_and_fingerprinted_with_it() {
+    let document = format!(r#"{MARK}[{{"id":"1"}},{{"id":"2"}}]"#);
+    let lines = format!("{MARK}{{\"id\":\"1\"}}\r\n{{\"id\":\"2\"}}\r\n");
+    let fields = json!({"id":string("/id")});
+    let held = |text: &str| {
+        let mut one = One::new("json", b"", Some(""), fields.clone());
+        let document = Document::new(text.as_bytes().to_vec());
+        one.bindings.get_mut("lines").unwrap().path = SourceFile::from(document).into();
+        one
+    };
+    for (one, text) in [
+        (
+            One::new("json", document.as_bytes(), Some(""), fields.clone()),
+            &document,
+        ),
+        (held(&document), &document),
+        (
+            One::new("ndjson", lines.as_bytes(), None, fields.clone()),
+            &lines,
+        ),
+    ] {
+        assert_eq!(validate_schema(&one).unwrap(), 1);
+        let (rows, reads) =
+            read_sources_observed(&one.recipe, &one.bindings, &one.policy, &go()).unwrap();
+        let ids: Vec<_> = rows["lines"].iter().map(|row| &row.fields["id"]).collect();
+        assert_eq!(ids, [&s("1"), &s("2")]);
+        let read = &reads["lines"];
+        assert_eq!(read.bytes_read, text.len());
+        assert_eq!(
+            read.fingerprint,
+            iresiphi::validation::hex(&Sha256::digest(text.as_bytes()))
+        );
+    }
+}
+
+#[test]
+fn sources_that_share_a_nested_document_read_it_without_its_byte_order_mark() {
+    let mut one = nested_lines(format!(r#"{MARK}[{{"lines":[{{"id":"1"}}]}}]"#).as_bytes());
+    let parents = source(
+        "parents",
+        Some(""),
+        json!({"id":string("/lines/0/id")}),
+        &["id"],
+    );
+    one.recipe
+        .sources
+        .push(serde_json::from_value(parents).unwrap());
+    let binding = one.bindings["lines"].clone();
+    one.bindings.insert("parents".into(), binding);
+    assert_eq!(validate_schema(&one).unwrap(), 2);
+    let rows = read_sources(&one.recipe, &one.bindings, &one.policy, &go()).unwrap();
+    assert_eq!(rows["lines"][0].fields["id"], s("1"));
+    assert_eq!(rows["parents"][0].fields["id"], s("1"));
+}
+
+#[test]
+fn only_one_byte_order_mark_at_the_start_of_a_json_file_is_left_out() {
+    let row = r#"{"id":"1"}"#;
+    for (adapter, array, text) in [
+        ("json", Some(""), format!("{MARK}{MARK}[{row}]")),
+        ("json", Some(""), format!(" {MARK}[{row}]")),
+        ("json", Some(""), MARK.to_owned()),
+        ("ndjson", None, format!("{MARK}{MARK}{row}")),
+        ("ndjson", None, format!("{row}\n{MARK}{row}")),
+        ("ndjson", None, format!("{MARK}\n{row}")),
+    ] {
+        let one = One::new(adapter, text.as_bytes(), array, json!({"id":string("/id")}));
+        assert_eq!(one.code(), "INVALID_JSON", "{text:?}");
+        assert_eq!(validate_schema(&one).unwrap_err().code, "INVALID_JSON");
+    }
+    // An NDJSON file with nothing else has no records.
+    let empty = One::new("ndjson", MARK.as_bytes(), None, json!({"id":string("/id")}));
+    assert!(empty.read().unwrap().is_empty());
 }

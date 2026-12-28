@@ -2,6 +2,8 @@
 import contextlib
 import difflib
 import hashlib
+import importlib
+import importlib.util
 import io
 import json
 import os
@@ -26,6 +28,11 @@ class Item(rsp.Record, identity="id"):
 items = rsp.source("items", Item)
 recipe = rsp.recipe("Items", rsp.output("out", one_row_per=items, columns={"id": items.id, "amount": items.amount}))
 CSV = "id,amount\n1,1.50\n2,\\N\n"
+
+
+def installed(*libraries):
+    """Whether every one is there. One that is there and does not import fails its test."""
+    return all(importlib.util.find_spec(library) for library in libraries)
 
 
 class Files(unittest.TestCase):
@@ -278,11 +285,10 @@ class Files(unittest.TestCase):
         self.assertEqual(self.amounts(rsp.sqlite(database, table="stock")), [Decimal("1.50")])
 
     def test_columnar_sources_produce_the_csv_result(self):
-        try:
-            import pyarrow as pa
-            import pyarrow.parquet as pq
-        except ImportError:
+        if not installed("pyarrow"):
             self.skipTest("columnar dataframe coverage requires PyArrow")
+        import pyarrow as pa
+        import pyarrow.parquet as pq
 
         def rows(binding, policy=None):
             with rsp.run(recipe, {"items": binding}, policy) as result:
@@ -303,14 +309,23 @@ class Files(unittest.TestCase):
             snapshot = Path(binding["path"])
         self.assertFalse(snapshot.exists())
 
-        for module in ("pandas", "polars"):
-            with self.subTest(dataframe=module):
-                try:
-                    frame = table.to_pandas() if module == "pandas" else __import__(module).from_arrow(table)
-                except ImportError:
-                    continue
-                with rsp.arrow_table(frame) as binding:
-                    self.assertEqual(rows(binding), expected)
+    # One test for each library, so that a missing one is reported as a skip.
+    def test_a_pandas_frame_produces_the_csv_result(self):
+        self.check_frame("pandas", lambda pandas, table: table.to_pandas())
+
+    def test_a_polars_frame_produces_the_csv_result(self):
+        self.check_frame("polars", lambda polars, table: polars.from_arrow(table))
+
+    def check_frame(self, module, frame):
+        if not installed("pyarrow", module):
+            self.skipTest(f"{module} frame coverage requires PyArrow and {module}")
+        import pyarrow as pa
+        library = importlib.import_module(module)
+        table = pa.table({"amount": pa.array([Decimal("1.50"), None]), "id": ["1", "2"]})
+        with (rsp.arrow_table(frame(library, table)) as binding,
+              rsp.run(recipe, {"items": binding}) as result,
+              rsp.run(recipe, self.files) as expected):
+            self.assertEqual(list(result.rows("out")), list(expected.rows("out")))
 
     def test_postgres_rows_match_the_same_csv_recipe(self):
         socket = os.environ.get("IRESIPHI_TEST_POSTGRES_SOCKET")
