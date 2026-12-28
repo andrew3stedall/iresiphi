@@ -66,8 +66,6 @@ pub(super) const SETTINGS: &[&str] = &[
     "client_secret_env",
     "token_env",
     "token_file",
-    "authority_host",
-    "imds_endpoint",
 ];
 
 /// Outcome of reading a PostgreSQL source, including placement metadata when reduced.
@@ -181,8 +179,11 @@ enum Transport {
     Tcp { host: String, port: u16 },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct ResolvedConnection {
+    /// Opened, and so permitted, before any credential was looked up.
+    #[cfg(target_os = "linux")]
+    socket: Option<std::fs::File>,
     transport: Transport,
     database: String,
     user: String,
@@ -452,6 +453,27 @@ async fn resolve_connection(
         }
     };
 
+    // A socket has to be permitted before a credential is looked up or asked for, as the
+    // target of a TCP connection was above.
+    #[cfg(target_os = "linux")]
+    let socket = match &transport {
+        Transport::UnixSocket(path) => {
+            Some(super::files::open_socket(path, &policy.allowed_read_roots)?)
+        }
+        Transport::Tcp { .. } => None,
+    };
+    #[cfg(not(target_os = "linux"))]
+    if let Transport::UnixSocket(path) = &transport {
+        let path = std::path::absolute(path).map_err(super::io_error)?;
+        let roots = &policy.allowed_read_roots;
+        if !roots.iter().any(|root| path.starts_with(root)) {
+            return Err(err(
+                "POLICY_DENIED",
+                "source lies outside allowed read roots",
+            ));
+        }
+    }
+
     let sslmode = match opt_setting(binding, "sslmode")?
         .or_else(|| service_vals.get("sslmode").map(String::as_str))
     {
@@ -488,8 +510,6 @@ async fn resolve_connection(
                 client_secret_env: opt_setting(binding, "client_secret_env")?.map(str::to_owned),
                 token_env: opt_setting(binding, "token_env")?.map(str::to_owned),
                 token_file: opt_setting(binding, "token_file")?.map(PathBuf::from),
-                authority_host: opt_setting(binding, "authority_host")?.map(str::to_owned),
-                imds_endpoint: opt_setting(binding, "imds_endpoint")?.map(str::to_owned),
             };
             Some(
                 acquire_azure_entra_token(
@@ -572,6 +592,8 @@ async fn resolve_connection(
     };
 
     Ok(ResolvedConnection {
+        #[cfg(target_os = "linux")]
+        socket,
         transport,
         database,
         user,
@@ -868,7 +890,8 @@ async fn connect(binding: &Binding, policy: &Policy, cancel: &AtomicBool) -> Res
             #[cfg(target_os = "linux")]
             {
                 use std::os::fd::AsRawFd;
-                let socket = super::files::open_socket(socket_path, &policy.allowed_read_roots)?;
+                let _ = socket_path;
+                let socket = conn.socket.as_ref().expect("a socket was opened for it");
                 let path = format!("/proc/self/fd/{}", socket.as_raw_fd());
                 let (client, connection) = tokio::time::timeout(timeout, async {
                     let stream = tokio::net::UnixStream::connect(path).await.map_err(|_| {

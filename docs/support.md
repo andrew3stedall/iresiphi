@@ -122,6 +122,19 @@ supports anchor eligibility pushdown and lookup key transfers (`transfers: "keys
 timeouts are 15 seconds to connect and 60 seconds per statement (`connect_timeout_secs` and
 `statement_timeout_secs` in `policy.limits`).
 
+A binding cannot say where Azure tokens come from: `authority_host` and `imds_endpoint` are
+not settings. Set `AZURE_AUTHORITY_HOST`, `AZURE_IMDS_ENDPOINT` or `IDENTITY_ENDPOINT` in the
+environment instead. The authority is an `https` address without a path. An identity endpoint
+at `localhost`, or at a loopback or link-local address, may use `http`. A token request that is
+redirected fails.
+
+The database target or socket has to be allowed before any credential is looked up. A binding
+can name any environment variable in `password_env`, `token_env` or `client_secret_env`, and
+the value of the first two goes to the server. Whoever writes a binding can therefore send any
+variable of the process to a target that the policy allows, also without TLS. Allow only
+targets that you trust with them, and take bindings only from people who may read the
+environment.
+
 ## Recipes and runs
 
 | Area | Supported |
