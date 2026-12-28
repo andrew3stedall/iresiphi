@@ -135,6 +135,22 @@ variable of the process to a target that the policy allows, also without TLS. Al
 targets that you trust with them, and take bindings only from people who may read the
 environment.
 
+A policy with `allowed_database_targets` has only the read roots that it lists, so list what
+the connection reads too: the socket, the directory of the service file, of the `pgpass` file,
+of certificates and of `AZURE_FEDERATED_TOKEN_FILE`. This also holds for files that the
+environment or the home directory names. The token file may be a symlink, as in Kubernetes, and
+then the file that it leads to has to be under a root. The others may not. A `~/.pgpass` that
+no root allows is passed over, and the connection is tried without a password.
+
+```python
+policy = rsp.policy(
+    read_roots="/home/reader/.pgpass", allowed_database_targets=["db.example.com:5432"],
+)
+```
+
+Every bound validation connects to an allowed server to read the types of the columns, also
+with `data_checks="none"`. `explain` connects to nothing.
+
 ## Recipes and runs
 
 | Area | Supported |

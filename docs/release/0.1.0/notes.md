@@ -79,6 +79,9 @@ run each stage yourself or keep intermediate datasets.
   `AZURE_AUTHORITY_HOST`, `AZURE_IMDS_ENDPOINT` and `IDENTITY_ENDPOINT` in the environment,
   must use `https` unless they are on the machine itself, and are asked only after the
   policy allows the database target or socket ([support matrix](../../support.md#postgresql-limits)).
+- For PostgreSQL, read roots also apply to the service file, the `pgpass` file and
+  `AZURE_FEDERATED_TOKEN_FILE` when the environment or the home directory names them. A policy
+  that lists its own roots has to list these too.
 
 ## Experimental
 

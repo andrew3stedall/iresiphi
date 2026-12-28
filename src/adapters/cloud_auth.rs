@@ -458,8 +458,21 @@ pub(crate) async fn acquire_azure_entra_token(
     ) && !token_file.is_empty()
     {
         check_cancel(cancel)?;
-        let assertion = std::fs::read_to_string(&token_file)
+        // Kubernetes gives this file as a link to the newest one, so the roots apply to the
+        // file that the link leads to.
+        let token_file = std::fs::canonicalize(&token_file)
             .map_err(|_| err("SOURCE_ACCESS", "could not read AZURE_FEDERATED_TOKEN_FILE"))?;
+        let assertion = read_secret_file(
+            &token_file,
+            &policy.allowed_read_roots,
+            "Azure federated token",
+        )
+        .map_err(|error| match error.code.as_str() {
+            "POLICY_DENIED" => error.with_remediation(
+                "List the directory that AZURE_FEDERATED_TOKEN_FILE is in in allowed_read_roots.",
+            ),
+            _ => error,
+        })?;
         let assertion = assertion.trim();
         let url = token_url(tenant)?;
         let request = client(false)?.post(&url).form(&[
