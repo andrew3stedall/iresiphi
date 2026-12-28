@@ -674,7 +674,7 @@ impl Inspection<'_> {
     }
 
     fn sqlite(&mut self, image: Arc<Vec<u8>>) -> Result<()> {
-        let conn = sqlite::open(&Arc::unwrap_or_clone(image).into())?;
+        let conn = sqlite::open(&Arc::unwrap_or_clone(image).into(), &self.policy.limits)?;
         let wanted = self.binding.settings.get("table");
         let names = match wanted {
             None => sqlite::table_names(&conn)?,
