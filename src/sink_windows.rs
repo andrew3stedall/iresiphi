@@ -189,7 +189,12 @@ fn checked_directory(directory: &Path, policy: &Policy) -> Result<PathBuf> {
         ));
     }
     let canonical = std::fs::canonicalize(directory).map_err(io_error)?;
-    if !under_output_root(&canonical, policy) {
+    // Real paths are compared with real paths: Windows spells them in another way.
+    let holds = |root: &PathBuf| {
+        directory.starts_with(root)
+            && std::fs::canonicalize(root).is_ok_and(|root| canonical.starts_with(root))
+    };
+    if !policy.allowed_output_roots.iter().any(holds) {
         return Err(fail(
             "POLICY_DENIED",
             "directory resolves outside approved output roots",
@@ -198,6 +203,10 @@ fn checked_directory(directory: &Path, policy: &Policy) -> Result<PathBuf> {
     let mut current = PathBuf::new();
     for part in directory.components() {
         current.push(part.as_os_str());
+        // A drive by itself is not a file that can be looked up.
+        if matches!(part, std::path::Component::Prefix(_)) {
+            continue;
+        }
         let metadata = std::fs::symlink_metadata(&current).map_err(io_error)?;
         if metadata.file_type().is_symlink() || is_reparse(&metadata) {
             return Err(fail("POLICY_DENIED", "path contains a reparse point"));

@@ -31,6 +31,11 @@ case "$command" in
     "$python" -m pip install --no-index --no-deps ci-artifacts/dist/iresiphi-*-"$abi-$abi"-*.whl
     # From tests/, `iresiphi` can only be the installed wheel.
     cd tests
+    # On macOS the temporary directory is reached through a link, which policies refuse.
+    if [[ "$(uname -s)" == Darwin ]]; then
+      TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+      export TMPDIR
+    fi
     "$python" - <<'PY'
 from importlib.metadata import distribution
 from pathlib import Path

@@ -314,7 +314,7 @@ fn real(named: &Path) -> PathBuf {
     let absolute = std::path::absolute(named).unwrap_or_else(|_| named.to_owned());
     for ancestor in absolute.ancestors() {
         if let (Ok(found), Ok(missing)) = (
-            std::fs::canonicalize(ancestor),
+            crate::real_path::real_path(ancestor),
             absolute.strip_prefix(ancestor),
         ) {
             // Joining an empty path would add a trailing separator.
