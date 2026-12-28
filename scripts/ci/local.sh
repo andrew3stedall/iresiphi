@@ -77,20 +77,7 @@ job_rust() {
 }
 
 job_wheels() {
-  mkdir -p ci-artifacts
-  docker pull --quiet "$manylinux_image"
-  docker image inspect "$manylinux_image" > ci-artifacts/build-image.json
-  docker run --rm -e CARGO_BUILD_JOBS="$(nproc)" -v "$worktree:/io" "$manylinux_image" bash /io/scripts/ci/build-wheels.sh
-  for abi in cp312-cp312 cp313-cp313; do
-    docker run --rm --network none \
-      -v "$worktree/ci-artifacts/dist:/dist:ro" \
-      -v "$worktree/THIRD_PARTY_NOTICES.md:/expected-notices:ro" \
-      -v "$worktree/tests:/tests:ro" -v "$worktree/scripts:/scripts:ro" \
-      -v "$worktree/examples:/examples:ro" -v "$worktree/docs:/docs:ro" \
-      -v "$worktree/README.md:/README.md:ro" -v "$worktree/python/README.md:/python/README.md:ro" \
-      "$manylinux_image" bash /scripts/ci/test-wheel.sh "$abi" \
-      2>&1 | tee "ci-artifacts/$abi-clean-install.txt"
-  done
+  bash scripts/ci/linux-wheels.sh "$manylinux_image"
 }
 
 job_node() {

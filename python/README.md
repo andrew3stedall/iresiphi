@@ -20,10 +20,16 @@ result, or a record that didn't resolve, back to its inputs.
 pip install iresiphi
 ```
 
-Wheels are published for CPython 3.12 and 3.13 on Linux x86_64 with glibc 2.28 or later
-(manylinux_2_28). There is no wheel, and no source distribution to build from, for any
-other platform or Python version, so pip reports that it found no matching distribution.
-The wheel has no Python dependencies.
+Wheels are published for CPython 3.12 and 3.13 on:
+
+- Linux x86_64 with glibc 2.28 or later (manylinux_2_28)
+- Linux ARM64 with glibc 2.28 or later, experimental
+- macOS 11 or later on Apple Silicon, experimental
+- Windows x86_64, experimental
+
+There is no wheel, and no source distribution to build from, for any other platform or
+Python version, so pip reports that it found no matching distribution. The wheel has no
+Python dependencies.
 
 ## From an API to finished tables
 

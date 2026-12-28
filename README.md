@@ -454,10 +454,10 @@ The package name `iresiphi` returned no package record in direct checks of PyPI,
 
 ## Checks
 
-There is no GitHub CI. `scripts/ci/local.sh` runs the formatting, Rust, workload,
-wheel and Node checks on an x86_64 Linux machine. A passing run is not required
-to merge. ARM is not tested in local CI or supported for release wheels; see the
-[support matrix](docs/support.md) for experimental source-build platforms and
+`scripts/ci/local.sh` runs the formatting, Rust, workload, wheel and Node checks on an
+x86_64 Linux machine. A passing run is not required to merge. A GitHub workflow, started
+by hand, builds and tests the wheels for Linux x86_64 and ARM64, macOS arm64 and Windows
+x86_64. See the [support matrix](docs/support.md) for the status of each platform and
 [Local checks](docs/ci.md) for the jobs.
 
 ## License

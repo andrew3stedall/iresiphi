@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # A fresh, offline container has the wheel and test fixtures, not the build tree.
 set -euo pipefail
-[[ "$(uname -m)" == x86_64 ]]
 abi="$1"
 export PATH="/opt/python/$abi/bin:$PATH"
 python - <<'PY'

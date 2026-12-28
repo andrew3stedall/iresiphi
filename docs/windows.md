@@ -4,8 +4,9 @@ Native Windows x86_64 support is implemented for the Rust crate, Python
 binding, and Node.js addon. The Rust library, Python feature, and Rust test
 sources have been cross-checked for `x86_64-pc-windows-gnu` from Linux. This
 workspace has not run the code on Windows, so treat native Windows builds as
-experimental until the test commands below pass on a Windows machine. No Windows
-packages are published.
+experimental until the test commands below pass on a Windows machine. The
+[Wheels workflow](ci.md#wheels-for-every-platform) builds Windows wheels and runs the
+Python suite on them. It does not run the Rust or Node checks.
 
 ## Build and install
 

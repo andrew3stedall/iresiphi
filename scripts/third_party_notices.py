@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""Collect complete licence texts from the locked Linux release graph, offline."""
+"""Collect complete licence texts of everything the release artifacts link, offline."""
 import tomllib
 import argparse
 import json
 import subprocess
 from pathlib import Path
 
-def metadata(extra, target):
-    command = ["cargo", "metadata", "--offline", "--locked", "--format-version", "1", "--filter-platform", target, *extra]
+# Every wheel carries the same notices, so they cover all platforms that have one
+# (.github/workflows/wheels.yml). The Node addon is built for Linux x86-64 only.
+NODE_TARGETS = {"x86_64-unknown-linux-gnu": "Linux x86-64"}
+WHEEL_TARGETS = NODE_TARGETS | {"aarch64-unknown-linux-gnu": "Linux ARM64", "aarch64-apple-darwin": "macOS ARM64",
+                                "x86_64-pc-windows-msvc": "Windows x86-64"}
+
+
+def metadata(extra, targets):
+    platforms = [argument for target in targets for argument in ("--filter-platform", target)]
+    command = ["cargo", "metadata", "--offline", "--locked", "--format-version", "1", *platforms, *extra]
     return json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
 
 
@@ -44,8 +52,9 @@ PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "UNLICENSE", "NOTICE")
 
 def generate(node):
     root = Path("bindings/node") if node else Path(".")
+    targets = NODE_TARGETS if node else WHEEL_TARGETS
     features = [] if node else ["--features", "python"]
-    meta = metadata(["--manifest-path", str(root / "Cargo.toml"), *features], "x86_64-unknown-linux-gnu")
+    meta = metadata(["--manifest-path", str(root / "Cargo.toml"), *features], targets)
     locked = tomllib.loads((root / "Cargo.lock").read_text())["package"]
     checksums = {(p["name"], p["version"]): p.get("checksum") for p in locked}
     usage = walk(meta)
@@ -62,7 +71,7 @@ def generate(node):
             raise SystemExit(f"empty licence: {label}")
         texts.setdefault(content, []).append(label)
 
-    lines = ["# Third-party notices", "", "Linked dependencies for Linux x86-64.", "",
+    lines = ["# Third-party notices", "", f"Linked dependencies for {', '.join(targets.values())}.", "",
              "For MIT OR Apache-2.0 we use Apache-2.0. For other alternatives we use",
              "the first with a complete text. All supplied texts follow.", ""]
     for package in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
