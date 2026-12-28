@@ -145,30 +145,12 @@ fn change_counter(file: &mut File) -> Result<Option<[u8; 4]>> {
     }
 }
 
-/// How often a journal is opened again that was there and could not be opened.
-const JOURNAL_RETRIES: usize = 8;
-
 /// Fail when the rollback journal beside the database at `path` is in use. SQLite deletes the
 /// journal when a write ends, or empties it, or writes zeros over its start. Until a writer is
 /// about to change the database, the journal starts with zeros too.
 fn check_journal(path: &Path) -> Result<()> {
-    let mut journal = path.as_os_str().to_owned();
-    journal.push("-journal");
-    let journal = Path::new(&journal);
-    // Whoever may read the database may know whether it is whole, so the journal needs no root
-    // of its own. It is still not opened through a symlink.
-    // A busy writer deletes the journal and makes a new one all the time, so that it can be
-    // missing when it is opened and there when it is looked for.
-    let mut retries = 0..JOURNAL_RETRIES;
-    let mut file = loop {
-        match open_permitted(journal, &[journal.to_owned()]) {
-            Ok(file) => break file,
-            Err(_) if is_missing(journal) => return Ok(()),
-            Err(_) => {}
-        }
-        if retries.next().is_none() {
-            return Err(unopened(journal));
-        }
+    let Some(mut file) = open_journal(path)? else {
+        return Ok(());
     };
     let mut first = [0];
     let read = file.read(&mut first).map_err(io_error)?;
@@ -184,9 +166,53 @@ fn check_journal(path: &Path) -> Result<()> {
     ))
 }
 
-/// The error for a journal that is there and cannot be opened.
-fn unopened(journal: &Path) -> Error {
-    let is_other = std::fs::symlink_metadata(journal).is_ok_and(|journal| !journal.is_file());
+/// The rollback journal beside the database at `path`, or None when it has none. Whoever may
+/// read the database may know whether it is whole, so the journal needs no root of its own.
+///
+/// Only the open itself says that there is none. A busy writer deletes the journal and makes a
+/// new one all the time, so a second look could find another one.
+fn open_journal(path: &Path) -> Result<Option<File>> {
+    /// In bytes. SQLite cannot write to a database whose journal would have a longer name.
+    const LONGEST_NAME: usize = 255;
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push("-journal");
+    let folder = match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    // The path can be spelled longer than the system takes, when that of the folder is not.
+    let folder = std::fs::canonicalize(folder).map_err(|_| unopened(false))?;
+    let journal = folder.join(&name);
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // Not through a link, and without waiting for the other end of a pipe.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+    );
+    let opened = options.open(&journal);
+    match opened.and_then(|file| Ok((file.metadata()?.is_file(), file))) {
+        Ok((true, file)) => Ok(Some(file)),
+        Ok((false, _)) => Err(unopened(true)),
+        Err(cause) if cause.kind() == ErrorKind::NotFound => Ok(None),
+        Err(cause) if cause.kind() == ErrorKind::InvalidFilename && name.len() > LONGEST_NAME => {
+            Ok(None)
+        }
+        Err(_) => {
+            let found = std::fs::symlink_metadata(&journal);
+            Err(unopened(found.is_ok_and(|journal| !journal.is_file())))
+        }
+    }
+}
+
+/// The error for a journal that is there and cannot be read.
+fn unopened(is_other: bool) -> Error {
     let (what, remedy) = match is_other {
         false => (
             "the rollback journal beside the database cannot be opened, so the database may hold an unfinished write",
@@ -198,21 +224,6 @@ fn unopened(journal: &Path) -> Error {
         ),
     };
     err("INVALID_SQLITE", what).with_remediation(remedy)
-}
-
-/// Whether there is no file at `path`, also because its name would be too long for one. SQLite
-/// cannot write to a database whose journal would have such a name. A path that is too long as a
-/// whole says nothing, because a shorter one can lead to the same file.
-fn is_missing(path: &Path) -> bool {
-    const LONGEST_NAME: usize = 255;
-    let too_long = path
-        .file_name()
-        .is_some_and(|name| name.len() > LONGEST_NAME);
-    std::fs::symlink_metadata(path).is_err_and(|cause| match cause.kind() {
-        ErrorKind::NotFound => true,
-        ErrorKind::InvalidFilename => too_long,
-        _ => false,
-    })
 }
 
 /// Open the image as a read-only database, which SQLite reads in place.
@@ -716,9 +727,15 @@ mod tests {
         let folder = path.parent().unwrap().to_str().unwrap();
         let padding = "/.".repeat((4090 - folder.len() - "/items.db".len()) / 2);
         let long = format!("{folder}{padding}/items.db");
-        assert!(open_permitted(Path::new(&long), &[folder.into()]).is_ok());
-        let error = check_journal(Path::new(&long)).unwrap_err();
-        assert_eq!(error.code, "INVALID_SQLITE");
+        // A path can also go on after the name of the file.
+        let longer = format!("{}/.", path.to_str().unwrap());
+        for spelled in [long, longer] {
+            assert!(open_permitted(Path::new(&spelled), &[folder.into()]).is_ok());
+            let error = check_journal(Path::new(&spelled)).unwrap_err();
+            assert!(error.message.contains("not an ordinary file"), "{error:?}");
+        }
+        std::fs::remove_dir(path.with_file_name("items.db-journal")).unwrap();
+        check_journal(&path).unwrap();
     }
 
     /// A run reads a path from this machine also when it is spelled like one in the cloud.
