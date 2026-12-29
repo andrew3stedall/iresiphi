@@ -1,6 +1,7 @@
 # 0.1.1 go/no-go
 
-Decision: **not made. Two gates are open.** Nothing is on TestPyPI or PyPI.
+Decision: **waiting for the maintainer.** The candidate has passed every check that comes before
+the release commit. Nothing is on TestPyPI or PyPI.
 
 Wheels covered, built from `e44a46940d792a6349fa0b956d6a0836ea826ba4` by [Wheels run 52527898021](https://github.com/andrew3stedall/iresiphi/actions/runs/52527898021):
 
@@ -35,9 +36,9 @@ the same commit. They are different files, listed in
 | Release rehearsal | [rehearsal.md](rehearsal.md) | Done |
 | Every wheel to upload built and tested on its platform | [Wheels run](https://github.com/andrew3stedall/iresiphi/actions/runs/52527898021): the Python suite passed for all 16 | Done |
 | A SQLite database with an unfinished write is refused, which 0.1.0 did not do | `test_a_database_that_is_being_written_is_refused` in the Python suite, which passed for all 16 wheels | Done |
-| Both workflows replayed on the Linux x86_64 wheels to upload | Needs the private data | **Open** |
-| Release safeguards ([#370](https://github.com/andrew3stedall/iresiphi/issues/370)) checked again on the wheels to upload and on the Node addon | Needs the private description | **Open** |
-| TestPyPI holds these files, and they install from it | After the two gates above | **Open** |
+| Both workflows replayed on the Linux x86_64 wheels to upload | [replay.md](replay.md): every case passed on all four | Done |
+| Release safeguards ([#370](https://github.com/andrew3stedall/iresiphi/issues/370)) checked again | The checks passed on the four Linux x86_64 wheels to upload and on the Node addon of the commit, on Node 22.16.0 and 24.11.1 | Done |
+| TestPyPI holds these files, and they install from it | After the release commit is tagged | **Open** |
 | The release commit changes only release records and install lines since `e44a469` ([step 3](../../release.md#3-go-or-no-go-and-the-release-commit)) | `git diff --stat e44a469` on the release commit | **Open** |
 | Name `iresiphi` still free on PyPI just before upload | | **Open** |
 
