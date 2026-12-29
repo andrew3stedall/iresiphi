@@ -626,6 +626,25 @@ class Files(unittest.TestCase):
         self.assertIn("inspect it without one", self.refused("INVALID_BINDING", self.amounts, rsp.sqlite(path)))
         self.assertEqual(self.amounts(rsp.sqlite(path, table="a")), [Decimal("1.50")])
 
+    def test_a_database_that_is_being_written_is_refused(self):
+        path = self.root / "items.sqlite"
+        file = rsp.sqlite(path, table="stock")
+        with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as database:
+            database.execute("CREATE TABLE stock (id TEXT, amount TEXT, note TEXT)")
+            database.execute("BEGIN")
+            database.executemany("INSERT INTO stock VALUES (?, '1.50', ?)", ((str(n), "x" * 100) for n in range(5000)))
+            database.execute("COMMIT")
+            # With few pages in memory, SQLite writes some to the file before the commit.
+            database.execute("PRAGMA cache_size = 5")
+            before = path.read_bytes()
+            database.execute("BEGIN")
+            database.execute("UPDATE stock SET amount = '9.99'")
+            self.assertNotEqual(path.read_bytes(), before)
+            for read in (self.amounts, rsp.inspect):
+                self.assertIn("unfinished write", self.refused("INVALID_SQLITE", read, file))
+            database.execute("ROLLBACK")
+            self.assertEqual(set(self.amounts(file)), {Decimal("1.50")})
+
     def test_save_makes_a_new_file(self):
         path = self.root / "items.iresiphi"
         recipe.save(path)
