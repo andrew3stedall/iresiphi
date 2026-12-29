@@ -1,5 +1,8 @@
 # Two-workflow validation (0.1.0 pilot)
 
+This is history: it covers the pilot wheel and an earlier candidate. The
+[replay](replay.md) covers the wheels of the release.
+
 This is the record for [#205](https://github.com/andrew3stedall/iresiphi/issues/205).
 Two reporting workflows were written by someone outside the project, using only the
 public documentation. They ran on the qualified pilot wheel and were checked against
@@ -165,5 +168,5 @@ Neither required workflow needs it.
   exercises the rules, not scale. Scale evidence is in the workload rows of the
   [qualification records](README.md).
 - The checks first ran on the pilot wheel. The author's saved recipes were then rerun
-  on the final cp312 wheel (`5545edbe…`, from `187775a`). Every recipe kept its hash,
+  on the cp312 wheel of an earlier candidate (`5545edbe…`, from `187775a`). Every recipe kept its hash,
   and every output matched the expected rows again.

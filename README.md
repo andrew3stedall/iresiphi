@@ -4,22 +4,22 @@
 
 Save the recipe as a reviewable `.iresiphi` document. Bind it to files or tables, validate it, and run its declared outputs directly from those sources. Iresiphi handles the execution stages. You can rebind the same recipe for fresh data that fits its declared source structure without maintaining intermediate datasets or running each stage yourself. Output evidence helps you trace results and identify unresolved records.
 
-Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an unpublished developer preview, so install it from a source checkout (or from a release wheel). The [quickstart](docs/quickstart.md) goes from a clean install to finished tables from a public API. The [support matrix](docs/support.md) lists the supported platforms, sources and limits. For complete API documentation covering every class, method, property, parameter and example, see the separate [Python developer reference](docs/wiki/README.md) and [TypeScript / Node.js developer reference](docs/wiki-ts/README.md).
+Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an alpha developer preview. The [quickstart](docs/quickstart.md) goes from a clean install to finished tables from a public API. The [support matrix](docs/support.md) lists the supported platforms, sources and limits. For complete API documentation covering every class, method, property, parameter and example, see the separate [Python developer reference](docs/wiki/README.md) and [TypeScript / Node.js developer reference](docs/wiki-ts/README.md).
 
 ## Install
 
-Iresiphi is not yet published to PyPI, npm or crates.io. You need Linux x86_64 (glibc 2.28 or later), Rust 1.94.0 (pinned in `rust-toolchain.toml`) and a C compiler to build from a checkout. See [Windows source builds](docs/windows.md) for experimental Windows instructions.
+The Python package is on PyPI. The npm package and the Rust crate are not published yet. You need Linux x86_64 (glibc 2.28 or later), Rust 1.94.0 (pinned in `rust-toolchain.toml`) and a C compiler to build from a checkout. See [Windows source builds](docs/windows.md) for experimental Windows instructions.
 
 ### Python (3.12 to 3.15)
 
-From the repository root:
-
 ```sh
 python3.12 -m venv .venv
-.venv/bin/pip install .
+.venv/bin/pip install iresiphi==0.1.0
 ```
 
-Use `python3.13`, `python3.14` or `python3.15` for those versions, or `.venv/bin/pip install -e .` for an editable install while developing. Release wheels target CPython 3.12 to 3.15; local source builds via `pyproject.toml` produce a `cp312-abi3` wheel with the optional `snowflake` feature enabled. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes. Once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding). If you have a prebuilt release wheel, follow the [quickstart](docs/quickstart.md#install).
+To build from a checkout instead, run `.venv/bin/pip install .` from the repository root.
+
+Use `python3.13`, `python3.14` or `python3.15` for those versions, or `.venv/bin/pip install -e .` for an editable install while developing. Release wheels target CPython 3.12 to 3.15; local source builds via `pyproject.toml` produce a `cp312-abi3` wheel with the optional `snowflake` feature enabled. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes. Once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding).
 
 ### TypeScript / Node.js (Node 22 or 24)
 
