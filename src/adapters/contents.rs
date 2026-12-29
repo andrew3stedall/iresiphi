@@ -8,6 +8,7 @@ use super::{
     bindings::{check_settings, in_file},
     budgets::limit,
     check_cancel,
+    cloud_auth::is_cloud_uri_str,
     contents_table::{KeyColumn, Note, Table, TableContents, finish, rows},
     csv::{CsvRecords, is_left_out, text_of},
     csv_settings::CsvDialect,
@@ -100,7 +101,14 @@ pub fn inspect_with_cancel(
     for (number, path) in (1..).zip(binding.path.iter()) {
         inspection.file = number;
         inspection.start = SourceReference::start_in_file(&binding.path, number);
-        read_bytes(path, policy, &mut total, cancel)
+        let mut read = || read_bytes(path, policy, &mut total, cancel);
+        let bytes = match (binding.adapter, path.path()) {
+            (Adapter::Sqlite, Some(path)) if !path.to_str().is_some_and(is_cloud_uri_str) => {
+                sqlite::read_settled(path, &policy.allowed_read_roots, read)
+            }
+            _ => read(),
+        };
+        bytes
             .and_then(|bytes| match binding.adapter {
                 Adapter::Csv => inspection.csv(bytes),
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),

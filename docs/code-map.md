@@ -139,8 +139,8 @@ the order of the recipe and file by file, although they were read at the same ti
   opens a file or takes the bytes of a `Document` as they are, and `budgets.rs` checks the byte
   limits shared across sources.
 - `xlsx.rs` names columns, takes the cells of a sheet from Calamine within the limits, and words
-  its errors. `sqlite.rs` opens a database and asks it for tables, for
-  `by_column/tables.rs` and for `inspect`. `csv.rs` takes a CSV file apart one record at a time, for
+  its errors. `sqlite.rs` refuses a database that is being
+  written, and opens one and asks it for tables, for `by_column/tables.rs` and for `inspect`. `csv.rs` takes a CSV file apart one record at a time, for
   `by_column/csv.rs` and for `inspect`, and `json.rs` has what both know of JSON documents.
   `snapshots.rs` opens each database once, and every connection shares its bytes.
   `postgres.rs` reads a live table through an authorized Unix socket or TCP connection
