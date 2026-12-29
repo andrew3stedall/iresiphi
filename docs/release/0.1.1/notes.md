@@ -1,6 +1,6 @@
 # Iresiphi 0.1.1 release notes
 
-Status: in preparation. Not on TestPyPI or PyPI.
+Status: release candidate (`e44a469`). Not on TestPyPI or PyPI.
 
 This is the first release meant for PyPI. 0.1.0 went to TestPyPI only and was withdrawn,
 because it could read a SQLite database in the middle of a write.
