@@ -2,7 +2,7 @@
 
 This is how a release goes from a commit to PyPI. A person starts every step. The commit
 is qualified on an x86_64 Linux machine, and the wheels that are uploaded come from the
-[Wheels workflow](ci.md#wheels-for-every-platform). The scope of 0.1.0 is set by the
+[Wheels workflow](ci.md#wheels-for-every-platform). The scope of 0.1.1 is that of 0.1.0, set by the
 last two resolutions of decision 14, on [platforms](spec/decision-14.md#superseding-resolution-010-platforms-2026-12-28)
 and [Python versions](spec/decision-14.md#superseding-resolution-010-python-versions-2026-12-29):
 cp312, cp313, cp314 and cp315 wheels for Linux x86_64, Linux ARM64, macOS arm64 and Windows x86_64.
@@ -61,7 +61,7 @@ set -eu
 for version in 3.12 3.13 3.14 3.15; do
   envdir=$(mktemp -d)
   "python$version" -m venv "$envdir"
-  "$envdir/bin/python" -m pip install --no-index --no-deps --find-links="ci-artifacts/release/$RUN/dist" --only-binary=:all: iresiphi==0.1.0
+  "$envdir/bin/python" -m pip install --no-index --no-deps --find-links="ci-artifacts/release/$RUN/dist" --only-binary=:all: iresiphi==0.1.1
   "$envdir/bin/python" -I scripts/release/replay.py "$DATA"
 done
 ```

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "iresiphi"
-version = "0.1.0"
+version = "0.1.1"
 requires-python = ">=3.12,<3.16"
 description = "Reusable, reviewable recipes that join and transform datasets in their native layouts"
 license = "Apache-2.0"
@@ -32,9 +32,9 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/andrew3stedall/iresiphi"
-Documentation = "https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/quickstart.md"
+Documentation = "https://github.com/andrew3stedall/iresiphi/blob/v0.1.1/docs/quickstart.md"
 Issues = "https://github.com/andrew3stedall/iresiphi/issues"
-"Release notes" = "https://github.com/andrew3stedall/iresiphi/blob/v0.1.0/docs/release/0.1.0/notes.md"
+"Release notes" = "https://github.com/andrew3stedall/iresiphi/blob/v0.1.1/docs/release/0.1.1/notes.md"
 
 [tool.maturin]
 features = ["python-abi3", "snowflake"]

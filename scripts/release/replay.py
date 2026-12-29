@@ -28,7 +28,7 @@ def replay(root):
 
     dist = distribution("iresiphi")
     require(Path(rsp.__file__).resolve() == dist.locate_file("iresiphi/__init__.py").resolve())
-    require(Path(rsp.__file__).is_relative_to(sys.prefix) and dist.version == "0.1.0")
+    require(Path(rsp.__file__).is_relative_to(sys.prefix) and dist.version == "0.1.1")
     inventory = (root / "SHA256SUMS").read_bytes()
     require(hashlib.sha256(inventory).hexdigest() == INVENTORY)
     for line in inventory.decode().splitlines():

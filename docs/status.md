@@ -1,6 +1,6 @@
 # Preview implementation status
 
-The Rust/Python 0.1.0 developer preview is implemented; no packages have been
+The Rust/Python 0.1.1 developer preview is implemented; no packages have been
 published. [Checks](ci.md) run locally on x86_64 and are not required to merge.
 Local CI does not test ARM, and ARM is not a supported release platform.
 
@@ -8,7 +8,7 @@ Local CI does not test ARM, and ARM is not a supported release platform.
 > (November 2026) and summarize the features added since then. For the current
 > feature list, defaults, and release claims, see the
 > [preview guide](preview.md), the [support matrix](support.md), and the
-> [0.1.0 release records](release/0.1.0/README.md).
+> [0.1.1 release records](release/0.1.1/README.md).
 
 ## Implementation tickets
 
@@ -270,8 +270,8 @@ pushdown and remote execution, Spark dataframes, remote staging and wider hybrid
 execution, cloud bundle sinks, and published packages on PyPI, npm, and crates.io.
 
 The release's supported, experimental and unsupported paths are listed in the
-[support matrix](support.md), and the 0.1.0 qualification and go/no-go records
-live in [docs/release/0.1.0](release/0.1.0/README.md).
+[support matrix](support.md), and the 0.1.1 qualification and go/no-go records
+live in [docs/release/0.1.1](release/0.1.1/README.md).
 
 Before any package publication, recheck crate/PyPI names and account ownership,
 retain the exact release commit's CI artifacts durably, and review its dependency

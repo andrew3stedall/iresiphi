@@ -1,8 +1,8 @@
-# Iresiphi Python Developer Reference (0.1.0)
+# Iresiphi Python Developer Reference (0.1.1)
 
 [Home](README.md) · [All Symbols (A–Z)](all-symbols.md) · [Writing a Recipe](writing/README.md) · [Classes](classes/README.md) · [Functions](functions/README.md) · [Builders](builders/README.md) · [Expressions](expressions/README.md) · [Types](types/README.md) · [Exceptions](exceptions/README.md)
 
-This is the **Iresiphi Python API Developer Reference** for developer preview `0.1.0` (recipe format `0.1`).
+This is the **Iresiphi Python API Developer Reference** for developer preview `0.1.1` (recipe format `0.1`).
 
 Iresiphi lets you write source-preserving, exact-arithmetic data recipes in Python and execute them in Rust. You declare what each file's rows look like ([`Record`](classes/record.md)), how datasets relate (`.lookup()`, `.details()`), and what tables to compute ([`Output`](classes/output.md)). Python compiles those declarations into a portable `.iresiphi` [`Recipe`](classes/recipe.md) document. Rust validates it, executes it deterministically over local files (`csv`, `json`, `ndjson`, `xlsx`, `sqlite`, plus experimental `parquet`, `arrow`, `arrow_table`, cloud object storage, `postgres`, and `snowflake` sources), and returns exact Python values (`Decimal`, `int`, `datetime.date`, UTC RFC 3339 `str` timestamps, `str`, `bool`, `None`) with full row-level status and audit evidence.
 

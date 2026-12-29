@@ -1,6 +1,7 @@
 # Iresiphi 0.1.0 release notes
 
-Status: release candidate (`6bb2c52`). On TestPyPI, not yet on PyPI.
+**Withdrawn on 2026-12-29, before PyPI.** These wheels can read a SQLite database in the middle
+of a write and give uncommitted values. [0.1.1](../0.1.1/README.md) replaces them.
 
 Iresiphi 0.1.0 is an alpha developer preview of reusable recipes. A recipe connects datasets
 in their native layouts and states what each record is, how records relate, which

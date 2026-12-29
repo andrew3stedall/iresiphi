@@ -1,5 +1,8 @@
 # 0.1.0 release candidates
 
+**Withdrawn on 2026-12-29, before PyPI.** These wheels can read a SQLite database in the middle
+of a write and give uncommitted values. [0.1.1](../0.1.1/README.md) replaces them.
+
 [Release notes](notes.md) · [Go/no-go](go-no-go.md) · [How to release](../../release.md)
 
 Each candidate is one frozen commit qualified as described in

@@ -20,14 +20,14 @@ ldd --version
 cd /io
 cargo metadata --locked --format-version 1 > ci-artifacts/inventory/cargo-metadata.json
 maturin sdist --out ci-artifacts/dist
-tar -tzf ci-artifacts/dist/iresiphi-0.1.0.tar.gz > ci-artifacts/inventory/sdist.txt
+tar -tzf ci-artifacts/dist/iresiphi-0.1.1.tar.gz > ci-artifacts/inventory/sdist.txt
 mkdir /tmp/iresiphi-sdist
-tar -xzf ci-artifacts/dist/iresiphi-0.1.0.tar.gz -C /tmp/iresiphi-sdist
-cmp Cargo.lock /tmp/iresiphi-sdist/iresiphi-0.1.0/Cargo.lock
-cd /tmp/iresiphi-sdist/iresiphi-0.1.0
+tar -xzf ci-artifacts/dist/iresiphi-0.1.1.tar.gz -C /tmp/iresiphi-sdist
+cmp Cargo.lock /tmp/iresiphi-sdist/iresiphi-0.1.1/Cargo.lock
+cd /tmp/iresiphi-sdist/iresiphi-0.1.1
 for abi in cp312-cp312 cp313-cp313 cp314-cp314 cp315-cp315; do
   interpreter="/opt/python/$abi/bin/python"
-  # The recorded 0.1.0 qualification expects interpreter-specific wheel tags.
+  # The recorded 0.1.1 qualification expects interpreter-specific wheel tags.
   maturin build --locked --release --features python --interpreter "$interpreter" \
     --compatibility manylinux_2_28 --out /tmp/wheels
   for wheel in /tmp/wheels/*"$abi"*.whl; do

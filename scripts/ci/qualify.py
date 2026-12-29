@@ -74,8 +74,8 @@ def artifacts(evidence):
         if recorded.get(path.name) != digest:
             sys.exit(f"{path.name}: SHA-256 {digest} does not match SHA256SUMS")
         rows.append((path.name, digest, path.stat().st_size))
-    expected = {f"iresiphi-0.1.0-{abi}-manylinux_2_28_x86_64.whl" for abi in ABIS}
-    expected.add("iresiphi-0.1.0.tar.gz")
+    expected = {f"iresiphi-0.1.1-{abi}-manylinux_2_28_x86_64.whl" for abi in ABIS}
+    expected.add("iresiphi-0.1.1.tar.gz")
     if recorded.keys() != expected or {name for name, _, _ in rows} != expected:
         sys.exit("missing or unexpected artifact")
     return rows

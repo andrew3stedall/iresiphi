@@ -28,7 +28,7 @@ run there:
 
 ```sh
 python3.12 -m venv .venv
-.venv/bin/pip install iresiphi==0.1.0
+.venv/bin/pip install iresiphi==0.1.1
 .venv/bin/python fpl.py
 ```
 

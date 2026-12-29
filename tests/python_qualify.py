@@ -39,11 +39,11 @@ def evidence(root: Path) -> Path:
     for graph in ("core", "node"):
         (out / "advisories" / f"{graph}.json").write_text(json.dumps({
             "vulnerabilities": {"count": len(findings), "list": findings}, "warnings": {}}))
-    source = out / "dist" / "iresiphi-0.1.0.tar.gz"
+    source = out / "dist" / "iresiphi-0.1.1.tar.gz"
     source.write_bytes(b"source")
     sums = [f"{hashlib.sha256(source.read_bytes()).hexdigest()}  ci-artifacts/dist/{source.name}"]
     for abi in ABIS:
-        wheel = out / "dist" / f"iresiphi-0.1.0-{abi}-manylinux_2_28_x86_64.whl"
+        wheel = out / "dist" / f"iresiphi-0.1.1-{abi}-manylinux_2_28_x86_64.whl"
         wheel.write_bytes(abi.encode())
         sums.append(f"{hashlib.sha256(wheel.read_bytes()).hexdigest()}  ci-artifacts/dist/{wheel.name}")
         (out / "audit" / f"{abi}-show.txt").write_text(
@@ -142,7 +142,7 @@ class Qualify(unittest.TestCase):
         self.refused("job node did not pass")
 
     def test_a_changed_wheel_is_not_recorded(self):
-        (self.out / "dist" / "iresiphi-0.1.0-cp313-cp313-manylinux_2_28_x86_64.whl").write_bytes(b"rebuilt")
+        (self.out / "dist" / "iresiphi-0.1.1-cp313-cp313-manylinux_2_28_x86_64.whl").write_bytes(b"rebuilt")
         self.refused("does not match SHA256SUMS")
 
     def test_a_supported_source_that_was_skipped_is_not_recorded(self):

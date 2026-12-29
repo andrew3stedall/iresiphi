@@ -1,6 +1,6 @@
 # Use the Rust crate
 
-The `iresiphi` crate holds the core validator, planner, adapters and execution engine shared by Python and Node.js. It is not published to crates.io in 0.1.0; use it from a local checkout or git dependency.
+The `iresiphi` crate holds the core validator, planner, adapters and execution engine shared by Python and Node.js. It is not published to crates.io in 0.1.1; use it from a local checkout or git dependency.
 
 ## Requirements
 

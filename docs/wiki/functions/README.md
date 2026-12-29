@@ -25,9 +25,9 @@ Module-level entry points exported directly from `import iresiphi`.
 
 ## Constants
 
-| Constant | Value (`0.1.0`) | Description |
+| Constant | Value (`0.1.1`) | Description |
 | --- | --- | --- |
-| `iresiphi.__version__` | `"0.1.0"` | Installed Iresiphi package version (from Rust crate version). |
+| `iresiphi.__version__` | `"0.1.1"` | Installed Iresiphi package version (from Rust crate version). |
 | `iresiphi.FORMAT_VERSION` | `"0.1"` | Supported `.iresiphi` recipe format version. Also exposed as [`build.FORMAT_VERSION`](../builders/README.md#format_version). |
 | `iresiphi.MAX_BATCH_ROWS` | `8192` | Hard ceiling on rows copied in a single [`RunResult.batch`](../classes/run-result.md#batch) or [`BatchIterator`](../classes/batch-iterator.md) step, regardless of `policy.limits.batch_rows`. |
 
