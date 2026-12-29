@@ -1,11 +1,11 @@
-//! Text-only transport delegates all recipe semantics to the core.
+//! Node bindings delegate recipe semantics to the core and convert result cells to JS values.
 use iresiphi::{
     CancellationToken, ExecutionContext, Recipe, access::Access, model::Phase,
     validation::DataChecks,
 };
 use napi::{
-    Env, JsString, Task,
-    bindgen_prelude::{AsyncTask, ObjectFinalize, Uint8Array},
+    Env, JsObject, JsString, JsUnknown, Task,
+    bindgen_prelude::{AsyncTask, Either, ObjectFinalize, Uint8Array},
 };
 use napi_derive::napi;
 use serde_json::{Value, json};
@@ -31,6 +31,23 @@ fn guarded<T>(work: impl FnOnce() -> Result<T, iresiphi::Error>) -> Result<T, ir
         ))
     })
 }
+fn js_cell(env: &Env, cell: &iresiphi::model::Value) -> napi::Result<JsUnknown> {
+    use iresiphi::model::Value::*;
+    match cell {
+        Null => Ok(env.get_null()?.into_unknown()),
+        Boolean { value } => Ok(env.get_boolean(*value)?.into_unknown()),
+        Int64 { value } => {
+            let integer = value
+                .parse::<i64>()
+                .map_err(|_| napi::Error::from_reason("Invalid int64 in result"))?;
+            env.create_bigint_from_i64(integer)?.into_unknown()
+        }
+        String { value } | Decimal { value } | Date { value } | Timestamp { value } => {
+            Ok(env.create_string(value)?.into_unknown())
+        }
+    }
+}
+
 fn envelope(work: impl FnOnce() -> Result<Value, iresiphi::Error>) -> String {
     match guarded(work) {
         Ok(value) => json!({"value": value}),
@@ -299,16 +316,48 @@ impl NativeReport {
         }))
     }
     #[napi]
-    pub fn slice(&self, name: String, offset: f64, size: u32) -> napi::Result<String> {
+    pub fn slice(
+        &self,
+        env: Env,
+        name: String,
+        offset: f64,
+        size: u32,
+    ) -> napi::Result<Either<JsObject, String>> {
         let report = self.open()?;
-        Ok(envelope(|| {
-            let Some(rows) = report.tables.get(&name) else {
-                return Err(iresiphi::engine::missing_table(&name, &report.manifest));
-            };
-            let start = (offset as usize).min(rows.len());
-            let end = (start + size.min(self.cap) as usize).min(rows.len());
-            Ok(json!(&rows[start..end]))
-        }))
+        let Some(rows) = report.tables.get(&name) else {
+            return Ok(Either::B(envelope(|| {
+                Err(iresiphi::engine::missing_table(&name, &report.manifest))
+            })));
+        };
+        let start = (offset as usize).min(rows.len());
+        let count = (rows.len() - start).min(size.min(self.cap) as usize);
+        let mut batch = env.create_array_with_length(count)?;
+        // Map order differs from the declared column order used by Run.batch.
+        let columns = report.manifest["schema"][&name]["columns"]
+            .as_array()
+            .ok_or_else(|| napi::Error::from_reason("Missing result schema"))?;
+        let names = columns
+            .iter()
+            .map(|c| {
+                c["name"]
+                    .as_str()
+                    .ok_or_else(|| napi::Error::from_reason("Missing column name"))
+            })
+            .collect::<napi::Result<Vec<_>>>()?;
+        for (i, row) in rows[start..start + count].iter().enumerate() {
+            let mut values = env.create_array_with_length(names.len())?;
+            for (j, key) in names.iter().enumerate() {
+                let cell = row
+                    .get(*key)
+                    .ok_or_else(|| napi::Error::from_reason("Missing result cell"))?;
+                values.set_element(j as u32, js_cell(&env, cell)?)?;
+            }
+            batch.set_element(i as u32, values)?;
+        }
+        let mut result = env.create_object()?;
+        result.set_named_property("keys", names)?;
+        result.set_named_property("rows", batch)?;
+        Ok(Either::A(result))
     }
     #[napi]
     pub fn evidence(&self, kind: String) -> napi::Result<String> {

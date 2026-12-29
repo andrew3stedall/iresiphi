@@ -227,3 +227,17 @@ test('pipeline defers source access and owns declarations', async () => {
     result.close();
   } finally { fs.rmSync(directory, {recursive:true, force:true}); }
 });
+
+test('row batches preserve special column names and fresh values across boundaries', async () => {
+  const doc = JSON.parse(golden.canonical_json);
+  doc.outputs = [{id:'special', anchor:'a', columns:['constructor', '__proto__'].map(name =>
+    ({name, expr:{op:'literal', value:{kind:'string', value:name}}}))}];
+  const result = await api.run(new api.Recipe(doc), bindings, {...policy, limits:{batch_rows:1}});
+  const rows = [...result.rows('special')];
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0], {constructor:'constructor', ['__proto__']:'__proto__', _status:'matched', _reason:null});
+  rows[0].constructor = 'changed';
+  assert.deepEqual(result.batch('special', 0), [rows[1]]);
+  assert.deepEqual(result.batch('special', Number.MAX_SAFE_INTEGER), []);
+  result.close();
+});

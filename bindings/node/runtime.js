@@ -132,9 +132,17 @@ class Run {
     if (rows > report.cap)
       throw failure('RESOURCE_LIMIT', `a batch of ${rows} rows exceeds the batch row limit ${report.cap}`,
         {check: 'budget', remediation: 'Ask for fewer rows at a time, up to the limit.', loosens: 'Raise limits.batch_rows in the policy. It goes up to 8192.'});
-    const slice = unwrap(report.slice(String(name), offset, rows));
-    const columns = json.parse(report.schema(String(name)));
-    return slice.map(row => Object.fromEntries(columns.map(({name}) => [name, fromTagged(row[name])])));
+    const slice = report.slice(String(name), offset, rows);
+    if (typeof slice === 'string') return unwrap(slice);
+    const {keys, rows: batch} = slice;
+    // Inherited setters such as __proto__ must become ordinary own properties.
+    if (keys.some(key => key in Object.prototype))
+      return batch.map(values => Object.fromEntries(keys.map((key, i) => [key, values[i]])));
+    return batch.map(values => {
+      const row = {};
+      for (let i = 0; i < keys.length; i++) row[keys[i]] = values[i];
+      return row;
+    });
   }
   *batches(name, rows) {
     for (let offset = 0; ; ) {
