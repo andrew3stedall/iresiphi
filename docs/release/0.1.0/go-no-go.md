@@ -1,7 +1,7 @@
 # 0.1.0 go/no-go
 
-Decision: **go on the evidence for the wheels below, once the open gates are done.** The
-maintainer then decides to upload. The wheels are on TestPyPI. Nothing is on PyPI.
+Decision: **go on the evidence for the wheels below.** The maintainer approves the upload
+on GitHub. The wheels are on TestPyPI. Nothing is on PyPI.
 
 Wheels covered, built from `6bb2c52fb7966a5924f5015fffab247cefeb3fa6` by [Wheels run 52427092352](https://github.com/andrew3stedall/iresiphi/actions/runs/52427092352):
 
@@ -39,9 +39,9 @@ other gates below name the wheels above.
 | Both workflows replayed on the Linux x86_64 wheels to upload | [replay.md](replay.md): every case passed on all four | Done |
 | Release safeguards ([#370](https://github.com/andrew3stedall/iresiphi/issues/370)) checked again | The checks passed on the four Linux x86_64 wheels to upload and on the Node addon of the commit, on Node 22.16.0 and 24.11.1 | Done |
 | TestPyPI holds these files, and they install from it | [Publish run](https://github.com/andrew3stedall/iresiphi/actions/runs/52447809651): hashes match, and the monthly files script ran on all four platforms with each Python version | Done |
-| Every release blocker of [#371](https://github.com/andrew3stedall/iresiphi/issues/371) closed | [#370](https://github.com/andrew3stedall/iresiphi/issues/370) is on `main` and checked, but its issue is open | Open |
-| The release commit changes only release records and install lines since `6bb2c52` ([step 3](../../release.md#3-go-or-no-go-and-the-release-commit)) | `git diff --stat 6bb2c52` on the release commit | Open: before the tag |
-| Name `iresiphi` still free on PyPI just before upload | Check output and time | Open: before the upload |
+| Every release blocker of [#371](https://github.com/andrew3stedall/iresiphi/issues/371) closed | [#370](https://github.com/andrew3stedall/iresiphi/issues/370) was the last one, closed on 2026-12-29 | Done |
+| The release commit changes only release records and install lines since `6bb2c52` ([step 3](../../release.md#3-go-or-no-go-and-the-release-commit)) | `git diff --stat 6bb2c52`: only `docs/release/0.1.0/`, `README.md` and `docs/quickstart.md` | Done |
+| Name `iresiphi` still free on PyPI just before upload | It returned 404 on 2026-12-29 at 05:38 UTC | Done |
 
 The Linux ARM64, macOS and Windows wheels are experimental. Only the Python suite and the
 install check ran on them.
