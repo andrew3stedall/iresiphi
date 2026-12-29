@@ -9,7 +9,9 @@ use crate::adapters::{
     budgets::limit,
     leave_out::LEAVE_OUT,
     loading::{Load, Outcome},
-    micros, tag_source,
+    micros,
+    schemas::UnreadNames,
+    tag_source,
     values::projected_names,
 };
 use crate::columns::{
@@ -283,6 +285,22 @@ impl<'a, 'r> Reading<'a, 'r> {
                 serde_json::json!({"file": number, "etag": version["etag"], "version": version["version"]})
             })
         }).collect();
+        let mut columns = files
+            .iter()
+            .filter_map(|file| {
+                file.workbook
+                    .as_ref()
+                    .map(|workbook| &workbook.unread_columns)
+                    .or_else(|| file.unread_columns.get(at))
+            })
+            .peekable();
+        let unread_columns = columns.peek().is_some().then(|| {
+            let mut names = UnreadNames::default();
+            for columns in columns {
+                names.merge(columns);
+            }
+            names.report(self.reader.policy.diagnostic_values)
+        });
         let read = SourceRead {
             adapter: binding.adapter,
             capabilities: adapter_capabilities(binding.adapter, document),
@@ -292,6 +310,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             bytes_read: reads.iter().map(|file| file.bytes_read).sum(),
             shared_read: self.reader.shared_with(source, binding, document),
             rows: files[0].counts.get(at).copied().unwrap_or(table.len()),
+            unread_columns,
             left_out: says.then(|| left_out.iter().sum()),
             files: if reads.len() > 1 { reads } else { Vec::new() },
             scanned_rows: None,

@@ -17,9 +17,9 @@ use super::{
 use crate::admission::RunControl;
 use crate::cancel::RunPhase;
 use crate::columns::NOWHERE;
-use crate::held::{HeldRows, HeldView};
+use crate::held::HeldView;
 use crate::model::*;
-use crate::validation::{key_path, key_reads, only_graduated, relationship_reads};
+use crate::validation::{key_reads, only_graduated, relationship_reads};
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -229,7 +229,7 @@ pub(super) fn matching_order(recipe: &Recipe) -> Result<Vec<&Relationship>> {
 
 /// The fields of the left side that `rel` matches on, dates apart.
 fn key_names(rel: &Relationship) -> impl Iterator<Item = &String> {
-    let ranges = rel.range_keys.iter().map(|key| &key.value);
+    let ranges = rel.range_keys.iter().map(|key| &key.value.name);
     rel.from_keys.iter().map(|key| &key.name).chain(ranges)
 }
 
@@ -358,16 +358,27 @@ impl<'a> Matcher<'a, '_> {
                 derived_periods(right, period, &members.intervals, self.cancel)?,
             );
         }
-        let mut left = records.every(&rel.from);
-        let DerivedKeys {
-            mut by_key,
-            mut reads,
-        } = derive_keys(records, &self.matches, rel, &left, self.cancel)?;
-        // Range evaluation also needs these keys in the row itself.
-        if !by_key.is_empty() && !rel.range_keys.is_empty() {
-            left = HeldView::Owned(HeldRows::Whole(with_derived_fields(rel, &left, &by_key)));
-            by_key.clear();
-        }
+        let left = records.every(&rel.from);
+        let qualifiers = rel
+            .range_keys
+            .iter()
+            .map(|range| &range.value)
+            .chain(rel.validity.iter().map(|validity| &validity.date));
+        let calculations = qualifiers.filter(|key| key.calculation.is_some()).count();
+        let memory = self
+            .cancel
+            .memory_pool()
+            .reserve("calculated relationship qualifiers");
+        // Allow for the collected values, their scalar text, and pending worker results.
+        let bytes = left
+            .len()
+            .saturating_mul(calculations)
+            .saturating_mul(2 * (std::mem::size_of::<Value>() + 64));
+        memory
+            .try_grow(bytes)
+            .map_err(|e| e.with_subject(format!("relationship:{}", rel.id)))?;
+        let DerivedKeys { by_key, mut reads } =
+            derive_keys(records, &self.matches, rel, &left, self.cancel)?;
         let sides = Sides::new(rel, (&left, right), by_key, calculated);
         self.cancel.entered(RunPhase::Join);
         check(self.cancel)?;
@@ -546,7 +557,7 @@ fn derive_keys<'a>(
     let mut by_key = BTreeMap::new();
     let mut reads = EachReads::new();
     // In the order they are declared, so the first that did not resolve is named.
-    for key in &rel.from_keys {
+    for key in rel.matching_inputs() {
         if by_key.contains_key(key.name.as_str()) {
             continue;
         }
@@ -585,15 +596,6 @@ fn derive_keys<'a>(
             },
         };
         by_key.insert(key.name.as_str(), derived);
-    }
-    for range in &rel.range_keys {
-        let name = range.value.as_str();
-        let (path, field) = key_path(recipe, &rel.from, name);
-        if !path.is_empty() && !by_key.contains_key(name) {
-            let (bridge, met) = follow(records, matches, (&path, field), left, cancel)?;
-            add_reads(&mut reads, met);
-            by_key.insert(name, DerivedKey::Bridged(bridge));
-        }
     }
     Ok(DerivedKeys { by_key, reads })
 }
@@ -670,32 +672,6 @@ fn follow<'a>(
         }
     }
     Ok((bridge(Arc::new(positions)), reads))
-}
-
-/// The left records with only the keys and the date of `rel`, the derived ones included.
-fn with_derived_fields(
-    rel: &Relationship,
-    left: &HeldView<'_>,
-    derived: &BTreeMap<&str, DerivedKey<'_>>,
-) -> Vec<Row> {
-    let mut names: BTreeSet<String> = key_names(rel).cloned().collect();
-    names.extend(rel.validity.as_ref().map(|v| v.date.clone()));
-    let names: crate::record::FieldNames = Arc::new(names.into_iter().collect());
-    let value = |i: usize, name: &String| {
-        let derived = derived.get(name.as_str()).map(|key| key.value(i));
-        derived.unwrap_or_else(|| left.at(i).value(name)).to_value()
-    };
-    left.iter()
-        .enumerate()
-        .map(|(i, row)| Row {
-            fields: crate::record::FieldMap::from_values(
-                names.clone(),
-                names.iter().map(|name| value(i, name)).collect(),
-            ),
-            raw: crate::record::FieldMap::new(),
-            reference: row.reference(),
-        })
-        .collect()
 }
 
 /// How often the right records of a relationship were matched, where each belongs
@@ -843,27 +819,28 @@ fn why_unmatched(sides: &Sides<'_>, l: usize, equal: u32) -> String {
     {
         return format!("null key component {name}");
     }
-    let left = sides.left.at(l);
-    let null_range = |key: &&RangeKey| left.value(&key.value) == ValueRef::Null;
+    let value = |name: &str| sides.key_value(l, name);
+    let null_range = |key: &&RangeKey| value(&key.value.name) == ValueRef::Null;
     if let Some(key) = rel.range_keys.iter().find(null_range) {
         return format!("null range key {}", key.value);
+    }
+    if let Some(v) = &rel.validity
+        && value(&v.date.name) == ValueRef::Null
+    {
+        return format!("null validity date {}", v.date);
     }
     let ranges = rel
         .range_keys
         .iter()
-        .map(|key| key.value.as_str())
+        .map(|key| key.value.name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
     // Without an equality key, every target is compared on its range alone.
-    let ranged_only = rel.from_keys.is_empty() && !ranges.is_empty();
-    if equal == 0 {
-        return if ranged_only {
-            format!("no candidate matched range {ranges}")
-        } else {
-            "no candidate with an equal key".into()
-        };
+    let qualifiers_only = rel.from_keys.is_empty();
+    if equal == 0 && !qualifiers_only {
+        return "no candidate with an equal key".into();
     }
-    let candidates = if ranged_only {
+    let candidates = if qualifiers_only {
         "no candidate".to_owned()
     } else {
         format!("{equal} key candidates, none")
@@ -879,25 +856,17 @@ fn why_unmatched(sides: &Sides<'_>, l: usize, equal: u32) -> String {
     }
 }
 
-/// Parent lines of each detail record, for every one-to-many relationship into the
-/// detail source.
-pub(super) fn detail_parents<'a>(
-    records: Records<'a>,
+/// Reverse this relationship's matches so each detail can find its parents.
+pub(super) fn detail_parents(
+    records: Records<'_>,
     matches: &Matches,
-    detail: &str,
-) -> Vec<(&'a Relationship, MatchLists)> {
-    let details = records.sources[detail].len();
-    let relationships = records.recipe.relationships.iter();
-    relationships
-        .filter(|r| r.to == detail && r.cardinality == Cardinality::OneToMany)
-        .map(|rel| {
-            let found = matches.candidates[&rel.id].iter().enumerate();
-            let pairs = found.flat_map(|(parent, children)| {
-                children.iter().map(move |&child| (child, parent as u32))
-            });
-            (rel, MatchLists::from_pairs(details, pairs.collect()))
-        })
-        .collect()
+    rel: &Relationship,
+) -> MatchLists {
+    let details = records.sources[&rel.to].len();
+    let found = matches.candidates[&rel.id].iter().enumerate();
+    let pairs = found
+        .flat_map(|(parent, children)| children.iter().map(move |&child| (child, parent as u32)));
+    MatchLists::from_pairs(details, pairs.collect())
 }
 
 /// Collect any agreeing-duplicate outcomes on upstream dotted-key hops of `rel`

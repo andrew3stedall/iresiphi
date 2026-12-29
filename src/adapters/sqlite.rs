@@ -27,6 +27,9 @@ fn sql_error(e: rusqlite::Error) -> Error {
     if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
         return err("CANCELLED", "SQLite query cancelled");
     }
+    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::TooBig) {
+        return err("RESOURCE_LIMIT", "single SQLite value bytes");
+    }
     if let rusqlite::Error::SqliteFailure(_, Some(message)) = &e {
         // SQLite includes the evaluated path in these errors. A generated
         // column can take the path from another cell in the record.
@@ -98,6 +101,9 @@ impl Deref for ImageConnection {
         &self.conn
     }
 }
+
+/// Bytes that a value may have beyond the limits, for what SQLite works with by itself.
+const VALUE_SLACK: usize = 1 << 20;
 
 /// Give what `read` makes of the database file at `path`, unless a write to it was under way.
 ///
@@ -227,7 +233,7 @@ fn unopened(is_other: bool) -> Error {
 }
 
 /// Open the image as a read-only database, which SQLite reads in place.
-pub(super) fn open(image: &Bytes) -> Result<ImageConnection> {
+pub(super) fn open(image: &Bytes, limits: &Limits) -> Result<ImageConnection> {
     if image.is_empty() {
         return Err(err("INVALID_SQLITE", "the database file is empty"));
     }
@@ -263,6 +269,19 @@ pub(super) fn open(image: &Bytes) -> Result<ImageConnection> {
     if code != rusqlite::ffi::SQLITE_OK {
         let failure = rusqlite::ffi::Error::new(code);
         return Err(sql_error(rusqlite::Error::SqliteFailure(failure, None)));
+    }
+    // A generated column can make a value of any length from a small file, before its length
+    // can be checked. The limit is also for whole records, which can be as long as the file.
+    let longest = limits.field_bytes.max(image.len());
+    let longest = longest.saturating_add(VALUE_SLACK);
+    // SAFETY: the connection is open, and this only sets a number of it. SQLite lowers one
+    // that is more than it can do.
+    unsafe {
+        rusqlite::ffi::sqlite3_limit(
+            conn.handle(),
+            rusqlite::ffi::SQLITE_LIMIT_LENGTH,
+            i32::try_from(longest).unwrap_or(i32::MAX),
+        );
     }
     // The file is untrusted input: its schema may not run functions or virtual
     // tables with side effects.
@@ -606,9 +625,9 @@ mod tests {
         };
         let image = image(8);
         let before = used();
-        let first = open(&image).unwrap();
+        let first = open(&image, &Limits::default()).unwrap();
         let one = used();
-        let second = open(&image).unwrap();
+        let second = open(&image, &Limits::default()).unwrap();
         let two = used();
         // The counter covers the whole process. Tests beside this one use little.
         assert!(one - before < 2 << 20, "first grew by {}", one - before);
@@ -750,7 +769,7 @@ mod tests {
         let image = image(1);
         let hash = || crate::validation::hex(&Sha256::digest(&image[..]));
         let before = hash();
-        let conn = open(&image).unwrap();
+        let conn = open(&image, &Limits::default()).unwrap();
         let error = conn.execute_batch("PRAGMA user_version = 7").unwrap_err();
         assert_eq!(
             error.sqlite_error_code(),

@@ -33,7 +33,7 @@ WITH lines AS MATERIALIZED (
            CASE WHEN count(rates.rate) = 1 THEN any_value(rates.rate) END AS rate
     FROM mapped AS m
     LEFT JOIN rates ON mappings_found = 1 AND rates.supplier = m.supplier AND rates.item = m.item
-        AND m.date >= rates.start AND (m.date <= rates."end" OR rates."end" IS NULL)
+        AND m.date >= rates.start AND (m.date < rates."end" OR rates."end" IS NULL)
     GROUP BY ALL
 ), enrichment AS (
     SELECT supplier, id, count(*) AS enrichments_found,

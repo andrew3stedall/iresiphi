@@ -231,6 +231,7 @@ class Handles(unittest.TestCase):
             with self.assertRaises(iresiphi.IresiphiError) as raised:
                 result.batch("lines_out", rows=101)
             self.assertEqual(raised.exception.code, "RESOURCE_LIMIT")
+            self.assertIn("limits.batch_rows", raised.exception.loosens)
             rows = [row for batch in result.batches("lines_out") for row in batch]
             self.assertEqual(len(rows), self.ROWS)
             self.assertEqual(sorted(r["id"] for r in rows), [f"{i:05d}" for i in range(self.ROWS)])
@@ -530,7 +531,7 @@ class Handles(unittest.TestCase):
 
     def test_a_value_that_contains_itself_is_rejected_on_a_small_stack(self):
         record = run_isolated('''
-import json, threading
+import json, os, threading
 import iresiphi
 
 def convert():
@@ -543,7 +544,10 @@ def convert():
             found.append(error.record)
 
 found = []
-threading.stack_size(65536)
+# ARM Linux allows no thread a stack as small as 64 KiB.
+# Windows has no sysconf.
+least = os.sysconf("SC_THREAD_STACK_MIN") if hasattr(os, "sysconf") else 65536
+threading.stack_size(max(65536, least))
 thread = threading.Thread(target=convert)
 thread.start()
 thread.join()

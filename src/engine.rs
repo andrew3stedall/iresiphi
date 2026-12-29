@@ -292,6 +292,7 @@ impl ExecutionContext {
             "static",
             "version, references, types, named paths, grain and capabilities",
         );
+        let warnings = report.warnings;
         let expanded = crate::validation::expand(recipe);
         let ran = execute(
             recipe,
@@ -304,7 +305,8 @@ impl ExecutionContext {
         );
         progress.settle();
         match ran {
-            Ok(run) => {
+            Ok(mut run) => {
+                run.diagnostics.splice(0..0, warnings);
                 let manifest = success_manifest(&id, recipe, policy, &progress, &run, started);
                 RunReport {
                     run_id: id,

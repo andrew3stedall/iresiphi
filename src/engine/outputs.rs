@@ -313,8 +313,8 @@ impl<'a, 'r> Written<'a, 'r> {
             lines.or_insert_with(|| vec![None; count]);
         }
         let mut tally = Tally::default();
-        let (limit, written) = self.results.budget();
-        let unwritten = Unwritten::new(limit, written);
+        let (limits, written) = self.results.budget();
+        let unwritten = Unwritten::new(limits, written);
         parallel::ordered(
             threads,
             |lines| by_column.calculate(plan, lines, &unwritten),

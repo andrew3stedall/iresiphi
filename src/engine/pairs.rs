@@ -170,8 +170,8 @@ impl PairFinder {
                 let firsts = all_firsts(&search, left.len(), self.threads, cancel)?;
                 if temporal::reaches_long_history(&firsts, &search.links, cancel)? {
                     let swept = temporal::sweep(
-                        (rel, validity),
-                        (left, sides.right),
+                        sides,
+                        validity,
                         (&firsts, &search.links),
                         temporal::Budget {
                             remaining,
@@ -313,10 +313,10 @@ fn scan_in_parallel(
                     continue;
                 }
                 equal_keys.push(search.links.count(first));
-                let row = left.at(i);
+                let value = |name: &str| sides.key_value(i, name);
                 let mut candidate = first;
                 while candidate != NOWHERE {
-                    if qualified(rel, row, right.at(candidate as usize))? {
+                    if qualified(rel, &value, right.at(candidate as usize))? {
                         list.push(candidate);
                     }
                     candidate = search.links.next(candidate);
@@ -372,10 +372,10 @@ fn scan(
                 continue;
             }
             equal_keys.push(search.links.count(first));
-            let row = left.at(l);
+            let value = |name: &str| sides.key_value(l, name);
             let mut candidate = first;
             while candidate != NOWHERE {
-                if qualified(rel, row, right.at(candidate as usize))? {
+                if qualified(rel, &value, right.at(candidate as usize))? {
                     *total += 1;
                     if *total > policy.limits.candidate_pairs {
                         return Err(over_pair_limit(rel, policy));
@@ -428,7 +428,11 @@ pub(super) fn by_record(sides: &Sides<'_>, policy: &Policy) -> Result<Pairs> {
         {
             equal_keys.push(bucket.len() as u32);
             for &candidate in bucket {
-                if qualified(rel, left.at(l), right.at(candidate as usize))? {
+                if qualified(
+                    rel,
+                    &|name| sides.key_value(l, name),
+                    right.at(candidate as usize),
+                )? {
                     total += 1;
                     if total > policy.limits.candidate_pairs {
                         return Err(over_pair_limit(rel, policy));

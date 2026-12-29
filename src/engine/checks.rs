@@ -5,7 +5,7 @@ use super::{
 };
 use crate::held::{HeldRows, HeldView};
 use crate::model::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -308,25 +308,42 @@ fn keep_common(all: &mut Vec<u32>, others: &[u32]) {
     all.truncate(kept);
 }
 
-/// Detail records that no one-to-many relationship attaches to any parent are reported
-/// as source diagnostics (bounded reference samples, no values); they never become lines.
+/// Report missing parents for each relationship selected by a detail output.
+/// For sources without an explicitly selected parent, report records with no parent anywhere.
 pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Error> {
     let recipe = records.recipe;
+    let mut selected: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for output in &recipe.outputs {
+        if let Some(id) = output.detail_relationship.as_deref() {
+            selected.entry(&output.anchor).or_default().insert(id);
+        }
+    }
     // Those that no relationship so far attaches.
-    let mut all_orphans: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    let mut all_orphans: BTreeMap<(&str, Option<&str>), Vec<u32>> = BTreeMap::new();
     for rel in &recipe.relationships {
         if rel.cardinality != Cardinality::OneToMany {
             continue;
         }
         let missed = &matches.missed_detail[&rel.id];
+        let named = if let Some(parents) = selected.get(rel.to.as_str()) {
+            if parents.contains(rel.id.as_str()) {
+                Some(rel.id.as_str())
+            } else if recipe.population(&rel.from).is_some() {
+                None // Keep reporting activity that matches no population member.
+            } else {
+                continue;
+            }
+        } else {
+            None
+        };
         all_orphans
-            .entry(rel.to.as_str())
+            .entry((rel.to.as_str(), named))
             .and_modify(|orphans| keep_common(orphans, missed))
             .or_insert_with(|| missed.clone());
     }
     all_orphans
         .into_iter()
-        .filter_map(|(detail, orphans)| {
+        .filter_map(|((detail, relationship), orphans)| {
             let details = records.every(detail);
             if orphans.is_empty() {
                 return None;
@@ -335,9 +352,17 @@ pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Err
             let activity = recipe.relationships.iter().any(|r| {
                 r.to == detail
                     && r.cardinality == Cardinality::OneToMany
+                    && relationship.is_none_or(|id| id == r.id)
                     && recipe.population(&r.from).is_some()
             });
-            let (code, phase, check, message) = if activity {
+            let (code, phase, check, message) = if let Some(id) = relationship.filter(|_| !activity) {
+                (
+                    "ORPHAN_DETAIL",
+                    Phase::Source,
+                    "detail.parent",
+                    format!("{} {detail} detail records have no parent through {id}", orphans.len()),
+                )
+            } else if activity {
                 (
                     "POPULATION_UNMATCHED",
                     Phase::Population,
@@ -365,7 +390,10 @@ pub(super) fn orphan_details(records: Records<'_>, matches: &Matches) -> Vec<Err
                 .collect();
             let mut diagnostic = Error::new(code, phase, message)
                 .warning()
-                .with_subject(format!("source:{detail}"))
+                .with_subject(relationship.map_or_else(
+                    || format!("source:{detail}"),
+                    |id| format!("relationship:{id}"),
+                ))
                 .with_check(check)
                 .with_affected(orphans.len(), &samples);
             diagnostic.context = Some(

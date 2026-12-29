@@ -471,6 +471,22 @@ class Running(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "comes from a lookup"):
             rates.rate.average(scale=2)
 
+    def test_an_exact_half_away_from_zero(self):
+        item = rsp.source("items", Signed)
+        mode = "half_away_from_zero"
+        review = rsp.output("review", one_row_per=item, columns={
+            "amount": item.amount, "rounded": item.amount.round(2, mode), "tenth": item.amount.divide(10, 2, mode)})
+        total = rsp.output("total", one_row_per=[], columns={
+            "average": review.amount.average(2, mode), "middle": review.amount.median(scale=2, rounding=mode)})
+        out = collect(rsp.recipe("halves", [review, total]),
+                      items="id,kind,amount,count\n1,a,0.125,1\n2,a,-0.125,1\n3,a,0.121,1\n4,a,0.25,1\n5,a,-0.25,1\n6,a,0.129,1\n")
+        self.assertEqual([str(value) for value in column(out["review"], "rounded")],
+                         ["0.13", "-0.13", "0.12", "0.25", "-0.25", "0.13"])
+        self.assertEqual([str(value) for value in column(out["review"], "tenth")],
+                         ["0.01", "-0.01", "0.01", "0.03", "-0.03", "0.01"])
+        # The mean is 0.25 / 6, and the median is halfway between 0.121 and 0.125.
+        self.assertEqual([str(out["total"][0][name]) for name in ("average", "middle")], ["0.04", "0.12"])
+
     def test_lookup_in_effect_on_a_date(self):
         price = priced()
         out = collect(one_output(lines, {
@@ -527,12 +543,19 @@ class Running(unittest.TestCase):
 
         parcels, bands = rsp.source("parcels", Parcel), rsp.source("bands", Band)
         band = parcels.lookup(bands, on={}, when=[
-            rsp.in_range(parcels.weight, bands.low, bands.high),
+            rsp.in_range(parcels.weight * D("0.5"), bands.low, bands.high),
             rsp.in_range(parcels.zone, bands.first, bands.last, "inclusive"),
         ])
-        out = collect(one_output(parcels, {"band": band.id}), parcels="id,weight,zone\n1,5,2\n2,10,2\n3,1,9\n",
+        out = collect(one_output(parcels, {"band": band.id}), parcels="id,weight,zone\n1,10,2\n2,20,2\n3,2,9\n",
                       bands="id,low,high,first,last\na,0,10,1,2\nb,10,\\N,1,2\n")["out"]
         self.assertEqual(column(out, "band"), ["a", "b", None])
+
+    def test_lookup_on_a_calculated_date_without_equality_keys(self):
+        price = lines.lookup(prices, on={}, when=rsp.valid_on(lines.sold.add_days(1), prices.start, prices.end))
+        out = collect(one_output(lines, {"price": price.price}),
+                      lines="id,sku,quantity,sold\n1,A,2,2026-01-31\n",
+                      prices="id,sku,price,start,end\n1,A,10,2026-01-01,2026-02-01\n2,A,20,2026-02-01,\\N\n")["out"]
+        self.assertEqual(column(out, "price"), [D("20")])
 
     def test_details(self):
         refund = lines.details(refunds, on={"line": lines.id})
@@ -561,6 +584,34 @@ class Running(unittest.TestCase):
         out = collect(one_output(refund, {"id": refund.id, "why": reason.label, "amount": refund.amount}),
                       lines=LINES, refunds=REFUNDS, reasons=REASONS)["out"]
         self.assertEqual(column(out, "why"), ["damaged", "late", "damaged"])
+
+    def test_detail_parent_is_independent_of_other_outputs(self):
+        refund = lines.details(refunds, on={"line": lines.id})
+        review = rsp.output("refund_review", one_row_per=refund,
+                            columns={"id": refund.id, "amount": refund.amount})
+        total = rsp.output("total", one_row_per=[], columns={
+            "matched": review.amount.sum(where=rsp.status(review) == "matched")})
+        by_reason = reasons.details(refunds, on={"reason": reasons.code})
+        reason_total = rsp.output("by_reason", one_row_per=reasons,
+                                  columns={"total": by_reason.amount.sum()})
+        with tempfile.TemporaryDirectory() as folder:
+            bindings = {}
+            for name, csv in {"lines": LINES, "refunds": REFUNDS + "r4,9,d,10.00\n",
+                              "reasons": REASONS}.items():
+                path = Path(folder) / f"{name}.csv"
+                path.write_text(csv)
+                bindings[name] = rsp.csv(path)
+
+            def run(outputs, names):
+                with rsp.run(rsp.recipe("refunds", outputs), {n: bindings[n] for n in names}) as result:
+                    return (list(result.rows("refund_review")), list(result.rows("total")),
+                            [d for d in result.diagnostics if d["code"] == "ORPHAN_DETAIL"])
+
+            rows, totals, warnings = run([review, total], ["lines", "refunds"])
+            self.assertEqual(column(rows, "_status"), ["matched", "matched", "matched", "unmatched"])
+            self.assertEqual(totals[0]["matched"], D("7.50"))
+            self.assertEqual(len(warnings), 1)
+            self.assertEqual(run([review, total, reason_total], bindings), (rows, totals, warnings))
 
     def test_eligible_and_filter(self):
         price = priced()
@@ -596,6 +647,16 @@ class Running(unittest.TestCase):
                           for row in out],
                          [["A", 2, 0, D(5), D("17.50"), 2], ["Z", 1, 1, D(5), None, 0]])
         self.assertEqual(column(out, "_status"), ["matched", "unresolved"])
+
+    def test_sum_a_charge_applied_once_per_line(self):
+        rate = priced()
+        charge = rate.price + lines.quantity * rate.price
+        expected = rsp.case(charge < 40, D("40"), charge)
+        review = rsp.output("review", one_row_per=lines, columns={"cost": expected})
+        with self.assertRaisesRegex(TypeError, "per_line=True"):
+            review.cost.sum()
+        total = rsp.output("total", one_row_per=[], columns={"cost": review.cost.sum(per_line=True)})
+        self.assertEqual(collect(rsp.recipe("charges", [review, total]), lines=LINES, prices=PRICES)["total"][0]["cost"], D("130.00"))
 
     def test_summary_calculates_with_totals(self):
         price = priced()
@@ -749,7 +810,7 @@ class Populations(unittest.TestCase):
                           ("S", "2026-01", D(9), 0), ("S", "2026-02", D(9), 0)])
         # The goal is one number however many stores repeat it, and however it is named.
         for value in (shares.goal, shares.goal + 0, regions.goal, regions.goal + 0, regions.left):
-            with self.assertRaisesRegex(TypeError, "read the one value they share with .single\\(\\)"):
+            with self.assertRaisesRegex(TypeError, "sum at its original grain"):
                 value.sum()
         regions.share.sum()
 
@@ -1214,9 +1275,9 @@ class Mistakes(unittest.TestCase):
                    lambda: lines.lookup(prices, on={"sku": lines.quantity}))
         self.fails(TypeError, "'A' is a constant", lambda: lines.lookup(prices, on={"sku": "A"}))
         self.fails(TypeError, "reads none", lambda: lines.lookup(prices, on={"sku": rsp.constant("A")}))
-        self.fails(TypeError, "valid_on(): case(lines.sku == 'A', lines.sold, lines.sold) is calculated",
+        self.fails(TypeError, "valid_on(): calculate the value from fields of lines",
                    lambda: lines.lookup(prices, on={"sku": lines.sku}, when=rsp.valid_on(
-                       rsp.case(lines.sku == "A", lines.sold, lines.sold), prices.start, prices.end)))
+                       rsp.coalesce(self.price.start, lines.sold).add_days(1), prices.start, prices.end)))
         self.fails(TypeError, "on[prices.sku.trim()]: prices.sku is not a value of <Line rows of lines>",
                    lambda: lines.lookup(prices, on=[(prices.sku.trim(), prices.sku)]))
         self.fails(TypeError, "lines.sku.trim() is not a value of <Price rows of prices>",
@@ -1253,8 +1314,9 @@ class Mistakes(unittest.TestCase):
                    lambda: summary({"q": review.quantity}))
         self.fails(TypeError, "has many values", lambda: summary({"q": review.quantity.sum() - review.quantity}))
         self.fails(TypeError, "x totals nothing", lambda: summary({"q": "none"}))
-        for total in (review.price.sum, review.price.max, (review.price + review.quantity).sum):
-            self.fails(TypeError, "read the one value they share with .single()", total)
+        for total in (review.price.sum, (review.price + review.quantity).sum):
+            self.fails(TypeError, "per_line=True", total)
+        self.fails(TypeError, "read the one value they share with .single()", review.price.max)
         self.fails(TypeError, "status is read by where= and filter=", lambda: rsp.status(review).max())
         self.fails(TypeError, "columns of one earlier output",
                    lambda: rsp.output("x", one_row_per=rsp.status(review), columns={"n": rsp.count(review)}))

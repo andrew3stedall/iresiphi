@@ -28,9 +28,23 @@ fn source(id: &str, fields: &[(&str, &str)]) -> Json {
     json!({"id":id,"identity":["id"],"grain":["id"],"projection":{"fields":fields}})
 }
 
+/// `date` as a calculation that comes to the same day.
+fn same_day(date: Json) -> Json {
+    let days =
+        |days: i64| json!({"op":"literal","value":{"kind":"int64","value":days.to_string()}});
+    let next = json!({"op":"add_days","expr":date,"days":days(1)});
+    json!({"op":"add_days","expr":next,"days":days(-1)})
+}
+/// `value` as a calculation that comes to the same number.
+fn same_number(value: Json) -> Json {
+    let one = json!({"op":"literal","value":{"kind":"decimal","value":"1"}});
+    json!({"op":"multiply","left":value,"right":one})
+}
+
 /// Each line looks up its customer by code, then a dated rate for its weight by the
 /// customer's region and the item together, and gathers its charges. With
-/// `calculated`, the keys are cleaned and joined by the recipe. Without, the files hold
+/// `calculated`, the keys are cleaned and joined by the recipe, and the date and the
+/// weight are calculated too. Without, the files hold
 /// them ready.
 fn recipe(calculated: bool) -> Json {
     let (customer, customer_to, rate, rate_to, charge, charge_to) = if calculated {
@@ -58,6 +72,14 @@ fn recipe(calculated: bool) -> Json {
             json!(["line"]),
         )
     };
+    let (date, weight) = if calculated {
+        (
+            same_day(field("lines", "date", &[])),
+            same_number(field("lines", "weight", &[])),
+        )
+    } else {
+        (json!("date"), json!("weight"))
+    };
     json!({"format_version":"0.1","name":"keys","sources":[
         source("lines", &[("id","string"),("code","string"),("item","string"),("date","date"),("weight","decimal")]),
         source("customers", &[("id","string"),("code","string"),("region","string")]),
@@ -67,8 +89,8 @@ fn recipe(calculated: bool) -> Json {
     ],"relationships":[
         {"id":"customer","from":"lines","to":"customers","from_keys":customer,"to_keys":customer_to,"cardinality":"many_to_one"},
         {"id":"rate","from":"lines","to":"rates","from_keys":rate,"to_keys":rate_to,"cardinality":"many_to_one",
-            "validity":{"date":"date","valid_from":"start","valid_to":"end"},
-            "range_keys":[{"value":"weight","lower":"low","upper":"high"}]},
+            "validity":{"date":date,"valid_from":"start","valid_to":"end"},
+            "range_keys":[{"value":weight,"lower":"low","upper":"high"}]},
         {"id":"charges_of","from":"lines","to":"charges","from_keys":charge,"to_keys":charge_to,"cardinality":"one_to_many"},
     ],"outputs":[{"id":"review","anchor":"lines","columns":[
         {"name":"id","expr":clean(field("lines","id",&[]))},
@@ -674,5 +696,75 @@ fn many_fallback_keys_each_report_their_own_lookup() {
             },
             "{i}"
         );
+    }
+}
+
+/// Lines that look up a rate by nothing but their date and their weight.
+fn qualified_only(date: Json, weight: Json) -> Json {
+    json!({"format_version":"0.1","name":"qualified","sources":[
+        source("lines", &[("id","string"),("end","date"),("high","decimal")]),
+        source("rates", &[("id","string"),("start","date"),("end","date"),("low","decimal"),("high","decimal"),("rate","decimal")]),
+    ],"relationships":[{"id":"rate","from":"lines","to":"rates","from_keys":[],"to_keys":[],"cardinality":"many_to_one",
+        "validity":{"date":date,"valid_from":"start","valid_to":"end"},
+        "range_keys":[{"value":weight,"lower":"low","upper":"high"}]}],
+    "outputs":[{"id":"review","anchor":"lines","columns":[{"name":"rate","expr":field("rates","rate",&["rate"])}]}]})
+}
+
+#[test]
+fn a_calculated_value_that_is_null_matches_nothing_and_is_named() {
+    let recipe = qualified_only(
+        same_day(field("lines", "end", &[])),
+        same_number(field("lines", "high", &[])),
+    );
+    let rates = "id,start,end,low,high,rate\nr,2026-01-01,\\N,0,\\N,5\n";
+    for (line, rate, reason) in [
+        ("1,2026-02-01,3", Some("5"), None),
+        ("1,\\N,3", None, Some("null validity date")),
+        ("1,2026-02-01,\\N", None, Some("null range key")),
+        ("1,2025-12-31,3", None, Some("no candidate matched range")),
+    ] {
+        let lines = format!("id,end,high\n{line}\n");
+        let report = run_rows(&recipe, &[("lines", &lines), ("rates", rates)]);
+        let [found, _, why] = only_row(&report, "rate");
+        assert_eq!(found, rate, "{line}");
+        match reason {
+            None => assert_eq!(why, None),
+            Some(reason) => assert!(why.unwrap().contains(reason), "{line}: {why:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_calculated_qualifier_is_checked_like_a_key() {
+    let mut deep = field("lines", "end", &[]);
+    for _ in 0..12 {
+        deep = same_day(deep);
+    }
+    let high = || field("lines", "high", &[]);
+    for (date, weight, code) in [
+        (deep, json!("high"), "EXPRESSION_DEPTH"),
+        (
+            same_day(field("rates", "start", &[])),
+            json!("high"),
+            "INVALID_PATH",
+        ),
+        (same_number(high()), json!("high"), "TYPE_MISMATCH"),
+        (
+            json!("end"),
+            same_day(field("lines", "end", &[])),
+            "TYPE_MISMATCH",
+        ),
+        (
+            same_day(field("rates", "start", &["rate"])),
+            json!("high"),
+            "INVALID_PATH",
+        ),
+    ] {
+        let recipe = Recipe::from_json(&qualified_only(date, weight).to_string());
+        let error = match recipe {
+            Err(error) => error,
+            Ok(recipe) => validate(&recipe).error().unwrap(),
+        };
+        assert_eq!(error.code, code, "{}", error.message);
     }
 }

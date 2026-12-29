@@ -56,7 +56,8 @@ directory instead of keeping them. The steps between are the same.
 types in `model.rs`, where `Recipe::source` and its neighbours find a declaration by its
 ID. JSON that the caller holds in memory comes beside the bindings as bytes, which
 `access.rs` puts in them as a `Document`. When a recipe does not parse, `recipe_fault.rs` names each declaration at fault and
-repairs a copy, so that the rest can still be checked. `access.rs` works out which files the run may read and write. `available_memory.rs`
+repairs a copy, so that the rest can still be checked. `access.rs` works out which files the run may read and write. `real_path.rs`
+resolves links for it and spells Windows paths the ordinary way. `available_memory.rs`
 helps `model.rs` set the default run limits.
 
 **2. Check the recipe.** `validation/loading.rs` refuses a document with a repeated key
@@ -137,7 +138,8 @@ the order of the recipe and file by file, although they were read at the same ti
 - `loading.rs` has what reading a source gives, and reads one from a database server. `files.rs`
   opens a file or takes the bytes of a `Document` as they are, and `budgets.rs` checks the byte
   limits shared across sources.
-- `xlsx.rs` names columns and words the errors of Calamine. `sqlite.rs` refuses a database that is being
+- `xlsx.rs` names columns, takes the cells of a sheet from Calamine within the limits, and words
+  its errors. `sqlite.rs` refuses a database that is being
   written, and opens one and asks it for tables, for `by_column/tables.rs` and for `inspect`. `csv.rs` takes a CSV file apart one record at a time, for
   `by_column/csv.rs` and for `inspect`, and `json.rs` has what both know of JSON documents.
   `snapshots.rs` opens each database once, and every connection shares its bytes.
@@ -145,7 +147,8 @@ the order of the recipe and file by file, although they were read at the same ti
   and executes pushed eligibility filters and lookup key transfers.
   `columnar.rs` opens Parquet and Arrow IPC files and checks their columns, for
   `by_column/arrays.rs` and for `inspect`.
-  `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates.
+  `columnar_ipc.rs` checks IPC message sizes before the Arrow reader allocates, and
+  `parquet_int96.rs` refuses old Parquet timestamps that the reader would get wrong.
   The optional `snowflake.rs` adapter reads an ordered table projection through a named connection profile (it does not currently execute pushed filters at the source).
   `ndjson.rs` turns lines into a JSON array for `inspect` and for errors, and `encodings.rs` turns the text of a
   CSV file into UTF-8.
@@ -238,6 +241,7 @@ the finished directory into place in one step.
 | `validation/bound.rs` | `validate` and `explain` with the files a recipe is bound to |
 | `validation/formula.rs`, `levels.rs` | Writing an expression for a person to read, and the level of a nested file each field is read from |
 | `validation/dependencies.rs` | Which declarations each output depends on, for `affected_outputs` and `explain` |
+| `validation/statuses.rs` | Warning about a comparison of `_status` with a word that the rows never have |
 | `validation/declarations.rs`, `values.rs`, `known_names.rs` | Finding a declaration by its ID, checking one value, and suggesting a name |
 | `cancel.rs` | Stopping a run when its caller asks |
 | `record.rs` | How one whole record is held in memory |
@@ -255,7 +259,7 @@ the finished directory into place in one step.
 | `adapters/xlsx_package.rs`, `xlsx_settings.rs`, `xlsx_place.rs`, `xlsx_values.rs` | Checking a workbook, its settings, which cells it reads, and their values |
 | `engine/reading.rs` | Calling `adapters::read_for_run`, recording access and parse timings, and checking data types and pushed eligibility |
 | `engine/totals.rs` | Totals of every numeric column |
-| `engine/unwritten.rs` | Stopping workers once evidence is certain to exceed its limit |
+| `engine/unwritten.rs` | Stopping workers once evidence is certain to exceed a limit, serialized or in memory |
 
 ## Rules that hold everywhere
 
@@ -340,7 +344,14 @@ graph and the Rust toolchain. `third_party/sources.json` pins the native and
 supplemental sources. Run the generator again after a dependency update.
 
 `scripts/ci/qualify.py` checks local evidence. `scripts/release/check_index.py`
-compares uploaded files with it. `scripts/ci/test_release.py` tests both.
+names the wheels of a release and compares files, or what an index lists, with their
+recorded hashes. `scripts/ci/test_release.py` tests both.
+
+`.github/workflows/wheels.yml` builds the wheels of every platform on request, through
+`scripts/ci/linux-wheels.sh` (which `local.sh` also runs) and `scripts/ci/native-wheels.sh`.
+`.github/workflows/publish.yml` uploads the files of one such run.
 
 `scripts/release/replay.py` verifies an installed wheel against the separate
 two-workflow validation folder.
+
+`scripts/bench/node.cjs` times native result delivery and timer delays on Node.

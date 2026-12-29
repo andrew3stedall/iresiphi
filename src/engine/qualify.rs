@@ -18,8 +18,12 @@ pub(super) fn range_interval_valid(rk: &RangeKey, row: Held<'_>) -> Result<bool>
     })
 }
 
-fn range_matches(rk: &RangeKey, left: Held<'_>, right: Held<'_>) -> Result<bool> {
-    let val = left.value(&rk.value).to_value();
+fn range_matches<'a>(
+    rk: &RangeKey,
+    left: &impl Fn(&str) -> ValueRef<'a>,
+    right: Held<'_>,
+) -> Result<bool> {
+    let val = left(&rk.value.name).to_value();
     if matches!(val, Value::Null) {
         return Ok(false);
     }
@@ -66,7 +70,11 @@ pub(super) enum TemporalKey<'a> {
 }
 
 pub(super) fn temporal_key<'a>(row: Held<'a>, name: &str) -> Result<TemporalKey<'a>> {
-    match row.value(name) {
+    temporal_value(row.value(name), name)
+}
+
+pub(super) fn temporal_value<'a>(value: ValueRef<'a>, name: &str) -> Result<TemporalKey<'a>> {
+    match value {
         ValueRef::Date(value) => Ok(TemporalKey::Date(value)),
         ValueRef::Timestamp(value) => Ok(TemporalKey::Timestamp(
             crate::dates::timestamp_epoch_nanos(value)?,
@@ -79,9 +87,17 @@ pub(super) fn temporal_key<'a>(row: Held<'a>, name: &str) -> Result<TemporalKey<
     }
 }
 
-pub(super) fn qualified(rel: &Relationship, left: Held<'_>, right: Held<'_>) -> Result<bool> {
+pub(super) fn qualified<'a>(
+    rel: &Relationship,
+    left: &impl Fn(&str) -> ValueRef<'a>,
+    right: Held<'_>,
+) -> Result<bool> {
     if let Some(v) = &rel.validity {
-        let d = temporal_key(left, &v.date)?;
+        let date = left(&v.date.name);
+        if date == ValueRef::Null {
+            return Ok(false);
+        }
+        let d = temporal_value(date, &v.date.name)?;
         let start = temporal_key(right, &v.valid_from)?;
         let end = match right.value(&v.valid_to) {
             ValueRef::Null => None,
@@ -101,9 +117,9 @@ pub(super) fn qualified(rel: &Relationship, left: Held<'_>, right: Held<'_>) -> 
     ranges_qualified(rel, left, right)
 }
 
-pub(super) fn ranges_qualified(
+pub(super) fn ranges_qualified<'a>(
     rel: &Relationship,
-    left: Held<'_>,
+    left: &impl Fn(&str) -> ValueRef<'a>,
     right: Held<'_>,
 ) -> Result<bool> {
     for rk in &rel.range_keys {

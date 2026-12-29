@@ -1,4 +1,5 @@
 """SQLite reading, shared snapshots, and placement policy through the Python API."""
+import contextlib
 import datetime
 import sqlite3
 import tempfile
@@ -43,7 +44,8 @@ def declaration(eligibility=None):
 
 
 def write_fixture(root):
-    with sqlite3.connect(root / 'sales.sqlite') as db:
+    # `with db` commits but leaves the file open, and Windows deletes no open file.
+    with contextlib.closing(sqlite3.connect(root / 'sales.sqlite')) as db, db:
         db.execute('CREATE TABLE orders (order_no INTEGER, cust TEXT, booked TEXT, net TEXT, open INTEGER)')
         db.executemany('INSERT INTO orders VALUES (?, ?, ?, ?, ?)', ORDERS)
     (root / 'customers.csv').write_text('CustNo,SalesArea\nA,North\nB,North\nC,South\n', encoding='utf-8')
@@ -88,7 +90,7 @@ class SQLiteReading(unittest.TestCase):
             self.assertEqual(snapshots[0], snapshots[2])
 
     def test_shared_sqlite_snapshot_counts_bytes_once(self):
-        with sqlite3.connect(self.root / 'sales.sqlite') as db:
+        with contextlib.closing(sqlite3.connect(self.root / 'sales.sqlite')) as db, db:
             db.execute("INSERT INTO orders VALUES(7,'D','2025-11-02','30.00',1)")
             db.execute('CREATE TABLE customers(CustNo TEXT, SalesArea TEXT, Since TEXT)')
             db.executemany('INSERT INTO customers VALUES(?,?,?)', [

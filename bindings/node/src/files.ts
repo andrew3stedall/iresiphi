@@ -20,6 +20,7 @@ import type {Binding, Data, InMemory, Unnamed} from '../runtime';
 
 /** What a file writes around the digits of a number. `negative` is how it marks one below zero, beside a minus in front. */
 export interface NumberFormat {
+  percent?: 'fraction';
   thousands?: ',' | '.' | ' ' | "'"; decimal?: '.' | ','; symbol?: string; negative?: 'minus' | 'brackets' | 'trailing_minus';
 }
 
@@ -80,7 +81,7 @@ function checked<T extends object>(options: T, allowed: string[]): T {
     if (allowed.includes(key)) continue;
     const names = [...allowed].sort(), away = new Map(names.map(name => [name, distance(key, name)]));
     const [closest] = [...names].sort((a, b) => away.get(a)! - away.get(b)!);
-    throw require('../runtime').failure('INVALID_BINDING', `Unknown option ${key}. Did you mean ${closest}?`, `Use only these options: ${names.join(', ')}.`);
+    throw require('../runtime').failure('INVALID_BINDING', `Unknown option ${key}. Did you mean ${closest}?`, {remediation: `Use only these options: ${names.join(', ')}.`});
   }
   return options;
 }

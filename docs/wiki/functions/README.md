@@ -73,7 +73,7 @@ Each column has:
 | `blank`, `distinct` | Rows with nothing in the column, and how many different values it has. |
 | `samples` | The first three different values, where the policy allows them. |
 
-The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN` and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
+The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS` and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
 
 ### Usage Notes
 

@@ -66,13 +66,18 @@ zero. Rate differences use the invoice date and the state of the sale's store.
 
 ### How relationships resolve
 
-In a relationship, the engine compares `from_keys[i]` with `to_keys[i]` for each key pair. The types must match. A key is a field name or an expression over the record's fields (such as a trimmed code) evaluated before comparison. A null equality key component yields no match. When supplied, validity (`date` or `timestamp`) and range (`decimal`, `int64`, `date`, or `timestamp`) predicates further restrict candidates. Validity uses `start <= value < end`, with a null end meaning open-ended. A from-key such as `a_mapping.item` follows a named to-one relationship before reading the key value. Give distinct roles distinct paths, such as `shipping_region` and `billing_region` to the same region table.
+In a relationship, the engine compares `from_keys[i]` with `to_keys[i]` for each key pair. The types must match. A key is a field name or an expression over the record's fields (such as a trimmed code) evaluated before comparison. A null equality key component yields no match. When supplied, validity (`date` or `timestamp`) and range (`decimal`, `int64`, `date`, or `timestamp`) predicates further restrict candidates. The compared value can be calculated from the starting record's fields, such as a weight converted to kilograms. Each bound is a field of the searched record. A null compared value yields no match. Validity uses `start <= value < end`, with a null end meaning open-ended. A from-key such as `a_mapping.item` follows a named to-one relationship before reading the key value. Give distinct roles distinct paths, such as `shipping_region` and `billing_region` to the same region table.
 
 | Cardinality | What it means |
 | --- | --- |
 | `many_to_one` | Each starting record can resolve to one target. Several starting records can use the same target. |
 | `one_to_one` | Each starting record can resolve to one target, and that target is exclusive to it. |
 | `one_to_many` | Each starting record can have several details. Each detail belongs to one parent for that relationship. |
+
+A detail output takes its parents from the relationship used to create its `.details()` rows.
+In a recipe document, `detail_relationship` names that relationship on an output with
+`detail: true`. A document that omits the name must have exactly one `one_to_many`
+relationship reaching the detail source.
 
 For a to-one lookup, zero qualified candidates give an unmatched result. When several qualify, the lookup can resolve if they agree on every field the recipe reads from that lookup, including downstream keys. Iresiphi records the agreeing candidates. Disagreeing candidates are ambiguous. For `one_to_one`, two starting records claiming the same target are also ambiguous. A strict lookup fails on a cardinality violation. Otherwise, an unresolved lookup leaves the anchor record in the output and dependent values are null. See [Lookup outcomes and evidence](preview.md#unresolved-comparisons) for details.
 

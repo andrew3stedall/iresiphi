@@ -47,6 +47,8 @@ SQLite reads the table with a query instead when:
 
 Each table in a shared SQLite file is read independently, so a fallback to SQLite queries applies only to the table that needed it. The records, values and errors are the same either way.
 
+A generated column can make a value far longer than the file. SQLite may make none, also on the way to a shorter one, that is longer than the file or `limits.field_bytes`, whichever is larger, by more than 1 MiB. The run then stops with `RESOURCE_LIMIT`.
+
 ## Types
 
 SQLite stores each value with its own storage class, whatever the column was declared as. The reader converts by that class and never through a float.

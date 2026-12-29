@@ -173,10 +173,8 @@ and limits; fractional numbers, callbacks and live objects are rejected. Use
 
 Recipe and run handles own their data. `close()` is idempotent and further reads
 raise `HANDLE_CLOSED`. Started runs snapshot their arguments; closing the recipe
-does not cancel them. Batches are copies, limited to 8192 rows per call. Memory
-reports and evidence are materialized in full at completion; use bundle delivery
-for outputs where copying a complete report is too costly. No streaming or
-zero-copy transport is claimed. Bound validate/explain calls are synchronous.
+does not cancel them. Batches are copies, as [Reading a run](#reading-a-run)
+says. Bound validate/explain calls are synchronous.
 
 On JSON and NDJSON bindings, use `allowAbsentFields: ["discount"]` to allow a
 nullable field to be missing from every record of a delivery. An explicit null
@@ -191,3 +189,31 @@ Parsed JSON refuses unsafe whole numbers at any depth. A safe integer can still
 have been rounded from a fraction, and a Number loses trailing zeros. Use bigint
 from the original digits for whole numbers. Only original Buffer or Uint8Array
 bytes preserve the token. Converting an already rounded Number cannot recover it.
+
+### Several runs at once
+
+A run holds one thread of Node's shared pool until it ends, and the pool has four by default.
+File reads, DNS lookups and some cryptography use the same threads, so four runs at once hold
+them up, and a queued run that is aborted waits for a free thread before it rejects. Limit how
+many runs go at once to fewer than the pool has threads. To allow more, set
+`UV_THREADPOOL_SIZE` in the environment before Node starts, for example
+`UV_THREADPOOL_SIZE=8 node review.js`. Each run also uses up to six threads of its own.
+
+A fault inside the library, such as a decoder that fails on a badly damaged file, rejects or
+throws an `IresiphiError` with the code `INTERNAL_ERROR`. It does not end the process.
+
+### Reading a run
+
+Preparing inputs is synchronous. The worker materializes the result in native
+memory. Awaiting the run returns a handle. Each call to `batch` decodes only
+the requested rows synchronously. The default and maximum size for `batch`,
+`batches` and `rows` is the policy's `limits.batch_rows`, clamped to 1–8192.
+A larger request fails even at the end of the table. Iterators advance
+independently and stop with `HANDLE_CLOSED` after close.
+
+`result.close()` releases the rows at once. A result that nothing refers to is released
+when JavaScript next collects garbage, which can be later than you want for large results.
+
+`manifest`, `diagnostics` and `evidence()` copy the entire requested record or
+list synchronously. Prefer a destination for large results. `readBundle` reads
+the whole bundle and converts all its rows on return.

@@ -116,6 +116,12 @@ fn relationship_node(r: &Recipe, rel: &Relationship) -> Json {
     for (via, _) in relationship_reads(r, rel) {
         depends_on.extend(via.iter().map(|id| format!("relationship:{id}")));
     }
+    let reads = |source: &str, key| {
+        key_reads(r, source, key)
+            .into_iter()
+            .map(|(via, field)| json!({"via":via,"field":field}))
+            .collect::<Vec<_>>()
+    };
     let keys: Vec<_> = rel
         .from_keys
         .iter()
@@ -125,11 +131,6 @@ fn relationship_node(r: &Recipe, rel: &Relationship) -> Json {
                 let (via, terminal) = key_path(r, &rel.from, &from.name);
                 return json!({"from":from.name,"to":to.name,"via":via,"field":terminal});
             }
-            let reads = |source: &str, key| {
-                let reads = key_reads(r, source, key).into_iter();
-                let reads = reads.map(|(via, field)| json!({"via":via,"field":field}));
-                reads.collect::<Vec<_>>()
-            };
             json!({
                 "from": from.name,
                 "to": to.name,
@@ -142,16 +143,21 @@ fn relationship_node(r: &Recipe, rel: &Relationship) -> Json {
         .range_keys
         .iter()
         .map(|range| {
-            let (via, terminal) = key_path(r, &rel.from, &range.value);
-            json!({
-                "value": range.value,
-                "via": via,
-                "field": terminal,
+            let mut key = json!({
+                "value": range.value.name,
                 "lower": range.lower,
                 "upper": range.upper,
                 "bounds": range.bounds,
                 "predicate": range_predicate(range),
-            })
+            });
+            if range.value.calculation.is_some() {
+                key["reads"] = json!(reads(&rel.from, &range.value));
+            } else {
+                let (via, terminal) = key_path(r, &rel.from, &range.value.name);
+                key["via"] = json!(via);
+                key["field"] = json!(terminal);
+            }
+            key
         })
         .collect();
     let mut node = json!({
@@ -161,12 +167,17 @@ fn relationship_node(r: &Recipe, rel: &Relationship) -> Json {
         "to": format!("source:{}", rel.to),
         "keys": keys,
         "cardinality": rel.cardinality,
-        "validity": rel.validity.as_ref().map(|v| json!({"date":v.date,"valid_from":v.valid_from,"valid_to":v.valid_to,"predicate":"valid_from <= date < valid_to; null valid_to is open-ended"})),
+        "validity": rel.validity.as_ref().map(|v| json!({"date":v.date.name,"valid_from":v.valid_from,"valid_to":v.valid_to,"predicate":"valid_from <= date < valid_to; null valid_to is open-ended"})),
         "strict": rel.strict,
         "depends_on": depends_on,
     });
     if !range_keys.is_empty() {
         node["range_keys"] = json!(range_keys);
+    }
+    if let Some(v) = &rel.validity
+        && v.date.calculation.is_some()
+    {
+        node["validity"]["reads"] = json!(reads(&rel.from, &v.date));
     }
     if let Some(pm) = &rel.period {
         node["period"] = json!({"key": pm.key, "date": pm.date, "derive": pm.calendar.derivation(),
@@ -255,6 +266,10 @@ fn output_nodes(r: &Recipe, out: &Output, dependencies: &Dependencies, nodes: &m
         "detail": out.detail,
         "output_order": "unspecified",
     });
+    let mut parents = out.detail_relationships(r);
+    if let (Some(rel), None) = (parents.next(), parents.next()) {
+        node["detail_relationship"] = json!(rel.id);
+    }
     if population_output(r, out) {
         node["anchor"] = json!(format!("population:{}", out.anchor));
         node["population"] = json!(format!("population:{}", out.anchor));
@@ -355,6 +370,9 @@ fn measure_node(r: &Recipe, out: &Output, a: &GroupAggregate, anchor_grain: &[St
     node["function"] = json!(a.function);
     node["formula"] = json!(measure_formula(a));
     node["context_reduction"] = json!(a.context);
+    if a.per_line {
+        node["per_line"] = json!(true);
+    }
     if a.hidden {
         node["hidden"] = json!(true);
     }

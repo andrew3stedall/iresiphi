@@ -62,6 +62,7 @@ interface NumberFormat {
   decimal?: '.' | ',';
   symbol?: string;
   negative?: 'minus' | 'brackets' | 'trailing_minus';
+  percent?: 'fraction';
 }
 ```
 
@@ -70,6 +71,7 @@ By default, dates are read as `YYYY-MM-DD`, timestamps as UTC RFC 3339, and numb
 - **`dateFormat`** / **`timestampFormat`**: Explicit pattern string using `YYYY`, `YY` (always 2000–2099), `MM`, `M`, `MMM`, `MMMM`, `DD`, `D`, `HH`, `H`, `hh`, `h`, `A` (`AM`/`PM`), `mm`, `ss`, `S`, `Z`, plus literal separators. `dateFormat` validates any time part and keeps only the calendar date; `timestampFormat` preserves time and offset.
 - **`timezone`**: IANA zone name (such as `'UTC'` or `'Australia/Sydney'`) or fixed offset (`'+10:00'`) used to interpret offset-free timestamps or Excel timestamp serials.
 - **`numberFormat`**: `thousands` grouping separator, `decimal` mark (default `'.'`), ignored currency `symbol` (no digits/signs/brackets), and `negative` form (`'minus'` default, `'brackets'` for `(10)`, or `'trailing_minus'` for `10-`).
+- For decimal fields, `numberFormat: {percent: 'fraction'}` reads `12.5%` as `0.125`. Unmarked values keep their scale. Existing `symbol: '%'` bindings strip the sign and keep the number.
 - Pass a single value to apply to every field of that type, or an object `{fieldName: rule}` for per-field formats. Any value not matching its declared format stops the run with record and field details.
 
 ```ts
@@ -248,12 +250,12 @@ rsp.xlsx(
 - **`options.sheet`** *(required unless `range` is set)*: Exact worksheet name (`string`) or 1-based worksheet position (`number`, counting worksheets only). Combining `sheet` with `range` disambiguates sheet-scoped named ranges.
 - **`options.range`** *(required unless `sheet` is set)*: Exact name of a defined name (named range) or Excel table. Only cells inside the range are read, and `headerRow` counts from its first row.
 - **`options.headerRow`** *(optional, default `1`)*: 1-based header row index.
-- **`options.decimalQuantization`** *(optional)*: Explicit `{scale: 0..38, rounding}` rule required for any `decimal()` field stored in binary Excel numeric cells (otherwise fails with `XLSX_QUANTIZATION_REQUIRED`).
+- **`options.decimalQuantization`** *(optional)*: Explicit `{scale: 0..38, rounding}` rule (`rounding` is one of the [rounding modes](../classes/expr.md#rounding-modes)) required for any `decimal()` field stored in binary Excel numeric cells (otherwise fails with `XLSX_QUANTIZATION_REQUIRED`).
 - **`options.excelDates`** *(optional)*: List of `date()` or `timestamp()` field names stored as Excel serial date numbers (timestamp serials also require `timezone`, and are rounded to the millisecond).
 - **`options.leaveOut`** *(optional)*: Non-record row filter ([`LeaveOut`](#leaveout)).
 - **`options.dateFormat`, `timestampFormat`, `timezone`, `numberFormat`** *(optional)*: Parsing rules for text cells or offset-free timestamps ([`Formats`](#formats)).
 
-Formulas are never evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`), and error cells fail with `XLSX_CELL_ERROR`.
+Formulas are never evaluated; formula cells require an unambiguous stored cached value (`FORMULA_CACHE_MISSING` / `FORMULA_CACHE_UNCERTAIN`), and error cells fail with `XLSX_CELL_ERROR`. A field that would read a merged cell other than the top-left one fails with `XLSX_MERGED_CELL`.
 
 #### Example
 
@@ -447,7 +449,7 @@ rsp.inspect(
 | `rows`, `left_out` | Record count (`bigint`) and count of rows skipped by `leaveOut`. |
 | `columns` | Array of `ColumnContents`: `name`, `reads_as` (ordered `Reading[]` with `{type, date_format?, number_format?, excel_dates?, decimal_quantization?}`), `nearly` (type matching >= 80% when only text reads all), `stored` (storage-class counts, omitted for CSV), `blank`, `distinct`, and optional `samples`. |
 | `key` | `{unique, repeated, blank, places}` when every column of `settings.key` exists on the table. |
-| `notes` | Warnings (`POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `SCHEMA_ONLY`), each with `{code, message, remediation, places?}`. |
+| `notes` | Warnings (`POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `SCHEMA_ONLY`), each with `{code, message, remediation, places?}`. |
 
 #### Example
 

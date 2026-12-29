@@ -13,6 +13,7 @@ use super::super::pieces::{Failure, Progress};
 use super::super::takes::{Take, boxed};
 use super::super::{Checked, GiveUp, Read};
 use super::ArrayReader;
+use crate::adapters::schemas::UnreadNames;
 use crate::columns::{Form, Part};
 use crate::model::*;
 use arrow_array::{Array, RecordBatch};
@@ -39,15 +40,18 @@ impl ArrayReader<'_> {
         file: usize,
         most: usize,
         progress: &Progress,
-    ) -> Read<(Vec<Part>, Option<Failure>)> {
+    ) -> Read<(Vec<Part>, Option<Failure>, UnreadNames)> {
         let takes = self.fields();
         let takes = takes.map(|(name, field)| Take::new(name, field, self.formats));
         let mut records = OneByOne::new(takes.collect(), (file, 0), progress);
+        let mut unread = Default::default();
         let read = || -> Checked<bool> {
             check_cancel(self.cancel).map_err(boxed)?;
             let (source, limits) = (self.source, self.limits);
             let opened = columnar::open(binding, bytes, Some(source), false, limits, self.cancel);
-            for batch in opened.map_err(boxed)?.1 {
+            let (schema, batches) = opened.map_err(boxed)?;
+            unread = self.unread_columns(&schema);
+            for batch in batches {
                 check_cancel(self.cancel).map_err(boxed)?;
                 let batch = batch.map_err(boxed)?;
                 self.batch_by_record(&batch, binding.adapter, most, &mut records)?;
@@ -67,7 +71,8 @@ impl ArrayReader<'_> {
             Ok(Err(error)) => (Some(error), None),
             Err(panic) => (Some(boxed(invalid(binding.adapter))), Some(panic)),
         };
-        Ok(records.finish(stop, panic))
+        let (parts, failure) = records.finish(stop, panic);
+        Ok((parts, failure, unread))
     }
 
     fn batch_by_record(

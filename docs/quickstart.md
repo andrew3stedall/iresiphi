@@ -18,9 +18,19 @@ shapes, and no single one has the answer:
 
 ## Install
 
-You need Linux x86_64 with glibc 2.28 or later and CPython 3.12 or 3.13. A source
-checkout also builds for CPython 3.14. See the [support matrix](support.md) for everything
+You need Linux x86_64 with glibc 2.28 or later and CPython 3.12 to 3.15. See the [support matrix](support.md) for everything
 else.
+
+### From PyPI
+
+Copy [`examples/quickstart/fpl.py`](../examples/quickstart/fpl.py) into a new directory, and
+run there:
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/pip install iresiphi==0.1.0
+.venv/bin/python fpl.py
+```
 
 ### From a source checkout
 
@@ -33,27 +43,9 @@ python3.12 -m venv .venv
 .venv/bin/python examples/quickstart/fpl.py
 ```
 
-Use `python3.13` or `python3.14` for those versions. `pip` invokes the pinned `maturin`
+Use `python3.13`, `python3.14` or `python3.15` for those versions. `pip` invokes the pinned `maturin`
 build backend in `pyproject.toml` to compile the Rust extension; the first source build
 takes several minutes.
-
-### From a release wheel
-
-Take the wheel for your Python and the release's `SHA256SUMS` file from the release
-record, and copy [`examples/quickstart/fpl.py`](../examples/quickstart/fpl.py) from the
-release's source into the same directory:
-
-```sh
-mkdir fpl && cd fpl
-python3.12 -m venv .venv
-grep cp312 SHA256SUMS | sed 's|ci-artifacts/dist/||' | sha256sum -c
-.venv/bin/pip install iresiphi-0.1.0-cp312-cp312-manylinux_2_28_x86_64.whl
-.venv/bin/python fpl.py
-```
-
-`SHA256SUMS` lists every file of the release under `ci-artifacts/dist/`, where the
-release checks built them; the `sed` drops that directory so `sha256sum` checks the
-wheel in the current directory. It must print `OK`.
 
 In either setup, the installed package has no Python dependencies.
 

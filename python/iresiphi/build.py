@@ -167,7 +167,7 @@ def divide(left, right, scale, rounding="half_even", on_zero="error"):
 
 
 def quantize(expr, scale, rounding="half_even"):
-    """Explicit decimal quantization; ``rounding`` is ``half_even``, ``toward_zero``, ``ceiling`` or ``away_from_zero``."""
+    """Explicit decimal quantization; ``rounding`` is ``half_even``, ``toward_zero``, ``ceiling``, ``away_from_zero`` or ``half_away_from_zero``."""
     return {"op": "quantize", "expr": expr, "scale": scale, "rounding": rounding}
 
 
@@ -448,7 +448,8 @@ def column(name, expr):
 
 
 def output(id, anchor, columns, eligibility=None, filter=None, detail=False,
-           group_by=(), aggregates=(), complete=(), allocations=(), computed=(), stack=(), *, windows=(), graduated=()):
+           group_by=(), aggregates=(), complete=(), allocations=(), computed=(), stack=(), *, windows=(), graduated=(),
+           detail_relationship=None):
     declared = {"id": id, "anchor": anchor, "columns": _list(columns)}
     if eligibility is not None:
         declared["eligibility"] = eligibility
@@ -456,6 +457,8 @@ def output(id, anchor, columns, eligibility=None, filter=None, detail=False,
         declared["filter"] = filter
     if detail:
         declared["detail"] = True
+    if detail_relationship is not None:
+        declared["detail_relationship"] = detail_relationship
     if group_by:
         declared["group_by"] = _list(group_by)
     if aggregates:

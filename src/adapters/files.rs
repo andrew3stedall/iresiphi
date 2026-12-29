@@ -192,20 +192,24 @@ pub(super) fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Resul
         return Err(err("POLICY_DENIED", "parent path components are forbidden"));
     }
     for root in roots_for(roots, &absolute) {
-        let root = read_root(root, &absolute)?;
-        if !absolute.starts_with(&root) {
+        // Compared as written: a real path can be spelled another way, as `RUNNER~1` is.
+        let Ok(relative) = absolute.strip_prefix(root) else {
             continue;
-        }
-        let relative = absolute.strip_prefix(&root).map_err(io_error)?;
+        };
         if relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
         {
             return Err(err("SOURCE_ACCESS", "source must be a regular file"));
         }
-        let mut current = root.clone();
-        for component in relative.components() {
+        let root = read_root(root, &absolute)?;
+        let mut current = PathBuf::new();
+        for component in absolute.components() {
             current.push(component.as_os_str());
+            // A drive by itself is not a file that can be looked up.
+            if matches!(component, Component::Prefix(_)) {
+                continue;
+            }
             let metadata = std::fs::symlink_metadata(&current).map_err(access_error)?;
             if metadata.file_type().is_symlink() || is_windows_reparse(&metadata) {
                 return Err(err("POLICY_DENIED", "source path contains a reparse point"));
@@ -233,27 +237,9 @@ pub(super) fn open_permitted(path: &Path, roots: &[std::path::PathBuf]) -> Resul
         if length == 0 || length >= final_path.len() {
             return Err(io_error(std::io::Error::last_os_error()));
         }
-        let mut final_path = std::ffi::OsString::from_wide(&final_path[..length]);
-        let text = final_path.to_string_lossy().into_owned();
-        let normalized = text
-            .strip_prefix("\\\\?\\UNC\\")
-            .map(|tail| format!("\\\\{tail}"))
-            .or_else(|| text.strip_prefix("\\\\?\\").map(str::to_owned))
-            .unwrap_or(text);
-        final_path = normalized.into();
-        let final_text = final_path.to_string_lossy();
-        let root_folded = root
-            .to_string_lossy()
-            .trim_end_matches(['\\', '/'])
-            .to_lowercase();
-        let final_folded = final_text.to_lowercase();
-        let contained = final_folded == root_folded
-            || (final_folded.starts_with(&root_folded)
-                && final_folded
-                    .as_bytes()
-                    .get(root_folded.len())
-                    .is_some_and(|byte| *byte == b'\\' || *byte == b'/'));
-        if !contained {
+        // Both are real paths as Windows spells them.
+        let final_path = PathBuf::from(std::ffi::OsString::from_wide(&final_path[..length]));
+        if !final_path.starts_with(&root) {
             return Err(err(
                 "POLICY_DENIED",
                 "source lies outside allowed read roots",

@@ -350,7 +350,13 @@ fn hash_ignores_key_order_whitespace_and_annotations_but_not_meaning() {
     // Every declared rounding mode produces a distinct hash and round-trips canonically,
     // while undeclared rounding names are rejected.
     let mut hashes = std::collections::BTreeSet::new();
-    for mode in ["half_even", "toward_zero", "ceiling", "away_from_zero"] {
+    for mode in [
+        "half_even",
+        "toward_zero",
+        "ceiling",
+        "away_from_zero",
+        "half_away_from_zero",
+    ] {
         let mut doc = document();
         *doc.pointer_mut("/features/0/expr/rounding").unwrap() = json!(mode);
         let recipe = load(&doc).unwrap();

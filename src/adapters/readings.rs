@@ -209,10 +209,10 @@ static DATES: LazyLock<Vec<KnownDate>> = LazyLock::new(|| {
 /// stands before one that it starts or ends with.
 const SYMBOLS: &[&str] = &[
     "US$", "AU$", "NZ$", "CA$", "HK$", "A$", "C$", "S$", "R$", "$", "€", "£", "¥", "₹", "₩", "₺",
-    "₽", "฿", "₫", "₪", "₴", "₦", "%", "AUD", "USD", "EUR", "GBP", "NZD", "CAD", "JPY", "CNY",
-    "INR", "CHF", "SEK", "NOK", "DKK", "SGD", "HKD", "ZAR", "BRL", "MXN", "PLN", "CZK", "HUF",
-    "TRY", "THB", "IDR", "MYR", "PHP", "KRW", "AED", "SAR", "kr.", "kr", "zł", "Kč", "Ft", "Rs.",
-    "Rs", "RM",
+    "₽", "฿", "₫", "₪", "₴", "₦", "AUD", "USD", "EUR", "GBP", "NZD", "CAD", "JPY", "CNY", "INR",
+    "CHF", "SEK", "NOK", "DKK", "SGD", "HKD", "ZAR", "BRL", "MXN", "PLN", "CZK", "HUF", "TRY",
+    "THB", "IDR", "MYR", "PHP", "KRW", "AED", "SAR", "kr.", "kr", "zł", "Kč", "Ft", "Rs.", "Rs",
+    "RM",
 ];
 
 /// The number formats a column can still have. Which separators it uses are tried side by
@@ -226,6 +226,8 @@ struct Numbers {
     comma_shown: bool,
     /// The first values with a comma that can mark thousands or decimals, as in `1,250`.
     comma_places: Vec<String>,
+    marked_percent: bool,
+    unmarked_number: bool,
 }
 
 /// What a comma marks in a number.
@@ -294,6 +296,7 @@ impl Numbers {
                         thousands,
                         decimal,
                         symbol: None,
+                        percent: false,
                         negative: Negative::Minus,
                     };
                     formats.push(way(format, false, false));
@@ -305,6 +308,8 @@ impl Numbers {
             comma: false,
             comma_shown: false,
             comma_places: Vec::new(),
+            marked_percent: false,
+            unmarked_number: false,
         }
     }
 
@@ -314,6 +319,7 @@ impl Numbers {
         }
         // Every format reads a short run of digits as the same whole number.
         if (1..=18).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()) {
+            self.unmarked_number = true;
             return;
         }
         self.comma |= text.contains(',');
@@ -324,6 +330,14 @@ impl Numbers {
             let fits = plain
                 .as_deref()
                 .is_some_and(|plain| crate::scalar::plain_text(plain).is_ok());
+            if fits {
+                if text.contains('%') {
+                    self.marked_percent |=
+                        way.format.percent || way.format.symbol.as_deref() == Some("%");
+                } else {
+                    self.unmarked_number = true;
+                }
+            }
             way.whole &= !fits || plain.is_some_and(|plain| plain.parse::<i64>().is_ok());
             match way.comma() {
                 Some(Comma::Thousands) => as_thousands = fits,
@@ -351,11 +365,12 @@ impl Numbers {
         if text.trim_start_matches('-').bytes().all(bare) {
             return;
         }
-        let mut found = (symbol.clone(), negative);
-        if symbol.is_none() {
-            let inner = text.trim_matches(['-', '+', '(', ')', ' ', '\u{a0}']);
+        let inner = text.trim_matches(['-', '+', '(', ')', ' ', '\u{a0}']);
+        let mut found = (symbol.clone(), negative, way.format.percent);
+        if symbol.is_none() && !way.format.percent {
             let symbol = |s: &&&str| inner.starts_with(**s) || inner.ends_with(**s);
             found.0 = SYMBOLS.iter().find(symbol).map(|s| s.to_string());
+            found.2 = found.0.is_none() && inner.ends_with('%');
         }
         if negative == Negative::Minus {
             if text.contains('(') {
@@ -364,12 +379,13 @@ impl Numbers {
                 found.1 = Negative::TrailingMinus;
             }
         }
-        if found == (symbol, negative) {
+        if found == (symbol, negative, way.format.percent) {
             return;
         }
         let with_found = |way: &NumberWay| NumberFormat {
             symbol: found.0.clone(),
             negative: found.1,
+            percent: found.2,
             ..way.format
         };
         let tried = self.formats.iter().filter(|way| !way.declared);
@@ -521,6 +537,10 @@ impl Readings {
         })
     }
 
+    pub(super) fn mixed_percentages(&self) -> bool {
+        self.numbers.marked_percent && self.numbers.unmarked_number
+    }
+
     /// Try every way that is left on the next value, which is at `place`.
     pub(super) fn see(&mut self, cell: Cell<'_>, place: &dyn Fn() -> String) {
         self.values += 1;
@@ -548,6 +568,7 @@ impl Readings {
             // A number that needs no format is read beside text that does.
             Stored::Number => {
                 let fits = reads(adapter, cell, &Type::Decimal, Format::Plain).is_some();
+                self.numbers.unmarked_number |= fits;
                 let whole = reads(adapter, cell, &Type::Int64, Format::Plain).is_some();
                 self.numbers.formats.retain_mut(|way| {
                     way.whole &= !fits || whole;

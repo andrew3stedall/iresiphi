@@ -61,6 +61,7 @@ pub(super) fn coordinate(text: &str) -> Result<(usize, usize)> {
 /// Workbook facts established by preflight that calamine does not expose.
 pub(super) struct XlsxPreflight {
     pub(super) has_formulas: bool,
+    pub(super) has_merges: bool,
     /// A workbook part asks consumers to recalculate on load, so stored formula
     /// results are placeholders whose presence cannot be trusted.
     pub(super) full_calc_on_load: bool,
@@ -95,6 +96,7 @@ pub(super) fn xlsx_preflight(
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| err("INVALID_XLSX", e.to_string()))?;
     let mut found = XlsxPreflight {
         has_formulas: false,
+        has_merges: false,
         full_calc_on_load: false,
     };
     for i in 0..archive.len() {
@@ -114,6 +116,7 @@ pub(super) fn xlsx_preflight(
         let data = expand(&mut entry, size, limits, expanded, cancel)?;
         if let Some(part) = inspect_part(&name, &data, limits, cancel)? {
             found.has_formulas |= part.has_formulas;
+            found.has_merges |= part.merged_to > 0;
             found.full_calc_on_load |= part.full_calc_on_load;
         }
     }
@@ -209,6 +212,8 @@ pub(super) struct Part {
     pub(super) is_worksheet: bool,
     is_workbook: bool,
     pub(super) has_formulas: bool,
+    /// The last row that a merged range reaches, counted from 1. None is 0.
+    pub(super) merged_to: usize,
     pub(super) full_calc_on_load: bool,
     /// Extent of the cells seen, and how many there are.
     max_row: usize,
@@ -328,6 +333,13 @@ impl Part {
                 }
             }
             "c" if self.is_worksheet => self.start_cell(element, empty, limits)?,
+            "mergeCell" if self.is_worksheet => {
+                // A range that cannot be read may reach any row.
+                let range = xml_attr(element, "ref")?;
+                let end = range.as_deref().and_then(|range| range.rsplit(':').next());
+                let row = end.and_then(|end| coordinate(end).ok());
+                self.merged_to = self.merged_to.max(row.map_or(usize::MAX, |(row, _)| row));
+            }
             "f" => {
                 self.has_formulas = true;
                 if let Some(cell) = &mut self.cell {

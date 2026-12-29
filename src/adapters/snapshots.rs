@@ -54,7 +54,7 @@ pub(super) fn open_databases(
             let bytes = sqlite::read_settled(path, &policy.allowed_read_roots, read);
             let bytes = bytes.map_err(subject)?;
             let image = Bytes::from(Arc::unwrap_or_clone(bytes));
-            database.insert(sqlite::open(&image).map_err(subject)?);
+            database.insert(sqlite::open(&image, &policy.limits).map_err(subject)?);
         }
     }
     Ok(databases)

@@ -36,6 +36,7 @@ use super::{
     loading::{Outcome, SourceReader},
     micros,
     ndjson::source_of_lines,
+    schemas::UnreadNames,
     snapshots::{document_keys, nested_owners},
     sqlite, tag_source,
     xlsx_settings::{XlsxSettings, xlsx_settings},
@@ -546,6 +547,14 @@ impl Reader<'_> {
             }
         }
     }
+
+    fn unread_columns(&mut self) -> Vec<UnreadNames> {
+        match self {
+            Self::Csv(reader) => vec![reader.unread_columns()],
+            Self::Json(reader) => reader.unread_columns(),
+            _ => unreachable!("these files have their own reader"),
+        }
+    }
 }
 
 /// One group while it is being read.
@@ -599,6 +608,7 @@ struct ReadOf {
     workbook: Option<Workbook>,
     /// How many records a database says each source has. Empty for other files.
     counts: Vec<usize>,
+    unread_columns: Vec<UnreadNames>,
     object_version: Option<serde_json::Value>,
 }
 
@@ -612,6 +622,7 @@ impl ReadOf {
             parse_us: 0,
             workbook: None,
             counts: Vec::new(),
+            unread_columns: Vec::new(),
             object_version: None,
         }
     }
@@ -630,6 +641,7 @@ struct Workbook {
     recalculates: bool,
     /// Those of its sheet, if it has any.
     formulas: Option<Arc<Formulas>>,
+    unread_columns: UnreadNames,
 }
 
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -800,6 +812,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             None => self.new_reader()?,
         };
         let unopened = failure.is_some();
+        let mut unread_columns = Vec::with_capacity(places.len());
         let mut read = 0;
         for (file, place) in opened.zip(&places) {
             let mark = match self.group.layout {
@@ -812,6 +825,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                 Ok(()) => reader.document(padded, place.len() - mark, file)?,
                 Err(error) => Some(Failure::of(error)),
             };
+            unread_columns.push(reader.unread_columns());
             if found.is_some() {
                 failure = found;
                 break;
@@ -820,15 +834,18 @@ impl<'a, 'r> Reading<'a, 'r> {
         let parts = reader.parts();
         let parse_us = micros(parsing) / count;
         let files = places.iter().zip(fingerprints).take(read);
-        let files = files.map(|(place, fingerprint)| ReadOf {
-            size: place.len(),
-            fingerprint,
-            access_us,
-            parse_us,
-            workbook: None,
-            counts: Vec::new(),
-            object_version: None,
-        });
+        let files = files
+            .zip(unread_columns)
+            .map(|((place, fingerprint), unread_columns)| ReadOf {
+                size: place.len(),
+                fingerprint,
+                access_us,
+                parse_us,
+                workbook: None,
+                counts: Vec::new(),
+                unread_columns,
+                object_version: None,
+            });
         let mut files: Vec<_> = files.collect();
         if unopened && read == places.len() {
             files.push(ReadOf::unread(0));

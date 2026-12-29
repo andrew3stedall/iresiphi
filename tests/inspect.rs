@@ -108,6 +108,16 @@ fn column(values: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn inspect_suggests_fractional_percentages_and_reports_mixed_values() {
+    let table = csv(json!({}), &[], "rate\n12.5%\n0.05\n");
+    assert_eq!(
+        table["columns"][0]["reads_as"][0]["number_format"],
+        json!({"percent":"fraction"})
+    );
+    assert_eq!(codes(&table), ["MIXED_PERCENTAGES"]);
+}
+
+#[test]
 fn every_format_that_fits_is_reported_and_none_is_chosen() {
     for (values, expected) in [
         (&["2026-12-31"][..], &["date"][..]),

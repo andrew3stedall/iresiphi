@@ -1,6 +1,6 @@
 # Iresiphi 0.1.0 release notes
 
-Status: release candidate (`187775a`), with post-RC changes on `main` listed below. Not yet published; requalify a new candidate commit before uploading if those changes ship in 0.1.0.
+Status: release candidate (`6bb2c52`). On TestPyPI, not yet on PyPI.
 
 Iresiphi 0.1.0 is an alpha developer preview of reusable recipes. A recipe connects datasets
 in their native layouts and states what each record is, how records relate, which
@@ -10,8 +10,9 @@ run each stage yourself or keep intermediate datasets.
 
 ## Install
 
-`pip install iresiphi`, on Linux x86_64 with glibc 2.28 or later and CPython 3.12 or
-3.13. No other platform or Python version has a published file. See the
+`pip install iresiphi`, with CPython 3.12 to 3.15 on Linux x86_64 with glibc 2.28 or
+later. Linux ARM64, macOS on Apple Silicon and Windows x86_64 have experimental wheels.
+No other platform or Python version has a published file. See the
 [support matrix](../../support.md).
 
 ## In this release
@@ -32,8 +33,11 @@ run each stage yourself or keep intermediate datasets.
 - Review: `explain` and the saved document's diff show what a recipe change affects.
 - Admission limits on every run, set by its policy.
 
-## Changed since the release candidate (`187775a`)
+## Changed since the first candidate (`187775a`, never published)
 
+- Newly authored detail outputs record their parent relationship. Saved detail outputs
+  without `detail_relationship` keep their hash when exactly one parent relationship
+  reaches the anchor. If several reach it, add `detail_relationship` to resolve validation.
 - Recipe hashes change for recipes that list populations, complete relationships or
   inherited fields out of order, or list a complete relationship more than once.
 - `validate` in Python and TypeScript refuses a `data_checks` (`dataChecks`) word other
@@ -72,11 +76,18 @@ run each stage yourself or keep intermediate datasets.
   or `storage: {"prefix": true}` on object-reading file adapters), and Snowflake bindings
   accept only `profile`, `database`, `schema`, `table`, and `timezone` (auth settings
   live in the profile TOML).
+- PostgreSQL bindings reject `authority_host` and `imds_endpoint`. Azure endpoints come from
+  `AZURE_AUTHORITY_HOST`, `AZURE_IMDS_ENDPOINT` and `IDENTITY_ENDPOINT` in the environment,
+  must use `https` unless they are on the machine itself, and are asked only after the
+  policy allows the database target or socket ([support matrix](../../support.md#postgresql-limits)).
+- For PostgreSQL, read roots also apply to the service file, the `pgpass` file and
+  `AZURE_FEDERATED_TOKEN_FILE` when the environment or the home directory names them. A policy
+  that lists its own roots has to list these too.
 
 ## Experimental
 
 These are implemented on `main` but not released as supported: the TypeScript/Node
-binding, the Rust crate, CPython 3.14 and local `cp312-abi3` source wheels, Windows
+binding, the Rust crate, local `cp312-abi3` source wheels, Windows
 x86_64 / Linux ARM64 / macOS Apple Silicon source builds, Parquet and Arrow IPC files,
 PyArrow/pandas/Polars dataframes (`arrow_table`), cloud object storage (`az://`,
 `abfss://`, `s3://`, `gs://`) and PostgreSQL. The wheels include experimental PostgreSQL
@@ -103,5 +114,6 @@ The PyPI wheels have no Snowflake connector. It requires the `snowflake` source 
 ## Evidence
 
 - [Pilot qualification](pilot-qualification.md) and [Final qualification](final-qualification.md)
-- [Two-workflow validation](two-workflow-validation.md)
+- [Release rehearsal](rehearsal.md) and [workflow replay](replay.md)
+- [Two-workflow validation](two-workflow-validation.md) of the pilot
 - [Go/no-go record](go-no-go.md)

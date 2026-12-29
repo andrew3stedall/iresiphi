@@ -4,12 +4,13 @@ Native Windows x86_64 support is implemented for the Rust crate, Python
 binding, and Node.js addon. The Rust library, Python feature, and Rust test
 sources have been cross-checked for `x86_64-pc-windows-gnu` from Linux. This
 workspace has not run the code on Windows, so treat native Windows builds as
-experimental until the test commands below pass on a Windows machine. No Windows
-packages are published.
+experimental until the test commands below pass on a Windows machine. The
+[Wheels workflow](ci.md#wheels-for-every-platform) builds Windows wheels and runs the
+Python suite on them. It does not run the Rust or Node checks.
 
 ## Build and install
 
-Use 64-bit Windows, CPython 3.12, 3.13 or 3.14, Rust 1.94.0, and the Visual Studio
+Use 64-bit Windows, CPython 3.12 to 3.15, Rust 1.94.0, and the Visual Studio
 Build Tools C++ workload. The C++ compiler is needed by bundled native
 dependencies.
 
@@ -21,7 +22,7 @@ py -3.12 -m venv .venv
 python -m pip install -e .
 ```
 
-Use `py -3.13` or `py -3.14` to select that interpreter. The package is built
+Use `py -3.13`, `py -3.14` or `py -3.15` to select that interpreter. The package is built
 locally from the checkout through the pinned `maturin` backend in `pyproject.toml`.
 
 ## Run the checks

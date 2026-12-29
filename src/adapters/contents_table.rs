@@ -371,6 +371,14 @@ impl Table {
             }
         }
         for column in &self.columns {
+            if column.readings.mixed_percentages() {
+                notes.push(Note {
+                    code: "MIXED_PERCENTAGES",
+                    message: format!("{} contains numbers with and without a percent sign", column.name),
+                    remediation: "Check that numbers without the sign already represent fractions. With number_format {\"percent\":\"fraction\"}, 12.5% reads as 0.125 and 0.05 stays 0.05.".into(),
+                    places: Vec::new(),
+                });
+            }
             if let Some(comma) = column.readings.unclear_comma() {
                 notes.push(Note {
                     code: "AMBIGUOUS_NUMBER",

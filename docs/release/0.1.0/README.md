@@ -10,18 +10,21 @@ a different artifact.
 | Candidate | Commit | Record | Use |
 | --- | --- | --- | --- |
 | Pilot | `4828eaf99b84633bd266e546a4f9592c07d3a64b` | [pilot-qualification.md](pilot-qualification.md) | The wheel for the two-workflow validation ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)) |
-| Final | `187775aeee3699bf976b004ffda27653745b9bea` | [final-qualification.md](final-qualification.md), [rehearsal.md](rehearsal.md) | The release candidate: the wheels named in [go-no-go.md](go-no-go.md) |
+| Final | `6bb2c52fb7966a5924f5015fffab247cefeb3fa6` | [final-qualification.md](final-qualification.md), [rehearsal.md](rehearsal.md), [replay.md](replay.md) | The release candidate. [go-no-go.md](go-no-go.md) names the wheels to upload |
 
-## Validation on the pilot wheel
+An earlier candidate, `187775a`, was qualified on 2026-12-19 and never published. Its records
+are in the Git history of these pages.
+
+## History: validation on the pilot wheel
 
 [Two-workflow validation](two-workflow-validation.md): freight line review and
 support minutes against regional targets, written by an author from outside the
 project and checked against independently computed rows
 ([#205](https://github.com/andrew3stedall/iresiphi/issues/205)).
 
-## Pilot handoff
+## History: pilot handoff
 
-The pilot workflows run on this wheel, checked against its recorded checksum before
+The pilot workflows ran on this wheel, checked against its recorded checksum before
 it is installed:
 
 | Wheel | SHA-256 |
@@ -38,5 +41,5 @@ committed.
 - Parquet, Arrow IPC, `arrow_table` and PostgreSQL are experimental. Their
   installed-wheel checks were skipped and are recorded as skipped.
 - The workload timings are single runs on one host, not a benchmark.
-- If a later change touches what the release supports, the final candidate is
-  qualified on its own commit, and any #205 checks it affects are run again.
+- Later changes. The final candidate was qualified on its own commit, and the workflows
+  were [replayed](replay.md) on its wheels.

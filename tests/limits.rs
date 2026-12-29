@@ -478,15 +478,17 @@ fn unknown_size_input_is_counted_while_reading_and_aborts() {
     }
 }
 
-/// Memory results become successful only when their serialized form fits both the
-/// serialized-output and the retained-buffer budgets; the boundary is exact.
+/// Memory results become successful only when their serialized form fits the
+/// serialized-output budget, exactly, and the memory they take fits the retained budget.
 #[test]
 fn memory_results_must_fit_serialized_and_retained_budgets_before_success() {
     let f = fixture();
     let reference = ExecutionContext::default().run(&f.recipe, &f.bindings, &f.policy, &go());
     let bytes = result_bytes(&reference);
     assert_eq!(reference.manifest["retained_result_bytes"], bytes);
-    for name in ["output_bytes", "retained_bytes"] {
+    // Evidence that is kept takes several times its serialized size.
+    for (name, bytes) in [("output_bytes", bytes), ("retained_bytes", held_by(&f))] {
+        assert!(bytes >= result_bytes(&reference));
         let mut policy = f.policy.clone();
         let mut limits = serde_json::to_value(&policy.limits).unwrap();
         limits[name] = json!(bytes);
@@ -499,6 +501,84 @@ fn memory_results_must_fit_serialized_and_retained_budgets_before_success() {
         assert_failed_without_results(&over, "failed", "RESOURCE_LIMIT");
         assert_eq!(over.diagnostics[0].phase.as_str(), "delivery", "{name}");
     }
+}
+
+/// The least `limits.retained_bytes` that the results of `f` fit.
+fn held_by(f: &Fixture) -> usize {
+    let (mut low, mut high) = (0, 16 * MIB);
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        let mut policy = f.policy.clone();
+        policy.limits.retained_bytes = middle;
+        let report = ExecutionContext::default().run(&f.recipe, &f.bindings, &policy, &go());
+        match report.status.as_str().starts_with("succeeded") {
+            true => high = middle,
+            false => low = middle,
+        }
+    }
+    high
+}
+
+/// Many ambiguous lookups stop a run by the memory that their evidence takes, which is
+/// many times its serialized size, and not a run that writes it to a bundle.
+#[test]
+fn evidence_kept_in_memory_counts_at_the_memory_it_takes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let rows = |header: &str, row: &dyn Fn(usize) -> String| {
+        (0..100).fold(header.to_owned(), |text, n| text + &row(n))
+    };
+    std::fs::write(
+        path.join("lines.csv"),
+        rows("id,item\n", &|n| format!("{n},A\n")),
+    )
+    .unwrap();
+    let rates = rows("id,item,rate\n", &|n| format!("{n},A,{n}\n"));
+    std::fs::write(path.join("rates.csv"), rates).unwrap();
+    let source = |id: &str, fields: &[&str]| {
+        let fields: BTreeMap<_, _> = fields
+            .iter()
+            .map(|name| (*name, json!({"path":name,"data_type":{"kind":"string"}})))
+            .collect();
+        json!({"id":id,"identity":["id"],"grain":["id"],"projection":{"fields":fields}})
+    };
+    let recipe = json!({"format_version":"0.1","name":"ambiguous",
+        "sources":[source("lines", &["id","item"]), source("rates", &["id","item","rate"])],
+        "relationships":[{"id":"rate","from":"lines","to":"rates","from_keys":["item"],"to_keys":["item"],"cardinality":"many_to_one"}],
+        "outputs":[{"id":"out","anchor":"lines","columns":[
+            {"name":"rate","expr":{"op":"field","source":"rates","field":"rate","path":["rate"]}}]}]});
+    let recipe = Recipe::from_json(&recipe.to_string()).unwrap();
+    let bindings: Bindings = ["lines", "rates"]
+        .map(|id| {
+            let binding = Binding {
+                path: path.join(format!("{id}.csv")).into(),
+                adapter: Adapter::Csv,
+                settings: BTreeMap::new(),
+            };
+            (id.to_owned(), binding)
+        })
+        .into();
+    let mut policy = Policy {
+        allowed_read_roots: vec![path.clone()],
+        allowed_output_roots: vec![path.clone()],
+        ..Policy::default()
+    };
+    let context = ExecutionContext::default();
+    let kept = context.run(&recipe, &bindings, &policy, &go());
+    assert_eq!(kept.status.as_str(), "succeeded_with_unresolved");
+    let serialized = result_bytes(&kept);
+    policy.limits.retained_bytes = serialized * 3;
+    let failed = context.run(&recipe, &bindings, &policy, &go());
+    assert_failed_without_results(&failed, "failed", "RESOURCE_LIMIT");
+    let message = &failed.diagnostics[0].message;
+    assert!(message.contains("limits.retained_bytes"), "{message}");
+    let bundle = context.run_bundle(&recipe, &bindings, &policy, &path.join("out"), &go());
+    assert_eq!(
+        bundle.status.as_str(),
+        "succeeded_with_unresolved",
+        "{:?}",
+        bundle.diagnostics
+    );
 }
 
 /// The engine pool is a hard, non-spilling reservation budget; the manifest

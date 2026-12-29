@@ -422,6 +422,9 @@ class ExactValues(unittest.TestCase):
             "away_from_zero_positive": (Decimal("1.001"), "away_from_zero", "1.01"),
             "away_from_zero_exact": (Decimal("1.000"), "away_from_zero", "1.00"),
             "away_from_zero_negative": (Decimal("-1.001"), "away_from_zero", "-1.01"),
+            "half_away_from_zero_half": (Decimal("1.005"), "half_away_from_zero", "1.01"),
+            "half_away_from_zero_less": (Decimal("1.001"), "half_away_from_zero", "1.00"),
+            "half_away_from_zero_negative": (Decimal("-1.005"), "half_away_from_zero", "-1.01"),
         }
         columns = [(name, b.quantize(b.lit(value), 2, rounding))
                    for name, (value, rounding, _) in cases.items()]

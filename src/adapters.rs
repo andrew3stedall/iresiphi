@@ -23,6 +23,7 @@ mod leave_out;
 mod loading;
 mod materialize;
 mod ndjson;
+mod parquet_int96;
 mod postgres;
 #[cfg(test)]
 mod reader_cases;
@@ -99,6 +100,9 @@ pub struct SourceRead {
     /// Records in the source. Under a pushed predicate this still counts every
     /// record of the table; `scanned_rows` counts those that were read.
     pub rows: usize,
+    /// Distinct input column names that no declared field reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_columns: Option<UnreadColumns>,
     /// Rows that were not read as records, when the binding declares any to leave out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<usize>,
@@ -120,6 +124,17 @@ pub struct SourceRead {
     /// cloud object ETags, or Time Travel timestamps), never containing credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<serde_json::Value>,
+}
+
+/// Column coverage over the files read for one source.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct UnreadColumns {
+    pub count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<String>>,
+    /// The count is a lower bound when the bounded name collection filled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// What was read of one file of a source that has several.

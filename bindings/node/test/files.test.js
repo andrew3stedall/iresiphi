@@ -328,6 +328,15 @@ test('inspect says how to read a file', async t => {
   await assert.rejects(rsp.inspect({path: sales, adapter: 'text'}), {code: 'UNSUPPORTED_ADAPTER'});
 });
 
+// The library that decodes this Arrow file panics on it, which must not end the process.
+test('a file that a decoder panics on is an error', async () => {
+  const file = rsp.arrow('test/fixtures/damaged.arrow');
+  await assert.rejects(rsp.inspect(file), {name: 'IresiphiError', code: 'INTERNAL_ERROR'});
+  await assert.rejects(rsp.run(recipe, {items: file}), {name: 'IresiphiError', code: 'INTERNAL_ERROR'});
+  const validate = () => recipe.validate({items: file}, undefined, 'full');
+  assert.throws(validate, {name: 'IresiphiError', code: 'INTERNAL_ERROR'});
+});
+
 test('inspect lists the sheets and tables that a run needs by name', async t => {
   const {root} = temporary(t);
   const file = path.join(root, 'a.sqlite'), database = new DatabaseSync(file);
@@ -355,4 +364,24 @@ describe('the README example', () => {
     assert.equal(execFileSync(process.execPath, ['--require', path.resolve('test/fixtures/fpl_api.js'), 'fpl.js'], {cwd: root, encoding: 'utf8'}),
       expected.replaceAll('None', 'null'));
   });
+});
+
+test('a run keeps its batch limit through EOF and both pipeline paths', async t => {
+  const {root, files, write} = temporary(t);
+  write('items.csv', 'id,amount\na,1\nb,2\nc,3\nd,4\n');
+  const policy = {limits: {batch_rows: 3}};
+  const pipeline = rsp.plan(recipe, files, policy);
+  const delivery = await pipeline.run(path.join(root, 'result'));
+  for (const result of [await rsp.run(recipe, files, policy), await pipeline.collect(), delivery]) {
+    assert.throws(() => result.batch('out', 4, 4), {code: 'RESOURCE_LIMIT', check: 'budget', remediation: /fewer rows/, loosens: /limits\.batch_rows/});
+    assert.throws(() => result.batch('out', 0, 0), {code: 'INVALID_ARGUMENT'});
+    if (result !== delivery) {
+      assert.deepEqual([...result.batches('out')].map(rows => rows.length), [3, 1]);
+      const a = result.rows('out'), b = result.rows('out');
+      assert.deepEqual(a.next(), b.next());
+      result.close();
+      assert.throws(() => a.next(), {code: 'HANDLE_CLOSED'});
+    }
+    result.close();
+  }
 });

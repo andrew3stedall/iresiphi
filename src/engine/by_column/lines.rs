@@ -105,9 +105,8 @@ impl<'a> ColumnPlan<'a> {
         if plan.inputs.full_evidence() {
             (0..anchor.len()).for_each(&mut mark);
         }
-        if let Some(parents) = &plan.parents {
-            let of = |record: usize| parents.iter().map(move |(_, lines)| lines[record].len());
-            let is_odd = |record: &usize| of(*record).sum::<usize>() != 1;
+        if let Some((_, parents)) = &plan.parents {
+            let is_odd = |record: &usize| parents[*record].len() != 1;
             (0..anchor.len()).filter(is_odd).for_each(&mut mark);
         }
         let mut tiers = Vec::with_capacity(output.graduated.len());
@@ -373,26 +372,15 @@ impl<'a> ColumnPlan<'a> {
 /// How each of `lines` names the line it belongs to, when they are detail records. A record
 /// without a single one names none.
 fn parents<'a>(plan: &LinePlan<'a>, lines: &Chunk<'_, 'a>) -> Option<Option<Vector>> {
-    let Some(parents) = &plan.parents else {
+    let Some((rel, parents)) = &plan.parents else {
         return Some(None);
     };
-    let records = plan.inputs.records;
-    let held: Vec<_> = parents
-        .iter()
-        .map(|(rel, of)| (rel, of, records.every(&rel.from)))
-        .collect();
+    let held = plan.inputs.records.every(&rel.from);
     let mut names = Building::default();
     for row in 0..lines.rows {
         let record = line_at(&lines.lines, row);
-        let found = held.iter();
-        let mut found = found.flat_map(|(rel, of, held)| {
-            let of = of[record].iter();
-            of.map(move |&line| (rel, held, line as usize))
-        });
-        match (found.next(), found.next()) {
-            (Some((rel, held, line)), None) => {
-                names.push(Cell::String(&plan.parent(rel, held.at(line))))?;
-            }
+        match &parents[record] {
+            [line] => names.push(Cell::String(&plan.parent(rel, held.at(*line as usize))))?,
             _ => names.push(Cell::Null)?,
         }
     }

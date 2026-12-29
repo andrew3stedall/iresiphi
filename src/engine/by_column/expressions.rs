@@ -394,7 +394,7 @@ mod tests {
                 let mut of = |kind: &str| expression(random, kind, depth - 1);
                 let (left, right) = (of(left), of(right));
                 json!({"op": "divide", "left": left, "right": right,
-                    "scale": random.below(5), "rounding": random.one_of(&["half_even", "ceiling"]),
+                    "scale": random.below(5), "rounding": random.one_of(&["half_even", "ceiling", "half_away_from_zero"]),
                     "on_zero": random.one_of(&["null", "error"])})
             }
             (_, "decimal") => match random.below(2) {
@@ -405,7 +405,8 @@ mod tests {
                 _ => {
                     let expr = expression(random, "decimal", depth - 1);
                     json!({"op": "quantize", "expr": expr, "scale": random.below(4),
-                        "rounding": random.one_of(&["half_even", "toward_zero", "away_from_zero"])})
+                        "rounding": random.one_of(&["half_even", "toward_zero", "away_from_zero",
+                            "half_away_from_zero"])})
                 }
             },
             (2..=4, "string") => json!({"op": "join_text", "values": [of("string"), of("string")],
@@ -500,5 +501,78 @@ mod tests {
             }
         }
         assert!(whole > 5900 && failures > 1000, "{whole} {failures}");
+    }
+
+    #[test]
+    fn halves_are_rounded_alike_at_once_and_line_by_line() {
+        let half = |digits: usize| format!("{}.5", "9".repeat(digits));
+        // Half or a quarter of these is often an exact half at some scale. The numbers take
+        // 64 bits, 128 bits and more.
+        let mut texts: Vec<String> = ["0.125", "0.121", "0.135", "2.5", "0.05", "7", "0"]
+            .map(String::from)
+            .into();
+        texts.extend([half(17), half(18), half(37), "9".repeat(38)]);
+        let negative: Vec<String> = texts.iter().map(|text| format!("-{text}")).collect();
+        texts.extend(negative);
+        let decimal = |text: &str| -> Value {
+            serde_json::from_value(json!({"kind": "decimal", "value": text})).unwrap()
+        };
+        let modes = [
+            "half_even",
+            "toward_zero",
+            "ceiling",
+            "away_from_zero",
+            "half_away_from_zero",
+        ];
+        let features = BTreeMap::new();
+        let field = json!({"op": "field", "source": "s", "field": "f", "path": []});
+        let mut failures = 0;
+        // A column of small numbers takes another way than one with a wide number in it.
+        for texts in texts.iter().map(std::slice::from_ref).chain([&texts[..]]) {
+            let values: Vec<Value> = texts.iter().map(|text| decimal(text)).collect();
+            let mut building = Building::default();
+            for value in &values {
+                building.push(Cell::of(value).unwrap()).unwrap();
+            }
+            let vector = Vector::of(Arc::new(building.finish()));
+            for (mode, scale) in modes
+                .iter()
+                .flat_map(|mode| [0, 1, 2, 18].map(|s| (mode, s)))
+            {
+                let by = |divisor: &str| {
+                    json!({"op": "divide", "left": field, "scale": scale, "rounding": mode,
+                        "right": {"op": "literal", "value": {"kind": "decimal", "value": divisor}},
+                        "on_zero": "error"})
+                };
+                let rounded =
+                    json!({"op": "quantize", "expr": field, "scale": scale, "rounding": mode});
+                for written in [rounded, by("2"), by("-2"), by("4"), by("0.3")] {
+                    let expr: Expr = serde_json::from_value(written.clone()).unwrap();
+                    let lines = Expressions {
+                        rows: values.len(),
+                        features: &features,
+                        field: &|_, _, _| Some(vector.clone()),
+                        total: &|_| None,
+                    };
+                    let found = lines.evaluate(&expr).unwrap();
+                    for (row, text) in texts.iter().enumerate() {
+                        let expected = crate::eval::eval_bound(
+                            &expr,
+                            &|_| None,
+                            &mut |_: &str, _: &str, _: &[String]| Ok(values[row].clone()),
+                            &mut |_| unreachable!("there are no totals"),
+                        );
+                        let failed = found.failed.as_ref().is_some_and(|failed| failed[row]);
+                        assert_eq!(failed, expected.is_err(), "{text} in {written}");
+                        failures += usize::from(failed);
+                        if let Ok(expected) = expected {
+                            let value = found.values.cell(row).to_value();
+                            assert_eq!(value, expected, "{text} in {written}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures > 0, "none was too wide");
     }
 }

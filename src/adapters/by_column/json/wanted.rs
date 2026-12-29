@@ -127,6 +127,13 @@ impl<'a> Wanted<'a> {
         !self.document.contains(&at) && !self.around.iter().any(|fields| fields.contains(&at))
     }
 
+    /// A key directly in the projected record which no field reads, even in part.
+    pub(super) fn unread_key(&self, at: usize, key: &[u8]) -> bool {
+        at == self.elements.last().copied().unwrap_or(self.root)
+            && self.nodes[at].fields.is_empty()
+            && self.next(at, key).is_none()
+    }
+
     /// The fields at node `at` and beyond it, and whether the outermost array is there.
     pub(super) fn from(&self, at: usize) -> (Vec<usize>, bool) {
         let node = &self.nodes[at];

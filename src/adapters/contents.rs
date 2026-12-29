@@ -20,13 +20,13 @@ use super::{
     ndjson::json_document,
     readings::{Cell, Declared, PLACES, Stored},
     sqlite,
-    xlsx::xlsx_reader_error,
+    xlsx::{SheetTexts, xlsx_reader_error},
     xlsx_package::xlsx_preflight,
     xlsx_place::{Place, RANGE, SHEET, Wanted, range_names, worksheets},
     xlsx_values::{excel_date, xlsx_observed},
 };
 use crate::model::*;
-use calamine::{Data, Reader, Xlsx};
+use calamine::{Data, Xlsx};
 use serde::de::{self, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
@@ -439,9 +439,10 @@ impl Inspection<'_> {
         for place in places {
             check_cancel(self.cancel)?;
             let name = place.sheet.clone();
-            let cells = book.worksheet_range(&name).map_err(xlsx_reader_error)?;
+            let mut texts = SheetTexts::new(limits, self.cancel);
+            let cells = texts.cells(&mut book, &name)?;
             let formulas = match preflight.has_formulas {
-                true => Some(book.worksheet_formula(&name).map_err(xlsx_reader_error)?),
+                true => Some(texts.formulas(&mut book, &name)?),
                 false => None,
             };
             let found = TableContents {
@@ -459,6 +460,28 @@ impl Inspection<'_> {
             };
             let at = self.table(level, found)?;
             self.sheet(at, &place, &cells, formulas.as_ref(), epoch1904)?;
+            if preflight.has_merges {
+                let merged = book
+                    .merge_cells_by_sheet_name(&place.sheet)
+                    .map_err(xlsx_reader_error)?;
+                let mut ranges = merged
+                    .iter()
+                    .filter(|area| {
+                        area.end.0 > place.header_row
+                            && area.start.0 <= place.last_row
+                            && place.columns(area.end.1).end() >= &area.start.1
+                            && !place.columns(area.end.1).is_empty()
+                    })
+                    .peekable();
+                if ranges.peek().is_some() {
+                    self.note(at, Note {
+                        code: "MERGED_CELLS",
+                        message: "Merged ranges reach below the heading row. Excel stores the value in the top-left cell of each range.".into(),
+                        remediation: "Unmerge ranges and enter the intended value in each cell before reading the covered cells as records.".into(),
+                        places: ranges.take(PLACES).map(|area| format!("{}!{}", place.sheet, super::xlsx::range_address(area))).collect(),
+                    });
+                }
+            }
             if preflight.full_calc_on_load && formulas.is_some_and(|f| !f.is_empty()) {
                 self.note(at, Note {
                     code: "FORMULA_CACHE_UNCERTAIN",
@@ -660,7 +683,7 @@ impl Inspection<'_> {
     }
 
     fn sqlite(&mut self, image: Arc<Vec<u8>>) -> Result<()> {
-        let conn = sqlite::open(&Arc::unwrap_or_clone(image).into())?;
+        let conn = sqlite::open(&Arc::unwrap_or_clone(image).into(), &self.policy.limits)?;
         let wanted = self.binding.settings.get("table");
         let names = match wanted {
             None => sqlite::table_names(&conn)?,

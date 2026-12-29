@@ -77,6 +77,29 @@ pub fn resolve_with(
                         read_roots.push(named.clone());
                     }
                 }
+                if binding.adapter == Adapter::Postgres {
+                    for (key, env, default) in [
+                        ("service_file", "PGSERVICEFILE", ".pg_service.conf"),
+                        ("pgpass_file", "PGPASSFILE", ".pgpass"),
+                    ] {
+                        if binding.settings.contains_key(key)
+                            || (key == "service_file" && !binding.settings.contains_key("service"))
+                        {
+                            continue;
+                        }
+                        if let Some(path) = std::env::var_os(env)
+                            .filter(|p| !p.is_empty())
+                            .map(PathBuf::from)
+                            .or_else(|| {
+                                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(default))
+                            })
+                        {
+                            read_roots.push(std::path::absolute(path).map_err(|_| {
+                                Error::new("INVALID_POLICY", Phase::Policy, "invalid file location")
+                            })?);
+                        }
+                    }
+                }
                 for key in LOCAL_FILE_SETTINGS {
                     if let Some(path_str) = binding.settings.get(key).and_then(Value::as_str)
                         && !path_str.is_empty()
@@ -291,7 +314,7 @@ fn real(named: &Path) -> PathBuf {
     let absolute = std::path::absolute(named).unwrap_or_else(|_| named.to_owned());
     for ancestor in absolute.ancestors() {
         if let (Ok(found), Ok(missing)) = (
-            std::fs::canonicalize(ancestor),
+            crate::real_path::real_path(ancestor),
             absolute.strip_prefix(ancestor),
         ) {
             // Joining an empty path would add a trailing separator.

@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-ABIS = ("cp312-cp312", "cp313-cp313")
+ABIS = ("cp312-cp312", "cp313-cp313", "cp314-cp314", "cp315-cp315")
 
 # The installed-wheel tests behind each source in docs/support.md, by name, and the one
 # reason for which they may be skipped. Every test of a supported source must pass on

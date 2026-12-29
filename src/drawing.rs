@@ -602,14 +602,21 @@ impl<'a> Drawing<'a> {
             }
         }
         if let Some(v) = &rel.validity {
-            let text = format!("{} ≤ {} < {}", v.valid_from, v.date, v.valid_to);
-            pairs.push(pair(&v.date, &v.valid_from, format!("≤ {}", v.date), text));
-            pairs.push(pair(
-                &v.date,
-                &v.valid_to,
-                format!("> {}", v.date),
-                String::new(),
-            ));
+            let mut text = format!("{} ≤ {} < {}", v.valid_from, v.date, v.valid_to);
+            for read in self.reads(&rel.from, &v.date) {
+                pairs.push(pair(
+                    &read,
+                    &v.valid_from,
+                    format!("≤ {}", v.date),
+                    std::mem::take(&mut text),
+                ));
+                pairs.push(pair(
+                    &read,
+                    &v.valid_to,
+                    format!("> {}", v.date),
+                    String::new(),
+                ));
+            }
         }
         for k in &rel.range_keys {
             let (low, high) = match k.bounds {
@@ -619,14 +626,21 @@ impl<'a> Drawing<'a> {
                 RangeBounds::Exclusive => ("<", "<"),
             };
             let above = if high == "<" { ">" } else { "≥" };
-            let text = format!("{} {low} {} {high} {}", k.lower, k.value, k.upper);
-            pairs.push(pair(&k.value, &k.lower, format!("{low} {}", k.value), text));
-            pairs.push(pair(
-                &k.value,
-                &k.upper,
-                format!("{above} {}", k.value),
-                String::new(),
-            ));
+            let mut text = format!("{} {low} {} {high} {}", k.lower, k.value, k.upper);
+            for read in self.reads(&rel.from, &k.value) {
+                pairs.push(pair(
+                    &read,
+                    &k.lower,
+                    format!("{low} {}", k.value),
+                    std::mem::take(&mut text),
+                ));
+                pairs.push(pair(
+                    &read,
+                    &k.upper,
+                    format!("{above} {}", k.value),
+                    String::new(),
+                ));
+            }
         }
         if let Some(p) = &rel.period {
             let calendar = if p.calendar == Calendar::Month {

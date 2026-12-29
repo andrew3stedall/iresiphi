@@ -2047,6 +2047,9 @@ fn windows_order_partitions_without_reordering_outputs_or_allowing_resums() {
         "aggregates":[{"name":"wrong","function":"sum","expr":field("ranked","sum")}]
     }));
     assert_eq!(static_code(&f.recipe()), "GRAIN_VIOLATION");
+    f.doc["outputs"].as_array_mut().unwrap().last_mut().unwrap()["aggregates"][0]["per_line"] =
+        json!(true);
+    assert_eq!(static_code(&f.recipe()), "GRAIN_VIOLATION");
 }
 
 #[test]

@@ -21,6 +21,8 @@ pub(crate) enum Ownership {
     Repeated,
     /// Repeated context from a coarser record along a to-one path.
     Broadcast,
+    /// A window result or an already reduced context value.
+    Context,
 }
 
 impl Ownership {
@@ -29,7 +31,7 @@ impl Ownership {
             Ownership::Constant => "constant",
             Ownership::Owned => "owned",
             Ownership::Repeated => "repeated",
-            Ownership::Broadcast => "broadcast",
+            Ownership::Broadcast | Ownership::Context => "broadcast",
         }
     }
     /// The ownership that `expand` recorded for a column that another output reads.
@@ -38,6 +40,7 @@ impl Ownership {
             Ok("constant") => Ownership::Constant,
             Ok("owned") => Ownership::Owned,
             Ok("repeated") => Ownership::Repeated,
+            Ok("reduced_context") => Ownership::Context,
             _ => Ownership::Broadcast,
         }
     }
@@ -91,10 +94,15 @@ pub(super) fn combined_ownership(
         if product && has(Ownership::Owned) {
             return Ownership::Owned;
         }
-        [Ownership::Broadcast, Ownership::Repeated, Ownership::Owned]
-            .into_iter()
-            .find(|o| has(*o))
-            .unwrap_or(Ownership::Constant)
+        [
+            Ownership::Context,
+            Ownership::Broadcast,
+            Ownership::Repeated,
+            Ownership::Owned,
+        ]
+        .into_iter()
+        .find(|o| has(*o))
+        .unwrap_or(Ownership::Constant)
     };
     match e {
         Expr::Literal { .. } => Ownership::Constant,

@@ -86,6 +86,8 @@ export interface PolicyOptions {
 }
 ```
 
+A key of the policy that is `undefined` counts as left out, so `{evidence: maybeUnset}` takes the default. This holds for the keys of the policy itself: a limit inside `limits` needs a value. A recipe document refuses `undefined` with `NON_PORTABLE`, and the error says where it is.
+
 | Field | Default | Description |
 | --- | --- | --- |
 | `allowed_read_roots` / `allowed_output_roots` | *(omit both)* | Absolute directory/file paths permitted for reads and bundle writes. When both are omitted and no remote allowlist (`allowed_read_uris`, `allowed_output_uris`, `allowed_database_targets`) is set, the run may read only the files in `bindings` and write only to `destination`. If any remote allowlist is set without local roots, local roots default to `[]` (denying local filesystem access). Both must be given together or both omitted. |
@@ -131,6 +133,7 @@ export interface NumberFormat {
   decimal?: '.' | ',';
   symbol?: string;
   negative?: 'minus' | 'brackets' | 'trailing_minus';
+  percent?: 'fraction';
 }
 
 export interface Formats {
@@ -244,7 +247,7 @@ Use these types when inspecting a saved `.iresiphi` JSON file or constructing a 
 | `RecipeDocument` | Top-level `.iresiphi` document (`format_version: '0.1'`, `name`, `sources`, `outputs`, `relationships?`, `populations?`, `features?`, `required_capabilities?`, `bundled_definitions?`, `annotations?`). |
 | `DataType` | `{kind: 'boolean' \| 'int64' \| 'string' \| 'decimal' \| 'date' \| 'timestamp'}` |
 | `TaggedValue` | `{kind: 'null'} \| {kind: 'boolean'; value: boolean} \| {kind: 'int64' \| 'string' \| 'decimal' \| 'date' \| 'timestamp'; value: string}` |
-| `Rounding` | `'half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero'` |
+| `Rounding` | `'half_even' \| 'toward_zero' \| 'ceiling' \| 'away_from_zero' \| 'half_away_from_zero'` |
 | `RangeBounds` | `'half_open' \| 'inclusive' \| 'upper_inclusive' \| 'exclusive'` |
 | `Calendar` | `'month' \| 'day' \| 'quarter' \| 'custom' \| {week: {start: 'monday' \| ... \| 'sunday'}}` |
 | `TruncateUnit` | `'year' \| 'quarter' \| 'month' \| 'week' \| 'day' \| 'hour' \| 'minute' \| 'second'` |
@@ -257,4 +260,4 @@ Use these types when inspecting a saved `.iresiphi` JSON file or constructing a 
 | `RelationshipDeclaration` | Relationship ID, `from`, `to`, `from_keys`, `to_keys`, `cardinality`, `validity`, `strict`, `period`, `range_keys`. |
 | `PopulationDeclaration` | Population ID, `recipients`, optional `filter`, and `period` (`field`, `calendar: Calendar`, `values` or `from`, optional `boundaries`). |
 | `AllocationDeclaration` | Allocation `name`, `quantity`, `partition`, `via`, `weight`, `scale`, `residual`, `recipient_filter`, `null_weight`, `unallocated`. |
-| `OutputDeclaration` | Output `id`, `anchor`, `columns`, `eligibility`, `filter`, `detail`, `group_by`, `aggregates`, `computed`, `complete`, `allocations`, `stack`, `windows`, `graduated`. |
+| `OutputDeclaration` | Output `id`, `anchor`, `columns`, `eligibility`, `filter`, `detail`, `detail_relationship`, `group_by`, `aggregates`, `computed`, `complete`, `allocations`, `stack`, `windows`, `graduated`. |

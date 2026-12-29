@@ -108,6 +108,29 @@ fn dollars() -> Json {
 }
 
 #[test]
+fn marked_percentages_can_be_read_as_fractions() {
+    let format = json!({"number_format":{"amount":{"percent":"fraction"}}});
+    for (text, expected) in [
+        ("12.5%", "0.125"),
+        ("0.05", "0.05"),
+        ("-2%", "-0.02"),
+        ("1200%", "12.00"),
+    ] {
+        assert_eq!(
+            csv("2026-12-01", text, "1", format.clone())
+                .first()
+                .unwrap()[0],
+            expected
+        );
+    }
+    let legacy = json!({"number_format":{"amount":{"symbol":"%"}}});
+    assert_eq!(
+        csv("2026-12-01", "12.5%", "1", legacy).first().unwrap()[0],
+        "12.5"
+    );
+}
+
+#[test]
 fn a_csv_file_is_read_as_its_binding_says_and_refused_without() {
     let plain = ("2026-12-01", "1.50", "2");
     for (sold, amount, units, settings, expected) in [

@@ -251,14 +251,28 @@ pub struct Relationship {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub range_keys: Vec<RangeKey>,
 }
+impl Relationship {
+    /// Equality keys and the values compared with the searched records' bounds.
+    pub(crate) fn matching_inputs(&self) -> impl Iterator<Item = &Key> {
+        self.from_keys
+            .iter()
+            .chain(self.range_keys.iter().map(|range| &range.value))
+            .chain(self.validity.iter().map(|validity| &validity.date))
+    }
+}
 /// One value that the records of a relationship are matched by. A document writes a
 /// field as its name, and a calculation over the record's fields as an expression.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Key {
     /// The field, which may follow another lookup as `relationship.field`. For a
     /// calculation, its formula: what a message or a drawing calls it.
     pub name: String,
     pub calculation: Option<Expr>,
+}
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(f)
+    }
 }
 impl From<String> for Key {
     fn from(name: String) -> Self {
@@ -320,10 +334,10 @@ pub enum RangeBounds {
 /// Numeric range qualification on a relationship: matches target rows whose
 /// `[lower, upper]` interval contains `value` under `bounds`. Null `lower` or
 /// `upper` on a target row is an open bound; null `value` never matches.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RangeKey {
-    pub value: String,
+    pub value: Key,
     pub lower: String,
     pub upper: String,
     #[serde(default)]
@@ -339,7 +353,7 @@ pub enum Cardinality {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Validity {
-    pub date: String,
+    pub date: Key,
     pub valid_from: String,
     pub valid_to: String,
 }
@@ -700,6 +714,10 @@ pub struct Output {
     pub group_by: Vec<String>,
     #[serde(default)]
     pub detail: bool,
+    /// The relationship that gives detail rows their parent. Older documents may
+    /// omit it when only one one-to-many relationship reaches the anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_relationship: Option<String>,
     #[serde(default)]
     pub aggregates: Vec<GroupAggregate>,
     /// Columns of a grouped output calculated after grouping, from its group
@@ -782,6 +800,21 @@ names! {
 }
 
 impl Output {
+    pub(crate) fn detail_relationships<'r>(
+        &'r self,
+        recipe: &'r Recipe,
+    ) -> impl Iterator<Item = &'r Relationship> {
+        recipe.relationships.iter().filter(|rel| {
+            self.detail
+                && rel.to == self.anchor
+                && rel.cardinality == Cardinality::OneToMany
+                && self
+                    .detail_relationship
+                    .as_ref()
+                    .is_none_or(|id| *id == rel.id)
+        })
+    }
+
     /// The outputs whose rows this one reads: its anchor, when that is an output,
     /// then each output it stacks.
     pub(crate) fn read_outputs<'r>(
@@ -1464,6 +1497,7 @@ pub fn default_check(code: &str, phase: Phase) -> String {
         | "INVALID_XLSX"
         | "XLSX_QUANTIZATION_REQUIRED"
         | "XLSX_CELL_ERROR"
+        | "XLSX_MERGED_CELL"
         | "FORMULA_CACHE_MISSING"
         | "FORMULA_CACHE_UNCERTAIN"
         | "PRECISION_OVERFLOW"
@@ -1637,6 +1671,9 @@ pub struct GroupAggregate {
     /// path, valid only when every non-null value in each group is equal.
     #[serde(default, skip_serializing_if = "is_false")]
     pub context: bool,
+    /// Charge this value once per input line, even when it uses a broadcast value.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub per_line: bool,
     /// Read by computed columns and the final filter only; not a result column.
     /// It counts toward the group's status and evidence like any other measure.
     #[serde(default, skip_serializing_if = "is_false")]

@@ -1070,7 +1070,11 @@ impl PyRun {
                     Phase::Python,
                     format!("a batch of {rows} rows exceeds the batch row limit {cap}"),
                 )
-                .with_check("budget".to_string()),
+                .with_check("budget".to_string())
+                .with_remediation("Ask for fewer rows at a time, up to the limit.")
+                .with_loosening(format!(
+                    "Raise limits.batch_rows in the policy. It goes up to {MAX_BATCH_ROWS}."
+                )),
             )),
             Some(rows) => Ok(rows),
         }

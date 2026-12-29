@@ -147,6 +147,10 @@ fn check_file(source: &str, path: &Path, policy: &Policy, adapter: Adapter) -> R
     let mut current = PathBuf::new();
     for part in path.components() {
         current.push(part.as_os_str());
+        // A Windows drive by itself is not a file that can be looked up.
+        if matches!(part, std::path::Component::Prefix(_)) {
+            continue;
+        }
         let metadata = std::fs::symlink_metadata(&current).map_err(|e| unreadable(&e, source))?;
         if metadata.file_type().is_symlink() || is_reparse_point(&metadata) {
             return Err(error("POLICY_DENIED", "source path contains symlink"));
@@ -214,6 +218,7 @@ const DATA_CHECKS: [(&str, &[&str]); 4] = [
             "INVALID_SQLITE",
             "XLSX_QUANTIZATION_REQUIRED",
             "XLSX_CELL_ERROR",
+            "XLSX_MERGED_CELL",
             "FORMULA_CACHE_MISSING",
         ],
     ),
@@ -294,6 +299,16 @@ pub fn validate_bound_with_cancel<C: Cancellation + ?Sized>(
     report.checks.push(schema);
     if go_on && data_checks == DataChecks::Full {
         let run = crate::engine::ExecutionContext::default().run(recipe, bindings, policy, cancel);
+        if let Some(sources) = run.manifest["sources"].as_object() {
+            report.unread_columns = sources
+                .iter()
+                .filter_map(|(id, read)| {
+                    let unread =
+                        serde_json::from_value(read.get("unread_columns")?.clone()).ok()?;
+                    Some((id.clone(), unread))
+                })
+                .collect();
+        }
         let checks = checks_of_run(run);
         report.valid = checks.iter().all(|c| c.status == CheckStatus::Passed);
         report.checks.retain(|c| c.id != "data");

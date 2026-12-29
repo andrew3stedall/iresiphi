@@ -1,5 +1,4 @@
-//! The records a run holds of one source, by column. Records that the run makes itself for
-//! one relationship are held as rows.
+//! The records a run holds of one source, by column.
 use crate::columns::{Building, Cell, NOWHERE, Table, Vector};
 use crate::model::*;
 use crate::record::FieldMap;
@@ -9,6 +8,8 @@ use std::sync::{Arc, OnceLock};
 /// Every record the run holds of one source, in source order.
 #[derive(Debug, Clone)]
 pub(crate) enum HeldRows {
+    /// Records that a test makes.
+    #[cfg(test)]
     Whole(Vec<Row>),
     Columns(ColumnRows),
 }
@@ -37,13 +38,14 @@ impl ColumnRows {
 impl HeldRows {
     pub(crate) fn len(&self) -> usize {
         match self {
+            #[cfg(test)]
             Self::Whole(rows) => rows.len(),
             Self::Columns(rows) => rows.table.len(),
         }
     }
 
     /// What the records count toward `limits.retained_bytes` together: the memory that their
-    /// columns take. Rows that the run made itself are not counted.
+    /// columns take.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.columns().map_or(0, |table| table.held_bytes())
     }
@@ -52,7 +54,8 @@ impl HeldRows {
     pub(crate) fn columns(&self) -> Option<&Arc<Table>> {
         match self {
             Self::Columns(rows) => Some(&rows.table),
-            _ => None,
+            #[cfg(test)]
+            Self::Whole(_) => None,
         }
     }
 
@@ -65,6 +68,7 @@ impl HeldRows {
     /// Record `index`.
     pub(crate) fn at(&self, index: usize) -> Held<'_> {
         match self {
+            #[cfg(test)]
             Self::Whole(rows) => Held::Whole(&rows[index]),
             Self::Columns(rows) => Held::Columns(&rows.table, index),
         }
@@ -73,6 +77,7 @@ impl HeldRows {
     /// Where field `name` is stored, unless each record has a map of its own.
     fn position(&self, name: &str) -> Option<usize> {
         match self {
+            #[cfg(test)]
             Self::Whole(_) => None,
             Self::Columns(rows) => rows.table.position(name),
         }
@@ -101,6 +106,7 @@ impl HeldRows {
     /// so what reads a batch of records at a time makes only those.
     pub(crate) fn whole(&self) -> &[Row] {
         match self {
+            #[cfg(test)]
             Self::Whole(rows) => rows,
             Self::Columns(rows) => rows.whole.get_or_init(|| rows.make()),
         }
@@ -108,17 +114,20 @@ impl HeldRows {
 
     pub(crate) fn into_whole(self) -> Vec<Row> {
         match self {
+            #[cfg(test)]
             Self::Whole(rows) => rows,
             Self::Columns(rows) => rows.make(),
         }
     }
 }
 
-/// Every record that a lookup or check reads: a source's held rows, rows made for
-/// one relationship, or a population's members derived from their recipients.
+/// Every record that a lookup or check reads: a source's held rows, or a population's
+/// members derived from their recipients.
 #[derive(Clone)]
 pub(crate) enum HeldView<'a> {
     Borrowed(&'a HeldRows),
+    /// Records that a test makes.
+    #[cfg(test)]
     Owned(HeldRows),
     Members(MemberRows<'a>),
 }
@@ -190,6 +199,7 @@ impl HeldView<'_> {
     pub(crate) fn rows(&self) -> &HeldRows {
         match self {
             Self::Borrowed(rows) => rows,
+            #[cfg(test)]
             Self::Owned(rows) => rows,
             Self::Members(members) => members.recipients,
         }
@@ -206,6 +216,7 @@ impl HeldView<'_> {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Borrowed(rows) => rows.len(),
+            #[cfg(test)]
             Self::Owned(rows) => rows.len(),
             Self::Members(members) => members.len(),
         }
@@ -214,6 +225,7 @@ impl HeldView<'_> {
     pub(crate) fn at(&self, index: usize) -> Held<'_> {
         match self {
             Self::Borrowed(rows) => rows.at(index),
+            #[cfg(test)]
             Self::Owned(rows) => rows.at(index),
             Self::Members(members) => Held::Member(MemberRecord {
                 rows: *members,

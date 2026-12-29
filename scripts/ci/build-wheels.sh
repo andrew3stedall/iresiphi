@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Run only inside the pinned x86 manylinux builder (scripts/ci/local.sh).
+# Run only inside a pinned manylinux_2_28 image (scripts/ci/linux-wheels.sh).
 set -euo pipefail
-[[ "$(uname -m)" == x86_64 ]]
+arch="$(uname -m)"
+[[ "$arch" == x86_64 || "$arch" == aarch64 ]]
 mkdir -p /io/ci-artifacts/{dist,audit,inventory}
 exec > >(tee /io/ci-artifacts/build-wheels.log) 2>&1
 export PATH="/root/.cargo/bin:/opt/python/cp312-cp312/bin:$PATH"
@@ -24,14 +25,14 @@ mkdir /tmp/iresiphi-sdist
 tar -xzf ci-artifacts/dist/iresiphi-0.1.0.tar.gz -C /tmp/iresiphi-sdist
 cmp Cargo.lock /tmp/iresiphi-sdist/iresiphi-0.1.0/Cargo.lock
 cd /tmp/iresiphi-sdist/iresiphi-0.1.0
-for abi in cp312-cp312 cp313-cp313; do
+for abi in cp312-cp312 cp313-cp313 cp314-cp314 cp315-cp315; do
   interpreter="/opt/python/$abi/bin/python"
   # The recorded 0.1.0 qualification expects interpreter-specific wheel tags.
   maturin build --locked --release --features python --interpreter "$interpreter" \
     --compatibility manylinux_2_28 --out /tmp/wheels
   for wheel in /tmp/wheels/*"$abi"*.whl; do
     auditwheel show "$wheel" | tee "/io/ci-artifacts/audit/$abi-show.txt"
-    auditwheel repair --plat manylinux_2_28_x86_64 \
+    auditwheel repair --plat "manylinux_2_28_$arch" \
       --wheel-dir /io/ci-artifacts/dist "$wheel"
   done
 done

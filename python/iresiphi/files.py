@@ -28,6 +28,9 @@ moved to another time zone.
 ``number_format`` says what may be written around the digits: ``thousands``, ``decimal``,
 ``symbol`` and ``negative``, which is ``"brackets"`` or ``"trailing_minus"``. So
 ``{"thousands": ",", "symbol": "$", "negative": "brackets"}`` reads ``($1,234.50)``.
+Use ``{"percent": "fraction"}`` to read ``12.5%`` as ``0.125`` and leave
+``0.05`` as ``0.05``. The older ``{"symbol": "%"}`` format strips the sign
+and reads ``12.5%`` as ``12.5``.
 
 Each applies to every date or number field of the file. To format fields apart, name them:
 ``date_format={"sold": "DD/MM/YYYY", "paid": "MM/DD/YYYY"}``.
