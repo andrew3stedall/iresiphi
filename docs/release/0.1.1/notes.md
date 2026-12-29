@@ -1,8 +1,8 @@
 # Iresiphi 0.1.1 release notes
 
-Status: release candidate (`e44a469`). Not on TestPyPI or PyPI.
+Status: published on [PyPI](https://pypi.org/project/iresiphi/0.1.1/) on 2026-12-30, from wheels built from `e44a469`.
 
-This is the first release meant for PyPI. 0.1.0 went to TestPyPI only and was withdrawn,
+This is the first release on PyPI. 0.1.0 went to TestPyPI only and was withdrawn,
 because it could read a SQLite database in the middle of a write.
 
 Iresiphi 0.1.1 is an alpha developer preview of reusable recipes. A recipe connects datasets

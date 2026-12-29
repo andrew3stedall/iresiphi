@@ -1,6 +1,6 @@
 # Release support matrix
 
-This page states what the 0.1.1 release candidate supports, and how each claim is
+This page states what the 0.1.1 release supports, and how each claim is
 checked. A claim is **supported** only when the checks of the release candidate's
 exact commit and wheels pass it. **Experimental** paths are implemented and tested
 from source, but the release does not ship or check them as installed, so they are

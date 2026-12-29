@@ -1,8 +1,7 @@
 # 0.1.1 go/no-go
 
-Decision: **go**, by the maintainer on 2026-12-30, for the wheels below. The upload to PyPI
-follows once TestPyPI holds them and they install from it, and waits for the maintainer's
-approval on GitHub.
+Decision: **go**, by the maintainer on 2026-12-30, for the wheels below. The
+maintainer approved the upload to PyPI after TestPyPI held them and they installed from it.
 
 Wheels covered, built from `e44a46940d792a6349fa0b956d6a0836ea826ba4` by [Wheels run 52527898021](https://github.com/andrew3stedall/iresiphi/actions/runs/52527898021):
 
@@ -39,9 +38,10 @@ the same commit. They are different files, listed in
 | A SQLite database with an unfinished write is refused, which 0.1.0 did not do | `test_a_database_that_is_being_written_is_refused` in the Python suite, which passed for all 16 wheels | Done |
 | Both workflows replayed on the Linux x86_64 wheels to upload | [replay.md](replay.md): every case passed on all four | Done |
 | Release safeguards ([#370](https://github.com/andrew3stedall/iresiphi/issues/370)) checked again | The checks passed on the four Linux x86_64 wheels to upload and on the Node addon of the commit, on Node 22.16.0 and 24.11.1 | Done |
-| TestPyPI holds these files, and they install from it | Checked by the publish workflow after the tag, before PyPI | After the tag |
+| TestPyPI holds these files, and they install from it | [Publish run 52541115453](https://github.com/andrew3stedall/iresiphi/actions/runs/52541115453): the hashes match, and all 16 install checks passed | Done |
 | The release commit changes only release records and install lines since `e44a469` ([step 3](../../release.md#3-go-or-no-go-and-the-release-commit)) | `git diff --stat e44a469`: only `docs/release/0.1.1/` | Done |
-| Name `iresiphi` still free on PyPI just before upload | Checked after TestPyPI | After the tag |
+| Name `iresiphi` still free on PyPI just before upload | `pypi.org/pypi/iresiphi/json` returned 404 just before the approval | Done |
+| PyPI holds these files, and they install from it | [Publish run 52547422710](https://github.com/andrew3stedall/iresiphi/actions/runs/52547422710): the hashes match, and all 16 install checks passed. Three macOS checks needed reruns because GitHub had no runner for them: 3.15 passed on attempt 2, 3.12 on attempt 3 and 3.13 on attempt 5 | Done |
 
 The Linux ARM64, macOS and Windows wheels are experimental. Only the Python suite and the
 install check of the publish workflow cover them.
