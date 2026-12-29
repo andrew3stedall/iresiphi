@@ -1,6 +1,6 @@
 # Iresiphi 0.1.0 release notes
 
-Status: release candidate (`187775a`), with post-RC changes on `main` listed below. Not yet published; requalify a new candidate commit before uploading if those changes ship in 0.1.0.
+Status: release candidate (`6bb2c52`). On TestPyPI, not yet on PyPI.
 
 Iresiphi 0.1.0 is an alpha developer preview of reusable recipes. A recipe connects datasets
 in their native layouts and states what each record is, how records relate, which
@@ -33,7 +33,7 @@ No other platform or Python version has a published file. See the
 - Review: `explain` and the saved document's diff show what a recipe change affects.
 - Admission limits on every run, set by its policy.
 
-## Changed since the release candidate (`187775a`)
+## Changed since the first candidate (`187775a`, never published)
 
 - Newly authored detail outputs record their parent relationship. Saved detail outputs
   without `detail_relationship` keep their hash when exactly one parent relationship
@@ -114,5 +114,6 @@ The PyPI wheels have no Snowflake connector. It requires the `snowflake` source 
 ## Evidence
 
 - [Pilot qualification](pilot-qualification.md) and [Final qualification](final-qualification.md)
-- [Two-workflow validation](two-workflow-validation.md)
+- [Release rehearsal](rehearsal.md) and [workflow replay](replay.md)
+- [Two-workflow validation](two-workflow-validation.md) of the pilot
 - [Go/no-go record](go-no-go.md)
