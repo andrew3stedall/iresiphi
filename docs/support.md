@@ -1,6 +1,6 @@
 # Release support matrix
 
-This page states what the 0.1.0 release candidate supports, and how each claim is
+This page states what the 0.1.1 release candidate supports, and how each claim is
 checked. A claim is **supported** only when the checks of the release candidate's
 exact commit and wheels pass it. **Experimental** paths are implemented and tested
 from source, but the release does not ship or check them as installed, so they are
@@ -13,8 +13,8 @@ Each candidate is qualified from a frozen commit with `scripts/ci/local.sh`, whi
 writes its evidence to `ci-artifacts/local/<commit>/`. That record holds the commit, the
 build image digest, the SHA-256 of each wheel, the auditwheel reports, each job's log
 and outcome, and each test that was skipped and why. Only the wheels named there are
-qualified. A wheel built from another commit, or rebuilt, is not. The records for 0.1.0
-are listed in [docs/release/0.1.0](release/0.1.0/README.md).
+qualified. A wheel built from another commit, or rebuilt, is not. The records for 0.1.1
+are listed in [docs/release/0.1.1](release/0.1.1/README.md).
 
 Evidence recorded for an earlier commit, including the [x86 CI history](measurements/ci-x86.md)
 and the [workload measurements](measurements/workload-100k.md), shows what that commit
@@ -60,7 +60,7 @@ virtual environment for each of CPython 3.12, 3.13, 3.14 and 3.15. Run the
 `python -m unittest discover -s tests -p "python_*.py"` against the installed
 wheel. Run `cargo test --locked` and the [Node addon checks](node.md#build-and-package)
 on the same host to qualify the other entry points. These wheels are local build
-artifacts; `scripts/ci/build-wheels.sh` builds the 0.1.0 release wheels with
+artifacts; `scripts/ci/build-wheels.sh` builds the 0.1.1 release wheels with
 `--features python` and interpreter-specific `cp312` to `cp315` tags.
 
 Native validation of source builds remains open on Linux ARM64, macOS Apple

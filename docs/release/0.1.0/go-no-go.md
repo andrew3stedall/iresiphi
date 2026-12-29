@@ -1,5 +1,10 @@
 # 0.1.0 go/no-go
 
+**Withdrawn on 2026-12-29, before PyPI.** These wheels can read a SQLite database in the middle
+of a write and give uncommitted values. [0.1.1](../0.1.1/README.md) replaces them.
+
+The decision below was made before that was found.
+
 Decision: **go on the evidence for the wheels below.** The maintainer approves the upload
 on GitHub. The wheels are on TestPyPI. Nothing is on PyPI.
 

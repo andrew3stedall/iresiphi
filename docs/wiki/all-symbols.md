@@ -2,7 +2,7 @@
 
 [Home](README.md) · [All Symbols (A–Z)](all-symbols.md) · [Writing a Recipe](writing/README.md) · [Classes](classes/README.md) · [Functions](functions/README.md) · [Builders](builders/README.md) · [Expressions](expressions/README.md) · [Types](types/README.md) · [Exceptions](exceptions/README.md)
 
-Complete alphabetical index of every public class, method, property, top-level function, builder, constant, and exception in `iresiphi` (`0.1.0`).
+Complete alphabetical index of every public class, method, property, top-level function, builder, constant, and exception in `iresiphi` (`0.1.1`).
 
 ---
 
@@ -82,7 +82,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 
 | Symbol | Kind | Summary |
 | --- | --- | --- |
-| [`__version__`](functions/README.md#constants) | Constant | Installed package version (`"0.1.0"`). |
+| [`__version__`](functions/README.md#constants) | Constant | Installed package version (`"0.1.1"`). |
 | [`build`](builders/README.md) | Module | Low-level recipe document dictionary builders (`iresiphi.build`). |
 | [`cleanup_staging`](functions/README.md#cleanup_staging) | Function | Remove abandoned run-owned staging directories under an allowed output root. |
 | [`explain`](functions/README.md#explain) | Function | Inspect a recipe's logical plan, lineage, and optional bound execution plan. |

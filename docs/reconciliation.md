@@ -1,6 +1,6 @@
 # Trace a result back to its inputs
 
-Run a local invoice review, then trace a charge from the supplier's raw line through its mapping and rate. The example generates a three-line fixture and runs on Iresiphi 0.1.0.
+Run a local invoice review, then trace a charge from the supplier's raw line through its mapping and rate. The example generates a three-line fixture and runs on Iresiphi 0.1.1.
 
 You need Rust 1.94.0 (pinned in `rust-toolchain.toml`) to run the Rust example and `python3` to generate the fixture. The Python example and bundle reader run on CPython 3.12 to 3.15 with the `iresiphi` package installed, or with `PYTHONPATH=python` against an in-tree build.
 

@@ -15,7 +15,7 @@ cd /tests
 /tmp/clean-venv/bin/python - <<'PY'
 import iresiphi
 print('Installed module:', iresiphi.__file__)
-assert iresiphi.__version__ == '0.1.0'
+assert iresiphi.__version__ == '0.1.1'
 PY
 /tmp/clean-venv/bin/python - <<'PY'
 from importlib.metadata import distribution

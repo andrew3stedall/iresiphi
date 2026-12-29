@@ -4,7 +4,7 @@
 
 Save the recipe as a reviewable `.iresiphi` document. Bind it to files or tables, validate it, and run its declared outputs directly from those sources. Iresiphi handles the execution stages. You can rebind the same recipe for fresh data that fits its declared source structure without maintaining intermediate datasets or running each stage yourself. Output evidence helps you trace results and identify unresolved records.
 
-Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.0 is an alpha developer preview. The [quickstart](docs/quickstart.md) goes from a clean install to finished tables from a public API. The [support matrix](docs/support.md) lists the supported platforms, sources and limits. For complete API documentation covering every class, method, property, parameter and example, see the separate [Python developer reference](docs/wiki/README.md) and [TypeScript / Node.js developer reference](docs/wiki-ts/README.md).
+Author recipes in Python or TypeScript and run them with the shared Rust core. Iresiphi 0.1.1 is an alpha developer preview. The [quickstart](docs/quickstart.md) goes from a clean install to finished tables from a public API. The [support matrix](docs/support.md) lists the supported platforms, sources and limits. For complete API documentation covering every class, method, property, parameter and example, see the separate [Python developer reference](docs/wiki/README.md) and [TypeScript / Node.js developer reference](docs/wiki-ts/README.md).
 
 ## Install
 
@@ -14,7 +14,7 @@ The Python package is on PyPI. The npm package and the Rust crate are not publis
 
 ```sh
 python3.12 -m venv .venv
-.venv/bin/pip install iresiphi==0.1.0
+.venv/bin/pip install iresiphi==0.1.1
 ```
 
 To build from a checkout instead, run `.venv/bin/pip install .` from the repository root.
@@ -335,7 +335,7 @@ The Python and TypeScript API references live in separate locations. Each docume
 - [SQLite sources](docs/sqlite.md) covers reading ordinary rowid tables from SQLite files.
 - [Support matrix](docs/support.md) states what the release supports and how each claim is checked; the [preview guide](docs/preview.md) describes every feature and limit.
 - [Recipe documents and builders](docs/builders.md) is for writing the `.iresiphi` document directly from Python dictionaries.
-- [Releasing](docs/release.md) covers qualification, the rehearsal, publishing and yanking. The [0.1.0 records](docs/release/0.1.0/README.md) hold the evidence.
+- [Releasing](docs/release.md) covers qualification, the rehearsal, publishing and yanking. The [0.1.1 records](docs/release/0.1.1/README.md) hold the evidence.
 
 ## Design direction
 
@@ -426,7 +426,7 @@ The Node.js 22 and 24 bindings are [built from source](docs/node.md).
 
 [SQLite sources](docs/sqlite.md) covers reading ordinary rowid tables from SQLite files into the local executor.
 
-The 0.1.0 Rust/Python developer preview is implemented but has not been published
+The 0.1.1 Rust/Python developer preview is implemented but has not been published
 to crates.io or PyPI. The [support matrix](docs/support.md) states what a release
 candidate supports and how it is qualified. The [preview guide](docs/preview.md)
 describes the scope and remaining limitations. The [developer-preview map](https://github.com/andrew3stedall/iresiphi/issues/2)
