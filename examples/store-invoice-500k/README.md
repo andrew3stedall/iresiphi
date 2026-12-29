@@ -20,12 +20,22 @@ python3 scripts/generate_store_invoice_fixture.py examples/store-invoice-500k \
   --stores 500 --products 100 --lines-per-store 1000
 ```
 
-Run it through the existing Rust example:
+Run it from Python (using `uv run` to fetch `iresiphi` from PyPI):
+
+```sh
+uv run examples/run.py \
+  "$PWD/examples/store-invoice-500k/recipe.iresiphi" \
+  "$PWD/examples/store-invoice-500k/bindings.json" \
+  "$PWD/examples/store-invoice-500k/policy.json" \
+  "$PWD/examples/store-invoice-500k/run"
+```
+
+Or through the Rust example:
 
 ```sh
 cargo run --release --example run -- \
   "$PWD/examples/store-invoice-500k/recipe.iresiphi" \
   "$PWD/examples/store-invoice-500k/bindings.json" \
   "$PWD/examples/store-invoice-500k/policy.json" \
-  "$PWD/examples/store-invoice-500k/run"
+  "$PWD/examples/store-invoice-500k/run-rs"
 ```

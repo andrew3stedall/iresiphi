@@ -1,7 +1,7 @@
 # Release support matrix
 
-This page states what the 0.1.1 release candidate supports, and how each claim is
-checked. A claim is **supported** only when the checks of the release candidate's
+This page states what the 0.1.1 release supports, and how each claim is
+checked. A claim is **supported** only when the checks of the release's
 exact commit and wheels pass it. **Experimental** paths are implemented and tested
 from source, but the release does not ship or check them as installed, so they are
 not release claims. The [preview guide](preview.md) describes every feature in detail, and
@@ -31,7 +31,7 @@ did. It does not qualify a later candidate.
 
 The wheels have no Python dependencies. The release checks also build a source
 distribution, but only as a build input: it is not a release artifact, and building it
-needs Rust 1.94.0 and a C compiler. Without it, `pip install` on any other platform or
+needs Rust 1.94.0 and a C compiler. Without it, `uv` or `pip` on any other platform or
 Python version finds no matching wheel and stops.
 
 ### Threads
@@ -55,7 +55,8 @@ On Windows, pass the path to the CPython 3.12 executable as the interpreter.
 Because `pyproject.toml` sets `features = ["python-abi3", "snowflake"]`, a local
 wheel built this way targets `cp312-abi3` (CPython 3.12 to 3.15) and includes the
 optional Snowflake adapter. Install the wheel from `target/wheels` in a fresh
-virtual environment for each of CPython 3.12, 3.13, 3.14 and 3.15. Run the
+virtual environment (`uv venv --python 3.12 && uv pip install target/wheels/iresiphi-*.whl`,
+or with `pip`) for each of CPython 3.12, 3.13, 3.14 and 3.15. Run the
 [monthly files guide](monthly-files.md) and
 `python -m unittest discover -s tests -p "python_*.py"` against the installed
 wheel. Run `cargo test --locked` and the [Node addon checks](node.md#build-and-package)

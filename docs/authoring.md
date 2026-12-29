@@ -1,7 +1,8 @@
 # Write a recipe in Python
 
 Describe the records in each file, say how they relate, and calculate with
-ordinary Python operators. The result is an `iresiphi.Recipe`, the same document
+ordinary Python operators. Install with `uv add iresiphi` (or run scripts with
+`uv run --with iresiphi`). The result is an `iresiphi.Recipe`, the same document
 [`iresiphi.build`](wiki/builders/README.md) makes from dictionaries, with the same
 hash. Rust validates and runs it. The [reference](wiki/writing/README.md) has the signature,
 arguments and an example of each function. [TypeScript](node.md#write-a-recipe) has the same

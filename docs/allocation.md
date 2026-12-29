@@ -29,7 +29,7 @@ excluded from totals: target_context
 
 North's January goal of 900 splits 1:3 between A and B. C is the only South recipient and gets all 300. The target context column repeats each region's goal on every row. Its six-row sum would be 4100, which is not a target total, so the run leaves that column out of the totals and lists it under `excluded`.
 
-From Python, load the same file and bind the CSV files (to author the same recipe directly in Python or TypeScript instead of loading JSON, see [examples/authoring/customer_month.py](../examples/authoring/customer_month.py) and [bindings/node/examples/customer_month.ts](../bindings/node/examples/customer_month.ts)):
+From Python (`uv add iresiphi`, or run with `uv run --with iresiphi`), load the same file and bind the CSV files (to author the same recipe directly in Python or TypeScript instead of loading JSON, see [examples/authoring/customer_month.py](../examples/authoring/customer_month.py) and [bindings/node/examples/customer_month.ts](../bindings/node/examples/customer_month.ts)):
 
 ```python
 import iresiphi as rsp

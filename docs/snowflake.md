@@ -15,7 +15,7 @@ Build the Rust crate with `--features snowflake` to read a Snowflake table along
 }
 ```
 
-With a Python package built with Snowflake support, pass the binding to `run`:
+With a Python package built from source with Snowflake support (`uv pip install .` from a checkout; the PyPI wheels have no Snowflake connector), pass the binding to `run`:
 
 ```python
 import iresiphi as rsp
