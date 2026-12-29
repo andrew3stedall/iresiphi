@@ -1,6 +1,10 @@
+# /// script
+# requires-python = ">=3.12,<3.16"
+# dependencies = ["iresiphi"]
+# ///
 """Invoice reconciliation: check what two suppliers billed against their contracted rates.
 
-Write the recipe file with ``python invoice_review.py``.
+Write the recipe file with ``uv run invoice_review.py``.
 """
 import iresiphi as rsp
 

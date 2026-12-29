@@ -1,8 +1,8 @@
 # Iresiphi 0.1.1 release notes
 
-Status: release candidate (`e44a469`). Not on TestPyPI or PyPI.
+Status: published on [PyPI](https://pypi.org/project/iresiphi/0.1.1/) (wheels built from `e44a469`).
 
-This is the first release meant for PyPI. 0.1.0 went to TestPyPI only and was withdrawn,
+This is the first release on PyPI. 0.1.0 went to TestPyPI only and was withdrawn,
 because it could read a SQLite database in the middle of a write.
 
 Iresiphi 0.1.1 is an alpha developer preview of reusable recipes. A recipe connects datasets
@@ -13,9 +13,9 @@ run each stage yourself or keep intermediate datasets.
 
 ## Install
 
-`pip install iresiphi`, with CPython 3.12 to 3.15 on Linux x86_64 with glibc 2.28 or
-later. Linux ARM64, macOS on Apple Silicon and Windows x86_64 have experimental wheels.
-No other platform or Python version has a published file. See the
+`uv add iresiphi` (or `pip install iresiphi`), with CPython 3.12 to 3.15 on Linux x86_64
+with glibc 2.28 or later. Linux ARM64, macOS on Apple Silicon and Windows x86_64 have
+experimental wheels. No other platform or Python version has a published file. See the
 [support matrix](../../support.md).
 
 ## In this release

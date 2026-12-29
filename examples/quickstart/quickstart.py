@@ -1,8 +1,12 @@
+# /// script
+# requires-python = ">=3.12,<3.16"
+# dependencies = ["iresiphi"]
+# ///
 """Save a recipe, run it on two monthly deliveries, trace its results and repair it.
 
-Run it with the iresiphi wheel installed, in a directory that does not exist yet:
+Run it in a directory that does not exist yet:
 
-    python quickstart.py work
+    uv run quickstart.py work
 
 It writes the synthetic deliveries it needs into ``work`` and prints what each
 step found. Each step also checks its result, so the script stops with an error
@@ -298,5 +302,5 @@ def main(work):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: python quickstart.py WORK_DIRECTORY")
+        sys.exit("usage: uv run quickstart.py WORK_DIRECTORY")
     main(sys.argv[1])

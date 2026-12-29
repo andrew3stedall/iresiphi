@@ -41,7 +41,8 @@ From the repository root, generate the inputs:
 python3 scripts/generate_fixture.py invoice-demo
 ```
 
-With the Python package installed, use the builders below to declare the
+With `iresiphi` installed (`uv add iresiphi`, or run with `uv run --with iresiphi`),
+use the builders below to declare the
 source schemas. Both invoice layouts expose the same logical fields while
 keeping their original files.
 

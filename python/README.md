@@ -16,6 +16,14 @@ result, or a record that didn't resolve, back to its inputs.
 
 ## Install
 
+With [uv](https://docs.astral.sh/uv/):
+
+```sh
+uv add iresiphi
+```
+
+Or with `pip`:
+
 ```sh
 pip install iresiphi
 ```
@@ -28,8 +36,8 @@ Wheels are published for CPython 3.12 to 3.15 on:
 - Windows x86_64, experimental
 
 There is no wheel, and no source distribution to build from, for any other platform or
-Python version, so pip reports that it found no matching distribution. The wheel has no
-Python dependencies.
+Python version, so `uv` or `pip` reports that no matching distribution was found. The wheel
+has no Python dependencies.
 
 ## From an API to finished tables
 
@@ -41,7 +49,7 @@ totals and a rolling average for each player:
 
 ```sh
 curl -O https://raw.githubusercontent.com/andrew3stedall/iresiphi/v0.1.1/examples/quickstart/fpl.py
-python fpl.py
+uv run --with iresiphi fpl.py
 ```
 
 ## A smaller recipe
