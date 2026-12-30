@@ -13,9 +13,9 @@ run each stage yourself or keep intermediate datasets.
 
 ## Install
 
-`pip install iresiphi`, with CPython 3.12 to 3.15 on Linux x86_64 with glibc 2.28 or
-later. Linux ARM64, macOS on Apple Silicon and Windows x86_64 have experimental wheels.
-No other platform or Python version has a published file. See the
+`uv add iresiphi` (or `pip install iresiphi`), with CPython 3.12 to 3.15 on Linux x86_64
+with glibc 2.28 or later. Linux ARM64, macOS on Apple Silicon and Windows x86_64 have
+experimental wheels. No other platform or Python version has a published file. See the
 [support matrix](../../support.md).
 
 ## In this release
