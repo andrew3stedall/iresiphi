@@ -23,6 +23,10 @@ features extended the original text):
 - [slice-6.md](slice-6.md): Default evidence level (`problems`), `full`, and `full_compact`.
 - [slice-7.md](slice-7.md): Deferred pipelines, streamed bundle delivery, derived population members, and columnar in-memory source storage (replacing earlier source streaming and spilling).
 
+## Proposed specifications
+
+- [pdf-sources.md](pdf-sources.md): Pure-Rust PDF and local OCR source adapter with bounding-box provenance ([issue #444](https://github.com/andrew3stedall/iresiphi/issues/444)).
+
 ## Historical planning artifacts
 
 The original implementation order for issues #17 through #24:
