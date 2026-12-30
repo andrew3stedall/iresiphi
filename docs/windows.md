@@ -1,29 +1,31 @@
 # Windows source builds
 
 Native Windows x86_64 support is implemented for the Rust crate, Python
-binding, and Node.js addon. The Rust library, Python feature, and Rust test
-sources have been cross-checked for `x86_64-pc-windows-gnu` from Linux. This
-workspace has not run the code on Windows, so treat native Windows builds as
-experimental until the test commands below pass on a Windows machine. The
-[Wheels workflow](ci.md#wheels-for-every-platform) builds Windows wheels and runs the
-Python suite on them. It does not run the Rust or Node checks.
+binding, and Node.js addon. Experimental Windows x86_64 Python wheels are published on
+[PyPI](https://pypi.org/project/iresiphi/) (`uv add iresiphi` or `uv pip install iresiphi`).
+The Rust library, Python feature, and Rust test sources have been cross-checked for
+`x86_64-pc-windows-gnu` from Linux. This workspace has not run the code on Windows, so
+treat native Windows builds as experimental until the test commands below pass on a
+Windows machine. The [Wheels workflow](ci.md#wheels-for-every-platform) builds Windows
+wheels and runs the Python suite on them. It does not run the Rust or Node checks.
 
-## Build and install
+## Build and install from source
 
 Use 64-bit Windows, CPython 3.12 to 3.15, Rust 1.94.0, and the Visual Studio
 Build Tools C++ workload. The C++ compiler is needed by bundled native
 dependencies.
 
-From PowerShell at the repository root:
+From PowerShell at the repository root, using [uv](https://docs.astral.sh/uv/):
 
 ```powershell
-py -3.12 -m venv .venv
+uv venv --python 3.12
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e .
+uv pip install -e .
 ```
 
-Use `py -3.13`, `py -3.14` or `py -3.15` to select that interpreter. The package is built
-locally from the checkout through the pinned `maturin` backend in `pyproject.toml`.
+Pass `--python 3.13`, `3.14` or `3.15` to select that interpreter (or use
+`py -3.12 -m venv .venv` and `python -m pip install -e .` without `uv`). The package is
+built locally from the checkout through the pinned `maturin` backend in `pyproject.toml`.
 
 ## Run the checks
 

@@ -1,8 +1,12 @@
+# /// script
+# requires-python = ">=3.12,<3.16"
+# dependencies = ["iresiphi"]
+# ///
 """Save, reopen, rebind, validate, explain and run a recipe from Python.
 
-    python examples/run.py RECIPE BINDINGS POLICY WORK_DIR [SOURCE=PATH ...]
+    uv run examples/run.py RECIPE BINDINGS POLICY WORK_DIR [SOURCE=PATH ...]
 
-The same steps as examples/run.rs, through the installed ``iresiphi`` wheel:
+The same steps as examples/run.rs, through the ``iresiphi`` Python package:
 
 1. Reopen the saved recipe RECIPE, save it again as WORK_DIR/saved.iresiphi,
    reopen that copy and check that the semantic hash is unchanged.

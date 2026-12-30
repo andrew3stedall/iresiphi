@@ -8,18 +8,32 @@ Author recipes in Python or TypeScript and run them with the shared Rust core. I
 
 ## Install
 
-The Python package is on PyPI. The npm package and the Rust crate are not published yet. You need Linux x86_64 (glibc 2.28 or later), Rust 1.94.0 (pinned in `rust-toolchain.toml`) and a C compiler to build from a checkout. See [Windows source builds](docs/windows.md) for experimental Windows instructions.
+The Python package is on [PyPI](https://pypi.org/project/iresiphi/) (wheels for CPython 3.12 to 3.15 on Linux x86_64, plus experimental wheels for Linux ARM64, macOS Apple Silicon, and Windows x86_64). The npm package and the Rust crate are not published yet. To build from a checkout instead, you need Rust 1.94.0 (pinned in `rust-toolchain.toml`) and a C compiler. See [Windows source builds](docs/windows.md) for experimental Windows source-build instructions.
 
 ### Python (3.12 to 3.15)
 
+Add `iresiphi` to a project with [uv](https://docs.astral.sh/uv/):
+
 ```sh
-python3.12 -m venv .venv
-.venv/bin/pip install iresiphi==0.1.1
+uv add iresiphi
 ```
 
-To build from a checkout instead, run `.venv/bin/pip install .` from the repository root.
+Or run a standalone script directly without creating a project (its inline script metadata fetches `iresiphi` from PyPI):
 
-Use `python3.13`, `python3.14` or `python3.15` for those versions, or `.venv/bin/pip install -e .` for an editable install while developing. Release wheels target CPython 3.12 to 3.15; local source builds via `pyproject.toml` produce a `cp312-abi3` wheel with the optional `snowflake` feature enabled. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes. Once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding).
+```sh
+uv run examples/quickstart/fpl.py
+```
+
+Or install into a virtual environment:
+
+```sh
+uv venv --python 3.12
+uv pip install iresiphi
+```
+
+(If you use `pip` instead of `uv`, run `pip install iresiphi`.)
+
+To build from a checkout instead, run `uv pip install .` (or `uv pip install -e .` for an editable install while developing) from the repository root. Pass `--python 3.13`, `3.14` or `3.15` to `uv venv` for those versions. Release wheels target CPython 3.12 to 3.15; local source builds via `pyproject.toml` produce a `cp312-abi3` wheel with the optional `snowflake` feature enabled. The first source build compiles the Rust core and its bundled SQLite, and takes several minutes. Once installed, the package has no Python dependencies (`pyarrow` is needed only for the experimental `rsp.arrow_table` dataframe binding).
 
 ### TypeScript / Node.js (Node 22 or 24)
 
@@ -49,9 +63,13 @@ The Fantasy Premier League (FPL) API needs no key. Its live scores are nested th
 
 ### Python
 
-This is [`examples/quickstart/fpl.py`](examples/quickstart/fpl.py). It needs no other package, and writes no files.
+This is [`examples/quickstart/fpl.py`](examples/quickstart/fpl.py). Run it with `uv run examples/quickstart/fpl.py` — it needs no other package, and writes no files.
 
 ```python
+# /// script
+# requires-python = ">=3.12,<3.16"
+# dependencies = ["iresiphi"]
+# ///
 """Season totals and a 3-game rolling average of FPL points, straight from the API."""
 import json
 import sys
@@ -426,14 +444,13 @@ The Node.js 22 and 24 bindings are [built from source](docs/node.md).
 
 [SQLite sources](docs/sqlite.md) covers reading ordinary rowid tables from SQLite files into the local executor.
 
-The 0.1.1 Rust/Python developer preview is implemented but has not been published
-to crates.io or PyPI. The [support matrix](docs/support.md) states what a release
-candidate supports and how it is qualified. The [preview guide](docs/preview.md)
-describes the scope and remaining limitations. The [developer-preview map](https://github.com/andrew3stedall/iresiphi/issues/2)
+The 0.1.1 Python developer preview is published on [PyPI](https://pypi.org/project/iresiphi/).
+The Rust crate (`crates.io`) and Node.js package (`npm`) are not published yet. The
+[support matrix](docs/support.md) states what the release supports and how it is
+qualified. The [preview guide](docs/preview.md) describes the scope and remaining
+limitations. The [developer-preview map](https://github.com/andrew3stedall/iresiphi/issues/2)
 tracks preview decisions; its resolution comments govern preview contracts, while
 the design direction above preserves broader product intent.
-
-The package name `iresiphi` returned no package record in direct checks of PyPI, npm, and crates.io on 11 November 2026. Registry availability can change, and this does not reserve the name.
 
 ## Name
 

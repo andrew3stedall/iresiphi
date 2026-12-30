@@ -79,8 +79,7 @@ into a wheel. On a branch from `main`:
 - Replace the qualification, rehearsal and decision records, add the replay verdicts, update the release index, label older studies as history and fill in `docs/release/<version>/go-no-go.md`.
   Each gate links its evidence and names the wheel hashes it covers.
 - In `docs/release/<version>/notes.md`, state the candidate status until publication is verified.
-- Change the install instructions in `README.md` and `docs/quickstart.md` from the
-  local wheel to `pip install iresiphi==<version>`.
+- Change the install instructions in `README.md` and `docs/quickstart.md` if needed for the published version (favouring `uv`, e.g. `uv add iresiphi` / `uv pip install iresiphi==<version>`).
 
 Each record must name the frozen commit, and the go/no-go record the Wheels run and the hashes of its sixteen wheels. Stop on any
 missing, failed or inconsistent evidence or open blocker. Review the diff.
@@ -137,7 +136,7 @@ A pending publisher does not reserve the name. The first upload creates the proj
 A file can't be replaced once it is on PyPI. If a release is wrong:
 
 1. Yank it on PyPI under Manage, Releases, Options, Yank, giving the
-   reason. pip then skips it unless a requirement pins that exact version. Yanking is
+   reason. `uv` and `pip` then skip it unless a requirement pins that exact version. Yanking is
    reversible and does not delete anything.
 2. Open an issue that states what is wrong, which versions it affects, and what to use
    instead. Link it from the release notes.

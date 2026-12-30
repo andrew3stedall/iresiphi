@@ -73,7 +73,7 @@ These operations are explicit because they have different meanings and risks:
 - Core object: `Recipe`.
 - Recipe file extension: `.iresiphi`.
 
-The Python distribution, Python import package, npm package, Rust crate, repository, and extension may have different technical constraints; keep their names aligned where practical. Recheck registry availability before publishing.
+The Python distribution, Python import package, npm package, Rust crate, repository, and extension may have different technical constraints; keep their names aligned where practical. Python (`iresiphi`) is published on PyPI; recheck npm and crates.io availability before publishing there.
 
 ## Initial questions and their answers
 

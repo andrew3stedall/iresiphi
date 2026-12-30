@@ -24,14 +24,25 @@ Regenerate the smoke fixture:
 python3 scripts/generate_store_invoice_fixture.py examples/store-invoice-fixture
 ```
 
-Run the fixture through validation, planning, and execution:
+Run the fixture through validation, planning, and execution from Python (using
+`uv run` to fetch `iresiphi` from PyPI):
+
+```sh
+uv run examples/run.py \
+  "$PWD/examples/store-invoice-fixture/recipe.iresiphi" \
+  "$PWD/examples/store-invoice-fixture/bindings.json" \
+  "$PWD/examples/store-invoice-fixture/policy.json" \
+  "$PWD/examples/store-invoice-fixture/run"
+```
+
+Or from Rust:
 
 ```sh
 cargo run --example run -- \
   "$PWD/examples/store-invoice-fixture/recipe.iresiphi" \
   "$PWD/examples/store-invoice-fixture/bindings.json" \
   "$PWD/examples/store-invoice-fixture/policy.json" \
-  "$PWD/examples/store-invoice-fixture/run"
+  "$PWD/examples/store-invoice-fixture/run-rs"
 ```
 
 Generate the full requested scale (500 stores × 10,000 lines = 5 million sales

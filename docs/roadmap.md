@@ -119,7 +119,7 @@ These parts of the original specification ([#1](https://github.com/andrew3stedal
 - General Snowflake pushdown and remote execution (reading a table projection is experimental; see [snowflake.md](snowflake.md)).
 - Spark dataframes.
 - Staging data on a remote system: every transfer so far stays in the process.
-- Publishing the Python and Node packages.
+- Publishing the Node package and Rust crate (Python 0.1.1 is published on PyPI).
 
 ## Throughout
 

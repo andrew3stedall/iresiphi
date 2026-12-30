@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.12,<3.16"
+# dependencies = ["iresiphi"]
+# ///
 """Season totals and a 3-game rolling average of FPL points, straight from the API."""
 import json
 import sys
