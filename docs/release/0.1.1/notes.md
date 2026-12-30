@@ -1,6 +1,6 @@
 # Iresiphi 0.1.1 release notes
 
-Status: published on [PyPI](https://pypi.org/project/iresiphi/0.1.1/) (wheels built from `e44a469`).
+Status: published on [PyPI](https://pypi.org/project/iresiphi/0.1.1/) on 2026-12-30, from wheels built from `e44a469`.
 
 This is the first release on PyPI. 0.1.0 went to TestPyPI only and was withdrawn,
 because it could read a SQLite database in the middle of a write.
