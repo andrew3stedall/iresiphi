@@ -4,7 +4,7 @@ use super::pieces::Failure;
 use super::takes::boxed;
 use super::{Done, Layout, Outcomes, ReadOf, Reading, lock};
 use crate::adapters::{
-    FileRead, SourceRead, TablesRead,
+    FileRead, LabelsRead, SourceRead, TablesRead,
     bindings::{adapter_capabilities, check_supplied, declared_format, in_file},
     budgets::limit,
     leave_out::LEAVE_OUT,
@@ -336,6 +336,10 @@ impl<'a, 'r> Reading<'a, 'r> {
                 .iter()
                 .filter_map(|file| file.tables)
                 .reduce(TablesRead::and),
+            labels: files
+                .iter()
+                .filter_map(|file| file.labels.clone())
+                .reduce(LabelsRead::and),
             left_out: says.then(|| left_out.iter().sum()),
             files: if reads.len() > 1 { reads } else { Vec::new() },
             scanned_rows: None,

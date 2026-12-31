@@ -20,10 +20,12 @@ mod files;
 mod formats;
 mod identities;
 mod json;
+mod label_settings;
 mod leave_out;
 mod loading;
 mod materialize;
 mod ndjson;
+mod page_area;
 mod parquet_int96;
 mod pdf_settings;
 mod postgres;
@@ -46,7 +48,7 @@ mod xlsx_values;
 #[cfg(test)]
 pub(crate) use column_rows::in_columns;
 pub use contents::{Contents, inspect, inspect_with_cancel};
-pub use contents_pages::{PageContent, PageGroup, PdfPages};
+pub use contents_pages::{PageContent, PageGroup, PdfPages, ProposedLabel};
 pub use contents_table::{ColumnContents, DrawnTable, KeyContents, Note, TableContents};
 pub use materialize::{read_sources, read_sources_observed};
 pub(crate) use pdf_settings::check_pdf_binding;
@@ -111,6 +113,9 @@ pub struct SourceRead {
     /// The tables of PDF files, when their rows are the records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tables: Option<TablesRead>,
+    /// The labels of PDF files, when each record is a document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<LabelsRead>,
     /// Rows that were not read as records, when the binding declares any to leave out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<usize>,
@@ -193,6 +198,42 @@ impl TablesRead {
             stopped: sum(self.stopped, other.stopped),
             stopped_rows: sum(self.stopped_rows, other.stopped_rows),
         }
+    }
+}
+
+/// What was found of each label that a source reads, by its name.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct LabelsRead(pub std::collections::BTreeMap<String, LabelRead>);
+
+/// How often a label was found.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct LabelRead {
+    pub found: usize,
+    /// How many documents do not have it.
+    pub missing: usize,
+    /// How many of those found have no value.
+    pub without_value: usize,
+    /// Texts that start with the label and go on like a sentence, in documents where it is set
+    /// off from its value elsewhere. They are not read.
+    pub passed_over: usize,
+    /// The lines that go on below or above the values, and are not read.
+    pub more_lines: usize,
+}
+
+impl LabelsRead {
+    pub(crate) fn and(mut self, other: Self) -> Self {
+        for (name, other) in other.0 {
+            let own = self.0.entry(name).or_default();
+            *own = LabelRead {
+                found: own.found + other.found,
+                missing: own.missing + other.missing,
+                without_value: own.without_value + other.without_value,
+                passed_over: own.passed_over + other.passed_over,
+                more_lines: own.more_lines + other.more_lines,
+            };
+        }
+        self
     }
 }
 

@@ -51,7 +51,7 @@ iresiphi.inspect(file: dict, *, key: str | list[str] = (), policy: dict | None =
 
 ### Returns
 
-A `dict` with `adapter`, the number of `files`, and `tables`. For PDF files it also has `pages`, which says [what the pages are](../../pdf.md#see-what-a-file-has): how large, and whether each has text or only images. Each table is something a source can be read from:
+A `dict` with `adapter`, the number of `files`, and `tables`. For PDF files it also has `pages`, which says [what the pages are](../../pdf.md#see-what-a-file-has): how large, and whether each has text or only images. For PDF files that are read as documents, `labels` has the texts that can be labels. Each table is something a source can be read from:
 
 | Key | Meaning |
 | --- | --- |
@@ -74,7 +74,7 @@ Each column has:
 | `blank`, `distinct` | Rows with nothing in the column, and how many different values it has. |
 | `samples` | The first three different values, where the policy allows them. |
 
-The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `NO_TABLE`, `TABLES_NOT_LISTED`, `HEADER_ROWS`, `ROW_ACROSS_TABLE`, `WORDS_NOT_IN_CELLS`, `TEXT_ACROSS_LINE`, `TEXTS_TOUCH`, `TEXT_BESIDE_TABLE`, `ONE_TEXT_IN_ROW`, `HEADINGS_PROPOSED` and `TEXT_BELOW_TABLE` (for PDF files), and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
+The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `NO_TABLE`, `TABLES_NOT_LISTED`, `HEADER_ROWS`, `ROW_ACROSS_TABLE`, `WORDS_NOT_IN_CELLS`, `TEXT_ACROSS_LINE`, `TEXTS_TOUCH`, `TEXT_BESIDE_TABLE`, `ONE_TEXT_IN_ROW`, `HEADINGS_PROPOSED`, `TEXT_BELOW_TABLE`, `LABELS_PROPOSED`, `ONLY_LABELS_WITH_COLON`, `LABELS_NOT_LISTED` and `DOCUMENT_REFUSED` (for PDF files), and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
 
 ### Usage Notes
 

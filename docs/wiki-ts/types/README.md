@@ -238,10 +238,19 @@ export interface PdfPages {
   groups: PageGroup[];
 }
 
+// A text of PDF documents that can be a label
+export interface ProposedLabel {
+  name: string;
+  found: bigint;
+  right?: string; // only with diagnostic_values
+  below?: string;
+}
+
 export interface Contents {
   adapter: string;
   files: bigint;
   pages?: PdfPages; // only for PDF files
+  labels?: ProposedLabel[]; // only for PDF files that are read as documents
   tables: TableContents[];
 }
 ```

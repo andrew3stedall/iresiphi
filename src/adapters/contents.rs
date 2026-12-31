@@ -9,7 +9,7 @@ use super::{
     budgets::limit,
     check_cancel,
     cloud_auth::is_cloud_uri_str,
-    contents_pages::{Pages, PdfPages},
+    contents_pages::{Pages, PdfPages, Proposals, ProposedLabel},
     contents_table::{KeyColumn, Note, Table, TableContents, finish, rows},
     csv::{CsvRecords, is_left_out, text_of},
     csv_settings::CsvDialect,
@@ -44,6 +44,10 @@ pub struct Contents {
     /// What the pages are. Only for PDF files, whose records are in the one table.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pages: Option<PdfPages>,
+    /// Texts that can be labels with values, in the order of their first places. Only for PDF
+    /// files that are read as documents, and only the first 1,000.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<ProposedLabel>>,
     pub tables: Vec<TableContents>,
 }
 
@@ -87,6 +91,7 @@ pub fn inspect_with_cancel(
         file: 0,
         start: String::new(),
         pages: Pages::default(),
+        labels: None,
     };
     if binding.adapter == Adapter::Postgres {
         inspection.file = 1;
@@ -100,6 +105,7 @@ pub fn inspect_with_cancel(
             adapter: binding.adapter,
             files: 1,
             pages: None,
+            labels: None,
             tables,
         });
     }
@@ -143,6 +149,11 @@ pub fn inspect_with_cancel(
         inspection.tables[0].found.notes.extend(notes);
         pages
     });
+    let labels = inspection.labels.take().map(|labels| {
+        let (labels, notes) = labels.finish(policy.diagnostic_values);
+        inspection.tables[0].found.notes.extend(notes);
+        labels
+    });
     let files = binding.path.count();
     let tables = finish(inspection.tables, files)?;
     if !key.is_empty() && tables.iter().all(|table| table.key.is_none()) {
@@ -152,6 +163,7 @@ pub fn inspect_with_cancel(
         adapter: binding.adapter,
         files,
         pages,
+        labels,
         tables,
     })
 }
@@ -254,6 +266,7 @@ fn snowflake_contents(
         adapter: binding.adapter,
         files: 1,
         pages: None,
+        labels: None,
         tables,
     })
 }
@@ -276,6 +289,7 @@ struct Inspection<'a> {
     file: usize,
     start: String,
     pages: Pages,
+    labels: Option<Proposals>,
 }
 
 impl Inspection<'_> {
@@ -364,8 +378,12 @@ impl Inspection<'_> {
     #[cfg(feature = "pdf")]
     fn pdf(&mut self, bytes: Arc<Vec<u8>>) -> Result<()> {
         let settings = super::pdf_settings::pdf_settings(self.binding)?;
-        if settings.mode == super::pdf_settings::PdfMode::Table {
-            return self.pdf_tables(bytes, &settings);
+        match settings.mode {
+            super::pdf_settings::PdfMode::Table => return self.pdf_tables(bytes, &settings),
+            super::pdf_settings::PdfMode::Document => {
+                return self.pdf_documents(bytes, &settings);
+            }
+            _ => {}
         }
         let at = self.table(Vec::new(), TableContents::default())?;
         // Also a file without a page has them.
@@ -395,6 +413,76 @@ impl Inspection<'_> {
                 Ok(())
             })
         })
+    }
+
+    /// Report the documents of a PDF with the labels that the binding says something of, and
+    /// propose others.
+    #[cfg(feature = "pdf")]
+    fn pdf_documents(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        settings: &super::pdf_settings::PdfSettings,
+    ) -> Result<()> {
+        use super::by_column::DocumentsSeen;
+        let (limits, cancel) = (&self.policy.limits, self.cancel);
+        let has_values = self.policy.diagnostic_values;
+        let most = limits.anchor_rows.max(limits.component_rows);
+        let most = most.max(limits.lookup_rows);
+        let bytes = bytes::Bytes::from(Arc::unwrap_or_clone(bytes));
+        let (file, start) = (self.file, self.start.clone());
+        let at = self.table(Vec::new(), TableContents::default())?;
+        let mut documents = DocumentsSeen::new(settings, file - 1, limits, cancel);
+        let places = settings.mode.columns().map(|(name, _)| name);
+        let names: Vec<_> = places.chain(documents.names()).map(Some).collect();
+        let columns = self.columns(at, names.into_iter())?;
+        let add = |inspection: &mut Self, seen| -> Result<()> {
+            let (first, values): (usize, Vec<Option<String>>) = match seen {
+                None => return Ok(()),
+                Some(Ok(document)) => document,
+                Some(Err(error)) => {
+                    let error: Error = error;
+                    inspection.note(
+                        at,
+                        Note {
+                            code: "DOCUMENT_REFUSED",
+                            message: format!("{}. A run refuses it", error.message),
+                            remediation: error.remediation.unwrap_or_default(),
+                            places: Vec::new(),
+                        },
+                    );
+                    return Ok(());
+                }
+            };
+            let table = &mut inspection.tables[at];
+            limit(table.found.rows < most, "source row count")?;
+            let cells = columns.iter().zip(&values).filter_map(|(column, text)| {
+                let stored = Stored::Text;
+                let cell = text.as_deref().map(|text| Cell { stored, text });
+                Some(((*column)?, cell))
+            });
+            let place = || format!("{start}page:{} document:1", first + 1);
+            table.row(&cells.collect::<Vec<_>>(), &|_, _| None, &place);
+            Ok(())
+        };
+        super::by_column::look_at_pdf(bytes, file - 1, settings, limits, cancel, |page| {
+            let group = page.group();
+            let number = group.first;
+            self.pages.add(group, &|| format!("{start}page:{number}"));
+            if !settings.reads_page(number - 1) {
+                return Ok(());
+            }
+            let proposals = self.labels.get_or_insert_default();
+            // A page that has too many texts for this can still be read.
+            match page.propose(has_values, proposals, limits, cancel) {
+                Err(error) if error.code == "RESOURCE_LIMIT" => proposals.leave_out(),
+                proposed => proposed?,
+            }
+            let seen = documents.page(&page)?;
+            add(self, seen)
+        })?;
+        self.labels.get_or_insert_default();
+        let last = documents.end()?;
+        add(self, last)
     }
 
     /// Report the tables of a PDF, those with the same column names as one.

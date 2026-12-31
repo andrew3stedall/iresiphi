@@ -3,7 +3,7 @@
 //! go on with a table of the page before. A table that does not have them is
 //! counted, and refused when it is as wide as one that has, as it can go on with that one.
 use super::super::super::{
-    TablesRead,
+    LabelsRead, TablesRead,
     leave_out::NotRecords,
     pdf_settings::{PdfColumn, PdfSettings, TableField},
     schemas::UnreadNames,
@@ -26,6 +26,8 @@ use std::sync::atomic::AtomicBool;
 /// What was found of the tables on some pages.
 #[derive(Default)]
 pub(super) struct Tally {
+    /// What was found of the labels of documents, for a source that reads those.
+    pub(super) labels: Option<LabelsRead>,
     found: usize,
     read: usize,
     passed_over: usize,

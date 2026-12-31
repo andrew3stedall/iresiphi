@@ -185,7 +185,7 @@ pub(super) fn of_page(
     limits: &Limits,
     cancel: &AtomicBool,
 ) -> Result<Found> {
-    let area = Area::new(&seen.frame, settings, units);
+    let area = Area::new(&seen.frame, &settings.area, units);
     let counts = |is_level: bool, is_side: bool| {
         let strategy = match is_level {
             true => settings.horizontal,

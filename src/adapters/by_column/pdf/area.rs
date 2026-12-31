@@ -1,6 +1,6 @@
-//! The part of a page that a binding reads tables from. Words are kept or left out whole, and
+//! The part of a page that a binding reads. Words are kept or left out whole, and
 //! lines are cut.
-use super::super::super::table_settings::TableSettings;
+use super::super::super::page_area::PageArea;
 use super::frame::{Frame, ticks};
 use super::rules::Rule;
 use super::words::Word;
@@ -25,7 +25,7 @@ pub(super) fn middle([x0, y0, x1, y1]: [i64; 4]) -> (i64, i64) {
 }
 
 impl Area {
-    pub(super) fn new(frame: &Frame, settings: &TableSettings, units: PageUnits) -> Self {
+    pub(super) fn new(frame: &Frame, settings: &PageArea, units: PageUnits) -> Self {
         let place = |edges| frame.ticks_of(edges, units);
         Self {
             crop: settings.crop.map(place),

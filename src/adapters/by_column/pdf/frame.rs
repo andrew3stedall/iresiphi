@@ -1,7 +1,7 @@
 //! Where a page shows its content: the visible part of the paper, how it is turned and scaled,
 //! and how a place on it becomes the edges of a record. The library has this too, but in `f32`,
 //! without the user unit, and with a guess in place of a box that is missing or broken.
-use super::super::super::table_settings::{IN_ONE, Length};
+use super::super::super::page_area::{IN_ONE, Length};
 use super::invalid;
 use crate::columns::PageUnits;
 use crate::model::Result;
@@ -13,6 +13,7 @@ use hayro_syntax::object::{Array, Dict, Object};
 /// and pages that look the same can reach a place by different calculations, so without this
 /// the last digit that a record has, and which text comes first, could differ between them.
 const TICKS: f64 = 10_000.0;
+pub(super) const TICKS_IN_POINT: i64 = TICKS as i64;
 
 /// `value` at the nearest place that is kept.
 pub(super) fn snap(value: f64) -> f64 {

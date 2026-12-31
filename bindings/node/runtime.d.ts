@@ -136,10 +136,20 @@ export interface PageGroup {
 export interface PdfPages {
   count: bigint; content: {[kind in PageContent]?: bigint}; invisible_text: bigint; groups: PageGroup[];
 }
+/** A text of PDF documents that can be a label with a value. */
+export interface ProposedLabel {
+  name: string;
+  /** How many places have it. */
+  found: bigint;
+  /** What is beside it and below it, where the policy sets `diagnostic_values`. */
+  right?: string; below?: string;
+}
 export interface Contents {
   adapter: Binding['adapter']; files: bigint;
   /** Only for PDF files. */
   pages?: PdfPages;
+  /** Only for PDF files that are read as documents, and only the first 1,000. */
+  labels?: ProposedLabel[];
   tables: TableContents[];
 }
 /**

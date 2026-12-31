@@ -4,6 +4,7 @@
 import json
 import tempfile
 import unittest
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -19,7 +20,9 @@ TEXT_TABLES = FIXTURES / 'pdf_text_tables.pdf'
 SPACED = json.loads((FIXTURES / 'pdf_text_tables.parity.json').read_text(encoding='utf-8'))
 LONG_TABLES = FIXTURES / 'pdf_long_tables.pdf'
 LONG = json.loads((FIXTURES / 'pdf_long_tables.parity.json').read_text(encoding='utf-8'))
-KINDS = {'int64': int, 'decimal': Decimal, 'string': str}
+DOCUMENTS = FIXTURES / 'pdf_documents.pdf'
+LABELED = json.loads((FIXTURES / 'pdf_documents.parity.json').read_text(encoding='utf-8'))
+KINDS = {'int64': int, 'decimal': Decimal, 'string': str, 'date': date.fromisoformat}
 
 
 def words(**settings):
@@ -207,6 +210,33 @@ class Pdf(unittest.TestCase):
             rsp.run(recipe, {'rows': table(continuation='repeated_header')}, policy)
         record = raised.exception.record
         self.assertEqual({name: record[name] for name in LONG['repeated_header']}, LONG['repeated_header'])
+
+    def test_documents_with_labels_are_what_rust_and_node_read(self):
+        def invoices(**settings):
+            total = {'box': (300, Decimal('420.5'), -2, 14), 'value_regex': '[0-9,.]+'}
+            return rsp.pdf(DOCUMENTS, **{
+                'mode': 'document', 'ocr': 'never', 'starts_at': 'Invoice number',
+                'labels': {'Bill to': {'direction': 'below', 'lines': 2, 'stop_at': '7'}, 'Total due': total},
+                'outside_bbox': (40, 195, 360, 245), 'date_format': 'DD/MM/YYYY',
+                'number_format': {'thousands': ','}, **settings})
+
+        self.assertEqual(invoices()['settings'], LABELED['settings'])
+        written = invoices(labels={'a': 'left', 'b': {'text': ('B', 'b')}})['settings']['labels']
+        self.assertEqual(written, {'a': 'left', 'b': {'text': ['B', 'b']}})
+        lines = rsp.pdf(DOCUMENTS, mode='table', ocr='never', number_format={'thousands': ','})
+        recipe, policy = rsp.Recipe(LABELED['canonical_json']), rsp.policy(evidence='full')
+        with rsp.run(recipe, {'invoices': invoices(), 'lines': lines}, policy) as result:
+            self.assertEqual(list(result.rows('found')), [plain(row) for row in LABELED['rows']])
+            self.assertEqual(placed(result.evidence('candidate'), 'candidate'), LABELED['candidate'])
+            source = result.manifest['sources']['invoices']
+            self.assertEqual({name: source[name] for name in LABELED['source']}, LABELED['source'])
+        for name, shows in (('contents', False), ('contents_with_values', True)):
+            contents = rsp.inspect(invoices(), key=['file', 'page'], policy=rsp.policy(diagnostic_values=shows))
+            self.assertEqual(contents, LABELED[name])
+        with self.assertRaises(rsp.IresiphiError) as raised:
+            rsp.run(recipe, {'invoices': invoices(starts_at=None), 'lines': lines}, policy)
+        record = raised.exception.record
+        self.assertEqual({name: record[name] for name in LABELED['without_starts_at']}, LABELED['without_starts_at'])
 
     def test_a_limit_can_be_set(self):
         for limit in ('pdf_pages', 'pdf_stream_bytes', 'pdf_tokens'):

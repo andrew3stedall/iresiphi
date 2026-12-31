@@ -124,6 +124,13 @@ pub(crate) struct Region {
 }
 
 impl Region {
+    /// Of a field that is not read from a page, or that the page does not have.
+    pub(crate) const NOWHERE: Self = Self {
+        page: 0,
+        edges: [0; 4],
+        units: PageUnits::Points,
+    };
+
     /// As evidence says it. All text is what the file itself has.
     pub(crate) fn describe(&self) -> FieldLocation {
         FieldLocation {

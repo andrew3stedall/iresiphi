@@ -73,18 +73,23 @@ with rsp.run(recipe, files) as result:
 ### Syntax
 
 ```python signature
-rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points", header_row=None, header_rows=None, columns=None, repeated_columns=None, wrapped_columns=None, leave_out=None, pages=None, table_index=None, crop=None, within_bbox=None, outside_bbox=None, vertical_strategy=None, horizontal_strategy=None, explicit_vertical_lines=None, explicit_horizontal_lines=None, continuation=None, stop_at=None, snap_tolerance=None, join_tolerance=None, intersection_tolerance=None, edge_min_length=None, date_format=None, timestamp_format=None, timezone=None, number_format=None)
+rsp.pdf(path, *, mode, ocr, field_bboxes=True, units="points", header_row=None, header_rows=None, columns=None, repeated_columns=None, wrapped_columns=None, leave_out=None, pages=None, table_index=None, crop=None, within_bbox=None, outside_bbox=None, vertical_strategy=None, horizontal_strategy=None, explicit_vertical_lines=None, explicit_horizontal_lines=None, continuation=None, stop_at=None, labels=None, starts_at=None, snap_tolerance=None, join_tolerance=None, intersection_tolerance=None, edge_min_length=None, date_format=None, timestamp_format=None, timezone=None, number_format=None)
 ```
 
 ### Arguments
 
 - **`path`** *(required)*: Path to a PDF file, or a list of paths read as one source. The column `file` tells their records apart. See [Several files](../../pdf.md#several-files).
-- **`mode`** *(required)*: What each record is: `"words"`, `"lines"`, `"blocks"`, or `"table"` for the rows of [tables](../../pdf.md#tables). A line goes across all columns of text on the page.
+- **`mode`** *(required)*: What each record is: `"words"`, `"lines"`, `"blocks"`, `"table"` for the rows of [tables](../../pdf.md#tables), or `"document"` for the [labels](../../pdf.md#documents-with-labels) of a whole file. A line goes across all columns of text on the page.
 - **`ocr`** *(required)*: `"never"`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
 - **`field_bboxes`** *(optional, default `True`)*: Whether [evidence](../classes/run-result.md#evidence) has `field_locations`, which says where on the page each field comes from. `False` takes less memory.
 - **`units`** *(optional, default `"points"`)*: `"points"` gives places in points from the top left of the visible page, with 2 decimal places. `"normalized"` gives them as parts of its width and height, from 0 to 1, with 6. See [Places on a page](../../pdf.md#places-on-a-page).
 
-The others are only for `mode="table"`, and [PDF sources](../../pdf.md#tables) explains them:
+These are only for `mode="document"`, and [PDF sources](../../pdf.md#documents-with-labels) explains them:
+
+- **`labels`** *(optional)*: Where the value of a label is, when it is not to the right: `{"Bill to": "below"}`, or a dict with `direction`, `text`, `regex`, `box`, `lines`, `stop_at`, `value_regex` and `take`.
+- **`starts_at`** *(optional)*: The label that has another value for each document of a file. Without it, each file is one document.
+
+`pages`, `crop`, `within_bbox`, `outside_bbox` and the formats are for documents and tables. All others are only for `mode="table"`, and [PDF sources](../../pdf.md#tables) explains them:
 
 - **`header_row`**, **`header_rows`**, **`columns`** *(optional)*: Where the column names are, or the names themselves from the left. A heading over several columns gives names such as `Price / Unit`.
 - **`repeated_columns`** *(optional)*: The columns in which every row that a merged cell covers has its value. In others only the first row has it. Without lines, an empty cell has the last value above it.
@@ -227,6 +232,52 @@ A1 Washer 3.00
 B2 Wall anchor 10.00
 B2 Drill 20.00
 [1, 2]
+```
+
+The file [pdf_documents.pdf](../../../tests/fixtures/pdf_documents.pdf) has two invoices, and the first one goes over two pages. Each line of their tables finds the labels of its invoice:
+
+```python
+class Invoice(rsp.Record, identity=["file", "page"]):
+    file = rsp.integer()
+    page = rsp.integer()
+    last_page = rsp.integer()
+    number = rsp.text("Invoice number")
+    date = rsp.date("Invoice date")
+    buyer = rsp.text("Bill to")
+
+
+class Detail(rsp.Record, identity=["file", "page", "table", "row"]):
+    file = rsp.integer()
+    page = rsp.integer()
+    table = rsp.integer()
+    row = rsp.integer()
+    item = rsp.text("Item")
+    amount = rsp.decimal("Amount")
+
+
+details = rsp.source("details", Detail)
+invoices = rsp.source("invoices", Invoice)
+invoice = details.lookup(invoices, on={"file": details.file},
+                         when=rsp.in_range(details.page, invoices.page, invoices.last_page,
+                                           bounds="inclusive"))
+found = rsp.output("found", one_row_per=details,
+                   columns={"number": invoice.number, "date": invoice.date, "buyer": invoice.buyer,
+                            "item": details.item, "amount": details.amount})
+file = "pdf_documents.pdf"
+bindings = {
+    "details": rsp.pdf(file, mode="table", ocr="never", number_format={"thousands": ","}),
+    "invoices": rsp.pdf(file, mode="document", ocr="never", labels={"Bill to": "below"},
+                        starts_at="Invoice number", date_format="DD/MM/YYYY"),
+}
+with rsp.run(rsp.recipe("invoices", found), bindings) as result:
+    for row in result.rows("found"):
+        print(row["number"], row["date"], row["buyer"], row["item"], row["amount"])
+```
+
+```text
+INV-7 2026-12-31 Jane Citizen Hex bolt 1250.50
+INV-7 2026-12-31 Jane Citizen Washer 3.00
+INV-8 2027-01-01 Hilltop Stores Wall anchor 10.00
 ```
 
 ---

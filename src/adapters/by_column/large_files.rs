@@ -168,6 +168,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     workbook: records.workbook,
                     counts: records.counts,
                     tables: None,
+                    labels: None,
                     unread_columns: records.unread_columns,
                     object_version,
                 }],

@@ -1,6 +1,6 @@
 # PDF sources
 
-A source can be the words, lines or blocks of one or more PDF files, or [the rows of their tables](#tables). The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
+A source can be the words, lines or blocks of one or more PDF files, [the rows of their tables](#tables), or [the values of labels](#documents-with-labels) such as an invoice number. The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
 
 PDF sources are experimental. The Python wheels and the Node package read them. A Rust program turns on the optional `pdf` feature:
 
@@ -27,7 +27,7 @@ The [Python reference](wiki/builders/runtime-bindings-policy.md#pdf) has an exam
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
-| `mode` | `"words"`, `"lines"`, `"blocks"` or `"table"`, required | What each record is. See [What a record has](#what-a-record-has) and, for the settings that only tables have, [Tables](#tables) |
+| `mode` | `"words"`, `"lines"`, `"blocks"`, `"table"` or `"document"`, required | What each record is. See [What a record has](#what-a-record-has) and, for the settings that only they have, [Tables](#tables) and [Documents with labels](#documents-with-labels) |
 | `ocr` | `"never"`, required | Read only the text that the file has. The default will be `"auto"`, which does not work yet, so leaving it out fails with `UNSUPPORTED_OPERATION`, as do `"auto"` and `"always"` |
 | `field_bboxes` (`fieldBboxes` in TypeScript) | `true` (default), `false` | Whether each record keeps its place on the page for the evidence. The places count toward `limits.retained_bytes` |
 | `units` | `"points"` (default), `"normalized"` | What the edges of a record are measured in. See [Places on a page](#places-on-a-page) |
@@ -56,6 +56,8 @@ The columns of the mode, the types that read them and the key are in the one tab
 The size is that of the [visible page](#places-on-a-page) after it is turned. It is always in points, also with `units="normalized"`. `rotation` is 0, 90, 180 or 270 degrees clockwise.
 
 When pages would give no records because they are scans or have only invisible text, the note `PAGES_NOT_READ` says how many, and where the first are. The report lists at most 10,000 groups, and the note `PAGES_NOT_LISTED` says when there are more. The totals are always those of all pages. `inspect` reads as many records as the largest of `anchor_rows`, `component_rows` and `lookup_rows` allows.
+
+With `mode="document"`, the report also has `labels`: texts that can be [labels](#documents-with-labels), in the order of the pages. Each has its `name`, how many places have it as `found`, and what is `right` of it and `below` it. These two are data, so they are only there where the policy sets `diagnostic_values`. Without it, only texts with a colon after them are listed, because any other text can be data itself. Not every text in the list is a label. At most 1,000 are listed. The labels that the binding names in `labels` and `starts_at` are columns of the one table, and the note `DOCUMENT_REFUSED` says what a run would refuse about them.
 
 Images are found without being unpacked, so one that is damaged counts too. Any image that is at least partly on the page counts, also a small logo, one that is covered, and one that a clipping path cuts off. Images in patterns, masks and the letters of a font do not count, and neither do drawings that are made of lines.
 
@@ -231,6 +233,82 @@ The tolerances are always in points, from 0 to 100. Like the edges of a box, the
 
 White and dashed lines count. Lines that are transparent, clipped off or beside the page do not, and neither do lines in patterns. Where at least two lines across a table end at the same place without a line there, as on many invoices, the table is closed at that place. One line is enough where there is text beside it. A table with rounded corners that are larger than the tolerances can stay open: raise `intersection_tolerance`.
 
+## Documents with labels
+
+With `mode="document"`, each file is one record, and a field reads the value of a label by its name. Nothing else is needed when the values are to the right of their labels:
+
+```text
+Bill to                        Invoice number     INV-7
+Jane Citizen                   Invoice date       2026-12-31
+7 Long street                  Total due       1,250.50
+```
+
+```python
+class Invoice(rsp.Record, identity="file"):
+    file = rsp.integer()
+    number = rsp.text("Invoice number")
+    date = rsp.date("Invoice date")
+    buyer = rsp.text("Bill to")
+    total = rsp.decimal("Total due")
+
+rsp.pdf("invoice.pdf", mode="document", ocr="never", labels={"Bill to": "below"},
+        number_format={"thousands": ","})
+```
+
+To read the table of the same invoice too, give the recipe a second source with `mode="table"`, and look the document up by `file`. The file is read once for both.
+
+Beside its labels, a document has `file`, `page` and `last_page`, all `int64`. The last two are its first and last page.
+
+**A label is written as on the page**, with the same capital letters. Spaces do not count, and neither does a colon or `#` after it. It can go on over two lines. When the recipe reads both `Total` and `Total due`, the longer one is not taken for the shorter one.
+
+**The value is the text beside the label**, up to a wide gap, to a text that ends with a colon, or to another label that the recipe reads. It can be up to 216 points (3 inches) away. Say anything else for that label in `labels`: a direction such as `"below"`, or these settings together, such as `{"direction": "below", "lines": 4}`:
+
+| Setting | Meaning |
+| --- | --- |
+| `direction` | Where the value is: `"right"`, which is the default, `"below"`, `"left"` or `"above"` |
+| `text` | How the page writes the label, or a list of several ways, when that is not the name in the recipe |
+| `regex` | A pattern for the label, in place of `text` |
+| `box` | The place of the value: how far from the label it starts and ends, and from where to where it is across that, in `units`. With the value to the right, `[0, 400, -2, 14]` goes from the right edge of the label to 400 points from there, and from 2 points above the top of the label to 14 below it. A value below is measured from the bottom and the left edge |
+| `lines` | The most lines that the value has, 1 by default. They are separated by a newline |
+| `stop_at` (`stopAt` in TypeScript) | The text before which the value ends |
+| `value_regex` (`valueRegex`) | A pattern that picks the value of the text that is there: its group, or all that it matches without one. It also looks behind wide gaps |
+| `take` | Which one counts when the label is there several times: `"only"`, which is the default and wants all to say the same, `"first"` or `"last"` |
+
+`pages`, `crop`, `within_bbox` and `outside_bbox` say what is read of the file, as for [tables](#which-tables-are-read).
+
+### Several documents in one file
+
+`starts_at` (`startsAt` in TypeScript) names the label that has another value for each document, such as `starts_at="Invoice number"`. A page with the same value, or without the label, belongs to the document before it. The identity is then `["file", "page"]`, and a line of a table finds its document with a range:
+
+```python
+lines.lookup(invoices, on={"file": lines.file},
+             when=rsp.in_range(lines.page, invoices.page, invoices.last_page, bounds="inclusive"))
+```
+
+A table that goes on over pages of several documents must not be [joined](#tables-over-several-pages) by its columns alone: end it with `stop_at`, or its rows have the page of the first document.
+
+### When a value is missing or not clear
+
+A label that is not there, and one without a value, give null. A field that is not `nullable` fails with `NULL_REQUIRED`, and says which of the two it is.
+
+These fail with `INVALID_PDF`, and the message names the page and the label:
+
+- the label is there several times with other values, or once with a value and once without. Set `take`, leave pages out, or name it in `starts_at`
+- the label and the text beside it can be two headings, with their values below them. This is asked only of a text field, when the text beside it has no digit and other text is below. Say `"right"` or `"below"`
+- a text without a digit follows the label after only a space, as in `Order number` for the label `Order`. Write the whole label, or say `"right"`
+- a value below or above is under two labels
+- another label seems to start in the value, and it is not clear where. Set `stop_at`
+- `value_regex` matches more than once
+
+A place where the label is followed by a colon or a wide gap counts more than one in a sentence, such as `Total due within 30 days`. The manifest counts for each label in `labels`: the places that were `found`, the documents where it is `missing`, the places `without_value`, those in sentences that were `passed_over`, and the `more_lines` below a value that were not read.
+
+**Some layouts cannot be told apart, and are read without an error.** Look at the values once for each kind of document, with `inspect` or a run:
+
+- Two headings beside each other that both have nothing below them: the second is read as the value of the first. With `"below"` it is null.
+- A heading with a digit, such as `Address 2`, is read as the value of the one before it.
+- With only a space between a value and the next label, as in `Order PO-9 Terms Net 30`, the value goes on to the end when the recipe does not read `Terms`. Set `stop_at`.
+- A label in the middle of such a line is found only with a colon after it and a digit in the word before it. Otherwise it counts as missing.
+
 ## Several files
 
 A list of files is read as one source, in the order of the list and page by page:
@@ -305,7 +383,7 @@ Letters that are joined in one glyph, such as `ﬁ` and `ﬄ` (U+FB00 to U+FB06)
 
 ## What is not read
 
-With `mode="table"`, text beside the tables is not read either.
+With `mode="table"`, text beside the tables is not read either, and with `mode="document"` only the labels and their values are.
 
 **Invisible text is skipped.** Programs that make a scan searchable put the recognized words behind the picture as invisible text. Such a file gives no words at all, and the run does not fail. If a source has fewer records than you expect, check whether the file is a scan.
 
@@ -345,7 +423,7 @@ For files that you do not trust, run Iresiphi in a process that the system limit
 
 ## Evidence
 
-A record is located as `page:2 word:14`, `page:2 line:3`, `page:2 block:1` or `page:2 table:1 row:7`, with the file before it when the source has [several](#several-files). Evidence also says where on the page each field comes from, for the lines, lookup candidates and detail records that the evidence level keeps:
+A record is located as `page:2 word:14`, `page:2 line:3`, `page:2 block:1`, `page:2 table:1 row:7` or, for a document that starts on page 2, `page:2 document:1`, with the file before it when the source has [several](#several-files). Evidence also says where on the page each field comes from, for the lines, lookup candidates and detail records that the evidence level keeps:
 
 ```json
 "field_locations": {
@@ -353,4 +431,4 @@ A record is located as `page:2 word:14`, `page:2 line:3`, `page:2 block:1` or `p
 }
 ```
 
-`bbox` has the left, top, right and bottom edges, as in the columns. For a table it is that of the cell, and of the whole row for `file`, `page`, `table` and `row`. A row that goes over a page break has a place on each page for these, and for the columns with text on both. Sources that are not PDF files have no `field_locations`.
+`bbox` has the left, top, right and bottom edges, as in the columns. For a table it is that of the cell, and of the whole row for `file`, `page`, `table` and `row`. A row that goes over a page break has a place on each page for these, and for the columns with text on both. For a label it is that of its value, with one place for each line and each page that says it. A label without a value has the place where that was looked for. One that is missing has none, and neither do `file`, `page` and `last_page` of a document. Sources that are not PDF files have no `field_locations`.

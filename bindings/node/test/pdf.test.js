@@ -196,6 +196,38 @@ test('a table over several pages is what Rust and Python read', async t => {
   });
 });
 
+test('documents with labels are what Rust and Python read', async t => {
+  const golden = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_documents.parity.json'), 'utf8'));
+  const file = path.join(fixtures, 'pdf_documents.pdf');
+  const invoices = (options = {}) => rsp.pdf(file, {
+    mode: 'document', ocr: 'never', startsAt: 'Invoice number',
+    labels: {
+      'Bill to': {direction: 'below', lines: 2, stopAt: '7'},
+      'Total due': {box: [300, '420.5', -2, 14], valueRegex: '[0-9,.]+'}},
+    outsideBbox: [40, 195, 360, 245], dateFormat: 'DD/MM/YYYY', numberFormat: {thousands: ','}, ...options});
+  assert.deepEqual(invoices().settings, golden.settings);
+  assert.deepEqual(invoices({labels: {a: 'left', b: {text: ['B'], take: undefined}}}).settings.labels, {a: 'left', b: {text: ['B']}});
+  assert.throws(() => invoices({labels: {a: {stop_at: 'B'}}}), {code: 'INVALID_BINDING'});
+  assert.throws(() => invoices({headerRow: 1}), {code: 'INVALID_BINDING'});
+  const lines = rsp.pdf(file, {mode: 'table', ocr: 'never', numberFormat: {thousands: ','}});
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  const read = binding => rsp.run(recipe, {invoices: binding, lines}, {policy: {evidence: 'full'}});
+  const result = await read(invoices());
+  t.after(() => result.close());
+  assert.deepEqual([...result.rows('found')], typed(golden.rows));
+  assert.deepEqual(placed(result.evidence('candidate'), 'candidate'), golden.candidate);
+  assert.deepEqual(plain(pick(result.manifest.sources.invoices, Object.keys(golden.source))), golden.source);
+  for (const [name, diagnostic_values] of [['contents', false], ['contents_with_values', true]]) {
+    const contents = await rsp.inspect(invoices(), {key: ['file', 'page'], policy: {diagnostic_values}});
+    assert.deepEqual(plain(contents), golden[name]);
+  }
+  await assert.rejects(read(invoices({startsAt: undefined})), error => {
+    assert.deepEqual(pick(error.record, Object.keys(golden.without_starts_at)), golden.without_starts_at);
+    return true;
+  });
+});
+
 test('a limit can be set', async t => {
   for (const limit of ['pdf_pages', 'pdf_stream_bytes', 'pdf_tokens']) {
     await assert.rejects(run(t, words(), {limits: {[limit]: 1}}), error => {

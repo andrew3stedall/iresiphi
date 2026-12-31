@@ -102,6 +102,15 @@ const COLUMNS: usize = 10_000;
 const SAMPLES: usize = 3;
 const SAMPLE_CHARACTERS: usize = 80;
 
+/// The start of a text, as an example of what is there.
+pub(super) fn sample(text: &str) -> String {
+    let mut sample: String = text.chars().take(SAMPLE_CHARACTERS).collect();
+    if sample.len() < text.len() {
+        sample.push('…');
+    }
+    sample
+}
+
 struct Column {
     name: String,
     readings: Readings,
@@ -274,10 +283,7 @@ impl Table {
             let hash = self.hasher.hash_one((cell.stored, cell.text));
             column.distinct.add(hash);
             if self.samples && column.samples.len() < SAMPLES {
-                let mut sample: String = cell.text.chars().take(SAMPLE_CHARACTERS).collect();
-                if sample.len() < cell.text.len() {
-                    sample.push('…');
-                }
+                let sample = sample(cell.text);
                 if !column.samples.contains(&sample) {
                     column.samples.push(sample);
                 }

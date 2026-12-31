@@ -34,7 +34,7 @@ from .authoring import (
 )
 from .build import policy
 from .files import (
-    FieldLocation, FieldLocations, PageContent, PageGroup, PdfPages, arrow, arrow_table, csv, json, ndjson, parquet, pdf, postgres, snowflake, sqlite, xlsx,
+    FieldLocation, FieldLocations, LabelRule, PageContent, PageGroup, PdfPages, ProposedLabel, arrow, arrow_table, csv, json, ndjson, parquet, pdf, postgres, snowflake, sqlite, xlsx,
 )
 from .errors import HandleClosedError, IresiphiError, RunCancelled, RunInterrupted
 
@@ -84,9 +84,11 @@ __all__ = [
     "pdf",
     "FieldLocation",
     "FieldLocations",
+    "LabelRule",
     "PageContent",
     "PageGroup",
     "PdfPages",
+    "ProposedLabel",
     "policy",
     "inspect",
     "Recipe",
@@ -141,7 +143,7 @@ def inspect(file, *, key=(), policy=None):
     the rows and columns that a run would refuse or might misread.
 
     Of PDF files it also says what the ``pages`` are: how large, and whether each has text that
-    can be read or only images, as a scan has.
+    can be read or only images, as a scan has. With ``mode="document"`` it proposes ``labels``.
 
     The report has no values of the file, unless ``policy`` sets ``diagnostic_values``.
     Each column then has ``samples``."""

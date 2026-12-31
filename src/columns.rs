@@ -559,7 +559,12 @@ impl Table {
     /// the same place.
     fn field_locations(&self, index: usize) -> Option<FieldLocations> {
         let regions = self.places.regions(index);
-        let place = |region: &Region| -> Arc<[FieldLocation]> { Arc::new([region.describe()]) };
+        let place = |region: &Region| -> Arc<[FieldLocation]> {
+            match *region == Region::NOWHERE {
+                true => Arc::new([]),
+                false => Arc::new([region.describe()]),
+            }
+        };
         let mut places: Vec<_> = match regions {
             [] => return None,
             [one] => vec![place(one); self.names.len()],

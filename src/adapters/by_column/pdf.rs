@@ -10,6 +10,9 @@
 //! goes on over several pages is put together by `going_on.rs`, for which `in_order.rs` takes the
 //! pages one after another.
 //!
+//! For the labels of a document, `labels.rs` finds them on a page, `values.rs` reads what stands
+//! beside each, and `documents.rs` makes one record of the pages of a document.
+//!
 //! `containers.rs` checks a file before it is opened, and `contents.rs` that it has all its pages.
 //! `effort.rs` says how much of a damaged file is read for that. `weigh.rs` checks a page before it
 //! is drawn, with `reach.rs` for the fonts and colors that it can use, and `images.rs` for those in
@@ -25,6 +28,7 @@ mod area;
 mod containers;
 mod contents;
 mod document;
+mod documents;
 mod effort;
 mod fonts;
 mod frame;
@@ -35,7 +39,9 @@ mod gutters;
 mod headings;
 mod images;
 mod in_order;
+mod labels;
 mod look;
+mod look_labels;
 mod reach;
 mod records;
 mod rules;
@@ -43,12 +49,14 @@ mod table_records;
 mod tables;
 mod text_rows;
 mod unpacked;
+mod values;
 mod weigh;
 mod words;
 
 #[cfg(test)]
 pub(super) use document::counted;
 pub(in super::super) use look::{RowSeen, look};
+pub(in super::super) use look_labels::DocumentsSeen;
 
 use super::super::{
     check_cancel, err,
@@ -324,8 +332,8 @@ impl<'a, 'r: 'a> File<'a, 'r> {
             if open.is_empty() && waiting.is_empty() {
                 continue;
             }
-            let takes_rules =
-                !waiting.is_empty() || open.iter().any(|source| source.reads_tables());
+            let takes_rules = waiting.iter().any(|turn| turn.wanted().reads().is_some())
+                || open.iter().any(|source| source.reads_tables());
             let seen = caught(|| {
                 check_cancel(cancel)?;
                 self.document
@@ -338,8 +346,7 @@ impl<'a, 'r: 'a> File<'a, 'r> {
                         source.page(page, &seen, limits, cancel);
                     }
                     for turn in waiting {
-                        let reads = turn.wanted().reads().expect("it reads tables");
-                        let found = reads.find(&seen, limits, cancel);
+                        let found = turn.wanted().find(page, &seen, limits, cancel);
                         turn.sheets.push((page, Ok(Sheet::new(&seen, found))));
                     }
                 }
@@ -391,6 +398,7 @@ impl<'a, 'r: 'a> File<'a, 'r> {
             };
             let done = read.map(|(parts, mut failure)| {
                 let mut read = self.found.read();
+                read.labels = tally.labels.take();
                 if wanted.settings.mode == PdfMode::Table {
                     read.unread_columns = vec![tally.unread()];
                     let tables = wanted.settings.tables.as_ref();

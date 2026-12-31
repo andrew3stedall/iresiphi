@@ -18,9 +18,9 @@ use std::sync::atomic::AtomicBool;
 
 /// A page, and what is needed to make records of it.
 pub(in super::super::super) struct Look<'a> {
-    page: usize,
-    seen: Seen,
-    settings: &'a PdfSettings,
+    pub(super) page: usize,
+    pub(super) seen: Seen,
+    pub(super) settings: &'a PdfSettings,
     file: usize,
     longest: usize,
     /// The table that this page can go on with.
@@ -123,7 +123,7 @@ impl Look<'_> {
         mut each: impl FnMut(TableSeen<'_>) -> Result<()>,
     ) -> Result<()> {
         let settings = self.settings.tables.as_ref();
-        let Some(settings) = settings.filter(|settings| settings.reads_page(self.page)) else {
+        let Some(settings) = settings.filter(|settings| settings.area.reads_page(self.page)) else {
             return Ok(());
         };
         let on_page = |mut error: Error| {

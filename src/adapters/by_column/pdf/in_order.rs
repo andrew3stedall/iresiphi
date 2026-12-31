@@ -5,9 +5,8 @@ use super::super::super::loading::Panic;
 use super::super::lock;
 use super::super::pieces::Failure;
 use super::document::Seen;
-use super::records::{Records, Wanted};
+use super::records::{OfPage, Records, Wanted};
 use super::table_records::Tally;
-use super::tables::Found;
 use crate::columns::Part;
 use crate::model::*;
 use std::collections::BTreeMap;
@@ -17,14 +16,14 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 /// How many pieces of a file can wait for the one whose turn it is.
 const AHEAD: usize = 32;
 
-/// What a page shows, and the tables that were found on it by itself.
+/// What a page shows, and what was found on it by itself.
 pub(super) struct Sheet {
     seen: Arc<Seen>,
-    found: Result<Found>,
+    found: OfPage,
 }
 
 impl Sheet {
-    pub(super) fn new(seen: &Arc<Seen>, found: Result<Found>) -> Self {
+    pub(super) fn new(seen: &Arc<Seen>, found: OfPage) -> Self {
         Self {
             seen: Arc::clone(seen),
             found,
@@ -131,7 +130,7 @@ impl Turn<'_, '_> {
             };
             for (page, sheet) in sheets {
                 match sheet {
-                    Ok(Sheet { seen, found }) => records.tables(page, &seen, found, limits, cancel),
+                    Ok(Sheet { seen, found }) => records.found(page, &seen, found, limits, cancel),
                     Err((error, panic)) => records.stop(error, panic),
                 }
                 *is_open = records.needs_more();

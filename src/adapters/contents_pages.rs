@@ -1,9 +1,109 @@
 //! Collect what the pages of PDF files are: how large, how turned, and whether each has text
-//! that can be read or only images, as a scan has. This is always compiled, as the report of
+//! that can be read or only images, as a scan has. Also the labels that are proposed. This is always compiled, as the report of
 //! every build has the same type.
-use super::{contents_table::Note, readings::PLACES};
+use super::{
+    contents_table::{Note, sample},
+    readings::PLACES,
+};
 use crate::names::names;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+/// A text of PDF documents that can be a label with a value.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ProposedLabel {
+    pub name: String,
+    /// How many places have it.
+    pub found: usize,
+    /// The first text to the right of it, and the first below it, where the policy allows
+    /// `diagnostic_values`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub below: Option<String>,
+}
+
+/// So that the texts of many documents do not give a report of any size.
+pub(super) const LABELS: usize = 1000;
+
+/// The labels that were found so far, in the order of their first places.
+#[derive(Default)]
+pub(super) struct Proposals {
+    found: Vec<ProposedLabel>,
+    at: HashMap<String, usize>,
+    has_more: bool,
+}
+
+impl Proposals {
+    /// Say that there are more, which are not listed.
+    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+    pub(super) fn leave_out(&mut self) {
+        self.has_more = true;
+    }
+
+    /// Add a place of a label, with what is to the right of it and below it if that can be said.
+    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+    pub(super) fn add(&mut self, name: &str, values: Option<[Option<String>; 2]>) {
+        let at = match self.at.get(name) {
+            Some(at) => *at,
+            None if self.found.len() == LABELS => {
+                self.has_more = true;
+                return;
+            }
+            None => {
+                self.at.insert(name.to_owned(), self.found.len());
+                self.found.push(ProposedLabel {
+                    name: name.to_owned(),
+                    found: 0,
+                    right: None,
+                    below: None,
+                });
+                self.found.len() - 1
+            }
+        };
+        let own = &mut self.found[at];
+        own.found += 1;
+        let [right, below] = values.unwrap_or_default();
+        own.right = own.right.take().or(right.map(|text| sample(&text)));
+        own.below = own.below.take().or(below.map(|text| sample(&text)));
+    }
+
+    /// What was found, with what to know of it. `has_values` is whether the policy allows data.
+    pub(super) fn finish(self, has_values: bool) -> (Vec<ProposedLabel>, Vec<Note>) {
+        let mut notes = Vec::new();
+        let mut note = |code, message: String, remediation: &str| {
+            notes.push(Note {
+                code,
+                message,
+                remediation: remediation.into(),
+                places: Vec::new(),
+            });
+        };
+        if !self.found.is_empty() {
+            note(
+                "LABELS_PROPOSED",
+                "labels are texts that can have a value beside or below them, and not all of them do".into(),
+                "Name a field as the label to read what is to the right of it. For a value below it, set it to \"below\" in labels of the binding.",
+            );
+        }
+        if !has_values {
+            note(
+                "ONLY_LABELS_WITH_COLON",
+                "only labels with a colon after them are listed, as other texts can be data".into(),
+                "To see the others and the values, allow diagnostic_values in the policy.",
+            );
+        }
+        if self.has_more {
+            note(
+                "LABELS_NOT_LISTED",
+                format!(
+                    "some labels are not listed: there are more than {LABELS}, or a page has too many texts to look at all"
+                ),
+                "Look at some of the pages with pages, or at fewer files.",
+            );
+        }
+        (self.found, notes)
+    }
+}
 
 names! {
     /// What a page shows. Images are only looked for, and not unpacked.

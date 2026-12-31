@@ -100,6 +100,7 @@ impl LeaveOut {
     }
 
     /// Whether there are no rules.
+    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
     pub(super) fn is_empty(&self) -> bool {
         self.columns.is_empty()
     }
@@ -182,6 +183,7 @@ impl NotRecords<'_> {
 
     /// Whether one of the cells has a text that says so, and is not only blank. This counts
     /// nothing.
+    #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
     pub(super) fn has_text(&self, cell: impl Fn(usize) -> Option<String>) -> bool {
         self.columns.iter().any(|(position, texts)| {
             let mut own = texts.equals.iter().chain(&texts.starts_with);

@@ -11,8 +11,10 @@ use super::super::one_by_one::{After, OneByOne, Wrong};
 use super::super::pieces::{Failure, Scanned};
 use super::super::takes::{Take, boxed};
 use super::document::Seen;
+use super::documents;
 use super::frame::Frame;
 use super::going_on::Going;
+use super::invalid;
 use super::table_records::{Reads, Tally};
 use super::tables::Found;
 use super::words::Word;
@@ -50,9 +52,53 @@ impl Wanted {
         })
     }
 
+    /// How it reads the labels of documents, if it does.
+    pub(super) fn reads_documents(&self) -> Option<documents::Reads<'_>> {
+        let PdfFields::OfDocuments(fields) = &self.fields else {
+            return None;
+        };
+        Some(documents::Reads {
+            settings: self.settings.documents.as_ref()?,
+            fields,
+            file: self.file,
+            field_bboxes: self.settings.field_bboxes,
+            units: self.settings.units,
+        })
+    }
+
     /// Whether what it reads of a page depends on the page before.
     pub(super) fn joins(&self) -> bool {
-        self.reads().is_some_and(|reads| reads.joins())
+        self.reads().is_some_and(|reads| reads.joins()) || self.reads_documents().is_some()
+    }
+
+    /// What it finds by itself on the page at a position, before the pages are put together.
+    pub(super) fn find(
+        &self,
+        page: usize,
+        seen: &Seen,
+        limits: &Limits,
+        cancel: &AtomicBool,
+    ) -> OfPage {
+        if let Some(reads) = self.reads_documents() {
+            return OfPage::Labels(reads.find(page, seen, limits, cancel));
+        }
+        let reads = self.reads().expect("it reads tables");
+        OfPage::Tables(reads.find(seen, limits, cancel))
+    }
+}
+
+/// What a page has for a source that takes the pages one after another.
+pub(super) enum OfPage {
+    Tables(Result<Found>),
+    Labels(Result<documents::OnPage>),
+}
+
+impl OfPage {
+    pub(super) fn is_err(&self) -> bool {
+        match self {
+            Self::Tables(found) => found.is_err(),
+            Self::Labels(found) => found.is_err(),
+        }
     }
 }
 
@@ -74,6 +120,7 @@ pub(super) struct Records<'a> {
     tally: Tally,
     /// How far it is with a table that can go on.
     going: Going,
+    documents: documents::Going,
     state: State,
 }
 
@@ -84,6 +131,7 @@ impl<'a> Records<'a> {
             records,
             tally: Tally::default(),
             going: Going::default(),
+            documents: documents::Going::default(),
             state: State::Reading,
         }
     }
@@ -122,12 +170,38 @@ impl<'a> Records<'a> {
                 let found = reads.find(seen, limits, cancel);
                 self.tables(page, seen, found, limits, cancel);
             }
-            (_, None) => unreachable!("tables are read with settings for them"),
+            (_, None) => unreachable!("documents take the pages one after another"),
+        }
+    }
+
+    /// Add what was found on a page, for a source that takes them one after another.
+    pub(super) fn found(
+        &mut self,
+        page: usize,
+        seen: &Seen,
+        found: OfPage,
+        limits: &Limits,
+        cancel: &AtomicBool,
+    ) {
+        match found {
+            OfPage::Tables(found) => self.tables(page, seen, found, limits, cancel),
+            OfPage::Labels(found) => {
+                let wanted = Arc::clone(&self.wanted);
+                if let Some(reads) = wanted.reads_documents() {
+                    let ended =
+                        found.and_then(|found| reads.page(page, found, &mut self.documents));
+                    let added = ended.map_err(boxed).and_then(|ended| match ended {
+                        Some(document) => reads.add(&document, &mut self.records),
+                        None => Ok(()),
+                    });
+                    self.added(added);
+                }
+            }
         }
     }
 
     /// Add what the source reads of the tables that were found on a page.
-    pub(super) fn tables(
+    fn tables(
         &mut self,
         page: usize,
         seen: &Seen,
@@ -195,6 +269,15 @@ impl<'a> Records<'a> {
         {
             self.stop(error, None);
         }
+        let wanted = Arc::clone(&self.wanted);
+        if let Some(reads) = wanted.reads_documents() {
+            if matches!(self.state, State::Reading | State::Enough)
+                && let Err(error) = self.last_document(&reads)
+            {
+                self.stop(error, None);
+            }
+            self.tally.labels = Some(reads.describe(&self.documents));
+        }
         let (stop, panic) = match self.state {
             State::Reading | State::Enough => (None, None),
             State::GaveUp => return None,
@@ -202,6 +285,13 @@ impl<'a> Records<'a> {
         };
         let (parts, failure) = self.records.finish(stop, panic);
         Some((parts, failure, self.tally))
+    }
+
+    fn last_document(&mut self, reads: &documents::Reads<'_>) -> Checked<()> {
+        match reads.end(&mut self.documents).map_err(boxed)? {
+            Some(document) => reads.add(&document, &mut self.records),
+            None => Err(boxed(invalid("the file has no page that is read"))),
+        }
     }
 
     /// Whether more pages can still count, for a source that takes them one after another. This
@@ -232,7 +322,9 @@ pub(super) fn number(mode: PdfMode, word: &Word) -> u32 {
         PdfMode::Words => word.word,
         PdfMode::Lines => word.line,
         PdfMode::Blocks => word.block,
-        PdfMode::Table => unreachable!("a row of a table is no part of the text"),
+        PdfMode::Table | PdfMode::Document => {
+            unreachable!("a row or a document is no part of the text")
+        }
     }
 }
 
@@ -308,7 +400,9 @@ pub(super) fn value(
         PdfColumn::Line => first.line.to_string().into(),
         PdfColumn::Word => first.word.to_string().into(),
         PdfColumn::Text => joined(words, longest)?,
-        PdfColumn::Table | PdfColumn::Row => unreachable!("only a table has these"),
+        PdfColumn::Table | PdfColumn::Row | PdfColumn::LastPage => {
+            unreachable!("only a table or a document has these")
+        }
         PdfColumn::Edge(edge) => region.edge_text(edge).into(),
         // Nothing was recognized, so there is nothing to be sure of.
         PdfColumn::Confidence => return Ok(None),

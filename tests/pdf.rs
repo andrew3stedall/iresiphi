@@ -53,7 +53,7 @@ fn settings_are_checked_before_the_file_is_read() {
     fails(&case().without("mode"), "INVALID_BINDING", "mode");
     for mode in [
         json!("a secret mode"),
-        json!("document"),
+        json!("pages"),
         json!(1),
         json!(null),
     ] {

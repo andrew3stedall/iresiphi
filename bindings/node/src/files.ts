@@ -294,23 +294,72 @@ export type PdfTableOptions = PdfText & {
   edgeMinLength?: Length;
 } & Formats;
 
+/** Where a value is from its label. */
+export type LabelDirection = 'right' | 'below' | 'left' | 'above';
+/** How a label of a document is found, and its value. */
+export type LabelRule = {
+  /** To the right when left out. */
+  direction?: LabelDirection;
+  /** The nearest and the furthest place of the value from the label, and from where to where across that, in `units`. */
+  box?: Box;
+  /** The most lines that the value has. 1 when left out. */
+  lines?: number;
+  /** The text before which the value ends. */
+  stopAt?: string;
+  /** Picks the value of what is there: its group if it has one, or else all that it matches. */
+  valueRegex?: string;
+  /** Which one counts when the label is there several times. With `only`, all have to say the same. */
+  take?: 'only' | 'first' | 'last';
+} & ({
+  /** How the page writes the label, when that is not the name that the recipe reads. */
+  text?: string | readonly string[]; regex?: undefined;
+} | {
+  /** A pattern for the label, in place of `text`. */
+  regex: string; text?: undefined;
+});
+
+/** Which labels of the documents in a PDF are read, and how. */
+export type PdfDocumentOptions = PdfText & {
+  /** Each file is a record, or each part of it that `startsAt` tells apart. A field reads a label by its name. */
+  mode: 'document';
+  /** Where the values are of labels that do not have them to the right. */
+  labels?: {readonly [label: string]: LabelDirection | LabelRule};
+  /** The label that has another value for each document of a file. */
+  startsAt?: string;
+  /** Numbers, and ranges such as `'2-5'` or `'3-'`. All pages when left out. */
+  pages?: readonly (number | string)[];
+  /** Read only what is in this box. */
+  crop?: Box;
+  /** Read only words that are completely in this box. */
+  withinBbox?: Box;
+  /** Read only words that are completely outside of this box. */
+  outsideBbox?: Box;
+} & Formats;
+
 /** How a PDF is read. */
-export type PdfOptions = PdfTableOptions | PdfText & {
+export type PdfOptions = PdfTableOptions | PdfDocumentOptions | PdfText & {
   /** What is a record: each word, line or block. */
   mode: 'words' | 'lines' | 'blocks';
 };
 
 /**
- * The words, lines or blocks of PDF files, or the rows of their tables, each a record with its
- * page and its box.
+ * The words, lines or blocks of PDF files, the rows of their tables, or whole documents with the
+ * values of their labels, each a record with its page and its box.
  *
  * Experimental. Invisible text is left out, so a scan that was made searchable gives no
  * words and no error. See docs/pdf.md.
  */
 export function pdf(path: Files, options: PdfOptions): Binding {
   const {mode, ocr, fieldBboxes = true, units = 'points', ...others} = checked(options, [
-    'mode', 'ocr', 'fieldBboxes', 'units', ...options.mode === 'table' ? [...tableAllowed, ...formatsAllowed] : []]);
+    'mode', 'ocr', 'fieldBboxes', 'units', ...options.mode === 'table' ? [...tableAllowed, ...formatsAllowed] : [],
+    ...options.mode === 'document' ? [...documentAllowed, ...formatsAllowed] : []]);
   const settings = {mode, ocr, field_bboxes: fieldBboxes, units};
+  if (options.mode === 'document') {
+    const document = others as Omit<PdfDocumentOptions, keyof PdfText | 'mode'>;
+    return file(path, 'pdf', {
+      ...settings, labels: document.labels && rules(document.labels), starts_at: document.startsAt, pages: document.pages,
+      crop: document.crop, within_bbox: document.withinBbox, outside_bbox: document.outsideBbox, ...written(document)});
+  }
   if (options.mode !== 'table') return file(path, 'pdf', settings);
   const table = others as Omit<PdfTableOptions, keyof PdfText | 'mode'>;
   return file(path, 'pdf', {
@@ -323,6 +372,14 @@ export function pdf(path: Files, options: PdfOptions): Binding {
     snap_tolerance: table.snapTolerance, join_tolerance: table.joinTolerance,
     intersection_tolerance: table.intersectionTolerance, edge_min_length: table.edgeMinLength, ...written(table)});
 }
+/** The rules of labels with the names that a binding has for their parts. */
+const rules = (labels: NonNullable<PdfDocumentOptions['labels']>) => Object.fromEntries(Object.entries(labels).map(([name, rule]) => {
+  if (rule === null || typeof rule !== 'object') return [name, rule];
+  const {stopAt, valueRegex, ...others} = checked(rule, ['direction', 'text', 'regex', 'box', 'lines', 'stopAt', 'valueRegex', 'take']);
+  const all = Object.entries({...others, stop_at: stopAt, value_regex: valueRegex});
+  return [name, Object.fromEntries(all.filter(([, value]) => value !== undefined))];
+}));
+const documentAllowed = ['labels', 'startsAt', 'pages', 'crop', 'withinBbox', 'outsideBbox'];
 const tableAllowed = [
   'headerRow', 'headerRows', 'columns', 'repeatedColumns', 'wrappedColumns', 'leaveOut', 'continuation', 'stopAt', 'pages', 'tableIndex', 'crop',
   'withinBbox', 'outsideBbox', 'verticalStrategy', 'horizontalStrategy', 'explicitVerticalLines', 'explicitHorizontalLines',

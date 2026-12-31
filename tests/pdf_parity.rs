@@ -7,6 +7,8 @@
 //! `pdf_tables.pdf` and `pdf_tables.parity.json` are the same for its tables, with merged cells.
 //! `pdf_text_tables.pdf` and `pdf_text_tables.parity.json` are the same for a table without lines.
 //! `pdf_long_tables.pdf` and `pdf_long_tables.parity.json` are the same for one over three pages.
+//! `pdf_documents.pdf` and `pdf_documents.parity.json` are the same for two invoices in one file,
+//! whose labels and tables are read as two sources.
 //! Make these files again with `IRESIPHI_BLESS=1 cargo test --features pdf --test pdf_parity`.
 #![cfg(feature = "pdf")]
 #[path = "support/pdf_tables.rs"]
@@ -574,6 +576,208 @@ fn rust_reads_the_table_over_several_pages_that_python_and_node_do() {
     let counts = &actual["source"]["tables"];
     let counts = ["continued_parts", "repeated_headers", "joined_rows"].map(|name| &counts[name]);
     assert_eq!(counts, [2, 1, 1]);
+    if bless {
+        let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&golden, written).unwrap();
+    }
+    let golden: Json = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    assert_eq!(actual, golden);
+}
+
+/// Two invoices. The first goes over two pages, and the second has no order number.
+fn invoices() -> [String; 3] {
+    let table = |rows: &[[&str; 2]]| {
+        let downs = (0..=rows.len()).map(|at| 200.0 + 20.0 * at as f64);
+        let mut content = drawn::grid(&[50.0, 250.0, 350.0], &downs.collect::<Vec<_>>());
+        for (down, row) in (214..).step_by(20).zip(rows) {
+            content += &(at(55, down, row[0]) + &at(255, down, row[1]));
+        }
+        content
+    };
+    let names = ["Item", "Amount"];
+    let head = [(50, 40, "Example Pty Ltd"), (350, 60, "Invoice number")];
+    let first = [
+        (460, 60, "INV-7"),
+        (350, 76, "Invoice date:"),
+        (460, 76, "31/12/2026"),
+        (350, 92, "Order #: PO-9"),
+        (50, 120, "Bill to"),
+        (50, 136, "Jane Citizen"),
+        (50, 152, "7 Long street"),
+    ];
+    let second = [
+        (460, 60, "INV-8"),
+        (350, 76, "Invoice date:"),
+        (460, 76, "01/01/2027"),
+        (50, 120, "Bill to"),
+        (50, 136, "Hilltop Stores"),
+        (50, 300, "Total due"),
+        (460, 300, "10.00"),
+    ];
+    let last = [
+        (460, 60, "INV-7"),
+        (50, 300, "Total due"),
+        (460, 300, "1,253.50"),
+        (50, 330, "Total due within 30 days"),
+    ];
+    let page = |own: &[(i32, i32, &str)], rows: &[[&str; 2]]| {
+        drawn::texts(&head) + &drawn::texts(own) + &table(rows)
+    };
+    [
+        page(&first, &[names, ["Hex bolt", "1,250.50"]]),
+        page(&last, &[names, ["Washer", "3.00"]]),
+        page(&second, &[names, ["Wall anchor", "10.00"]]),
+    ]
+}
+
+/// Each line of an invoice with what its labels say.
+fn lines_with_labels() -> Recipe {
+    let own = |names: &[&str]| -> serde_json::Map<String, Json> {
+        let fields = names.iter();
+        let fields = fields.map(|name| ((*name).to_owned(), field(name, "int64", false)));
+        fields.collect()
+    };
+    let mut invoice = own(&["file", "page", "last_page"]);
+    let labels = [
+        ("number", "Invoice number", "string"),
+        ("date", "Invoice date", "date"),
+        ("buyer", "Bill to", "string"),
+        ("order", "Order", "string"),
+        ("total", "Total due", "decimal"),
+    ];
+    for (name, label, kind) in labels {
+        invoice.insert(name.into(), field(label, kind, name == "order"));
+    }
+    let mut line = own(&["file", "page", "table", "row"]);
+    line.insert("item".into(), field("Item", "string", false));
+    line.insert("amount".into(), field("Amount", "decimal", false));
+    let column = |name: &str, source: &str, path: &[&str]| json!({"name": name, "expr": {"op":"field","source":source,"field":name,"path":path}});
+    let of_invoice = labels.map(|(name, ..)| column(name, "invoices", &["lines_invoices"]));
+    let of_line = ["item", "amount"].map(|name| column(name, "lines", &[]));
+    let columns: Vec<_> = of_invoice.into_iter().chain(of_line).collect();
+    let row = ["file", "page", "table", "row"];
+    recipe(json!({
+        "format_version":"0.1","name":"documents",
+        "sources":[
+            {"id":"invoices","projection":{"fields":invoice},"identity":["file","page"],"grain":["file","page"]},
+            {"id":"lines","projection":{"fields":line},"identity":row,"grain":row}
+        ],
+        "relationships":[{"id":"lines_invoices","from":"lines","to":"invoices","from_keys":["file"],
+            "to_keys":["file"],"cardinality":"many_to_one","range_keys":[
+                {"bounds":"inclusive","lower":"page","upper":"last_page","value":"page"}]}],
+        "outputs":[{"id":"found","anchor":"lines","columns":columns}]
+    }))
+}
+
+#[test]
+fn rust_reads_the_documents_that_python_and_node_do() {
+    let (pdf, golden) = (
+        fixture("pdf_documents.pdf"),
+        fixture("pdf_documents.parity.json"),
+    );
+    let bless = std::env::var_os("IRESIPHI_BLESS").is_some();
+    let contents = invoices();
+    let document = pages(
+        HELVETICA,
+        &contents.each_ref().map(|page| ("", page.as_str())),
+        &[],
+    );
+    if bless {
+        std::fs::write(&pdf, &document).unwrap();
+    }
+    assert!(std::fs::read(&pdf).unwrap() == document, "the PDF changed");
+    let bound = |settings: Json| Binding {
+        settings: serde_json::from_value(settings).unwrap(),
+        ..binding(&pdf)
+    };
+    let labels = json!({
+        "Bill to": {"direction": "below", "lines": 2, "stop_at": "7"},
+        "Total due": {"box": [300, "420.5", -2, 14], "value_regex": "[0-9,.]+"},
+    });
+    let documents = bound(json!({
+        "mode": "document", "ocr": "never", "field_bboxes": true, "units": "points",
+        "labels": labels, "starts_at": "Invoice number", "outside_bbox": [40, 195, 360, 245],
+        "date_format": "DD/MM/YYYY", "number_format": {"thousands": ","},
+    }));
+    let table = bound(json!({
+        "mode": "table", "ocr": "never", "number_format": {"thousands": ","},
+    }));
+    let policy = Policy {
+        allowed_read_roots: vec![fixture("")],
+        evidence: Evidence::Full,
+        ..Policy::default()
+    };
+    let recipe = lines_with_labels();
+    let bindings = |documents: &Binding| {
+        Bindings::from([
+            ("invoices".into(), documents.clone()),
+            ("lines".into(), table.clone()),
+        ])
+    };
+    let report = run(&recipe, &bindings(&documents), &policy);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let mut one = documents.clone();
+    one.settings.remove("starts_at");
+    let one = failure(&run(&recipe, &bindings(&one), &policy));
+    let manifest = &report.manifest["sources"]["invoices"];
+    let look = |has_values: bool| {
+        let policy = Policy {
+            diagnostic_values: has_values,
+            ..policy.clone()
+        };
+        inspect(&documents, &["file".into(), "page".into()], &policy).unwrap()
+    };
+    let actual = json!({
+        "canonical_json": recipe.canonical_json().unwrap(),
+        "settings": documents.settings,
+        "rows": report.tables["found"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+        "candidate": placed(&report.candidate_evidence, "candidate"),
+        "source": {"formats": manifest["formats"], "labels": manifest["labels"]},
+        "contents": look(false),
+        "contents_with_values": look(true),
+        "without_starts_at": one,
+    });
+    // These do not come from the file with the results.
+    let names = [
+        "number", "date", "buyer", "order", "total", "item", "amount",
+    ];
+    let texts = |row: &Json| names.map(|name| row[name]["value"].clone());
+    let rows: Vec<_> = actual["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(texts)
+        .collect();
+    let wanted = json!([
+        [
+            "INV-7",
+            "2026-12-31",
+            "Jane Citizen",
+            "PO-9",
+            "1253.50",
+            "Hex bolt",
+            "1250.50"
+        ],
+        [
+            "INV-7",
+            "2026-12-31",
+            "Jane Citizen",
+            "PO-9",
+            "1253.50",
+            "Washer",
+            "3.00"
+        ],
+        [
+            "INV-8",
+            "2027-01-01",
+            "Hilltop Stores",
+            null,
+            "10.00",
+            "Wall anchor",
+            "10.00"
+        ],
+    ]);
+    assert_eq!(json!(rows), wanted);
     if bless {
         let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
         std::fs::write(&golden, written).unwrap();
