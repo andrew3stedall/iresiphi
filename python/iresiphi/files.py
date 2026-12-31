@@ -123,8 +123,16 @@ class LabelRule(TypedDict, total=False):
     where to where across that."""
     area: Sequence[Length]
     """A fixed rectangle on the first page of the document, in binding units."""
+    below: str | Sequence[str]
+    """Start the search area below this text landmark on the page."""
+    above: str | Sequence[str]
+    """End the search area above this text landmark on the page."""
+    right_of: str | Sequence[str]
+    """Start the search area to the right of this text landmark on the page."""
+    left_of: str | Sequence[str]
+    """End the search area to the left of this text landmark on the page."""
     lines: int
-    """The most lines the value has. Defaults to all lines for an area and 1 for a label."""
+    """The most lines the value has. Defaults to all lines for an area or relative bounds, and 1 for a label."""
     stop_at: str
     """The text before which the value ends."""
     value_regex: str
@@ -387,10 +395,17 @@ def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: s
     def rule(own: Any) -> Any:
         if not isinstance(own, Mapping):
             return own
-        texts = own.get("text")
-        listed = {} if texts is None or isinstance(texts, str) else {"text": list(texts)}
-        box = {"box": edges(own["box"])} if own.get("box") is not None else {}
-        return {**own, **listed, **box}
+        listed = {
+            key: list(own[key])
+            for key in ("text", "below", "above", "right_of", "left_of")
+            if own.get(key) is not None and not isinstance(own[key], str)
+        }
+        boxes = {
+            key: edges(own[key])
+            for key in ("box", "area")
+            if own.get(key) is not None
+        }
+        return {**own, **listed, **boxes}
 
     def exact(length: Any) -> Any:
         return str(length) if isinstance(length, Decimal) else length

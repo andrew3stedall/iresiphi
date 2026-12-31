@@ -26,8 +26,16 @@ const STOP_AT: &str = "stop_at";
 const VALUE_REGEX: &str = "value_regex";
 const TAKE: &str = "take";
 const AREA: &str = "area";
-const RULE: [&str; 9] = [
+const BELOW: &str = "below";
+const ABOVE: &str = "above";
+const RIGHT_OF: &str = "right_of";
+const LEFT_OF: &str = "left_of";
+const RULE: [&str; 13] = [
     AREA,
+    BELOW,
+    ABOVE,
+    RIGHT_OF,
+    LEFT_OF,
     DIRECTION,
     TEXT,
     REGEX,
@@ -72,6 +80,16 @@ names! {
     }
 }
 
+/// Text landmarks that bound a dynamic search area on a page.
+#[cfg_attr(not(feature = "pdf"), allow(dead_code))]
+#[derive(Clone, Default)]
+pub(super) struct RelativeBounds {
+    pub(super) below: Option<Vec<String>>,
+    pub(super) above: Option<Vec<String>>,
+    pub(super) right_of: Option<Vec<String>>,
+    pub(super) left_of: Option<Vec<String>>,
+}
+
 /// How the page writes a label.
 #[cfg_attr(not(feature = "pdf"), allow(dead_code))]
 #[derive(Clone)]
@@ -82,6 +100,8 @@ pub(super) enum Said {
     Pattern(RegexPattern),
     /// The value is in a fixed rectangle on the first page of each document.
     Area([Length; 4]),
+    /// The value is enclosed between text landmarks on the page.
+    Relative(RelativeBounds),
 }
 
 /// How one label is found, and its value.
@@ -147,21 +167,56 @@ impl LabelRule {
             });
             text.transpose()
         };
+        let texts_of = |key: &str| -> Result<Option<Vec<String>>> {
+            let Some(value) = own.get(key) else {
+                return Ok(None);
+            };
+            let texts = match value {
+                Json::Array(texts) => texts.iter().map(Json::as_str).collect(),
+                one => one.as_str().map(|one| vec![one]),
+            };
+            let texts = texts.filter(|texts| {
+                !texts.is_empty() && texts.iter().all(|text| !text.trim().is_empty())
+            });
+            let texts =
+                texts.ok_or_else(|| wrong(&format!("{key} must be a text, or a list of them")))?;
+            Ok(Some(texts.into_iter().map(str::to_owned).collect()))
+        };
+        let has_relative = [BELOW, ABOVE, RIGHT_OF, LEFT_OF]
+            .iter()
+            .any(|key| own.contains_key(*key));
         if let Some(area) = own.get(AREA) {
-            if [TEXT, REGEX, DIRECTION, BOX, TAKE]
-                .iter()
-                .any(|key| own.contains_key(*key))
+            if has_relative
+                || [TEXT, REGEX, DIRECTION, BOX, TAKE]
+                    .iter()
+                    .any(|key| own.contains_key(*key))
             {
                 return Err(wrong(
-                    "area cannot be combined with text, regex, direction, box or take",
+                    "area cannot be combined with below, above, right_of, left_of, text, regex, direction, box or take",
                 ));
             }
             rule.said =
                 Said::Area(corners(AREA, area, units).map_err(|error| wrong(&error.message))?);
             rule.lines = usize::MAX;
+        } else if has_relative {
+            if [TEXT, REGEX, DIRECTION, BOX]
+                .iter()
+                .any(|key| own.contains_key(*key))
+            {
+                return Err(wrong(
+                    "below, above, right_of and left_of cannot be combined with text, regex, direction or box",
+                ));
+            }
+            rule.said = Said::Relative(RelativeBounds {
+                below: texts_of(BELOW)?,
+                above: texts_of(ABOVE)?,
+                right_of: texts_of(RIGHT_OF)?,
+                left_of: texts_of(LEFT_OF)?,
+            });
+            rule.lines = usize::MAX;
         }
         rule.direction = own.get(DIRECTION).map(direction).transpose()?;
-        match (own.get(TEXT), text(REGEX)?) {
+        match (texts_of(TEXT)?, text(REGEX)?) {
             (Some(_), Some(_)) => {
                 return Err(wrong(&format!("{TEXT} and {REGEX} do not go together")));
             }
@@ -178,16 +233,7 @@ impl LabelRule {
                 rule.said = Said::Pattern(used);
             }
             (Some(texts), None) => {
-                let texts = match texts {
-                    Json::Array(texts) => texts.iter().map(Json::as_str).collect(),
-                    one => one.as_str().map(|one| vec![one]),
-                };
-                let texts = texts.filter(|texts| {
-                    !texts.is_empty() && texts.iter().all(|text| !text.trim().is_empty())
-                });
-                let texts = texts
-                    .ok_or_else(|| wrong(&format!("{TEXT} must be a text, or a list of them")))?;
-                rule.said = Said::Texts(texts.into_iter().map(str::to_owned).collect());
+                rule.said = Said::Texts(texts);
             }
             (None, None) => {}
         }

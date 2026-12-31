@@ -917,3 +917,219 @@ fn a_multiline_value_to_the_right_honors_the_inline_stop() {
     let (_, read) = case.observed().unwrap();
     assert_eq!(read.labels.unwrap().0["Buyer"].more_lines, 1);
 }
+
+#[test]
+fn relative_bounds_track_shifted_addresses_without_fixed_coordinates() {
+    // Document 1 has a 4-line address starting at y=96; document 2 shifts the header, pushes
+    // the address 50 pt lower and grows it to 5 lines while moving the right column sideways.
+    let doc1_p1 = page(&[
+        (40, 48, "Example Fasteners Pty Ltd"),
+        (340, 68, "Invoice number: INV-1"),
+        (340, 84, "Invoice date: 2026-12-01"),
+        (40, 96, "Northside Hardware"),
+        (40, 110, "Level 2, 18 Example Street"),
+        (40, 124, "Sampletown NSW 2000"),
+        (40, 138, "Australia"),
+        (40, 170, "Item"),
+        (160, 170, "Description"),
+        (360, 170, "Amount"),
+    ]);
+    // Continuation page of document 1 does not carry the header landmarks.
+    let doc1_p2 = page(&[(40, 96, "Continued lines")]);
+    let doc2_p1 = page(&[
+        (40, 74, "Example Fasteners Pty Ltd"),
+        (375, 94, "Invoice number: INV-2"),
+        (375, 110, "Invoice date: 2026-12-15"),
+        (40, 146, "Bayview Builders"),
+        (40, 160, "Unit 9"),
+        (40, 174, "PO Box 12"),
+        (40, 188, "Harbour VIC 3000"),
+        (40, 202, "Australia"),
+        (40, 240, "Item"),
+        (160, 240, "Description"),
+        (360, 240, "Amount"),
+    ]);
+    let bytes = file(&[doc1_p1, doc1_p2, doc2_p1]);
+    let case = Documents::files(&[bytes], &["Invoice number", "Buyer"])
+        .setting("starts_at", json!("Invoice number"))
+        .setting(
+            "labels",
+            json!({
+                "Buyer": {
+                    "below": "Example Fasteners Pty Ltd",
+                    "above": "Item",
+                    "left_of": "Invoice number",
+                }
+            }),
+        );
+    assert_eq!(
+        case.rows(),
+        [
+            [
+                "INV-1",
+                "Northside Hardware\nLevel 2, 18 Example Street\nSampletown NSW 2000\nAustralia"
+            ],
+            [
+                "INV-2",
+                "Bayview Builders\nUnit 9\nPO Box 12\nHarbour VIC 3000\nAustralia"
+            ],
+        ]
+    );
+    let (rows, _) = case.observed().unwrap();
+    assert_eq!(places(&rows[0], "f1").as_array().unwrap().len(), 4);
+    assert_eq!(places(&rows[1], "f1").as_array().unwrap().len(), 5);
+
+    // Layout inspection shows the three landmark anchors, dynamic search box, and extracted lines.
+    let found = iresiphi::inspect_with_layout(
+        &case.binding,
+        &[],
+        &case.policy,
+        &AtomicBool::new(false),
+        true,
+    )
+    .unwrap();
+    let pages = json!(found)["layout"]["pages"].as_array().unwrap().clone();
+    let buyer_boxes = |page_idx: usize, kind: &str| {
+        pages[page_idx]["boxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|own| own["name"] == "Buyer" && own["kind"] == kind)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(buyer_boxes(0, "label").len(), 3);
+    assert_eq!(buyer_boxes(0, "search").len(), 1);
+    assert_eq!(buyer_boxes(0, "value").len(), 4);
+    assert_eq!(buyer_boxes(1, "search").len(), 0);
+    assert_eq!(buyer_boxes(2, "label").len(), 3);
+    assert_eq!(buyer_boxes(2, "search").len(), 1);
+    assert_eq!(buyer_boxes(2, "value").len(), 5);
+    // The dynamic search box moves down and widens for document 2.
+    assert_ne!(
+        buyer_boxes(0, "search")[0]["bbox"],
+        buyer_boxes(2, "search")[0]["bbox"]
+    );
+}
+
+#[test]
+fn relative_bounds_support_alternatives_stop_at_lines_warning_and_right_of() {
+    let bytes = file(&[page(&[
+        (40, 48, "Supplier B Pty Ltd"),
+        (40, 100, "Billing address"),
+        (40, 114, "Left Co"),
+        (260, 100, "Dock 4, 7 Depot Road"),
+        (260, 114, "Sampletown NSW 2001"),
+        (260, 128, "Attn: Receiving"),
+        (260, 142, "Phone: 5550 0100"),
+        (40, 180, "SKU"),
+    ])]);
+    let case = Documents::files(&[bytes.clone()], &["Ship to"]).setting(
+        "labels",
+        json!({
+            "Ship to": {
+                "below": ["Supplier A", "Supplier B Pty Ltd"],
+                "above": ["Item", "SKU"],
+                "right_of": "Billing address",
+                "stop_at": "Phone",
+                "lines": 2,
+            }
+        }),
+    );
+    let run = iresiphi::ExecutionContext::default().run(
+        &case.recipe(),
+        &BTreeMap::from([("rows".into(), case.binding.clone())]),
+        &case.policy,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(run.status, iresiphi::engine::RunStatus::Succeeded);
+    assert_eq!(case.row(), ["Dock 4, 7 Depot Road\nSampletown NSW 2001"]);
+    let warnings: Vec<_> = run
+        .diagnostics
+        .iter()
+        .filter(|note| note.code == "PDF_LABEL_TRUNCATED")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        run.manifest["sources"]["rows"]["labels"]["Ship to"]["more_lines"],
+        1
+    );
+}
+
+#[test]
+fn relative_bounds_refuse_ambiguous_inverted_and_invalid_settings() {
+    // Ambiguous landmark on the same page.
+    let dup = Documents::of(
+        &[
+            (40, 40, "Header"),
+            (40, 80, "Address line"),
+            (40, 120, "Item"),
+            (40, 220, "Item"),
+        ],
+        &["Buyer"],
+    )
+    .setting(
+        "labels",
+        json!({"Buyer": {"below": "Header", "above": "Item"}}),
+    );
+    let error = dup.error();
+    assert_eq!(error.code, "INVALID_PDF");
+    assert!(error.message.contains("more than once"), "{error:?}");
+
+    // Inverted landmarks (below is lower than above).
+    let inverted = Documents::of(
+        &[(40, 40, "Item"), (40, 120, "Header"), (40, 80, "Middle")],
+        &["Buyer"],
+    )
+    .setting(
+        "labels",
+        json!({"Buyer": {"below": "Header", "above": "Item"}}),
+    );
+    let error = inverted.error();
+    assert_eq!(error.code, "INVALID_PDF");
+    assert!(
+        error.message.contains("do not enclose an area"),
+        "{error:?}"
+    );
+
+    // Invalid binding combinations.
+    for bad in [
+        json!({"Buyer": {"below": "Header", "area": [0, 0, 100, 100]}}),
+        json!({"Buyer": {"below": "Header", "direction": "below"}}),
+        json!({"Buyer": {"below": "Header", "box": [0, 50, 0, 100]}}),
+        json!({"Buyer": {"below": "   "}}),
+        json!({"Buyer": {"above": []}}),
+    ] {
+        let case = Documents::of(&[(40, 40, "Header")], &["Buyer"]).setting("labels", bad);
+        assert_eq!(case.error().code, "INVALID_BINDING");
+    }
+}
+
+#[test]
+fn relative_box_stops_before_multicolumn_header_with_stop_at() {
+    let case = Documents::of(
+        &[
+            (40, 48, "Example Fasteners Pty Ltd"),
+            (40, 84, "Northside Hardware"),
+            (40, 98, "18 Example Street"),
+            (40, 130, "Item"),
+            (180, 130, "Description"),
+            (40, 146, "A1"),
+            (180, 146, "Hex bolt"),
+        ],
+        &["Buyer"],
+    )
+    .setting(
+        "labels",
+        json!({
+            "Buyer": {
+                "text": "Example Fasteners Pty Ltd",
+                "direction": "below",
+                "box": [10, 150, -5, 260],
+                "lines": 6,
+                "stop_at": "Item",
+            }
+        }),
+    );
+    assert_eq!(case.row(), ["Northside Hardware\n18 Example Street"]);
+}

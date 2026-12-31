@@ -145,10 +145,13 @@ export interface ProposedLabel {
   right?: string; below?: string;
 }
 export interface PdfLayoutBox {
-  kind: 'word' | 'line' | 'block' | 'table' | 'cell' | 'label' | 'proposed_label' | 'search' | 'value';
+  kind: 'word' | 'line' | 'block' | 'table' | 'column' | 'cell' | 'label' | 'proposed_label' | 'search' | 'value';
   bbox: [string, string, string, string];
   name?: string;
   text?: string;
+  table?: bigint;
+  column?: bigint;
+  row?: bigint;
 }
 export interface PdfLayout {
   units: 'points' | 'normalized';

@@ -74,8 +74,9 @@ Each column has:
 | `blank`, `distinct` | Rows with nothing in the column, and how many different values it has. |
 | `samples` | The first three different values, where the policy allows them. |
 
-For a PDF, `layout=True` includes the detected bounding boxes on each selected page. Use the
-[layout viewer](../../pdf.md#view-bounding-boxes) to see them and draw a fixed extraction area.
+For a PDF, `layout=True` includes the detected bounding boxes (including table columns and cells)
+on each selected page. Use the [layout viewer](../../pdf.md#view-bounding-boxes) to group boxes,
+build relative rules against surrounding text landmarks, or remap and join table columns.
 
 The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `NO_TABLE`, `TABLES_NOT_LISTED`, `HEADER_ROWS`, `ROW_ACROSS_TABLE`, `WORDS_NOT_IN_CELLS`, `TEXT_ACROSS_LINE`, `TEXTS_TOUCH`, `TEXT_BESIDE_TABLE`, `ONE_TEXT_IN_ROW`, `HEADINGS_PROPOSED`, `TEXT_BELOW_TABLE`, `LABELS_PROPOSED`, `ONLY_LABELS_WITH_COLON`, `LABELS_NOT_LISTED` and `DOCUMENT_REFUSED` (for PDF files), and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
 

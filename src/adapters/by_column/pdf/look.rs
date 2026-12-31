@@ -301,26 +301,62 @@ impl TableSeen<'_> {
         }
     }
 
-    /// Add the table and all of its cells, including merged and empty cells.
+    /// Add the table, its columns, and all of its cells, including merged and empty cells.
     pub(in super::super::super) fn layout(
         &self,
         layout: &mut LayoutPage,
+        has_values: bool,
         cancel: &AtomicBool,
     ) -> Result<()> {
         let (look, table) = (self.look, &self.table);
         let (page, frame, units) = (look.page, &look.seen.frame, look.settings.units);
-        let name = format!("Table {}", table.number);
-        layout.add(
+        let table_num = table.number as usize;
+        let name = format!("Table {table_num}");
+        layout.add_with_table(
             BoxKind::Table,
             table.whole(page, frame, units),
             Some(&name),
             None,
+            Some(table_num),
+            None,
+            None,
         )?;
-        for cell in &table.grid.cells {
+        let rows = 0..table.grid.rows();
+        for col in 0..table.grid.columns() {
+            check_cancel(cancel)?;
+            let bounds = table.grid.bounds(&rows, &(col..col + 1));
+            let place = super::documents::region(page, frame, bounds, units);
+            let col_name = table.names.get(col).and_then(Option::as_deref);
+            layout.add_with_table(
+                BoxKind::Column,
+                place,
+                col_name,
+                None,
+                Some(table_num),
+                Some(col + 1),
+                None,
+            )?;
+        }
+        for (idx, cell) in table.grid.cells.iter().enumerate() {
             check_cancel(cancel)?;
             let bounds = table.grid.bounds(&cell.rows, &cell.columns);
             let place = super::documents::region(page, frame, bounds, units);
-            layout.add(BoxKind::Cell, place, None, None)?;
+            let col_name = table
+                .names
+                .get(cell.columns.start)
+                .and_then(Option::as_deref);
+            let text = has_values
+                .then(|| table.cell_text(idx))
+                .filter(|text| !text.is_empty());
+            layout.add_with_table(
+                BoxKind::Cell,
+                place,
+                col_name,
+                text,
+                Some(table_num),
+                Some(cell.columns.start + 1),
+                Some(cell.rows.start + 1),
+            )?;
         }
         Ok(())
     }

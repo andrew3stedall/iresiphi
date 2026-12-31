@@ -567,7 +567,7 @@ impl Inspection<'_> {
             }
             page.tables(limits, cancel, |seen| {
                 if let Some(layout) = layout.as_deref_mut() {
-                    seen.layout(layout, cancel)?;
+                    seen.layout(layout, policy.diagnostic_values, cancel)?;
                 }
                 let names = seen.names();
                 let level: Vec<_> = names

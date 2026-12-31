@@ -792,6 +792,11 @@ impl Table {
             .bounds(&(0..self.grid.rows()), &(0..self.grid.columns()));
         region(page, frame, edges, units)
     }
+
+    /// The raw text collected for a cell of `self.grid.cells`.
+    pub(super) fn cell_text(&self, cell: usize) -> &str {
+        &self.texts[cell]
+    }
 }
 
 fn region(page: usize, frame: &Frame, edges: [i64; 4], units: PageUnits) -> Region {

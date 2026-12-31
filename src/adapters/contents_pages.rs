@@ -259,6 +259,7 @@ names! {
         Line = "line",
         Block = "block",
         Table = "table",
+        Column = "column",
         Cell = "cell",
         Label = "label",
         ProposedLabel = "proposed_label",
@@ -276,6 +277,12 @@ pub struct LayoutBox {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
 }
 
 /// The boxes of one inspected page, including pages with no readable text.
@@ -330,6 +337,20 @@ impl LayoutPage {
         name: Option<&str>,
         text: Option<&str>,
     ) -> crate::model::Result<()> {
+        self.add_with_table(kind, place, name, text, None, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_with_table(
+        &mut self,
+        kind: BoxKind,
+        place: crate::columns::Region,
+        name: Option<&str>,
+        text: Option<&str>,
+        table: Option<usize>,
+        column: Option<usize>,
+        row: Option<usize>,
+    ) -> crate::model::Result<()> {
         let bbox = [0, 1, 2, 3].map(|edge| place.edge_text(edge));
         let cost = 2 * std::mem::size_of::<LayoutBox>()
             + bbox.iter().map(String::len).sum::<usize>()
@@ -342,6 +363,9 @@ impl LayoutPage {
             bbox,
             name: name.map(str::to_owned),
             text: text.map(str::to_owned),
+            table,
+            column,
+            row,
         });
         Ok(())
     }

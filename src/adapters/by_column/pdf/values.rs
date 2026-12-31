@@ -506,10 +506,15 @@ impl Reader<'_, '_> {
             let is_label = line == label.line && label.words.contains(&at);
             !is_label && contains_center(bounds, self.texts.lines[line].words[at].1)
         };
-        let mut found: Vec<Piece> = Vec::new();
         // Text that is in one word with the label is of the value, wherever the box starts.
         let attached = label.rest.filter(|rest| rest.byte > 0);
-        for line in 0..self.texts.lines.len() {
+        let order: Vec<usize> = match direction {
+            Direction::Above => (0..self.texts.lines.len()).rev().collect(),
+            _ => (0..self.texts.lines.len()).collect(),
+        };
+        let mut more = 0;
+        let mut lines = Vec::new();
+        for line in order {
             let count = self.texts.lines[line].words.len();
             let mut runs: Vec<Range<usize>> = Vec::new();
             for run in &self.texts.runs[line] {
@@ -528,22 +533,25 @@ impl Reader<'_, '_> {
                     _ => runs.insert(0, rest.word..rest.word + 1),
                 }
             }
+            if runs.is_empty() {
+                continue;
+            }
+            // Stop cleanly before a multi-column line (such as a table header) that begins with
+            // `stop_at`, rather than failing with SEVERAL on text after the value.
+            if runs.len() > 1
+                && let Some(stop) = &sought.rule.stop_at
+                && self.says(line, runs[0].clone(), stop)
+            {
+                break;
+            }
             let words = match (&runs[..], direction) {
-                ([], _) => continue,
                 ([one], _) => one.clone(),
                 ([first, .., last], _) if has_pattern => first.start..last.end.min(count),
                 ([first, ..], Direction::Right) => first.clone(),
                 ([.., last], Direction::Left) => last.clone(),
+                _ if lines.len() >= sought.rule.lines => break,
                 _ => return Err(SEVERAL.into()),
             };
-            found.push((line, words, byte));
-        }
-        if direction == Direction::Above {
-            found.reverse();
-        }
-        let mut more = 0;
-        let mut lines = Vec::new();
-        for (line, words, byte) in found {
             let cut = self.cut(line, words.clone(), byte, sought);
             let taken = match cut {
                 Err(_) if lines.len() >= sought.rule.lines => words.clone(),

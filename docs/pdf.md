@@ -64,7 +64,8 @@ Images are found without being unpacked, so one that is damaged counts too. Any 
 ### View bounding boxes
 
 Ask for `layout=True` to see geometry on every selected page. The viewer reconstructs the page from detected
-words and lets you toggle box layers, click a box, or draw a rectangle and copy its coordinates.
+words and lets you toggle box layers, select and join multiple boxes into a grouped box, build a rule
+relative to other items on the page, or remap and join misidentified table columns.
 
 ```python
 from pathlib import Path
@@ -83,16 +84,30 @@ Path("invoice-layout.html").write_text(html(found), encoding="utf-8")
 Open `invoice-layout.html` in a browser. The viewer runs offline. Omit `diagnostic_values=True`
 to see the boxes without the word text. In document mode, it also shows proposed labels and
 the label, search area and extracted line boxes for fields you configure. In table mode,
-it shows detected tables and their cells, including merged and empty cells. Native word,
-line and block boxes show the whole selected page, even outside any extraction crop. If a
-document is refused, the report notes the reason and still shows text and anchored label boxes
-on later pages. Fixed areas depend on knowing where each document starts.
+it shows detected tables, their columns (with column numbers and headings) and their cells,
+including merged and empty cells. Native word, line and block boxes show the whole selected page,
+even outside any extraction crop. If a document is refused, the report notes the reason and still
+shows text and anchored label boxes on later pages. Fixed areas depend on knowing where each
+document starts.
+
+To adapt a recipe to similar future documents without overfitting to exact coordinates:
+
+- **Group multiple boxes:** Shift+click (or drag over) several lines or words, such as a multi-line
+  address, and click **Join into group**.
+- **Capture relative to other items:** the **Relative** tab suggests surrounding text landmarks
+  (`below`, `above`, `right_of`, `left_of`) and previews the dynamic search region and every word
+  it captures. Pick any box on the page to refine a landmark, or use **Anchor box** for offsets
+  from one landmark.
+- **Fix table columns:** when a table column was named or split wrongly, edit its name, mark it to
+  skip, or join adjacent columns in the **Table columns** panel to copy the `columns` and
+  `explicit_vertical_lines` binding update.
 
 The data is in `found["layout"]`, with `units` and a list of `pages`. Each page has its file and
 page numbers, dimensions in points and a list of `boxes`. A box has a `kind` and `bbox`
-in the binding's units, ordered left, top, right, bottom. TypeScript returns the same data
-with `await inspect(binding, {layout: true})`. Layout reports are bounded by `limits.retained_bytes`.
-Select a representative file or use `pages` when working with many pages.
+in the binding's units, ordered left, top, right, bottom, and table boxes also carry `table`,
+`column` and `row` numbers. TypeScript returns the same data with `await inspect(binding, {layout: true})`.
+Layout reports are bounded by `limits.retained_bytes`. Select a representative file or use `pages`
+when working with many pages.
 
 ## Tables
 
@@ -303,8 +318,9 @@ Beside its labels, a document has `file`, `page` and `last_page`, all `int64`. T
 | `text` | How the page writes the label, or a list of several ways, when that is not the name in the recipe |
 | `regex` | A pattern for the label, in place of `text` |
 | `box` | The place of the value: how far from the label it starts and ends, and from where to where it is across that, in `units`. With the value to the right, `[0, 400, -2, 14]` goes from the right edge of the label to 400 points from there, and from 2 points above the top of the label to 14 below it. A value below is measured from the bottom and the left edge |
-| `area` | A fixed rectangle for a field with no printed label |
-| `lines` | The most lines that the value has. The default is 1 for an anchored label and all lines for an `area`. Lines are separated by a newline |
+| `below`, `above`, `right_of`, `left_of` (`rightOf`, `leftOf` in TypeScript) | Text landmarks (each a text or a list of alternatives) that enclose a dynamic search region on each page where all specified landmarks appear, with no fixed coordinates |
+| `area` | A fixed rectangle for a field with no printed label or surrounding landmarks |
+| `lines` | The most lines that the value has. The default is 1 for an anchored label and all lines for relative bounds or an `area`. Lines are separated by a newline |
 | `stop_at` (`stopAt` in TypeScript) | The text before which the value ends |
 | `value_regex` (`valueRegex`) | A pattern that picks the value of the text that is there: its group, or all that it matches without one. It also looks behind wide gaps |
 | `take` | Which one counts when the label is there several times: `"only"`, which is the default and wants all to say the same, `"first"` or `"last"` |
@@ -313,8 +329,35 @@ Beside its labels, a document has `file`, `page` and `last_page`, all `int64`. T
 
 ### Read an address with no heading
 
-Draw a rectangle around the address in the [layout viewer](#view-bounding-boxes)
-and paste the coordinates into the binding. For a field declared as `rsp.text("Buyer")`:
+When a field such as an address has no printed heading, prefer bounding it relative to other items
+on the page so future documents still match if the address moves higher or lower or changes height:
+
+```python
+rsp.pdf(
+    "invoice.pdf", mode="document", ocr="never",
+    labels={
+        "Buyer": {
+            "below": "Example Fasteners Pty Ltd",
+            "above": "Item",
+            "left_of": "Invoice number",
+        }
+    },
+)
+```
+
+Each side (`below`, `above`, `right_of`, `left_of`) names a text landmark (or a list of
+alternatives, such as `["Item", "Item code"]`). On every page where all specified landmarks appear
+once, the dynamic rectangle is computed from their edges (`below` sets the top, `above` the bottom,
+`right_of` the left, `left_of` the right; omitted sides reach the visible page edge). Words whose
+centers fall inside that rectangle are joined line by line, with a separate evidence box for each
+line. If a landmark appears more than once on a page, or the landmarks do not enclose an area, the
+run fails with `INVALID_PDF` rather than guessing.
+
+Use the [layout viewer](#view-bounding-boxes) to select the address lines, join them into a grouped
+box, and auto-suggest or pick the surrounding landmarks.
+
+When a layout has no surrounding text landmarks at all (for example, a fixed window-envelope box),
+you can fall back to a fixed page `area`:
 
 ```python
 rsp.pdf(
@@ -325,12 +368,12 @@ rsp.pdf(
 
 An `area` takes the words whose centers fall inside the rectangle on the first selected page of
 each document. With `starts_at`, that is the page where each new document starts. Without it,
-each file is one document. The same setting works for labels repeated onto table rows.
-An empty area is a missing value. Evidence identifies each extracted line on the page.
+each file is one document. Both relative bounds and `area` work for labels repeated onto table rows.
+An empty region is a missing value. Evidence identifies each extracted line on the page.
 
-The rectangle is relative to the visible page's top left, in the binding's units. Use `lines`
-to cap the capture, `stop_at` to stop at following text, or `value_regex` to select part of the text.
-`text`, `regex`, `direction`, `box` and `take` apply to anchored labels.
+Use `lines` to cap the capture, `stop_at` to stop at following text, or `value_regex` to select
+part of the text. Relative bounds also support `take`. `text`, `regex`, `direction` and `box`
+apply to single-anchor labels.
 
 ### Several documents in one file
 
