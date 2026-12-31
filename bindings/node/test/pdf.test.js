@@ -78,6 +78,25 @@ test('a record can be a line or block', async t => {
   }
 });
 
+test('a list of files is one source', async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-pdf-')));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const copy = path.join(root, 'copy.pdf');
+  fs.copyFileSync(file, copy);
+  const word = rsp.record({file: rsp.integer(), page: rsp.integer(), word_id: rsp.integer(), text: rsp.text()},
+    {identity: ['file', 'page', 'word_id']});
+  const source = rsp.source('words', word);
+  const found = rsp.output('found', {oneRowPer: source, columns: {file: source.file, page: source.page, text: source.text}});
+  const binding = rsp.pdf([file, copy], {mode: 'words', ocr: 'never'});
+  assert.deepEqual(binding.path, [file, copy]);
+  const result = await rsp.run(rsp.recipe('several', found), {words: binding}, {policy: {evidence: 'full'}});
+  t.after(() => result.close());
+  const found_rows = [...result.rows('found')], half = found_rows.length / 2;
+  assert.deepEqual(found_rows.map(row => row.file), found_rows.map((_, at) => at < half ? 1n : 2n));
+  assert.deepEqual(found_rows.slice(half).map(row => ({...row, file: 1n})), found_rows.slice(0, half));
+  assert.equal(result.evidence()[half].source.location, 'file:2 page:1 word:1');
+});
+
 test('a PDF that cannot be read fails as in Rust and Python', async t => {
   const failure = async binding => {
     const error = await run(t, binding).then(() => assert.fail('the run succeeded'), error => error);

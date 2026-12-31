@@ -42,9 +42,25 @@ impl PdfMode {
     }
 }
 
+names! {
+    /// When text is recognized in the images of a page.
+    pub(super) enum PdfOcr {
+        Never = "never",
+    }
+}
+
+/// What the words of a page depend on. Sources that say the same here read them once, whatever
+/// each makes of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PdfAcquisition {
+    pub(super) ocr: PdfOcr,
+}
+
 /// What a word, line or block has. A recipe reads each by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PdfColumn {
+    /// Which file of the source it is in.
+    File,
     Page,
     Block,
     Line,
@@ -56,7 +72,8 @@ pub(super) enum PdfColumn {
     Origin,
 }
 
-const PDF_COLUMNS: [(&str, PdfColumn); 11] = [
+const PDF_COLUMNS: [(&str, PdfColumn); 12] = [
+    ("file", PdfColumn::File),
     ("page", PdfColumn::Page),
     ("block_id", PdfColumn::Block),
     ("line_id", PdfColumn::Line),
@@ -75,6 +92,7 @@ const PDF_COLUMNS: [(&str, PdfColumn); 11] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PdfSettings {
     pub(super) mode: PdfMode,
+    pub(super) acquisition: PdfAcquisition,
     /// Whether each record keeps where on the page it is, for the evidence.
     pub(super) field_bboxes: bool,
     pub(super) units: PageUnits,
@@ -85,7 +103,7 @@ impl PdfSettings {
     pub(super) fn describe(self) -> [(&'static str, Json); 4] {
         [
             (MODE, json!(self.mode)),
-            (OCR, json!("never")),
+            (OCR, json!(self.acquisition.ocr)),
             (FIELD_BBOXES, json!(self.field_bboxes)),
             (UNITS, json!(self.units)),
         ]
@@ -121,11 +139,6 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
             )),
         );
     }
-    if binding.path.count() > 1 {
-        return Err(invalid(
-            "a PDF source is read from one file, not from a list of files".into(),
-        ));
-    }
     let mode = settings.get(MODE).and_then(Json::as_str);
     let mode = mode.and_then(PdfMode::named).ok_or_else(|| {
         let known = PdfMode::ALL.iter().map(|each| each.as_str());
@@ -148,6 +161,7 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
     match ocr {
         Some(Some("never")) => Ok(PdfSettings {
             mode,
+            acquisition: PdfAcquisition { ocr: PdfOcr::Never },
             field_bboxes,
             units,
         }),

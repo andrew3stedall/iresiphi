@@ -47,6 +47,28 @@ class Pdf(unittest.TestCase):
             with self.assertRaises(TypeError):
                 rsp.pdf('a.pdf', **left_out)
 
+    def test_a_list_of_files_is_one_source(self):
+        class Word(rsp.Record, identity=['file', 'page', 'word_id']):
+            file = rsp.integer()
+            page = rsp.integer()
+            word_id = rsp.integer()
+            text = rsp.text()
+
+        source = rsp.source('words', Word)
+        columns = {'file': source.file, 'page': source.page, 'text': source.text}
+        recipe = rsp.recipe('several', rsp.output('found', one_row_per=source, columns=columns))
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder).resolve() / 'copy.pdf'
+            copy.write_bytes(PDF.read_bytes())
+            binding = rsp.pdf([PDF, copy], mode='words', ocr='never')
+            self.assertEqual(binding['path'], [str(PDF), str(copy)])
+            with rsp.run(recipe, {'words': binding}, rsp.policy(evidence='full')) as result:
+                rows, evidence = list(result.rows('found')), list(result.evidence())
+        half = len(rows) // 2
+        self.assertEqual([row['file'] for row in rows], [1] * half + [2] * half)
+        self.assertEqual([{**row, 'file': 1} for row in rows[half:]], rows[:half])
+        self.assertEqual(evidence[half]['source']['location'], 'file:2 page:1 word:1')
+
     def test_words_parity(self):
         recipe = rsp.Recipe(GOLDEN['canonical_json'])
         self.assertEqual((recipe.hash, recipe.canonical_json()), (GOLDEN['recipe_hash'], GOLDEN['canonical_json']))

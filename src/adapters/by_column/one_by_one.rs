@@ -4,6 +4,8 @@
 use super::super::{loading::Panic, values::ValueFailures};
 use super::Checked;
 use super::pieces::{Failure, Place, Progress};
+#[cfg(feature = "pdf")]
+use super::pieces::{Scanned, Stop};
 use super::takes::Take;
 use crate::columns::{FilePlaces, Nest, Numbered, Part, Region, part_of};
 use crate::model::*;
@@ -168,6 +170,12 @@ impl<'a, 'p> OneByOne<'a, 'p> {
         self.progress.needs(self.place)
     }
 
+    /// Whether what is read here can still count.
+    #[cfg(feature = "pdf")]
+    pub(super) fn still_counts(&self) -> bool {
+        self.progress.needs(self.place)
+    }
+
     /// End a part.
     fn cut(&mut self) {
         self.end_page();
@@ -192,6 +200,27 @@ impl<'a, 'p> OneByOne<'a, 'p> {
         self.parts.push(part);
         self.place = (file, piece + 1);
         self.cut = self.rows;
+    }
+
+    /// All records as one piece of a file that several threads read, and what else was found
+    /// there. `stop` and `panic` are those of [`Self::finish`].
+    #[cfg(feature = "pdf")]
+    pub(super) fn into_piece(
+        mut self,
+        stop: Option<Box<Error>>,
+        panic: Option<Panic>,
+    ) -> (Part, Scanned) {
+        let place = self.place;
+        self.cut();
+        let scanned = Scanned {
+            usable: self.usable,
+            failures: self.failures,
+            stop: stop.map(|error| -> Stop { Box::new(|_| error) }),
+            panic,
+        };
+        self.progress.found(place, &scanned);
+        let part = self.parts.pop().expect("a part was just added");
+        (part, scanned)
     }
 
     /// All records, and what is wrong with the file. `stop` says why the rest of it cannot be

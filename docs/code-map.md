@@ -99,11 +99,14 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   the cells of each row, with `xml_text.rs` for texts.
 - For a database, SQLite says where a table starts and which columns it has, and `pages.rs`
   finds the records in the pages of the file.
-- For a PDF, `pdf.rs` goes from page to page, and `pdf/contents.rs` checks that each can be read
-  in full and finds what it takes over from those around it. `pdf/frame.rs` says where a page
-  shows its content and turns places into the edges of a record, `pdf/glyphs.rs` takes the glyphs
-  that a page shows, `pdf/fonts.rs` says how tall their text is, and `pdf/words.rs` puts them
-  together into words, lines and blocks. All are compiled only with the `pdf` feature.
+- For PDF files, `pdf.rs` reads each file once for all sources of the run that read it, and shares
+  its pages out over the threads. `pdf/layout.rs` opens a file and gives the words of a page, and
+  `pdf/records.rs` makes the words, lines or blocks that one source reads of them. For that,
+  `pdf/contents.rs` checks that each page can be read in full and finds what it takes over from
+  those around it. `pdf/frame.rs` says where a page shows its content and turns places into the
+  edges of a record, `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how
+  tall their text is, and `pdf/words.rs` puts them together into words, lines and blocks. All are
+  compiled only with the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 
@@ -311,10 +314,11 @@ inspecting some of them finds too. The smallest file
 for each error is kept in `tests/fixtures/broken_files.json`, because another version of a library
 may write other bytes. The comment at its top says how to see a difference and how to keep a new
 result.
-`tests/pdf.rs`, `tests/pdf_modes.rs`, for lines and blocks, and `tests/pdf_pages.rs`, for the
-places on turned and cropped pages, need the `pdf` feature. They make their files with
-`tests/support/pdf.rs`, and `tests/pdf_feature.rs` checks what a build without the feature says.
-`tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf`, which `tests/python_pdf.py` and
+`tests/pdf.rs`, `tests/pdf_files.rs`, for several files and several sources of one file,
+`tests/pdf_modes.rs`, for lines and blocks, and `tests/pdf_pages.rs`, for the places on turned and
+cropped pages, need the `pdf` feature. They make their files with `tests/support/pdf.rs` and
+`tests/support/pdf_bytes.rs`, and `tests/pdf_feature.rs` checks what a build without the feature
+says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf`, which `tests/python_pdf.py` and
 `bindings/node/test/pdf.test.js` read too.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and

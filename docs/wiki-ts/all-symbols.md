@@ -52,7 +52,7 @@ Complete alphabetical index of every public class, handle type, function, method
 | [`period`](writing/README.md#field-helpers) | Authoring | Declare the period field of a population record (any calendar). |
 | [`plan`](functions/README.md#plan) | Runtime | Create a deferred `Pipeline` without opening files. |
 | [`population`](writing/README.md#population) | Authoring | Declare an explicit recipient × period population `Row`. |
-| [`pdf`](functions/README.md#pdf) | File Binding | *(Experimental)* Bind the words, lines or blocks of a PDF file. |
+| [`pdf`](functions/README.md#pdf) | File Binding | *(Experimental)* Bind the words, lines or blocks of PDF files. |
 | [`postgres`](functions/README.md#postgres) | File Binding | *(Experimental)* Bind one PostgreSQL table or view over TCP or a Unix socket. |
 | [`readBundle`](functions/README.md#readbundle) | Runtime | Asynchronously read all tables from a committed output bundle directory. |
 | [`recipe`](writing/README.md#recipe) | Authoring | Compile one or more `Output`s into a validated `Recipe`. |

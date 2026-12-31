@@ -8,7 +8,7 @@ use super::{
     files::CloudInputs,
     identities::check_identities,
     micros,
-    snapshots::document_keys,
+    snapshots::{document_keys, pdf_keys},
     tag_source,
 };
 use crate::fingerprints::Fingerprint;
@@ -367,8 +367,18 @@ impl SourceReader<'_> {
                 && other.adapter == Adapter::Sqlite
                 && binding.path.first().as_os_str() == other.path.first().as_os_str()
         };
+        let pdfs = match binding.adapter {
+            Adapter::Pdf => pdf_keys(binding),
+            _ => Vec::new(),
+        };
+        let same_pdf = |other: &Binding| {
+            let of_pdf = !pdfs.is_empty() && other.adapter == Adapter::Pdf;
+            of_pdf && pdf_keys(other).iter().any(|key| pdfs.contains(key))
+        };
         let same_file = |other: &Binding| {
-            same_sqlite(other) || (document && document_keys(other).any(|key| own.contains(&key)))
+            same_sqlite(other)
+                || same_pdf(other)
+                || (document && document_keys(other).any(|key| own.contains(&key)))
         };
         let others = self.recipe.sources.iter().filter(|s| s.id != source.id);
         others

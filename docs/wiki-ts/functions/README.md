@@ -15,7 +15,7 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 | [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
 | [`xlsx`](#xlsx) | `xlsx(path, {sheet?, range?, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind one worksheet (by name or 1-based position), named range, or Excel table (or omit both for `inspect()`). |
 | [`sqlite`](#sqlite) | `sqlite(path, {table?, timezone?}?)` | Bind one ordinary rowid table of a SQLite database (or omit `table` for `inspect()`). |
-| [`pdf`](#pdf) | `pdf(path, {mode, ocr, fieldBboxes?, units?})` | *(Experimental)* Bind the words, lines or blocks of a PDF file. |
+| [`pdf`](#pdf) | `pdf(path, {mode, ocr, fieldBboxes?, units?})` | *(Experimental)* Bind the words, lines or blocks of PDF files. |
 | [`parquet`](#parquet) | `parquet(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind Parquet file(s). |
 | [`arrow`](#arrow) | `arrow(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind Arrow IPC file(s) or streams. |
 | [`postgres`](#postgres) | `postgres(socket, {database, user, table, schema?, timezone?, sslmode?, passwordEnv?})` | *(Experimental)* Bind one PostgreSQL table or view over TCP or a Unix socket. |
@@ -38,7 +38,7 @@ Every file helper resolves relative `path` arguments against `process.cwd()` at 
 type Files = string | readonly string[];
 ```
 
-Every file helper except `sqlite`, `pdf`, `postgres`, and `snowflake` accepts either a single path or a list of paths read as one source in the order given:
+Every file helper except `sqlite`, `postgres`, and `snowflake` accepts either a single path or a list of paths read as one source in the order given:
 
 ```ts
 const sales = rsp.csv(['sales-01.csv', 'sales-02.csv'], {headerRow: 3});
@@ -324,14 +324,14 @@ type PdfOptions = {
   units?: 'points' | 'normalized';
 };
 
-rsp.pdf(path: string, options: PdfOptions): Binding
+rsp.pdf(path: Files, options: PdfOptions): Binding
 ```
 
-*(Experimental)* Reads the words, lines or blocks of a PDF file. Each is a record with its page and its box. [PDF sources](../../pdf.md) lists the columns, and says how they are put together and what is refused.
+*(Experimental)* Reads the words, lines or blocks of one or more PDF files. Each is a record with its page and its box. [PDF sources](../../pdf.md) lists the columns, and says how they are put together and what is refused.
 
 #### Arguments
 
-- **`path`** *(required)*: Path to one PDF file.
+- **`path`** *(required)*: Path to a PDF file, or a list of paths read as one source. The column `file` tells their records apart. See [Several files](../../pdf.md#several-files).
 - **`options.mode`** *(required)*: What each record is: `'words'`, `'lines'` or `'blocks'`. A line goes across all columns of text on the page.
 - **`options.ocr`** *(required)*: `'never'`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
 - **`options.fieldBboxes`** *(optional, default `true`)*: Whether [evidence](../classes/run.md#evidence) has `field_locations`, which says where on the page each field comes from. `false` takes less memory.

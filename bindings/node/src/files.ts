@@ -236,12 +236,12 @@ export type PdfOptions = {
 };
 
 /**
- * The words, lines or blocks of a PDF file, each a record with its page and its box.
+ * The words, lines or blocks of PDF files, each a record with its page and its box.
  *
  * Experimental. Invisible text is left out, so a scan that was made searchable gives no
  * records and no error. See docs/pdf.md.
  */
-export function pdf(path: string, options: PdfOptions): Binding {
+export function pdf(path: Files, options: PdfOptions): Binding {
   const {mode, ocr, fieldBboxes = true, units = 'points'} = checked(options, ['mode', 'ocr', 'fieldBboxes', 'units']);
   return file(path, 'pdf', {mode, ocr, field_bboxes: fieldBboxes, units});
 }

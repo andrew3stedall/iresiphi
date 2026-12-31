@@ -1,6 +1,6 @@
 # PDF sources
 
-A source can be the words, lines or blocks of a PDF file. The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
+A source can be the words, lines or blocks of one or more PDF files. The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
 
 PDF sources are experimental. The Python wheels and the Node package read them. A Rust program turns on the optional `pdf` feature:
 
@@ -32,7 +32,27 @@ The [Python reference](wiki/builders/runtime-bindings-policy.md#pdf) has an exam
 | `field_bboxes` (`fieldBboxes` in TypeScript) | `true` (default), `false` | Whether each record keeps its place on the page for the evidence. The places count toward `limits.retained_bytes` |
 | `units` | `"points"` (default), `"normalized"` | What the edges of a record are measured in. See [Places on a page](#places-on-a-page) |
 
-A source is read from one file. Other settings, other values and lists of files fail with `INVALID_BINDING`. `validate` and `explain` check the settings, the read roots and the file size, and do not read the document. `inspect` does not work for PDF files yet.
+Other settings and other values fail with `INVALID_BINDING`. `validate` and `explain` check the settings, the read roots and the file size, and do not read the document. `inspect` does not work for PDF files yet.
+
+## Several files
+
+A list of files is read as one source, in the order of the list and page by page:
+
+```python
+rsp.pdf(["january.pdf", "february.pdf"], mode="words", ocr="never")
+```
+
+Every file starts again at page 1. So a recipe for more than one file needs the column `file` in the identity of the source: `["file", "page", "word_id"]`. Without it, two files with the same words on their first page fail with `DUPLICATE_IDENTITY`. Records are located as `file:2 page:1 word:14`.
+
+When something is wrong with a file, the run fails, and the message names the file and the page, such as `file 2 of 3: page 2: ...`. That is always the first of what is wrong, however many threads read the files.
+
+**Several sources that read the same file read it once**, also when they have other files besides, or another `mode`, `units` or `field_bboxes`. A file is the same when its path is written the same way. The manifest names the others in `shared_read` of each of these sources. What counts toward the limits is:
+
+- `limits.file_bytes`: each file.
+- `limits.input_bytes`: a file once, for the first source of the recipe that reads it. `bytes_read` in the manifest still has its size for each source.
+- `limits.retained_bytes`, `limits.field_bytes` and the limits on rows: what each source keeps, by itself.
+
+While a file is read, each thread also holds the words of one page, which count toward no limit.
 
 ## What a record has
 
@@ -40,7 +60,8 @@ Each mode has these columns:
 
 | Column | Type | Meaning |
 | --- | --- | --- |
-| `page` | `int64` | The number of the page, from 1 |
+| `file` | `int64` | The number of the file in the list of the source, from 1. Always 1 for a source of one file |
+| `page` | `int64` | The number of the page in its file, from 1 |
 | `block_id` | `int64` | The number of the block, from 1 on each page |
 | `line_id` | `int64` | The number of the line, from 1 on each page. Not for blocks |
 | `word_id` | `int64` | The number of the word, from 1 on each page. Only for words |
@@ -49,7 +70,7 @@ Each mode has these columns:
 | `confidence` | `decimal` | Null, because nothing was recognized. Declare it `nullable` |
 | `origin` | `string` | `native`, for text that the file has |
 
-A word is identified by `page` and `word_id`, a line by `page` and `line_id`, and a block by `page` and `block_id`. A field that reads any other column, or one that the mode does not have, fails with `INVALID_PROJECTION`.
+In one file, a word is identified by `page` and `word_id`, a line by `page` and `line_id`, and a block by `page` and `block_id`. A field that reads any other column, or one that the mode does not have, fails with `INVALID_PROJECTION`.
 
 Lines and blocks are made of the same words as in `"words"`, and have the same numbers. So records of one mode can be looked up from another, when a recipe has a source for each. The words of a line have one space between them, and the lines of a block are separated by a newline (`\n`). The box of a line or block encloses the boxes of its words. `limits.field_bytes` holds for the whole text of a record.
 
@@ -98,7 +119,7 @@ A file that is no PDF, that lacks pages it should have, or that has a page whose
 
 ## Evidence
 
-A record is located as `page:2 word:14`, `page:2 line:3` or `page:2 block:1`. Evidence also says where on the page each field comes from, for the lines, lookup candidates and detail records that the evidence level keeps:
+A record is located as `page:2 word:14`, `page:2 line:3` or `page:2 block:1`, with the file before it when the source has [several](#several-files). Evidence also says where on the page each field comes from, for the lines, lookup candidates and detail records that the evidence level keeps:
 
 ```json
 "field_locations": {

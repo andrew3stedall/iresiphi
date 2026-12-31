@@ -8,6 +8,7 @@ use super::{
     io_error,
     json::json_preflight,
     ndjson::json_document,
+    pdf_settings::{PdfAcquisition, pdf_settings},
     sqlite, tag_source,
 };
 use crate::model::*;
@@ -73,6 +74,18 @@ pub(super) fn document_key(binding: &Binding, file: &SourceFile) -> DocumentKey 
 /// The key of each file of `binding`.
 pub(crate) fn document_keys(binding: &Binding) -> impl Iterator<Item = DocumentKey> {
     binding.path.iter().map(|path| document_key(binding, path))
+}
+
+/// What tells the layouts of PDF files apart: the file, and what is recognized in it.
+pub(super) type PdfKey = (DocumentKey, PdfAcquisition);
+
+/// The key of each file of a PDF binding. None for one that says something wrong.
+pub(super) fn pdf_keys(binding: &Binding) -> Vec<PdfKey> {
+    let Ok(settings) = pdf_settings(binding) else {
+        return Vec::new();
+    };
+    let keys = document_keys(binding).map(|key| (key, settings.acquisition));
+    keys.collect()
 }
 
 pub(crate) fn nested_owners<'a>(

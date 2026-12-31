@@ -39,7 +39,7 @@ use super::{
     micros,
     ndjson::source_of_lines,
     schemas::UnreadNames,
-    snapshots::{document_keys, nested_owners},
+    snapshots::{document_keys, nested_owners, pdf_keys},
     sqlite, tag_source,
     xlsx_settings::{XlsxSettings, xlsx_settings},
 };
@@ -244,6 +244,17 @@ impl Group<'_> {
         self.owners.iter().any(Option::is_some)
     }
 
+    /// Whether the bytes of the PDF at a position count for this group, and not for the one of
+    /// an earlier source. Those of other files are looked at once a source is counted.
+    fn counts_bytes(&self, file: usize) -> bool {
+        let is_own = |owner| owner == self.sources[0].0.id;
+        !self.is_pdf() || self.owners[file].is_none_or(is_own)
+    }
+
+    fn is_pdf(&self) -> bool {
+        matches!(self.layout, Layout::Pdf)
+    }
+
     /// Whether several sources read a file of the group as one document.
     fn shares_document(&self) -> bool {
         self.adapter.reads_json() && self.shares_bytes()
@@ -284,6 +295,8 @@ impl Group<'_> {
 /// at all to `done`.
 fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -> Vec<Group<'a>> {
     let owners = nested_owners(reader.recipe, reader.bindings);
+    // Each PDF is read once, and counts for the first source that reads it.
+    let mut pdf_owners = BTreeMap::new();
     let mut groups: Vec<Group<'a>> = Vec::new();
     for source in &reader.recipe.sources {
         let binding = &reader.bindings[&source.id];
@@ -322,7 +335,15 @@ fn groups<'a>(reader: &SourceReader<'a>, done: &mut BTreeMap<String, Outcome>) -
                     Adapter::Sqlite => Some(source.id.as_str()),
                     _ => Some(of_document?.id.as_str()),
                 };
-                let owners: Vec<_> = owners.map(owner).collect();
+                let owners: Vec<_> = match binding.adapter {
+                    Adapter::Pdf => {
+                        let keys = pdf_keys(binding).into_iter();
+                        let own = || source.id.as_str();
+                        keys.map(|key| Some(*pdf_owners.entry(key).or_insert_with(own)))
+                            .collect()
+                    }
+                    _ => owners.map(owner).collect(),
+                };
                 groups.push(Group {
                     adapter: binding.adapter,
                     skips: vec![false; owners.len()],
@@ -437,7 +458,9 @@ fn read_groups(
     let remote = groups
         .iter()
         .any(|group| group.files.iter().any(|file| cloud_uri(file).is_some()));
-    let threads = if remote {
+    // A few bytes can draw many pages.
+    let has_pdf = groups.iter().any(Group::is_pdf);
+    let threads = if remote || has_pdf {
         threads
     } else {
         threads.min(worth.saturating_add(1))
@@ -467,11 +490,16 @@ fn read_groups(
     let mut before = 0;
     let all = groups.iter().zip(&wanted).zip(&jobs);
     let readings = all.map(|((group, wanted), jobs)| {
-        let sizes_of_files: Vec<_> = group.sizes.iter().map(|size| *size as usize).collect();
+        let sizes_of_files = group.sizes.iter().enumerate();
+        let sizes_of_files = sizes_of_files.map(|(file, size)| match group.counts_bytes(file) {
+            true => *size as usize,
+            false => 0,
+        });
+        let sizes_of_files: Vec<_> = sizes_of_files.collect();
         let own = sizes_of_files.iter().sum::<usize>();
         let progress = Progress::new(sizes_of_files, before, limits);
         // Where the bytes count for one of several sources, others can be counted first.
-        if !group.shares_bytes() {
+        if group.is_pdf() || !group.shares_bytes() {
             before = before.saturating_add(own);
         }
         Reading {
@@ -497,11 +525,16 @@ fn read_groups(
     // finish at about the same time. One thread has to expand a workbook.
     readings.sort_by_key(|reading| {
         let largest = reading.jobs.iter().map(|job| job.bytes).max();
+        // Those of PDF files stay in the order of the recipe.
+        let largest = largest.filter(|_| !reading.group.is_pdf());
         (!reading.group.is_sheet(), Reverse(largest))
     });
     let done = Mutex::new(done);
     crate::parallel::crew(threads, |crew| {
-        for reading in &readings {
+        // Their pages take the longest for their size.
+        #[cfg(feature = "pdf")]
+        pdf::begin(crew, readings.iter().filter(|r| r.group.is_pdf()), &done);
+        for reading in readings.iter().filter(|r| !r.group.is_pdf()) {
             reading.begin(crew, &done);
         }
     });
@@ -527,7 +560,6 @@ enum Reader<'a> {
     Arrays(ArrayReader<'a>),
     /// One is made for each table, from what the database says itself.
     Tables,
-    Pdf,
 }
 
 impl Reader<'_> {
@@ -537,7 +569,7 @@ impl Reader<'_> {
         match self {
             Self::Json(reader) => Ok(reader.document(text, len, file)),
             Self::Csv(reader) => Ok(Failure::of_whole(reader.document(text, len, file))),
-            Self::Sheet(_) | Self::Arrays(_) | Self::Tables | Self::Pdf => {
+            Self::Sheet(_) | Self::Arrays(_) | Self::Tables => {
                 unreachable!("such files are shared out")
             }
         }
@@ -548,7 +580,7 @@ impl Reader<'_> {
         match self {
             Self::Json(reader) => reader.parts(),
             Self::Csv(reader) => vec![reader.part()],
-            Self::Sheet(_) | Self::Arrays(_) | Self::Tables | Self::Pdf => {
+            Self::Sheet(_) | Self::Arrays(_) | Self::Tables => {
                 unreachable!("such files are shared out")
             }
         }
@@ -655,8 +687,9 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<'a, 'r> Reading<'a, 'r> {
-    fn begin(&'a self, crew: &Crew<'a>, done: &'a Outcomes) {
-        let gather = Gather::new(self.jobs.len(), move |crew, read: Vec<Read<Done>>| {
+    /// Takes what each job reads, and puts it together.
+    fn gather(&'a self, done: &'a Outcomes) -> Arc<Gather<'a, Read<Done>>> {
+        Gather::new(self.jobs.len(), move |crew, read: Vec<Read<Done>>| {
             let mut all = Vec::with_capacity(read.len());
             for one in read {
                 let is_wrong = one.as_ref().is_ok_and(|one| !one.failures.is_empty());
@@ -673,7 +706,11 @@ impl<'a, 'r> Reading<'a, 'r> {
                 }
             }
             self.join(crew, all, done);
-        });
+        })
+    }
+
+    fn begin(&'a self, crew: &Crew<'a>, done: &'a Outcomes) {
+        let gather = self.gather(done);
         for (at, job) in self.jobs.iter().enumerate() {
             let gather = Arc::clone(&gather);
             let files = job.files.clone();
@@ -726,7 +763,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     && Formats::from_binding(source, binding).is_ok(),
             }),
             Layout::Tables => Reader::Tables,
-            Layout::Pdf => Reader::Pdf,
+            Layout::Pdf => unreachable!("each of these files is read once for all sources"),
         })
     }
 

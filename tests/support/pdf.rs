@@ -1,86 +1,13 @@
-//! Small PDF files made in code, and a recipe that reads their words. Text is placed by
-//! the operators of a content stream, so a test knows where each word is.
+//! A recipe that reads the words of small PDF files, and what a test looks at of them.
 #![allow(dead_code)]
+use iresiphi::adapters::{SourceRead, read_sources_observed};
 use iresiphi::{ExecutionContext, RunReport, model::*};
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
 
-/// A document of numbered objects, the first of which is its catalog. Every character is
-/// one byte, so an object can have any bytes.
-pub fn file(objects: &[String]) -> Vec<u8> {
-    file_from(objects, 1)
-}
-
-/// A document of numbered objects, whose catalog is the one with the number `catalog`.
-pub fn file_from(objects: &[String], catalog: usize) -> Vec<u8> {
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut starts = Vec::new();
-    for (index, object) in objects.iter().enumerate() {
-        starts.push(out.len());
-        let text = format!("{} 0 obj\n{object}\nendobj\n", index + 1);
-        out.extend(text.chars().map(|byte| byte as u8));
-    }
-    let table = out.len();
-    let count = objects.len() + 1;
-    out.extend(format!("xref\n0 {count}\n0000000000 65535 f \n").bytes());
-    for start in starts {
-        out.extend(format!("{start:010} 00000 n \n").bytes());
-    }
-    let trailer =
-        format!("trailer\n<</Size {count}/Root {catalog} 0 R>>\nstartxref\n{table}\n%%EOF");
-    out.extend(trailer.bytes());
-    out
-}
-
-pub fn stream(dict: &str, content: &str) -> String {
-    format!(
-        "<<{dict}/Length {}>>stream\n{content}\nendstream",
-        content.chars().count()
-    )
-}
-
-/// Pages of 612 by 792 points. Each is the entries that its dictionary has beside the
-/// usual ones, and its content. `fonts` has the entries of the font resources of all.
-/// `more` objects follow, the first of which is number 3.
-pub fn pages(fonts: &str, pages: &[(&str, &str)], more: &[String]) -> Vec<u8> {
-    let first = 3 + more.len();
-    let kids: String = (0..pages.len())
-        .map(|page| format!("{} 0 R ", first + 2 * page))
-        .collect();
-    let mut objects = vec![
-        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
-        format!(
-            "<</Type/Pages/Kids[{kids}]/Count {}/MediaBox[0 0 612 792]/Resources<</Font<<{fonts}>>/XObject<</X 3 0 R>>>>>>",
-            pages.len()
-        ),
-    ];
-    objects.extend_from_slice(more);
-    for (index, (entries, content)) in pages.iter().enumerate() {
-        let content_at = first + 2 * index + 1;
-        objects.push(format!(
-            "<</Type/Page/Parent 2 0 R/Contents {content_at} 0 R{entries}>>"
-        ));
-        objects.push(stream("", content));
-    }
-    file(&objects)
-}
-
-pub const HELVETICA: &str =
-    "/F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>";
-
-/// One page with this content, in Helvetica as `F1`.
-pub fn page(content: &str) -> Vec<u8> {
-    pages(HELVETICA, &[("", content)], &[])
-}
-
-/// `text` in Helvetica of 12 points with its baseline `down` points from the top.
-pub fn at(x: i32, down: i32, text: &str) -> String {
-    format!("BT /F1 12 Tf {x} {} Td ({text}) Tj ET ", 792 - down)
-}
-
-pub fn field(path: &str, kind: &str, nullable: bool) -> Json {
-    json!({"path":path,"data_type":{"kind":kind},"nullable":nullable})
-}
+#[path = "pdf_bytes.rs"]
+mod pdf_bytes;
+pub use pdf_bytes::*;
 
 /// Every column of words mode, under its own name.
 pub fn word_fields() -> Json {
@@ -134,6 +61,45 @@ impl Case {
         }
     }
 
+    /// Read these files in place of the one, in this order. A record is then also told apart by
+    /// its file.
+    pub fn files(mut self, files: &[Vec<u8>]) -> Self {
+        let root = self.dir.path().canonicalize().unwrap();
+        let paths = files.iter().enumerate().map(|(at, bytes)| {
+            let path = root.join(format!("{at}.pdf"));
+            std::fs::write(&path, bytes).unwrap();
+            path
+        });
+        let paths: Vec<_> = paths.collect();
+        self.bindings.get_mut("words").unwrap().path = paths.try_into().unwrap();
+        let mut document = document(&self.recipe);
+        name_files(&mut document["sources"][0]);
+        self.recipe = recipe(document);
+        self
+    }
+
+    /// Add a source that has the files at these places in the list of `words`, and reads each
+    /// `mode` of them.
+    pub fn with_source(self, id: &str, mode: &str, files: &[usize]) -> Self {
+        let mut document = document(&self.recipe);
+        let mut source = self::document(&Self::new(b"").mode(mode).recipe)["sources"][0].take();
+        name_files(&mut source);
+        source["id"] = json!(id);
+        document["sources"].as_array_mut().unwrap().push(source);
+        let mut own = self.bindings["words"].clone();
+        let paths: Vec<_> = own.path.iter().cloned().collect();
+        let paths: Vec<_> = files.iter().map(|at| paths[*at].clone()).collect();
+        own.path = paths.try_into().unwrap();
+        own.settings.insert("mode".into(), json!(mode));
+        let mut bindings = self.bindings;
+        bindings.insert(id.into(), own);
+        Self {
+            recipe: recipe(document),
+            bindings,
+            ..self
+        }
+    }
+
     pub fn setting(mut self, key: &str, value: Json) -> Self {
         let binding = self.bindings.get_mut("words").unwrap();
         binding.settings.insert(key.into(), value);
@@ -148,8 +114,7 @@ impl Case {
             "words" => (&[], "word_id"),
             other => panic!("{other} is no mode"),
         };
-        let mut document: Json =
-            serde_json::from_str(&self.recipe.canonical_json().unwrap()).unwrap();
+        let mut document = document(&self.recipe);
         let source = &mut document["sources"][0];
         for name in missing {
             let fields = source["projection"]["fields"].as_object_mut();
@@ -177,9 +142,29 @@ impl Case {
             .map(|mut sources| sources.remove("words").unwrap())
     }
 
+    /// What was read of each source, beside its rows.
+    pub fn observed(&self) -> BTreeMap<String, SourceRead> {
+        let never = AtomicBool::new(false);
+        read_sources_observed(&self.recipe, &self.bindings, &self.policy, &never)
+            .unwrap()
+            .1
+    }
+
     /// The code and message of what is wrong with a read.
     pub fn error(&self) -> Error {
         self.read().expect_err("the read fails")
+    }
+}
+
+fn document(recipe: &Recipe) -> Json {
+    serde_json::from_str(&recipe.canonical_json().unwrap()).unwrap()
+}
+
+/// Read the number of the file of each record of `source`, and tell records apart by it.
+fn name_files(source: &mut Json) {
+    source["projection"]["fields"]["file"] = field("file", "int64", false);
+    for key in ["identity", "grain"] {
+        source[key].as_array_mut().unwrap().insert(0, json!("file"));
     }
 }
 

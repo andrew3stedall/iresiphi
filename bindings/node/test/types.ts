@@ -61,7 +61,6 @@ async function files(recipe: Recipe) {
   pdf('a.pdf', {mode: 'words', ocr: 'never', units: 'pixels'});
   // @ts-expect-error there is no such setting
   pdf('a.pdf', {mode: 'words', ocr: 'never', pages: 1});
-  // @ts-expect-error a PDF source is one file
   pdf(['a.pdf'], {mode: 'words', ocr: 'never'});
   // @ts-expect-error rows are not left out by how a text ends
   csv('sales.csv', {leaveOut: {Invoice: {ends_with: 'x'}}});

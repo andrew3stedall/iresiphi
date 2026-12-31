@@ -1,156 +1,301 @@
-//! Read the words, lines or blocks of a PDF from the text that the file itself has, one page after another.
+//! Read each PDF of a run once, for all sources that read it, from the text that the file
+//! itself has. `layout.rs` opens a file and gives the words of its pages, and `records.rs` makes
+//! the words, lines or blocks that a source reads of them.
+//!
 //! `contents.rs` checks that everything can be read in full, `frame.rs` says where a page shows
 //! its content, `glyphs.rs` goes through the drawing of a page, `fonts.rs` says how tall its text
-//! is, and `words.rs` puts the glyphs together. Lines and blocks are made of these words.
+//! is, and `words.rs` puts the glyphs together.
+//!
+//! Several threads take some pages each. The words of a page go to every source before the next
+//! page is read, so that no thread holds more than those of one page.
 mod contents;
 mod fonts;
 mod frame;
 mod glyphs;
+mod layout;
+mod records;
 mod words;
 
+#[cfg(test)]
+pub(super) use layout::counted;
+
 use super::super::{
-    budgets::limit,
     check_cancel, err,
-    formats::Formats,
-    pdf_settings::{PdfColumn, PdfMode, pdf_columns, pdf_settings},
+    loading::Panic,
+    micros,
+    pdf_settings::{pdf_columns, pdf_settings},
+    snapshots::pdf_keys,
 };
-use super::one_by_one::{After, OneByOne, Wrong};
-use super::pieces::{Failure, Progress};
+use super::large_files::Opened;
+use super::one_by_one::OneByOne;
+use super::pieces::{self, Failure, Scanned};
 use super::takes::{Take, boxed};
-use super::{Checked, GiveUp, Read};
-use crate::columns::{Form, Part, Region};
+use super::{Done, GiveUp, Outcomes, Read, ReadOf, Reading, of_one};
+use crate::columns::{Part, splits_few};
+use crate::fingerprints::Fingerprint;
 use crate::model::*;
-use bytes::Bytes;
-use fonts::Fonts;
-use frame::Frame;
-use hayro_syntax::{LoadPdfError, Pdf};
-use std::borrow::Cow;
+use crate::parallel::{Crew, Gather};
+use layout::Layout;
+use records::{Records, Wanted};
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use words::Word;
+use std::time::Instant;
 
-/// Read the records of the PDF `bytes`, up to one after which nothing can be read. A source may
-/// have `most` of them. Fails when the file cannot count anymore.
-pub(super) fn by_record(
-    (source, binding): (&Source, &Binding),
-    formats: &Formats,
-    bytes: Bytes,
-    (policy, cancel): (&Policy, &AtomicBool),
-    most: usize,
-    (file, progress): (usize, &Progress),
-) -> Read<(Vec<Part>, Option<Failure>)> {
-    if !progress.needs((file, 0)) {
-        return Err(GiveUp);
+/// How many pages a thread reads at a time. It finds the fonts of the file for them once.
+const PAGES: usize = 8;
+
+/// A source that reads a file, which is the one at a position in its own list.
+struct Asking<'a, 'r> {
+    reading: &'a Reading<'a, 'r>,
+    file: usize,
+    gather: Arc<Gather<'a, Read<Done>>>,
+}
+
+/// Read the files of `readings`, which are in the order of the recipe, each file once.
+pub(super) fn begin<'a, 'r: 'a>(
+    crew: &Crew<'a>,
+    readings: impl Iterator<Item = &'a Reading<'a, 'r>>,
+    done: &'a Outcomes,
+) {
+    let mut known = BTreeMap::new();
+    let mut files: Vec<Vec<Asking<'a, 'r>>> = Vec::new();
+    for reading in readings {
+        let gather = reading.gather(done);
+        let (_, binding) = reading.group.sources[0];
+        for (file, key) in pdf_keys(binding).into_iter().enumerate() {
+            let at = *known.entry(key).or_insert(files.len());
+            if at == files.len() {
+                files.push(Vec::new());
+            }
+            files[at].push(Asking {
+                reading,
+                file,
+                gather: Arc::clone(&gather),
+            });
+        }
     }
-    let fields = source.projection.fields.iter();
-    let takes = fields.map(|(name, field)| Take::new(name, field, formats));
-    let mut records = OneByOne::new(takes.collect(), (file, 0), progress);
-    let read = || -> Checked<bool> {
-        let settings = pdf_settings(binding).map_err(boxed)?;
-        let columns = pdf_columns(source, settings.mode).map_err(boxed)?;
-        let pdf = Pdf::new(Arc::new(bytes)).map_err(|error| boxed(unopened(error)))?;
-        let inherited = contents::pages(&pdf).map_err(boxed)?;
-        let mut fonts = Fonts::new(&pdf);
-        for (index, (page, inherited)) in pdf.pages().iter().zip(&inherited).enumerate() {
-            check_cancel(cancel).map_err(boxed)?;
-            let on_page = |error: Error| boxed(on_page(error, index + 1));
-            let frame = Frame::of(page.raw(), inherited).map_err(on_page)?;
-            contents::check(page).map_err(on_page)?;
-            let glyphs = glyphs::of_page(page, &frame, &mut fonts).map_err(on_page)?;
-            let words = words::in_order(glyphs).map_err(on_page)?;
-            records.page(index as u32);
-            let is_one = |a: &Word, b: &Word| number(settings.mode, a) == number(settings.mode, b);
-            for record in words.chunk_by(is_one) {
-                records.number(number(settings.mode, &record[0]).into());
-                let others = record[1..].iter();
-                let bounds = others.fold(record[0].bounds, |all, word| all.union(word.bounds));
-                let region = Region {
-                    page: index as u32 + 1,
-                    edges: frame.edges(bounds, settings.units),
-                    units: settings.units,
+    for asking in files {
+        crew.add(move |crew| read(crew, asking));
+    }
+}
+
+/// Read one file for all sources that ask for it.
+fn read<'a, 'r: 'a>(crew: &Crew<'a>, asking: Vec<Asking<'a, 'r>>) {
+    let counts = |one: &Asking<'_, '_>| one.reading.progress.needs((one.file, 0));
+    let (asking, others): (Vec<_>, Vec<_>) = asking.into_iter().partition(counts);
+    for one in others {
+        one.gather.put(crew, one.file, Err(GiveUp));
+    }
+    let Some(first) = asking.first() else {
+        return;
+    };
+    let accessed = Instant::now();
+    let opened = first.reading.open(first.file);
+    let size = match &opened {
+        Ok(opened) => opened.len,
+        Err((size, _)) => *size,
+    };
+    for one in &asking[1..] {
+        one.reading.found_size(one.file, size);
+    }
+    let Opened {
+        text,
+        len,
+        fingerprint,
+        object_version,
+    } = match opened {
+        Ok(opened) => opened,
+        Err((_, error)) => {
+            for one in asking {
+                one.refuse(crew, ReadOf::unread(size), Failure::of(error.clone()));
+            }
+            return;
+        }
+    };
+    let found = Found {
+        size,
+        fingerprint,
+        object_version,
+        access_us: micros(accessed),
+        parsing: Instant::now(),
+    };
+    let mut sources = Vec::with_capacity(asking.len());
+    for one in asking {
+        match one.wanted() {
+            Ok(wanted) => sources.push((one, wanted)),
+            Err(error) => one.refuse(crew, found.read(), Failure::of(boxed(error))),
+        }
+    }
+    let Some((first, _)) = sources.first() else {
+        return;
+    };
+    let (cancel, splits) = (first.reading.reader.cancel, first.reading.splits);
+    let layout = match caught(|| Layout::open(text.slice(..len), cancel)) {
+        Ok(layout) => layout,
+        Err((error, mut panic)) => {
+            for (one, _) in sources {
+                let failure = Failure {
+                    panic: panic.take(),
+                    ..Failure::of(error.clone())
                 };
-                if settings.field_bboxes {
-                    records.region(region);
+                one.refuse(crew, found.read(), failure);
+            }
+            return;
+        }
+    };
+    let (pages, size) = (layout.pages(), if splits_few() { 1 } else { PAGES });
+    // A source needs its columns also when a file has no page.
+    let runs = (0..pages.max(1)).step_by(size).enumerate();
+    let runs = runs.map(|(nth, from)| (nth, from..(from + size).min(pages)));
+    let file = Arc::new(File {
+        layout,
+        sources,
+        found,
+    });
+    // A task for each would come after those that open all other files.
+    if !splits || pages <= size {
+        let read = runs.map(|(nth, pages)| file.pages(nth, pages)).collect();
+        return file.done(crew, read);
+    }
+    let shared = Arc::clone(&file);
+    crew.each(
+        runs.collect(),
+        move |(nth, pages)| shared.pages(nth, pages),
+        move |crew, read| file.done(crew, read),
+    );
+}
+
+impl Asking<'_, '_> {
+    /// What the source reads of the file.
+    fn wanted(&self) -> Result<Wanted> {
+        let group = self.reading.group;
+        let (source, binding) = group.sources[0];
+        let settings = pdf_settings(binding)?;
+        Ok(Wanted {
+            settings,
+            columns: pdf_columns(source, settings.mode)?,
+            file: self.file,
+            most: group.most[0],
+            longest: self.reading.reader.policy.limits.field_bytes,
+        })
+    }
+}
+
+impl<'a> Asking<'a, '_> {
+    /// Say that nothing can be read of the file.
+    fn refuse(&self, crew: &Crew<'a>, read: ReadOf, failure: Failure) {
+        self.reading.progress.wrong((self.file, 0));
+        let done = Done {
+            parts: Vec::new(),
+            files: vec![read],
+            failures: of_one(Some(failure)),
+        };
+        self.gather.put(crew, self.file, Ok(done));
+    }
+}
+
+/// What is known of a file beside its pages.
+struct Found {
+    size: usize,
+    fingerprint: Fingerprint,
+    object_version: Option<serde_json::Value>,
+    access_us: u64,
+    parsing: Instant,
+}
+
+impl Found {
+    fn read(&self) -> ReadOf {
+        ReadOf {
+            size: self.size,
+            fingerprint: self.fingerprint.clone(),
+            access_us: self.access_us,
+            parse_us: micros(self.parsing),
+            object_version: self.object_version.clone(),
+            ..ReadOf::unread(0)
+        }
+    }
+}
+
+/// An open file, and the sources that read it.
+struct File<'a, 'r> {
+    layout: Layout,
+    sources: Vec<(Asking<'a, 'r>, Wanted)>,
+    found: Found,
+}
+
+/// What each source has of some pages.
+type OfPages = Vec<Option<(Part, Scanned)>>;
+
+impl<'a> File<'a, '_> {
+    /// Read some pages, which are piece `nth` of the file.
+    fn pages(&self, nth: usize, pages: Range<usize>) -> OfPages {
+        let sources = self.sources.iter().map(|(one, wanted)| {
+            let group = one.reading.group;
+            let fields = group.sources[0].0.projection.fields.iter();
+            let takes = fields.map(|(name, field)| Take::new(name, field, &group.formats[0]));
+            let place = (one.file, nth);
+            let records = OneByOne::new(takes.collect(), place, &one.reading.progress);
+            Records::new(wanted, records)
+        });
+        let mut sources: Vec<_> = sources.collect();
+        let cancel = self.sources[0].0.reading.reader.cancel;
+        let mut fonts = self.layout.fonts();
+        for page in pages {
+            let mut open: Vec<_> = sources.iter_mut().filter_map(Records::open).collect();
+            if open.is_empty() {
+                break;
+            }
+            let words = caught(|| {
+                check_cancel(cancel)?;
+                self.layout.words(page, &mut fonts)
+            });
+            match words {
+                Ok((frame, words)) => {
+                    for source in open {
+                        source.page(page, &frame, &words);
+                    }
                 }
-                let longest = policy.limits.field_bytes;
-                records.record(After::Every, |at, take| {
-                    add(take, columns[at], record, region, longest)
-                })?;
-                if !records.needs_more() {
-                    return Ok(false);
-                }
-                if records.usable() > most {
-                    return Ok(true);
+                Err((error, mut panic)) => {
+                    for source in &mut open {
+                        source.stop(error.clone(), panic.take());
+                    }
                 }
             }
         }
-        Ok(true)
-    };
-    // The library takes for granted that some parts of a file are as they should be.
-    let (stop, panic) = match catch_unwind(AssertUnwindSafe(read)) {
-        Ok(Ok(true)) => (None, None),
-        Ok(Ok(false)) => return Err(GiveUp),
-        Ok(Err(error)) => (Some(error), None),
-        Err(panic) => (Some(boxed(invalid("the PDF cannot be read"))), Some(panic)),
-    };
-    Ok(records.finish(stop, panic))
-}
+        sources.into_iter().map(Records::finish).collect()
+    }
 
-/// The number on its page of what `word` is a record of, or a part of. Those that are one record
-/// follow each other.
-fn number(mode: PdfMode, word: &Word) -> u32 {
-    match mode {
-        PdfMode::Words => word.word,
-        PdfMode::Lines => word.line,
-        PdfMode::Blocks => word.block,
+    /// Give each source what it has of the file, from what was read of all its pages.
+    fn done(&self, crew: &Crew<'a>, read: Vec<OfPages>) {
+        let mut pieces: Vec<Vec<_>> = self.sources.iter().map(|_| Vec::new()).collect();
+        for of_pages in read {
+            for (pieces, piece) in pieces.iter_mut().zip(of_pages) {
+                pieces.push(piece);
+            }
+        }
+        for ((one, _), pieces) in self.sources.iter().zip(pieces) {
+            let done = pieces::in_order(pieces).map(|(parts, failure)| Done {
+                parts: parts.into_iter().map(|part| vec![part]).collect(),
+                files: vec![self.found.read()],
+                failures: of_one(failure),
+            });
+            one.gather.put(crew, one.file, done.ok_or(GiveUp));
+        }
     }
 }
 
-/// The text of the words of a record: with a space between those of a line, and with each line
-/// of a block on one of its own. Fails before a text longer than `longest` takes memory.
-fn joined(words: &[Word], longest: usize) -> Result<Cow<'_, str>> {
-    let separators = words.len() - 1;
-    let bytes = words.iter().map(|word| word.text.len()).sum::<usize>() + separators;
-    limit(bytes <= longest, "PDF field bytes")?;
-    if let [word] = words {
-        return Ok(Cow::Borrowed(&word.text));
+/// What `read` gives, or what is wrong. The library takes for granted that some parts of a file
+/// are as they should be. When it panics, that counts for the first source that needs the file,
+/// as that is the one whose turn comes first.
+fn caught<T>(
+    read: impl FnOnce() -> Result<T>,
+) -> std::result::Result<T, (Box<Error>, Option<Panic>)> {
+    match catch_unwind(AssertUnwindSafe(read)) {
+        Ok(read) => read.map_err(|error| (boxed(error), None)),
+        Err(panic) => Err((boxed(invalid("the PDF cannot be read")), Some(panic))),
     }
-    let mut text = String::with_capacity(bytes);
-    text.push_str(&words[0].text);
-    for pair in words.windows(2) {
-        text.push(if pair[0].line == pair[1].line {
-            ' '
-        } else {
-            '\n'
-        });
-        text.push_str(&pair[1].text);
-    }
-    Ok(Cow::Owned(text))
-}
-
-/// Add what the column of a record says to the field that reads it. `words` are the ones that the
-/// record is made of.
-fn add(
-    take: &mut Take<'_>,
-    column: PdfColumn,
-    words: &[Word],
-    region: Region,
-    longest: usize,
-) -> std::result::Result<(), Wrong> {
-    let first = &words[0];
-    let text = match column {
-        PdfColumn::Page => region.page.to_string().into(),
-        PdfColumn::Block => first.block.to_string().into(),
-        PdfColumn::Line => first.line.to_string().into(),
-        PdfColumn::Word => first.word.to_string().into(),
-        PdfColumn::Text => joined(words, longest).map_err(|error| Wrong::Rest(boxed(error)))?,
-        PdfColumn::Edge(edge) => region.edge_text(edge).into(),
-        // Nothing was recognized, so there is nothing to be sure of.
-        PdfColumn::Confidence => return take.missing(None).map_err(Wrong::Value),
-        PdfColumn::Origin => Cow::Borrowed(TextOrigin::Native.as_str()),
-    };
-    take.text(text.as_bytes(), Form::Text).map_err(Wrong::Value)
 }
 
 fn invalid(message: &str) -> Error {
@@ -159,17 +304,4 @@ fn invalid(message: &str) -> Error {
 
 fn unsupported(message: &str) -> Error {
     err("UNSUPPORTED_OPERATION", message)
-}
-
-fn on_page(mut error: Error, page: usize) -> Error {
-    error.message.insert_str(0, &format!("page {page}: "));
-    error
-}
-
-fn unopened(error: LoadPdfError) -> Error {
-    match error {
-        LoadPdfError::Decryption(_) => unsupported("the PDF is encrypted")
-            .with_remediation("Save the document without a password or restrictions."),
-        LoadPdfError::Invalid => invalid("the file is not a PDF that can be read"),
-    }
 }

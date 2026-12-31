@@ -85,13 +85,6 @@ fn settings_are_checked_before_the_file_is_read() {
         assert_eq!(error.code, "UNSUPPORTED_OPERATION");
         assert!(error.remediation.unwrap().contains("\"never\""));
     }
-    let mut several = case();
-    let other = several.dir.path().canonicalize().unwrap().join("other.pdf");
-    std::fs::write(&other, "x").unwrap();
-    let binding = several.bindings.get_mut("words").unwrap();
-    let first = binding.path.first().to_path_buf();
-    binding.path = vec![first, other].try_into().unwrap();
-    fails(&several, "INVALID_BINDING", "one file");
 }
 
 #[test]

@@ -57,11 +57,11 @@ impl<'a> Large<'a> {
 }
 
 /// The bytes of a file, with zeros after the first `len` of them.
-struct Opened {
-    text: Bytes,
-    len: usize,
-    fingerprint: Fingerprint,
-    object_version: Option<serde_json::Value>,
+pub(super) struct Opened {
+    pub(super) text: Bytes,
+    pub(super) len: usize,
+    pub(super) fingerprint: Fingerprint,
+    pub(super) object_version: Option<serde_json::Value>,
 }
 
 /// Goes through a JSON document, but not through the elements of its arrays.
@@ -194,7 +194,6 @@ impl<'a, 'r> Reading<'a, 'r> {
             }
             Reader::Arrays(reader) => self.arrays(crew, large, reader),
             Reader::Tables => self.tables(crew, large),
-            Reader::Pdf => self.pdf(crew, &large),
             Reader::Json(reader) if self.group.adapter == Adapter::Ndjson => {
                 self.large_lines(crew, large, reader);
             }
@@ -213,7 +212,7 @@ impl<'a, 'r> Reading<'a, 'r> {
     }
 
     /// Read all of a file. When that fails, gives how much of it counts, and why.
-    fn open(&self, file: usize) -> std::result::Result<Opened, (usize, Box<Error>)> {
+    pub(super) fn open(&self, file: usize) -> std::result::Result<Opened, (usize, Box<Error>)> {
         let source = self.group.files[file];
         // A database is only read from a path, also where it is named like something else.
         if super::cloud_uri(source).is_none() || self.group.adapter == Adapter::Sqlite {
@@ -231,7 +230,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         }
         let SourceReader { policy, cancel, .. } = *self.reader;
         let read = self.reader.cloud.open(source, policy, cancel);
-        self.progress.size(file, read.counts);
+        self.found_size(file, read.counts);
         let input = read.input.map_err(|error| (read.counts, boxed(error)))?;
         let len = input.bytes.len();
         let mut text = Vec::with_capacity(len + PADDING);
@@ -243,6 +242,13 @@ impl<'a, 'r> Reading<'a, 'r> {
             fingerprint: Fingerprint::known(input.fingerprint),
             object_version: input.object_version,
         })
+    }
+
+    /// Note the size of a file in cloud storage, which is only known once it is read.
+    pub(super) fn found_size(&self, file: usize, size: usize) {
+        if super::cloud_uri(self.group.files[file]).is_some() && self.group.counts_bytes(file) {
+            self.progress.size(file, size);
+        }
     }
 
     /// What there is of a file that cannot be read from the start.
@@ -491,32 +497,6 @@ impl<'a, 'r> Reading<'a, 'r> {
     }
 
     /// Read the records of a PDF on this thread, one page after another.
-    #[cfg(feature = "pdf")]
-    fn pdf(&self, crew: &Crew<'a>, large: &Large<'a>) {
-        let SourceReader { policy, cancel, .. } = *self.reader;
-        let read = super::pdf::by_record(
-            self.group.sources[0],
-            &self.group.formats[0],
-            large.text.slice(..large.len),
-            (policy, cancel),
-            self.group.most[0],
-            (large.file, &self.progress),
-        );
-        let records = read.map(|(parts, failure)| {
-            if failure.is_some() {
-                self.progress.wrong((large.file, usize::MAX));
-            }
-            let parts = parts.into_iter().map(|part| vec![part]);
-            Records::of_one(parts.collect(), failure)
-        });
-        large.done(crew, records);
-    }
-
-    #[cfg(not(feature = "pdf"))]
-    fn pdf(&self, _: &Crew<'a>, _: &Large<'a>) {
-        unreachable!("the binding is refused before its file is read")
-    }
-
     /// Read the columns of a Parquet file on all threads.
     fn arrays(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, reader: ArrayReader<'a>) {
         let opened = match reader.takes_arrays && self.progress.needs((large.file, 0)) {

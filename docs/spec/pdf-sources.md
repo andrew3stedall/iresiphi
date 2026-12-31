@@ -94,7 +94,7 @@ Add a feature-gated, 100% pure-Rust `pdf` source adapter to Iresiphi that reads 
 
 - **Adapter registration:** Extend the `Adapter` enum with `Pdf`, updating all exhaustive adapter matches (binding settings validation, capabilities reporting, cloud-prefix expansion where applicable, schema inspection, `inspect`, and columnar materialization).
 - **Binding settings validation and identity:** Reject unknown or invalid PDF binding settings with `INVALID_BINDING` (consistent with CSV and XLSX). All PDF extraction settings participate in `binding_identity` hashing and `declared_format` manifest reporting.
-- **Spatial extraction mode (`mode: "words" | "lines" | "blocks"`):** Emits one record per detected spatial unit in deterministic visual reading order with standard field names (`page`, `block_id`, `line_id`, `word_id` when applicable, `text`, `x0`, `y0`, `x1`, `y1`, `confidence`, `origin`).
+- **Spatial extraction mode (`mode: "words" | "lines" | "blocks"`):** Emits one record per detected spatial unit in deterministic visual reading order with standard field names (`file`, `page`, `block_id`, `line_id`, `word_id` when applicable, `text`, `x0`, `y0`, `x1`, `y1`, `confidence`, `origin`).
 - **Confidence of native text:** `confidence` is null for text that the file has, and left out of `field_locations`, because nothing was recognized.
 - **Invisible text until it is classified:** Text drawn with `3 Tr` is skipped. A searchable scan therefore gives no words without an error, and the documentation warns of this.
 - **Structured extraction mode (`mode: "document" | "table"`):** Projects business fields declared by a format-agnostic recipe `Source` using declarative binding settings:

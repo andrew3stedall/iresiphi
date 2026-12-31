@@ -100,7 +100,8 @@ Unsupported bindings and operations fail with a diagnostic (`UNSUPPORTED_OPERATI
 Bound explanations and run source-read records report each adapter's capabilities.
 File adapters give typed reads (local files, or cloud object URIs when allowed by policy) with bounded materialization and no pushdown. JSON projections of the same exact file path share one immutable
 snapshot when any of them declares `each`. The run charges its encoded bytes
-once, on the deepest projection, and lists the other projections in `shared_read`. The SQLite adapter adds a snapshot of the bytes
+once, on the deepest projection, and lists the other projections in `shared_read`. A PDF that several sources read is
+read once, and its bytes count for the first of them ([PDF sources](pdf.md#several-files)). The SQLite adapter adds a snapshot of the bytes
 read into the local executor. PostgreSQL supports anchor eligibility pushdown and lookup key transfer over a read-only repeatable-read transaction. Run fingerprints identify the bytes actually read. Schema-only
 JSON validation scans borrowed document spans to locate headers and the declared
 array without decoding its records; it still reads the encoded document.

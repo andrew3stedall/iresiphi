@@ -130,6 +130,7 @@ impl Rotation {
 }
 
 /// The visible part of a page as a person sees it, from its top left.
+#[derive(Clone, Copy)]
 pub(super) struct Frame {
     /// From the coordinates of the content to points on the visible page.
     pub(super) to_page: Affine,
