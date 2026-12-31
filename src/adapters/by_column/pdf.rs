@@ -1,5 +1,5 @@
 //! Read the words of a PDF from the text that the file itself has, one page after another.
-//! `contents.rs` checks that a page can be read in full, `glyphs.rs` goes through the drawing of a page, `fonts.rs` says how tall its text is, and
+//! `contents.rs` checks that everything can be read in full, `glyphs.rs` goes through the drawing of a page, `fonts.rs` says how tall its text is, and
 //! `words.rs` puts the glyphs together.
 mod contents;
 mod fonts;
@@ -49,6 +49,7 @@ pub(super) fn by_record(
         let settings = pdf_settings(binding).map_err(boxed)?;
         let columns = word_columns(source).map_err(boxed)?;
         let pdf = Pdf::new(Arc::new(bytes)).map_err(|error| boxed(unopened(error)))?;
+        contents::check_pages(&pdf).map_err(boxed)?;
         let mut fonts = Fonts::new(&pdf);
         for (index, page) in pdf.pages().iter().enumerate() {
             check_cancel(cancel).map_err(boxed)?;

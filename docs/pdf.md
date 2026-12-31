@@ -63,7 +63,7 @@ These fail with `UNSUPPORTED_OPERATION`, and the message names the page:
 - vertical text
 - an encrypted file, which has no page to name
 
-A file that is no PDF, or a page whose content is cut off or damaged, fails with `INVALID_PDF`. Damage inside a form that a page draws is not noticed yet: the text after it is missing.
+A file that is no PDF, that lacks pages it should have, or that has a page whose content is cut off or damaged, fails with `INVALID_PDF`. Damage inside a form that a page draws is not noticed yet: the text after it is missing.
 
 ## Evidence
 

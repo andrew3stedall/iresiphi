@@ -8,6 +8,11 @@ use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
 /// A document of numbered objects, the first of which is its catalog. Every character is
 /// one byte, so an object can have any bytes.
 pub fn file(objects: &[String]) -> Vec<u8> {
+    file_from(objects, 1)
+}
+
+/// A document of numbered objects, whose catalog is the one with the number `catalog`.
+pub fn file_from(objects: &[String], catalog: usize) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut starts = Vec::new();
     for (index, object) in objects.iter().enumerate() {
@@ -21,7 +26,8 @@ pub fn file(objects: &[String]) -> Vec<u8> {
     for start in starts {
         out.extend(format!("{start:010} 00000 n \n").bytes());
     }
-    let trailer = format!("trailer\n<</Size {count}/Root 1 0 R>>\nstartxref\n{table}\n%%EOF");
+    let trailer =
+        format!("trailer\n<</Size {count}/Root {catalog} 0 R>>\nstartxref\n{table}\n%%EOF");
     out.extend(trailer.bytes());
     out
 }

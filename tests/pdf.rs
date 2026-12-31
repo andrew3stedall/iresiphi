@@ -685,3 +685,33 @@ fn text_in_one_of_two_fonts_that_look_alike_is_as_tall_as_the_taller() {
     let rows = Case::new(&bytes).read().unwrap();
     assert_eq!(bbox(&rows[0]), ["72.00", "91.00", "82.00", "103.00"]);
 }
+
+#[test]
+fn a_file_that_is_cut_off_never_loses_words_silently() {
+    let (one, two) = (at(72, 72, "one"), at(72, 72, "two"));
+    let whole = pages(HELVETICA, &[("", &one), ("", &two)], &[]);
+    // The same with its catalog and list of pages at the end, as many programs write it.
+    let last = file_from(
+        &[
+            format!("<</Type/Page/Parent 5 0 R/Contents 2 0 R/Resources<</Font<<{HELVETICA}>>>>>>"),
+            stream("", &one),
+            format!("<</Type/Page/Parent 5 0 R/Contents 4 0 R/Resources<</Font<<{HELVETICA}>>>>>>"),
+            stream("", &two),
+            "<</Type/Pages/Kids[1 0 R 3 0 R]/Count 2/MediaBox[0 0 612 792]>>".into(),
+            "<</Type/Catalog/Pages 5 0 R>>".into(),
+        ],
+        6,
+    );
+    let mut lost = Vec::new();
+    for bytes in [&whole, &last] {
+        assert_eq!(texts(&Case::new(bytes).read().unwrap()), ["one", "two"]);
+        for end in 0..bytes.len() {
+            match Case::new(&bytes[..end]).read() {
+                Ok(rows) if texts(&rows) != ["one", "two"] => lost.push((end, rows.len())),
+                Ok(_) => {}
+                Err(error) => assert_eq!(error.code, "INVALID_PDF", "{end}: {error:?}"),
+            }
+        }
+    }
+    assert_eq!(lost, []);
+}
