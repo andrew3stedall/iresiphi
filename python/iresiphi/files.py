@@ -48,7 +48,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path as LocalPath
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Literal, NotRequired, TypedDict
 
 from . import _native
 from . import build as b
@@ -60,6 +60,21 @@ type Json = Path | bytes | bytearray | memoryview | Parsed
 type DateFormat = str | Mapping[str, str]
 type LeaveOut = Mapping[str, str | Sequence[str] | Mapping[str, str | Sequence[str]]]
 type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
+
+
+class FieldLocation(TypedDict):
+    """Where on a page of a PDF a value comes from, in ``field_locations`` of an evidence record."""
+    bbox: list[str]
+    """The left, top, right and bottom edges, in points from the top left of the page."""
+    origin: Literal["native"]
+    """``native`` for text that the file itself has."""
+    page: int
+    """The number of the page, from 1."""
+    confidence: NotRequired[str]
+    """From 0 to 1. Only for text that was recognized."""
+
+
+type FieldLocations = dict[str, list[FieldLocation]]
 
 
 def _location(path: Path) -> str:
@@ -198,6 +213,17 @@ def sqlite(path: Path, *, table: str | None = None, timezone: DateFormat | None 
 
     A run needs the name of the ``table``. ``rsp.inspect`` looks at every table without one."""
     return _file(path, "sqlite", table=table, timezone=timezone)
+
+
+def pdf(path: Path, *, mode: Literal["words"], ocr: Literal["never"],
+        field_bboxes: bool = True) -> dict[str, Any]:
+    """The words of a PDF file, each a record with its page and its box.
+
+    Experimental. Only text that the file itself has is read, which ``ocr="never"`` says.
+    Invisible text is left out, so a scan that was made searchable gives no records and no
+    error. With ``field_bboxes=False`` the evidence does not say where on the page each
+    field comes from, which takes less memory. See docs/pdf.md."""
+    return _file(path, "pdf", mode=mode, ocr=ocr, field_bboxes=field_bboxes)
 
 
 def parquet(path: Files, *, date_format: DateFormat | None = None,

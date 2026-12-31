@@ -20,7 +20,7 @@ case "$command" in
     "$bin/python" -m pip install --quiet 'maturin==1.16.0'
     for python in "$@"; do
       # The same features and tags as the Linux wheels.
-      "$bin/maturin" build --locked --release --features python --interpreter "$python" --out ci-artifacts/dist
+      "$bin/maturin" build --locked --release --features python,pdf --interpreter "$python" --out ci-artifacts/dist
     done
     ;;
   test)

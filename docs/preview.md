@@ -381,7 +381,7 @@ A bundle run stages its files in a sibling directory of the destination, named `
 
 - `cargo build --locked` builds the crate from the committed `Cargo.lock`. The toolchain is Rust 1.94.0, pinned in `rust-toolchain.toml`.
 - The Python sdist (`maturin sdist`) contains the Rust sources, `Cargo.toml` and `Cargo.lock`, so building from it needs Rust 1.94.0, a C compiler, and maturin 1.16.0 as the PEP 517 backend.
-- Release wheels are built separately for CPython 3.12 to 3.15 (`cp312` to `cp315`) by `scripts/ci/build-wheels.sh` (which runs `maturin build --locked --release --features python` internally), linking PyO3 0.30.1. Local source builds via `pyproject.toml` (`uv pip install .`, `pip install .`, or `maturin build`) default to `features = ["python-abi3", "snowflake"]`, producing a `cp312-abi3` wheel for CPython 3.12 to 3.15 with Snowflake support enabled.
+- Release wheels are built separately for CPython 3.12 to 3.15 (`cp312` to `cp315`) by `scripts/ci/build-wheels.sh` (which runs `maturin build --locked --release --features python,pdf` internally), linking PyO3 0.30.1. Local source builds via `pyproject.toml` (`uv pip install .`, `pip install .`, or `maturin build`) default to `features = ["python-abi3", "snowflake", "pdf"]`, producing a `cp312-abi3` wheel for CPython 3.12 to 3.15 with Snowflake support enabled.
 
 The Linux wheels are built in a pinned manylinux_2_28 image and audited with auditwheel.
 Local checks build and test the x86_64 ones, and a workflow started by hand builds and

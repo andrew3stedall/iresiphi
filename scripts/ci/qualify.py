@@ -25,6 +25,7 @@ ADAPTERS = (
     ("JSON, NDJSON, CSV", "supported", "python_files.Files.test_each_file_type*", None),
     ("XLSX", "supported", "python_files.Files.test_an_xlsx_sheet*", None),
     ("SQLite", "supported", "python_sqlite.*", None),
+    ("Words of a PDF", "experimental", "python_pdf.*", None),
     ("Parquet, Arrow IPC, arrow_table", "experimental",
      "python_files.Files.test_columnar_sources_produce_the_csv_result",
      "columnar dataframe coverage requires PyArrow"),

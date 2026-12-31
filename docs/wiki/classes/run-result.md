@@ -357,6 +357,7 @@ result.evidence(
 
 #### Usage Notes
 
+- A record that comes from a [PDF](../builders/runtime-bindings-policy.md#pdf) has `field_locations`, which gives for each field a list of places: `page`, `bbox` (left, top, right and bottom, as text in points from the top left), `origin`, and `confidence` for text that was recognized. `rsp.FieldLocations` is its type.
 - Unlike table rows from [`batch()`](#batch), scalar values inside evidence records stay in exact tagged JSON form (`{"kind": ..., "value": ...}`); decode them with [`iresiphi.from_tagged`](../functions/README.md#from_tagged) if needed.
 - Subject to the same `batch_rows` and `batch_bytes` limits as [`batch()`](#batch).
 - Raises [`IresiphiError`](../exceptions/README.md#iresiphierror) (`OUTPUT_WRITTEN`) after a run with a `destination`, also when there are no such records. The error names the table that has them, such as `_evidence`; read it with [`iresiphi.read_bundle`](../functions/README.md#read_bundle). For a recipe that allocates nothing, `"allocation"` gives none instead, and so does `"duplicate"` for a recipe without a `unique` check.

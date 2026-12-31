@@ -1,0 +1,73 @@
+// Words of a PDF, compared with what Rust and Python read. `tests/pdf_parity.rs` makes the
+// file and the results that are compared here.
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const rsp = require('..');
+
+const fixtures = path.join(__dirname, '../../../tests/fixtures');
+const file = path.join(fixtures, 'pdf_words.pdf');
+const golden = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_words.parity.json'), 'utf8'));
+const words = (options = {}) => rsp.pdf(file, {mode: 'words', ocr: 'never', ...options});
+
+async function run(t, binding) {
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  const result = await rsp.run(recipe, {words: binding, others: words()}, {policy: {evidence: 'full'}});
+  t.after(() => result.close());
+  return result;
+}
+/** Whole numbers of a record are bigint, and those of the shared results are not. */
+const plain = value => JSON.parse(JSON.stringify(value, (_, each) => typeof each === 'bigint' ? Number(each) : each));
+const rows = golden.rows.map(row => Object.fromEntries(Object.entries(row).map(([name, {kind, value}]) =>
+  [name, kind === 'null' ? null : kind === 'int64' ? BigInt(value) : value])));
+const pick = (record, names) => Object.fromEntries(names.map(name => [name, record[name]]));
+const placed = (records, reference) => plain(records.map(record => ({
+  ...pick(record[reference], ['source', 'location', 'fingerprint']), field_locations: record.field_locations})));
+
+test('the helper writes the binding of a PDF', () => {
+  const settings = {mode: 'words', ocr: 'never', field_bboxes: true};
+  assert.deepEqual(words(), {path: file, adapter: 'pdf', settings});
+  assert.deepEqual(words({fieldBboxes: false}).settings, {...settings, field_bboxes: false});
+  assert.equal(rsp.pdf('a.pdf', {mode: 'words', ocr: 'never'}).path, path.resolve('a.pdf'));
+});
+
+test('the words of a PDF are those that Rust and Python read', async t => {
+  const recipe = new rsp.Recipe(golden.canonical_json);
+  t.after(() => recipe.close());
+  assert.deepEqual([recipe.hash, recipe.canonicalJson()], [golden.recipe_hash, golden.canonical_json]);
+  const result = await run(t, words());
+  assert.equal(result.status, golden.status);
+  assert.deepEqual([...result.rows('words_found')], rows);
+  assert.deepEqual(plain(result.manifest.output_schema.words_found.columns), golden.schema);
+  assert.deepEqual(plain(result.manifest.sources.words.formats), golden.formats);
+  assert.deepEqual(placed(result.evidence(), 'source'), golden.primary);
+  assert.deepEqual(placed(result.evidence('candidate'), 'candidate'), golden.candidate);
+  assert.equal(result.evidence()[0].field_locations.text[0].page, 1n);
+  const names = ['code', 'severity', 'subject', 'affected_count'];
+  assert.deepEqual(plain(result.diagnostics.map(each => pick(each, names))), golden.diagnostics);
+});
+
+test('the places of the words can be left out', async t => {
+  const result = await run(t, words({fieldBboxes: false}));
+  assert.deepEqual([...result.rows('words_found')], rows);
+  assert.ok(result.evidence().every(record => !('field_locations' in record)));
+});
+
+test('a PDF that cannot be read fails as in Rust and Python', async t => {
+  const failure = async binding => {
+    const error = await run(t, binding).then(() => assert.fail('the run succeeded'), error => error);
+    assert.ok(error instanceof rsp.IresiphiError, error);
+    return pick(error.record, ['code', 'phase', 'message', 'remediation']);
+  };
+  const {ocr, ...others} = words().settings;
+  assert.deepEqual(await failure({...words(), settings: others}), golden.errors.ocr_left_out);
+  assert.deepEqual(await failure(words({ocr: 'auto'})), golden.errors.ocr_auto);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'iresiphi-pdf-')));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const cutOff = path.join(root, 'cut_off.pdf');
+  fs.writeFileSync(cutOff, fs.readFileSync(file).subarray(0, golden.cut_off_at));
+  assert.deepEqual(await failure(rsp.pdf(cutOff, {mode: 'words', ocr: 'never'})), golden.errors.cut_off);
+});

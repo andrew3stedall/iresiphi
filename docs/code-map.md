@@ -310,7 +310,8 @@ for each error is kept in `tests/fixtures/broken_files.json`, because another ve
 may write other bytes. The comment at its top says how to see a difference and how to keep a new
 result.
 `tests/pdf.rs` needs the `pdf` feature. It makes its files with `tests/support/pdf.rs`, and
-`tests/pdf_feature.rs` checks what a build without the feature says.
+`tests/pdf_feature.rs` checks what a build without the feature says. `tests/pdf_parity.rs` makes
+`tests/fixtures/pdf_words.pdf`, which `tests/python_pdf.py` and `bindings/node/test/pdf.test.js` read too.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
 compares its signatures with the package.

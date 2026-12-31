@@ -15,6 +15,7 @@ Runtime entry points and file-binding helpers exported from `@iresiphi/node`.
 | [`ndjson`](#ndjson) | `ndjson(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind a newline-delimited JSON file (one JSON value per line). |
 | [`xlsx`](#xlsx) | `xlsx(path, {sheet?, range?, headerRow?, decimalQuantization?, excelDates?, leaveOut?, dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | Bind one worksheet (by name or 1-based position), named range, or Excel table (or omit both for `inspect()`). |
 | [`sqlite`](#sqlite) | `sqlite(path, {table?, timezone?}?)` | Bind one ordinary rowid table of a SQLite database (or omit `table` for `inspect()`). |
+| [`pdf`](#pdf) | `pdf(path, {mode, ocr, fieldBboxes?})` | *(Experimental)* Bind the words of a PDF file. |
 | [`parquet`](#parquet) | `parquet(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind Parquet file(s). |
 | [`arrow`](#arrow) | `arrow(path, {dateFormat?, timestampFormat?, timezone?, numberFormat?}?)` | *(Experimental)* Bind Arrow IPC file(s) or streams. |
 | [`postgres`](#postgres) | `postgres(socket, {database, user, table, schema?, timezone?, sslmode?, passwordEnv?})` | *(Experimental)* Bind one PostgreSQL table or view over TCP or a Unix socket. |
@@ -37,7 +38,7 @@ Every file helper resolves relative `path` arguments against `process.cwd()` at 
 type Files = string | readonly string[];
 ```
 
-Every file helper except `sqlite`, `postgres`, and `snowflake` accepts either a single path or a list of paths read as one source in the order given:
+Every file helper except `sqlite`, `pdf`, `postgres`, and `snowflake` accepts either a single path or a list of paths read as one source in the order given:
 
 ```ts
 const sales = rsp.csv(['sales-01.csv', 'sales-02.csv'], {headerRow: 3});
@@ -309,6 +310,31 @@ const orders = rsp.sqlite('sales.sqlite', {table: 'orders', timezone: 'UTC'});
 
 // Inspect every ordinary table in the database
 const dbInfo = await rsp.inspect(rsp.sqlite('sales.sqlite'));
+```
+
+---
+
+### `pdf`
+
+```ts
+rsp.pdf(path: string, options: {mode: 'words'; ocr: 'never'; fieldBboxes?: boolean}): Binding
+```
+
+*(Experimental)* Reads the words of a PDF file. Each word is a record with its page and its box. [PDF sources](../../pdf.md) lists the columns, and says how words are put together and what is refused.
+
+#### Arguments
+
+- **`path`** *(required)*: Path to one PDF file.
+- **`options.mode`** *(required)*: `'words'`.
+- **`options.ocr`** *(required)*: `'never'`, which reads only the text that the file itself has. Text in scanned pages is not recognized yet.
+- **`options.fieldBboxes`** *(optional, default `true`)*: Whether [evidence](../classes/run.md#evidence) has `field_locations`, which says where on the page each field comes from. `false` takes less memory.
+
+A scan that was made searchable holds its words as invisible text. That is left out, so such a file gives no records and **no error**.
+
+#### Example
+
+```ts
+const words = rsp.pdf('invoice.pdf', {mode: 'words', ocr: 'never'});
 ```
 
 ---

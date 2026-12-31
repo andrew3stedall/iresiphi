@@ -43,7 +43,7 @@ export type RecordData = {[key: string]: unknown};
 ```
 
 - `Data`: Portable JSON-like input data accepted in `Binding.settings` (numbers must be safe integers; fractional JS numbers are rejected with `NON_PORTABLE`).
-- `RecordData`: Structured metadata objects returned by `manifest`, `schema()`, `evidence()`, `validate()`, and `explain()`. All integer fields inside `RecordData` are parsed losslessly as `bigint`.
+- `RecordData`: Structured metadata objects returned by `manifest`, `schema()`, `evidence()`, `validate()`, and `explain()`. `evidence()` returns an `EvidenceRecord`, which adds the optional `field_locations` of a record that comes from a [PDF](../functions/README.md#pdf): for each field, a list of `FieldLocation` with `page`, `bbox`, `origin` and `confidence`. All integer fields inside `RecordData` are parsed losslessly as `bigint`.
 
 ---
 
@@ -58,13 +58,13 @@ export type JsonInput = string | Uint8Array | null | boolean | number | bigint |
 
 export interface Binding {
   path: string | InMemory | readonly (string | InMemory)[];
-  adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'arrow' | 'parquet' | 'postgres' | 'snowflake';
+  adapter: 'json' | 'ndjson' | 'csv' | 'xlsx' | 'sqlite' | 'pdf' | 'arrow' | 'parquet' | 'postgres' | 'snowflake';
   settings?: {[key: string]: Data};
 }
 export type Bindings = {[source: string]: Binding};
 ```
 
-Prefer the helpers [`csv`](../functions/README.md#csv), [`json`](../functions/README.md#json), [`ndjson`](../functions/README.md#ndjson), [`xlsx`](../functions/README.md#xlsx), and [`sqlite`](../functions/README.md#sqlite) (plus experimental [`parquet`](../functions/README.md#parquet), [`arrow`](../functions/README.md#arrow), [`postgres`](../functions/README.md#postgres), and [`snowflake`](../functions/README.md#snowflake)), which resolve relative paths, encode `JsonInput` values into `InMemory` buffers, and map camelCase options to the exact Rust setting keys.
+Prefer the helpers [`csv`](../functions/README.md#csv), [`json`](../functions/README.md#json), [`ndjson`](../functions/README.md#ndjson), [`xlsx`](../functions/README.md#xlsx), and [`sqlite`](../functions/README.md#sqlite) (plus experimental [`pdf`](../functions/README.md#pdf), [`parquet`](../functions/README.md#parquet), [`arrow`](../functions/README.md#arrow), [`postgres`](../functions/README.md#postgres), and [`snowflake`](../functions/README.md#snowflake)), which resolve relative paths, encode `JsonInput` values into `InMemory` buffers, and map camelCase options to the exact Rust setting keys.
 
 ### `Policy` and `PolicyOptions`
 

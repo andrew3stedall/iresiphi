@@ -23,6 +23,7 @@ include = [
     "/docs/reconciliation.md",
     "/docs/modeling.md",
     "/docs/allocation.md",
+    "/docs/pdf.md",
     "/docs/sqlite.md",
     "/docs/snowflake.md",
     "/docs/measurements/**",

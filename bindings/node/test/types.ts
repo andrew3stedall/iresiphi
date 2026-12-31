@@ -1,4 +1,4 @@
-import {Recipe, run, inspect, load, csv, json, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
+import {Recipe, run, inspect, load, csv, json, pdf, sqlite, xlsx, IresiphiError, Scalar, plan, type Policy} from '..';
 async function example(document: string) {
   const recipe = new Recipe(document);
   const hash: string = recipe.hash;
@@ -43,6 +43,17 @@ async function files(recipe: Recipe) {
   csv(new Uint8Array());
   // @ts-expect-error a database is one file
   sqlite(['a.sqlite', 'b.sqlite'], {table: 'orders'});
+  const read = await run(recipe, {words: pdf('a.pdf', {mode: 'words', ocr: 'never', fieldBboxes: false})});
+  const place = read.evidence('candidate')[0].field_locations?.text?.[0];
+  if (place) { const page: bigint = place.page; const [left, , , bottom]: string[] = place.bbox; void [page, left, bottom, place.confidence?.length]; }
+  // @ts-expect-error text in scans is not recognized yet, so this has to be said
+  pdf('a.pdf', {mode: 'words'});
+  // @ts-expect-error text in scans is not recognized yet
+  pdf('a.pdf', {mode: 'words', ocr: 'auto'});
+  // @ts-expect-error what is a record has to be said
+  pdf('a.pdf', {ocr: 'never'});
+  // @ts-expect-error a PDF source is one file
+  pdf(['a.pdf'], {mode: 'words', ocr: 'never'});
   // @ts-expect-error rows are not left out by how a text ends
   csv('sales.csv', {leaveOut: {Invoice: {ends_with: 'x'}}});
   // @ts-expect-error a number format has no such rule

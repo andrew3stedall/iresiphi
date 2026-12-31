@@ -191,7 +191,7 @@ for (const chunk of result.batches('totals', 1000)) {
 ```ts
 result.evidence(
   kind: 'primary' | 'candidate' | 'detail' | 'allocation' | 'duplicate' = 'primary',
-): RecordData[]
+): EvidenceRecord[]
 ```
 
 #### Arguments

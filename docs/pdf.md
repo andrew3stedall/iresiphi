@@ -2,26 +2,34 @@
 
 A source can be the words of a PDF file. The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
 
-PDF files are read by builds with the optional `pdf` feature, and by Rust programs only for now:
+PDF sources are experimental. The Python wheels and the Node package read them. A Rust program turns on the optional `pdf` feature:
 
 ```toml
 [dependencies]
 iresiphi = { path = "/path/to/iresiphi", features = ["pdf"] }
 ```
 
-Any other build refuses a PDF binding with `UNSUPPORTED_CAPABILITY`. The feature adds only Rust code, and no system library.
+A build without it refuses a PDF binding with `UNSUPPORTED_CAPABILITY`. The feature adds only Rust code, and no system library.
 
 ## Binding a file
+
+```python
+rsp.pdf("invoice.pdf", mode="words", ocr="never")
+```
+
+In TypeScript, write `rsp.pdf('invoice.pdf', {mode: 'words', ocr: 'never'})`. As plain data, a binding is:
 
 ```json
 {"path": "/data/invoice.pdf", "adapter": "pdf", "settings": {"mode": "words", "ocr": "never"}}
 ```
 
+The [Python reference](wiki/builders/runtime-bindings-policy.md#pdf) has an example to run.
+
 | Setting | Values | Meaning |
 | --- | --- | --- |
 | `mode` | `"words"`, required | Each word is a record |
 | `ocr` | `"never"`, required | Read only the text that the file has. The default will be `"auto"`, which does not work yet, so leaving it out fails with `UNSUPPORTED_OPERATION`, as do `"auto"` and `"always"` |
-| `field_bboxes` | `true` (default), `false` | Whether each record keeps its place on the page for the evidence. The places count toward `limits.retained_bytes` |
+| `field_bboxes` (`fieldBboxes` in TypeScript) | `true` (default), `false` | Whether each record keeps its place on the page for the evidence. The places count toward `limits.retained_bytes` |
 
 A source is read from one file. Other settings, other values and lists of files fail with `INVALID_BINDING`. `validate` and `explain` check the settings, the read roots and the file size, and do not read the document. `inspect` does not work for PDF files yet.
 

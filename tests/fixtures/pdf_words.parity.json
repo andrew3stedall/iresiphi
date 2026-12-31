@@ -1,0 +1,2112 @@
+{
+  "candidate": [
+    {
+      "field_locations": {
+        "page": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:1 word:1",
+      "source": "others"
+    },
+    {
+      "field_locations": {
+        "page": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:1 word:2",
+      "source": "others"
+    },
+    {
+      "field_locations": {
+        "page": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:1 word:3",
+      "source": "others"
+    },
+    {
+      "field_locations": {
+        "page": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:2 word:1",
+      "source": "others"
+    },
+    {
+      "field_locations": {
+        "page": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:1 word:4",
+      "source": "others"
+    },
+    {
+      "field_locations": {
+        "page": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:1 word:3",
+      "source": "others"
+    },
+    {
+      "field_locations": {
+        "page": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:2 word:1",
+      "source": "others"
+    },
+    {
+      "field_locations": {
+        "page": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:2 word:2",
+      "source": "others"
+    },
+    {
+      "field_locations": {
+        "page": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:2 word:3",
+      "source": "others"
+    }
+  ],
+  "canonical_json": "{\"bundled_definitions\":{},\"features\":[],\"format_version\":\"0.1\",\"name\":\"words of a PDF\",\"outputs\":[{\"aggregates\":[],\"anchor\":\"words\",\"columns\":[{\"expr\":{\"field\":\"page\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"page\"},{\"expr\":{\"field\":\"block_id\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"block_id\"},{\"expr\":{\"field\":\"line_id\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"line_id\"},{\"expr\":{\"field\":\"word_id\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"word_id\"},{\"expr\":{\"field\":\"text\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"text\"},{\"expr\":{\"field\":\"x0\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"x0\"},{\"expr\":{\"field\":\"y0\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"y0\"},{\"expr\":{\"field\":\"x1\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"x1\"},{\"expr\":{\"field\":\"y1\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"y1\"},{\"expr\":{\"field\":\"confidence\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"confidence\"},{\"expr\":{\"field\":\"origin\",\"op\":\"field\",\"path\":[],\"source\":\"words\"},\"name\":\"origin\"},{\"expr\":{\"field\":\"page\",\"op\":\"field\",\"path\":[\"same_text\"],\"source\":\"others\"},\"name\":\"same_text_on\"}],\"detail\":false,\"eligibility\":null,\"filter\":null,\"group_by\":[],\"id\":\"words_found\"}],\"relationships\":[{\"cardinality\":\"many_to_one\",\"from\":\"words\",\"from_keys\":[\"text\"],\"id\":\"same_text\",\"strict\":false,\"to\":\"others\",\"to_keys\":[\"text\"],\"validity\":null}],\"required_capabilities\":[],\"sources\":[{\"grain\":[\"page\",\"word_id\"],\"id\":\"others\",\"identity\":[\"page\",\"word_id\"],\"projection\":{\"array\":null,\"fields\":{\"page\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"page\"},\"text\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"text\"},\"word_id\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"word_id\"}}}},{\"grain\":[\"page\",\"word_id\"],\"id\":\"words\",\"identity\":[\"page\",\"word_id\"],\"projection\":{\"array\":null,\"fields\":{\"block_id\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"block_id\"},\"confidence\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":true,\"path\":\"confidence\"},\"line_id\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"line_id\"},\"origin\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"origin\"},\"page\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"page\"},\"text\":{\"data_type\":{\"kind\":\"string\"},\"header\":false,\"nullable\":false,\"path\":\"text\"},\"word_id\":{\"data_type\":{\"kind\":\"int64\"},\"header\":false,\"nullable\":false,\"path\":\"word_id\"},\"x0\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"x0\"},\"x1\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"x1\"},\"y0\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"y0\"},\"y1\":{\"data_type\":{\"kind\":\"decimal\"},\"header\":false,\"nullable\":false,\"path\":\"y1\"}}}}]}",
+  "cut_off_at": 300,
+  "diagnostics": [
+    {
+      "affected_count": 2,
+      "code": "LOOKUP_AMBIGUOUS",
+      "severity": "warning",
+      "subject": "relationship:same_text"
+    }
+  ],
+  "errors": {
+    "cut_off": {
+      "code": "INVALID_PDF",
+      "message": "the PDF is cut off or damaged, because pages of it are missing",
+      "phase": "source",
+      "remediation": "Get the whole file again, or save the document again as a PDF."
+    },
+    "ocr_auto": {
+      "code": "UNSUPPORTED_OPERATION",
+      "message": "this version does not recognize text in scanned pages",
+      "phase": "source",
+      "remediation": "Set ocr to \"never\" in the PDF binding to read only the text that the file has."
+    },
+    "ocr_left_out": {
+      "code": "UNSUPPORTED_OPERATION",
+      "message": "this version does not recognize text in scanned pages",
+      "phase": "source",
+      "remediation": "Set ocr to \"never\" in the PDF binding to read only the text that the file has."
+    }
+  },
+  "formats": {
+    "field_bboxes": true,
+    "mode": "words",
+    "ocr": "never",
+    "units": "points"
+  },
+  "primary": [
+    {
+      "field_locations": {
+        "block_id": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "confidence": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "line_id": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "origin": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "x0": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "x1": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "y0": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "y1": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "110.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:1 word:1",
+      "source": "words"
+    },
+    {
+      "field_locations": {
+        "block_id": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "confidence": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "line_id": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "origin": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "x0": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "x1": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "y0": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "y1": [
+          {
+            "bbox": [
+              "113.35",
+              "63.38",
+              "144.02",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:1 word:2",
+      "source": "words"
+    },
+    {
+      "field_locations": {
+        "block_id": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "confidence": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "line_id": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "origin": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "x0": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "x1": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "y0": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "y1": [
+          {
+            "bbox": [
+              "72.00",
+              "91.38",
+              "109.34",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:1 word:3",
+      "source": "words"
+    },
+    {
+      "field_locations": {
+        "block_id": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "confidence": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "line_id": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "origin": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "x0": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "x1": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "y0": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ],
+        "y1": [
+          {
+            "bbox": [
+              "112.68",
+              "91.38",
+              "142.70",
+              "102.48"
+            ],
+            "origin": "native",
+            "page": 1
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:1 word:4",
+      "source": "words"
+    },
+    {
+      "field_locations": {
+        "block_id": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "confidence": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "line_id": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "origin": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "x0": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "x1": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "y0": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "y1": [
+          {
+            "bbox": [
+              "72.00",
+              "63.38",
+              "109.34",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:2 word:1",
+      "source": "words"
+    },
+    {
+      "field_locations": {
+        "block_id": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "confidence": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "line_id": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "origin": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "x0": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "x1": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "y0": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "y1": [
+          {
+            "bbox": [
+              "112.68",
+              "63.38",
+              "136.03",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:2 word:2",
+      "source": "words"
+    },
+    {
+      "field_locations": {
+        "block_id": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "confidence": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "line_id": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "origin": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "page": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "text": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "word_id": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "x0": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "x1": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "y0": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ],
+        "y1": [
+          {
+            "bbox": [
+              "300.00",
+              "63.38",
+              "322.68",
+              "74.48"
+            ],
+            "origin": "native",
+            "page": 2
+          }
+        ]
+      },
+      "fingerprint": "cb81930532c598ef59c7c4fec369fee5508b5fcd1fdfc89558f37d4c2a4eb06a",
+      "location": "page:2 word:3",
+      "source": "words"
+    }
+  ],
+  "recipe_hash": "99a75595d8af7478c9c4519ed5a66172d1b6ddf41e961df4dcbec553efea9845",
+  "rows": [
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "block_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "confidence": {
+        "kind": "null"
+      },
+      "line_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "origin": {
+        "kind": "string",
+        "value": "native"
+      },
+      "page": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "same_text_on": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "text": {
+        "kind": "string",
+        "value": "Invoice"
+      },
+      "word_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "x0": {
+        "kind": "decimal",
+        "value": "72.00"
+      },
+      "x1": {
+        "kind": "decimal",
+        "value": "110.02"
+      },
+      "y0": {
+        "kind": "decimal",
+        "value": "63.38"
+      },
+      "y1": {
+        "kind": "decimal",
+        "value": "74.48"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "block_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "confidence": {
+        "kind": "null"
+      },
+      "line_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "origin": {
+        "kind": "string",
+        "value": "native"
+      },
+      "page": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "same_text_on": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "text": {
+        "kind": "string",
+        "value": "INV-7"
+      },
+      "word_id": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "x0": {
+        "kind": "decimal",
+        "value": "113.35"
+      },
+      "x1": {
+        "kind": "decimal",
+        "value": "144.02"
+      },
+      "y0": {
+        "kind": "decimal",
+        "value": "63.38"
+      },
+      "y1": {
+        "kind": "decimal",
+        "value": "74.48"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "string",
+        "value": "same_text ambiguous: 2 qualified candidates"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "ambiguous"
+      },
+      "block_id": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "confidence": {
+        "kind": "null"
+      },
+      "line_id": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "origin": {
+        "kind": "string",
+        "value": "native"
+      },
+      "page": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "same_text_on": {
+        "kind": "null"
+      },
+      "text": {
+        "kind": "string",
+        "value": "Freight"
+      },
+      "word_id": {
+        "kind": "int64",
+        "value": "3"
+      },
+      "x0": {
+        "kind": "decimal",
+        "value": "72.00"
+      },
+      "x1": {
+        "kind": "decimal",
+        "value": "109.34"
+      },
+      "y0": {
+        "kind": "decimal",
+        "value": "91.38"
+      },
+      "y1": {
+        "kind": "decimal",
+        "value": "102.48"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "block_id": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "confidence": {
+        "kind": "null"
+      },
+      "line_id": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "origin": {
+        "kind": "string",
+        "value": "native"
+      },
+      "page": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "same_text_on": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "text": {
+        "kind": "string",
+        "value": "12.50"
+      },
+      "word_id": {
+        "kind": "int64",
+        "value": "4"
+      },
+      "x0": {
+        "kind": "decimal",
+        "value": "112.68"
+      },
+      "x1": {
+        "kind": "decimal",
+        "value": "142.70"
+      },
+      "y0": {
+        "kind": "decimal",
+        "value": "91.38"
+      },
+      "y1": {
+        "kind": "decimal",
+        "value": "102.48"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "string",
+        "value": "same_text ambiguous: 2 qualified candidates"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "ambiguous"
+      },
+      "block_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "confidence": {
+        "kind": "null"
+      },
+      "line_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "origin": {
+        "kind": "string",
+        "value": "native"
+      },
+      "page": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "same_text_on": {
+        "kind": "null"
+      },
+      "text": {
+        "kind": "string",
+        "value": "Freight"
+      },
+      "word_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "x0": {
+        "kind": "decimal",
+        "value": "72.00"
+      },
+      "x1": {
+        "kind": "decimal",
+        "value": "109.34"
+      },
+      "y0": {
+        "kind": "decimal",
+        "value": "63.38"
+      },
+      "y1": {
+        "kind": "decimal",
+        "value": "74.48"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "block_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "confidence": {
+        "kind": "null"
+      },
+      "line_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "origin": {
+        "kind": "string",
+        "value": "native"
+      },
+      "page": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "same_text_on": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "text": {
+        "kind": "string",
+        "value": "1.10"
+      },
+      "word_id": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "x0": {
+        "kind": "decimal",
+        "value": "112.68"
+      },
+      "x1": {
+        "kind": "decimal",
+        "value": "136.03"
+      },
+      "y0": {
+        "kind": "decimal",
+        "value": "63.38"
+      },
+      "y1": {
+        "kind": "decimal",
+        "value": "74.48"
+      }
+    },
+    {
+      "_reason": {
+        "kind": "null"
+      },
+      "_status": {
+        "kind": "string",
+        "value": "matched"
+      },
+      "block_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "confidence": {
+        "kind": "null"
+      },
+      "line_id": {
+        "kind": "int64",
+        "value": "1"
+      },
+      "origin": {
+        "kind": "string",
+        "value": "native"
+      },
+      "page": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "same_text_on": {
+        "kind": "int64",
+        "value": "2"
+      },
+      "text": {
+        "kind": "string",
+        "value": "café"
+      },
+      "word_id": {
+        "kind": "int64",
+        "value": "3"
+      },
+      "x0": {
+        "kind": "decimal",
+        "value": "300.00"
+      },
+      "x1": {
+        "kind": "decimal",
+        "value": "322.68"
+      },
+      "y0": {
+        "kind": "decimal",
+        "value": "63.38"
+      },
+      "y1": {
+        "kind": "decimal",
+        "value": "74.48"
+      }
+    }
+  ],
+  "schema": [
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "page",
+      "origins": [
+        {
+          "field": "page",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "int64"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "block_id",
+      "origins": [
+        {
+          "field": "block_id",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "int64"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "line_id",
+      "origins": [
+        {
+          "field": "line_id",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "int64"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "word_id",
+      "origins": [
+        {
+          "field": "word_id",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "int64"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "text",
+      "origins": [
+        {
+          "field": "text",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "string"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "x0",
+      "origins": [
+        {
+          "field": "x0",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "decimal"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "y0",
+      "origins": [
+        {
+          "field": "y0",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "decimal"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "x1",
+      "origins": [
+        {
+          "field": "x1",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "decimal"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "y1",
+      "origins": [
+        {
+          "field": "y1",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "decimal"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "confidence",
+      "origins": [
+        {
+          "field": "confidence",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "decimal"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "origin",
+      "origins": [
+        {
+          "field": "origin",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [],
+          "source": "source:words",
+          "transition": "owned"
+        }
+      ],
+      "ownership": "owned",
+      "role": "column",
+      "type": {
+        "kind": "string"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "same_text_on",
+      "origins": [
+        {
+          "field": "page",
+          "origin_grain": [
+            "page",
+            "word_id"
+          ],
+          "path": [
+            "same_text"
+          ],
+          "source": "source:others",
+          "transition": "broadcast"
+        }
+      ],
+      "ownership": "broadcast",
+      "role": "column",
+      "type": {
+        "kind": "int64"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "_status",
+      "role": "status",
+      "type": {
+        "kind": "string"
+      }
+    },
+    {
+      "grain": [
+        "page",
+        "word_id"
+      ],
+      "name": "_reason",
+      "role": "reason",
+      "type": {
+        "kind": "string"
+      }
+    }
+  ],
+  "status": "succeeded_with_unresolved"
+}

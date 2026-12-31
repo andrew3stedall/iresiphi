@@ -1,0 +1,162 @@
+//! The Rust part of the check that a PDF gives the same in Rust, Python and Node.
+//!
+//! `tests/fixtures/pdf_words.pdf` is made here, and what a recipe reads from it is kept in
+//! `tests/fixtures/pdf_words.parity.json`. `tests/python_pdf.py` and
+//! `bindings/node/test/pdf.test.js` read the same file and compare with the same results.
+//! Make both files again with `IRESIPHI_BLESS=1 cargo test --features pdf --test pdf_parity`.
+#![cfg(feature = "pdf")]
+#[path = "support/pdf.rs"]
+mod support;
+use iresiphi::RunReport;
+use iresiphi::model::*;
+use serde_json::{Value as Json, json};
+use std::path::{Path, PathBuf};
+use support::*;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// Two pages. `Freight` is on both, so looking it up by its text finds two words.
+fn document() -> Vec<u8> {
+    let first = [at(72, 72, "Invoice INV-7"), at(72, 100, "Freight 12.50")];
+    let second = [at(72, 72, "Freight 1.10"), at(300, 72, "caf\u{e9}")];
+    let (first, second) = (first.concat(), second.concat());
+    pages(HELVETICA, &[("", &first), ("", &second)], &[])
+}
+
+/// Every word with all that is known of it, and the page of the word with the same text.
+fn words() -> Recipe {
+    let column = |name: &str| json!({"name":name,"expr":{"op":"field","source":"words","field":name,"path":[]}});
+    let names = [
+        "page",
+        "block_id",
+        "line_id",
+        "word_id",
+        "text",
+        "x0",
+        "y0",
+        "x1",
+        "y1",
+        "confidence",
+        "origin",
+    ];
+    let mut columns: Vec<Json> = names.map(column).into();
+    columns.push(json!({"name":"same_text_on",
+        "expr":{"op":"field","source":"others","field":"page","path":["same_text"]}}));
+    let others = json!({
+        "page": field("page", "int64", false),
+        "word_id": field("word_id", "int64", false),
+        "text": field("text", "string", false),
+    });
+    recipe(json!({
+        "format_version":"0.1","name":"words of a PDF",
+        "sources":[
+            {"id":"words","projection":{"fields":word_fields()},
+                "identity":["page","word_id"],"grain":["page","word_id"]},
+            {"id":"others","projection":{"fields":others},
+                "identity":["page","word_id"],"grain":["page","word_id"]}],
+        "relationships":[{"id":"same_text","from":"words","to":"others",
+            "from_keys":["text"],"to_keys":["text"],"cardinality":"many_to_one"}],
+        "outputs":[{"id":"words_found","anchor":"words","columns":columns}]
+    }))
+}
+
+/// What a run says of `file`, when `setting` replaces that of the binding of the words.
+fn read(file: &Path, setting: Option<(&str, Option<Json>)>) -> RunReport {
+    let mut words_binding = binding(file);
+    match setting {
+        Some((key, Some(value))) => drop(words_binding.settings.insert(key.into(), value)),
+        Some((key, None)) => drop(words_binding.settings.remove(key)),
+        None => {}
+    }
+    let bindings = Bindings::from([
+        ("words".into(), words_binding),
+        ("others".into(), binding(file)),
+    ]);
+    let policy = Policy {
+        allowed_read_roots: vec![file.parent().unwrap().into()],
+        evidence: Evidence::Full,
+        ..Policy::default()
+    };
+    run(&words(), &bindings, &policy)
+}
+
+/// The parts of evidence that do not depend on where the file is.
+fn placed(records: &[Json], reference: &str) -> Json {
+    let placed = |record: &Json| {
+        json!({
+            "source": record[reference]["source"],
+            "location": record[reference]["location"],
+            "fingerprint": record[reference]["fingerprint"],
+            "field_locations": record["field_locations"],
+        })
+    };
+    records.iter().map(placed).collect()
+}
+
+fn failure(report: &RunReport) -> Json {
+    let error = &report.diagnostics[0];
+    json!({"code":error.code,"phase":error.phase,"message":error.message,"remediation":error.remediation})
+}
+
+fn parity(file: &Path) -> Json {
+    let report = read(file, None);
+    let without = read(file, Some(("field_bboxes", Some(json!(false)))));
+    assert_eq!(report.tables, without.tables);
+    assert!(without.evidence[0].get("field_locations").is_none());
+    let cut_off = tempfile::tempdir().unwrap();
+    let cut_off_file = cut_off.path().canonicalize().unwrap().join("cut_off.pdf");
+    std::fs::write(&cut_off_file, &std::fs::read(file).unwrap()[..CUT_OFF_AT]).unwrap();
+    let recipe = words();
+    let diagnostics = report.diagnostics.iter().map(|each| {
+        json!({"code":each.code,"severity":each.severity,"subject":each.subject,"affected_count":each.affected_count})
+    });
+    json!({
+        "recipe_hash": recipe.hash().unwrap(),
+        "canonical_json": recipe.canonical_json().unwrap(),
+        "status": report.status,
+        "schema": report.manifest["output_schema"]["words_found"]["columns"],
+        "rows": report.tables["words_found"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+        "primary": placed(&report.evidence, "source"),
+        "candidate": placed(&report.candidate_evidence, "candidate"),
+        "formats": report.manifest["sources"]["words"]["formats"],
+        "diagnostics": diagnostics.collect::<Vec<_>>(),
+        "cut_off_at": CUT_OFF_AT,
+        "errors": {
+            "ocr_auto": failure(&read(file, Some(("ocr", Some(json!("auto")))))),
+            "ocr_left_out": failure(&read(file, Some(("ocr", None)))),
+            "cut_off": failure(&read(&cut_off_file, None)),
+        },
+    })
+}
+
+/// After so many bytes the file has no content of a page.
+const CUT_OFF_AT: usize = 300;
+
+#[test]
+fn rust_reads_what_python_and_node_do() {
+    let (pdf, golden) = (fixture("pdf_words.pdf"), fixture("pdf_words.parity.json"));
+    let bless = std::env::var_os("IRESIPHI_BLESS").is_some();
+    if bless {
+        std::fs::write(&pdf, document()).unwrap();
+    }
+    assert!(
+        std::fs::read(&pdf).unwrap() == document(),
+        "the PDF changed"
+    );
+    let actual = parity(&pdf);
+    // These do not come from the file with the results.
+    let text = |row: usize, name: &str| actual["rows"][row][name]["value"].clone();
+    assert_eq!(actual["rows"].as_array().unwrap().len(), 7);
+    assert_eq!([text(3, "text"), text(3, "x0")], ["12.50", "112.68"]);
+    assert_eq!([text(6, "text"), text(6, "x0")], ["caf\u{e9}", "300.00"]);
+    let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+    if bless {
+        std::fs::write(&golden, &written).unwrap();
+    }
+    let golden: Json = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    assert_eq!(actual, golden);
+}

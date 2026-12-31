@@ -52,17 +52,17 @@ maturin build --locked --release --interpreter python3.12
 ```
 
 On Windows, pass the path to the CPython 3.12 executable as the interpreter.
-Because `pyproject.toml` sets `features = ["python-abi3", "snowflake"]`, a local
+Because `pyproject.toml` sets `features = ["python-abi3", "snowflake", "pdf"]`, a local
 wheel built this way targets `cp312-abi3` (CPython 3.12 to 3.15) and includes the
-optional Snowflake adapter. Install the wheel from `target/wheels` in a fresh
+optional Snowflake and PDF adapters. Install the wheel from `target/wheels` in a fresh
 virtual environment (`uv venv --python 3.12 && uv pip install target/wheels/iresiphi-*.whl`,
 or with `pip`) for each of CPython 3.12, 3.13, 3.14 and 3.15. Run the
 [monthly files guide](monthly-files.md) and
 `python -m unittest discover -s tests -p "python_*.py"` against the installed
 wheel. Run `cargo test --locked` and the [Node addon checks](node.md#build-and-package)
 on the same host to qualify the other entry points. These wheels are local build
-artifacts; `scripts/ci/build-wheels.sh` builds the 0.1.1 release wheels with
-`--features python` and interpreter-specific `cp312` to `cp315` tags.
+artifacts; `scripts/ci/build-wheels.sh` builds the release wheels with
+`--features python,pdf` and interpreter-specific `cp312` to `cp315` tags.
 
 Native validation of source builds remains open on Linux ARM64, macOS Apple
 Silicon, and Windows x86_64.
@@ -77,6 +77,7 @@ Silicon, and Windows x86_64.
 | CSV, with an explicit dialect | Supported | Yes |
 | XLSX, with a sheet, named range or table and its header row | Supported | Yes |
 | One table of a SQLite file | Supported | Yes |
+| Words of a PDF file that has text ([pdf.md](pdf.md)) | Experimental. Included in PyPI wheels, and in Rust with the `pdf` feature | Yes |
 | Parquet files and Arrow IPC files or streams | Experimental | No: the wheel suite needs PyArrow, which the offline check does not install. The Rust suite reads them. |
 | PyArrow tables, pandas and Polars dataframes (`arrow_table`) | Experimental | No: needs PyArrow |
 | PostgreSQL tables and views over TCP or a local Unix socket | Experimental, included in PyPI wheels | No, requires a live server |

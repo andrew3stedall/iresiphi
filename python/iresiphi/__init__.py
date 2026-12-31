@@ -33,7 +33,9 @@ from .authoring import (
     integer, join_text, month, output, period, population, recipe, source, stack, status, text, timestamp, valid_on, window,
 )
 from .build import policy
-from .files import arrow, arrow_table, csv, json, ndjson, parquet, postgres, snowflake, sqlite, xlsx
+from .files import (
+    FieldLocation, FieldLocations, arrow, arrow_table, csv, json, ndjson, parquet, pdf, postgres, snowflake, sqlite, xlsx,
+)
 from .errors import HandleClosedError, IresiphiError, RunCancelled, RunInterrupted
 
 __all__ = [
@@ -79,6 +81,9 @@ __all__ = [
     "csv",
     "xlsx",
     "sqlite",
+    "pdf",
+    "FieldLocation",
+    "FieldLocations",
     "policy",
     "inspect",
     "Recipe",

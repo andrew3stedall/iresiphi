@@ -389,6 +389,7 @@ that the recipe does not have is an error:
 | `rsp.xlsx(path, sheet="Review")` | One sheet, by its name or its position: `sheet=1` is the first. The column names are in row 1 unless you pass `header_row`, and what is above them is not read. |
 | `rsp.xlsx(path, range="Orders")` | A [named range or table](preview.md#xlsx-quantization-cached-values-and-limits) of a workbook, wherever it is on its sheet. |
 | `rsp.sqlite(path, table="orders")` | One ordinary rowid table (views, virtual tables and `WITHOUT ROWID` tables are rejected). |
+| `rsp.pdf(path, mode="words", ocr="never")` | *(Experimental)* The [words of a PDF file](pdf.md), each with its page and its box. |
 
 ### JSON from an API
 

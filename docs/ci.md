@@ -15,7 +15,8 @@ jobs:
 
 - **rust.** `cargo fmt --all -- --check`, `cargo test --locked --all-targets`, the same
   tests with `IRESIPHI_COLUMNS=split`, which splits even small files over several threads,
-  the PDF tests and the unit tests with `--features pdf`, `cargo test --locked --doc` for the examples in doc comments, the dependency-notice diff, the
+  the PDF tests and the unit tests with `--features pdf`, `cargo test --locked --doc` for the
+  examples in doc comments, the dependency-notice diffs of the Rust and Node packages, the
   100,000-line workload with cancellation, and the customer/month workload. The toolchain
   comes from `rust-toolchain.toml`, which also names `rustfmt`.
 - **wheels.** cp312, cp313, cp314 and cp315 wheels built from the sdist and audited inside the

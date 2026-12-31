@@ -44,6 +44,16 @@
     "checksum": "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215",
     "source": "sqlite3/sqlite3.c"
   },
+  "napi": {
+    "version": "2.16.17",
+    "checksum": "55740c4ae1d8696773c78fdafd5d0e5fe9bc9f1b071c7ba493ba5c413a9184f3",
+    "source": "https://github.com/napi-rs/napi-rs/blob/f2178312d0e3e07beecc19836b91716a229107d3/LICENSE"
+  },
+  "napi-sys": {
+    "version": "2.4.0",
+    "checksum": "427802e8ec3a734331fec1035594a210ce1ff4dc5bc1950530920ab717964ea3",
+    "source": "https://github.com/napi-rs/napi-rs/blob/f1b8ab5e645e674df33c796ef75aa278cd1b4a31/LICENSE"
+  },
   "objc2-core-foundation": {
     "version": "0.3.2",
     "checksum": "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536",
