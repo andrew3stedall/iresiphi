@@ -496,7 +496,6 @@ impl<'a, 'r> Reading<'a, 'r> {
         large.done(crew, records);
     }
 
-    /// Read the records of a PDF on this thread, one page after another.
     /// Read the columns of a Parquet file on all threads.
     fn arrays(&'a self, crew: &Crew<'a>, large: Arc<Large<'a>>, reader: ArrayReader<'a>) {
         let opened = match reader.takes_arrays && self.progress.needs((large.file, 0)) {

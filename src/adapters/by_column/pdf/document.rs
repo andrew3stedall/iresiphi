@@ -22,14 +22,14 @@ pub(in super::super) mod counted {
     pub(in super::super::super) static PAGES: AtomicUsize = AtomicUsize::new(0);
 }
 
-pub(super) struct Layout {
+pub(super) struct Document {
     pdf: Pdf,
     /// Where each page shows its content. What is wrong with that is only said when the page is
     /// read, as something can be wrong with an earlier one.
     frames: Vec<Result<Frame>>,
 }
 
-impl Layout {
+impl Document {
     /// Open the PDF `bytes`, and check that all of it can be found.
     pub(super) fn open(bytes: Bytes, cancel: &AtomicBool) -> Result<Self> {
         #[cfg(test)]

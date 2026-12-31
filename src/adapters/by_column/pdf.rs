@@ -1,5 +1,5 @@
 //! Read each PDF of a run once, for all sources that read it, from the text that the file
-//! itself has. `layout.rs` opens a file and gives the words of its pages, and `records.rs` makes
+//! itself has. `document.rs` opens a file and gives the words of its pages, and `records.rs` makes
 //! the words, lines or blocks that a source reads of them.
 //!
 //! `contents.rs` checks that everything can be read in full, `frame.rs` says where a page shows
@@ -9,15 +9,15 @@
 //! Several threads take some pages each. The words of a page go to every source before the next
 //! page is read, so that no thread holds more than those of one page.
 mod contents;
+mod document;
 mod fonts;
 mod frame;
 mod glyphs;
-mod layout;
 mod records;
 mod words;
 
 #[cfg(test)]
-pub(super) use layout::counted;
+pub(super) use document::counted;
 
 use super::super::{
     check_cancel, err,
@@ -35,7 +35,7 @@ use crate::columns::{Part, splits_few};
 use crate::fingerprints::Fingerprint;
 use crate::model::*;
 use crate::parallel::{Crew, Gather};
-use layout::Layout;
+use document::Document;
 use records::{Records, Wanted};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -97,9 +97,6 @@ fn read<'a, 'r: 'a>(crew: &Crew<'a>, asking: Vec<Asking<'a, 'r>>) {
         Ok(opened) => opened.len,
         Err((size, _)) => *size,
     };
-    for one in &asking[1..] {
-        one.reading.found_size(one.file, size);
-    }
     let Opened {
         text,
         len,
@@ -132,8 +129,8 @@ fn read<'a, 'r: 'a>(crew: &Crew<'a>, asking: Vec<Asking<'a, 'r>>) {
         return;
     };
     let (cancel, splits) = (first.reading.reader.cancel, first.reading.splits);
-    let layout = match caught(|| Layout::open(text.slice(..len), cancel)) {
-        Ok(layout) => layout,
+    let document = match caught(|| Document::open(text.slice(..len), cancel)) {
+        Ok(document) => document,
         Err((error, mut panic)) => {
             for (one, _) in sources {
                 let failure = Failure {
@@ -145,26 +142,12 @@ fn read<'a, 'r: 'a>(crew: &Crew<'a>, asking: Vec<Asking<'a, 'r>>) {
             return;
         }
     };
-    let (pages, size) = (layout.pages(), if splits_few() { 1 } else { PAGES });
-    // A source needs its columns also when a file has no page.
-    let runs = (0..pages.max(1)).step_by(size).enumerate();
-    let runs = runs.map(|(nth, from)| (nth, from..(from + size).min(pages)));
-    let file = Arc::new(File {
-        layout,
+    let file = File {
+        document,
         sources,
         found,
-    });
-    // A task for each would come after those that open all other files.
-    if !splits || pages <= size {
-        let read = runs.map(|(nth, pages)| file.pages(nth, pages)).collect();
-        return file.done(crew, read);
-    }
-    let shared = Arc::clone(&file);
-    crew.each(
-        runs.collect(),
-        move |(nth, pages)| shared.pages(nth, pages),
-        move |crew, read| file.done(crew, read),
-    );
+    };
+    file.share_out(crew, splits);
 }
 
 impl Asking<'_, '_> {
@@ -220,7 +203,7 @@ impl Found {
 
 /// An open file, and the sources that read it.
 struct File<'a, 'r> {
-    layout: Layout,
+    document: Document,
     sources: Vec<(Asking<'a, 'r>, Wanted)>,
     found: Found,
 }
@@ -228,7 +211,27 @@ struct File<'a, 'r> {
 /// What each source has of some pages.
 type OfPages = Vec<Option<(Part, Scanned)>>;
 
-impl<'a> File<'a, '_> {
+impl<'a, 'r: 'a> File<'a, 'r> {
+    /// Read all pages, on several threads when the file `splits`.
+    fn share_out(self, crew: &Crew<'a>, splits: bool) {
+        let (pages, together) = (self.document.pages(), if splits_few() { 1 } else { PAGES });
+        // A source needs its columns also when a file has no page.
+        let runs = (0..pages.max(1)).step_by(together).enumerate();
+        let runs = runs.map(|(nth, from)| (nth, from..(from + together).min(pages)));
+        if !splits || pages <= together {
+            let read = runs.map(|(nth, pages)| self.pages(nth, pages)).collect();
+            return self.done(crew, read);
+        }
+        let file = Arc::new(self);
+        let shared = Arc::clone(&file);
+        // The pages come before other files, which would all be open at the same time otherwise.
+        crew.each_next(
+            runs.collect(),
+            move |(nth, pages)| shared.pages(nth, pages),
+            move |crew, read| file.done(crew, read),
+        );
+    }
+
     /// Read some pages, which are piece `nth` of the file.
     fn pages(&self, nth: usize, pages: Range<usize>) -> OfPages {
         let sources = self.sources.iter().map(|(one, wanted)| {
@@ -241,7 +244,7 @@ impl<'a> File<'a, '_> {
         });
         let mut sources: Vec<_> = sources.collect();
         let cancel = self.sources[0].0.reading.reader.cancel;
-        let mut fonts = self.layout.fonts();
+        let mut fonts = self.document.fonts();
         for page in pages {
             let mut open: Vec<_> = sources.iter_mut().filter_map(Records::open).collect();
             if open.is_empty() {
@@ -249,7 +252,7 @@ impl<'a> File<'a, '_> {
             }
             let words = caught(|| {
                 check_cancel(cancel)?;
-                self.layout.words(page, &mut fonts)
+                self.document.words(page, &mut fonts)
             });
             match words {
                 Ok((frame, words)) => {

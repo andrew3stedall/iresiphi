@@ -157,26 +157,27 @@ pub(super) fn pdf_settings(binding: &Binding) -> Result<PdfSettings> {
             invalid(format!("units must be one of {}", known.join(", ")))
         })?,
     };
-    let ocr = settings.get(OCR).map(Json::as_str);
-    match ocr {
-        Some(Some("never")) => Ok(PdfSettings {
-            mode,
-            acquisition: PdfAcquisition { ocr: PdfOcr::Never },
-            field_bboxes,
-            units,
-        }),
+    let ocr = match settings.get(OCR).map(Json::as_str) {
         // The specified default is `auto`, so leaving it out asks for that.
-        None | Some(Some("auto" | "always")) => Err(err(
-            "UNSUPPORTED_OPERATION",
-            "this version does not recognize text in scanned pages",
-        )
-        .with_remediation(
-            "Set ocr to \"never\" in the PDF binding to read only the text that the file has.",
-        )),
-        Some(_) => Err(invalid(
-            "ocr must be \"never\", \"auto\" or \"always\"".into(),
-        )),
-    }
+        None | Some(Some("auto" | "always")) => {
+            return Err(err(
+                "UNSUPPORTED_OPERATION",
+                "this version does not recognize text in scanned pages",
+            )
+            .with_remediation(
+                "Set ocr to \"never\" in the PDF binding to read only the text that the file has.",
+            ));
+        }
+        Some(ocr) => ocr
+            .and_then(PdfOcr::named)
+            .ok_or_else(|| invalid("ocr must be \"never\", \"auto\" or \"always\"".into()))?,
+    };
+    Ok(PdfSettings {
+        mode,
+        acquisition: PdfAcquisition { ocr },
+        field_bboxes,
+        units,
+    })
 }
 
 /// The column that each field of `source` reads, when each record is one of `mode`.

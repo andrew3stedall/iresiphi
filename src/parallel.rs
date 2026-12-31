@@ -199,6 +199,30 @@ impl<'env> Crew<'env> {
         }
     }
 
+    /// [`Self::each`], before the tasks that wait already.
+    #[cfg(feature = "pdf")]
+    pub(crate) fn each_next<J: Send + 'env, T: Send + 'env>(
+        &self,
+        items: Vec<J>,
+        work: impl Fn(J) -> T + Send + Sync + 'env,
+        after: impl FnOnce(&Crew<'env>, Vec<T>) + Send + 'env,
+    ) {
+        let gather = Gather::new(items.len(), after);
+        let work = Arc::new(work);
+        let tasks = items.into_iter().enumerate().map(|(at, item)| {
+            let (gather, work) = (Arc::clone(&gather), Arc::clone(&work));
+            let task = move |crew: &Crew<'env>| gather.put(crew, at, work(item));
+            Box::new(task) as Task<'env>
+        });
+        let tasks: Vec<_> = tasks.collect();
+        let mut waiting = self.waiting();
+        for task in tasks.into_iter().rev() {
+            waiting.tasks.push_front(task);
+        }
+        drop(waiting);
+        self.changed.notify_all();
+    }
+
     /// Do tasks until none is left and none is running that could add one.
     fn work(&self) {
         let mut waiting = self.waiting();

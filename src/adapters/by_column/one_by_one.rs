@@ -167,11 +167,10 @@ impl<'a, 'p> OneByOne<'a, 'p> {
         if self.rows - self.cut >= part_of(PART_ROWS) {
             self.cut();
         }
-        self.progress.needs(self.place)
+        self.still_counts()
     }
 
     /// Whether what is read here can still count.
-    #[cfg(feature = "pdf")]
     pub(super) fn still_counts(&self) -> bool {
         self.progress.needs(self.place)
     }

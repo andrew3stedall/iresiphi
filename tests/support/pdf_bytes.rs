@@ -37,9 +37,9 @@ pub fn stream(dict: &str, content: &str) -> String {
     )
 }
 
-/// Pages of 612 by 792 points. Each is the entries that its dictionary has beside the
-/// usual ones, and its content, unless the entries name another. `fonts` has the entries of the font resources of all.
-/// `more` objects follow, the first of which is number 3.
+/// Pages of 612 by 792 points. Each is the entries that its dictionary has beside the usual
+/// ones, and its content, unless the entries name another. `fonts` has the entries of the font
+/// resources of all. `more` objects follow, the first of which is number 3.
 pub fn pages(fonts: &str, pages: &[(&str, &str)], more: &[String]) -> Vec<u8> {
     let first = 3 + more.len();
     let kids: String = (0..pages.len())

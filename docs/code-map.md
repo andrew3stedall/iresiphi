@@ -100,7 +100,7 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
 - For a database, SQLite says where a table starts and which columns it has, and `pages.rs`
   finds the records in the pages of the file.
 - For PDF files, `pdf.rs` reads each file once for all sources of the run that read it, and shares
-  its pages out over the threads. `pdf/layout.rs` opens a file and gives the words of a page, and
+  its pages out over the threads. `pdf/document.rs` opens a file and gives the words of a page, and
   `pdf/records.rs` makes the words, lines or blocks that one source reads of them. For that,
   `pdf/contents.rs` checks that each page can be read in full and finds what it takes over from
   those around it. `pdf/frame.rs` says where a page shows its content and turns places into the
@@ -111,7 +111,7 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   the records.
 
 Each format has one reader. The pieces of a file are read at the same time and put in order, by
-`pieces.rs` for CSV files and by `json.rs` for documents, so what is wrong first in the source is
+`pieces.rs` for CSV and PDF files and by `json.rs` for documents, so what is wrong first in the source is
 reported, whichever thread was faster. `joining.rs` and
 `checks.rs` say what is wrong with the table.
 

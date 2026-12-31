@@ -189,3 +189,32 @@ fn threads_change_neither_what_is_read_nor_what_is_wrong_first() {
     }
     assert!((8..20).contains(&failed), "{failed} of 20 fail");
 }
+
+#[test]
+fn threads_do_not_change_which_of_several_limits_is_said() {
+    let _one = lock(&ONE);
+    let content = |file: usize, page: usize| match (file, page) {
+        (0, 8) => ("/Rotate 45", String::new()),
+        _ => ("", support::at(72, 72, &format!("word{file}x{page}"))),
+    };
+    let limits = Limits {
+        retained_bytes: 100,
+        input_bytes: 6000,
+        ..Limits::default()
+    };
+    let read = |threads| {
+        read_files(
+            (&[16, 16], &content),
+            &[("words", &[0, 1])],
+            &limits,
+            threads,
+        )
+    };
+    let alone = read(1);
+    assert!(alone.is_err());
+    for threads in [2, 2, 2, 4, 4, 8] {
+        for _ in 0..5 {
+            assert_eq!(read(threads), alone, "{threads} threads");
+        }
+    }
+}

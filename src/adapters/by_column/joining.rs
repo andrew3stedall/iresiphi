@@ -150,6 +150,12 @@ impl<'a, 'r> Reading<'a, 'r> {
         done: &Outcomes,
     ) {
         let (source, binding) = self.group.sources[at];
+        let held = table.map_or(0, |(table, _)| table.held_bytes());
+        if held > self.reader.policy.limits.retained_bytes {
+            // With fewer threads, what is wrong may not have been reached for lack of room.
+            lock(done).insert(source.id.clone(), self.without_room(source));
+            return;
+        }
         let error = match (failure.stop, table) {
             (Some(error), _) => *error,
             (None, Some((table, first))) => {
@@ -163,7 +169,7 @@ impl<'a, 'r> Reading<'a, 'r> {
         let error = tag_source(in_file(error, &binding.path, file + 1), &source.id);
         let outcome = Outcome {
             files: self.uses(at, &files[..=file]),
-            held: table.map_or(0, |(table, _)| table.held_bytes()),
+            held,
             load: Err(error),
             panic: failure.panic,
         };

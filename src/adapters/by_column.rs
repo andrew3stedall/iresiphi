@@ -919,15 +919,19 @@ impl<'a, 'r> Reading<'a, 'r> {
     /// Say that a source cannot be read whole, because the files before some of it are beyond
     /// a limit already.
     fn no_room(&self, done: &Outcomes) {
-        let sizes = self.progress.sizes();
         for (source, _) in &self.group.sources {
-            let outcome = Outcome {
-                files: sizes.iter().map(|size| FileUse::of_input(*size)).collect(),
-                held: usize::MAX,
-                load: Err(tag_source(no_room(), &source.id)),
-                panic: None,
-            };
-            lock(done).insert(source.id.clone(), outcome);
+            lock(done).insert(source.id.clone(), self.without_room(source));
+        }
+    }
+
+    /// What a source comes to that takes more than a limit leaves room for.
+    fn without_room(&self, source: &Source) -> Outcome {
+        let sizes = self.progress.sizes();
+        Outcome {
+            files: sizes.iter().map(|size| FileUse::of_input(*size)).collect(),
+            held: usize::MAX,
+            load: Err(tag_source(no_room(), &source.id)),
+            panic: None,
         }
     }
 

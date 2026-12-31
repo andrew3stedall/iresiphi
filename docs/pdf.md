@@ -52,7 +52,9 @@ When something is wrong with a file, the run fails, and the message names the fi
 - `limits.input_bytes`: a file once, for the first source of the recipe that reads it. `bytes_read` in the manifest still has its size for each source.
 - `limits.retained_bytes`, `limits.field_bytes` and the limits on rows: what each source keeps, by itself.
 
-While a file is read, each thread also holds the words of one page, which count toward no limit.
+While files are read, each thread also holds an open file and the words of one page, which count toward no limit.
+
+A damaged file can say of an object that it is somewhere else than it is. Then all objects are looked for in the whole file, and the last copy of each counts, on every page. So the text can be that of a later or an older version of a page, and it is the same in every run.
 
 ## What a record has
 
