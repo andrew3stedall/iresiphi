@@ -2,6 +2,10 @@
 //! itself has. `document.rs` opens a file and gives the words of its pages, and `records.rs` makes
 //! the words, lines or blocks that a source reads of them.
 //!
+//! For tables, `rules.rs` takes the lines that a page draws, `area.rs` keeps the part of the page
+//! that the binding names, `grid.rs` makes cells of the lines, `tables.rs` puts the words in them
+//! and names the columns, and `table_records.rs` makes the records that a source reads.
+//!
 //! `containers.rs` checks a file before it is opened, and `contents.rs` that it has all its pages.
 //! `effort.rs` says how much of a damaged file is read for that. `weigh.rs` checks a page before it
 //! is drawn, with `reach.rs` for the fonts and colors that it can use, and `images.rs` for those in
@@ -12,6 +16,7 @@
 //!
 //! Several threads take some pages each. The words of a page go to every source before the next
 //! page is read, so that no thread holds more than those of one page.
+mod area;
 mod containers;
 mod contents;
 mod document;
@@ -19,23 +24,27 @@ mod effort;
 mod fonts;
 mod frame;
 mod glyphs;
+mod grid;
 mod images;
 mod look;
 mod reach;
 mod records;
+mod rules;
+mod table_records;
+mod tables;
 mod unpacked;
 mod weigh;
 mod words;
 
 #[cfg(test)]
 pub(super) use document::counted;
-pub(in super::super) use look::look;
+pub(in super::super) use look::{RowSeen, look};
 
 use super::super::{
     check_cancel, err,
     loading::Panic,
     micros,
-    pdf_settings::{pdf_columns, pdf_settings},
+    pdf_settings::{PdfMode, pdf_fields, pdf_settings},
     snapshots::pdf_keys,
 };
 use super::large_files::Opened;
@@ -54,6 +63,7 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
+use table_records::Tally;
 
 /// How many pages a thread reads at a time. It finds the fonts of the file for them once.
 const PAGES: usize = 8;
@@ -158,6 +168,20 @@ fn read<'a, 'r: 'a>(crew: &Crew<'a>, asking: Vec<Asking<'a, 'r>>) {
             return;
         }
     };
+    let (sources, others): (Vec<_>, Vec<_>) = sources
+        .into_iter()
+        .partition(|(_, wanted)| wanted.settings.last_page() <= document.pages());
+    for (one, wanted) in others {
+        let message = format!(
+            "the binding names page {}, and the file has {}",
+            wanted.settings.last_page(),
+            document.pages()
+        );
+        one.refuse(crew, found.read(), Failure::of(boxed(invalid(&message))));
+    }
+    if sources.is_empty() {
+        return;
+    }
     let file = File {
         document,
         sources,
@@ -173,8 +197,8 @@ impl Asking<'_, '_> {
         let (source, binding) = group.sources[0];
         let settings = pdf_settings(binding)?;
         Ok(Wanted {
+            fields: pdf_fields(source, binding, &settings)?,
             settings,
-            columns: pdf_columns(source, settings.mode)?,
             file: self.file,
             most: group.most[0],
             longest: self.reading.reader.policy.limits.field_bytes,
@@ -225,7 +249,7 @@ struct File<'a, 'r> {
 }
 
 /// What each source has of some pages.
-type OfPages = Vec<Option<(Part, Scanned)>>;
+type OfPages = Vec<Option<(Part, Scanned, Tally)>>;
 
 impl<'a, 'r: 'a> File<'a, 'r> {
     /// Read all pages, on several threads when the file `splits`.
@@ -267,14 +291,20 @@ impl<'a, 'r: 'a> File<'a, 'r> {
             if open.is_empty() {
                 break;
             }
-            let words = caught(|| {
+            open.retain(|source| source.reads(page));
+            if open.is_empty() {
+                continue;
+            }
+            let takes_rules = open.iter().any(|source| source.reads_tables());
+            let seen = caught(|| {
                 check_cancel(cancel)?;
-                self.document.page(page, &mut kept, limits, cancel)
+                self.document
+                    .page(page, &mut kept, takes_rules, limits, cancel)
             });
-            match words {
+            match seen {
                 Ok(seen) => {
                     for source in open {
-                        source.page(page, &seen.frame, &seen.words);
+                        source.page(page, &seen, limits, cancel);
                     }
                 }
                 Err((error, mut panic)) => {
@@ -295,11 +325,42 @@ impl<'a, 'r: 'a> File<'a, 'r> {
                 pieces.push(piece);
             }
         }
-        for ((one, _), pieces) in self.sources.iter().zip(pieces) {
-            let done = pieces::in_order(pieces).map(|(parts, failure)| Done {
-                parts: parts.into_iter().map(|part| vec![part]).collect(),
-                files: vec![self.found.read()],
-                failures: of_one(failure),
+        for ((one, wanted), pieces) in self.sources.iter().zip(pieces) {
+            let mut tally = Tally::default();
+            let is_whole = pieces.iter().all(Option::is_some);
+            let pieces = pieces.into_iter().map(|piece| {
+                let (part, scanned, found) = piece?;
+                tally.append(found);
+                Some((part, scanned))
+            });
+            let pieces = pieces.collect();
+            let done = pieces::in_order(pieces).map(|(parts, mut failure)| {
+                let mut read = self.found.read();
+                if wanted.settings.mode == PdfMode::Table {
+                    read.unread_columns = vec![tally.unread()];
+                    read.tables = Some(tally.counts());
+                    // Only when all pages were read is it known what the file does not have.
+                    let stopped = failure
+                        .as_ref()
+                        .is_some_and(|failure| failure.stop.is_some());
+                    if is_whole
+                        && !stopped
+                        && !tally.has_enough()
+                        && let Err(error) = tally.check()
+                    {
+                        one.reading.progress.wrong((one.file, usize::MAX));
+                        let usable = failure.map_or(0, |failure| failure.usable);
+                        failure = Some(Failure {
+                            usable,
+                            ..Failure::of(boxed(error))
+                        });
+                    }
+                }
+                Done {
+                    parts: parts.into_iter().map(|part| vec![part]).collect(),
+                    files: vec![read],
+                    failures: of_one(failure),
+                }
             });
             one.gather.put(crew, one.file, done.ok_or(GiveUp));
         }

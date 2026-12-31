@@ -555,11 +555,16 @@ impl Table {
         }
     }
 
-    /// Where on its page record `index` is, for each of its fields. All of them come from
+    /// Where on its page record `index` is, for each of its fields. All of them can come from
     /// the same place.
     fn field_locations(&self, index: usize) -> Option<FieldLocations> {
-        let place: Arc<[FieldLocation]> = Arc::new([self.places.region(index)?.describe()]);
-        let places = vec![place; self.names.len()];
+        let regions = self.places.regions(index);
+        let place = |region: &Region| -> Arc<[FieldLocation]> { Arc::new([region.describe()]) };
+        let places = match regions {
+            [] => return None,
+            [one] => vec![place(one); self.names.len()],
+            each => each.iter().map(place).collect(),
+        };
         Some(FieldMap::from_values(self.names.clone(), places))
     }
 

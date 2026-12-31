@@ -65,6 +65,13 @@ async function files(recipe: Recipe) {
   // @ts-expect-error there is no such setting
   pdf('a.pdf', {mode: 'words', ocr: 'never', pages: 1});
   pdf(['a.pdf'], {mode: 'words', ocr: 'never'});
+  const table = pdf('a.pdf', {mode: 'table', ocr: 'never', columns: ['Item', null], repeatedColumns: ['Item'], pages: [1, '3-'], crop: [0, 0, '99.5', 100], numberFormat: {thousands: ','}});
+  const drawn: bigint | undefined = (await inspect(table)).tables[0]?.drawn?.[0]?.page;
+  void drawn;
+  // @ts-expect-error only tables have a row of names
+  pdf('a.pdf', {mode: 'words', ocr: 'never', headerRow: 2});
+  // @ts-expect-error a box has four edges
+  pdf('a.pdf', {mode: 'table', ocr: 'never', crop: [0, 0, 100]});
   // @ts-expect-error rows are not left out by how a text ends
   csv('sales.csv', {leaveOut: {Invoice: {ends_with: 'x'}}});
   // @ts-expect-error a number format has no such rule

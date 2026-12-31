@@ -24,6 +24,9 @@ pub struct TableContents {
     /// a pointer from an element of the one before. Without any, the document is the record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arrays: Option<Vec<String>>,
+    /// Where the tables of PDF files are that have these columns. Only the first 1,000.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drawn: Vec<DrawnTable>,
     pub rows: usize,
     /// Rows that the binding says are not records. They are not counted in `rows`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -32,6 +35,20 @@ pub struct TableContents {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<KeyContents>,
     pub notes: Vec<Note>,
+}
+
+/// A table that is drawn on a page.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DrawnTable {
+    /// The numbers of its file, of its page in that, and of the table on the page, from 1.
+    pub file: usize,
+    pub page: usize,
+    pub table: usize,
+    /// How many it has, also of those with its headings.
+    pub rows: usize,
+    pub columns: usize,
+    /// Its left, top, right and bottom edges, in the units of the binding.
+    pub bbox: [String; 4],
 }
 
 /// What one column holds.

@@ -4,8 +4,11 @@
 //! `tests/fixtures/pdf_words.parity.json`. `tests/python_pdf.py` and
 //! `bindings/node/test/pdf.test.js` read the same file and compare with the same results.
 //! `pdf_inspect.pdf` and `pdf_inspect.parity.json` are the same for what `inspect` says of a file.
+//! `pdf_tables.pdf` and `pdf_tables.parity.json` are the same for its tables, with merged cells.
 //! Make these files again with `IRESIPHI_BLESS=1 cargo test --features pdf --test pdf_parity`.
 #![cfg(feature = "pdf")]
+#[path = "support/pdf_tables.rs"]
+mod drawn;
 #[path = "support/pdf.rs"]
 mod support;
 use iresiphi::model::*;
@@ -271,6 +274,85 @@ fn rust_reads_what_python_and_node_do() {
     let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
     if bless {
         std::fs::write(&golden, &written).unwrap();
+    }
+    let golden: Json = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+    assert_eq!(actual, golden);
+}
+
+/// What is read of the tables in `file`, with the settings that the others write in their own way.
+fn of_tables(file: &Path) -> Json {
+    let fields = [
+        ("Order", "string", false),
+        ("Price / Unit", "decimal", false),
+        ("Price / Total", "decimal", false),
+    ];
+    let mut case = drawn::Tables::new(b"", &[])
+        .typed(&fields)
+        .setting("units", json!("points"))
+        .setting("field_bboxes", json!(true))
+        .setting("header_rows", json!(2))
+        .setting("repeated_columns", json!(["Order"]))
+        .setting("leave_out", json!({"Order": {"starts_with": "Subtotal"}}))
+        .setting("pages", json!([1, "2-"]))
+        .setting("crop", json!([0, 0, "612.0", 700]))
+        .setting("vertical_strategy", json!("lines_strict"))
+        .setting("snap_tolerance", json!("2.5"))
+        .setting("number_format", json!({"thousands": ","}));
+    case.binding.path = vec![file.to_owned()].try_into().unwrap();
+    case.policy.allowed_read_roots = vec![file.parent().unwrap().into()];
+    let recipe = case.recipe();
+    let report = case.run();
+    let found = |case: &drawn::Tables| case.inspect(&["page", "table", "row"]);
+    let contents = found(&case);
+    let settings = json!(case.binding.settings);
+    let not_there = case.setting("table_index", json!(2));
+    json!({
+        "canonical_json": recipe.canonical_json().unwrap(),
+        "settings": settings,
+        "rows": report.tables["out"].iter().map(|row| json!(row)).collect::<Vec<_>>(),
+        "primary": placed(&report.evidence, "source"),
+        "source": {
+            "formats": report.manifest["sources"]["rows"]["formats"],
+            "tables": report.manifest["sources"]["rows"]["tables"],
+            "left_out": report.manifest["sources"]["rows"]["left_out"],
+        },
+        "contents": contents,
+        "table_index_2": failure(&not_there.run()),
+    })
+}
+
+#[test]
+fn rust_reads_the_tables_that_python_and_node_do() {
+    let (pdf, golden) = (fixture("pdf_tables.pdf"), fixture("pdf_tables.parity.json"));
+    let bless = std::env::var_os("IRESIPHI_BLESS").is_some();
+    let other = drawn::grid(&[50.0, 150.0, 250.0], &[100.0, 120.0, 140.0]) + &at(55, 114, "Note");
+    let (first, second) = (
+        drawn::merged_content(),
+        drawn::merged_content() + "1 0 0 1 0 -300 cm " + &other,
+    );
+    let document = pages(HELVETICA, &[("", &first), ("", &second)], &[]);
+    if bless {
+        std::fs::write(&pdf, &document).unwrap();
+    }
+    assert!(std::fs::read(&pdf).unwrap() == document, "the PDF changed");
+    let actual = of_tables(&pdf);
+    // These do not come from the file with the results.
+    let texts = |row: &Json| ["f0", "f1", "f2"].map(|name| row[name]["value"].clone());
+    let rows: Vec<_> = actual["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(texts)
+        .collect();
+    let once = [["A1", "2.00", "10.00"], ["A1", "1.00", "5.00"]];
+    assert_eq!(json!(rows), json!([once, once].concat()));
+    assert_eq!(
+        actual["source"]["tables"],
+        json!({"read": 2, "passed_over": 1})
+    );
+    if bless {
+        let written = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+        std::fs::write(&golden, written).unwrap();
     }
     let golden: Json = serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
     assert_eq!(actual, golden);

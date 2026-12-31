@@ -1,4 +1,4 @@
-// Words of a PDF, compared with what Rust and Python read. `tests/pdf_parity.rs` makes the
+// Words and tables of a PDF, compared with what Rust and Python read. `tests/pdf_parity.rs` makes the
 // file and the results that are compared here.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
@@ -121,6 +121,36 @@ test('inspect says what Rust and Python say', async () => {
     assert.deepEqual(plain(found), contents);
     assert.equal(typeof found.pages.groups[1].rotation, 'bigint');
   }
+});
+
+test('the tables of a PDF are those that Rust and Python read', async t => {
+  const drawn = JSON.parse(fs.readFileSync(path.join(fixtures, 'pdf_tables.parity.json'), 'utf8'));
+  const tables = (options = {}) => rsp.pdf(path.join(fixtures, 'pdf_tables.pdf'), {
+    mode: 'table', ocr: 'never', headerRows: 2, repeatedColumns: ['Order'], leaveOut: {Order: {starts_with: 'Subtotal'}},
+    pages: [1, '2-'], crop: [0, 0, '612.0', 700], verticalStrategy: 'lines_strict', snapTolerance: '2.5',
+    numberFormat: {thousands: ','}, ...options});
+  assert.deepEqual(tables().settings, drawn.settings);
+  const recipe = new rsp.Recipe(drawn.canonical_json);
+  t.after(() => recipe.close());
+  const read = binding => rsp.run(recipe, {rows: binding}, {policy: {evidence: 'full'}});
+  const result = await read(tables());
+  t.after(() => result.close());
+  assert.deepEqual([...result.rows('out')], typed(drawn.rows));
+  assert.deepEqual(placed(result.evidence(), 'source'), drawn.primary);
+  assert.deepEqual(plain(pick(result.manifest.sources.rows, Object.keys(drawn.source))), drawn.source);
+  assert.deepEqual(plain(await rsp.inspect(tables(), {key: ['page', 'table', 'row']})), drawn.contents);
+  await assert.rejects(read(tables({tableIndex: 2})), error => {
+    assert.deepEqual(pick(error.record, Object.keys(drawn.table_index_2)), drawn.table_index_2);
+    return true;
+  });
+  await assert.rejects(read(tables({snapTolerance: 2.5})), {code: 'NON_PORTABLE'});
+  assert.throws(() => words({tableIndex: 2}), {code: 'INVALID_BINDING'});
+  const every = {
+    headerRow: 1, columns: ['a', null], tableIndex: 1, withinBbox: [0, 0, 1, 1], outsideBbox: [0, 0, 1, 1],
+    horizontalStrategy: 'lines', joinTolerance: 1, intersectionTolerance: 1, edgeMinLength: 1, dateFormat: 'a',
+    timestampFormat: 'b', timezone: 'c'};
+  const names = Object.keys(every).map(name => name.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`));
+  assert.deepEqual(pick(tables(every).settings, names), Object.fromEntries(names.map((name, at) => [name, Object.values(every)[at]])));
 });
 
 test('a limit can be set', async t => {

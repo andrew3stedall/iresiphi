@@ -43,11 +43,11 @@ pub(super) struct OneByOne<'a, 'p> {
     left_out: usize,
     /// The numbers of the others, when they have some of their own.
     numbered: Numbered,
-    /// The position of the page that the next record is on, for a file with pages, and the
-    /// pages of those since the last part.
-    page: Option<u32>,
+    /// The position of the page that the next record is on, for a file with pages, with what it
+    /// is in there, and the same of those since the last part.
+    around: Vec<u32>,
     pages: Nest,
-    /// Where they are on their pages, when that is kept.
+    /// Where they are on their pages, or each of their fields, when that is kept.
     regions: Vec<Region>,
     /// Those that can be used.
     usable: usize,
@@ -66,7 +66,7 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             cut: 0,
             left_out: 0,
             numbered: Numbered::default(),
-            page: None,
+            around: Vec::new(),
             pages: Nest::default(),
             regions: Vec::new(),
             usable: 0,
@@ -89,24 +89,25 @@ impl<'a, 'p> OneByOne<'a, 'p> {
         self.numbered.push(self.rows - self.cut, number);
     }
 
-    /// Say that the next records are on the page at a position.
+    /// Say what the next records are in: the page at a position, and what `around` them is on it.
     #[cfg(feature = "pdf")]
-    pub(super) fn page(&mut self, page: u32) {
+    pub(super) fn within(&mut self, around: &[u32]) {
         self.end_page();
-        self.page = Some(page);
+        self.around = around.to_vec();
     }
 
-    /// Note the page of the records since the last one that was noted.
+    /// Note what the records are in since the last one that was noted.
     fn end_page(&mut self) {
         let rows = (self.rows - self.cut) as u32;
         let noted = self.pages.ends.last().copied().unwrap_or(0);
-        if let Some(page) = self.page.filter(|_| rows > noted) {
+        if !self.around.is_empty() && rows > noted {
             self.pages.ends.push(rows);
-            self.pages.around.push(page);
+            self.pages.around.extend_from_slice(&self.around);
         }
     }
 
-    /// Keep where the next record is on its page.
+    /// Keep where the next record is on its page, or where its next field is. All records have
+    /// equally many of these.
     #[cfg(feature = "pdf")]
     pub(super) fn region(&mut self, region: Region) {
         self.regions.push(region);
@@ -184,7 +185,11 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             file,
             rows,
             // A page has its own position, wherever a part of the file starts.
-            elements: if self.page.is_some() { 0 } else { rows as u32 },
+            elements: if self.around.is_empty() {
+                rows as u32
+            } else {
+                0
+            },
             nest: std::mem::take(&mut self.pages),
             numbered: std::mem::take(&mut self.numbered),
             regions: std::mem::take(&mut self.regions),

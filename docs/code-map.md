@@ -111,7 +111,11 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   `pdf/frame.rs` says where a page shows its content and turns places into the edges of a record,
   `pdf/glyphs.rs` takes the glyphs that a page shows, and whether it has images or invisible text,
   `pdf/fonts.rs` says how tall the text is, and `pdf/words.rs` puts the glyphs together into words,
-  lines and blocks. `pdf/look.rs` goes through a file for `inspect`, in place of `pdf.rs`. All are
+  lines and blocks. For tables, `pdf/rules.rs` takes the lines that a page draws, `pdf/area.rs`
+  says which words and lines are in the part of a page that is read, `pdf/grid.rs` makes the cells
+  between the lines, `pdf/tables.rs` gives them their text and the columns their names, and
+  `pdf/table_records.rs` makes the records of one source and says which tables it reads.
+  `pdf/look.rs` goes through a file for `inspect`, in place of `pdf.rs`. All are
   compiled only with the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
@@ -168,7 +172,8 @@ the order of the recipe and file by file, although they were read at the same ti
   CSV file into UTF-8.
 - `xlsx_place.rs` finds the cells of a workbook that a binding names by a sheet, a named
   range or a table.
-- `csv_settings.rs`, `xlsx_settings.rs` and `pdf_settings.rs` read the settings of a binding, and
+- `csv_settings.rs`, `xlsx_settings.rs` and `pdf_settings.rs` read the settings of a binding,
+  `table_settings.rs` those that only tables of a PDF have, and
   `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
   that the binding says is written another way.
@@ -323,10 +328,10 @@ result.
 `tests/pdf.rs`, `tests/pdf_files.rs`, for several files and several sources of one file,
 `tests/pdf_hostile.rs`, for files that are damaged, encrypted or made to take too much,
 `tests/pdf_inspect.rs`, for what `inspect` says of a file, `tests/pdf_modes.rs`, for lines and
-blocks, and `tests/pdf_pages.rs`, for the places on turned and cropped pages, need the `pdf`
-feature. They make their files with `tests/support/pdf.rs` and
-`tests/support/pdf_bytes.rs`, and `tests/pdf_feature.rs` checks what a build without the feature
-says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf` and `pdf_inspect.pdf`, which
+blocks, `tests/pdf_pages.rs`, for the places on turned and cropped pages, and
+`tests/pdf_tables.rs`, for tables with drawn lines, need the `pdf` feature. They make their files
+with `tests/support/pdf.rs`, `tests/support/pdf_tables.rs` and `tests/support/pdf_bytes.rs`, and `tests/pdf_feature.rs` checks what a build without the feature
+says. `tests/pdf_parity.rs` makes `tests/fixtures/pdf_words.pdf`, `pdf_inspect.pdf` and `pdf_tables.pdf`, which
 `tests/python_pdf.py` and `bindings/node/test/pdf.test.js` read too.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and

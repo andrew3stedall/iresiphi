@@ -95,7 +95,7 @@ Complete alphabetical index of every public class, method, property, top-level f
 | [`csv`, `json`, `ndjson`, `sqlite`, `xlsx`](builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite) | Function | Name the file a source is read from. `json` also reads bytes and parsed JSON. |
 | [`FieldLocation`, `FieldLocations`](classes/run-result.md#evidence) | Type | Where on a page of a PDF each field of an evidence record comes from. |
 | [`PdfPages`, `PageGroup`, `PageContent`](../pdf.md#see-what-a-file-has) | Type | What `inspect` says of the pages of a PDF. |
-| [`pdf`](builders/runtime-bindings-policy.md#pdf) | Function | *(Experimental)* Name PDF files whose words, lines or blocks a source reads. |
+| [`pdf`](builders/runtime-bindings-policy.md#pdf) | Function | *(Experimental)* Name PDF files whose words, lines, blocks or table rows a source reads. |
 | [`plan`](functions/README.md#plan) | Function | Create a deferred [`Pipeline`](classes/pipeline.md) without touching sources. |
 | [`policy`](builders/runtime-bindings-policy.md#policy) | Function | Set what a run may read and write, and its limits. |
 | [`read_bundle`](functions/README.md#read_bundle) | Function | Read a committed output directory bundle into exact Python row dicts. |

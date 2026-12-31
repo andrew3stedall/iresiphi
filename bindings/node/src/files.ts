@@ -223,10 +223,8 @@ export function sqlite(path: string, options: {table?: string; timezone?: string
   return file(path, 'sqlite', {table, timezone});
 }
 
-/** How a PDF is read. */
-export type PdfOptions = {
-  /** What is a record: each word, line or block. */
-  mode: 'words' | 'lines' | 'blocks';
+/** How a PDF is read, whatever its records are. */
+type PdfText = {
   /** Only text that the file itself has is read. */
   ocr: 'never';
   /** Whether the evidence says where on the page each field comes from. It does unless this is false, which takes less memory. */
@@ -235,16 +233,79 @@ export type PdfOptions = {
   units?: 'points' | 'normalized';
 };
 
+/** A whole number, or the text of a decimal such as `'2.5'`. A number with a fraction is refused, as it is not exact. */
+export type Length = number | string;
+
+/** The left, top, right and bottom edges, from the top left of the visible page, in `units`. */
+export type Box = readonly [Length, Length, Length, Length];
+
+/** Which tables of a PDF are read, and how. */
+export type PdfTableOptions = PdfText & {
+  /** Each row of a table whose cells are divided by lines is a record. */
+  mode: 'table';
+  /** The first row with names, from 1. The rows above it are not read. */
+  headerRow?: number;
+  /** How many rows the names have. A heading over several columns is joined to those below it, as `Price / Unit`. */
+  headerRows?: number;
+  /** The names of all columns from the left, for tables without a row of names. `null` is a column that is not read. */
+  columns?: readonly (string | null)[];
+  /** The columns in which each row that a merged cell covers has its value. In others only the first has it. */
+  repeatedColumns?: readonly string[];
+  leaveOut?: LeaveOut;
+  /** Numbers, and ranges such as `'2-5'` or `'3-'`. All pages when left out. */
+  pages?: readonly (number | string)[];
+  /** Read only this table of each page, from 1. */
+  tableIndex?: number;
+  /** Read only what is in this box, and cut lines at its edges. */
+  crop?: Box;
+  /** Read only words and lines that are completely in this box. */
+  withinBbox?: Box;
+  /** Read only words and lines that are completely outside of this box. */
+  outsideBbox?: Box;
+  /** `lines_strict` leaves out the sides of colored areas. */
+  verticalStrategy?: 'lines' | 'lines_strict';
+  horizontalStrategy?: 'lines' | 'lines_strict';
+  /** In points, 3 when left out: lines so close beside each other are one, */
+  snapTolerance?: Length;
+  /** lines with such a gap go on with each other, */
+  joinTolerance?: Length;
+  /** lines that end so far from another one still meet it, */
+  intersectionTolerance?: Length;
+  /** and shorter lines do not count. */
+  edgeMinLength?: Length;
+} & Formats;
+
+/** How a PDF is read. */
+export type PdfOptions = PdfTableOptions | PdfText & {
+  /** What is a record: each word, line or block. */
+  mode: 'words' | 'lines' | 'blocks';
+};
+
 /**
- * The words, lines or blocks of PDF files, each a record with its page and its box.
+ * The words, lines or blocks of PDF files, or the rows of their tables, each a record with its
+ * page and its box.
  *
  * Experimental. Invisible text is left out, so a scan that was made searchable gives no
- * records and no error. See docs/pdf.md.
+ * words and no error. See docs/pdf.md.
  */
 export function pdf(path: Files, options: PdfOptions): Binding {
-  const {mode, ocr, fieldBboxes = true, units = 'points'} = checked(options, ['mode', 'ocr', 'fieldBboxes', 'units']);
-  return file(path, 'pdf', {mode, ocr, field_bboxes: fieldBboxes, units});
+  const {mode, ocr, fieldBboxes = true, units = 'points', ...others} = checked(options, [
+    'mode', 'ocr', 'fieldBboxes', 'units', ...options.mode === 'table' ? [...tableAllowed, ...formatsAllowed] : []]);
+  const settings = {mode, ocr, field_bboxes: fieldBboxes, units};
+  if (options.mode !== 'table') return file(path, 'pdf', settings);
+  const table = others as Omit<PdfTableOptions, keyof PdfText | 'mode'>;
+  return file(path, 'pdf', {
+    ...settings, header_row: table.headerRow, header_rows: table.headerRows, columns: table.columns,
+    repeated_columns: table.repeatedColumns, leave_out: table.leaveOut, pages: table.pages, table_index: table.tableIndex,
+    crop: table.crop, within_bbox: table.withinBbox, outside_bbox: table.outsideBbox,
+    vertical_strategy: table.verticalStrategy, horizontal_strategy: table.horizontalStrategy,
+    snap_tolerance: table.snapTolerance, join_tolerance: table.joinTolerance,
+    intersection_tolerance: table.intersectionTolerance, edge_min_length: table.edgeMinLength, ...written(table)});
 }
+const tableAllowed = [
+  'headerRow', 'headerRows', 'columns', 'repeatedColumns', 'leaveOut', 'pages', 'tableIndex', 'crop', 'withinBbox',
+  'outsideBbox', 'verticalStrategy', 'horizontalStrategy', 'snapTolerance', 'joinTolerance', 'intersectionTolerance',
+  'edgeMinLength'];
 
 /** Bind a PostgreSQL table by Unix socket path or PostgreSQL URI. TCP requires an explicit database target allowlist. */
 export const postgres = (socket: string, options: {

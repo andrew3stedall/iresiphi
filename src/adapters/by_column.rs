@@ -28,7 +28,7 @@ mod workbook;
 mod xml_text;
 
 #[cfg(feature = "pdf")]
-pub(super) use pdf::look as look_at_pdf;
+pub(super) use pdf::{RowSeen, look as look_at_pdf};
 
 use super::{
     bindings::{binding_identity, check_settings},
@@ -650,6 +650,8 @@ struct ReadOf {
     /// How many records a database says each source has. Empty for other files.
     counts: Vec<usize>,
     unread_columns: Vec<UnreadNames>,
+    /// Only of a PDF whose tables are read.
+    tables: Option<super::TablesRead>,
     object_version: Option<serde_json::Value>,
 }
 
@@ -664,6 +666,7 @@ impl ReadOf {
             workbook: None,
             counts: Vec::new(),
             unread_columns: Vec::new(),
+            tables: None,
             object_version: None,
         }
     }
@@ -890,6 +893,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                 parse_us,
                 workbook: None,
                 counts: Vec::new(),
+                tables: None,
                 unread_columns,
                 object_version: None,
             });

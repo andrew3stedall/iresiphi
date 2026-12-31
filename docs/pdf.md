@@ -1,6 +1,6 @@
 # PDF sources
 
-A source can be the words, lines or blocks of one or more PDF files. The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
+A source can be the words, lines or blocks of one or more PDF files, or [the rows of their tables](#tables). The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
 
 PDF sources are experimental. The Python wheels and the Node package read them. A Rust program turns on the optional `pdf` feature:
 
@@ -27,7 +27,7 @@ The [Python reference](wiki/builders/runtime-bindings-policy.md#pdf) has an exam
 
 | Setting | Values | Meaning |
 | --- | --- | --- |
-| `mode` | `"words"`, `"lines"` or `"blocks"`, required | What each record is. See [What a record has](#what-a-record-has) |
+| `mode` | `"words"`, `"lines"`, `"blocks"` or `"table"`, required | What each record is. See [What a record has](#what-a-record-has) and, for the settings that only tables have, [Tables](#tables) |
 | `ocr` | `"never"`, required | Read only the text that the file has. The default will be `"auto"`, which does not work yet, so leaving it out fails with `UNSUPPORTED_OPERATION`, as do `"auto"` and `"always"` |
 | `field_bboxes` (`fieldBboxes` in TypeScript) | `true` (default), `false` | Whether each record keeps its place on the page for the evidence. The places count toward `limits.retained_bytes` |
 | `units` | `"points"` (default), `"normalized"` | What the edges of a record are measured in. See [Places on a page](#places-on-a-page) |
@@ -58,6 +58,102 @@ The size is that of the [visible page](#places-on-a-page) after it is turned. It
 When pages would give no records because they are scans or have only invisible text, the note `PAGES_NOT_READ` says how many, and where the first are. The report lists at most 10,000 groups, and the note `PAGES_NOT_LISTED` says when there are more. The totals are always those of all pages. `inspect` reads as many records as the largest of `anchor_rows`, `component_rows` and `lookup_rows` allows.
 
 Images are found without being unpacked, so one that is damaged counts too. Any image that is at least partly on the page counts, also a small logo, one that is covered, and one that a clipping path cuts off. Images in patterns, masks and the letters of a font do not count, and neither do drawings that are made of lines.
+
+## Tables
+
+With `mode="table"`, each row of a table is a record, and a field reads a column by its name. This table has lines around its cells:
+
+| Item | Qty | Amount |
+| --- | --- | --- |
+| Hex bolt | 4 | 1,250.50 |
+| Washer | 10 | 3.00 |
+
+```python
+class Line(rsp.Record, identity=["page", "table", "row"]):
+    page = rsp.integer()
+    table = rsp.integer()
+    row = rsp.integer()
+    item = rsp.text("Item")
+    amount = rsp.decimal("Amount")
+
+rsp.pdf("invoice.pdf", mode="table", ocr="never", number_format={"thousands": ","})
+```
+
+**Only tables with drawn lines are read.** There have to be lines, or colored areas, between the columns and between the rows. A table that is set apart only by space is not found yet: use the words or lines mode for it. A table that goes on over several pages is a table on each of them.
+
+Beside its columns, a table has `file`, `page`, `table` and `row`, all `int64`. `table` counts the tables of a page from the top down, also those that are not read. `row` counts the rows of the table with its headings, so the first record is usually row 2. If the table itself has a column with one of these names and the recipe reads that name, the run fails: name the columns with `columns`.
+
+A cell without text is null. Texts in one cell are joined with a space, also when they are on several lines.
+
+### Column names
+
+| Setting | Meaning |
+| --- | --- |
+| `header_row` | The first row with names, from 1, which is the default. Rows above it, such as a title, are not read |
+| `header_rows` | How many rows the names have. 1 by default |
+| `columns` | The names of all columns from the left, in place of `header_row` and `header_rows`. `None` is a column that is not read. All rows are then records. A table with another number of columns is not read |
+
+With `header_rows=2`, a heading over several columns is joined to those below it, and a heading that covers both rows is one name:
+
+```text
++-------+---------------+
+|       |     Price     |
+| Order +-------+-------+      Order,  Price / Unit,  Price / Total
+|       | Unit  | Total |
++-------+-------+-------+
+```
+
+A name that several columns have, and a heading that reaches below the rows with the names, fail with `INVALID_PDF` when the recipe reads such a column.
+
+### Merged cells
+
+**What a merged cell says counts once.** It is the value of the first row and the first column that the cell covers, and the others are null. So no amount is added up twice, and a field that is not `nullable` fails with `NULL_REQUIRED`.
+
+To have the value in every row that the cell covers, name the column in `repeated_columns`:
+
+```python
+rsp.pdf("orders.pdf", mode="table", ocr="never", header_rows=2, repeated_columns=["Order"])
+```
+
+The evidence of each of these rows points to the whole merged cell. A value is never repeated over columns.
+
+### Rows that are not records
+
+`leave_out` names rows such as subtotals by what a column holds, as for [CSV and Excel files](wiki/builders/runtime-bindings-policy.md#json-ndjson-csv-xlsx-and-sqlite): `leave_out={"Item": {"starts_with": "Subtotal"}}`. The manifest counts them in `left_out`. A merged cell counts as text of its first column, and of all its rows when the column is in `repeated_columns`.
+
+No row is left out by itself. These fail with `INVALID_PDF`, and the message names the page, table and row:
+
+- a row that is one cell across the whole table, such as a title or a remark. Leave it out by its text in the first column
+- a row with text that is in no closed cell
+- text that goes over the line between two columns, when the recipe reads one of them
+
+### Which tables are read
+
+Every table that has all columns the recipe and the binding name is read. Other tables are passed over, and the manifest counts both in `tables`: `{"read": 3, "passed_over": 1}`. **A table without the names that is as wide as one that is read fails** with `INVALID_PROJECTION`, because it may be the rest of that table on the next page. Name the columns with `columns`, or leave the table out:
+
+| Setting | Meaning |
+| --- | --- |
+| `pages` | Which pages of each file are read: numbers and ranges such as `[1, "3-5", "8-"]`, in order. Others are not looked at |
+| `table_index` | Read only this table of each page, from 1. A page that does not have it, or where it lacks a column, fails |
+| `crop` | Read what is in this box: `[left, top, right, bottom]`, in `units`. A word counts by its middle, and lines are cut at the edges |
+| `within_bbox` | Read only words and lines that are completely in this box |
+| `outside_bbox` | Read only words and lines that are completely outside of this box |
+
+A file without any table fails with `INVALID_PDF`, and one where no table has the columns with `INVALID_PROJECTION`. `inspect` lists the tables that have the same columns together, with where each is in `drawn`.
+
+### How the lines are found
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `vertical_strategy`, `horizontal_strategy` | `"lines"` | `"lines"` takes drawn lines, thin rectangles and the sides of colored areas. `"lines_strict"` leaves out the sides of colored areas, for a table whose shading does not follow its cells |
+| `snap_tolerance` | 3 | Lines beside each other that are at most so far apart are one line |
+| `join_tolerance` | 3 | Lines with at most such a gap between them go on with each other |
+| `intersection_tolerance` | 3 | A line that ends at most so far from another one meets it |
+| `edge_min_length` | 3 | Shorter lines do not count |
+
+The tolerances are always in points, from 0 to 100. Like the edges of a box, they are whole numbers or decimals written as text, such as `"2.5"`. Python takes a `Decimal` too. A `float` is refused.
+
+White and dashed lines count. Lines that are transparent, clipped off or beside the page do not, and neither do lines in patterns. Where at least two lines across a table end at the same place without a line there, as on many invoices, the table is closed at that place. A table with rounded corners that are larger than the tolerances can stay open: raise `intersection_tolerance`.
 
 ## Several files
 
@@ -133,6 +229,8 @@ Letters that are joined in one glyph, such as `ﬁ` and `ﬄ` (U+FB00 to U+FB06)
 
 ## What is not read
 
+With `mode="table"`, text beside the tables is not read either.
+
 **Invisible text is skipped.** Programs that make a scan searchable put the recognized words behind the picture as invisible text. Such a file gives no words at all, and the run does not fail. If a source has fewer records than you expect, check whether the file is a scan.
 
 Text that lies outside the [visible page](#places-on-a-page) is skipped too. Text that is on the page but covered, or cut off by a clipping path, is read.
@@ -154,7 +252,7 @@ A small PDF can unpack to any size, and one that is made to do harm does. These 
 | --- | --- | --- |
 | `pdf_pages` | 100,000 | The pages of one file |
 | `pdf_stream_bytes` | 256 MiB | What the tables of one file unpack to, with 64 bytes for each object they list and 32 for each that is packed with others. And by itself, for each page: its content, each form each time that it is drawn, with 1 KiB more, the fonts and other data that it can use, at least 256 bytes for each use of a font, color, image, form, pattern, shading or graphics state, and what is kept while it is drawn, such as the points of a long path. Data that takes more memory once it is read counts as that, and data that is read several times counts each time. So does the search for the ends of images that are in the content itself |
-| `pdf_tokens` | 250,000 | The bytes of text that one page shows, as its content has them. Many fonts take two for each letter. Text that also cuts out a shape counts 16 times |
+| `pdf_tokens` | 250,000 | The bytes of text that one page shows, as its content has them. Many fonts take two for each letter. Text that also cuts out a shape counts 16 times. For tables, also by itself, the crossings of the lines on a page and the cells that they can make |
 
 Images are not unpacked, so a large scan counts only toward `file_bytes`. Pages are read on several threads, and each has its own page, so the memory of a run can be several times `pdf_stream_bytes`. A run stops soon after it is cancelled: before the next file, page or packed object.
 
@@ -171,7 +269,7 @@ For files that you do not trust, run Iresiphi in a process that the system limit
 
 ## Evidence
 
-A record is located as `page:2 word:14`, `page:2 line:3` or `page:2 block:1`, with the file before it when the source has [several](#several-files). Evidence also says where on the page each field comes from, for the lines, lookup candidates and detail records that the evidence level keeps:
+A record is located as `page:2 word:14`, `page:2 line:3`, `page:2 block:1` or `page:2 table:1 row:7`, with the file before it when the source has [several](#several-files). Evidence also says where on the page each field comes from, for the lines, lookup candidates and detail records that the evidence level keeps:
 
 ```json
 "field_locations": {
@@ -179,4 +277,4 @@ A record is located as `page:2 word:14`, `page:2 line:3` or `page:2 block:1`, wi
 }
 ```
 
-`bbox` has the left, top, right and bottom edges, as in the columns. Sources that are not PDF files have no `field_locations`.
+`bbox` has the left, top, right and bottom edges, as in the columns. For a table it is that of the cell, and of the whole row for `file`, `page`, `table` and `row`. Sources that are not PDF files have no `field_locations`.

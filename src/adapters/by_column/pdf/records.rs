@@ -1,25 +1,29 @@
 //! The records that one source makes of the words on the pages of a PDF: its words, lines or
-//! blocks. The words are the same for every source, and what each keeps of them is its own.
+//! blocks, or with `table_records.rs` the rows of its tables. What a page shows is the same for
+//! every source, and what each keeps of it is its own.
 use super::super::super::{
     budgets::limit,
     loading::Panic,
-    pdf_settings::{PdfColumn, PdfMode, PdfSettings},
+    pdf_settings::{PdfColumn, PdfFields, PdfMode, PdfSettings},
 };
 use super::super::Checked;
 use super::super::one_by_one::{After, OneByOne, Wrong};
 use super::super::pieces::Scanned;
 use super::super::takes::{Take, boxed};
+use super::document::Seen;
 use super::frame::Frame;
+use super::table_records::{Reads, Tally};
 use super::words::Word;
 use crate::columns::{Form, PageUnits, Part, Region};
 use crate::model::*;
 use std::borrow::Cow;
+use std::sync::atomic::AtomicBool;
 
 /// What a source reads of a PDF.
 pub(super) struct Wanted {
     pub(super) settings: PdfSettings,
     /// What each of its fields reads.
-    pub(super) columns: Vec<PdfColumn>,
+    pub(super) fields: PdfFields,
     /// The position of the file in the source.
     pub(super) file: usize,
     /// The most records that the source may have.
@@ -42,6 +46,8 @@ enum State {
 pub(super) struct Records<'a> {
     wanted: &'a Wanted,
     records: OneByOne<'a, 'a>,
+    /// What was found of the tables, when it reads those.
+    tally: Tally,
     state: State,
 }
 
@@ -50,6 +56,7 @@ impl<'a> Records<'a> {
         Self {
             wanted,
             records,
+            tally: Tally::default(),
             state: State::Reading,
         }
     }
@@ -62,30 +69,64 @@ impl<'a> Records<'a> {
         matches!(self.state, State::Reading).then_some(self)
     }
 
+    /// Whether it reads the page at a position.
+    pub(super) fn reads(&self, page: usize) -> bool {
+        self.wanted.settings.reads_page(page)
+    }
+
+    pub(super) fn reads_tables(&self) -> bool {
+        self.wanted.settings.mode == PdfMode::Table
+    }
+
     /// Say that nothing can be read from here on.
     pub(super) fn stop(&mut self, error: Box<Error>, panic: Option<Panic>) {
         self.state = State::Stopped(error, panic);
     }
 
     /// Add what the source reads of the page at a position.
-    pub(super) fn page(&mut self, page: usize, frame: &Frame, words: &[Word]) {
-        match self.add(page, frame, words) {
-            Ok(()) if self.records.usable() > self.wanted.most => self.state = State::Enough,
+    pub(super) fn page(&mut self, page: usize, seen: &Seen, limits: &Limits, cancel: &AtomicBool) {
+        let added = match &self.wanted.fields {
+            PdfFields::OfText(columns) => self.add(page, &seen.frame, &seen.words, columns),
+            PdfFields::OfTables(fields) => {
+                let settings = &self.wanted.settings;
+                let tables = settings.tables.as_ref();
+                let reads = Reads {
+                    settings,
+                    tables: tables.expect("this mode has settings for tables"),
+                    fields,
+                    file: self.wanted.file,
+                    most: self.wanted.most,
+                };
+                let (records, tally) = (&mut self.records, &mut self.tally);
+                reads.page(page, seen, records, tally, (limits, cancel))
+            }
+        };
+        match added {
+            Ok(()) if self.records.usable() > self.wanted.most => {
+                self.tally.enough();
+                self.state = State::Enough;
+            }
             Ok(()) => {}
             Err(error) => self.stop(error, None),
         }
     }
 
-    fn add(&mut self, page: usize, frame: &Frame, words: &[Word]) -> Checked<()> {
+    fn add(
+        &mut self,
+        page: usize,
+        frame: &Frame,
+        words: &[Word],
+        columns: &[PdfColumn],
+    ) -> Checked<()> {
         let Wanted {
             settings,
-            columns,
             file,
             most,
             longest,
+            ..
         } = self.wanted;
         let records = &mut self.records;
-        records.page(page as u32);
+        records.within(&[page as u32]);
         for record in records_of(words, settings.mode) {
             records.number(number(settings.mode, &record[0]).into());
             let region = region(page, frame, record, settings.units);
@@ -103,13 +144,14 @@ impl<'a> Records<'a> {
     }
 
     /// What the source has of the pages. None when they do not count.
-    pub(super) fn finish(self) -> Option<(Part, Scanned)> {
+    pub(super) fn finish(self) -> Option<(Part, Scanned, Tally)> {
         let (stop, panic) = match self.state {
             State::Reading | State::Enough => (None, None),
             State::GaveUp => return None,
             State::Stopped(error, panic) => (Some(error), panic),
         };
-        Some(self.records.into_piece(stop, panic))
+        let (part, scanned) = self.records.into_piece(stop, panic);
+        Some((part, scanned, self.tally))
     }
 }
 
@@ -120,6 +162,7 @@ pub(super) fn number(mode: PdfMode, word: &Word) -> u32 {
         PdfMode::Words => word.word,
         PdfMode::Lines => word.line,
         PdfMode::Blocks => word.block,
+        PdfMode::Table => unreachable!("a row of a table is no part of the text"),
     }
 }
 
@@ -195,6 +238,7 @@ pub(super) fn value(
         PdfColumn::Line => first.line.to_string().into(),
         PdfColumn::Word => first.word.to_string().into(),
         PdfColumn::Text => joined(words, longest)?,
+        PdfColumn::Table | PdfColumn::Row => unreachable!("only a table has these"),
         PdfColumn::Edge(edge) => region.edge_text(edge).into(),
         // Nothing was recognized, so there is nothing to be sure of.
         PdfColumn::Confidence => return Ok(None),

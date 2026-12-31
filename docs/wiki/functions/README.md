@@ -57,6 +57,7 @@ A `dict` with `adapter`, the number of `files`, and `tables`. For PDF files it a
 | --- | --- |
 | `sheet`, `table`, `arrays` | Which sheet, database table or JSON level it is. `arrays` is the path to the records, as `array` and `nested` of [`source`](../writing/records-and-sources.md) take it: `["/lines"]` is `array="/lines"`, `["/invoices", "/lines"]` is a `nested` source, and `[]` is the document itself. |
 | `ranges` | The named ranges and Excel tables on a sheet, each of which `xlsx` takes as its `range`. Not given for a sheet without any. |
+| `drawn` | Where the tables of PDF files are that have these columns: the `file`, `page` and `table`, how many `rows` and `columns` each has, and its `bbox`. At most the first 1,000. |
 | `rows`, `left_out` | How many records there are, and how many rows `leave_out` removed. |
 | `columns` | See below. |
 | `key` | Whether the `key` is `unique`, how many rows are `repeated` or have a `blank` part, and the `places` of the first repeated ones. Only on a table that has every column of the key. |
@@ -73,7 +74,7 @@ Each column has:
 | `blank`, `distinct` | Rows with nothing in the column, and how many different values it has. |
 | `samples` | The first three different values, where the policy allows them. |
 
-The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ` and `PAGES_NOT_LISTED` (for PDF files), and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
+The codes in `notes` are `POSSIBLE_TOTAL`, `HEADER_ROW`, `DUPLICATE_HEADER`, `ONE_COLUMN`, `BLANK_LINE`, `UNEVEN_ROW`, `AMBIGUOUS_NUMBER`, `COLUMN_NOT_IN_EVERY_FILE`, `MISSING_ARRAY`, `FORMULA_CACHE_UNCERTAIN`, `MERGED_CELLS`, `PAGES_NOT_READ`, `PAGES_NOT_LISTED`, `NO_TABLE`, `TABLES_NOT_LISTED`, `HEADER_ROWS`, `ROW_ACROSS_TABLE`, `WORDS_NOT_IN_CELLS` and `TEXT_ACROSS_LINE` (for PDF files), and `SCHEMA_ONLY` (emitted for Snowflake tables, where inspection reports schema without scanning rows).
 
 ### Usage Notes
 

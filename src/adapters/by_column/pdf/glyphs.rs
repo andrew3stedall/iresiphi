@@ -1,8 +1,10 @@
 //! Go through the drawing of a page, and take the glyphs that it shows with their places. Says also
-//! whether it has images, and text that is not to be seen.
+//! whether it has images, and text that is not to be seen. The lines that it draws are only taken
+//! when a source reads tables.
 use super::super::super::check_cancel;
 use super::fonts::Fonts;
 use super::frame::{Frame, snap, snap_point};
+use super::rules::{Rule, Rules};
 use super::unsupported;
 use super::words::is_blank;
 use crate::model::*;
@@ -41,15 +43,18 @@ pub(super) struct Drawing {
     pub(super) has_images: bool,
     /// Whether it has text that is not to be seen, of which nothing else is kept.
     pub(super) has_invisible_text: bool,
+    /// Its level and upright lines, when they are asked for.
+    pub(super) rules: Vec<Rule>,
 }
 
 /// Draw a page with this `content`, and leave out what is beside its visible area. The page itself
-/// would unpack its content again, and keep it.
+/// would unpack its content again, and keep it. Its lines are taken into `rules`, if that is there.
 pub(super) fn of_page<'a>(
     page: &Page<'a>,
     content: &[u8],
     frame: &Frame,
     fonts: &mut Fonts<'a>,
+    rules: Option<Rules<'_>>,
     cancel: &AtomicBool,
 ) -> Result<Drawing> {
     let visible = frame.visible();
@@ -62,7 +67,9 @@ pub(super) fn of_page<'a>(
             glyphs: Vec::new(),
             has_images: false,
             has_invisible_text: false,
+            rules: Vec::new(),
         },
+        rules,
         visible,
         cancel,
         error: None,
@@ -77,14 +84,19 @@ pub(super) fn of_page<'a>(
     interpret_page(page, &mut context, &mut shown);
     match shown.error {
         Some(error) => Err(error),
-        None => Ok(shown.drawing),
+        None => Ok(Drawing {
+            rules: shown.rules.map_or_else(Vec::new, |rules| rules.found),
+            ..shown.drawing
+        }),
     }
 }
 
-/// Takes the glyphs of a page, and of what else it draws only whether there is any.
+/// Takes the glyphs of a page and maybe its lines, and of what else it draws only whether there
+/// is any.
 struct Shown<'f, 'a> {
     fonts: &'f mut Fonts<'a>,
     drawing: Drawing,
+    rules: Option<Rules<'f>>,
     visible: Rect,
     cancel: &'f AtomicBool,
     error: Option<Error>,
@@ -204,16 +216,27 @@ impl<'a> Device<'a> for Shown<'_, 'a> {
         self.error = taken.err();
     }
 
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
-    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+        if let Some(rules) = self.rules.as_mut().filter(|_| self.error.is_none()) {
+            self.error = rules.draw(path, &props, mode).err();
+        }
+    }
+    fn push_clip_path(&mut self, clip: &ClipPath) {
+        if let Some(rules) = &mut self.rules {
+            rules.push_clip(&clip.path);
+        }
+    }
     fn push_transparency_group(
         &mut self,
-        _: f32,
+        opacity: f32,
         _: Option<SoftMask<'a>>,
         _: BlendMode,
         _: bool,
         _: bool,
     ) {
+        if let Some(rules) = &mut self.rules {
+            rules.push_group(opacity);
+        }
     }
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
         if self.error.is_none() {
@@ -229,6 +252,14 @@ impl<'a> Device<'a> for Shown<'_, 'a> {
         let is_flat = props.transform.determinant() == 0.0;
         self.drawing.has_images = place.is_finite() && !is_flat && self.shows(place);
     }
-    fn pop_clip(&mut self) {}
-    fn pop_transparency_group(&mut self) {}
+    fn pop_clip(&mut self) {
+        if let Some(rules) = &mut self.rules {
+            rules.pop_clip();
+        }
+    }
+    fn pop_transparency_group(&mut self) {
+        if let Some(rules) = &mut self.rules {
+            rules.pop_group();
+        }
+    }
 }

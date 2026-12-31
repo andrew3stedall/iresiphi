@@ -167,6 +167,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     parse_us: micros(parsing),
                     workbook: records.workbook,
                     counts: records.counts,
+                    tables: None,
                     unread_columns: records.unread_columns,
                     object_version,
                 }],

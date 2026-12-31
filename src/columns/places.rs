@@ -155,7 +155,8 @@ pub(crate) struct FilePlaces {
     pub(crate) counts_elements: bool,
     /// How many of its elements the binding says are no records.
     pub(crate) left_out: usize,
-    /// Where each record is on its page. Empty when that is not known or not kept.
+    /// Where each record is on its page, or each of its fields when they are apart. Empty when
+    /// that is not known or not kept.
     pub(crate) regions: Vec<Region>,
 }
 
@@ -235,7 +236,7 @@ pub(crate) struct Places {
     numbered: Numbered,
     /// How many elements of each file of the source are no records.
     left_out: Vec<usize>,
-    /// Where each record is on its page, when that is kept.
+    /// Where each record is on its page, or each of its fields, when that is kept.
     regions: Vec<Region>,
     rows: usize,
 }
@@ -304,9 +305,11 @@ impl Places {
         }
     }
 
-    /// Where record `index` is on its page.
-    pub(super) fn region(&self, index: usize) -> Option<Region> {
-        self.regions.get(index).copied()
+    /// Where record `index` is on its page: one place for all of its fields, or one for each.
+    pub(super) fn regions(&self, index: usize) -> &[Region] {
+        // Every record has equally many.
+        let each = self.regions.len() / self.rows.max(1);
+        &self.regions[index * each..][..each]
     }
 
     pub(crate) fn rows(&self) -> usize {

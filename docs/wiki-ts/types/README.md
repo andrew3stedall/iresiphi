@@ -193,11 +193,22 @@ export interface Note {
   places?: string[];
 }
 
+// A table on a page of a PDF
+export interface DrawnTable {
+  file: bigint;
+  page: bigint;
+  table: bigint;
+  rows: bigint;
+  columns: bigint;
+  bbox: string[];
+}
+
 export interface TableContents {
   sheet?: string;
   table?: string;
   ranges?: string[];
   arrays?: string[];
+  drawn?: DrawnTable[]; // only for tables of PDF files
   rows: bigint;
   left_out?: bigint;
   columns: ColumnContents[];

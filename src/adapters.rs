@@ -35,6 +35,7 @@ mod snapshots;
 #[cfg(feature = "snowflake")]
 mod snowflake;
 mod sqlite;
+mod table_settings;
 mod values;
 mod xlsx;
 mod xlsx_package;
@@ -46,7 +47,7 @@ mod xlsx_values;
 pub(crate) use column_rows::in_columns;
 pub use contents::{Contents, inspect, inspect_with_cancel};
 pub use contents_pages::{PageContent, PageGroup, PdfPages};
-pub use contents_table::{ColumnContents, KeyContents, Note, TableContents};
+pub use contents_table::{ColumnContents, DrawnTable, KeyContents, Note, TableContents};
 pub use materialize::{read_sources, read_sources_observed};
 pub(crate) use pdf_settings::check_pdf_binding;
 pub use readings::{Nearly, Reading, Stored};
@@ -107,6 +108,9 @@ pub struct SourceRead {
     /// Distinct input column names that no declared field reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_columns: Option<UnreadColumns>,
+    /// The tables of PDF files, when their rows are the records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tables: Option<TablesRead>,
     /// Rows that were not read as records, when the binding declares any to leave out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_out: Option<usize>,
@@ -139,6 +143,23 @@ pub struct UnreadColumns {
     /// The count is a lower bound when the bounded name collection filled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+}
+
+/// How many tables of PDF files were read.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct TablesRead {
+    pub read: usize,
+    /// Those that do not have the columns that are read, and are not as wide as those that do.
+    pub passed_over: usize,
+}
+
+impl TablesRead {
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            read: self.read + other.read,
+            passed_over: self.passed_over + other.passed_over,
+        }
+    }
 }
 
 /// What was read of one file of a source that has several.

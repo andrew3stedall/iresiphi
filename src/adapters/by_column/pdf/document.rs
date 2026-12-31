@@ -1,11 +1,12 @@
 //! An open PDF, whose pages can be read in any order and on any thread: the words on each, which
-//! are the same for every source that reads the file, and whether it has images or text that is
-//! not to be seen.
+//! are the same for every source that reads the file, its lines if one reads tables, and whether it
+//! has images or text that is not to be seen.
 use super::super::super::check_cancel;
 use super::containers::{self, encrypted, has_room_for, not_a_pdf};
 use super::fonts::Fonts;
 use super::frame::Frame;
 use super::reach::Sizes;
+use super::rules::{Rule, Rules};
 use super::unpacked::Room;
 use super::weigh;
 use super::words::{self, Word};
@@ -44,6 +45,8 @@ pub(super) struct Seen {
     pub(super) frame: Frame,
     /// Its words in the order in which they are read.
     pub(super) words: Vec<Word>,
+    /// The lines that can be those of a table, when they were asked for.
+    pub(super) rules: Vec<Rule>,
     pub(super) has_images: bool,
     pub(super) has_invisible_text: bool,
 }
@@ -82,11 +85,12 @@ impl Document {
         }
     }
 
-    /// What the page at a position shows.
+    /// What the page at a position shows, also its lines when it `takes_rules`.
     pub(super) fn page<'p>(
         &'p self,
         page: usize,
         kept: &mut Kept<'p>,
+        takes_rules: bool,
         limits: &Limits,
         cancel: &AtomicBool,
     ) -> Result<Seen> {
@@ -106,9 +110,12 @@ impl Document {
                 (kept.fonts, kept.taken) = (Fonts::new(), weighed.kept);
             }
             kept.fonts.start_page(page, weighed.fonts, cancel)?;
-            let drawing = glyphs::of_page(page, &weighed.content, &frame, &mut kept.fonts, cancel)?;
+            let rules = takes_rules.then(|| Rules::new(&frame, room.most, cancel));
+            let (content, fonts) = (&weighed.content, &mut kept.fonts);
+            let drawing = glyphs::of_page(page, content, &frame, fonts, rules, cancel)?;
             Ok(Seen {
                 words: words::in_order(drawing.glyphs)?,
+                rules: drawing.rules,
                 has_images: drawing.has_images,
                 has_invisible_text: drawing.has_invisible_text,
                 frame,

@@ -1,4 +1,4 @@
-"""Words of a PDF through the Python API, compared with what Rust and Node read.
+"""Words and tables of a PDF through the Python API, compared with what Rust and Node read.
 
 `tests/pdf_parity.rs` makes the file and the results that are compared here."""
 import json
@@ -13,11 +13,21 @@ FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 PDF = FIXTURES / 'pdf_words.pdf'
 GOLDEN = json.loads((FIXTURES / 'pdf_words.parity.json').read_text(encoding='utf-8'))
 INSPECTED = json.loads((FIXTURES / 'pdf_inspect.parity.json').read_text(encoding='utf-8'))
+TABLES = FIXTURES / 'pdf_tables.pdf'
+DRAWN = json.loads((FIXTURES / 'pdf_tables.parity.json').read_text(encoding='utf-8'))
 KINDS = {'int64': int, 'decimal': Decimal, 'string': str}
 
 
 def words(**settings):
     return rsp.pdf(PDF, **{'mode': 'words', 'ocr': 'never', **settings})
+
+
+def tables(**settings):
+    return rsp.pdf(TABLES, **{
+        'mode': 'table', 'ocr': 'never', 'header_rows': 2, 'repeated_columns': 'Order',
+        'leave_out': {'Order': {'starts_with': 'Subtotal'}}, 'pages': (1, '2-'),
+        'crop': (0, 0, Decimal('612.0'), 700), 'vertical_strategy': 'lines_strict',
+        'snap_tolerance': Decimal('2.5'), 'number_format': {'thousands': ','}, **settings})
 
 
 def run(binding, **policy):
@@ -131,6 +141,24 @@ class Pdf(unittest.TestCase):
             policy = rsp.policy(diagnostic_values=asked['diagnostic_values'])
             contents = rsp.inspect(rsp.pdf(files, mode=asked['mode'], ocr='never'), key=asked['key'], policy=policy)
             self.assertEqual(contents, asked['contents'])
+
+    def test_tables_parity(self):
+        self.assertEqual(tables()['settings'], DRAWN['settings'])
+        recipe, policy = rsp.Recipe(DRAWN['canonical_json']), rsp.policy(evidence='full')
+        with rsp.run(recipe, {'rows': tables()}, policy) as result:
+            self.assertEqual(list(result.rows('out')), [plain(row) for row in DRAWN['rows']])
+            self.assertEqual(placed(result.evidence(), 'source'), DRAWN['primary'])
+            source = result.manifest['sources']['rows']
+            self.assertEqual({name: source[name] for name in DRAWN['source']}, DRAWN['source'])
+        self.assertEqual(rsp.inspect(tables(), key=['page', 'table', 'row']), DRAWN['contents'])
+        def failure(binding):
+            with self.assertRaises(rsp.IresiphiError) as raised:
+                rsp.run(recipe, {'rows': binding}, policy)
+            return {name: raised.exception.record[name] for name in DRAWN['table_index_2']}
+        self.assertEqual(failure(tables(table_index=2)), DRAWN['table_index_2'])
+        self.assertEqual(failure(tables(snap_tolerance=2.5))['code'], 'NON_PORTABLE')
+        words = rsp.pdf(TABLES, mode='words', ocr='never', table_index=2)
+        self.assertEqual(failure(words)['code'], 'INVALID_BINDING')
 
     def test_a_limit_can_be_set(self):
         for limit in ('pdf_pages', 'pdf_stream_bytes', 'pdf_tokens'):

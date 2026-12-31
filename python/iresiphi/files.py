@@ -35,7 +35,7 @@ and reads ``12.5%`` as ``12.5``.
 Each applies to every date or number field of the file. To format fields apart, name them:
 ``date_format={"sold": "DD/MM/YYYY", "paid": "MM/DD/YYYY"}``.
 
-``leave_out`` names the rows of a CSV or Excel file that are not records, such as totals,
+``leave_out`` names the rows of a CSV or Excel file, or of a table in a PDF, that are not records, such as totals,
 by what a column holds: ``{"Invoice": "Total"}``, or a list of texts. A column is named as
 in the file. ``{"Invoice": {"starts_with": "Printed on"}}`` takes the start of a text, and
 ``{"Invoice": ""}`` the rows where the column is blank. The manifest counts these rows.
@@ -48,7 +48,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path as LocalPath
 from tempfile import TemporaryDirectory
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict, overload
 
 from . import _native
 from . import build as b
@@ -59,6 +59,8 @@ type Parsed = Mapping[str, Any] | Sequence[Any] | int | float | Decimal | None
 type Json = Path | bytes | bytearray | memoryview | Parsed
 type DateFormat = str | Mapping[str, str]
 type LeaveOut = Mapping[str, str | Sequence[str] | Mapping[str, str | Sequence[str]]]
+type Length = int | str | Decimal
+type LineStrategy = Literal["lines", "lines_strict"]
 type NumberFormat = Mapping[str, str] | Mapping[str, Mapping[str, str]]
 
 
@@ -148,7 +150,7 @@ def _leave_out(rows: LeaveOut | None) -> dict[str, Any] | None:
     return None if rows is None else {column: plain(texts) for column, texts in rows.items()}
 
 
-def _absences(names: str | Sequence[str] | None) -> list[str] | None:
+def _names(names: str | Sequence[str] | None) -> list[str] | None:
     if names is None:
         return None
     return [names] if isinstance(names, str) else list(names)
@@ -174,7 +176,7 @@ def json(path: Json | Iterable[Json], *, allow_absent_fields: str | Sequence[str
     ``number_format`` is for numbers held as text. A JSON number is always read as it is."""
     one = isinstance(path, (str, os.PathLike, bytes, bytearray, memoryview, Mapping)) or not isinstance(path, Iterable)
     return _binding(_document(path, False) if one else [_document(each, True) for each in path], "json",
-                    {"allow_absent_fields": _absences(allow_absent_fields), "date_format": date_format, "timestamp_format": timestamp_format,
+                    {"allow_absent_fields": _names(allow_absent_fields), "date_format": date_format, "timestamp_format": timestamp_format,
                      "timezone": timezone, "number_format": number_format})
 
 
@@ -185,7 +187,7 @@ def ndjson(path: Files, *, allow_absent_fields: str | Sequence[str] | None = Non
     """An NDJSON file: one JSON value on each line, and each line is a row.
 
     ``number_format`` is for numbers held as text. A JSON number is always read as it is."""
-    return _file(path, "ndjson", allow_absent_fields=_absences(allow_absent_fields), date_format=date_format,
+    return _file(path, "ndjson", allow_absent_fields=_names(allow_absent_fields), date_format=date_format,
                  timestamp_format=timestamp_format, timezone=timezone, number_format=number_format)
 
 
@@ -247,17 +249,81 @@ def sqlite(path: Path, *, table: str | None = None, timezone: DateFormat | None 
     return _file(path, "sqlite", table=table, timezone=timezone)
 
 
+@overload
 def pdf(path: Files, *, mode: Literal["words", "lines", "blocks"], ocr: Literal["never"],
         field_bboxes: bool = True,
-        units: Literal["points", "normalized"] = "points") -> dict[str, Any]:
-    """The words, lines or blocks of PDF files, each a record with its page and its box.
+        units: Literal["points", "normalized"] = "points") -> dict[str, Any]: ...
+@overload
+def pdf(path: Files, *, mode: Literal["table"], ocr: Literal["never"],
+        field_bboxes: bool = True,
+        units: Literal["points", "normalized"] = "points",
+        header_row: int | None = None, header_rows: int | None = None,
+        columns: Sequence[str | None] | None = None,
+        repeated_columns: str | Sequence[str] | None = None,
+        leave_out: LeaveOut | None = None,
+        pages: Sequence[int | str] | None = None, table_index: int | None = None,
+        crop: Sequence[Length] | None = None, within_bbox: Sequence[Length] | None = None,
+        outside_bbox: Sequence[Length] | None = None,
+        vertical_strategy: LineStrategy | None = None,
+        horizontal_strategy: LineStrategy | None = None,
+        snap_tolerance: Length | None = None, join_tolerance: Length | None = None,
+        intersection_tolerance: Length | None = None, edge_min_length: Length | None = None,
+        date_format: DateFormat | None = None, timestamp_format: DateFormat | None = None,
+        timezone: DateFormat | None = None,
+        number_format: NumberFormat | None = None) -> dict[str, Any]: ...
+def pdf(path: Files, *, mode: str, ocr: str, field_bboxes: bool = True, units: str = "points",
+        header_row: int | None = None, header_rows: int | None = None,
+        columns: Sequence[str | None] | None = None,
+        repeated_columns: str | Sequence[str] | None = None,
+        leave_out: LeaveOut | None = None,
+        pages: Sequence[int | str] | None = None, table_index: int | None = None,
+        crop: Sequence[Length] | None = None, within_bbox: Sequence[Length] | None = None,
+        outside_bbox: Sequence[Length] | None = None,
+        vertical_strategy: str | None = None, horizontal_strategy: str | None = None,
+        snap_tolerance: Length | None = None, join_tolerance: Length | None = None,
+        intersection_tolerance: Length | None = None, edge_min_length: Length | None = None,
+        date_format: DateFormat | None = None, timestamp_format: DateFormat | None = None,
+        timezone: DateFormat | None = None,
+        number_format: NumberFormat | None = None) -> dict[str, Any]:
+    """The words, lines or blocks of PDF files, or the rows of their tables, each a record
+    with its page and its box::
+
+        rsp.pdf("invoice.pdf", mode="table", ocr="never", repeated_columns=["Order"])
 
     Experimental. Only text that the file itself has is read, which ``ocr="never"`` says.
-    Invisible text is left out, so a scan that was made searchable gives no records and no
+    Invisible text is left out, so a scan that was made searchable gives no words and no
     error. With ``field_bboxes=False`` the evidence does not say where on the page each
     field comes from, which takes less memory. Places are in ``points`` with 2 decimal
-    places, or ``normalized``: parts of the visible page from 0 to 1, with 6. See docs/pdf.md."""
-    return _file(path, "pdf", mode=mode, ocr=ocr, field_bboxes=field_bboxes, units=units)
+    places, or ``normalized``: parts of the visible page from 0 to 1, with 6.
+
+    The other settings are only for ``mode="table"``, which reads tables whose cells are
+    divided by lines. The columns have the names in ``header_row``, or in ``header_rows`` rows
+    from there, joined as ``Price / Unit`` where one heading is over several. ``columns`` names
+    them from the left instead, with ``None`` for one that is not read. A merged cell gives its
+    value to the first of its rows, and to all of them in ``repeated_columns``.
+
+    ``pages`` holds numbers and ranges such as ``"2-5"`` or ``"3-"``. A tolerance, or an edge in
+    ``crop=[left, top, right, bottom]``, is an ``int``, a ``Decimal`` or its text, and never a
+    ``float``. See docs/pdf.md."""
+    def exact(length: Any) -> Any:
+        return str(length) if isinstance(length, Decimal) else length
+
+    def edges(box: Sequence[Length] | None) -> list[Any] | None:
+        return None if box is None else [exact(edge) for edge in box]
+
+    return _file(path, "pdf", mode=mode, ocr=ocr, field_bboxes=field_bboxes, units=units,
+                 header_row=header_row, header_rows=header_rows,
+                 columns=None if columns is None else list(columns),
+                 repeated_columns=_names(repeated_columns), leave_out=_leave_out(leave_out),
+                 pages=None if pages is None else list(pages), table_index=table_index,
+                 crop=edges(crop), within_bbox=edges(within_bbox),
+                 outside_bbox=edges(outside_bbox), vertical_strategy=vertical_strategy,
+                 horizontal_strategy=horizontal_strategy, snap_tolerance=exact(snap_tolerance),
+                 join_tolerance=exact(join_tolerance),
+                 intersection_tolerance=exact(intersection_tolerance),
+                 edge_min_length=exact(edge_min_length), date_format=date_format,
+                 timestamp_format=timestamp_format, timezone=timezone,
+                 number_format=number_format)
 
 
 def parquet(path: Files, *, date_format: DateFormat | None = None,

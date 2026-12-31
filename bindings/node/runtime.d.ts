@@ -100,12 +100,20 @@ export interface ColumnContents {
 }
 /** Something a run would refuse or might misread, and the setting for it. */
 export interface Note {code: string; message: string; remediation: string; places?: string[]}
+/** A table on a page of a PDF: the numbers of its file, page and place on the page, from 1, and how large it is. */
+export interface DrawnTable {
+  file: bigint; page: bigint; table: bigint; rows: bigint; columns: bigint;
+  /** Its left, top, right and bottom edges, in the `units` of the binding. */
+  bbox: string[];
+}
 export interface TableContents {
   sheet?: string; table?: string;
   /** The named ranges and tables on a sheet, each of which `xlsx` takes as `range`. */
   ranges?: string[];
   /** The arrays that lead to the records of a JSON level, from the outermost in, as `nested` takes them. */
   arrays?: string[];
+  /** Where the tables of PDF files are that have these columns. Only the first 1,000. */
+  drawn?: DrawnTable[];
   rows: bigint; left_out?: bigint; columns: ColumnContents[];
   key?: {columns: string[]; unique: boolean; blank: bigint; repeated: bigint; places: string[]};
   notes: Note[];
