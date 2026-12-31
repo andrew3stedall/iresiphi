@@ -101,6 +101,7 @@ impl<'p> Line<'p, '_> {
                 if rel.cardinality == Cardinality::OneToMany {
                     let detail = evidence::Detail {
                         detail: (&target.reference).into(),
+                        field_locations: target.field_locations.as_ref(),
                         original: &target.raw,
                         output,
                         parent: anchor.into(),
@@ -113,6 +114,7 @@ impl<'p> Line<'p, '_> {
                         anchor: anchor.into(),
                         candidate: (&target.reference).into(),
                         candidate_count: found.len(),
+                        field_locations: target.field_locations.as_ref(),
                         fields: (self.plan.inputs.policy.evidence == Evidence::FullCompact)
                             .then_some(&target.fields),
                         original: &target.raw,
@@ -212,6 +214,7 @@ impl<'p> Line<'p, '_> {
                     })
                     .collect(),
                 excluded: record.excluded.then_some(true),
+                field_locations: row.field_locations.as_ref(),
                 group,
                 member: member.map(|identity| key_values(Held::Whole(row), identity)),
                 original: &row.raw,

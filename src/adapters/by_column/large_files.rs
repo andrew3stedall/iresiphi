@@ -194,6 +194,7 @@ impl<'a, 'r> Reading<'a, 'r> {
             }
             Reader::Arrays(reader) => self.arrays(crew, large, reader),
             Reader::Tables => self.tables(crew, large),
+            Reader::Pdf => self.pdf(crew, &large),
             Reader::Json(reader) if self.group.adapter == Adapter::Ndjson => {
                 self.large_lines(crew, large, reader);
             }
@@ -487,6 +488,33 @@ impl<'a, 'r> Reading<'a, 'r> {
             }
         });
         large.done(crew, records);
+    }
+
+    /// Read the words of a PDF on this thread, one page after another.
+    #[cfg(feature = "pdf")]
+    fn pdf(&self, crew: &Crew<'a>, large: &Large<'a>) {
+        let SourceReader { policy, cancel, .. } = *self.reader;
+        let read = super::pdf::by_record(
+            self.group.sources[0],
+            &self.group.formats[0],
+            large.text.slice(..large.len),
+            (policy, cancel),
+            self.group.most[0],
+            (large.file, &self.progress),
+        );
+        let records = read.map(|(parts, failure)| {
+            if failure.is_some() {
+                self.progress.wrong((large.file, usize::MAX));
+            }
+            let parts = parts.into_iter().map(|part| vec![part]);
+            Records::of_one(parts.collect(), failure)
+        });
+        large.done(crew, records);
+    }
+
+    #[cfg(not(feature = "pdf"))]
+    fn pdf(&self, _: &Crew<'a>, _: &Large<'a>) {
+        unreachable!("the binding is refused before its file is read")
     }
 
     /// Read the columns of a Parquet file on all threads.

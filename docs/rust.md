@@ -24,6 +24,8 @@ To enable the optional Snowflake table adapter ([snowflake.md](snowflake.md)), t
 iresiphi = { path = "/path/to/iresiphi", features = ["snowflake"] }
 ```
 
+The `pdf` feature reads the words of PDF files ([pdf.md](pdf.md)). Both can be on at once.
+
 The library crate does not install a global allocator so your binary keeps control of its own. For large runs that allocate many small values across threads, the repository examples and Python/Node bindings use `mimalloc`.
 
 ## Load, validate and run a recipe

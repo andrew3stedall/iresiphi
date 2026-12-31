@@ -183,6 +183,14 @@ impl<'a, 'r> Reading<'a, 'r> {
             Layout::Arrays => ("record:".to_owned(), 0),
             // Each record of a table has a number of its own.
             Layout::Tables => ("rowid:".to_owned(), 0),
+            // Each page numbers its words itself.
+            Layout::Pdf => {
+                return Steps {
+                    before: vec!["page:".to_owned(), " word:".to_owned()],
+                    first: 1,
+                    is_signed: false,
+                };
+            }
             Layout::Json(_) => return self.steps_of_documents(at),
         };
         Steps {

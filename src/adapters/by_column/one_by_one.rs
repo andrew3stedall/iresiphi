@@ -5,7 +5,7 @@ use super::super::{loading::Panic, values::ValueFailures};
 use super::Checked;
 use super::pieces::{Failure, Place, Progress};
 use super::takes::Take;
-use crate::columns::{FilePlaces, Numbered, Part, part_of};
+use crate::columns::{FilePlaces, Nest, Numbered, Part, Region, part_of};
 use crate::model::*;
 
 /// About how many records come in one part.
@@ -41,6 +41,12 @@ pub(super) struct OneByOne<'a, 'p> {
     left_out: usize,
     /// The numbers of the others, when they have some of their own.
     numbered: Numbered,
+    /// The position of the page that the next record is on, for a file with pages, and the
+    /// pages of those since the last part.
+    page: Option<u32>,
+    pages: Nest,
+    /// Where they are on their pages, when that is kept.
+    regions: Vec<Region>,
     /// Those that can be used.
     usable: usize,
     failures: ValueFailures<usize>,
@@ -58,6 +64,9 @@ impl<'a, 'p> OneByOne<'a, 'p> {
             cut: 0,
             left_out: 0,
             numbered: Numbered::default(),
+            page: None,
+            pages: Nest::default(),
+            regions: Vec::new(),
             usable: 0,
             failures: ValueFailures::default(),
         }
@@ -76,6 +85,29 @@ impl<'a, 'p> OneByOne<'a, 'p> {
     /// Say the number that the next record has in the file.
     pub(super) fn number(&mut self, number: u64) {
         self.numbered.push(self.rows - self.cut, number);
+    }
+
+    /// Say that the next records are on the page at a position.
+    #[cfg(feature = "pdf")]
+    pub(super) fn page(&mut self, page: u32) {
+        self.end_page();
+        self.page = Some(page);
+    }
+
+    /// Note the page of the records since the last one that was noted.
+    fn end_page(&mut self) {
+        let rows = (self.rows - self.cut) as u32;
+        let noted = self.pages.ends.last().copied().unwrap_or(0);
+        if let Some(page) = self.page.filter(|_| rows > noted) {
+            self.pages.ends.push(rows);
+            self.pages.around.push(page);
+        }
+    }
+
+    /// Keep where the next record is on its page.
+    #[cfg(feature = "pdf")]
+    pub(super) fn region(&mut self, region: Region) {
+        self.regions.push(region);
     }
 
     /// Note a row that the binding says is no record.
@@ -138,13 +170,17 @@ impl<'a, 'p> OneByOne<'a, 'p> {
 
     /// End a part.
     fn cut(&mut self) {
+        self.end_page();
         let (file, piece) = self.place;
         let rows = self.rows - self.cut;
         let places = FilePlaces {
             file,
             rows,
-            elements: rows as u32,
+            // A page has its own position, wherever a part of the file starts.
+            elements: if self.page.is_some() { 0 } else { rows as u32 },
+            nest: std::mem::take(&mut self.pages),
             numbered: std::mem::take(&mut self.numbered),
+            regions: std::mem::take(&mut self.regions),
             left_out: std::mem::take(&mut self.left_out),
             ..FilePlaces::default()
         };

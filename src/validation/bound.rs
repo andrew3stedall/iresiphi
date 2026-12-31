@@ -51,6 +51,14 @@ fn bound_feasibility(
             ));
         }
     }
+    // What a PDF binding says does not depend on the file or on what the policy allows.
+    for source in &recipe.sources {
+        let binding = &bindings[&source.id];
+        if binding.adapter == Adapter::Pdf {
+            crate::adapters::check_pdf_binding(binding)
+                .map_err(|e| e.with_subject(format!("source:{}", source.id)))?;
+        }
+    }
     let needs_local_roots = recipe.sources.iter().any(|source| {
         let binding = &bindings[&source.id];
         binding
@@ -71,7 +79,8 @@ fn bound_feasibility(
     for source in &recipe.sources {
         let binding = &bindings[&source.id];
         check_binding(binding, policy)?;
-        if inspect {
+        // The size of a PDF is the only thing that is known of it without reading its pages.
+        if inspect || binding.adapter == Adapter::Pdf {
             if crate::access::database_target_of(binding).is_some() {
                 continue;
             }
@@ -215,6 +224,7 @@ const DATA_CHECKS: [(&str, &[&str]); 4] = [
             "INVALID_PARQUET",
             "INVALID_ARROW",
             "INVALID_XLSX",
+            "INVALID_PDF",
             "INVALID_SQLITE",
             "XLSX_QUANTIZATION_REQUIRED",
             "XLSX_CELL_ERROR",

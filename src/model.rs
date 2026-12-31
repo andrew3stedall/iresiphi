@@ -842,6 +842,7 @@ names! {
         Arrow = "arrow",
         Csv = "csv",
         Xlsx = "xlsx",
+        Pdf = "pdf",
         Sqlite = "sqlite",
         Postgres = "postgres",
         Snowflake = "snowflake",
@@ -1085,6 +1086,8 @@ impl SourceReference {
             at.into()
         } else if let Some((sheet, row)) = at.rsplit_once('!') {
             format!("{sheet} row {row}")
+        } else if at.starts_with("page:") {
+            at.replace(' ', ", ").replace(':', " ")
         } else {
             at.replacen(':', " ", 1)
         };
@@ -1104,6 +1107,28 @@ impl SourceReference {
         }
     }
 }
+names! {
+    /// How a value of a document with pages was read.
+    pub enum TextOrigin {
+        /// From text that the file itself has.
+        Native = "native",
+    }
+}
+/// Where on a page of a document a value comes from. Its fields are in the order of their
+/// names, as in all evidence, so that every format of a bundle has the same text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FieldLocation {
+    /// The left, top, right and bottom edges, from the top left of the page, in points.
+    pub bbox: [String; 4],
+    /// How sure the reader was, from 0 to 1. None for text that was not recognized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
+    pub origin: TextOrigin,
+    /// The number of the page, counted from 1.
+    pub page: u32,
+}
+/// The places that each field of a record comes from, in reading order.
+pub type FieldLocations = crate::record::FieldMap<std::sync::Arc<[FieldLocation]>>;
 /// One source record: typed values and the original projected values, keyed by
 /// field name. Records of one source share their field names
 /// ([`crate::record::FieldMap`]).
@@ -1112,6 +1137,9 @@ pub struct Row {
     pub fields: crate::record::FieldMap<Value>,
     pub reference: SourceReference,
     pub raw: crate::record::FieldMap<serde_json::Value>,
+    /// Only for a record of a document with pages, whose binding keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_locations: Option<FieldLocations>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1495,6 +1523,7 @@ pub fn default_check(code: &str, phase: Phase) -> String {
         | "INVALID_PARQUET"
         | "INVALID_ARROW"
         | "INVALID_XLSX"
+        | "INVALID_PDF"
         | "XLSX_QUANTIZATION_REQUIRED"
         | "XLSX_CELL_ERROR"
         | "XLSX_MERGED_CELL"

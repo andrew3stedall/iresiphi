@@ -99,6 +99,10 @@ Files (local and cloud object storage) are read by `adapters/by_column.rs`, all 
   the cells of each row, with `xml_text.rs` for texts.
 - For a database, SQLite says where a table starts and which columns it has, and `pages.rs`
   finds the records in the pages of the file.
+- For a PDF, `pdf.rs` goes from page to page, and `pdf/contents.rs` checks that each can be read in
+  full. `pdf/glyphs.rs` takes the glyphs that a page shows, `pdf/fonts.rs` says how tall their text
+  is, and `pdf/words.rs` puts them together into words, lines and blocks. All are compiled only with
+  the `pdf` feature.
 - `src/fingerprints.rs` hashes a large file on a thread of its own while the run goes on with
   the records.
 
@@ -154,7 +158,7 @@ the order of the recipe and file by file, although they were read at the same ti
   CSV file into UTF-8.
 - `xlsx_place.rs` finds the cells of a workbook that a binding names by a sheet, a named
   range or a table.
-- `csv_settings.rs` and `xlsx_settings.rs` read the settings of a binding, and
+- `csv_settings.rs`, `xlsx_settings.rs` and `pdf_settings.rs` read the settings of a binding, and
   `leave_out.rs` finds the rows that it says are not records.
 - `values.rs` turns each field into a typed value. `formats.rs` reads a date or number
   that the binding says is written another way.
@@ -263,10 +267,11 @@ the finished directory into place in one step.
 
 ## Rules that hold everywhere
 
-- **Decimals are exact.** No value passes through a float, in any language. The one
-  exception is an XLSX number cell, which the workbook itself stores as a binary double:
-  it is read to its shortest decimal text and rounded to the scale its binding declares
-  ([preview](preview.md)).
+- **Decimals are exact.** No value passes through a float, in any language. There are
+  two exceptions. An XLSX number cell, which the workbook itself stores as a binary double,
+  is read to its shortest decimal text and rounded to the scale its binding declares
+  ([preview](preview.md)). The place of text on a page of a PDF is
+  calculated from the drawing, and rounded once to hundredths of a point ([PDF sources](pdf.md)).
 - **Order does not depend on threads.** `parallel.rs` returns work in the order it was
   handed out, so a run gives the same rows and the same first error on any machine.
 - **A line whose lookup fails is not dropped.** It stays in the output with a status
@@ -295,7 +300,7 @@ before, kept in `tests/fixtures/expected_results.txt`. It makes recipes, files a
 that chance rarely makes. The comment at its top says how to see a difference and how to keep a
 new result. In a build with debug assertions, `IRESIPHI_COLUMNS=split` splits even small files
 over several threads.
-`adapters/reader_cases.rs` makes random files of every format, plain, unusual and damaged, for the
+`adapters/reader_cases.rs` makes random files of every format but PDF, plain, unusual and damaged, for the
 tests of the readers inside the crate. It has a file for each format.
 `adapters/reader_cases/expected.rs` reads them and compares each with a digest of what it gave
 before, kept in `tests/fixtures/expected_reads.txt`: every record with its place, or every word of
@@ -304,6 +309,8 @@ inspecting some of them finds too. The smallest file
 for each error is kept in `tests/fixtures/broken_files.json`, because another version of a library
 may write other bytes. The comment at its top says how to see a difference and how to keep a new
 result.
+`tests/pdf.rs` needs the `pdf` feature. It makes its files with `tests/support/pdf.rs`, and
+`tests/pdf_feature.rs` checks what a build without the feature says.
 `tests/python_*.py` and `bindings/node/test` run against the built packages.
 `tests/python_reference.py` runs the examples of the [Python reference](wiki/README.md) and
 compares its signatures with the package.

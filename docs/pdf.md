@@ -1,0 +1,78 @@
+# PDF sources
+
+A source can be the words of a PDF file. The recipe does not change: the adapter is named in the binding. Only the text that the file itself has is read. Nothing is recognized in scanned pages yet.
+
+PDF files are read by builds with the optional `pdf` feature, and by Rust programs only for now:
+
+```toml
+[dependencies]
+iresiphi = { path = "/path/to/iresiphi", features = ["pdf"] }
+```
+
+Any other build refuses a PDF binding with `UNSUPPORTED_CAPABILITY`. The feature adds only Rust code, and no system library.
+
+## Binding a file
+
+```json
+{"path": "/data/invoice.pdf", "adapter": "pdf", "settings": {"mode": "words", "ocr": "never"}}
+```
+
+| Setting | Values | Meaning |
+| --- | --- | --- |
+| `mode` | `"words"`, required | Each word is a record |
+| `ocr` | `"never"`, required | Read only the text that the file has. The default will be `"auto"`, which does not work yet, so leaving it out fails with `UNSUPPORTED_OPERATION`, as do `"auto"` and `"always"` |
+| `field_bboxes` | `true` (default), `false` | Whether each record keeps its place on the page for the evidence. The places count toward `limits.retained_bytes` |
+
+A source is read from one file. Other settings, other values and lists of files fail with `INVALID_BINDING`. `validate` and `explain` check the settings, the read roots and the file size, and do not read the document. `inspect` does not work for PDF files yet.
+
+## What a word has
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `page` | `int64` | The number of the page, from 1 |
+| `block_id`, `line_id`, `word_id` | `int64` | The number of the block, line and word, from 1 on each page |
+| `text` | `string` | The word |
+| `x0`, `y0`, `x1`, `y1` | `decimal` | The left, top, right and bottom edges, in points from the top left of the page, with 2 decimal places |
+| `confidence` | `decimal` | Null, because nothing was recognized. Declare it `nullable` |
+| `origin` | `string` | `native`, for text that the file has |
+
+`page` and `word_id` together identify a word. A field that reads any other column fails with `INVALID_PROJECTION`.
+
+A box is as tall as the font says its text is, and as wide as the text moves on by. So `..` has the same height as `WW`. When several fonts of a page and its forms fit a text equally well, the box is as tall as the tallest of them.
+
+## How words are put together
+
+- A word ends at a space, and where the gap to the next letter is more than a tenth of the font size. Letters that are moved closer together stay in one word.
+- Text that is drawn again at almost the same place, to make it bold, is read once.
+- Words are on one line when their baselines are at most half the font size apart. Smaller text that is raised or lowered beside a word, such as the number of a note, is on the line of that word, but is a word of its own. So `12.50` with a note 2 is not read as `12.502`.
+- Text that runs up or down the page is put in order like all other text, from the top down, so the words of a line that runs up come last first.
+- A block ends where the gap to the next line is higher than the taller of the two lines.
+- Lines are read from the top down, and each from the left. **Columns of text beside each other are read across, row by row.** Use the coordinates to tell them apart.
+
+Letters that are joined in one glyph, such as `ﬁ` and `ﬄ` (U+FB00 to U+FB06), are read as plain letters, so that a word equals the same word in other data. All other characters stay as the file has them. A letter that the file does not name is read as `�` (U+FFFD).
+
+## What is not read
+
+**Invisible text is skipped.** Programs that make a scan searchable put the recognized words behind the picture as invisible text. Such a file gives no words at all, and the run does not fail. If a source has fewer records than you expect, check whether the file is a scan.
+
+Text that lies outside the visible area of the page is skipped too. Text that is on the page but covered, or cut off by a clipping path, is read.
+
+These fail with `UNSUPPORTED_OPERATION`, and the message names the page:
+
+- a page that is rotated, whose visible area does not start at the origin, or that has a user unit
+- vertical text
+- an encrypted file, which has no page to name
+
+A file that is no PDF, or a page whose content is cut off or damaged, fails with `INVALID_PDF`. Damage inside a form that a page draws is not noticed yet: the text after it is missing.
+
+## Evidence
+
+A record is located as `page:2 word:14`. Evidence also says where on the page each field comes from, for the lines, lookup candidates and detail records that the evidence level keeps:
+
+```json
+"field_locations": {
+  "text": [{"bbox": ["72.00", "63.38", "83.33", "74.48"], "origin": "native", "page": 1}]
+}
+```
+
+`bbox` has the left, top, right and bottom edges, as in the columns. Sources that are not PDF files have no `field_locations`.

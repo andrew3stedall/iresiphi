@@ -391,10 +391,8 @@ impl<'a> MemberRecord<'a> {
     }
 
     fn to_row(self) -> Row {
-        let mut fields = match self.recipient().row() {
-            Cow::Borrowed(row) => row.fields.clone(),
-            Cow::Owned(row) => row.fields,
-        };
+        let recipient = self.recipient().row().into_owned();
+        let mut fields = recipient.fields;
         fields.insert(
             self.rows.field.to_owned(),
             Value::String {
@@ -405,6 +403,7 @@ impl<'a> MemberRecord<'a> {
             fields,
             reference: self.reference(),
             raw: FieldMap::new(),
+            field_locations: recipient.field_locations,
         }
     }
 }
@@ -441,6 +440,7 @@ mod tests {
                 ],
             ),
             raw: FieldMap::from_values(names, vec![serde_json::json!(number); 4]),
+            field_locations: None,
             reference: SourceReference {
                 source: "orders".into(),
                 binding: "binding".into(),

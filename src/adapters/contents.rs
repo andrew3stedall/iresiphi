@@ -72,6 +72,13 @@ pub fn inspect_with_cancel(
             "Snowflake requires the snowflake build feature",
         ));
     }
+    if binding.adapter == Adapter::Pdf {
+        return Err(err(
+            "UNSUPPORTED_OPERATION",
+            "this version does not inspect PDF files",
+        )
+        .with_remediation("Read page, text and the other columns of words mode in a recipe."));
+    }
     let mut inspection = Inspection {
         binding,
         key,
@@ -114,8 +121,8 @@ pub fn inspect_with_cancel(
                 Adapter::Json | Adapter::Ndjson => inspection.json(bytes),
                 Adapter::Xlsx => inspection.xlsx(&bytes, &mut expanded),
                 Adapter::Sqlite => inspection.sqlite(bytes),
-                Adapter::Postgres | Adapter::Snowflake => {
-                    unreachable!("database bindings are handled before reading local files")
+                Adapter::Postgres | Adapter::Snowflake | Adapter::Pdf => {
+                    unreachable!("such bindings are handled before reading local files")
                 }
                 Adapter::Arrow | Adapter::Parquet => inspection.columnar(&bytes),
             })

@@ -16,6 +16,8 @@ mod json;
 mod large_files;
 mod one_by_one;
 mod pages;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod pieces;
 mod scan;
 mod shared_texts;
@@ -162,6 +164,8 @@ enum Layout {
     Arrays,
     /// The file is a database, and says it too.
     Tables,
+    /// The text on its pages has the same columns in every file.
+    Pdf,
 }
 
 /// Why a source cannot read JSON as it is bound.
@@ -187,6 +191,7 @@ impl Layout {
             Adapter::Xlsx => Some(Self::Sheet(xlsx_settings(source, binding))),
             Adapter::Parquet | Adapter::Arrow => Some(Self::Arrays),
             Adapter::Sqlite => Some(Self::Tables),
+            Adapter::Pdf => Some(Self::Pdf),
             Adapter::Postgres | Adapter::Snowflake => None,
         }
     }
@@ -200,7 +205,7 @@ impl Group<'_> {
     /// Whether each file is shared out by itself, however small it is.
     fn shares_every_file(&self) -> bool {
         match &self.layout {
-            Layout::Sheet(_) | Layout::Arrays | Layout::Tables => true,
+            Layout::Sheet(_) | Layout::Arrays | Layout::Tables | Layout::Pdf => true,
             // Its text needs room of its own. With a wrong binding, that is what is found
             // first.
             Layout::Csv(dialect, _) => !dialect.as_ref().is_ok_and(|own| !own.converted),
@@ -370,7 +375,7 @@ fn written<'a>(
         // It has formats of its own.
         Layout::Csv(..) => Formats::default(),
         // What is wrong with them is said once the first file is open.
-        Layout::Arrays | Layout::Tables | Layout::Sheet(_) => {
+        Layout::Arrays | Layout::Tables | Layout::Sheet(_) | Layout::Pdf => {
             Formats::from_binding(source, binding).unwrap_or_default()
         }
     };
@@ -522,6 +527,7 @@ enum Reader<'a> {
     Arrays(ArrayReader<'a>),
     /// One is made for each table, from what the database says itself.
     Tables,
+    Pdf,
 }
 
 impl Reader<'_> {
@@ -531,7 +537,7 @@ impl Reader<'_> {
         match self {
             Self::Json(reader) => Ok(reader.document(text, len, file)),
             Self::Csv(reader) => Ok(Failure::of_whole(reader.document(text, len, file))),
-            Self::Sheet(_) | Self::Arrays(_) | Self::Tables => {
+            Self::Sheet(_) | Self::Arrays(_) | Self::Tables | Self::Pdf => {
                 unreachable!("such files are shared out")
             }
         }
@@ -542,7 +548,7 @@ impl Reader<'_> {
         match self {
             Self::Json(reader) => reader.parts(),
             Self::Csv(reader) => vec![reader.part()],
-            Self::Sheet(_) | Self::Arrays(_) | Self::Tables => {
+            Self::Sheet(_) | Self::Arrays(_) | Self::Tables | Self::Pdf => {
                 unreachable!("such files are shared out")
             }
         }
@@ -720,6 +726,7 @@ impl<'a, 'r> Reading<'a, 'r> {
                     && Formats::from_binding(source, binding).is_ok(),
             }),
             Layout::Tables => Reader::Tables,
+            Layout::Pdf => Reader::Pdf,
         })
     }
 

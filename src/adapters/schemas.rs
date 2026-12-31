@@ -81,6 +81,12 @@ pub fn inspect_schemas_with_cancel(
                 "Snowflake requires the snowflake build feature",
             )));
         }
+        if binding.adapter == Adapter::Pdf {
+            let subject = |e| tag_source(e, &source.id).with_check("source_schema");
+            check_settings(binding).map_err(subject)?;
+            super::pdf_settings::word_columns(source).map_err(subject)?;
+            continue;
+        }
         if binding.adapter == Adapter::Postgres {
             let subject = |e| tag_source(e, &source.id).with_check("source_schema");
             check_settings(binding).map_err(subject)?;
@@ -167,6 +173,7 @@ fn inspect_schema(
         Adapter::Arrow | Adapter::Parquet => {
             super::columnar::inspect_schema(source, binding, &read()?, &policy.limits, cancel)
         }
+        Adapter::Pdf => unreachable!("what a PDF has is known without its file"),
         Adapter::Sqlite | Adapter::Postgres | Adapter::Snowflake => Err(err(
             "UNSUPPORTED_CAPABILITY",
             "a database table is compared through its connector",
